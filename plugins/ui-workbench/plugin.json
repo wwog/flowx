@@ -1,0 +1,6 @@
+{
+  "name": "ui-workbench",
+  "version": "0.1.0",
+  "description": "第一方工作台视图：定义、运行、等待与 journal",
+  "client": "./client.js"
+}

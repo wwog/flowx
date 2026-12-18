@@ -1,0 +1,209 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import type { PluginLike } from '@flowx/kernel'
+import type { ResolvedHostConfig } from './config.ts'
+
+export interface PluginManifest {
+  name: string
+  version: string
+  description?: string
+  /** Host entry, absolute path. */
+  entry?: string
+  /** Browser entry, absolute path. */
+  client?: string
+  /** Node type declarations, absolute path. */
+  types?: string
+  /** Folder containing plugin.json. */
+  dir: string
+}
+
+export function readPluginManifest(dir: string): PluginManifest {
+  const absolute = resolve(dir)
+  const manifestPath = join(absolute, 'plugin.json')
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as unknown
+  } catch (error) {
+    throw new Error(
+      `cannot read plugin manifest ${manifestPath}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error(`plugin manifest ${manifestPath} must be a JSON object`)
+  }
+  const data = raw as Record<string, unknown>
+  if (typeof data.name !== 'string' || data.name.length === 0) {
+    throw new Error(`plugin manifest ${manifestPath} needs a non-empty "name"`)
+  }
+  if (typeof data.version !== 'string' || data.version.length === 0) {
+    throw new Error(`plugin manifest ${manifestPath} needs a non-empty "version"`)
+  }
+  if (data.entry === undefined && data.client === undefined) {
+    throw new Error(
+      `plugin manifest ${manifestPath} (${data.name}) must declare "entry" and/or "client"`,
+    )
+  }
+  for (const field of ['entry', 'client', 'types'] as const) {
+    if (data[field] !== undefined && typeof data[field] !== 'string') {
+      throw new Error(`plugin manifest ${manifestPath}: "${field}" must be a string`)
+    }
+  }
+  const manifest: PluginManifest = {
+    name: data.name,
+    version: data.version,
+    dir: absolute,
+  }
+  if (typeof data.description === 'string') manifest.description = data.description
+  for (const field of ['entry', 'client', 'types'] as const) {
+    if (typeof data[field] === 'string') {
+      manifest[field] = resolve(absolute, data[field] as string)
+    }
+  }
+  return manifest
+}
+
+export function discoverPlugins(pluginDirs: readonly string[]): PluginManifest[] {
+  const found = new Map<string, PluginManifest>()
+  const visit = (dir: string): void => {
+    const manifest = readPluginManifest(dir)
+    const existing = found.get(manifest.name)
+    if (existing) {
+      throw new Error(
+        `plugin name "${manifest.name}" is used by both ${existing.dir} and ${manifest.dir}`,
+      )
+    }
+    found.set(manifest.name, manifest)
+  }
+
+  for (const pluginDir of pluginDirs) {
+    const absolute = resolve(pluginDir)
+    if (!existsSync(absolute)) {
+      throw new Error(`plugin directory does not exist: ${absolute}`)
+    }
+    if (!statSync(absolute).isDirectory()) {
+      throw new Error(`plugin directory is not a directory: ${absolute}`)
+    }
+    if (existsSync(join(absolute, 'plugin.json'))) {
+      visit(absolute)
+      continue
+    }
+    for (const child of readdirSync(absolute, { withFileTypes: true })) {
+      if (!child.isDirectory()) continue
+      const childDir = join(absolute, child.name)
+      if (existsSync(join(childDir, 'plugin.json'))) visit(childDir)
+    }
+  }
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name))
+}
+
+export function selectEnabledPlugins(
+  all: readonly PluginManifest[],
+  enabledNames: readonly string[] | undefined,
+): PluginManifest[] {
+  if (enabledNames === undefined) return [...all]
+  const byName = new Map(all.map((manifest) => [manifest.name, manifest]))
+  const selected: PluginManifest[] = []
+  const seen = new Set<string>()
+  for (const name of enabledNames) {
+    if (seen.has(name)) throw new Error(`enabledPlugins contains duplicate name "${name}"`)
+    seen.add(name)
+    const manifest = byName.get(name)
+    if (!manifest) {
+      const available = all.map((item) => item.name).sort().join(', ') || '(none)'
+      throw new Error(`enabled plugin "${name}" was not found. Available: ${available}`)
+    }
+    selected.push(manifest)
+  }
+  // Deterministic load order.  Optional services (for example flowx-blobs,
+  // which flowx-runtime consults opportunistically) must be provided before
+  // their consumers try to use them on startup.
+  return selected.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+export async function loadHostPlugin(manifest: PluginManifest): Promise<PluginLike> {
+  if (!manifest.entry) return Promise.reject(new Error(`plugin "${manifest.name}" has no host entry`))
+  if (!existsSync(manifest.entry)) {
+    throw new Error(`host entry for plugin "${manifest.name}" does not exist: ${manifest.entry}`)
+  }
+  let module: Record<string, unknown>
+  try {
+    module = (await import(pathToFileURL(manifest.entry).href)) as Record<string, unknown>
+  } catch (error) {
+    throw new Error(
+      `failed to import host entry for plugin "${manifest.name}" (${manifest.entry}): ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    )
+  }
+  if (typeof module.apply !== 'function') {
+    throw new Error(`host entry of plugin "${manifest.name}" must export apply(ctx, config)`)
+  }
+  const plugin: PluginLike = {
+    name: manifest.name,
+    apply: module.apply as PluginLike['apply'],
+    inject: Array.isArray(module.inject)
+      ? (module.inject as unknown[]).filter((item): item is string => typeof item === 'string')
+      : [],
+  }
+  if (
+    module.Config &&
+    typeof module.Config === 'object' &&
+    typeof (module.Config as { safeParse?: unknown }).safeParse === 'function'
+  ) {
+    plugin.Config = module.Config as PluginLike['Config']
+  }
+  return plugin
+}
+
+function recordConfig(configs: Record<string, unknown>, name: string): Record<string, unknown> {
+  const value = configs[name]
+  if (value === undefined) return {}
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error(`flowx config: plugins.${name} must be an object`)
+  }
+  return { ...(value as Record<string, unknown>) }
+}
+
+/**
+ * Merge host-level locations into the per-plugin config.  Plugin-specific
+ * keys win; the host supplies dataDir/workflowDir/listen/client entries.
+ */
+export function resolvePluginConfig(
+  manifest: PluginManifest,
+  host: ResolvedHostConfig,
+  clientEntries: Array<{ name: string; clientPath: string }>,
+  typeEntries: readonly string[] = [],
+): unknown {
+  const base = recordConfig(host.pluginConfigs, manifest.name)
+  switch (manifest.name) {
+    case 'flowx-definitions': {
+      const workflowDir =
+        typeof base.workflowDir === 'string' ? base.workflowDir : host.workflowsDir
+      return {
+        ...base,
+        dataDir: host.dataDir,
+        workflowDir: resolve(host.configDir, workflowDir),
+        types: [...typeEntries],
+      }
+    }
+    case 'flowx-run-store-sqlite':
+      return { ...base, dataDir: host.dataDir }
+    case 'flowx-blobs':
+      return { ...base, dataDir: host.dataDir }
+    case 'flowx-server':
+      return {
+        ...base,
+        host: typeof base.host === 'string' ? base.host : host.listen.host,
+        port: typeof base.port === 'number' ? base.port : host.listen.port,
+      }
+    case 'flowx-client-modules':
+      return {
+        ...base,
+        plugins: clientEntries,
+        title: typeof base.title === 'string' ? base.title : host.title,
+      }
+    default:
+      return base
+  }
+}

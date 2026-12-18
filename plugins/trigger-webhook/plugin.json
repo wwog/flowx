@@ -1,0 +1,6 @@
+{
+  "name": "trigger-webhook",
+  "version": "0.1.0",
+  "description": "把 webhook 调用变成 workflows.start / resume",
+  "entry": "./src/index.ts"
+}

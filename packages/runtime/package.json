@@ -1,0 +1,18 @@
+{
+  "name": "@flowx/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@flowx/blobs": "workspace:*",
+    "@flowx/kernel": "workspace:*",
+    "@flowx/sdk": "workspace:*",
+    "@flowx/sqlite": "workspace:*",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "zod": "^4.6.7"
+  }
+}

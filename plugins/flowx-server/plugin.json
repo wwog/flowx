@@ -1,0 +1,6 @@
+{
+  "name": "flowx-server",
+  "version": "0.1.0",
+  "description": "HTTP JSON / 静态资源入口",
+  "entry": "./src/index.ts"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "flowx-client-modules",
+  "version": "0.1.0",
+  "description": "浏览器启动清单与客户端 bundle 路由",
+  "entry": "./src/index.ts"
+}

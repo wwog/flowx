@@ -1,0 +1,6 @@
+{
+  "name": "flowx-nodes",
+  "version": "0.1.0",
+  "description": "节点类型注册表",
+  "entry": "./src/index.ts"
+}

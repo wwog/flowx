@@ -1,0 +1,24 @@
+{
+  "name": "flowx",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "flowx": "node packages/host/src/cli.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test --test-concurrency=1 tests/*.test.ts",
+    "demo": "node packages/host/src/cli.ts examples/basic/flowx.config.json"
+  },
+  "devDependencies": {
+    "@flowx/kernel": "workspace:*",
+    "@flowx/sdk": "workspace:*",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^26.6.12",
+    "jsdom": "^31.3.0",
+    "typescript": "^7.1.2"
+  }
+}

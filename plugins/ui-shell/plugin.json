@@ -1,0 +1,6 @@
+{
+  "name": "ui-shell",
+  "version": "0.1.0",
+  "description": "第一方 UI 外壳与 slot 容器",
+  "client": "./client.js"
+}

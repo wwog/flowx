@@ -1,0 +1,6 @@
+{
+  "name": "flowx-runtime",
+  "version": "0.1.0",
+  "description": "持久执行与恢复",
+  "entry": "./src/index.ts"
+}

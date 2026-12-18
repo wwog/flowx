@@ -1,0 +1,6 @@
+{
+  "name": "flowx-api",
+  "version": "0.1.0",
+  "description": "工作流 HTTP JSON API",
+  "entry": "./src/index.ts"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "flowx-run-store-sqlite",
+  "version": "0.1.0",
+  "description": "SQLite journal 存储",
+  "entry": "./src/index.ts"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "flowx-auth",
+  "version": "0.1.0",
+  "description": "单用户密码登录与访问检查插件",
+  "entry": "./src/index.ts"
+}

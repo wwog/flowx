@@ -1,0 +1,97 @@
+import type { SerializedError } from '@flowx/sdk'
+
+export interface JournalEvent {
+  runId: string
+  seq: number
+  ts: string
+  type: string
+  data: Record<string, unknown>
+}
+
+export interface NewJournalEvent {
+  type: string
+  data: Record<string, unknown>
+}
+
+export interface RunStore {
+  /** Append events atomically and assign per-run monotonically increasing seq. */
+  append(runId: string, events: NewJournalEvent[]): JournalEvent[]
+  /** All events of one run, ordered by seq. */
+  read(runId: string): JournalEvent[]
+  /** Ids of every run that has at least one event. */
+  listRunIds(): string[]
+}
+
+export type RunStatus =
+  | 'running'
+  | 'waiting'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted'
+
+export type WaitStatus = 'open' | 'resolved' | 'cancelled'
+
+export interface WaitView {
+  waitId: string
+  runId: string
+  callIndex: number
+  node: string
+  attempt: number
+  payload: unknown
+  responseSchema: unknown
+  status: WaitStatus
+  createdAt: string
+  resolvedAt?: string
+  resolvedPayload?: unknown
+}
+
+export interface RunView {
+  runId: string
+  definitionId: string
+  revision: string
+  status: RunStatus
+  input: unknown
+  output?: unknown
+  error?: SerializedError
+  createdAt?: string
+  updatedAt?: string
+  callCount: number
+  wait?: WaitView
+}
+
+export interface ListRunsFilter {
+  definitionId?: string
+  status?: RunStatus
+}
+
+export interface ListWaitsFilter {
+  runId?: string
+  onlyOpen?: boolean
+}
+
+export interface StartOptions {
+  trigger?: unknown
+}
+
+export interface WorkflowsService {
+  start(definitionId: string, input?: unknown, options?: StartOptions): Promise<{ runId: string }>
+  resume(waitId: string, payload: unknown): Promise<{ runId: string }>
+  cancel(runId: string, reason?: string): Promise<void>
+  /** Only valid for a run in state `interrupted`. */
+  retry(runId: string): Promise<void>
+  get(runId: string): Promise<RunView | undefined>
+  list(filter?: ListRunsFilter): Promise<RunView[]>
+  listWaits(filter?: ListWaitsFilter): Promise<WaitView[]>
+  getWait(waitId: string): Promise<WaitView | undefined>
+  getEvents(runId: string): Promise<JournalEvent[]>
+  /** Resolves when no driver is currently running. Useful for tests and shutdown. */
+  waitForIdle(): Promise<void>
+}
+
+declare module '@flowx/kernel' {
+  interface Context {
+    runStore: RunStore
+    workflows: WorkflowsService
+  }
+}

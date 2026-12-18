@@ -1,0 +1,6 @@
+{
+  "name": "flowx-definitions",
+  "version": "0.1.0",
+  "description": "工作流定义登记与转译",
+  "entry": "./src/index.ts"
+}

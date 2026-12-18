@@ -1,0 +1,448 @@
+# flowx 架构
+
+>  2026-12-18
+
+
+## 1. 需求
+
+### 1.1 场景
+
+一条缺陷修复自动化链路：TAPD / Jira 的缺陷进来 → 经 IM 发给人确认 → 确认后由 agent 修复 → IM 通知结果。流程里可以有单条或批量确认、分支、循环、子流程，也可以插入新的能力（例如 bash、新的看板来源）。
+
+这套东西已经手工做过一版，痛点是：**每加一个节点或来源都得改引擎。** flowx 要把它做成一个平台：能力由插件提供，流程由用户用 TypeScript 写，平台负责可靠地执行、等待和恢复。
+
+### 1.2 需求
+
+- **R1 可插拔平台，无内置业务能力。** 内核只提供插件机制；节点、触发器、存储、HTTP 入口、前端视图都由插件提供。内核和基础插件**不含任何节点类型**（没有 `core.if`、`core.forEach`、`core.confirm`）。没有任何节点插件时，系统照常启动，只是 `ctx.call('x')` 会明确报未知节点。
+- **R2 工作流定义用 TypeScript 脚本。** 定义是 `defineWorkflow({ async run(ctx) { ... } })`，用 `ctx.call(node, input)` 调节点。分支和循环就是 TS 的 `if` / `for`。没有 JSON 工作流 DSL，没有 IR，没有模板语言；`tsc` 负责类型检查。节点和工作流在运行时对自己的输入/输出做 schema 校验。
+- **R3 持久执行与人工确认。** 流程可以停在“等人工确认”，进程重启后仍然在等；外部提交确认后从停下的地方继续。崩溃可恢复；有取消与人工重试；能记录每一步的输入输出和错误。
+- **R4 可插拔前端，不做 SSR。** 宿主只发 HTML 壳和启动清单；浏览器加载客户端插件。界面的每一块都来自 view plugin，第一方工作台也是插件；视图通过 slot 注册。
+- **R5 部署不改变架构。** 一个 host 进程 + 一个数据目录就是一套完整部署。放在本机可以套 Tauri 壳作为桌面应用，放在服务器就是通过浏览器访问的网页。两种都是同一个 host、同一套宿主插件、同一份客户端产物；没有单独的服务器版代码，也没有多实例同步。
+- **R6 自写内核，整体一个 monorepo。** 学 DSH / Cordis 的 Context、Service、inject、effect/fiber、事件与客户端插件视图等思想，但**不用它们的代码，也不是 DSH bundle**；不采用 DSH 的 profile、preset、client-modules 或其它产品层协议，不做 agent loop / tool / session 那套通用能力。内核、SDK、运行时、客户端内核和首方插件都在同一个 monorepo 中，内核自己写。
+
+### 1.3 非目标
+
+不做 DSH 的替代品，不做通用 agent harness；不做 JSON DSL / IR / 编译器 / 可视化节点图；不做 SSR；不做节点契约的 semver 求解、lockfile、兼容矩阵、迁移框架；不承诺 exactly-once 的外部副作用；第一版不做通用 DAG 调度、消息队列、多租户、多副本 / 高可用、插件市场和沙箱隔离。第一版一个 host 进程独占一个数据目录，不做多个 host 共享数据目录，也不做实例间同步。
+
+---
+
+## 2. 名词表
+
+| 名词 | 含义 |
+|---|---|
+| **内核（kernel）** | 自写的 Cordis 式最小插件内核：Context、Service、inject、effect/fiber、事件、配置。**不含任何工作流语义或节点。** |
+| **插件（plugin）** | 用一个标准文件夹表达的扩展：根目录的 `plugin.json` + 入口代码。宿主插件跑在 Node；客户端插件跑在浏览器。 |
+| **服务（Service）** | 挂在 context 上的具名能力（如 `ctx.nodes`、`ctx.workflows`）。 |
+| **seam** | 可替换能力的接口边界：接口定义 + Provider 实现 + Consumer。 |
+| **系统插件** | 首方提供的基础插件（definitions、nodes、runtime、run-store、server、client-modules 等）。它们仍按插件文件夹格式交付，可禁用、可替换，不属于内核。 |
+| **节点 / 节点插件** | 工作流脚本可调用的一种有类型能力（如 `tapd.fetch`）；节点插件通过 `ctx.nodes.register` 注册它。 |
+| **工作流定义 / definition** | 一个 TS 模块：`export default defineWorkflow({ id, run(ctx) {...} })`，放在 workflow 目录里。 |
+| **artifact / revision** | 定义源码转译后的 JS 产物；内容 hash 是 revision，不可变。存在 DB 里，run 固定引用一个 revision。 |
+| **run** | 一次执行实例。不是插件、不是 fiber。状态由它的 journal 决定。 |
+| **journal** | 某个 run 的 append-only 事件序列；运行状态的唯一真相源。 |
+| **callIndex** | 一个 run 内第几次 `ctx.call`（从 1 开始）。重放时由同一脚本重新数出，日志按它索引结果。 |
+| **attempt** | 同一个 callIndex 因中断而重新执行时的序号，从 1 起。脚本自己 catch 后再次 `ctx.call` 是新的 callIndex，不是新的 attempt。 |
+| **wait / 挂起** | 节点执行 `exec.suspend(payload)` 后，run 停在当前 call，等待外部 `resume(waitId, payload)`。 |
+| **触发器 plugin** | 把外部事件（webhook、定时、IM 回调、UI 按钮）变成 `ctx.workflows` 的 start / resume 调用。 |
+| **客户端插件 / slot** | 浏览器侧插件；视图通过 `ctx.slots.register(slot, view)` 放进 UI shell 定义的扩展位。 |
+| **host / 数据目录** | host 是运行 flowx 的那个 Node 进程；它独占一个数据目录（SQLite 数据库、blob 等）。一个数据目录同一时刻只允许一个 host 进程。 |
+| **桌面壳（Tauri）** | 把同一个 host 作为 sidecar、同一个客户端作为 WebView 窗口打包出来的桌面应用。它只是外壳，不是另一套实现。 |
+
+---
+
+## 3. 架构
+
+### 3.1 总览
+
+```
+                     浏览器                    Tauri 窗口（WebView）
+                       │                               │
+                       └───── HTTP JSON / SSE / 静态资源 ──────┐
+                                                                │
+     ┌──────────────────────────────────────────────────────────▼──┐
+     │                   flowx host（一个 Node 进程）               │
+     │  自写 kernel：Context · Service · inject · effect · event     │
+     │                                                              │
+     │  系统插件（首方，普通插件文件夹）：                             │
+     │    flowx-definitions       定义登记、转译、revision            │
+     │    flowx-nodes             节点类型注册表                      │
+     │    flowx-runtime           drive、重放、wait、cancel           │
+     │    flowx-run-store-sqlite  journal 存储                       │
+     │    flowx-server            HTTP 路由、静态资源、访问检查        │
+     │    flowx-client-modules    客户端启动清单与 bundle 路由         │
+     │    flowx-api               HTTP JSON API（定义、运行、等待）    │
+     │    flowx-blobs             内容寻址 blob 存储（可选）           │
+     │    flowx-triggers          触发器描述注册表                     │
+     │    flowx-auth              单用户密码认证（可选）               │
+     │                                                              │
+     │  功能插件（可选安装）：                                         │
+     │    node-tapd、node-im、node-agent、trigger-webhook…            │
+     │    ui-shell、ui-workbench（客户端插件，可带宿主插件）            │
+     │                                                              │
+     │  数据：数据目录里的 SQLite                                      │
+     └──────────────────────────────────────────────────────────────┘
+```
+
+桌面壳只负责把这个 host 装进 App、提供窗口；它不实现另一套 API，也没有桌面专用业务逻辑。两种外壳的启动方式见 §5。
+
+kernel 的语义：服务由 Provider 注册到 context；Consumer 用 `inject` 依赖服务；服务缺失时插件不启动，服务消失时依赖它的插件卸载、恢复后重新加载；所有注册（节点、路由、slot…）都是当前插件的 effect，`apply` 所在 fiber 卸载即撤销。**插件生命周期只管代码装配；run 是数据，不是插件或 fiber。**
+
+### 3.2 monorepo 与插件文件夹
+
+整个 flowx 是一个 monorepo。代码组织大致：
+
+```
+flowx/
+  packages/
+    kernel/             自写插件内核（Context / Service / inject / effect）
+    sdk/                defineWorkflow、defineNode、NodeCalls 类型、Zod 重导出
+    runtime/            definitions、nodes、workflows、journal
+    blobs/              内容寻址本地 blob 存储 + flowx-blobs 插件实现
+    triggers/           触发器描述注册表
+    auth/               单用户密码认证插件
+    client-kernel/      浏览器插件内核 + slots
+    server/             HTTP seam + client-modules
+    api/                运行时 HTTP JSON 接口
+    run-store-sqlite/   SQLite run journal 存储
+    ...
+  plugins/              首方功能插件（每个是一个标准插件文件夹）
+    node-tapd/ node-im/ trigger-webhook/ ui-shell/ ui-workbench/
+  workflows/            TS 工作流定义文件（*.ts）
+```
+
+系统插件同样按插件文件夹交付（有自己的 `plugin.json`、入口和构建产物），源码在 `packages/` 下；宿主不区分“系统”和“功能”，只按启用的插件名单加载。
+
+**插件就是一个标准文件夹**，不要求是 npm 包，也不要求来自本仓库：
+
+```
+my-plugin/
+  plugin.json             ← 必需，元数据
+  dist/host.js            ← 可选：宿主入口（ESM）
+  dist/client.js          ← 可选：浏览器入口（ESM）
+  dist/types.d.ts         ← 可选：节点 TS 类型声明
+  ...                     其余文件随意
+```
+
+`plugin.json` 的必需字段是 `name`、`version`；`entry`（宿主入口）和 `client`（浏览器入口）**至少有一个**。可选 `types`、`description` 等。只有客户端视图的插件不需要硬凑一个宿主入口。`name` 在已启用插件中唯一，重复时启动报错；`version` 是 semver 字符串，只作展示/诊断，没有依赖求解。
+
+```json
+{
+  "name": "node-tapd",
+  "version": "0.1.0",
+  "description": "TAPD 节点",
+  "entry": "./dist/host.js",
+  "types": "./dist/types.d.ts"
+}
+```
+
+- 宿主入口导出 `apply(ctx, config)`；需要别的服务时导出 `inject`。客户端入口导出 `apply(clientCtx)`，同样用 `inject` 声明所需客户端服务。插件之间靠 `inject` 声明依赖，不做包管理器式的依赖解析。
+- 宿主从配置的插件目录（可多个）扫描插件文件夹，按 `plugin.json` 读入口。启用的插件名单和每插件 config 由宿主配置给出；config 先过插件自己的 schema 再交给 `apply`。
+- `flowx-client-modules` 扫描已启用插件的 `client` 入口，生成浏览器启动清单。**第一版没有单独的“客户端依赖”“是否立即加载”字段**：启用的客户端插件全部加载，顺序由 `inject` 决定。客户端入口是自包含 ESM（第三方库由插件自己打包），只通过 `clientCtx` 使用内核能力，不 import 内核内部模块。
+- 首方插件也遵守这一格式；`packages/` 里的代码只是它们的源码/构建产物来源，宿主加载时并不关心来自哪个仓库。
+
+### 3.3 插件内核
+
+自写内核只提供：
+
+- **Context**：插件共享的容器与作用域。
+- **Service**：具名能力挂在 context 上。
+- **inject**：插件声明所需服务；服务缺失则 pending，服务消失则插件卸载、恢复后重新 apply。
+- **Fiber / effect**：`apply` 的运行生命周期；所有注册都通过 effect 归属当前 fiber，卸载时自动清理（节点、路由、slot、监听）。
+- **事件**：例如每次 run 日志追加时触发 `flowx/run-event`；插件也可以发自己的具名事件。
+- **配置**：插件 config 先由 schema 校验，再交给 `apply(ctx, config)`。
+
+不实现 DSH 的 profile、bundle patch / `cordis.patch.yml`、agent preset、tool/prompt/skills、session、`dsh.client` 清单、`__DSH_BOOT__`、Remote/RPC 生成等产品层，也不引入任何 Cordis 实现库的代码。插件组装就是“启用插件文件夹名单 + 每插件 config”。
+
+### 3.4 服务边界（seams）
+
+| ctx 键 | 职责 | 默认首方提供者 |
+|---|---|---|
+| `ctx.nodes` | 节点类型注册表：`register(definition)`（effect）/ `get(name)` / `list()` | `flowx-nodes` |
+| `ctx.definitions` | 注册 TS 源码 → 转译 → revision；按 id / revision 读取；列出 | `flowx-definitions` |
+| `ctx.workflows` | run API：`start(definitionId, input)`、`resume(waitId, payload)`、`cancel(runId, reason?)`、`retry(runId)`、`get`、`list`、`listWaits`、`getWait`；语义见 §4 | `flowx-runtime` |
+| `ctx.runStore` | journal：条件追加、读、列出 | `flowx-run-store-sqlite`（第一版唯一首方实现） |
+| `ctx.server` | HTTP seam：其它 host 插件注册 JSON/SSE 路由和静态前缀；业务路由前的访问检查钩子 | `flowx-server` |
+| `ctx.clientModules` | 收集客户端入口，生成启动清单，提供 bundle 路由 | `flowx-client-modules` |
+| `ctx.blobs`（可选） | 大 payload 的外部存储引用 | 数据目录 |
+| `ctx.triggers`（可选） | 触发器描述、配置的注册表；简单 trigger 也可直接 inject `workflows` | `flowx-triggers` |
+| 客户端 `ctx.slots` | 视图注册到 UI 扩展位 | client-kernel |
+
+原则：seam 只给“需要可替换或需要多方扩展”的边界；节点插件可以直接 inject 自己的依赖（如 `im`、`http`），不必把一切抽象成服务。不是每个 seam 都需要第二个实现。
+
+- **`ctx.blobs`（可选）**：`BlobStore` 有 `put(data) -> { id, size }`（sha256 内容寻址、相同内容只写一次）、`get(id)`、`getText(id)`、`has(id)`。`flowx-blobs` 把文件放在 `<dataDir>/blobs`。runtime 在有 `ctx.blobs` 时把事件 data 里每个**顶层** payload 字段（序列化后大于 `blobThreshold`，默认 32 KiB）写成 blob，事件里留 `{ "$flowxBlob": id, "$flowxBlobBytes": n }`；read/fold/API 返回前还原。这个对象形状是保留 marker。没有 blobs 服务时不做外置；有 marker 但服务不可用时明确报 `BLOB_STORE_UNAVAILABLE` / `BLOB_UNAVAILABLE`。
+- **`ctx.triggers`**：`TriggerDescriptor` 的注册表（`register` 是 effect、`get` / `list`），只保存 name / title / description / 所属插件 / 非敏感配置描述。简单触发器不必用它：`trigger-webhook` 直接 inject `server` + `workflows`，为配置里的每个 hook 注册一条 public POST 路由（可带 `secret` / `secretEnv`），调用 `workflows.start` 或 `resume`，并在 triggers 服务存在时登记描述。
+- **`ctx.server` 的路由面**：`route(method, path, handler, options?)`，`path` 支持 `:param` 与尾部 `*`；`static(prefix, directory)` 按 GET 前缀提供文件（带 MIME、拒绝越出根目录的路径、支持 `index.html`）。`RouteOptions.public` 跳过访问令牌与 access check，只给自己做认证的端点用（登录、webhook）。每个请求带 `response`、`signal`（`AbortSignal`）和 SSE 助手 `openSse(request)`。`tokenRequired: false`（或 `trustProxy: true`）关闭内置 token 门，此时只有 access check 通过才放行；没有注册 access check 时等价于信任前置代理。
+- **`flowx-auth`**：通过 `server.addAccessCheck` 接管的单用户密码认证。`POST /auth/login`（public，body `{ password }`）成功后发 `flowx_auth` HttpOnly + SameSite=Strict 会话 cookie；`POST /auth/logout` 作废会话；`GET /auth/session` 查状态。会话保存在进程内存，重启失效。未配置 `password` / `passwordEnv` 时插件不启用并打印警告。
+
+`ctx.workflows` 里所有会推进状态的方法只做三件事：在 per-run 串行区里校验状态、追加事件、唤醒该 run 的 driver，然后立即返回。**它们不等待 run 到终态**；要观察结果就用 `get`、`flowx/run-event` 或 HTTP 查询。
+
+### 3.5 节点契约
+
+```ts
+// 独立 plugin 文件夹：node-im-confirm/
+// plugin.json: { name: "node-im-confirm", version: "0.1.0", entry: "./dist/host.js", types: "./dist/types.d.ts" }
+import { defineNode, z } from '@flowx/sdk'
+
+export const inject = ['im']          // 节点插件自己依赖的 Cordis 服务
+export const input = z.object({ channel: z.string(), bug: BugSchema })
+export const output = z.boolean()
+
+export function apply(ctx) {
+  ctx.nodes.register(defineNode({
+    name: 'im.confirm',
+    title: '发 IM 并等待确认',
+    effect: 'external',
+    input,
+    output,
+    async execute(input, exec) {
+      await ctx.im.sendConfirm(input.channel, input.bug)
+      exec.suspend({ question: '确认修复这个缺陷？', bug: input.bug })
+    },
+  }))
+}
+```
+
+- 字段：`name`、`title`/`description`、`input`/`output`（运行时 schema）、`effect`、`execute(input, exec)`。`execute` 的参数类型由 `input` 的 schema 推导；`execute` 的返回值类型由 `output` 的 schema 推导。
+- `exec`：`runId`、`callIndex`、`attempt`、`signal`（AbortSignal）、`idempotencyKey`（同一 call 的所有 attempt 不变）、`suspend(payload)`。
+- `exec.suspend(payload)` 的类型是 `never`：它记录 `step/waiting` 并结束本次驱动，控制流不会回到节点里 `suspend` 之后的代码。节点不得捕获这个内部控制流信号。**resume 时不会继续执行节点的 `execute`**；提交的 payload 直接作为这次 `ctx.call` 的输出（§4.5）。
+- `effect` 取值：
+  - `pure`：无副作用、确定性（读取/计算）；崩溃后自动重试。
+  - `idempotent`：有副作用但同 `idempotencyKey` 重做安全；崩溃后自动重试。
+  - `external`：副作用不可安全重做（发 IM、改状态、执行命令）；崩溃后 **不自动重试**，run 进入 `interrupted`，等人 `retry`。
+- `step/started` 会记下当次 `effect` 的快照。崩溃恢复时只有快照和当前节点定义都允许自动重试才自动重做；节点缺失或任一方是 `external` 都进入 `interrupted`（§4.6）。
+- 注册是 effect：插件卸载节点类型消失；已有 run 走到它时明确得到 `NODE_NOT_FOUND`。同名注册报错。
+- 节点插件可以用任何 Cordis 服务完成实际工作（IM SDK、HTTP、子进程）；只把 JSON 结果返回给脚本。`ctx.call` 的输入和 `suspend` 的 payload 必须是 JSON 可序列化的。
+- **基础发行版不注册任何节点。** 首方节点也是独立插件文件夹，和第三方走同一注册入口。
+
+### 3.6 Schema 与节点类型
+
+- **运行时 schema 用 Zod，作为唯一来源。** 节点作者写 `input = z.object({...})`、`output = z.boolean()`；同一个 schema 既做运行时校验，也用 `z.infer<typeof input>` 得到 TS 类型，不维护两份定义。SDK 直接重导出 Zod，节点插件不需要自己选库。Zod 是 SDK / 节点边界的依赖，内核本身不依赖它。
+- SDK 定义一张全局的节点调用类型表，节点插件通过 declaration merging 往里加：
+
+```ts
+// @flowx/sdk
+export interface NodeCalls {}   // 空表；节点插件往里声明
+
+export type NodeCallInput<K extends string> = K extends keyof NodeCalls
+  ? NodeCalls[K] extends { input: infer I } ? I : never
+  : unknown
+export type NodeCallOutput<K extends string> = K extends keyof NodeCalls
+  ? NodeCalls[K] extends { output: infer O } ? O : never
+  : unknown
+
+export interface WorkflowContext<Input = unknown> {
+  readonly input: Input
+  // 声明过的节点名按类型检查；没声明或把名字写成 string 时退化为 unknown
+  call<K extends string>(name: K, input: NodeCallInput<K>): Promise<NodeCallOutput<K>>
+}
+
+// 节点插件的 types.d.ts
+declare module '@flowx/sdk' {
+  interface NodeCalls {
+    'tapd.fetch': { input: z.infer<typeof fetchInput>; output: z.infer<typeof fetchOutput> }
+  }
+}
+```
+
+- **类型怎么分发**：插件文件夹的 `plugin.json` 有一个可选的 `types` 入口（编译后的 `.d.ts`）。`flowx-definitions` 在编译某个工作流时，把当前已启用插件的 `types` 和 SDK 的类型一起聚合成工作流目录下的 `flowx-env.d.ts`，并生成 `tsconfig.flowx.json`（把 `@flowx/sdk` 指到 SDK，包含 `*.ts`）交给 `tsc`；同一份生成文件也给编辑器用，插件启用集变化时重新生成。它们不需要手写，可以 gitignore。类型诊断不阻塞登记。
+- 没有 `types` 的插件只有运行时 schema 校验，`ctx.call` 退化为宽松类型（`unknown`）；节点卸载后它的类型也从工作流环境里消失，重新编译即可发现。
+- 运行时在每个 `ctx.call` 边界仍按 schema 校验 input 和 output；类型检查不能替代它。类型检查只是开发反馈，不阻塞定义登记（§4.2）。不做跨节点 / 表达式的静态类型推导。
+
+### 3.7 工作流定义契约
+
+```ts
+// workflows/bugfix.ts
+import { defineWorkflow, z } from '@flowx/sdk'
+
+export default defineWorkflow({
+  id: 'bugfix',
+  title: '缺陷修复',
+  input: z.object({ project: z.string() }),
+  async run(ctx) {
+    const bugs = await ctx.call('tapd.fetch', { project: ctx.input.project })
+    const fixed = []
+    for (const bug of bugs) {
+      const ok = await ctx.call('im.confirm', { channel: 'me', bug })
+      if (!ok) continue
+      fixed.push(await ctx.call('agent.fix', { bug }))
+      await ctx.call('im.notify', { text: `${bug.id} 已修复` })
+    }
+    return { fixed }
+  },
+})
+```
+
+- 字段：`id`（唯一、稳定）、`title`/`description`、`input` / `output`（可选 Zod schema，缺省 `z.unknown()`）、`run(ctx)`。`ctx.input` 的类型由 `input` 推导，是只读的输入；`start` 前校验输入，不通过返回 `SCHEMA_VALIDATION`，不写 run。
+- **workflow 的 `ctx` 不是插件 Context**：它只有 `input` 和 `call`。要访问服务、发网络请求、读文件，一律写成节点。`run` 的返回值在写 `run/completed` 前按 `output` 校验；不合法 → `run/failed`（`SCHEMA_VALIDATION`）。
+- `ctx.call(name, input)` 返回 Promise，**结果写入 journal 后才 resolve**；输入和返回值都必须是 JSON。已完成的 call 在重放时直接返回日志里的 output，不调用节点。
+- 分支、循环、函数、`try/catch` 就是普通 TS，没有 Branch / Iter 节点或流控 DSL。
+- **确定性约束**：恢复和挂起后继续都是从脚本开头重放，所以脚本只做编排。网络、DB、文件、进程、模型调用全部放进节点插件走 `ctx.call`；脚本内不得直接使用 `Date.now()`、`Math.random()`、`crypto.randomUUID()`、`process.env`、模块级可变状态、带副作用的 import、`setTimeout` / 后台 promise。要时间、随机数就用一个节点把结果记进 journal。
+- **单在途是硬约束**：每个 `ctx.call` 必须 await 完再发下一个；第一版不支持 `Promise.all`，也不允许不 await 的调用。运行时发现同时有两个未结算的 call（或脚本结尾还有未结算的 call）会报 `CONCURRENT_CALL`。批处理并发放在一个节点插件内部（一次 call 内完成）。以后若要真并发，应新增显式语法并定义重放规则，不能靠 JS 的 Promise 调度顺序。
+- 重放时同一 callIndex 的 node 名或 inputHash 不一致（inputHash 是对调用传入的 input 做规范 JSON 序列化再 hash）→ `DETERMINISM_VIOLATION`，不继续。脚本结束（正常返回或未捕获错误）前必须已经过日志里已有的全部 callIndex；否则也是 `DETERMINISM_VIOLATION`（见 §4.4）。这些检查只能发现影响调用序列的偏差，隐蔽在纯计算里的不确定性仍靠作者遵守约束。
+- 没有 `save`、模板表达式、`blocks`、`runSteps`、变量作用域语法；局部变量就是 JS 局部变量，重放时重新计算。
+- **定义从哪来**：第一版的 workflow 定义是配置的 `workflows/` 目录里的 `.ts` 文件。`flowx-definitions` 读取它们、转译、登记。这里不需要网页编辑器；作者用编辑器/IDE 写 TS。所谓“通过 UI 保存 TS”指的是在网页的代码编辑框里提交源码给服务端编译保存——第一版不做；将来若有，也只是一个 UI 插件调用 definitions 的注册 API，不改变架构。
+- **编译与 revision**：TS 源码经 esbuild 之类工具转译成 JS artifact；**artifact 内容 hash 即 revision**（不可变），另存 sourceHash 作来源/诊断比对。**源文件在 workflow 目录，artifact 和元数据存 DB**（`definitions` 表：id、revision、sourceHash、sourcePath、artifact、createdAt 等）。run 创建时固定 revision；编辑定义只影响新 run；还有未结束 run 引用旧 revision 时不能删除旧 artifact。artifact 只是代码快照，不是 IR。同 id 的多个源文件是配置错误，不登记。
+
+---
+
+## 4. 流程
+
+### 4.1 启动与装配
+
+1. 宿主读配置：数据目录、监听地址、插件目录、启用的插件名字、每插件 config、workflow 目录、访问控制配置等。
+2. 扫描插件文件夹的 `plugin.json`，校验 `name` / `version` / `entry` 或 `client`；对启用的宿主插件动态 import 入口，拿到 `apply(ctx, config)` 与 `inject`。
+3. 自写 kernel 依次加载：解析 `inject`；Provider 注册服务，Consumer 的服务就绪后执行 `apply`。系统插件（definitions、nodes、runtime、runStore、server、clientModules 等）与功能插件（节点、触发器、UI）走的是同一套加载过程。
+4. 服务就绪后，`flowx-definitions` 读 workflow 目录的 TS 文件、转译并登记进 DB；`flowx-client-modules` 扫出各插件的客户端入口，生成浏览器启动清单；`flowx-runtime` 扫描非终态 run 并按 §4.6 恢复。
+5. 若一个节点插件都没有：`ctx.nodes` 为空；不带 `ctx.call` 的纯 TS 工作流仍可创建和跑完；`ctx.call('x')` 得到 `NODE_NOT_FOUND`。
+
+### 4.2 定义的注册
+
+1. `flowx-definitions` 读取 `workflows/*.ts`，转译成 JS artifact；校验有 `id`、能转译、export 的是合法定义、schema 是 Zod。转译/导出/schema 不合法的定义不登记并明确报错。
+2. 计算 artifact 的 content hash 作为 revision，把 id、revision、sourceHash、artifact、元数据写进 DB。
+3. 同一内容同一 revision；改了内容出新 revision。当前 revision 指向最新，旧 revision 和 artifact 继续保留给引用它的未结束 run。
+4. 类型检查：把已启用节点的 `types` 合并生成工作流目录下的 `flowx-env.d.ts`，用 `tsc` 检查。诊断展示给作者，**不阻塞登记**；运行时 schema 校验才是门禁。
+
+### 4.3 Run 的状态与 journal
+
+每个 run 只有一份 append-only journal（有 `seq` 在 run 内单调递增）。runtime 是唯一写入者，插件和 workflow 脚本都不能直接写 journal。事件：
+
+| type | 关键字段 |
+|---|---|
+| `run/created` | definitionId, revision, input, trigger? |
+| `step/started` | callIndex, node, effect, input, inputHash, attempt |
+| `step/completed` | callIndex, node, attempt, inputHash, output |
+| `step/failed` | callIndex, node, attempt, inputHash, error |
+| `step/waiting` | callIndex, node, attempt, inputHash, waitId, payload, responseSchema |
+| `wait/resolved` | waitId, payload |
+| `run/completed` | output |
+| `run/failed` | error |
+| `run/cancelled` | reason? |
+| `run/interrupted` | callIndex, error |
+| `run/retried` | callIndex |
+
+`error` 是可序列化的 `{ name, code, message }`；`output`、`payload` 是 JSON。同一个 callIndex 可以有多条不同 attempt 的 `step/started`；fold 时取该 callIndex 在 journal 里的最后一条 step 事件（属于最大 attempt）为准。大 payload 以 blob marker 存在时，read 路径负责在 fold 前还原（§3.4）。
+
+**状态（由 journal fold 得出，按以下顺序判断）：**
+
+1. 有 `run/completed` → `completed`；有 `run/failed` → `failed`；有 `run/cancelled` → `cancelled`。三者是终态，一旦写入不再接受任何追加。
+2. 最近一条 `run/*` 事件（不计 `step/*`、`wait/*`）是 `run/interrupted` → `interrupted`。
+3. 最新 step 记录是 `step/waiting`，且它的 waitId 没有 `wait/resolved` → `waiting`。
+4. 其余 → `running`（包括刚 created、有打开的 step、wait 已 resolve 等待继续）。
+
+| 从 | 条件 / 事件 | 到 |
+|---|---|---|
+| running | 脚本正常返回且输出合法 | completed |
+| running | 未捕获错误，或输出 schema 不合法 | failed |
+| running | 节点 `suspend` → `step/waiting` | waiting |
+| waiting | `resume` 合法 → `wait/resolved` | running（等 drive 继续） |
+| running | `cancel` | cancelled（立即终态，晚到的 step 结果丢弃） |
+| waiting | `cancel` | cancelled（wait 永久失效） |
+| running | 崩溃后恢复，打开的是 `external` step | interrupted（等人 retry） |
+| interrupted | `retry` → `run/retried` | running |
+| interrupted | `cancel` | cancelled |
+| running | 崩溃后恢复，打开的是可自动重试的 step（§4.6） | running（自动 attempt+1） |
+
+**写入不变量（实现必须保证）：**
+
+- **每 run 一个 driver。** `start`、`resume`、`retry`、启动恢复只做“在 per-run 串行区里校验状态并追加事件，然后调用 `ensureDrive(runId)`”，不自己执行脚本。runtime 为每个 run 至多跑一个 driver loop；重复唤醒只会让现有 driver 再 fold 一次，不会有两个 driver。第一版一个 host 独占数据目录，进程内 single-flight 就够。
+- **每次追加都是条件写。** 在一个 per-run 事务里重读当前状态（以及需要时的 callIndex / attempt），只有仍然匹配才 append。driver `await node.execute` 期间不持有事务或 journal 锁，所以 `cancel` 可以在节点执行中追加 `run/cancelled`；节点晚到的结果因状态不再匹配而被丢弃。所有入口（start / resume / cancel / retry / recovery）走同一套串行校验，并发的两次 resume 只有一次能成功。
+- **终态不可变。** 终态事件写入后，driver 与请求入口都拒绝再追加；fold 以最先写入的终态为准。
+- **一个 run 同时至多一个未结算的 `ctx.call`、至多一个未 resolve 的 wait。**
+
+### 4.4 驱动、重放与并发
+
+driver 把 journal fold 成状态后，**从头重新执行**这个 run 固定 revision 的 artifact 的 `run(context)`。脚本内用一个从 1 开始的计数器：
+
+每遇到 `ctx.call(nodeName, input)`：
+
+1. 领取下一个 `callIndex`。
+2. 查 journal 里这个 callIndex 的最新记录（最大 attempt）：
+   - `completed` → 直接返回记录的 output，**不调用节点**；
+   - `failed` → 抛出记录的错误（脚本可 catch）；
+   - `waiting` 且已 `wait/resolved` → 返回 resolve 的 payload 作为输出，并补记 `step/completed`；
+   - `waiting` 未 resolve → 停止本次 drive，run 保持 waiting；
+   - `started` 无结果 → 走崩溃恢复（§4.6）；
+   - 没有记录 → 真正调用节点（第 3 步）。
+3. 真正调用：先对 input 做规范 JSON 序列化算 `inputHash`；`ctx.nodes.get(name)`（没有 → 追加 `step/failed`，code `NODE_NOT_FOUND`，抛给脚本；节点类型缺失时没有 started）；按 schema 校验 input（不过 → `step/failed`，`SCHEMA_VALIDATION`）；追加 `step/started`（含 effect 快照 / inputHash / attempt）；`await node.execute(input, exec)`；校验 output 并追加 `step/completed`，或追加 `step/failed` 并把错误抛给脚本；`exec.suspend(payload)` 则追加 `step/waiting` 并结束本次 drive。若节点返回时 run 已被 cancel 或状态已变，结果丢弃，不追加。
+4. 重放比对：每个已有 callIndex 的最新 step 记录的 `node` 名、`inputHash` 要和现在这次调用一致，不一致 → `DETERMINISM_VIOLATION`。脚本正常返回或抛出未捕获错误之前，必须已经历过日志里已有的全部 callIndex；否则同样按 `DETERMINISM_VIOLATION` 失败（追加 `run/failed`，不追加 `run/completed`），避免脚本换了一条不调用节点的分支就带着旧日志“成功”。
+
+脚本正常返回 → 按 output schema 校验后追加 `run/completed {output}`；抛未捕获错误 → 追加 `run/failed`。**已完成的调用重放时不会重跑节点**；每次驱动既有“读日志对齐”，也有“向前推进”。挂起、恢复、崩溃重试共用这一个循环。
+
+**单在途的强制**：driver 在 `ctx.call` 发起后、结算前再次收到 `ctx.call`，或脚本结束时仍有未结算的调用，都报 `CONCURRENT_CALL` 并让 run 失败。不支持 `Promise.all`。
+
+### 4.5 挂起与恢复（人工确认）
+
+1. 节点在 `execute` 里 `exec.suspend(payload)`：追加 `step/waiting {callIndex, node, attempt, waitId, payload, responseSchema}`，run → waiting，结束驱动。`payload` 是给外界看的内容（问题、卡片、待确认缺陷），必须是 JSON。`responseSchema` 是节点 output Zod schema 的 JSON Schema 快照，供等待视图渲染/校验应答；等待视图也能从 `listWaits` / `getWait` 拿到它。
+2. `exec.suspend` 用内部控制流信号实现：调用后不返回（类型 `never`），节点不能捕获它。**resume 时不会继续执行节点的 `execute`**；外部提交的 payload 直接作为这次 `ctx.call` 的输出。要么第一次执行时就“发送并 suspend”，要么把“发送”和“等待”拆成两个节点调用。
+3. 外部（UI 的等待插件、IM 回调 trigger 插件等）调用 `ctx.workflows.resume(waitId, payload)`：在 per-run 串行区里确认 wait 存在、未 resolve、run 仍 waiting，按 `responseSchema` 校验 payload；通过则追加 `wait/resolved {waitId, payload}`，fold 后状态变 running，唤醒 driver 后立即返回（不等待 run 跑完）。校验不过或 wait 不合法 → 报错，不写事件。
+4. 重放到那个 callIndex 时，`ctx.call` 直接返回该 payload 作为输出，补记 `step/completed`，脚本继续。若在 `wait/resolved` 之后、drive 之前崩溃，恢复流程照常从日志继续。
+5. `waitId` 一次性、绑定 `(runId, callIndex)`，第一版不过期；cancel 之后失效。重复 resolve、已 cancel、不属于 waiting 状态的 wait 都拒绝。并发 resume 只有第一个能追加成功。
+6. 等待的 resolve 不要求节点插件还在：校验用的是 wait 里的 `responseSchema` 快照；之后的调用若需要节点而插件已卸载，才得到 `NODE_NOT_FOUND`。
+
+### 4.6 崩溃恢复与人工重试
+
+进程重启后，runtime 读所有非终态 run 并 `ensureDrive`：
+
+- `waiting` 未 resolve 的不动；已 resolve 的按 running 重放。
+- `running` 的重新 drive：已完成调用直接复用日志。遇到**打开状态的 `step/started`（该 attempt 有 started 无落点）**：
+  - 若这个 callIndex 有尚未用掉的 `retry` 授权（`run/retried` 之后还没有写出新的 `step/started`）：直接 `attempt+1` 重新执行同一 callIndex，不考察 effect 快照；授权被新的 `step/started` 用掉。
+  - 没有授权时：若节点类型此时不存在（无法执行，错误 `NODE_NOT_FOUND`），或 `step/started` 里记的 `effect` 快照与当前节点定义的 effect 只要有一个是 `external`，就追加 `run/interrupted {callIndex, error}` 停下，等人 `retry(runId)`。
+  - 两者都是 `pure` / `idempotent` 时，`attempt+1`，重新执行同一 callIndex（相同 node、相同 input，相同 idempotencyKey）。新 attempt 的 `step/started` 记当前节点定义的 effect。
+- 创建后驱动从未发生的 running run（进程在 create 之后挂了），照常从头 drive。
+- `interrupted` 不自动重试。`retry(runId)` 仅在该状态合法（否则 `INVALID_STATE`）：要求节点类型存在，追加 `run/retried`，唤醒 drive，用**原来的 definition revision** 再执行那个 call 的下一次 attempt。completed 的调用照常复用。`retry` 不换 revision；要改脚本就 `start` 一个新 run。
+- `interrupted` 可以 `cancel`。`failed` / `completed` / `cancelled` 是终态，不可 retry；失败后要再跑就新起 run。
+
+**没有自动的整 run 重跑**。`attempt` 只针对「同一 call 因中断而重试」；脚本自己 catch 后再次 `ctx.call` 是**新的 callIndex**，不是 attempt。没有 exactly-once：外部动作可能已发生但日志未落盘；external 节点应使用 `idempotencyKey` 让外部系统去重，人工 retry 前也自行判断。
+
+### 4.7 触发器、取消
+
+- **触发器**是插件：webhook / 定时 / IM 回调等，只负责调用 `ctx.workflows.start` / `resume`。UI 的“运行”按钮由 UI 插件调 runtime API，不需要 trigger 插件。触发器不在 workflow 脚本里，也不是节点。基础发行版不带任何触发器。
+- 触发器只把外部事件变成 start / resume；重复的外部事件可能起多个 run，去重是 trigger 自己的职责（用它自己的存储或节点记外部事件 id）。
+- **取消** `cancel(runId, reason?)`：running / waiting / interrupted 可取消，追加 `run/cancelled` 并向当前节点 `signal.abort()`；终态之后取消是 no-op。run 立即进入终态，正在执行的节点晚到的完成/失败/挂起记录全部丢弃。协作式取消，不撤销已发生的外部副作用；等待中的 run 被取消后 wait 永久失效。
+- **并发**：第一版只有一个在途 call（§3.7、§4.4）。需要并行就在一个节点插件内部并发，一次 call 返回全部结算结果；不引入 run 内多 call 并发。
+
+### 4.8 客户端启动与视图
+
+1. 宿主启动后，`flowx-client-modules` 收集已启用插件的 `client` 入口，生成启动清单（插件 name、入口 URL）。客户端依赖就是模块导出的 `inject` 声明的服务，没有单独的依赖/预加载字段。
+2. `GET /` 返回**固定 HTML 壳**（挂载点 + script 标签 + `window.__FLOWX_BOOT__ = {...清单...}`），不渲染任何业务内容——没有 SSR，也没有 hydration。
+3. 浏览器（或 Tauri 的 WebView，加载同一地址）加载 client kernel（很小：插件加载、service/inject、effect、slots、事件），再加载清单里的客户端插件 module。
+4. 各客户端插件 `apply(clientCtx)`：向 slots 注册视图；需要数据时 fetch host 的 JSON API（runtime 等 host 插件提供 run 快照、waits、resume 等接口）。`ctx.slots.register(slot, view)` 是 effect：注册归属当前插件 fiber，卸载时撤销；slot 名和 props 契约由定义它的 UI shell 拥有，注册不存在的 slot 会报错。
+5. UI shell（首方 view plugin）定义布局与 slots（如 `main`、`sidebar`、`settings.section`），其它 view plugin 把视图放进 slot。没有 view plugin → 空壳；没有任何视图写死在宿主里。
+6. 实时更新用 SSE（`GET /api/events`：`hello` 后每个 run 事件发 `run-event` 摘要；无 Last-Event-ID 回放，重连后拉快照），UI 保留 1.5 秒轮询作兜底。刷新页面后重新从 host 读取 run 快照。
+7. 客户端插件只管展示和把用户操作转成 host API 调用；权限和数据都在 host 的 HTTP 层。没有第二套桌面客户端代码。
+
+---
+
+## 5. 部署
+
+### 5.1 一个 host 就是一个完整实例
+
+- 一个 host 进程 + 它独占的一个数据目录（SQLite 数据库、blob 等），就是完整的一套 flowx。host 是 run 状态、定义、插件配置的真相源。
+- 部署地点不改变代码路径：放在本机是 `127.0.0.1` 上的一个进程，放在服务器是可从网络访问的一个进程。区别只在启动配置、监听地址和访问控制。
+- 第一版只支持单 host 进程独占数据目录：不共享数据目录、不做多副本/高可用、没有任何实例间同步。备份就是处理这一个数据目录（停 host 或 SQLite 备份 API）。
+
+### 5.2 两种外壳
+
+**桌面：Tauri 壳**
+
+- Tauri 应用把 host 作为 sidecar 一起打包：Node runtime 与 flowx 代码随 App 分发，不要求用户另装 Node。用 Node SEA 或其它编译打包方式属于实现选择。
+- 启动时：选好平台应用数据目录作为 flowx 数据目录 → 在 `127.0.0.1` 的临时端口启动 host → 等 health 就绪 → WebView 打开这个地址。启动令牌的处理见 §5.3。退出 App 时停掉 host。
+- Tauri 只提供窗口和可选的原生能力（托盘、通知）。界面全部是同一份客户端插件；业务全部走同一个 HTTP API/SSE。**没有桌面专用后端或 UI。**
+
+**服务器：网页**
+
+- 用同一个 host 可执行文件作为服务运行，配置数据目录、监听地址（例如 `0.0.0.0:8787`）、插件与 workflow 目录、认证配置。用户用浏览器访问该地址得到网页。
+- 不需要消息队列、Redis 或额外服务；单 host 进程 + 数据目录即可。TLS 交给反向代理或选配的 server 插件。同一时间只有一个 host 进程使用数据目录。
+- 没有“服务器版”构建；服务器部署只是启动参数和访问控制不同。
+
+### 5.3 访问控制与信任边界
+
+- `flowx-server` 默认只监听 `127.0.0.1`，并默认要求访问令牌：host 每次启动生成令牌；用带令牌的地址首次打开后写入 HttpOnly、SameSite=Strict 的 cookie，脚本也可用 `Authorization: Bearer`。打印出来的 URL 里就带令牌。令牌可在 server 插件配置里固定（`token`）。`tokenRequired: false`（或 `trustProxy: true`）关闭内置 token 门：此时有 access check 插件就由它们鉴权，没有就等价于信任前置代理。`ctx.server.addAccessCheck` 是认证插件的挂载点；`flowx-auth` 用这个钩子实现单用户密码登录（§3.4）。`RouteOptions.public` 只给登录、webhook 这类自己校验凭据的端点。第一版只有一个用户身份，不做角色、权限模型或多租户。
+- **访问 = 代码执行权限**：插件和 workflow 是在 host 进程里运行的可信 TS 代码，没有沙箱。能写数据目录、装插件或改 workflow 的人等价于能在这台机器上执行代码。只装可信插件；server 的认证只保护 API，不是沙箱。
+- 凭据走环境变量或 secret/credential 插件，不写在插件 config 里。监听地址、存储路径、公开 URL、启用的插件清单是 host 配置。
+
+### 5.4 版本与持久化
+
+- SQLite 数据库有 schema 版本（`PRAGMA user_version`，当前 `FLOWX_SCHEMA_VERSION = 1`）：`openFlowxDatabase` 打开时把旧版本向前迁移，遇到比本 host 新的版本直接拒绝；journal 事件以 `type` 解释，新增字段保持向后兼容。数据目录不跨不同 host 共享。
+- **run 固定 definition revision**：编辑定义不影响旧 run；旧 artifact 在仍有未结束 run 引用时保留。
+- **不固定节点插件版本**：`version` 只作展示/诊断，没有 semver 求解、lockfile、兼容矩阵。run 里已完成并写进日志的调用永远复用 output，不再执行节点；还没完成的调用使用当时已安装的节点实现与 schema。崩溃后的自动重试要同时满足 `step/started` 的 `effect` 快照和当前节点定义都允许（§4.6）。插件升级/卸载导致的差异按上述规则兜底，剩下的用 `NODE_NOT_FOUND`、`SCHEMA_VALIDATION`、`DETERMINISM_VIOLATION` 等明确报错。

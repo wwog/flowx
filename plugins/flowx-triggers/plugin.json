@@ -1,0 +1,6 @@
+{
+  "name": "flowx-triggers",
+  "version": "0.1.0",
+  "description": "触发器描述注册表",
+  "entry": "./src/index.ts"
+}

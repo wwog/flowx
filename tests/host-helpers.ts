@@ -1,0 +1,89 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { loadHostConfig, startHost, type HostInstance } from '../packages/host/src/index.ts'
+import { makeTempDir } from './helpers.ts'
+
+export const BASE_ENABLED = [
+  'flowx-nodes',
+  'flowx-definitions',
+  'flowx-run-store-sqlite',
+  'flowx-runtime',
+  'flowx-server',
+  'flowx-client-modules',
+  'flowx-api',
+  'flowx-blobs',
+  'flowx-triggers',
+  'demo-nodes',
+  'trigger-webhook',
+]
+
+export interface ExampleHostOptions {
+  plugins?: Record<string, unknown>
+  enabledPlugins?: string[]
+  dataDir?: string
+  title?: string
+}
+
+export interface TestHost {
+  host: HostInstance
+  dir: string
+  dataDir: string
+  base: string
+  token: string
+  url(
+    path: string,
+    init?: {
+      method?: string
+      body?: unknown
+      headers?: Record<string, string>
+      auth?: boolean
+    },
+  ): Promise<Response>
+}
+
+/**
+ * Start a real host with the example workflows and demo nodes in a fresh
+ * temporary data directory.  Listen stays on 127.0.0.1 with an ephemeral port.
+ */
+export async function startExampleHost(options: ExampleHostOptions = {}): Promise<TestHost> {
+  const repo = process.cwd()
+  const dir = makeTempDir('example-host-')
+  const dataDir = options.dataDir ?? join(dir, 'data')
+  mkdirSync(dataDir, { recursive: true })
+  const configPath = join(dir, 'flowx.config.json')
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      title: options.title ?? 'flowx test',
+      dataDir,
+      workflowsDir: join(repo, 'examples/basic/workflows'),
+      pluginDirs: [join(repo, 'plugins'), join(repo, 'examples/basic/plugins')],
+      enabledPlugins: options.enabledPlugins ?? BASE_ENABLED,
+      plugins: options.plugins ?? {},
+      listen: { host: '127.0.0.1', port: 0 },
+    }),
+  )
+  const config = loadHostConfig(configPath)
+  const host = await startHost(config)
+  const server = host.server
+  if (!server) throw new Error('test host was started without a server')
+  const base = server.address()!.url
+  const token = server.accessToken
+  return {
+    host,
+    dir,
+    dataDir,
+    base,
+    token,
+    url(path, init = {}) {
+      const headers: Record<string, string> = { ...(init.headers ?? {}) }
+      if (init.auth !== false) headers.authorization = `Bearer ${token}`
+      if (init.body !== undefined) headers['content-type'] = 'application/json'
+      return fetch(`${base}${path}`, {
+        method: init.method ?? 'GET',
+        headers,
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      })
+    },
+  }
+}

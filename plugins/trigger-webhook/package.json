@@ -1,0 +1,12 @@
+{
+  "name": "@flowx/plugin-trigger-webhook",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@flowx/kernel": "workspace:*",
+    "@flowx/sdk": "workspace:*",
+    "@flowx/server": "workspace:*",
+    "@flowx/triggers": "workspace:*"
+  }
+}
