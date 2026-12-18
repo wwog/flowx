@@ -1,7 +1,0 @@
-{
-  "name": "flowx-node-http-log",
-  "version": "0.1.0",
-  "description": "系统节点：http.fetch（HTTP 请求）/ log.print（打印日志）",
-  "entry": "./src/index.ts",
-  "types": "./src/types.d.ts"
-}

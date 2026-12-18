@@ -1,9 +1,0 @@
-{
-  "name": "@flowx/plugin-node-http-log",
-  "version": "0.1.0",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "@flowx/node-http-log": "workspace:*"
-  }
-}

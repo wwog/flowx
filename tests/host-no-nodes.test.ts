@@ -10,7 +10,6 @@ test('a host with no node plugin still starts, runs pure workflows, and reports 
           'flowx-workflow-call',
           'flowx-node-bash',
           'flowx-node-flow',
-          'flowx-node-http-log',
           'flowx-node-human',
         ].includes(name),
     ),

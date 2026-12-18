@@ -117,6 +117,7 @@ export function apply(ctx: Context): void {
         name: node.name,
         title: node.title ?? node.name,
         description: node.description ?? '',
+        help: node.help ?? '',
         effect: node.effect,
         builtin,
         plugin,
@@ -127,7 +128,8 @@ export function apply(ctx: Context): void {
         {
           type: 'trigger.schedule',
           title: '定时触发',
-          description: '按 cron 表达式定时启动工作流',
+          description: '按 cron 表达式定时启动工作流。',
+          help: '按 cron 配置定时启动工作流（5 段或 6 段，可配时区）。保存画布后会重新编译并重排定时器；同一触发器上一次 run 还在 running/waiting 时会跳过本次触发。手动运行不会经过它。',
           builtin: true,
           plugin: 'flowx-schedule',
           configSchema: {
@@ -156,7 +158,8 @@ export function apply(ctx: Context): void {
         {
           type: 'trigger.manual',
           title: '手动触发',
-          description: '入口标记；点击手动运行会跳过所有触发器',
+          description: '入口标记；手动运行会跳过所有触发器。',
+          help: '只声明工作流入口，不参与实际调度。点击「手动运行」或调用 POST /api/runs 时不会执行任何触发器节点。',
           builtin: true,
           plugin: 'flowx-api',
           configSchema: { type: 'object', properties: {} },

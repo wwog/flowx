@@ -140,6 +140,16 @@ test('defineGraphWorkflow rejects invalid topology with INVALID_GRAPH', () => {
   invalid(
     {
       nodes: [
+        { id: 'each', type: 'flow.foreach', config: { items: [] } },
+        step('a'),
+      ],
+      edges: [{ id: 'e1', from: 'each', to: 'a', fromPort: 'done' }],
+    },
+    /iteration node "each" needs a "body" edge/,
+  )
+  invalid(
+    {
+      nodes: [
         { id: 'repeat', type: 'flow.loop', config: {} },
         step('a'),
       ],

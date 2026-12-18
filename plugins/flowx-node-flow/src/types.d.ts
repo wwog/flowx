@@ -10,8 +10,14 @@ declare module '@flowx/sdk' {
     }
     'flow.loop': {
       input: {
-        items?: unknown[]
-        count?: number
+        count?: number | string
+        maxIterations?: number
+      }
+      output: { results: unknown[]; count: number }
+    }
+    'flow.foreach': {
+      input: {
+        items: unknown[] | string
         maxIterations?: number
       }
       output: { results: unknown[]; count: number }

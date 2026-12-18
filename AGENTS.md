@@ -4,7 +4,7 @@
 
 - **Tauri 桌面壳不由本仓库的 agent 实现。** 它由别人负责，这里的 agent 不要写 Tauri 代码，也不要在 README、代码注释或 TODO 里记录它；与 Tauri 有关的分工只在本文件记录。
 - 本仓库的目标是把 flowx 框架本身做完整：内核、SDK、runtime、存储、HTTP/API、客户端内核、首方插件、示例和测试。
-- 以 [docs/architecture.md](docs/architecture.md) 为设计依据。第一版坚持单 host 进程 + 单 SQLite 数据目录；不做多副本、消息队列、多租户、沙箱隔离。可视化图形工作流支持分支（`flow.if`）、循环（`flow.loop`）、合并与回边，但**不支持并行分支/通用 DAG**，也没有任意表达式/IR/通用 JSON DSL（复杂条件用 `bash` 或 TS 脚本）。
+- 以 [docs/architecture.md](docs/architecture.md) 为设计依据。第一版坚持单 host 进程 + 单 SQLite 数据目录；不做多副本、消息队列、多租户、沙箱隔离。可视化图形工作流支持分支（`flow.if`）、按次数循环（`flow.loop`）、数组迭代（`flow.foreach`）、合并与回边，但**不支持并行分支/通用 DAG**，也没有任意表达式/IR/通用 JSON DSL（复杂条件用 `bash` 或 TS 脚本）。
 - 内核和基础服务插件**不注册任何节点**；系统节点由 `plugins/flowx-node-*` / `flowx-workflow-call` 独立插件提供并标记 `builtin: true`。发行版不再有示例节点插件，`examples/basic/` 只保留工作流。
 - 自写内核，不引入 Cordis / DSH 的实现库或产品层协议。
 
@@ -18,7 +18,7 @@
 - 写进 journal 的数据必须是 JSON；`canonicalJson` 是 inputHash 的依据。
 - 重要不变量：每 run 单 driver、单在途 `ctx.call`、条件写/终态不可变、重放必须消费全部已记录 callIndex、`suspend` 不返回且 resume 不重入节点、`external` 崩溃后只人工 retry。
 - 插件通过 `plugin.json` 的标准文件夹交付；首方插件实现放 `packages/`，`plugins/flowx-*` 只是标准文件夹包装。
-- 系统节点在 `plugins/flowx-node-bash`（`bash`）、`plugins/flowx-node-flow`（`flow.if`/`flow.loop`）、`plugins/flowx-node-http-log`（`http.fetch`/`log.print`）、`plugins/flowx-node-human`（`human.confirm`）、`plugins/flowx-workflow-call`（`workflow.call`）。`bash` 无沙箱，属于 `external` effect。节点视图（`/api/nodes` + UI）必须显示 `[built-in]`/`[plugin]` 与提供节点的插件名。
+- 系统节点在 `plugins/flowx-node-bash`（`bash`）、`plugins/flowx-node-flow`（`flow.if`/`flow.loop`/`flow.foreach`）、`plugins/flowx-node-http-log`（`http.fetch`/`log.print`）、`plugins/flowx-node-human`（`human.confirm`）、`plugins/flowx-workflow-call`（`workflow.call`）。`bash` 无沙箱，属于 `external` effect。节点视图（`/api/nodes` + UI）必须显示 `[built-in]`/`[plugin]` 与提供节点的插件名；节点说明保持简短，长说明放 `help` 并通过标题旁统一的 `?` 图标展示，不在属性面板堆叠文本。
 - 生成物（`flowx-env.d.ts`、`tsconfig.flowx.json`）不要手写；它们由 `flowx-definitions` 在工作流目录生成。
 
 ## 完成标准

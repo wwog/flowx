@@ -3,11 +3,10 @@ export const inject = ['slots']
 const NODE_STYLES = {
   'trigger.schedule': { icon: '◷', color: '#f5b24a', bg: 'rgba(245,166,35,.15)' },
   'trigger.manual': { icon: '⚡', color: '#f5b24a', bg: 'rgba(245,166,35,.15)' },
-  'http.fetch': { icon: '🌐', color: '#6f9aff', bg: 'rgba(76,125,255,.16)' },
-  'log.print': { icon: '▤', color: '#65d6a0', bg: 'rgba(85,201,139,.15)' },
   'human.confirm': { icon: '✓', color: '#f6c06b', bg: 'rgba(246,173,60,.15)' },
   'workflow.call': { icon: '🧩', color: '#a58bff', bg: 'rgba(139,108,255,.16)' },
   'flow.if': { icon: '⑂', color: '#f5b24a', bg: 'rgba(245,166,35,.15)' },
+  'flow.foreach': { icon: '⇉', color: '#6fd3c7', bg: 'rgba(111,211,199,.14)' },
   'flow.loop': { icon: '↻', color: '#7fb1ff', bg: 'rgba(76,125,255,.16)' },
   bash: { icon: '›_', color: '#c1d16e', bg: 'rgba(193,209,110,.14)' },
 }
@@ -29,6 +28,10 @@ const POLL_MS = 2000
 
 function styleFor(type) {
   return NODE_STYLES[type] || { icon: '⚙', color: '#b4b9c8', bg: 'rgba(164,170,188,.14)' }
+}
+
+function isLoopNodeType(type) {
+  return type === 'flow.loop' || type === 'flow.foreach'
 }
 
 const SVG_TAGS = new Set(['svg', 'path', 'defs', 'linearGradient', 'stop'])
@@ -137,6 +140,7 @@ const state = {
   dirty: false,
   selectedNodeId: null,
   selectedEdgeId: null,
+  helpNodeId: null,
   runs: [],
   latestRun: null,
   latestEvents: [],
@@ -222,14 +226,14 @@ function configSummary(node) {
     if (operator === 'truthy' || operator === 'falsy') return `${operator} ${String(config.left ?? '')}`.trim()
     return `${String(config.left ?? '')} ${operator} ${String(config.right ?? '')}`.trim()
   }
+  if (node.type === 'flow.foreach') {
+    const items = typeof config.items === 'string' ? config.items : JSON.stringify(config.items)
+    return `遍历 items  ${truncate(items ?? '', 44)}`
+  }
   if (node.type === 'flow.loop') {
-    if (config.items !== undefined) return `遍历 items  ${truncate(JSON.stringify(config.items), 44)}`
     return `循环 ${String(config.count ?? 1)} 次`
   }
   if (node.type === 'bash') return `$ ${truncate(config.command || '(command 为空)', 50)}`
-  if (typeof config.url === 'string' && config.url) return config.url.replace(/^https?:\/\//, '')
-  if (typeof config.message === 'string') return config.message || '(message 为空)'
-  if (typeof config.text === 'string') return config.text || '(text 为空)'
   if (typeof config.question === 'string') return config.question || '(question 为空)'
   if (typeof config.definitionId === 'string') return `→ ${config.definitionId || '(未选择工作流)'}`
   const keys = Object.keys(config)
@@ -260,11 +264,13 @@ function defaultConfigFromSchema(schema) {
 function uniqueNodeId(type) {
   const baseRaw = type === 'flow.loop'
     ? 'repeat'
-    : type === 'flow.if'
-      ? 'check'
-      : type === 'bash'
-        ? 'bash'
-        : type.startsWith('trigger.')
+    : type === 'flow.foreach'
+      ? 'each'
+      : type === 'flow.if'
+        ? 'check'
+        : type === 'bash'
+          ? 'bash'
+          : type.startsWith('trigger.')
     ? type.slice('trigger.'.length)
     : type.split('.').pop() || 'node'
   let base = baseRaw.replace(/[^A-Za-z0-9_-]/g, '') || 'node'
@@ -313,6 +319,7 @@ function applyWorkflow(workflow) {
   state.dirty = false
   state.selectedNodeId = null
   state.selectedEdgeId = null
+  state.helpNodeId = null
   state.runs = []
   state.latestRun = null
   state.latestEvents = []
@@ -577,13 +584,13 @@ function renderNodeCard(node) {
           { port: 'out:true', edgePort: 'true', label: '是', title: '条件为真 (true) 时走这里' },
           { port: 'out:false', edgePort: 'false', label: '否', title: '条件为假 (false) 时走这里' },
         ]
-      : node.type === 'flow.loop'
+      : isLoopNodeType(node.type)
         ? [
             { port: 'out:body', edgePort: 'body', label: '循环体', title: '每次迭代执行的 body 分支' },
             { port: 'out:done', edgePort: 'done', label: '完成', title: '循环结束后的 done 分支' },
           ]
         : [{ port: 'out', edgePort: undefined, label: '', title: '从这里拖线到下一个节点' }]
-  const isControl = node.type === 'flow.if' || node.type === 'flow.loop'
+  const isControl = node.type === 'flow.if' || isLoopNodeType(node.type)
   const card = h(
     'div',
     {
@@ -1014,7 +1021,7 @@ function renderPaletteSidebar() {
         h('h2', { class: 'fx-side-title', text: '可添加节点' }),
         h('span', { class: 'fx-side-count', text: `· ${total}` }),
       ),
-      h('div', { class: 'fx-side-hint', text: '点 + 添加节点，拖动右侧端口连接。条件判断有「是 / 否」两个输出，循环有「循环体 / 完成」两个输出；普通节点最多一个输出，允许多条线汇合。节点会标出 [built-in] 和提供它的插件名。' }),
+      h('div', { class: 'fx-side-hint', text: '点 + 添加节点，拖动右侧端口连接。条件判断有「是 / 否」两个输出，迭代 / 循环有「循环体 / 完成」两个输出；普通节点最多一个输出，允许多条线汇合。节点标出 [built-in] 和插件名，详细说明点标题旁的 ? 查看。' }),
       h('input', {
         class: 'fx-search',
         type: 'search',
@@ -1132,12 +1139,11 @@ function renderNodeInspector(node) {
   const schema = trigger?.configSchema || meta?.inputSchema || null
   const properties = schema && typeof schema === 'object' && schema.properties ? schema.properties : null
   const required = new Set(schema && Array.isArray(schema.required) ? schema.required : [])
-  const controlNote =
-    node.type === 'flow.if'
-      ? '条件判断节点有「是（true）」「否（false）」两个输出端口；从对应端口拖线到下游。没有连线的分支会直接结束工作流。left/right 可直接填 {{node.path}} 模板或 JSON 值。'
-      : node.type === 'flow.loop'
-        ? '循环节点有「循环体（body）」和「完成（done）」两个输出端口：body 路径最后要连回本节点；完成后走 done。body 内可用 {{loop.index}} / {{loop.item}}，完成后可用 {{节点id.count}} / {{节点id.results}}。'
-        : ''
+  const helpOpen = state.helpNodeId === node.id
+  const helpDescription = trigger
+    ? node.description || trigger.description || ''
+    : nodeDisplayDescription(node) || meta?.description || ''
+  const helpText = trigger?.help || meta?.help || ''
   const fields = []
   for (const [key, property] of Object.entries(properties || {})) {
     fields.push(fieldElement(node, key, property || {}, required.has(key), node.config ? node.config[key] : undefined))
@@ -1174,14 +1180,33 @@ function renderNodeInspector(node) {
         }),
         h(
           'div',
-          { style: { minWidth: 0 } },
-          h('div', { class: 'fx-inspector-title', 'data-inspector-title': '', text: nodeDisplayTitle(node) }),
+          { style: { minWidth: 0, flex: 1 } },
+          h(
+            'div',
+            { class: 'fx-inspector-title-row' },
+            h('div', { class: 'fx-inspector-title', 'data-inspector-title': '', text: nodeDisplayTitle(node) }),
+            h('button', {
+              class: `fx-help-btn${helpOpen ? ' active' : ''}`,
+              type: 'button',
+              'data-action': 'toggle-help',
+              title: '查看节点说明',
+              'aria-label': '查看节点说明',
+              'aria-expanded': helpOpen ? 'true' : 'false',
+              text: '?',
+            }),
+          ),
           h('div', { class: 'fx-inspector-type', text: `${node.type} · ${node.id}` }),
           originBadge(node.type, 'fx-inspector-origin'),
         ),
       ),
-      h('div', { class: 'fx-inspector-note', text: trigger ? '触发器节点只声明入口：定时/手动/子流程启动时由解释器跳过它，不会出现在步骤日志里。' : meta?.description || nodeDisplayDescription(node) || '该节点暂无描述。' }),
-      controlNote ? h('div', { class: 'fx-inspector-note', text: controlNote }) : null,
+      helpOpen
+        ? h(
+            'div',
+            { class: 'fx-help-popover', role: 'note', 'data-help-popover': '' },
+            h('div', { class: 'fx-help-desc', text: helpDescription || '该节点暂无说明。' }),
+            helpText ? h('div', { class: 'fx-help-text', text: helpText }) : null,
+          )
+        : null,
       h(
         'div',
         { class: 'fx-fields' },
@@ -1197,9 +1222,6 @@ function renderNodeInspector(node) {
             placeholder: nodeDisplayTitle(node),
           }),
         ),
-        node.type.startsWith('trigger.') && node.type !== 'trigger.manual'
-          ? h('div', { class: 'fx-inspector-note', text: '保存后 definition 会重新编译；flowx-schedule 收到变更事件后会用新 cron 重排定时器。' })
-          : null,
         fields,
       ),
       h(
@@ -1307,6 +1329,7 @@ function clearSelection() {
   if (state.selectedNodeId === null && state.selectedEdgeId === null) return
   state.selectedNodeId = null
   state.selectedEdgeId = null
+  state.helpNodeId = null
   updateSelectionClasses()
   drawEdges()
   renderSidebarOnly()
@@ -1323,6 +1346,7 @@ function selectNode(id) {
   if (state.selectedNodeId === id && state.selectedEdgeId === null) return
   state.selectedNodeId = id
   state.selectedEdgeId = null
+  state.helpNodeId = null
   updateSelectionClasses()
   drawEdges()
   renderSidebarOnly()
@@ -1331,6 +1355,7 @@ function selectNode(id) {
 function selectEdge(id) {
   state.selectedEdgeId = id
   state.selectedNodeId = null
+  state.helpNodeId = null
   updateSelectionClasses()
   drawEdges()
   renderSidebarOnly()
@@ -1530,8 +1555,11 @@ function addNode(type) {
   }
   const schema = trigger ? trigger.configSchema : nodeMeta.inputSchema
   const config = defaultConfigFromSchema(schema)
-  if (type === 'flow.loop' && config.items === undefined && config.count === undefined) {
+  if (type === 'flow.loop' && config.count === undefined) {
     config.count = 3
+  }
+  if (type === 'flow.foreach' && (config.items === undefined || config.items === '')) {
+    config.items = []
   }
   if (type === 'flow.if' && config.operator === undefined) config.operator = 'truthy'
   const node = {
@@ -1545,6 +1573,7 @@ function addNode(type) {
   state.draft.nodes.push(node)
   state.selectedNodeId = node.id
   state.selectedEdgeId = null
+  state.helpNodeId = null
   state.dirty = true
   renderEditor()
   showToast(`已添加「${node.title}」，可拖右侧端口连接下一步`)
@@ -1557,6 +1586,7 @@ function deleteSelectedNode() {
   state.draft.edges = state.draft.edges.filter((edge) => edge.from !== node.id && edge.to !== node.id)
   state.selectedNodeId = null
   state.selectedEdgeId = null
+  state.helpNodeId = null
   state.dirty = true
   renderEditor()
   showToast('已删除节点及相连的连线')
@@ -1567,6 +1597,7 @@ function deleteSelectedEdge() {
   if (!edge || !state.draft) return
   state.draft.edges = state.draft.edges.filter((item) => item.id !== edge.id)
   state.selectedEdgeId = null
+  state.helpNodeId = null
   state.dirty = true
   renderEditor()
   showToast('已删除连线')
@@ -1601,7 +1632,7 @@ function validateNewEdge(fromId, toId, fromPort) {
     if (otherTriggerTargets.some((target) => target !== toId)) {
       return '所有触发器的连线必须指向同一个第一个步骤节点'
     }
-    // 入口由触发器的目标决定；循环入口（loop 节点）本身会有 body 回边，
+    // 入口由触发器的目标决定；循环/迭代入口本身会有 body 回边，
     // 所以这里不要求目标没有步骤入边，交给服务端做完整的可达性校验。
     return null
   }
@@ -1614,17 +1645,18 @@ function validateNewEdge(fromId, toId, fromPort) {
     }
     return null
   }
-  if (from.type === 'flow.loop') {
-    if (fromPort !== 'body' && fromPort !== 'done') return '循环节点只能从「循环体」或「完成」端口连线'
-    if (fromPort === 'body' && toId === fromId) return '循环体分支不能指向循环节点自身'
+  if (isLoopNodeType(from.type)) {
+    const loopLabel = from.type === 'flow.foreach' ? '迭代' : '循环'
+    if (fromPort !== 'body' && fromPort !== 'done') return `${loopLabel}节点只能从「循环体」或「完成」端口连线`
+    if (fromPort === 'body' && toId === fromId) return `循环体分支不能指向${loopLabel}节点自身`
     if (outgoing.some((edge) => effectiveEdgePort(edge) === fromPort)) {
-      return `循环节点的「${fromPort === 'body' ? '循环体' : '完成'}」分支已经有连线了`
+      return `${loopLabel}节点的「${fromPort === 'body' ? '循环体' : '完成'}」分支已经有连线了`
     }
     return null
   }
   if (fromPort !== undefined) return '普通节点只有一个输出端口'
   if (outgoing.length > 0) {
-    return '普通节点只能有一个出边；需要分支请使用「条件判断」或「循环」节点'
+    return '普通节点只能有一个出边；需要分支请使用「条件判断」「迭代」或「循环」节点'
   }
   return null
 }
@@ -1644,6 +1676,7 @@ function createEdge(fromId, toId, fromPort) {
   state.draft.edges.push(edge)
   state.selectedEdgeId = edge.id
   state.selectedNodeId = null
+  state.helpNodeId = null
   state.dirty = true
   renderEditor()
   return true
@@ -1775,7 +1808,6 @@ async function createNewWorkflow() {
   const triggerType = state.triggerMeta.some((item) => item.type === 'trigger.manual') ? 'trigger.manual' : null
   const firstNode =
     state.nodeMeta.find((node) => node.name === 'bash') ||
-    state.nodeMeta.find((node) => node.name === 'log.print') ||
     state.nodeMeta[0]
   const nodes = []
   if (triggerType) {
@@ -2181,6 +2213,11 @@ async function onClick(event) {
     clearSelection()
     const search = rootEl.querySelector('[data-palette-search]')
     if (search) search.focus()
+  } else if (action === 'toggle-help') {
+    const id = state.selectedNodeId
+    if (!id) return
+    state.helpNodeId = state.helpNodeId === id ? null : id
+    renderSidebarOnly()
   } else if (action === 'zoom-in') {
     zoomBy(1.18)
   } else if (action === 'zoom-out') {

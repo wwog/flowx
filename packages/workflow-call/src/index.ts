@@ -35,7 +35,8 @@ export function apply(ctx: Context): void {
     defineNode({
       name: 'workflow.call',
       title: '调用工作流',
-      description: '调用另一个工作流并等待结果；跳过被调用工作流的触发器。',
+      description: '调用另一个工作流并等待结果。',
+      help: '同步调用 definitionId 指定的工作流，子工作流不会执行自己的触发器；input 会传给子工作流。返回 { runId, status, output }。崩溃恢复会重接同一个子 run；父 run 取消会取消等待中的子 run。',
       effect: 'idempotent',
       builtin: true,
       input: z.object({

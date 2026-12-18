@@ -1,94 +1,39 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { cpSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { apply as applyHttpLogNodes } from '../packages/node-http-log/src/index.ts'
+import { apply as applyNodeBash } from '../packages/node-bash/src/index.ts'
 import { createCoreHarness, makeTempDir } from './helpers.ts'
 
-function useHttpLogNodes(harness: ReturnType<typeof createCoreHarness>): void {
+function useBashNode(harness: ReturnType<typeof createCoreHarness>): void {
   harness.ctx.plugin({
-    name: 'test-node-http-log',
+    name: 'test-node-bash',
     inject: ['nodes'],
     apply(pluginCtx) {
-      applyHttpLogNodes(pluginCtx)
+      applyNodeBash(pluginCtx)
     },
   })
 }
 
-test('chengdu-weather example: graph with schedule trigger, http.fetch and log.print; manual run skips trigger and logs the weather', async (t) => {
-  const base = makeTempDir('weather-example-')
-  const harness = createCoreHarness(base, {
-    workflowDir: join(process.cwd(), 'examples/basic/workflows'),
-  })
-  t.after(() => harness.cleanup())
-  useHttpLogNodes(harness)
+test('chengdu-weather uses the system bash node: schedule trigger, curl command, and a manual run returns weather stdout', async (t) => {
+  const repo = process.cwd()
+  const sourcePath = join(repo, 'examples/basic/workflows/chengdu-weather.ts')
+  const source = readFileSync(sourcePath, 'utf8')
+  assert.match(source, /type:\s*'bash'/)
+  assert.doesNotMatch(source, /http\.fetch|log\.print|node-http-log/)
+  assert.match(source, /https:\/\/wttr\.in\/Chengdu\?format=3&lang=zh/)
+  assert.match(source, /trigger\.schedule/)
 
-  const record = harness.definitions.get('chengdu-weather')
-  assert.ok(record, 'the example weather workflow must be registered')
-  const definition = harness.definitions.load(record)
-  assert.deepEqual(definition.triggers, [
-    { id: 'schedule', type: 'schedule', config: { cron: '* * * * *', timezone: 'Asia/Shanghai' } },
-  ])
-  assert.deepEqual(
-    definition.graph?.nodes.map((node) => node.type),
-    ['trigger.schedule', 'http.fetch', 'log.print'],
-  )
-
-  const originalFetch = globalThis.fetch
-  const originalLog = console.log
-  const requests: Array<{ url: string; init: RequestInit | undefined }> = []
-  const logged: string[] = []
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    requests.push({ url: String(input), init })
-    return new Response('Chengdu: 🌦️  +5°C\n', {
-      status: 200,
-      headers: { 'content-type': 'text/plain; charset=utf-8' },
-    })
-  }) as typeof fetch
-  console.log = (...args: unknown[]) => {
-    logged.push(args.map(String).join(' '))
-  }
-  t.after(() => {
-    globalThis.fetch = originalFetch
-    console.log = originalLog
-  })
-
-  const { runId } = await harness.workflows.start(
-    'chengdu-weather',
-    {},
-    { trigger: { type: 'manual', source: 'test' } },
-  )
-  await harness.workflows.waitForIdle()
-  const view = await harness.workflows.get(runId)
-  assert.equal(view?.status, 'completed')
-  assert.deepEqual(view?.output, {
-    printed: true,
-    message: '成都天气：Chengdu: 🌦️  +5°C',
-  })
-  assert.deepEqual(logged, ['[flowx] 成都天气：Chengdu: 🌦️  +5°C'])
-  assert.equal(requests.length, 1)
-  const request = requests[0]!
-  assert.match(request.url, /^https:\/\/wttr\.in\/Chengdu\?format=3&lang=zh$/)
-  assert.equal((request.init?.headers as Record<string, string>)['user-agent'], 'flowx-weather-demo/0.1')
-  assert.ok(request.init?.signal instanceof AbortSignal)
-
-  // Trigger nodes are metadata only: no step for trigger.schedule appears.
-  const events = await harness.workflows.getEvents(runId)
-  assert.deepEqual(
-    events
-      .filter((event) => event.type === 'step/started')
-      .map((event) => event.data.node),
-    ['http.fetch', 'log.print'],
-  )
-})
-
-test('http.fetch parses JSON responses and templates can read nested json fields', async (t) => {
-  const workflows = join(makeTempDir('http-json-'), 'workflows')
-  mkdirSync(workflows, { recursive: true })
-  const server = createServer((_request, response) => {
-    response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
-    response.end(JSON.stringify({ city: 'Chengdu', current: { temperature_2m: 5.3 } }))
+  // Run the real workflow definition with only the wttr.in URL swapped for a
+  // local HTTP server so the remote weather service is not involved.
+  let requests = 0
+  const seenHeaders: Array<Record<string, string | string[] | undefined>> = []
+  const server = createServer((request, response) => {
+    requests += 1
+    seenHeaders.push(request.headers)
+    response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
+    response.end('Chengdu: 🌦️  +5°C\n')
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
   t.after(async () => {
@@ -98,44 +43,64 @@ test('http.fetch parses JSON responses and templates can read nested json fields
   })
   const address = server.address()
   assert.ok(address && typeof address === 'object')
-  const url = `http://127.0.0.1:${address.port}/weather`
+  const localUrl = `http://127.0.0.1:${address.port}/weather`
+
+  const workflows = join(makeTempDir('weather-example-'), 'workflows')
+  cpSync(join(repo, 'examples/basic/workflows'), workflows, { recursive: true })
   writeFileSync(
-    join(workflows, 'json-weather.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'json-weather',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'weather', type: 'http.fetch', config: { url: ${JSON.stringify(url)} } },
-      { id: 'log', type: 'log.print', config: { message: '{{weather.json.city}} {{weather.json.current.temperature_2m}}' } },
-    ],
-    edges: [
-      { id: 'e1', from: 'manual', to: 'weather' },
-      { id: 'e2', from: 'weather', to: 'log' },
-    ],
-  },
-})
-`,
+    join(workflows, 'chengdu-weather.ts'),
+    source.replace('https://wttr.in/Chengdu?format=3&lang=zh', localUrl),
   )
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows })
   t.after(() => harness.cleanup())
-  useHttpLogNodes(harness)
-  const originalLog = console.log
-  console.log = () => undefined
-  t.after(() => {
-    console.log = originalLog
-  })
-  const { runId } = await harness.workflows.start('json-weather', {})
+  useBashNode(harness)
+
+  const record = harness.definitions.get('chengdu-weather')
+  assert.ok(record, 'the weather workflow must be registered')
+  const definition = harness.definitions.load(record)
+  assert.deepEqual(definition.triggers, [
+    { id: 'schedule', type: 'schedule', config: { cron: '* * * * *', timezone: 'Asia/Shanghai' } },
+  ])
+  assert.deepEqual(
+    definition.graph?.nodes.map((node) => node.type),
+    ['trigger.schedule', 'bash'],
+  )
+
+  const { runId } = await harness.workflows.start(
+    'chengdu-weather',
+    {},
+    { trigger: { type: 'manual', source: 'test' } },
+  )
   await harness.workflows.waitForIdle()
   const view = await harness.workflows.get(runId)
   assert.equal(view?.status, 'completed')
-  assert.deepEqual(view?.output, { printed: true, message: 'Chengdu 5.3' })
-  const events = await harness.workflows.getEvents(runId)
-  const fetchEvent = events.find((event) => event.type === 'step/completed' && event.data.node === 'http.fetch')
-  const output = fetchEvent?.data.output as { status: number; ok: boolean; json: { city: string }; contentType: string }
-  assert.equal(output.status, 200)
+  const output = view?.output as {
+    command: string
+    exitCode: number
+    signal: string | null
+    stdout: string
+    stderr: string
+    ok: boolean
+    durationMs: number
+  }
+  assert.equal(output.exitCode, 0)
   assert.equal(output.ok, true)
-  assert.equal(output.json.city, 'Chengdu')
-  assert.match(output.contentType, /application\/json/)
+  assert.equal(output.signal, null)
+  assert.equal(output.stdout, 'Chengdu: 🌦️  +5°C\n')
+  assert.equal(output.stderr, '')
+  assert.equal(
+    output.command,
+    `curl -fsS --max-time 15 -A "flowx-weather-demo/0.1" "${localUrl}"`,
+  )
+  assert.equal(requests, 1)
+  assert.equal(seenHeaders[0]?.['user-agent'], 'flowx-weather-demo/0.1')
+
+  // Trigger nodes are metadata only: no step for trigger.schedule appears.
+  const events = await harness.workflows.getEvents(runId)
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'step/started')
+      .map((event) => event.data.node),
+    ['bash'],
+  )
 })

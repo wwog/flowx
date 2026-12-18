@@ -28,11 +28,6 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   t.after(async () => {
     await th.host.stop()
   })
-  const originalLog = console.log
-  console.log = () => undefined
-  t.after(() => {
-    console.log = originalLog
-  })
 
   const workflowsResponse = await th.url('/api/workflows')
   assert.equal(workflowsResponse.status, 200)
@@ -46,7 +41,7 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   }
   const weather = workflowsBody.workflows.find((item) => item.id === 'chengdu-weather')!
   assert.ok(weather.graph)
-  assert.equal(weather.graph.nodes.length, 3)
+  assert.deepEqual(weather.graph.nodes.map((node) => node.type), ['trigger.schedule', 'bash'])
   assert.deepEqual(weather.triggers, [{ type: 'schedule', id: 'schedule', config: { cron: '* * * * *', timezone: 'Asia/Shanghai' } }])
   const hello = workflowsBody.workflows.find((item) => item.id === 'hello')!
   assert.equal(hello.graph, null)
@@ -57,26 +52,19 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
     nodes: Array<{
       name: string
       title: string
+      description: string
+      help: string
       builtin: boolean
       plugin: string
       inputSchema: Record<string, unknown> | null
     }>
     triggers: Array<{ type: string; builtin: boolean; plugin: string; configSchema: Record<string, unknown> | null }>
   }
-  const fetchMeta = nodesBody.nodes.find((node) => node.name === 'http.fetch')!
-  assert.ok(fetchMeta)
-  assert.equal(fetchMeta.title, 'HTTP 请求')
-  assert.equal(fetchMeta.builtin, true)
-  assert.equal(fetchMeta.plugin, 'flowx-node-http-log')
-  const fetchSchema = fetchMeta.inputSchema as { properties?: Record<string, { type?: string }> }
-  assert.equal(fetchSchema.properties?.url?.type, 'string')
-  const logMeta = nodesBody.nodes.find((node) => node.name === 'log.print')!
-  assert.equal(logMeta.builtin, true)
-  assert.equal(logMeta.plugin, 'flowx-node-http-log')
   for (const [name, plugin] of [
     ['bash', 'flowx-node-bash'],
     ['flow.if', 'flowx-node-flow'],
     ['flow.loop', 'flowx-node-flow'],
+    ['flow.foreach', 'flowx-node-flow'],
     ['human.confirm', 'flowx-node-human'],
     ['workflow.call', 'flowx-workflow-call'],
   ] as const) {
@@ -86,6 +74,24 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
     assert.equal(meta.plugin, plugin, `${name} plugin`)
   }
   assert.equal(nodesBody.nodes.some((node) => node.name.startsWith('demo.')), false)
+  assert.equal(nodesBody.nodes.some((node) => node.name === 'http.fetch'), false)
+  assert.equal(nodesBody.nodes.some((node) => node.name === 'log.print'), false)
+  const loopMeta = nodesBody.nodes.find((node) => node.name === 'flow.loop')!
+  const foreachMeta = nodesBody.nodes.find((node) => node.name === 'flow.foreach')!
+  assert.match(loopMeta.description, /count/)
+  assert.doesNotMatch(loopMeta.description, /items/)
+  assert.match(foreachMeta.description, /items/)
+  assert.match(foreachMeta.help, /loop\.item/)
+  assert.ok(loopMeta.help.length > 20)
+  const loopSchema = loopMeta.inputSchema as {
+    properties?: Record<string, { anyOf?: unknown[] }>
+  }
+  assert.ok(Array.isArray(loopSchema.properties?.count?.anyOf), 'count schema should accept number or template string')
+  assert.equal(loopSchema.properties?.items, undefined)
+  assert.equal(
+    (foreachMeta.inputSchema as { properties?: Record<string, unknown> } | null)?.properties?.count,
+    undefined,
+  )
   assert.deepEqual(
     nodesBody.triggers.map((trigger) => [trigger.type, trigger.builtin, trigger.plugin]),
     [
@@ -97,8 +103,8 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   const graph = {
     nodes: [
       { id: 'manual', type: 'trigger.manual', title: '手动触发', config: {}, position: { x: 20, y: 10 } },
-      { id: 'fetch', type: 'http.fetch', title: '取文本', config: { url: weatherUrl }, position: { x: 260, y: 10 } },
-      { id: 'log', type: 'log.print', title: '打印', config: { message: 'saved says {{fetch.text}}' }, position: { x: 500, y: 10 } },
+      { id: 'fetch', type: 'bash', title: '取文本', config: { command: `curl -fsS ${weatherUrl}` }, position: { x: 260, y: 10 } },
+      { id: 'log', type: 'bash', title: '打印', config: { command: 'echo "saved says {{fetch.stdout}}"' }, position: { x: 500, y: 10 } },
     ],
     edges: [
       { id: 'e1', from: 'manual', to: 'fetch' },
@@ -127,7 +133,7 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   assert.equal((await th.url('/api/workflows/no-such-workflow')).status, 404)
 
   // Manual run of the freshly saved graph goes through the normal API and
-  // returns the log.print output; nothing invokes a trigger.
+  // returns the bash output; nothing invokes a trigger.
   const start = await th.url('/api/runs', {
     method: 'POST',
     body: { definitionId: 'saved-weather', input: {} },
@@ -137,7 +143,10 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   await th.host.ctx.workflows.waitForIdle()
   const run = await th.host.ctx.workflows.get(runId)
   assert.equal(run?.status, 'completed')
-  assert.deepEqual(run?.output, { printed: true, message: 'saved says hello-weather' })
+  const output = run?.output as { exitCode?: number; stdout?: string; ok?: boolean }
+  assert.equal(output.exitCode, 0)
+  assert.equal(output.ok, true)
+  assert.equal(output.stdout, 'saved says hello-weather\n')
   assert.deepEqual(run?.trigger, { type: 'manual', source: 'http' })
 
   // Invalid graph -> 400 INVALID_GRAPH, previous source/revision untouched.
@@ -149,7 +158,7 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
       title: 'Broken branch',
       nodes: [
         ...graph.nodes,
-        { id: 'other', type: 'log.print', config: { message: 'other' } },
+        { id: 'other', type: 'bash', config: { command: 'echo other' } },
       ],
       edges: [
         ...graph.edges,

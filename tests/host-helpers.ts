@@ -16,7 +16,6 @@ export const BASE_ENABLED = [
   'flowx-workflow-call',
   'flowx-node-bash',
   'flowx-node-flow',
-  'flowx-node-http-log',
   'flowx-node-human',
   'trigger-webhook',
 ]
@@ -24,6 +23,8 @@ export const BASE_ENABLED = [
 export interface ExampleHostOptions {
   plugins?: Record<string, unknown>
   enabledPlugins?: string[]
+  /** Extra plugin folders appended after the product plugins (test fixtures). */
+  pluginDirs?: string[]
   dataDir?: string
   title?: string
   workflowDir?: string
@@ -62,7 +63,7 @@ export async function startExampleHost(options: ExampleHostOptions = {}): Promis
       title: options.title ?? 'flowx test',
       dataDir,
       workflowsDir: options.workflowDir ?? join(repo, 'examples/basic/workflows'),
-      pluginDirs: [join(repo, 'plugins')],
+      pluginDirs: [join(repo, 'plugins'), ...(options.pluginDirs ?? [])],
       enabledPlugins: options.enabledPlugins ?? BASE_ENABLED,
       plugins: options.plugins ?? {},
       listen: { host: '127.0.0.1', port: 0 },

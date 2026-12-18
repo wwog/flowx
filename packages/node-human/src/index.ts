@@ -15,7 +15,8 @@ export function apply(ctx: Context): void {
     defineNode({
       name: 'human.confirm',
       title: '人工确认',
-      description: '挂起运行并等待外部 resume 提交 boolean 应答；适用于审批、确认后再继续的流程。',
+      description: '挂起运行，等待人工确认后继续。',
+      help: '调用 exec.suspend({ question }) 挂起当前步骤；外部通过 UI 或 API resume 提交 boolean 后继续。effect=external，适用于审批/确认；崩溃恢复会保留等待。',
       effect: 'external',
       builtin: true,
       input: z.object({

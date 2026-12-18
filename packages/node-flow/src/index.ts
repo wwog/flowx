@@ -1,6 +1,7 @@
 import type { Context } from '@flowx/kernel'
 import {
   CONDITION_NODE_TYPE,
+  FOREACH_NODE_TYPE,
   FlowxError,
   LOOP_NODE_TYPE,
   defineNode,
@@ -114,29 +115,30 @@ function evaluate(input: {
 }
 
 /**
- * Official control-flow nodes.
+ * System control-flow nodes.
  *
  * `flow.if` is a normal step node: it evaluates a boolean condition and the
- * graph interpreter follows its "true" or "false" edge.  `flow.loop` is a
- * graph-interpreter control node (body/done edges); calling it directly from
- * a TS workflow is rejected because TS already has for/while.
+ * graph interpreter follows its "true"/"false" edge.  `flow.loop` (count) and
+ * `flow.foreach` (array items) are graph-interpreter control nodes using
+ * body/done edges; calling them directly from a TS workflow is rejected
+ * because TS already has for/while loops.
  */
 export function apply(ctx: Context): void {
   ctx.nodes.register(
     defineNode({
       name: CONDITION_NODE_TYPE,
       title: '条件判断',
-      description:
-        '计算条件并走 true/false 分支；left/right 支持 {{node.path}} 模板。operator 支持 truthy/falsy/eq/ne/gt/gte/lt/lte/contains。',
+      description: '按条件走「是 / 否」两个分支。',
+      help: '比较 left 与 right，operator 支持 truthy/falsy/eq/ne/gt/gte/lt/lte/contains。left/right 可填 {{node.path}} 模板或 JSON 字面量。从节点右侧的「是 / 否」端口连线；没有连线的分支会结束工作流。',
       effect: 'pure',
       builtin: true,
       input: z.object({
-        left: z.unknown().optional().describe('左值，支持 {{nodeId.path}} 模板或字面量'),
+        left: z.unknown().optional().describe('左值（支持 {{node.path}} 或字面量）'),
         operator: z
           .enum(OPERATORS)
           .default('truthy')
-          .describe('比较运算：truthy/falsy/eq/ne/gt/gte/lt/lte/contains'),
-        right: z.unknown().optional().describe('右值，支持模板或字面量；truthy/falsy 不需要'),
+          .describe('比较运算'),
+        right: z.unknown().optional().describe('右值（支持模板或字面量）'),
       }),
       output: z.object({ result: z.boolean() }),
       execute(input) {
@@ -149,26 +151,58 @@ export function apply(ctx: Context): void {
     defineNode({
       name: LOOP_NODE_TYPE,
       title: '循环',
-      description:
-        '图形工作流循环：按 items 数组遍历或固定 count 次数重复执行 body 分支（每条路径最终回到本节点），完成后走 done 分支。body 内可用 {{loop.index}} / {{loop.item}}。',
+      description: '按 count 次数重复执行 body 分支。',
+      help: '重复执行 body 分支 count 次，然后走 done 分支。count 可填数字，也可填 {{node.path}} 变量模板（解析后为非负整数；默认 1）。body 路径的最后要连回本节点；body 内可用 {{loop.index}} / {{loop.results}}，完成后可用 {{节点id.count}} / {{节点id.results}}。maxIterations 是安全上限（默认 1000）。',
       effect: 'pure',
       builtin: true,
       input: z.object({
-        items: z.array(z.unknown()).optional().describe('要遍历的数组；可写 {{node.path}} 模板或 JSON 数组'),
-        count: z.number().int().min(0).optional().describe('固定循环次数；items 优先；都不填时默认 1 次'),
+        count: z
+          .union([z.number().int().min(0), z.string().min(1)])
+          .optional()
+          .describe('循环次数：数字或 {{node.path}} 变量模板；默认 1'),
         maxIterations: z
           .number()
           .int()
           .min(1)
           .max(100000)
           .optional()
-          .describe('安全上限，默认 1000；count/items 超过则报错'),
+          .describe('安全上限，默认 1000'),
       }),
       output: z.object({ results: z.array(z.unknown()), count: z.number() }),
       execute() {
         throw new FlowxError(
           'GRAPH_ONLY_NODE',
           'flow.loop 是图形工作流控制节点，只能在 defineGraphWorkflow 的 graph 中使用；TS 工作流请直接写 for / while',
+        )
+      },
+    }),
+  )
+
+  ctx.nodes.register(
+    defineNode({
+      name: FOREACH_NODE_TYPE,
+      title: '迭代',
+      description: '遍历 items 数组，每个元素执行一次 body 分支。',
+      help: '遍历 items 数组，每个元素执行一次 body 分支，然后走 done 分支。items 可填 JSON 数组，也可填 {{node.path}} 变量模板。body 路径的最后要连回本节点；body 内可用 {{loop.index}} / {{loop.item}} / {{loop.results}}，完成后可用 {{节点id.count}} / {{节点id.results}}。maxIterations 是安全上限（默认 1000）。',
+      effect: 'pure',
+      builtin: true,
+      input: z.object({
+        items: z
+          .union([z.array(z.unknown()), z.string().min(1)])
+          .describe('要遍历的数组：JSON 数组或 {{node.path}} 变量模板'),
+        maxIterations: z
+          .number()
+          .int()
+          .min(1)
+          .max(100000)
+          .optional()
+          .describe('安全上限，默认 1000'),
+      }),
+      output: z.object({ results: z.array(z.unknown()), count: z.number() }),
+      execute() {
+        throw new FlowxError(
+          'GRAPH_ONLY_NODE',
+          'flow.foreach 是图形工作流控制节点，只能在 defineGraphWorkflow 的 graph 中使用；TS 工作流请直接写 for / while',
         )
       },
     }),

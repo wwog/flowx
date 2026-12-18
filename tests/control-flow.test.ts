@@ -154,17 +154,69 @@ export default defineGraphWorkflow({
   )
 })
 
-test('flow.loop with items iterates an input array and collects body results', async (t) => {
-  const workflows = workflowDir('loop-items-')
+test('flow.loop count can come from a {{...}} variable and rejects non-integer values', async (t) => {
+  const workflows = workflowDir('loop-count-var-')
   writeFileSync(
-    join(workflows, 'loop-items.ts'),
+    join(workflows, 'loop-count-var.ts'),
     `import { defineGraphWorkflow } from '@flowx/sdk'
 export default defineGraphWorkflow({
-  id: 'loop-items',
+  id: 'loop-count-var',
   graph: {
     nodes: [
       { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'repeat', type: 'flow.loop', config: { items: '{{input.items}}' } },
+      { id: 'repeat', type: 'flow.loop', config: { count: '{{input.times}}' } },
+      { id: 'body', type: 'echo', config: { text: 'n={{loop.index}}' } },
+      { id: 'after', type: 'echo', config: { text: 'total={{repeat.count}}' } },
+    ],
+    edges: [
+      { id: 'e0', from: 'manual', to: 'repeat' },
+      { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
+      { id: 'e2', from: 'body', to: 'repeat' },
+      { id: 'e3', from: 'repeat', to: 'after', fromPort: 'done' },
+    ],
+  },
+})
+`,
+  )
+  const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
+  t.after(() => harness.cleanup())
+  installFlowNodes(harness)
+
+  const numeric = await harness.workflows.start('loop-count-var', { times: 2 })
+  await harness.workflows.waitForIdle()
+  assert.deepEqual((await harness.workflows.get(numeric.runId))?.output, { text: 'total=2' })
+
+  const numericString = await harness.workflows.start('loop-count-var', { times: '3' })
+  await harness.workflows.waitForIdle()
+  const stringView = await harness.workflows.get(numericString.runId)
+  assert.equal(stringView?.status, 'completed')
+  assert.deepEqual(stringView?.output, { text: 'total=3' })
+  assert.deepEqual(
+    (await harness.workflows.getEvents(numericString.runId))
+      .filter((event) => event.type === 'step/started' && event.data.node === 'echo')
+      .map((event) => (event.data.input as { text: string }).text),
+    ['n=0', 'n=1', 'n=2', 'total=3'],
+  )
+
+  const invalid = await harness.workflows.start('loop-count-var', { times: 2.5 })
+  await harness.workflows.waitForIdle()
+  const invalidView = await harness.workflows.get(invalid.runId)
+  assert.equal(invalidView?.status, 'failed')
+  assert.equal(invalidView?.error?.code, 'GRAPH_CONFIG_ERROR')
+  assert.match(invalidView?.error?.message ?? '', /count must be a non-negative integer/)
+})
+
+test('flow.foreach with items iterates an input array and collects body results', async (t) => {
+  const workflows = workflowDir('foreach-items-')
+  writeFileSync(
+    join(workflows, 'foreach-items.ts'),
+    `import { defineGraphWorkflow } from '@flowx/sdk'
+export default defineGraphWorkflow({
+  id: 'foreach-items',
+  graph: {
+    nodes: [
+      { id: 'manual', type: 'trigger.manual', config: {} },
+      { id: 'repeat', type: 'flow.foreach', config: { items: '{{input.items}}' } },
       { id: 'body', type: 'echo', config: { text: 'item={{loop.item}}@{{loop.index}}' } },
       { id: 'after', type: 'echo', config: { text: 'count={{repeat.count}};first={{repeat.results.0.text}};second={{repeat.results.1.text}}' } },
     ],
@@ -182,7 +234,7 @@ export default defineGraphWorkflow({
   t.after(() => harness.cleanup())
   installFlowNodes(harness)
 
-  const { runId } = await harness.workflows.start('loop-items', { items: ['a', 'b'] })
+  const { runId } = await harness.workflows.start('foreach-items', { items: ['a', 'b'] })
   await harness.workflows.waitForIdle()
   const view = await harness.workflows.get(runId)
   assert.equal(view?.status, 'completed')
@@ -200,14 +252,14 @@ export default defineGraphWorkflow({
 
   // An empty array skips the body and goes straight to done.
   writeFileSync(
-    join(workflows, 'loop-empty.ts'),
+    join(workflows, 'foreach-empty.ts'),
     `import { defineGraphWorkflow } from '@flowx/sdk'
 export default defineGraphWorkflow({
-  id: 'loop-empty',
+  id: 'foreach-empty',
   graph: {
     nodes: [
       { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'repeat', type: 'flow.loop', config: { items: '{{input.items}}' } },
+      { id: 'repeat', type: 'flow.foreach', config: { items: '{{input.items}}' } },
       { id: 'body', type: 'echo', config: { text: 'item={{loop.item}}' } },
       { id: 'after', type: 'echo', config: { text: 'empty count={{repeat.count}}' } },
     ],
@@ -225,7 +277,7 @@ export default defineGraphWorkflow({
     harness.definitions.registerDirectory(workflows),
     [],
   )
-  const empty = await harness.workflows.start('loop-empty', { items: [] })
+  const empty = await harness.workflows.start('foreach-empty', { items: [] })
   await harness.workflows.waitForIdle()
   const emptyView = await harness.workflows.get(empty.runId)
   assert.equal(emptyView?.status, 'completed')
@@ -303,7 +355,7 @@ test('saving a flow.if/flow.loop graph via API round-trips fromPort edges and th
       title: 'Saved control flow',
       nodes: [
         { id: 'manual', type: 'trigger.manual', config: {}, position: { x: 10, y: 20 } },
-        { id: 'repeat', type: 'flow.loop', config: { count: 2 }, position: { x: 200, y: 20 } },
+        { id: 'repeat', type: 'flow.loop', config: { count: '{{input.times}}' }, position: { x: 200, y: 20 } },
         { id: 'body', type: 'bash', config: { command: 'echo "n={{loop.index}}"' }, position: { x: 400, y: 10 } },
         { id: 'check', type: 'flow.if', config: { left: '{{repeat.count}}', operator: 'eq', right: 2 }, position: { x: 400, y: 160 } },
         { id: 'ok', type: 'bash', config: { command: 'echo ok' }, position: { x: 600, y: 120 } },
@@ -343,7 +395,7 @@ test('saving a flow.if/flow.loop graph via API round-trips fromPort edges and th
 
   const start = await th.url('/api/runs', {
     method: 'POST',
-    body: { definitionId: 'saved-control', input: {} },
+    body: { definitionId: 'saved-control', input: { times: 2 } },
   })
   assert.equal(start.status, 200, await start.clone().text())
   const runId = ((await start.json()) as { runId: string }).runId

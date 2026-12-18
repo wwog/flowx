@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
 import { makeTempDir, sleep } from './helpers.ts'
 
-test('host.stop during an in-flight idempotent http.fetch leaves the run recoverable and does not hit the closed store', async (t) => {
+test('host.stop during an in-flight idempotent node leaves the run recoverable and does not hit the closed store', async (t) => {
   let requests = 0
   const held: ServerResponse[] = []
   const server = createServer((_request, response) => {
@@ -39,7 +39,7 @@ export default defineGraphWorkflow({
   graph: {
     nodes: [
       { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'fetch', type: 'http.fetch', config: { url: ${JSON.stringify(url)}, timeoutMs: 5000 } },
+      { id: 'fetch', type: 'test.fetch', config: { url: ${JSON.stringify(url)}, timeoutMs: 5000 } },
     ],
     edges: [{ id: 'e1', from: 'manual', to: 'fetch' }],
   },
@@ -47,7 +47,9 @@ export default defineGraphWorkflow({
 `,
   )
 
-  const first = await startExampleHost({ workflowDir, enabledPlugins: BASE_ENABLED })
+  const fixturePluginDirs = [join(process.cwd(), 'tests/fixtures/plugins')]
+  const enabled = [...BASE_ENABLED, 'zz-test-nodes']
+  const first = await startExampleHost({ workflowDir, enabledPlugins: enabled, pluginDirs: fixturePluginDirs })
   let second: Awaited<ReturnType<typeof startExampleHost>> | undefined
   t.after(async () => {
     await second?.host.stop()
@@ -81,13 +83,14 @@ export default defineGraphWorkflow({
   second = await startExampleHost({
     workflowDir,
     dataDir: first.dataDir,
-    enabledPlugins: BASE_ENABLED,
+    enabledPlugins: enabled,
+    pluginDirs: fixturePluginDirs,
   })
   await second.host.ctx.workflows.waitForIdle()
   const run = await second.host.ctx.workflows.get(runId)
   assert.equal(run?.status, 'completed')
   assert.equal((run?.output as { text?: string } | undefined)?.text, 'after-restart')
-  assert.equal(requests, 2, 'recovery retried the fetch exactly once')
+  assert.equal(requests, 2, 'recovery retried the idempotent fixture fetch exactly once')
   const events = await second.host.ctx.workflows.getEvents(runId)
   assert.deepEqual(
     events.map((event) => [event.type, event.data.attempt]),

@@ -8,7 +8,7 @@ import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
 import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
 import { makeTempDir } from './helpers.ts'
 
-test('host recovery runs after late-ordered node plugins are registered: http.fetch auto-retries and workflow.call re-attaches', async (t) => {
+test('host recovery runs after late-ordered node plugins are registered: idempotent fixture node auto-retries and workflow.call re-attaches', async (t) => {
   let requests = 0
   const server = createServer((_request, response) => {
     requests += 1
@@ -58,7 +58,7 @@ export default defineGraphWorkflow({
   graph: {
     nodes: [
       { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'fetch', type: 'http.fetch', config: { url: ${JSON.stringify(url)} } },
+      { id: 'fetch', type: 'test.fetch', config: { url: ${JSON.stringify(url)} } },
     ],
     edges: [{ id: 'e1', from: 'manual', to: 'fetch' }],
   },
@@ -66,7 +66,9 @@ export default defineGraphWorkflow({
 `,
   )
 
-  const first = await startExampleHost({ workflowDir, enabledPlugins: BASE_ENABLED })
+  const fixturePluginDirs = [join(process.cwd(), 'tests/fixtures/plugins')]
+  const enabled = [...BASE_ENABLED, 'zz-test-nodes']
+  const first = await startExampleHost({ workflowDir, enabledPlugins: enabled, pluginDirs: fixturePluginDirs })
   let second: Awaited<ReturnType<typeof startExampleHost>> | undefined
   t.after(async () => {
     await second?.host.stop()
@@ -87,7 +89,7 @@ export default defineGraphWorkflow({
       type: 'step/started',
       data: {
         callIndex: 1,
-        node: 'http.fetch',
+        node: 'test.fetch',
         effect: 'idempotent',
         input: fetchNodeInput,
         inputHash: sha256(canonicalJson(fetchNodeInput)),
@@ -139,13 +141,13 @@ export default defineGraphWorkflow({
   ])
   await first.host.stop()
 
-  second = await startExampleHost({ workflowDir, dataDir: first.dataDir, enabledPlugins: BASE_ENABLED })
+  second = await startExampleHost({ workflowDir, dataDir: first.dataDir, enabledPlugins: enabled, pluginDirs: fixturePluginDirs })
   await second.host.ctx.workflows.waitForIdle()
 
   const fetchRun = await second.host.ctx.workflows.get(fetchRunId)
   assert.equal(fetchRun?.status, 'completed')
   assert.equal((fetchRun?.output as { text?: string } | undefined)?.text, 'recovered-weather')
-  assert.equal(requests, 1, 'http.fetch retried exactly once after recovery')
+  assert.equal(requests, 1, 'test.fetch retried exactly once after recovery')
   const fetchEvents = await second.host.ctx.workflows.getEvents(fetchRunId)
   assert.deepEqual(
     fetchEvents.map((event) => [event.type, event.data.attempt]),

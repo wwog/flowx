@@ -1,0 +1,6 @@
+{
+  "name": "zz-test-nodes",
+  "version": "0.1.0",
+  "description": "Test-only fixture node plugin (not shipped, not enabled by the root config)",
+  "entry": "./src/index.ts"
+}

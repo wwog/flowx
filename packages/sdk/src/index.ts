@@ -76,6 +76,8 @@ export interface NodeDefinition<Input = unknown, Output = unknown> {
   name: string
   title?: string
   description?: string
+  /** Longer usage notes shown behind the unified "?" help affordance. */
+  help?: string
   effect: NodeEffect
   /** True for nodes shipped as part of the flowx distribution. */
   builtin?: boolean
@@ -172,6 +174,8 @@ export interface WorkflowGraph {
 export const CONDITION_NODE_TYPE = 'flow.if'
 /** Official loop node type; executed by the graph interpreter via body/done. */
 export const LOOP_NODE_TYPE = 'flow.loop'
+/** Official array iteration node type; executed by the graph interpreter via body/done. */
+export const FOREACH_NODE_TYPE = 'flow.foreach'
 export const CONDITION_PORTS = ['true', 'false'] as const
 export const LOOP_PORTS = ['body', 'done'] as const
 
@@ -246,9 +250,9 @@ export interface GraphAnalysis {
  *   workflow).  Multiple incoming edges (merges) are allowed.
  * - flow.if nodes have up to two outgoing edges selected by fromPort
  *   "true"/"false" (missing fromPort means "true").
- * - flow.loop nodes have a required "body" edge and an optional "done" edge.
- *   Body edges back to the loop node are normal; other cycles are allowed and
- *   guarded at runtime by a step budget.
+ * - flow.loop (count) and flow.foreach (items) nodes have a required "body"
+ *   edge and an optional "done" edge.  Body edges back to the node are normal;
+ *   other cycles are allowed and guarded at runtime by a step budget.
  * - Every step node must be reachable from the entry; trigger targets must be
  *   step nodes, and trigger nodes cannot have incoming edges.
  */
@@ -321,15 +325,16 @@ export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
       if (port !== 'true' && port !== 'false') {
         invalid(`condition node "${from!.id}" can only use fromPort "true" or "false"`)
       }
-    } else if (from!.type === LOOP_NODE_TYPE) {
+    } else if (from!.type === LOOP_NODE_TYPE || from!.type === FOREACH_NODE_TYPE) {
+      const label = from!.type === FOREACH_NODE_TYPE ? 'iteration' : 'loop'
       if (port === undefined) {
-        invalid(`loop node "${from!.id}" edges need fromPort "body" or "done"`)
+        invalid(`${label} node "${from!.id}" edges need fromPort "body" or "done"`)
       }
       if (port !== 'body' && port !== 'done') {
-        invalid(`loop node "${from!.id}" can only use fromPort "body" or "done"`)
+        invalid(`${label} node "${from!.id}" can only use fromPort "body" or "done"`)
       }
       if (port === 'body' && to!.id === from!.id) {
-        invalid(`loop node "${from!.id}" cannot use itself as its body`)
+        invalid(`${label} node "${from!.id}" cannot use itself as its body`)
       }
     } else {
       if (port !== undefined) {
@@ -337,11 +342,15 @@ export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
       }
       if ((outgoing.get(from!.id)?.length ?? 0) > 0) {
         invalid(
-          `node "${from!.id}" has more than one outgoing edge; only flow.if / flow.loop nodes can branch`,
+          `node "${from!.id}" has more than one outgoing edge; only flow.if / flow.loop / flow.foreach nodes can branch`,
         )
       }
     }
-    if (from!.type === CONDITION_NODE_TYPE || from!.type === LOOP_NODE_TYPE) {
+    if (
+      from!.type === CONDITION_NODE_TYPE ||
+      from!.type === LOOP_NODE_TYPE ||
+      from!.type === FOREACH_NODE_TYPE
+    ) {
       const portKey = `${from!.id}:${port}`
       if (usedPorts.has(portKey)) {
         invalid(`node "${from!.id}" has more than one "${port}" edge`)
@@ -355,9 +364,10 @@ export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
   const steps = graph.nodes.filter((node) => !isTriggerNodeType(node.type))
   if (steps.length === 0) invalid('graph has no step node')
   for (const step of steps) {
-    if (step.type === LOOP_NODE_TYPE) {
+    if (step.type === LOOP_NODE_TYPE || step.type === FOREACH_NODE_TYPE) {
       const hasBody = (outgoing.get(step.id) ?? []).some((edge) => edge.fromPort === 'body')
-      if (!hasBody) invalid(`loop node "${step.id}" needs a "body" edge`)
+      const label = step.type === FOREACH_NODE_TYPE ? 'iteration' : 'loop'
+      if (!hasBody) invalid(`${label} node "${step.id}" needs a "body" edge`)
     }
   }
 
@@ -473,6 +483,17 @@ function loopVariables(frame: LoopFrame): Record<string, unknown> {
   }
 }
 
+function parseLoopCount(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value >= 0 ? value : undefined
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim())
+    return Number.isSafeInteger(parsed) ? parsed : undefined
+  }
+  return undefined
+}
+
 /**
  * Run a workflow graph.
  *
@@ -483,13 +504,18 @@ function loopVariables(frame: LoopFrame): Record<string, unknown> {
  *
  * - flow.if: executes like a normal node (its plugin returns `{ result }`);
  *   the interpreter follows the "true"/"false" edge.
- * - flow.loop: handled by the interpreter.  It resolves its config on first
- *   entry (items array or fixed count, default 1), runs the "body" edge for
- *   each iteration (expecting the body path to return to the loop node), and
- *   then follows the "done" edge with `{ results, count }` stored under the
- *   loop node id and as `prev`.  Cycles that do not use flow.loop are allowed
- *   too (for example a flow.if edge jumping back); a step budget protects
- *   against runaway graphs.
+ * - flow.loop: handled by the interpreter.  It resolves `count` on first entry
+ *   (number or `{{...}}` variable, default 1), runs the "body" edge count
+ *   times and then follows the "done" edge with `{ results, count }` stored
+ *   under the loop node id and as `prev`.
+ * - flow.foreach: handled by the interpreter.  It resolves `items` (JSON array
+ *   or `{{...}}` variable) on first entry and runs the "body" edge once per
+ *   item, then follows the "done" edge with the same `{ results, count }`
+ *   result.  Every body path must return to the loop/iteration node.
+ *
+ * Cycles that do not use flow.loop / flow.foreach are allowed too (for
+ * example a flow.if edge jumping back); a step budget protects against
+ * runaway graphs.
  *
  * Missing branch edges end the workflow with the last step result as output.
  */
@@ -535,29 +561,40 @@ export async function runWorkflowGraph(
       throw new FlowxError('INVALID_GRAPH', `graph execution reached trigger node "${node.id}"`)
     }
 
-    if (node.type === LOOP_NODE_TYPE) {
+    if (node.type === LOOP_NODE_TYPE || node.type === FOREACH_NODE_TYPE) {
       let frame = loopFrames.get(node.id)
       if (!frame) {
         const config = resolveGraphTemplate(node.config ?? {}, scope) as Record<string, unknown>
+        const isForEach = node.type === FOREACH_NODE_TYPE
+        const label = isForEach ? 'iteration' : 'loop'
         const rawLimit = config.maxIterations
         let maxIterations = DEFAULT_LOOP_LIMIT
         if (rawLimit !== undefined) {
           if (typeof rawLimit !== 'number' || !Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > MAX_LOOP_LIMIT) {
             throw new FlowxError(
               'GRAPH_CONFIG_ERROR',
-              `loop node "${node.id}" maxIterations must be an integer between 1 and ${MAX_LOOP_LIMIT}`,
+              `${label} node "${node.id}" maxIterations must be an integer between 1 and ${MAX_LOOP_LIMIT}`,
             )
           }
           maxIterations = rawLimit
         }
-        if (config.items !== undefined) {
+        if (isForEach) {
+          if (config.count !== undefined) {
+            throw new FlowxError(
+              'GRAPH_CONFIG_ERROR',
+              `iteration node "${node.id}" uses items, not count; use flow.loop for a fixed count`,
+            )
+          }
           if (!Array.isArray(config.items)) {
-            throw new FlowxError('GRAPH_CONFIG_ERROR', `loop node "${node.id}" items must be an array`)
+            throw new FlowxError(
+              'GRAPH_CONFIG_ERROR',
+              `iteration node "${node.id}" items must be an array (use a JSON array or a {{...}} variable)`,
+            )
           }
           if (config.items.length > maxIterations) {
             throw new FlowxError(
               'GRAPH_CONFIG_ERROR',
-              `loop node "${node.id}" items (${config.items.length}) exceed maxIterations (${maxIterations})`,
+              `iteration node "${node.id}" items (${config.items.length}) exceed maxIterations (${maxIterations})`,
             )
           }
           frame = {
@@ -569,11 +606,17 @@ export async function runWorkflowGraph(
             maxIterations,
           }
         } else {
-          const count = config.count === undefined ? 1 : config.count
-          if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+          if (config.items !== undefined) {
             throw new FlowxError(
               'GRAPH_CONFIG_ERROR',
-              `loop node "${node.id}" count must be a non-negative integer`,
+              `loop node "${node.id}" no longer supports items; use flow.foreach for array iteration`,
+            )
+          }
+          const count = parseLoopCount(config.count === undefined ? 1 : config.count)
+          if (count === undefined) {
+            throw new FlowxError(
+              'GRAPH_CONFIG_ERROR',
+              `loop node "${node.id}" count must be a non-negative integer (use a number or a {{...}} variable)`,
             )
           }
           if (count > maxIterations) {
@@ -612,7 +655,7 @@ export async function runWorkflowGraph(
       if (!bodyEdge) {
         // analyzeWorkflowGraph requires a body edge; this is a defensive fallback.
         loopFrames.delete(node.id)
-        throw new FlowxError('INVALID_GRAPH', `loop node "${node.id}" has no "body" edge`)
+        throw new FlowxError('INVALID_GRAPH', `loop/iteration node "${node.id}" has no "body" edge`)
       }
       pc = bodyEdge.to
       continue

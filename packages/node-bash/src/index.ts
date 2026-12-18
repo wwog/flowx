@@ -55,8 +55,8 @@ export function apply(ctx: Context): void {
     defineNode({
       name: 'bash',
       title: 'Bash 命令',
-      description:
-        '执行 bash -lc 命令，返回退出码、stdout、stderr、ok。非零退出不抛错，可接条件判断；超时/中止会抛错。',
+      description: '执行 bash 命令，返回退出码、stdout、stderr。',
+      help: '通过 bash -lc 执行命令，以 host 进程权限运行（无沙箱），只适合可信工作流。非零退出会作为数据返回，可直接接条件判断；超时、中止或输出超过 2MB 会抛错。effect=external，崩溃后不会自动重跑，需要人工 retry。',
       effect: 'external',
       builtin: true,
       input: z.object({
