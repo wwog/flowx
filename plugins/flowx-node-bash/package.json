@@ -1,0 +1,9 @@
+{
+  "name": "@flowx/plugin-node-bash",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@flowx/node-bash": "workspace:*"
+  }
+}

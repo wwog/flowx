@@ -299,7 +299,7 @@ export default defineWorkflow({
 1. 宿主读配置：数据目录、监听地址、插件目录、启用的插件名字、每插件 config、workflow 目录、访问控制配置等。
 2. 扫描插件文件夹的 `plugin.json`，校验 `name` / `version` / `entry` 或 `client`；对启用的宿主插件动态 import 入口，拿到 `apply(ctx, config)` 与 `inject`。
 3. 自写 kernel 依次加载：解析 `inject`；Provider 注册服务，Consumer 的服务就绪后执行 `apply`。系统插件（definitions、nodes、runtime、runStore、server、clientModules 等）与功能插件（节点、触发器、UI）走的是同一套加载过程。
-4. 服务就绪后，`flowx-definitions` 读 workflow 目录的 TS 文件、转译并登记进 DB，然后发出 `flowx/definitions-changed`；`flowx-client-modules` 扫出各插件的客户端入口，生成浏览器启动清单；`flowx-runtime` 扫描非终态 run 并按 §4.6 恢复；需要 definition 的插件（如 `flowx-schedule`）在 apply 时扫描当前定义并订阅 `flowx/definitions-changed`。
+4. 服务就绪后，`flowx-definitions` 读 workflow 目录的 TS 文件、转译并登记进 DB，然后发出 `flowx/definitions-changed`；`flowx-client-modules` 扫出各插件的客户端入口，生成浏览器启动清单；需要 definition 的插件（如 `flowx-schedule`）在 apply 时扫描当前定义并订阅 `flowx/definitions-changed`。**所有插件 apply 完成后**，host 才调用 `ctx.workflows.recover()` 扫描非终态 run 并按 §4.6 恢复（节点插件可能排在 `flowx-runtime` 之后，提前恢复会把还打开的步骤误判为 `NODE_NOT_FOUND`）。
 5. 若一个节点插件都没有：`ctx.nodes` 为空；不带 `ctx.call` 的纯 TS 工作流仍可创建和跑完；`ctx.call('x')` 得到 `NODE_NOT_FOUND`。
 
 ### 4.2 定义的注册

@@ -6,6 +6,9 @@ const NODE_STYLES = {
   'http.fetch': { icon: '🌐', color: '#6f9aff', bg: 'rgba(76,125,255,.16)' },
   'log.print': { icon: '▤', color: '#65d6a0', bg: 'rgba(85,201,139,.15)' },
   'workflow.call': { icon: '🧩', color: '#a58bff', bg: 'rgba(139,108,255,.16)' },
+  'flow.if': { icon: '⑂', color: '#f5b24a', bg: 'rgba(245,166,35,.15)' },
+  'flow.loop': { icon: '↻', color: '#7fb1ff', bg: 'rgba(76,125,255,.16)' },
+  bash: { icon: '›_', color: '#c1d16e', bg: 'rgba(193,209,110,.14)' },
   'demo.echo': { icon: '↩', color: '#7fb1ff', bg: 'rgba(110,168,255,.15)' },
   'demo.confirm': { icon: '✓', color: '#f6c06b', bg: 'rgba(246,173,60,.15)' },
   'demo.check': { icon: '☑', color: '#65d6a0', bg: 'rgba(85,201,139,.15)' },
@@ -20,7 +23,10 @@ const STATUS_LABELS = {
   cancelled: '已取消',
   interrupted: '已中断',
 }
-const RESERVED_NODE_IDS = new Set(['input', 'prev'])
+const RESERVED_NODE_IDS = new Set([
+  'input', 'prev', 'loop', '__proto__', 'prototype', 'constructor', 'toString', 'valueOf',
+  'toLocaleString', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
+])
 const POLL_MS = 2000
 
 function styleFor(type) {
@@ -191,6 +197,16 @@ function configSummary(node) {
     if (node.type === 'trigger.manual') return '点击「手动运行」时跳过此入口'
     return node.type.replace('trigger.', '')
   }
+  if (node.type === 'flow.if') {
+    const operator = typeof config.operator === 'string' ? config.operator : 'truthy'
+    if (operator === 'truthy' || operator === 'falsy') return `${operator} ${String(config.left ?? '')}`.trim()
+    return `${String(config.left ?? '')} ${operator} ${String(config.right ?? '')}`.trim()
+  }
+  if (node.type === 'flow.loop') {
+    if (config.items !== undefined) return `遍历 items  ${truncate(JSON.stringify(config.items), 44)}`
+    return `循环 ${String(config.count ?? 1)} 次`
+  }
+  if (node.type === 'bash') return `$ ${truncate(config.command || '(command 为空)', 50)}`
   if (typeof config.url === 'string' && config.url) return config.url.replace(/^https?:\/\//, '')
   if (typeof config.message === 'string') return config.message || '(message 为空)'
   if (typeof config.text === 'string') return config.text || '(text 为空)'
@@ -222,7 +238,13 @@ function defaultConfigFromSchema(schema) {
 }
 
 function uniqueNodeId(type) {
-  const baseRaw = type.startsWith('trigger.')
+  const baseRaw = type === 'flow.loop'
+    ? 'repeat'
+    : type === 'flow.if'
+      ? 'check'
+      : type === 'bash'
+        ? 'bash'
+        : type.startsWith('trigger.')
     ? type.slice('trigger.'.length)
     : type.split('.').pop() || 'node'
   let base = baseRaw.replace(/[^A-Za-z0-9_-]/g, '') || 'node'
@@ -529,10 +551,23 @@ function renderNodeCard(node) {
     text: style.icon,
     style: { color: style.color, background: style.bg },
   })
+  const outputPorts =
+    node.type === 'flow.if'
+      ? [
+          { port: 'out:true', edgePort: 'true', label: '是', title: '条件为真 (true) 时走这里' },
+          { port: 'out:false', edgePort: 'false', label: '否', title: '条件为假 (false) 时走这里' },
+        ]
+      : node.type === 'flow.loop'
+        ? [
+            { port: 'out:body', edgePort: 'body', label: '循环体', title: '每次迭代执行的 body 分支' },
+            { port: 'out:done', edgePort: 'done', label: '完成', title: '循环结束后的 done 分支' },
+          ]
+        : [{ port: 'out', edgePort: undefined, label: '', title: '从这里拖线到下一个节点' }]
+  const isControl = node.type === 'flow.if' || node.type === 'flow.loop'
   const card = h(
     'div',
     {
-      class: `fx-node${isTrigger ? ' trigger-node' : ''}${node.id === state.selectedNodeId ? ' selected' : ''}`,
+      class: `fx-node${isTrigger ? ' trigger-node' : ''}${isControl ? ' control-node' : ''}${node.id === state.selectedNodeId ? ' selected' : ''}`,
       'data-node-id': node.id,
       style: { left: `${node.position?.x ?? 120}px`, top: `${node.position?.y ?? 220}px` },
     },
@@ -554,7 +589,26 @@ function renderNodeCard(node) {
     h('div', { class: 'fx-node-config', text: configSummary(node) }),
   )
   if (!isTrigger) card.appendChild(h('div', { class: 'fx-port in', 'data-port': 'in', title: '输入端口' }))
-  card.appendChild(h('div', { class: 'fx-port out', 'data-port': 'out', title: '从这里拖线到下一个节点' }))
+  outputPorts.forEach((output, index) => {
+    const top = outputPorts.length > 1 ? (index === 0 ? '36%' : '68%') : '50%'
+    card.appendChild(
+      h('div', {
+        class: 'fx-port out',
+        'data-port': output.port,
+        title: output.title,
+        style: { top },
+      }),
+    )
+    if (output.label) {
+      card.appendChild(
+        h('span', {
+          class: 'fx-port-label',
+          text: output.label,
+          style: { top },
+        }),
+      )
+    }
+  })
   return card
 }
 

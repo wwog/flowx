@@ -58,7 +58,7 @@ test('defineGraphWorkflow rejects invalid topology with INVALID_GRAPH', () => {
         { id: 'e2', from: 'b', to: 'a' },
       ],
     },
-    /starting nodes|cycle/,
+    /exactly one starting step node/,
   )
   invalid(
     { nodes: [step('a'), step('a')], edges: [] },
@@ -108,7 +108,54 @@ test('defineGraphWorkflow rejects invalid topology with INVALID_GRAPH', () => {
         { id: 'e2', from: 't', to: 'b' },
       ],
     },
-    /must connect to the first step node "a"/,
+    /unreachable node "a"/,
+  )
+  invalid(
+    {
+      nodes: [step('check'), step('a'), step('b')],
+      edges: [
+        { id: 'e1', from: 'check', to: 'a', fromPort: 'true' },
+        { id: 'e2', from: 'check', to: 'b', fromPort: 'true' },
+      ],
+    },
+    /more than one "true" edge/,
+  )
+  invalid(
+    {
+      nodes: [step('a'), step('b')],
+      edges: [{ id: 'e1', from: 'a', to: 'b', fromPort: 'out' }],
+    },
+    /does not support edge ports/,
+  )
+  invalid(
+    {
+      nodes: [
+        { id: 'repeat', type: 'flow.loop', config: {} },
+        step('a'),
+      ],
+      edges: [{ id: 'e1', from: 'repeat', to: 'a', fromPort: 'done' }],
+    },
+    /needs a "body" edge/,
+  )
+  invalid(
+    {
+      nodes: [
+        { id: 'repeat', type: 'flow.loop', config: {} },
+        step('a'),
+      ],
+      edges: [{ id: 'e1', from: 'repeat', to: 'a' }],
+    },
+    /need fromPort "body" or "done"/,
+  )
+  invalid(
+    {
+      nodes: [step('a'), step('b')],
+      edges: [
+        { id: 'e1', from: 'a', to: 'b' },
+        { id: 'e2', from: 'b', to: 'a' },
+      ],
+    },
+    /exactly one starting step node/,
   )
 })
 

@@ -14,6 +14,8 @@ export const BASE_ENABLED = [
   'flowx-blobs',
   'flowx-triggers',
   'flowx-workflow-call',
+  'flowx-node-bash',
+  'flowx-node-flow',
   'demo-nodes',
   'http-log-nodes',
   'trigger-webhook',

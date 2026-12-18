@@ -266,6 +266,24 @@ importers:
 
   packages/kernel: {}
 
+  packages/node-bash:
+    dependencies:
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
+  packages/node-flow:
+    dependencies:
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
   packages/run-store-sqlite:
     dependencies:
       '@flowx/kernel':
@@ -384,6 +402,18 @@ importers:
       '@flowx/sqlite':
         specifier: workspace:*
         version: link:../../packages/sqlite
+
+  plugins/flowx-node-bash:
+    dependencies:
+      '@flowx/node-bash':
+        specifier: workspace:*
+        version: link:../../packages/node-bash
+
+  plugins/flowx-node-flow:
+    dependencies:
+      '@flowx/node-flow':
+        specifier: workspace:*
+        version: link:../../packages/node-flow
 
   plugins/flowx-nodes:
     dependencies:

@@ -5,7 +5,14 @@ import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
 test('a host with no node plugin still starts, runs pure workflows, and reports NODE_NOT_FOUND', async (t) => {
   const th = await startExampleHost({
     enabledPlugins: BASE_ENABLED.filter(
-      (name) => !['demo-nodes', 'http-log-nodes', 'flowx-workflow-call'].includes(name),
+      (name) =>
+        ![
+          'demo-nodes',
+          'http-log-nodes',
+          'flowx-workflow-call',
+          'flowx-node-bash',
+          'flowx-node-flow',
+        ].includes(name),
     ),
   })
   t.after(async () => {

@@ -149,17 +149,29 @@ export interface WorkflowGraphEdge {
   id: string
   from: string
   to: string
+  /**
+   * Source port for control-flow nodes: "true"/"false" for flow.if and
+   * "body"/"done" for flow.loop.  Ordinary nodes omit it.
+   */
+  fromPort?: string
 }
 
 /**
- * A simple linear workflow graph.  Trigger nodes are entry declarations and
- * are never executed by run(); the remaining nodes form one chain connected
- * by edges.  See defineGraphWorkflow().
+ * A workflow graph.  Trigger nodes are entry declarations and are never
+ * executed by run().  Ordinary nodes form chains; flow.if nodes branch via
+ * true/false ports and flow.loop nodes repeat a body via body/done ports.
  */
 export interface WorkflowGraph {
   nodes: WorkflowGraphNode[]
   edges: WorkflowGraphEdge[]
 }
+
+/** Official condition/branch node type; its output is { result: boolean }. */
+export const CONDITION_NODE_TYPE = 'flow.if'
+/** Official loop node type; executed by the graph interpreter via body/done. */
+export const LOOP_NODE_TYPE = 'flow.loop'
+export const CONDITION_PORTS = ['true', 'false'] as const
+export const LOOP_PORTS = ['body', 'done'] as const
 
 export interface WorkflowDefinition<Input = unknown, Output = unknown> {
   id: string
@@ -183,6 +195,7 @@ export function defineWorkflow<Input = unknown, Output = unknown>(
 const RESERVED_GRAPH_IDS = new Set([
   'input',
   'prev',
+  'loop',
   '__proto__',
   'prototype',
   'constructor',
@@ -214,15 +227,28 @@ export function collectGraphTriggers(graph: WorkflowGraph): WorkflowTriggerSpec[
 }
 
 export interface GraphAnalysis {
-  /** Non-trigger nodes in execution order (does not include trigger nodes). */
-  order: WorkflowGraphNode[]
+  /** The first step node (trigger edges, when present, must point here). */
+  startId: string
   triggers: WorkflowTriggerSpec[]
 }
 
 /**
- * Validate a linear graph and return its step nodes in execution order.
- * Trigger nodes are allowed at the entry only; branching/loops are rejected
- * with an INVALID_GRAPH FlowxError instead of being executed incorrectly.
+ * Validate a workflow graph and return its entry step and trigger metadata.
+ *
+ * Supported topology:
+ * - Trigger nodes only declare entries (at most one outgoing edge each).
+ *   When a trigger has an outgoing edge, every trigger edge must target the
+ *   same first step node.  With no trigger edges, the unique step node with
+ *   no incoming step edge is the entry.
+ * - Ordinary nodes have at most one outgoing edge (an omitted target ends the
+ *   workflow).  Multiple incoming edges (merges) are allowed.
+ * - flow.if nodes have up to two outgoing edges selected by fromPort
+ *   "true"/"false" (missing fromPort means "true").
+ * - flow.loop nodes have a required "body" edge and an optional "done" edge.
+ *   Body edges back to the loop node are normal; other cycles are allowed and
+ *   guarded at runtime by a step budget.
+ * - Every step node must be reachable from the entry; trigger targets must be
+ *   step nodes, and trigger nodes cannot have incoming edges.
  */
 export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
   const invalid = (message: string): never => {
@@ -253,10 +279,20 @@ export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
   }
   const edgeIds = new Set<string>()
   const incoming = new Map<string, number>()
-  const outgoing = new Map<string, string[]>()
+  const outgoing = new Map<string, WorkflowGraphEdge[]>()
+  const portUsage = new Map<string, Set<string>>()
+  const triggerTargets: string[] = []
+  const addOutgoing = (fromId: string, edge: WorkflowGraphEdge): void => {
+    const list = outgoing.get(fromId) ?? []
+    list.push(edge)
+    outgoing.set(fromId, list)
+  }
   for (const edge of graph.edges) {
     if (!edge || typeof edge.id !== 'string' || typeof edge.from !== 'string' || typeof edge.to !== 'string') {
       invalid('every graph edge needs id, from and to')
+    }
+    if (edge.fromPort !== undefined && (typeof edge.fromPort !== 'string' || edge.fromPort.length === 0)) {
+      invalid(`edge "${edge.id}" fromPort must be a non-empty string when present`)
     }
     if (edgeIds.has(edge.id)) invalid(`duplicate graph edge id "${edge.id}"`)
     edgeIds.add(edge.id)
@@ -264,70 +300,107 @@ export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
     const to = byId.get(edge.to)
     if (!from) invalid(`edge "${edge.id}" references unknown node "${edge.from}"`)
     if (!to) invalid(`edge "${edge.id}" references unknown node "${edge.to}"`)
-    if (from!.id === to!.id) invalid(`edge "${edge.id}" loops back to "${from!.id}"`)
     if (isTriggerNodeType(to!.type)) invalid(`trigger node "${to!.id}" cannot have incoming edges`)
-    if (!isTriggerNodeType(from!.type)) {
-      incoming.set(to!.id, (incoming.get(to!.id) ?? 0) + 1)
-      const list = outgoing.get(from!.id) ?? []
-      list.push(to!.id)
-      outgoing.set(from!.id, list)
-    } else {
-      const list = outgoing.get(from!.id) ?? []
-      list.push(to!.id)
-      outgoing.set(from!.id, list)
-    }
-  }
-  for (const node of graph.nodes) {
-    if (isTriggerNodeType(node.type) && (outgoing.get(node.id)?.length ?? 0) > 1) {
-      invalid(`trigger node "${node.id}" may connect to at most one node`)
-    }
-  }
-  const steps = graph.nodes.filter((node) => !isTriggerNodeType(node.type))
-  if (steps.length === 0) invalid('graph has no step node')
-  for (const step of steps) {
-    if ((outgoing.get(step.id)?.length ?? 0) > 1) {
-      invalid(`node "${step.id}" has more than one outgoing edge; branching is not supported yet`)
-    }
-    if ((incoming.get(step.id) ?? 0) > 1) {
-      invalid(`node "${step.id}" has more than one incoming edge; merging is not supported yet`)
-    }
-  }
-  for (const node of graph.nodes) {
-    if (isTriggerNodeType(node.type)) continue
-    for (const target of outgoing.get(node.id) ?? []) {
-      if (isTriggerNodeType(byId.get(target)!.type)) invalid(`step node "${node.id}" cannot point to a trigger`)
-    }
-  }
 
-  const starts = steps.filter((step) => (incoming.get(step.id) ?? 0) === 0)
-  if (starts.length !== 1) {
-    invalid(`graph must have exactly one linear chain; found ${starts.length} starting nodes`)
-  }
-  const order: WorkflowGraphNode[] = []
-  const seen = new Set<string>()
-  let current: string | undefined = starts[0]!.id
-  while (current !== undefined) {
-    if (seen.has(current)) invalid(`graph contains a cycle at "${current}"`)
-    seen.add(current)
-    order.push(byId.get(current)!)
-    const next: string[] = outgoing.get(current) ?? []
-    current = next[0]
-  }
-  if (order.length !== steps.length) {
-    invalid('graph contains disconnected or unreachable nodes; only one linear chain is supported')
-  }
-  const firstStepId = starts[0]!.id
-  for (const node of graph.nodes) {
-    if (!isTriggerNodeType(node.type)) continue
-    for (const target of outgoing.get(node.id) ?? []) {
-      if (target !== firstStepId) {
+    if (isTriggerNodeType(from!.type)) {
+      if (edge.fromPort !== undefined) invalid(`trigger node "${from!.id}" edges cannot use fromPort`)
+      if ((outgoing.get(from!.id)?.length ?? 0) > 0) {
+        invalid(`trigger node "${from!.id}" may connect to at most one node`)
+      }
+      triggerTargets.push(to!.id)
+      addOutgoing(from!.id, edge)
+      continue
+    }
+
+    if (from!.id === to!.id) invalid(`edge "${edge.id}" loops back to "${from!.id}"`)
+    let port: string | undefined = edge.fromPort
+    if (from!.type === CONDITION_NODE_TYPE) {
+      if (port === undefined) port = 'true'
+      if (port !== 'true' && port !== 'false') {
+        invalid(`condition node "${from!.id}" can only use fromPort "true" or "false"`)
+      }
+    } else if (from!.type === LOOP_NODE_TYPE) {
+      if (port === undefined) {
+        invalid(`loop node "${from!.id}" edges need fromPort "body" or "done"`)
+      }
+      if (port !== 'body' && port !== 'done') {
+        invalid(`loop node "${from!.id}" can only use fromPort "body" or "done"`)
+      }
+      if (port === 'body' && to!.id === from!.id) {
+        invalid(`loop node "${from!.id}" cannot use itself as its body`)
+      }
+    } else {
+      if (port !== undefined) {
+        invalid(`node "${from!.id}" (${from!.type}) does not support edge ports`)
+      }
+      if ((outgoing.get(from!.id)?.length ?? 0) > 0) {
         invalid(
-          `trigger node "${node.id}" must connect to the first step node "${firstStepId}", not "${target}"`,
+          `node "${from!.id}" has more than one outgoing edge; only flow.if / flow.loop nodes can branch`,
         )
       }
     }
+    if (from!.type === CONDITION_NODE_TYPE || from!.type === LOOP_NODE_TYPE) {
+      const key = `${from!.id}:${port}`
+      const used = portUsage.get(key) ?? new Set<string>()
+      if (used.has(port!)) {
+        invalid(`node "${from!.id}" has more than one "${port}" edge`)
+      }
+      used.add(port!)
+      portUsage.set(key, used)
+    }
+    addOutgoing(from!.id, edge)
+    incoming.set(to!.id, (incoming.get(to!.id) ?? 0) + 1)
   }
-  return { order, triggers: collectGraphTriggers(graph) }
+
+  const steps = graph.nodes.filter((node) => !isTriggerNodeType(node.type))
+  if (steps.length === 0) invalid('graph has no step node')
+  for (const step of steps) {
+    if (step.type === LOOP_NODE_TYPE) {
+      const hasBody = (outgoing.get(step.id) ?? []).some((edge) => edge.fromPort === 'body')
+      if (!hasBody) invalid(`loop node "${step.id}" needs a "body" edge`)
+    }
+  }
+
+  let startId: string
+  if (triggerTargets.length > 0) {
+    const distinct = [...new Set(triggerTargets)]
+    if (distinct.length > 1) {
+      invalid(
+        `all trigger edges must point to the same first step node; found ${distinct
+          .map((id) => `"${id}"`)
+          .join(', ')}`,
+      )
+    }
+    startId = distinct[0]!
+  } else {
+    const starts = steps.filter((step) => (incoming.get(step.id) ?? 0) === 0)
+    if (starts.length !== 1) {
+      invalid(
+        `graph needs exactly one starting step node; found ${starts.length} (connect a trigger node to set the entry)`,
+      )
+    }
+    startId = starts[0]!.id
+  }
+
+  // Every step node must be reachable from the entry via step edges (cycles
+  // through flow.loop bodies are traversed normally).
+  const reachable = new Set<string>()
+  const stack = [startId]
+  while (stack.length > 0) {
+    const id = stack.pop()!
+    if (reachable.has(id)) continue
+    reachable.add(id)
+    for (const edge of outgoing.get(id) ?? []) {
+      const target = byId.get(edge.to)!
+      if (!isTriggerNodeType(target.type)) stack.push(target.id)
+    }
+  }
+  for (const step of steps) {
+    if (!reachable.has(step.id)) {
+      invalid(`graph contains disconnected or unreachable node "${step.id}"`)
+    }
+  }
+  return { startId, triggers: collectGraphTriggers(graph) }
 }
 
 function templatePath(scope: Record<string, unknown>, expression: string): unknown {
@@ -379,32 +452,199 @@ function resolveGraphTemplate(value: unknown, scope: Record<string, unknown>): u
   return value
 }
 
+interface LoopFrame {
+  mode: 'items' | 'count'
+  items?: unknown[]
+  total: number
+  index: number
+  results: unknown[]
+  maxIterations: number
+}
+
+const DEFAULT_LOOP_LIMIT = 1000
+const MAX_LOOP_LIMIT = 100000
+const MAX_GRAPH_STEPS = 100000
+
+function loopVariables(frame: LoopFrame): Record<string, unknown> {
+  return {
+    index: frame.index,
+    ...(frame.mode === 'items' ? { item: frame.items?.[frame.index] } : {}),
+    results: [...frame.results],
+  }
+}
+
 /**
- * Run a linear graph as a workflow.  Trigger nodes are skipped: the first
- * step node is the one with no incoming step edge.  Each step's config is
- * resolved against `{{input}}`, `{{prev}}` and `{{<nodeId>...}}` from earlier
- * step outputs, then executed with ctx.call(step.type, config).  The last
- * step's output is the workflow output.
+ * Run a workflow graph.
+ *
+ * Trigger nodes are skipped.  Execution starts at the first step node:
+ * config is resolved against `{{input}}`, `{{prev}}`, `{{<nodeId>...}}`,
+ * and (inside a loop) `{{loop.index}}` / `{{loop.item}}` / `{{loop.results}}`,
+ * then executed with ctx.call(node.type, config).
+ *
+ * - flow.if: executes like a normal node (its plugin returns `{ result }`);
+ *   the interpreter follows the "true"/"false" edge.
+ * - flow.loop: handled by the interpreter.  It resolves its config on first
+ *   entry (items array or fixed count, default 1), runs the "body" edge for
+ *   each iteration (expecting the body path to return to the loop node), and
+ *   then follows the "done" edge with `{ results, count }` stored under the
+ *   loop node id and as `prev`.  Cycles that do not use flow.loop are allowed
+ *   too (for example a flow.if edge jumping back); a step budget protects
+ *   against runaway graphs.
+ *
+ * Missing branch edges end the workflow with the last step result as output.
  */
 export async function runWorkflowGraph(
   ctx: WorkflowContext<unknown>,
   graph: WorkflowGraph,
 ): Promise<unknown> {
-  const { order } = analyzeWorkflowGraph(graph)
-  const outputs: Record<string, unknown> = Object.create(null)
-  let previous: unknown = null
-  for (const node of order) {
-    const scope: Record<string, unknown> = {
-      ...outputs,
-      input: ctx.input,
-      prev: previous,
+  const { startId } = analyzeWorkflowGraph(graph)
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]))
+  const outgoing = new Map<string, WorkflowGraphEdge[]>()
+  for (const edge of graph.edges) {
+    const list = outgoing.get(edge.from) ?? []
+    list.push(edge)
+    outgoing.set(edge.from, list)
+  }
+  const edgeForPort = (nodeId: string, port: string | undefined): WorkflowGraphEdge | undefined =>
+    (outgoing.get(nodeId) ?? []).find((edge) => edge.fromPort === port)
+  const loopFrames = new Map<string, LoopFrame>()
+  const scope: Record<string, unknown> = { input: ctx.input, prev: null }
+  let pc: string | undefined = startId
+  let steps = 0
+
+  const restoreOuterLoop = (): void => {
+    const active = [...loopFrames.values()]
+    const outer = active[active.length - 1]
+    if (outer) scope.loop = loopVariables(outer)
+    else delete scope.loop
+  }
+
+  while (pc !== undefined) {
+    steps += 1
+    if (steps > MAX_GRAPH_STEPS) {
+      throw new FlowxError(
+        'GRAPH_STEP_LIMIT',
+        `graph exceeded ${MAX_GRAPH_STEPS} node executions (possible infinite loop)`,
+      )
     }
+    const node = byId.get(pc)
+    if (!node) {
+      throw new FlowxError('INVALID_GRAPH', `graph execution reached unknown node "${pc}"`)
+    }
+    if (isTriggerNodeType(node.type)) {
+      throw new FlowxError('INVALID_GRAPH', `graph execution reached trigger node "${node.id}"`)
+    }
+
+    if (node.type === LOOP_NODE_TYPE) {
+      let frame = loopFrames.get(node.id)
+      if (!frame) {
+        const config = resolveGraphTemplate(node.config ?? {}, scope) as Record<string, unknown>
+        const rawLimit = config.maxIterations
+        let maxIterations = DEFAULT_LOOP_LIMIT
+        if (rawLimit !== undefined) {
+          if (typeof rawLimit !== 'number' || !Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > MAX_LOOP_LIMIT) {
+            throw new FlowxError(
+              'GRAPH_CONFIG_ERROR',
+              `loop node "${node.id}" maxIterations must be an integer between 1 and ${MAX_LOOP_LIMIT}`,
+            )
+          }
+          maxIterations = rawLimit
+        }
+        if (config.items !== undefined) {
+          if (!Array.isArray(config.items)) {
+            throw new FlowxError('GRAPH_CONFIG_ERROR', `loop node "${node.id}" items must be an array`)
+          }
+          if (config.items.length > maxIterations) {
+            throw new FlowxError(
+              'GRAPH_CONFIG_ERROR',
+              `loop node "${node.id}" items (${config.items.length}) exceed maxIterations (${maxIterations})`,
+            )
+          }
+          frame = {
+            mode: 'items',
+            items: config.items as unknown[],
+            total: config.items.length,
+            index: -1,
+            results: [],
+            maxIterations,
+          }
+        } else {
+          const count = config.count === undefined ? 1 : config.count
+          if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+            throw new FlowxError(
+              'GRAPH_CONFIG_ERROR',
+              `loop node "${node.id}" count must be a non-negative integer`,
+            )
+          }
+          if (count > maxIterations) {
+            throw new FlowxError(
+              'GRAPH_CONFIG_ERROR',
+              `loop node "${node.id}" count (${count}) exceeds maxIterations (${maxIterations})`,
+            )
+          }
+          frame = {
+            mode: 'count',
+            total: count,
+            index: -1,
+            results: [],
+            maxIterations,
+          }
+        }
+        loopFrames.set(node.id, frame)
+      } else {
+        // Arriving back at the loop node means the body iteration finished.
+        frame.results.push(scope.prev)
+      }
+      frame.index += 1
+      if (frame.index >= frame.total) {
+        loopFrames.delete(node.id)
+        const loopResult = { results: frame.results, count: frame.results.length }
+        scope[node.id] = loopResult
+        scope.prev = loopResult
+        restoreOuterLoop()
+        const doneEdge = edgeForPort(node.id, 'done')
+        if (!doneEdge) return loopResult
+        pc = doneEdge.to
+        continue
+      }
+      scope.loop = loopVariables(frame)
+      const bodyEdge = edgeForPort(node.id, 'body')
+      if (!bodyEdge) {
+        // analyzeWorkflowGraph requires a body edge; this is a defensive fallback.
+        loopFrames.delete(node.id)
+        throw new FlowxError('INVALID_GRAPH', `loop node "${node.id}" has no "body" edge`)
+      }
+      pc = bodyEdge.to
+      continue
+    }
+
     const input = resolveGraphTemplate(node.config ?? {}, scope)
     const result = await ctx.call(node.type, input)
-    outputs[node.id] = result
-    previous = result
+    scope[node.id] = result
+    scope.prev = result
+
+    if (node.type === CONDITION_NODE_TYPE) {
+      const conditionResult = (result as { result?: unknown } | null)?.result
+      if (typeof conditionResult !== 'boolean') {
+        throw new FlowxError(
+          'GRAPH_CONFIG_ERROR',
+          `condition node "${node.id}" must return { result: boolean }; check that ${CONDITION_NODE_TYPE} is registered`,
+        )
+      }
+      const wantedPort = conditionResult ? 'true' : 'false'
+      const edge = (outgoing.get(node.id) ?? []).find(
+        (candidate) => (candidate.fromPort ?? 'true') === wantedPort,
+      )
+      if (!edge) return result
+      pc = edge.to
+      continue
+    }
+
+    const edge = (outgoing.get(node.id) ?? [])[0]
+    if (!edge) return result
+    pc = edge.to
   }
-  return previous
+  return scope.prev
 }
 
 export interface GraphWorkflowSpec<Input = unknown, Output = unknown> {

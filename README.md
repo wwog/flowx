@@ -37,7 +37,7 @@ http://127.0.0.1:8787/?flowx_token=...
 示例工作流在 [examples/basic/workflows](examples/basic/workflows)（`hello`、`confirm-demo`、`bugfix-demo`、`chengdu-weather`）；示例节点在 [examples/basic/plugins/demo-nodes](examples/basic/plugins/demo-nodes)（`demo.*`）和 [examples/basic/plugins/http-log-nodes](examples/basic/plugins/http-log-nodes)（`http.fetch`、`log.print`）。示例数据写到 `.flowx/data`（根配置）或 `.flowx/basic`（demo 配置），删掉即可重置。
 
 ```bash
-pnpm test        # node:test，79 个集成/单元测试
+pnpm test        # node:test，80 个集成/单元测试
 pnpm typecheck   # tsc --noEmit
 ```
 

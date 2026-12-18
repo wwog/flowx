@@ -133,6 +133,11 @@ button { cursor: pointer; }
 .fx-node.dragging { cursor: grabbing; z-index: 10; box-shadow: 0 22px 50px rgba(0, 0, 0, 0.58); }
 .fx-node.trigger-node { width: 226px; min-height: 72px; padding: 13px 15px; background: linear-gradient(180deg, #201d19 0%, #191712 100%); border-color: #463a27; }
 .fx-node.trigger-node.selected { border-color: rgba(245, 166, 35, 0.9); }
+.fx-node.control-node { padding-right: 50px; }
+.fx-port-label {
+  position: absolute; right: 14px; transform: translateY(-50%); font-size: 9.5px; color: #8d93a3;
+  pointer-events: none; white-space: nowrap; letter-spacing: .02em; z-index: 3;
+}
 .fx-node-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .fx-node-icon {
   width: 34px; height: 34px; flex: 0 0 34px; border-radius: 10px; display: flex; align-items: center; justify-content: center;
