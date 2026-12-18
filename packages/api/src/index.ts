@@ -113,11 +113,13 @@ export function apply(ctx: Context): void {
       }
     }
     return {
-      nodes: ctx.nodes.list().map((node) => ({
+      nodes: ctx.nodes.entries().map(({ definition: node, plugin, builtin }) => ({
         name: node.name,
         title: node.title ?? node.name,
         description: node.description ?? '',
         effect: node.effect,
+        builtin,
+        plugin,
         inputSchema: schemaOf(node.input),
         outputSchema: schemaOf(node.output),
       })),
@@ -126,6 +128,8 @@ export function apply(ctx: Context): void {
           type: 'trigger.schedule',
           title: '定时触发',
           description: '按 cron 表达式定时启动工作流',
+          builtin: true,
+          plugin: 'flowx-schedule',
           configSchema: {
             type: 'object',
             required: ['cron'],
@@ -153,6 +157,8 @@ export function apply(ctx: Context): void {
           type: 'trigger.manual',
           title: '手动触发',
           description: '入口标记；点击手动运行会跳过所有触发器',
+          builtin: true,
+          plugin: 'flowx-api',
           configSchema: { type: 'object', properties: {} },
         },
       ],

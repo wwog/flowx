@@ -3,12 +3,12 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { apply as applyHttpLogNodes } from '../examples/basic/plugins/http-log-nodes/src/index.ts'
+import { apply as applyHttpLogNodes } from '../packages/node-http-log/src/index.ts'
 import { createCoreHarness, makeTempDir } from './helpers.ts'
 
 function useHttpLogNodes(harness: ReturnType<typeof createCoreHarness>): void {
   harness.ctx.plugin({
-    name: 'test-http-log-nodes',
+    name: 'test-node-http-log',
     inject: ['nodes'],
     apply(pluginCtx) {
       applyHttpLogNodes(pluginCtx)

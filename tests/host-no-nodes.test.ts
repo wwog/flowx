@@ -7,11 +7,11 @@ test('a host with no node plugin still starts, runs pure workflows, and reports 
     enabledPlugins: BASE_ENABLED.filter(
       (name) =>
         ![
-          'demo-nodes',
-          'http-log-nodes',
           'flowx-workflow-call',
           'flowx-node-bash',
           'flowx-node-flow',
+          'flowx-node-http-log',
+          'flowx-node-human',
         ].includes(name),
     ),
   })

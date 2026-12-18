@@ -67,6 +67,12 @@ export default defineGraphWorkflow({
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
   t.after(() => harness.cleanup())
   installFlowNodes(harness)
+  const customEcho = harness.ctx.nodes.entries().find((entry) => entry.definition.name === 'echo')
+  assert.equal(customEcho?.builtin, false)
+  assert.equal(customEcho?.plugin, 'test-test-nodes')
+  const officialIf = harness.ctx.nodes.entries().find((entry) => entry.definition.name === 'flow.if')
+  assert.equal(officialIf?.builtin, true)
+  assert.equal(officialIf?.plugin, 'test-node-flow')
 
   const ok = await harness.workflows.start('branch', { status: 200, name: 'Ada' })
   await harness.workflows.waitForIdle()
@@ -298,10 +304,10 @@ test('saving a flow.if/flow.loop graph via API round-trips fromPort edges and th
       nodes: [
         { id: 'manual', type: 'trigger.manual', config: {}, position: { x: 10, y: 20 } },
         { id: 'repeat', type: 'flow.loop', config: { count: 2 }, position: { x: 200, y: 20 } },
-        { id: 'body', type: 'demo.echo', config: { text: 'n={{loop.index}}' }, position: { x: 400, y: 10 } },
+        { id: 'body', type: 'bash', config: { command: 'echo "n={{loop.index}}"' }, position: { x: 400, y: 10 } },
         { id: 'check', type: 'flow.if', config: { left: '{{repeat.count}}', operator: 'eq', right: 2 }, position: { x: 400, y: 160 } },
-        { id: 'ok', type: 'demo.echo', config: { text: 'ok' }, position: { x: 600, y: 120 } },
-        { id: 'fail', type: 'demo.echo', config: { text: 'fail' }, position: { x: 600, y: 220 } },
+        { id: 'ok', type: 'bash', config: { command: 'echo ok' }, position: { x: 600, y: 120 } },
+        { id: 'fail', type: 'bash', config: { command: 'echo fail' }, position: { x: 600, y: 220 } },
       ],
       edges: [
         { id: 'e0', from: 'manual', to: 'repeat' },
@@ -344,16 +350,23 @@ test('saving a flow.if/flow.loop graph via API round-trips fromPort edges and th
   await th.host.ctx.workflows.waitForIdle()
   const run = await th.host.ctx.workflows.get(runId)
   assert.equal(run?.status, 'completed')
-  assert.deepEqual(run?.output, { text: 'ok' })
-  const inputs = (await th.host.ctx.workflows.getEvents(runId))
-    .filter((event) => event.type === 'step/started')
-    .map((event) => `${event.data.node}:${JSON.stringify(event.data.input)}`)
-  assert.deepEqual(inputs, [
-    'demo.echo:{"text":"n=0"}',
-    'demo.echo:{"text":"n=1"}',
-    'flow.if:{"left":2,"operator":"eq","right":2}',
-    'demo.echo:{"text":"ok"}',
-  ])
+  const output = run?.output as { exitCode: number; stdout: string; ok: boolean }
+  assert.equal(output.exitCode, 0)
+  assert.equal(output.ok, true)
+  assert.equal(output.stdout, 'ok\n')
+  const started = (await th.host.ctx.workflows.getEvents(runId)).filter(
+    (event) => event.type === 'step/started',
+  )
+  assert.deepEqual(
+    started.map((event) => event.data.node),
+    ['bash', 'bash', 'flow.if', 'bash'],
+  )
+  assert.deepEqual(
+    started.slice(0, 2).map((event) => (event.data.input as { command: string }).command),
+    ['echo "n=0"', 'echo "n=1"'],
+  )
+  assert.deepEqual(started[2]!.data.input, { left: 2, operator: 'eq', right: 2 })
+  assert.equal((started[3]!.data.input as { command: string }).command, 'echo ok')
 })
 
 test('flow.loop enforces maxIterations and reports a clear GRAPH_CONFIG_ERROR before any step starts', async (t) => {

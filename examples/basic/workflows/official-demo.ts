@@ -1,7 +1,7 @@
 import { defineGraphWorkflow } from '@flowx/sdk'
 
 /**
- * 官方节点演示：bash + 条件分支 + 循环。
+ * 系统节点演示：bash + 条件分支 + 循环。
  *
  * trigger.manual → flow.loop(count=3)
  *   loop.body → bash(echo "第 n 轮") → loop
@@ -12,7 +12,7 @@ import { defineGraphWorkflow } from '@flowx/sdk'
 export default defineGraphWorkflow({
   id: 'official-demo',
   title: 'Bash · 条件 · 循环',
-  description: '演示官方 bash、flow.if、flow.loop 节点：循环执行 3 次，再用条件判断结果。',
+  description: '演示系统节点 bash、flow.if、flow.loop：循环执行 3 次，再用条件判断结果。',
   graph: {
     nodes: [
       {

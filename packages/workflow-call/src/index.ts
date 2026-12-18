@@ -37,6 +37,7 @@ export function apply(ctx: Context): void {
       title: '调用工作流',
       description: '调用另一个工作流并等待结果；跳过被调用工作流的触发器。',
       effect: 'idempotent',
+      builtin: true,
       input: z.object({
         definitionId: z.string().min(1).describe('被调用工作流的 definition id'),
         input: z.unknown().optional().describe('传给被调用工作流的 input'),

@@ -4,7 +4,7 @@ import { defineGraphWorkflow } from '@flowx/sdk'
 export default defineGraphWorkflow({
   id: "chengdu-weather",
   title: "成都天气播报",
-  description: "定时获取成都天气并打印日志；也可以手动运行或被其它工作流调用。",
+  description: "定时用系统节点 http.fetch / log.print 获取成都天气并打印日志；也可以手动运行或被其它工作流调用。",
   graph:   {
     "nodes": [
       {
@@ -25,7 +25,7 @@ export default defineGraphWorkflow({
         "id": "weather",
         "type": "http.fetch",
         "title": "获取成都天气",
-        "description": "请求 wttr.in 返回一行天气文本",
+        "description": "用系统节点请求 wttr.in 返回一行天气文本",
         "config": {
           "url": "https://wttr.in/Chengdu?format=3&lang=zh",
           "headers": {
@@ -42,7 +42,7 @@ export default defineGraphWorkflow({
         "id": "log",
         "type": "log.print",
         "title": "打印天气日志",
-        "description": "把天气文本输出到 host 终端",
+        "description": "用系统节点把天气文本输出到 host 终端",
         "config": {
           "message": "成都天气：{{weather.text}}"
         },

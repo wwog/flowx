@@ -16,8 +16,8 @@ export const BASE_ENABLED = [
   'flowx-workflow-call',
   'flowx-node-bash',
   'flowx-node-flow',
-  'demo-nodes',
-  'http-log-nodes',
+  'flowx-node-http-log',
+  'flowx-node-human',
   'trigger-webhook',
 ]
 
@@ -47,7 +47,7 @@ export interface TestHost {
 }
 
 /**
- * Start a real host with the example workflows and demo nodes in a fresh
+ * Start a real host with the example workflows and system node plugins in a fresh
  * temporary data directory.  Listen stays on 127.0.0.1 with an ephemeral port.
  */
 export async function startExampleHost(options: ExampleHostOptions = {}): Promise<TestHost> {
@@ -62,7 +62,7 @@ export async function startExampleHost(options: ExampleHostOptions = {}): Promis
       title: options.title ?? 'flowx test',
       dataDir,
       workflowsDir: options.workflowDir ?? join(repo, 'examples/basic/workflows'),
-      pluginDirs: [join(repo, 'plugins'), join(repo, 'examples/basic/plugins')],
+      pluginDirs: [join(repo, 'plugins')],
       enabledPlugins: options.enabledPlugins ?? BASE_ENABLED,
       plugins: options.plugins ?? {},
       listen: { host: '127.0.0.1', port: 0 },

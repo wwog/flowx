@@ -129,6 +129,7 @@ export function apply(ctx: Context): void {
       description:
         '计算条件并走 true/false 分支；left/right 支持 {{node.path}} 模板。operator 支持 truthy/falsy/eq/ne/gt/gte/lt/lte/contains。',
       effect: 'pure',
+      builtin: true,
       input: z.object({
         left: z.unknown().optional().describe('左值，支持 {{nodeId.path}} 模板或字面量'),
         operator: z
@@ -151,6 +152,7 @@ export function apply(ctx: Context): void {
       description:
         '图形工作流循环：按 items 数组遍历或固定 count 次数重复执行 body 分支（每条路径最终回到本节点），完成后走 done 分支。body 内可用 {{loop.index}} / {{loop.item}}。',
       effect: 'pure',
+      builtin: true,
       input: z.object({
         items: z.array(z.unknown()).optional().describe('要遍历的数组；可写 {{node.path}} 模板或 JSON 数组'),
         count: z.number().int().min(0).optional().describe('固定循环次数；items 优先；都不填时默认 1 次'),

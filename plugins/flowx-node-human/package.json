@@ -1,0 +1,9 @@
+{
+  "name": "@flowx/plugin-node-human",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@flowx/node-human": "workspace:*"
+  }
+}

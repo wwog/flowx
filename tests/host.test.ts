@@ -21,7 +21,7 @@ test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and
       title: 'flowx test',
       dataDir: './data',
       workflowsDir: join(repo, 'examples/basic/workflows'),
-      pluginDirs: [join(repo, 'plugins'), join(repo, 'examples/basic/plugins')],
+      pluginDirs: [join(repo, 'plugins')],
       enabledPlugins: [
         'flowx-nodes',
         'flowx-definitions',
@@ -30,7 +30,7 @@ test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and
         'flowx-server',
         'flowx-client-modules',
         'flowx-api',
-        'demo-nodes',
+        'flowx-node-human',
         'ui-shell',
         'ui-workbench',
       ],

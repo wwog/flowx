@@ -5,13 +5,11 @@ const NODE_STYLES = {
   'trigger.manual': { icon: '⚡', color: '#f5b24a', bg: 'rgba(245,166,35,.15)' },
   'http.fetch': { icon: '🌐', color: '#6f9aff', bg: 'rgba(76,125,255,.16)' },
   'log.print': { icon: '▤', color: '#65d6a0', bg: 'rgba(85,201,139,.15)' },
+  'human.confirm': { icon: '✓', color: '#f6c06b', bg: 'rgba(246,173,60,.15)' },
   'workflow.call': { icon: '🧩', color: '#a58bff', bg: 'rgba(139,108,255,.16)' },
   'flow.if': { icon: '⑂', color: '#f5b24a', bg: 'rgba(245,166,35,.15)' },
   'flow.loop': { icon: '↻', color: '#7fb1ff', bg: 'rgba(76,125,255,.16)' },
   bash: { icon: '›_', color: '#c1d16e', bg: 'rgba(193,209,110,.14)' },
-  'demo.echo': { icon: '↩', color: '#7fb1ff', bg: 'rgba(110,168,255,.15)' },
-  'demo.confirm': { icon: '✓', color: '#f6c06b', bg: 'rgba(246,173,60,.15)' },
-  'demo.check': { icon: '☑', color: '#65d6a0', bg: 'rgba(85,201,139,.15)' },
 }
 const EFFECT_LABELS = { pure: '纯函数', idempotent: '幂等', external: '外部 / 人工' }
 const TRIGGER_LABELS = { manual: '手动运行', schedule: '定时触发', workflow: '工作流调用' }
@@ -180,6 +178,28 @@ function nodeMetaFor(type) {
 
 function triggerMetaFor(type) {
   return state.triggerMeta.find((trigger) => trigger.type === type) || null
+}
+
+function originFor(type) {
+  const meta = nodeMetaFor(type) || triggerMetaFor(type)
+  return {
+    builtin: meta?.builtin === true,
+    plugin: typeof meta?.plugin === 'string' ? meta.plugin : '',
+  }
+}
+
+function originBadge(type, className = '') {
+  const { builtin, plugin } = originFor(type)
+  if (!builtin && !plugin) return null
+  return h(
+    'span',
+    { class: `fx-origin${className ? ` ${className}` : ''}` },
+    h('span', {
+      class: `fx-origin-kind${builtin ? ' builtin' : ' plugin'}`,
+      text: builtin ? '[built-in]' : '[plugin]',
+    }),
+    plugin ? h('span', { class: 'fx-origin-plugin', text: plugin }) : null,
+  )
 }
 
 function nodeDisplayTitle(node) {
@@ -583,6 +603,7 @@ function renderNodeCard(node) {
       ),
       effectLabel ? h('span', { class: `fx-node-tag${isTrigger ? ' trigger' : ''}`, text: effectLabel }) : null,
     ),
+    originBadge(node.type, 'fx-node-origin'),
     nodeDisplayDescription(node)
       ? h('div', { class: 'fx-node-desc', text: nodeDisplayDescription(node) })
       : null,
@@ -903,6 +924,8 @@ function paletteEntries() {
     description: trigger.description || '',
     kind: 'trigger',
     effect: '',
+    builtin: trigger.builtin === true,
+    plugin: trigger.plugin || '',
     schema: trigger.configSchema || null,
   }))
   const nodes = state.nodeMeta.map((node) => ({
@@ -911,6 +934,8 @@ function paletteEntries() {
     description: node.description || '',
     kind: 'node',
     effect: node.effect || '',
+    builtin: node.builtin === true,
+    plugin: node.plugin || '',
     schema: node.inputSchema || null,
   }))
   return [...triggers, ...nodes]
@@ -936,6 +961,7 @@ function renderPaletteCard(entry) {
         h('span', { class: 'fx-palette-title', text: entry.title }),
         h('span', { class: `fx-palette-kind${entry.kind === 'trigger' ? ' trigger' : ''}`, text: kindText }),
       ),
+      originBadge(entry.type, 'fx-palette-origin'),
       h('div', { class: 'fx-palette-desc', text: entry.description || entry.type }),
     ),
     h('button', {
@@ -952,7 +978,7 @@ function renderPaletteList() {
   const query = state.paletteQuery.trim().toLowerCase()
   const entries = paletteEntries().filter((entry) => {
     if (!query) return true
-    return `${entry.title} ${entry.description} ${entry.type}`.toLowerCase().includes(query)
+    return `${entry.title} ${entry.description} ${entry.type} ${entry.plugin} ${entry.builtin ? 'built-in' : 'plugin'}`.toLowerCase().includes(query)
   })
   if (entries.length === 0) {
     return h('div', { class: 'fx-palette-empty', text: '没有匹配的节点。试试其它关键词。' })
@@ -988,7 +1014,7 @@ function renderPaletteSidebar() {
         h('h2', { class: 'fx-side-title', text: '可添加节点' }),
         h('span', { class: 'fx-side-count', text: `· ${total}` }),
       ),
-      h('div', { class: 'fx-side-hint', text: '点 + 添加节点，拖动右侧端口连接。条件判断有「是 / 否」两个输出，循环有「循环体 / 完成」两个输出；普通节点最多一个输出，允许多条线汇合。' }),
+      h('div', { class: 'fx-side-hint', text: '点 + 添加节点，拖动右侧端口连接。条件判断有「是 / 否」两个输出，循环有「循环体 / 完成」两个输出；普通节点最多一个输出，允许多条线汇合。节点会标出 [built-in] 和提供它的插件名。' }),
       h('input', {
         class: 'fx-search',
         type: 'search',
@@ -1151,6 +1177,7 @@ function renderNodeInspector(node) {
           { style: { minWidth: 0 } },
           h('div', { class: 'fx-inspector-title', 'data-inspector-title': '', text: nodeDisplayTitle(node) }),
           h('div', { class: 'fx-inspector-type', text: `${node.type} · ${node.id}` }),
+          originBadge(node.type, 'fx-inspector-origin'),
         ),
       ),
       h('div', { class: 'fx-inspector-note', text: trigger ? '触发器节点只声明入口：定时/手动/子流程启动时由解释器跳过它，不会出现在步骤日志里。' : meta?.description || nodeDisplayDescription(node) || '该节点暂无描述。' }),
@@ -1746,7 +1773,10 @@ async function createNewWorkflow() {
   const title = name.trim() || '未命名工作流'
   const id = `workflow-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`
   const triggerType = state.triggerMeta.some((item) => item.type === 'trigger.manual') ? 'trigger.manual' : null
-  const firstNode = state.nodeMeta.find((node) => node.name === 'demo.echo') || state.nodeMeta[0]
+  const firstNode =
+    state.nodeMeta.find((node) => node.name === 'bash') ||
+    state.nodeMeta.find((node) => node.name === 'log.print') ||
+    state.nodeMeta[0]
   const nodes = []
   if (triggerType) {
     nodes.push({
@@ -1759,12 +1789,14 @@ async function createNewWorkflow() {
     })
   }
   if (firstNode) {
+    const firstConfig = defaultConfigFromSchema(firstNode.inputSchema)
+    if (firstNode.name === 'bash' && !firstConfig.command) firstConfig.command = 'echo "hello flowx"'
     nodes.push({
       id: uniqueNodeId(firstNode.name),
       type: firstNode.name,
       title: firstNode.title || firstNode.name,
       description: firstNode.description || '',
-      config: defaultConfigFromSchema(firstNode.inputSchema),
+      config: firstConfig,
       position: { x: 420, y: 240 },
     })
   }

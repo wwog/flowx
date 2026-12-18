@@ -10,11 +10,20 @@ export interface NodesService {
   register(definition: AnyNodeDefinition): Disposer
   get(name: string): AnyNodeDefinition | undefined
   list(): AnyNodeDefinition[]
+  /** Registered definitions together with their source plugin and built-in flag. */
+  entries(): RegisteredNode[]
+}
+
+export interface RegisteredNode {
+  definition: AnyNodeDefinition
+  plugin: string
+  builtin: boolean
 }
 
 export class NodesRegistry implements NodesService {
   private readonly ctx: Context
   private readonly registry = new Map<string, AnyNodeDefinition>()
+  private readonly origins = new Map<string, { plugin: string; builtin: boolean }>()
 
   constructor(ctx: Context) {
     this.ctx = ctx
@@ -47,12 +56,16 @@ export class NodesRegistry implements NodesService {
     if (this.registry.has(definition.name)) {
       throw new Error(`node type "${definition.name}" is already registered`)
     }
+    const plugin = caller.name
+    const builtin = definition.builtin === true
 
     return caller.ctx.effect(() => {
       this.registry.set(definition.name, definition)
+      this.origins.set(definition.name, { plugin, builtin })
       return () => {
         if (this.registry.get(definition.name) === definition) {
           this.registry.delete(definition.name)
+          this.origins.delete(definition.name)
         }
       }
     })
@@ -64,6 +77,17 @@ export class NodesRegistry implements NodesService {
 
   list(): AnyNodeDefinition[] {
     return [...this.registry.values()]
+  }
+
+  entries(): RegisteredNode[] {
+    return [...this.registry.entries()].map(([name, definition]) => {
+      const origin = this.origins.get(name)
+      return {
+        definition,
+        plugin: origin?.plugin ?? 'unknown-plugin',
+        builtin: origin?.builtin ?? false,
+      }
+    })
   }
 }
 

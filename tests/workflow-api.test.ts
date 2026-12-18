@@ -54,17 +54,45 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   const nodesResponse = await th.url('/api/nodes')
   assert.equal(nodesResponse.status, 200)
   const nodesBody = (await nodesResponse.json()) as {
-    nodes: Array<{ name: string; title: string; inputSchema: Record<string, unknown> | null }>
-    triggers: Array<{ type: string; configSchema: Record<string, unknown> | null }>
+    nodes: Array<{
+      name: string
+      title: string
+      builtin: boolean
+      plugin: string
+      inputSchema: Record<string, unknown> | null
+    }>
+    triggers: Array<{ type: string; builtin: boolean; plugin: string; configSchema: Record<string, unknown> | null }>
   }
   const fetchMeta = nodesBody.nodes.find((node) => node.name === 'http.fetch')!
   assert.ok(fetchMeta)
   assert.equal(fetchMeta.title, 'HTTP 请求')
+  assert.equal(fetchMeta.builtin, true)
+  assert.equal(fetchMeta.plugin, 'flowx-node-http-log')
   const fetchSchema = fetchMeta.inputSchema as { properties?: Record<string, { type?: string }> }
   assert.equal(fetchSchema.properties?.url?.type, 'string')
-  assert.ok(nodesBody.nodes.some((node) => node.name === 'log.print'))
-  assert.ok(nodesBody.nodes.some((node) => node.name === 'workflow.call'))
-  assert.deepEqual(nodesBody.triggers.map((trigger) => trigger.type), ['trigger.schedule', 'trigger.manual'])
+  const logMeta = nodesBody.nodes.find((node) => node.name === 'log.print')!
+  assert.equal(logMeta.builtin, true)
+  assert.equal(logMeta.plugin, 'flowx-node-http-log')
+  for (const [name, plugin] of [
+    ['bash', 'flowx-node-bash'],
+    ['flow.if', 'flowx-node-flow'],
+    ['flow.loop', 'flowx-node-flow'],
+    ['human.confirm', 'flowx-node-human'],
+    ['workflow.call', 'flowx-workflow-call'],
+  ] as const) {
+    const meta = nodesBody.nodes.find((node) => node.name === name)
+    assert.ok(meta, `missing system node ${name}`)
+    assert.equal(meta.builtin, true, `${name} must be built-in`)
+    assert.equal(meta.plugin, plugin, `${name} plugin`)
+  }
+  assert.equal(nodesBody.nodes.some((node) => node.name.startsWith('demo.')), false)
+  assert.deepEqual(
+    nodesBody.triggers.map((trigger) => [trigger.type, trigger.builtin, trigger.plugin]),
+    [
+      ['trigger.schedule', true, 'flowx-schedule'],
+      ['trigger.manual', true, 'flowx-api'],
+    ],
+  )
 
   const graph = {
     nodes: [

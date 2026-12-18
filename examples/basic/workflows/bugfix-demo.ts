@@ -3,7 +3,7 @@ import { defineWorkflow, z } from '@flowx/sdk'
 export default defineWorkflow({
   id: 'bugfix-demo',
   title: '缺陷修复（示例）',
-  description: '演示 ctx.call、分支、循环与等待确认。',
+  description: '演示 ctx.call、循环与人工确认（系统节点 human.confirm）。',
   input: z.object({
     project: z.string(),
     bugs: z.array(z.object({ id: z.string(), title: z.string() })),
@@ -12,13 +12,11 @@ export default defineWorkflow({
   async run(ctx) {
     const fixed: string[] = []
     for (const bug of ctx.input.bugs) {
-      const ok = await ctx.call('demo.confirm', {
+      const ok = await ctx.call('human.confirm', {
         question: `修复 ${bug.id} ${bug.title}？`,
       })
       if (!ok) continue
-      await ctx.call('demo.check', { ok: true })
-      const echoed = await ctx.call('demo.echo', { text: bug.id })
-      fixed.push(echoed.text)
+      fixed.push(bug.id)
     }
     return { fixed }
   },

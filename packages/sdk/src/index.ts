@@ -77,6 +77,8 @@ export interface NodeDefinition<Input = unknown, Output = unknown> {
   title?: string
   description?: string
   effect: NodeEffect
+  /** True for nodes shipped as part of the flowx distribution. */
+  builtin?: boolean
   input: z.ZodType<Input>
   output: z.ZodType<Output>
   /**

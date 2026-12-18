@@ -10,6 +10,7 @@ export function apply(ctx: Context): void {
       title: 'HTTP 请求',
       description: '发起只读 HTTP 请求，返回状态、文本和（如果响应是 JSON）解析后的 json。',
       effect: 'idempotent',
+      builtin: true,
       input: z.object({
         url: z.string().min(1).describe('请求 URL'),
         headers: z.record(z.string(), z.string()).optional().describe('请求头（JSON 对象）'),
@@ -72,6 +73,7 @@ export function apply(ctx: Context): void {
       title: '打印日志',
       description: '把 message 打印到 host 进程日志（stdout/stderr）。',
       effect: 'idempotent',
+      builtin: true,
       input: z.object({
         message: z.string().describe('要打印的文本，支持 {{nodeId.path}} 模板'),
         level: z.enum(['info', 'warn', 'error']).optional().describe('日志级别，默认 info'),

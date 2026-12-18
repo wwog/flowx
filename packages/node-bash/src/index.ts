@@ -58,6 +58,7 @@ export function apply(ctx: Context): void {
       description:
         '执行 bash -lc 命令，返回退出码、stdout、stderr、ok。非零退出不抛错，可接条件判断；超时/中止会抛错。',
       effect: 'external',
+      builtin: true,
       input: z.object({
         command: z.string().min(1).describe('要执行的 bash 命令（通过 bash -lc）'),
         cwd: z.string().optional().describe('工作目录；默认 host 进程当前目录'),

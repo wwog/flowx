@@ -1,7 +1,0 @@
-{
-  "name": "http-log-nodes",
-  "version": "0.1.0",
-  "description": "flowx 示例节点：HTTP 请求 / 打印日志",
-  "entry": "./src/index.ts",
-  "types": "./src/types.d.ts"
-}

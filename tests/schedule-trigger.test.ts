@@ -37,9 +37,9 @@ test('trigger.schedule starts graph runs with schedule metadata; manual runs ski
       },
       {
         id: 'echo',
-        type: 'demo.echo',
+        type: 'bash',
         title: '回显',
-        config: { text: 'hi {{input.who}}' },
+        config: { command: 'echo "hi {{input.who}}"' },
         position: { x: 300, y: 40 },
       },
     ],
@@ -75,7 +75,8 @@ test('trigger.schedule starts graph runs with schedule metadata; manual runs ski
     return view?.status === 'completed' ? view : undefined
   })
   const scheduledView = await th.host.ctx.workflows.get(scheduled.runId)
-  assert.deepEqual(scheduledView?.output, { text: 'hi cron' })
+  assert.equal((scheduledView?.output as { exitCode?: number }).exitCode, 0)
+  assert.equal((scheduledView?.output as { stdout?: string }).stdout, 'hi cron\n')
 
   // A second scheduled run proves it is recurring, not a one-shot.
   const secondScheduled = await waitFor(async () => {
@@ -96,7 +97,8 @@ test('trigger.schedule starts graph runs with schedule metadata; manual runs ski
   await th.host.ctx.workflows.waitForIdle()
   const manualView = await th.host.ctx.workflows.get(manualId)
   assert.equal(manualView?.status, 'completed')
-  assert.deepEqual(manualView?.output, { text: 'hi manual' })
+  assert.equal((manualView?.output as { exitCode?: number }).exitCode, 0)
+  assert.equal((manualView?.output as { stdout?: string }).stdout, 'hi manual\n')
   assert.deepEqual(manualView?.trigger, { type: 'manual', source: 'http' })
 
   // Remove the trigger from the graph.  The save must stop the existing cron
@@ -107,7 +109,7 @@ test('trigger.schedule starts graph runs with schedule metadata; manual runs ski
     body: {
       title: 'Tick graph',
       description: 'manual only now',
-      nodes: [{ id: 'echo', type: 'demo.echo', config: { text: 'manual only' }, position: { x: 300, y: 40 } }],
+      nodes: [{ id: 'echo', type: 'bash', config: { command: 'echo "manual only"' }, position: { x: 300, y: 40 } }],
       edges: [],
     },
   })
@@ -150,7 +152,7 @@ test('a schedule trigger does not stack runs while its previous run is running o
         },
         {
           id: 'confirm',
-          type: 'demo.confirm',
+          type: 'human.confirm',
           config: { question: 'overlap?' },
         },
       ],

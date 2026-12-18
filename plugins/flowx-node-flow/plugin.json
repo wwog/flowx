@@ -1,7 +1,7 @@
 {
   "name": "flowx-node-flow",
   "version": "0.1.0",
-  "description": "官方控制流节点：条件判断 flow.if / 循环 flow.loop",
+  "description": "系统节点：条件判断 flow.if / 循环 flow.loop",
   "entry": "./src/index.ts",
   "types": "./src/types.d.ts"
 }

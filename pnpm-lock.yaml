@@ -284,6 +284,24 @@ importers:
         specifier: workspace:*
         version: link:../sdk
 
+  packages/node-http-log:
+    dependencies:
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
+  packages/node-human:
+    dependencies:
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
   packages/run-store-sqlite:
     dependencies:
       '@flowx/kernel':
@@ -414,6 +432,18 @@ importers:
       '@flowx/node-flow':
         specifier: workspace:*
         version: link:../../packages/node-flow
+
+  plugins/flowx-node-http-log:
+    dependencies:
+      '@flowx/node-http-log':
+        specifier: workspace:*
+        version: link:../../packages/node-http-log
+
+  plugins/flowx-node-human:
+    dependencies:
+      '@flowx/node-human':
+        specifier: workspace:*
+        version: link:../../packages/node-human
 
   plugins/flowx-nodes:
     dependencies:
