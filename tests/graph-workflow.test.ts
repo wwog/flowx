@@ -112,7 +112,7 @@ test('defineGraphWorkflow rejects invalid topology with INVALID_GRAPH', () => {
   )
   invalid(
     {
-      nodes: [step('check'), step('a'), step('b')],
+      nodes: [{ id: 'check', type: 'flow.if', config: {} }, step('a'), step('b')],
       edges: [
         { id: 'e1', from: 'check', to: 'a', fromPort: 'true' },
         { id: 'e2', from: 'check', to: 'b', fromPort: 'true' },
@@ -147,16 +147,7 @@ test('defineGraphWorkflow rejects invalid topology with INVALID_GRAPH', () => {
     },
     /need fromPort "body" or "done"/,
   )
-  invalid(
-    {
-      nodes: [step('a'), step('b')],
-      edges: [
-        { id: 'e1', from: 'a', to: 'b' },
-        { id: 'e2', from: 'b', to: 'a' },
-      ],
-    },
-    /exactly one starting step node/,
-  )
+  invalid({ nodes: [{ id: 'loop', type: 'echo' }], edges: [] }, /reserved node id/)
 })
 
 test('workflow definition validation rejects malformed triggers and invalid graph metadata', () => {

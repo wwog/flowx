@@ -10,8 +10,7 @@
   "scripts": {
     "flowx": "node packages/host/src/cli.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test --test-concurrency=1 tests/*.test.ts",
-    "demo": "node packages/host/src/cli.ts examples/basic/flowx.config.json"
+    "test": "node --test --test-concurrency=1 tests/*.test.ts"
   },
   "devDependencies": {
     "@flowx/kernel": "workspace:*",

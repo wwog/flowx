@@ -7,9 +7,9 @@ import { makeTempDir } from './helpers.ts'
 
 test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and client bundles', async (t) => {
   const repo = process.cwd()
-  const exampleConfig = loadHostConfig(join(repo, 'examples/basic/flowx.config.json'))
-  assert.equal(exampleConfig.workflowsDir, join(repo, 'examples/basic/workflows'))
-  assert.deepEqual(exampleConfig.listen, { host: '127.0.0.1', port: 8787 })
+  const rootConfig = loadHostConfig(join(repo, 'flowx.config.json'))
+  assert.equal(rootConfig.workflowsDir, join(repo, 'examples/basic/workflows'))
+  assert.deepEqual(rootConfig.listen, { host: '127.0.0.1', port: 8787 })
 
   const dir = makeTempDir('host-')
   const configPath = join(dir, 'flowx.config.json')

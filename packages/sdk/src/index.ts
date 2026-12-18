@@ -280,7 +280,7 @@ export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
   const edgeIds = new Set<string>()
   const incoming = new Map<string, number>()
   const outgoing = new Map<string, WorkflowGraphEdge[]>()
-  const portUsage = new Map<string, Set<string>>()
+  const usedPorts = new Set<string>()
   const triggerTargets: string[] = []
   const addOutgoing = (fromId: string, edge: WorkflowGraphEdge): void => {
     const list = outgoing.get(fromId) ?? []
@@ -340,13 +340,11 @@ export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
       }
     }
     if (from!.type === CONDITION_NODE_TYPE || from!.type === LOOP_NODE_TYPE) {
-      const key = `${from!.id}:${port}`
-      const used = portUsage.get(key) ?? new Set<string>()
-      if (used.has(port!)) {
+      const portKey = `${from!.id}:${port}`
+      if (usedPorts.has(portKey)) {
         invalid(`node "${from!.id}" has more than one "${port}" edge`)
       }
-      used.add(port!)
-      portUsage.set(key, used)
+      usedPorts.add(portKey)
     }
     addOutgoing(from!.id, edge)
     incoming.set(to!.id, (incoming.get(to!.id) ?? 0) + 1)

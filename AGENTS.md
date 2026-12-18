@@ -4,7 +4,7 @@
 
 - **Tauri 桌面壳不由本仓库的 agent 实现。** 它由别人负责，这里的 agent 不要写 Tauri 代码，也不要在 README、代码注释或 TODO 里记录它；与 Tauri 有关的分工只在本文件记录。
 - 本仓库的目标是把 flowx 框架本身做完整：内核、SDK、runtime、存储、HTTP/API、客户端内核、首方插件、示例和测试。
-- 以 [docs/architecture.md](docs/architecture.md) 为设计依据。第一版坚持单 host 进程 + 单 SQLite 数据目录；不做多副本、消息队列、多租户、沙箱隔离。可视化图形工作流只支持**线性单链**（trigger.* → step → ...）；分支/循环用 TS 脚本，不做通用 DAG、任意表达式/IR 或通用 JSON DSL。
+- 以 [docs/architecture.md](docs/architecture.md) 为设计依据。第一版坚持单 host 进程 + 单 SQLite 数据目录；不做多副本、消息队列、多租户、沙箱隔离。可视化图形工作流支持分支（`flow.if`）、循环（`flow.loop`）、合并与回边，但**不支持并行分支/通用 DAG**，也没有任意表达式/IR/通用 JSON DSL（复杂条件用 `bash` 或 TS 脚本）。
 - 内核和基础发行版**不注册任何节点**。示例节点放在 `examples/` 下的插件里。
 - 自写内核，不引入 Cordis / DSH 的实现库或产品层协议。
 
@@ -12,12 +12,13 @@
 
 - Node.js ≥26、pnpm（见 `package.json` 的 `packageManager`）。源码直接由 Node 原生 TS 执行，没有编译步骤。
 - 安装依赖：`pnpm install`（`.npmrc` 把 store/cache 放在 `.cache/`）。
-- 运行：`pnpm flowx`（读取仓库根 `flowx.config.json`）或 `pnpm demo`（读取 `examples/basic/flowx.config.json`），打印带 token 的 URL。画布工作流可在 UI 里编辑保存；`flowx-schedule` 会在 definition 变化后重排定时器。
+- 运行：`pnpm flowx`（读取仓库根 `flowx.config.json`），打印带 token 的 URL。画布工作流可在 UI 里编辑保存；`flowx-schedule` 会在 definition 变化后重排定时器。
 - 测试：`pnpm test`；类型检查：`pnpm typecheck`。改完代码至少跑这两条。
 - 测试用 `node:test`，文件在 `tests/*.test.ts`。运行时会开端口和写临时数据，用 `tests/helpers.ts` 的 `makeTempDir()`，不要留下固定端口占用。
 - 写进 journal 的数据必须是 JSON；`canonicalJson` 是 inputHash 的依据。
 - 重要不变量：每 run 单 driver、单在途 `ctx.call`、条件写/终态不可变、重放必须消费全部已记录 callIndex、`suspend` 不返回且 resume 不重入节点、`external` 崩溃后只人工 retry。
 - 插件通过 `plugin.json` 的标准文件夹交付；首方插件实现放 `packages/`，`plugins/flowx-*` 只是标准文件夹包装。
+- 官方节点在 `plugins/flowx-node-bash`、`plugins/flowx-node-flow`、`plugins/flowx-workflow-call`；示例节点在 `examples/basic/plugins/`。`bash` 无沙箱，属于 `external` effect。
 - 生成物（`flowx-env.d.ts`、`tsconfig.flowx.json`）不要手写；它们由 `flowx-definitions` 在工作流目录生成。
 
 ## 完成标准

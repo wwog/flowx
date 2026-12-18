@@ -988,7 +988,7 @@ function renderPaletteSidebar() {
         h('h2', { class: 'fx-side-title', text: '可添加节点' }),
         h('span', { class: 'fx-side-count', text: `· ${total}` }),
       ),
-      h('div', { class: 'fx-side-hint', text: '点 + 添加节点，拖动右侧端口连接到下一个节点。画布只支持一条线性链：每个节点一个入边、一个出边。' }),
+      h('div', { class: 'fx-side-hint', text: '点 + 添加节点，拖动右侧端口连接。条件判断有「是 / 否」两个输出，循环有「循环体 / 完成」两个输出；普通节点最多一个输出，允许多条线汇合。' }),
       h('input', {
         class: 'fx-search',
         type: 'search',
@@ -999,6 +999,27 @@ function renderPaletteSidebar() {
     ),
     h('div', { class: 'fx-side-scroll', 'data-palette-list': '' }, renderPaletteList()),
   ]
+}
+
+function looksLikeWholeTemplate(value) {
+  return typeof value === 'string' && /^\s*\{\{[\s\S]*\}\}\s*$/.test(value)
+}
+
+function formatSmartValue(value) {
+  if (value === undefined) return ''
+  if (looksLikeWholeTemplate(value)) return value
+  return JSON.stringify(value, null, 2) ?? ''
+}
+
+function parseSmartValue(raw) {
+  const text = raw.trim()
+  if (text === '') return { remove: true }
+  if (looksLikeWholeTemplate(text)) return { value: text }
+  try {
+    return { value: JSON.parse(text) }
+  } catch (error) {
+    return { error }
+  }
 }
 
 function fieldElement(node, key, property, required, value) {
@@ -1042,14 +1063,13 @@ function fieldElement(node, key, property, required, value) {
       }),
     )
   } else if (type === 'object' || type === 'array') {
-    const initial = value === undefined ? '' : JSON.stringify(value, null, 2)
     children.push(
       h('textarea', {
         class: 'fx-textarea',
         'data-config-key': key,
-        'data-config-kind': 'json',
-        placeholder: type === 'object' ? '{ }' : '[ ]',
-        text: initial,
+        'data-config-kind': 'smart',
+        placeholder: '{{node.path}} 或 JSON 值',
+        text: formatSmartValue(value),
       }),
       h('div', { class: 'fx-field-error', 'data-field-error': '' }),
     )
@@ -1065,14 +1085,13 @@ function fieldElement(node, key, property, required, value) {
       }),
     )
   } else {
-    const initial = value === undefined ? '' : JSON.stringify(value, null, 2)
     children.push(
       h('textarea', {
         class: 'fx-textarea',
         'data-config-key': key,
-        'data-config-kind': 'json',
-        placeholder: 'JSON 值',
-        text: initial,
+        'data-config-kind': 'smart',
+        placeholder: '{{node.path}} 或 JSON 值',
+        text: formatSmartValue(value),
       }),
       h('div', { class: 'fx-field-error', 'data-field-error': '' }),
     )
@@ -1087,6 +1106,12 @@ function renderNodeInspector(node) {
   const schema = trigger?.configSchema || meta?.inputSchema || null
   const properties = schema && typeof schema === 'object' && schema.properties ? schema.properties : null
   const required = new Set(schema && Array.isArray(schema.required) ? schema.required : [])
+  const controlNote =
+    node.type === 'flow.if'
+      ? '条件判断节点有「是（true）」「否（false）」两个输出端口；从对应端口拖线到下游。没有连线的分支会直接结束工作流。left/right 可直接填 {{node.path}} 模板或 JSON 值。'
+      : node.type === 'flow.loop'
+        ? '循环节点有「循环体（body）」和「完成（done）」两个输出端口：body 路径最后要连回本节点；完成后走 done。body 内可用 {{loop.index}} / {{loop.item}}，完成后可用 {{节点id.count}} / {{节点id.results}}。'
+        : ''
   const fields = []
   for (const [key, property] of Object.entries(properties || {})) {
     fields.push(fieldElement(node, key, property || {}, required.has(key), node.config ? node.config[key] : undefined))
@@ -1129,6 +1154,7 @@ function renderNodeInspector(node) {
         ),
       ),
       h('div', { class: 'fx-inspector-note', text: trigger ? '触发器节点只声明入口：定时/手动/子流程启动时由解释器跳过它，不会出现在步骤日志里。' : meta?.description || nodeDisplayDescription(node) || '该节点暂无描述。' }),
+      controlNote ? h('div', { class: 'fx-inspector-note', text: controlNote }) : null,
       h(
         'div',
         { class: 'fx-fields' },
@@ -1190,10 +1216,12 @@ function renderEdgeInspector(edge) {
         { class: 'fx-kv' },
         h('dt', { text: 'from' }),
         h('dd', { text: `${nodeDisplayTitle(from || { type: edge.from, title: edge.from })} (${edge.from})` }),
+        edge.fromPort ? h('dt', { text: '端口' }) : null,
+        edge.fromPort ? h('dd', { text: edge.fromPort }) : null,
         h('dt', { text: 'to' }),
         h('dd', { text: `${nodeDisplayTitle(to || { type: edge.to, title: edge.to })} (${edge.to})` }),
       ),
-      h('div', { class: 'fx-inspector-note', text: '连线表示执行顺序：从输出端口连到下一个节点的输入端口。线性链中每个节点只能有一个入边和一个出边。' }),
+      h('div', { class: 'fx-inspector-note', text: '连线表示执行顺序：从输出端口连到下一个节点的输入端口。普通节点最多一个出边；条件判断和循环各有两路分支；多条线可以汇合到同一个节点。' }),
       h(
         'div',
         { class: 'fx-inspector-actions' },
@@ -1475,6 +1503,10 @@ function addNode(type) {
   }
   const schema = trigger ? trigger.configSchema : nodeMeta.inputSchema
   const config = defaultConfigFromSchema(schema)
+  if (type === 'flow.loop' && config.items === undefined && config.count === undefined) {
+    config.count = 3
+  }
+  if (type === 'flow.if' && config.operator === undefined) config.operator = 'truthy'
   const node = {
     id: uniqueNodeId(type),
     type,
@@ -1513,38 +1545,75 @@ function deleteSelectedEdge() {
   showToast('已删除连线')
 }
 
-function validateNewEdge(fromId, toId) {
+function nodeById(id) {
+  return state.draft?.nodes.find((node) => node.id === id) || null
+}
+
+function effectiveEdgePort(edge) {
+  const source = nodeById(edge.from)
+  if (source?.type === 'flow.if') return edge.fromPort ?? 'true'
+  return edge.fromPort
+}
+
+function validateNewEdge(fromId, toId, fromPort) {
   if (fromId === toId) return '不能连接到节点自身'
-  const from = state.draft.nodes.find((node) => node.id === fromId)
-  const to = state.draft.nodes.find((node) => node.id === toId)
+  const from = nodeById(fromId)
+  const to = nodeById(toId)
   if (!from || !to) return '节点不存在'
   if (to.type.startsWith('trigger.')) return '触发器节点没有输入端口'
+
   if (from.type.startsWith('trigger.')) {
-    // triggers may only connect to a step
+    const outgoing = state.draft.edges.filter((edge) => edge.from === fromId)
+    if (outgoing.length > 0) return '触发器只能连接一个入口节点'
+    const otherTriggerTargets = state.draft.edges
+      .filter((edge) => {
+        const source = nodeById(edge.from)
+        return source?.type.startsWith('trigger.') && edge.from !== fromId
+      })
+      .map((edge) => edge.to)
+    if (otherTriggerTargets.some((target) => target !== toId)) {
+      return '所有触发器的连线必须指向同一个第一个步骤节点'
+    }
+    // 入口由触发器的目标决定；循环入口（loop 节点）本身会有 body 回边，
+    // 所以这里不要求目标没有步骤入边，交给服务端做完整的可达性校验。
+    return null
   }
-  if (state.draft.edges.some((edge) => edge.from === fromId && edge.to === toId)) return null
-  if (state.draft.edges.some((edge) => edge.from === fromId)) return '每个节点只能有一条出边（线性链）'
-  if (state.draft.edges.some((edge) => edge.to === toId)) return '每个节点只能有一条入边（线性链）'
-  // cycle check: follow forwards from `to`; if we reach `from`, adding closes a loop
-  let current = toId
-  const seen = new Set()
-  while (current && !seen.has(current)) {
-    if (current === fromId) return '不能形成循环'
-    seen.add(current)
-    const next = state.draft.edges.find((edge) => edge.from === current)
-    current = next ? next.to : null
+
+  const outgoing = state.draft.edges.filter((edge) => edge.from === fromId)
+  if (from.type === 'flow.if') {
+    if (fromPort !== 'true' && fromPort !== 'false') return '条件判断只能从「是」或「否」端口连线'
+    if (outgoing.some((edge) => effectiveEdgePort(edge) === fromPort)) {
+      return `条件判断的「${fromPort === 'true' ? '是' : '否'}」分支已经有连线了`
+    }
+    return null
+  }
+  if (from.type === 'flow.loop') {
+    if (fromPort !== 'body' && fromPort !== 'done') return '循环节点只能从「循环体」或「完成」端口连线'
+    if (fromPort === 'body' && toId === fromId) return '循环体分支不能指向循环节点自身'
+    if (outgoing.some((edge) => effectiveEdgePort(edge) === fromPort)) {
+      return `循环节点的「${fromPort === 'body' ? '循环体' : '完成'}」分支已经有连线了`
+    }
+    return null
+  }
+  if (fromPort !== undefined) return '普通节点只有一个输出端口'
+  if (outgoing.length > 0) {
+    return '普通节点只能有一个出边；需要分支请使用「条件判断」或「循环」节点'
   }
   return null
 }
 
-function createEdge(fromId, toId) {
-  const problem = validateNewEdge(fromId, toId)
+function createEdge(fromId, toId, fromPort) {
+  const problem = validateNewEdge(fromId, toId, fromPort)
   if (problem) {
     showToast(problem, 'error')
     return false
   }
-  if (state.draft.edges.some((edge) => edge.from === fromId && edge.to === toId)) return false
-  const edge = { id: uniqueEdgeId(), from: fromId, to: toId }
+  const edge = {
+    id: uniqueEdgeId(),
+    from: fromId,
+    to: toId,
+    ...(fromPort === undefined ? {} : { fromPort }),
+  }
   state.draft.edges.push(edge)
   state.selectedEdgeId = edge.id
   state.selectedNodeId = null
@@ -1756,8 +1825,12 @@ function updateTempEdge(clientX, clientY) {
   const temp = rootEl.querySelector('#fx-edge-temp')
   if (!sourceEl || !temp) return
   const point = canvasPoint({ clientX, clientY })
-  const sx = sourceEl.offsetLeft + sourceEl.offsetWidth
-  const sy = sourceEl.offsetTop + sourceEl.offsetHeight / 2
+  const sourceAnchor = edgePortAnchor(sourceEl, connectState.fromPort ? `out:${connectState.fromPort}` : 'out') || {
+    x: sourceEl.offsetLeft + sourceEl.offsetWidth,
+    y: sourceEl.offsetTop + sourceEl.offsetHeight / 2,
+  }
+  const sx = sourceAnchor.x
+  const sy = sourceAnchor.y
   const tx = point.wx
   const ty = point.wy
   const offset = Math.max(40, Math.abs(tx - sx) * 0.45)
@@ -1772,11 +1845,9 @@ function beginConnect(fromId, portEl) {
   if (!state.draft) return
   const fromNode = state.draft.nodes.find((node) => node.id === fromId)
   if (!fromNode) return
-  if (state.draft.edges.some((edge) => edge.from === fromId)) {
-    showToast('这个节点已经有下一步了；先删除原来的连线再重新连接', 'error')
-    return
-  }
-  connectState = { fromId }
+  const rawPort = portEl.dataset.port || 'out'
+  const fromPort = rawPort.startsWith('out:') ? rawPort.slice('out:'.length) : undefined
+  connectState = { fromId, fromPort }
   portEl.classList.add('connecting')
   const temp = rootEl.querySelector('#fx-edge-temp')
   if (temp) temp.setAttribute('d', '')
@@ -1784,7 +1855,7 @@ function beginConnect(fromId, portEl) {
 
 function endConnect(event) {
   if (!connectState) return
-  const { fromId } = connectState
+  const { fromId, fromPort } = connectState
   const hovered = nodeAtPoint(event.clientX, event.clientY)
   const toId = hovered ? hovered.dataset.nodeId : null
   for (const el of rootEl.querySelectorAll('.fx-node')) el.style.outline = ''
@@ -1794,7 +1865,7 @@ function endConnect(event) {
     drawEdges()
     return
   }
-  createEdge(fromId, toId)
+  createEdge(fromId, toId, fromPort)
 }
 
 function onPointerDown(event) {
@@ -1805,7 +1876,7 @@ function onPointerDown(event) {
   if (target.closest('.fx-topbar') || target.closest('.fx-sidebar') || target.closest('.fx-runpanel') || target.closest('.fx-zoom-bar') || target.closest('.fx-fab')) return
 
   const portEl = target.closest('[data-port]')
-  if (portEl && portEl.dataset.port === 'out') {
+  if (portEl && typeof portEl.dataset.port === 'string' && portEl.dataset.port.startsWith('out')) {
     const nodeEl = portEl.closest('.fx-node')
     if (!nodeEl) return
     event.preventDefault()
@@ -1960,23 +2031,23 @@ function parseConfigInput(target, node) {
   } else if (kind === 'enum') {
     if (target.value === '') delete config[key]
     else config[key] = target.value
-  } else if (kind === 'json') {
+  } else if (kind === 'json' || kind === 'smart') {
     const errorLabel = target.parentElement?.querySelector('[data-field-error]')
-    const raw = target.value.trim()
-    if (raw === '') {
+    const parsed = parseSmartValue(target.value)
+    if (parsed.remove) {
       delete config[key]
       target.classList.remove('invalid')
       if (errorLabel) errorLabel.textContent = ''
-    } else {
-      try {
-        config[key] = JSON.parse(raw)
-        target.classList.remove('invalid')
-        if (errorLabel) errorLabel.textContent = ''
-      } catch (error) {
-        target.classList.add('invalid')
-        if (errorLabel) errorLabel.textContent = `JSON 无效：${error instanceof Error ? error.message : String(error)}`
-        return
+    } else if ('error' in parsed) {
+      target.classList.add('invalid')
+      if (errorLabel) {
+        errorLabel.textContent = `请输入 {{node.path}} 模板或有效 JSON：${parsed.error instanceof Error ? parsed.error.message : String(parsed.error)}`
       }
+      return
+    } else {
+      config[key] = parsed.value
+      target.classList.remove('invalid')
+      if (errorLabel) errorLabel.textContent = ''
     }
   } else {
     config[key] = target.value

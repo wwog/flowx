@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   FlowxError,
@@ -10,6 +10,7 @@ import {
 } from '../packages/sdk/src/index.ts'
 import { apply as applyNodeFlow } from '../packages/node-flow/src/index.ts'
 import { createCoreHarness, makeTempDir } from './helpers.ts'
+import { startExampleHost } from './host-helpers.ts'
 
 function workflowDir(prefix: string): string {
   const dir = join(makeTempDir(prefix), 'workflows')
@@ -230,6 +231,129 @@ export default defineGraphWorkflow({
     false,
     'empty items must not run the loop body',
   )
+})
+
+test('nested flow.loop nodes maintain separate frames and restore the outer loop after the inner done', async (t) => {
+  const workflows = workflowDir('loop-nested-')
+  writeFileSync(
+    join(workflows, 'loop-nested.ts'),
+    `import { defineGraphWorkflow } from '@flowx/sdk'
+export default defineGraphWorkflow({
+  id: 'loop-nested',
+  graph: {
+    nodes: [
+      { id: 'manual', type: 'trigger.manual', config: {} },
+      { id: 'outer', type: 'flow.loop', config: { count: 2 } },
+      { id: 'inner', type: 'flow.loop', config: { count: 2 } },
+      { id: 'tick', type: 'echo', config: { text: 'i={{loop.index}}' } },
+      { id: 'afterInner', type: 'echo', config: { text: 'after={{inner.count}}' } },
+      { id: 'summary', type: 'echo', config: { text: 'outer={{outer.count}};inner={{inner.count}}' } },
+    ],
+    edges: [
+      { id: 'e0', from: 'manual', to: 'outer' },
+      { id: 'e1', from: 'outer', to: 'inner', fromPort: 'body' },
+      { id: 'e2', from: 'inner', to: 'tick', fromPort: 'body' },
+      { id: 'e3', from: 'tick', to: 'inner' },
+      { id: 'e4', from: 'inner', to: 'afterInner', fromPort: 'done' },
+      { id: 'e5', from: 'afterInner', to: 'outer' },
+      { id: 'e6', from: 'outer', to: 'summary', fromPort: 'done' },
+    ],
+  },
+})
+`,
+  )
+  const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
+  t.after(() => harness.cleanup())
+  installFlowNodes(harness)
+
+  const { runId } = await harness.workflows.start('loop-nested', {})
+  await harness.workflows.waitForIdle()
+  const view = await harness.workflows.get(runId)
+  assert.equal(view?.status, 'completed')
+  assert.deepEqual(view?.output, { text: 'outer=2;inner=2' })
+  const texts = (await harness.workflows.getEvents(runId))
+    .filter((event) => event.type === 'step/started' && event.data.node === 'echo')
+    .map((event) => (event.data.input as { text: string }).text)
+  assert.deepEqual(texts, [
+    'i=0',
+    'i=1',
+    'after=2',
+    'i=0',
+    'i=1',
+    'after=2',
+    'outer=2;inner=2',
+  ])
+})
+
+test('saving a flow.if/flow.loop graph via API round-trips fromPort edges and the saved graph runs', async (t) => {
+  const workflows = workflowDir('save-control-')
+  const th = await startExampleHost({ workflowDir: workflows })
+  t.after(async () => {
+    await th.host.stop()
+  })
+  const response = await th.url('/api/workflows/saved-control/graph', {
+    method: 'PUT',
+    body: {
+      title: 'Saved control flow',
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {}, position: { x: 10, y: 20 } },
+        { id: 'repeat', type: 'flow.loop', config: { count: 2 }, position: { x: 200, y: 20 } },
+        { id: 'body', type: 'demo.echo', config: { text: 'n={{loop.index}}' }, position: { x: 400, y: 10 } },
+        { id: 'check', type: 'flow.if', config: { left: '{{repeat.count}}', operator: 'eq', right: 2 }, position: { x: 400, y: 160 } },
+        { id: 'ok', type: 'demo.echo', config: { text: 'ok' }, position: { x: 600, y: 120 } },
+        { id: 'fail', type: 'demo.echo', config: { text: 'fail' }, position: { x: 600, y: 220 } },
+      ],
+      edges: [
+        { id: 'e0', from: 'manual', to: 'repeat' },
+        { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
+        { id: 'e2', from: 'body', to: 'repeat' },
+        { id: 'e3', from: 'repeat', to: 'check', fromPort: 'done' },
+        { id: 'e4', from: 'check', to: 'ok', fromPort: 'true' },
+        { id: 'e5', from: 'check', to: 'fail', fromPort: 'false' },
+      ],
+    },
+  })
+  assert.equal(response.status, 200, await response.clone().text())
+  const saved = (await response.json()) as { ok: boolean; workflow: { id: string; graph: { edges: unknown[] } } }
+  assert.equal(saved.ok, true)
+  assert.equal(saved.workflow.id, 'saved-control')
+  assert.equal(saved.workflow.graph.edges.length, 6)
+  const source = readFileSync(join(workflows, 'saved-control.ts'), 'utf8')
+  assert.match(source, /"fromPort": "body"/)
+  assert.match(source, /"fromPort": "true"/)
+  assert.deepEqual(
+    (saved.workflow.graph.edges as Array<{ from: string; to: string; fromPort?: string }>).map(
+      (edge) => `${edge.from}${edge.fromPort ? ':' + edge.fromPort : ''}->${edge.to}`,
+    ),
+    [
+      'manual->repeat',
+      'repeat:body->body',
+      'body->repeat',
+      'repeat:done->check',
+      'check:true->ok',
+      'check:false->fail',
+    ],
+  )
+
+  const start = await th.url('/api/runs', {
+    method: 'POST',
+    body: { definitionId: 'saved-control', input: {} },
+  })
+  assert.equal(start.status, 200, await start.clone().text())
+  const runId = ((await start.json()) as { runId: string }).runId
+  await th.host.ctx.workflows.waitForIdle()
+  const run = await th.host.ctx.workflows.get(runId)
+  assert.equal(run?.status, 'completed')
+  assert.deepEqual(run?.output, { text: 'ok' })
+  const inputs = (await th.host.ctx.workflows.getEvents(runId))
+    .filter((event) => event.type === 'step/started')
+    .map((event) => `${event.data.node}:${JSON.stringify(event.data.input)}`)
+  assert.deepEqual(inputs, [
+    'demo.echo:{"text":"n=0"}',
+    'demo.echo:{"text":"n=1"}',
+    'flow.if:{"left":2,"operator":"eq","right":2}',
+    'demo.echo:{"text":"ok"}',
+  ])
 })
 
 test('flow.loop enforces maxIterations and reports a clear GRAPH_CONFIG_ERROR before any step starts', async (t) => {

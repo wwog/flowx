@@ -41,7 +41,7 @@ try {
     error.message.includes('flowx.config.json')
   ) {
     console.error(
-      'No flowx.config.json was found here. Run "pnpm demo" for the bundled example, or pass a config path: "pnpm flowx start examples/basic/flowx.config.json".',
+      'No flowx.config.json was found here. Run "pnpm flowx" in the repository root, or pass a config path: "pnpm flowx start path/to/flowx.config.json".',
     )
   }
   fail(error instanceof Error ? error.stack ?? error.message : String(error))
