@@ -1,0 +1,10 @@
+{
+  "name": "@flowx/example-http-log-nodes",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@flowx/kernel": "workspace:*",
+    "@flowx/sdk": "workspace:*"
+  }
+}

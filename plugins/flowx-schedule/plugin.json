@@ -1,0 +1,6 @@
+{
+  "name": "flowx-schedule",
+  "version": "0.1.0",
+  "description": "按工作流定义里的 trigger.schedule 节点定时启动运行",
+  "entry": "./src/index.ts"
+}

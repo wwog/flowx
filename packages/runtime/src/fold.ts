@@ -227,5 +227,6 @@ export function toRunView(fold: RunFold): RunView {
   if (fold.createdAt !== undefined) view.createdAt = fold.createdAt
   if (fold.updatedAt !== undefined) view.updatedAt = fold.updatedAt
   if (fold.openWait) view.wait = fold.openWait
+  if (fold.trigger !== undefined) view.trigger = fold.trigger
   return view
 }

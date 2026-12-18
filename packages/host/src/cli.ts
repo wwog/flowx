@@ -35,6 +35,15 @@ let host
 try {
   host = await startHost(args[0])
 } catch (error) {
+  if (
+    error instanceof Error &&
+    error.message.includes('ENOENT') &&
+    error.message.includes('flowx.config.json')
+  ) {
+    console.error(
+      'No flowx.config.json was found here. Run "pnpm demo" for the bundled example, or pass a config path: "pnpm flowx start examples/basic/flowx.config.json".',
+    )
+  }
   fail(error instanceof Error ? error.stack ?? error.message : String(error))
 }
 

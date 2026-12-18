@@ -1,5 +1,5 @@
 import type { Context } from '@flowx/kernel'
-import { FlowxError } from '@flowx/sdk'
+import { FlowxError, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
 import { HttpError, openSse, type FlowxRequest, type ServerService, type SseStream } from '@flowx/server'
 
 function fail(error: unknown): never {
@@ -48,6 +48,117 @@ export function apply(ctx: Context): void {
 
   add('GET', '/api/definitions', () => ({ definitions: definitions.list() }))
 
+  const workflowView = (record: ReturnType<typeof definitions.list>[number]) => {
+    const definition = definitions.load(definitions.get(record.id, record.revision)!)
+    return {
+      id: record.id,
+      title: record.title ?? definition.title ?? record.id,
+      description: record.description ?? definition.description ?? '',
+      revision: record.revision,
+      createdAt: record.createdAt,
+      triggers: definition.triggers ?? [],
+      graph: definition.graph ?? null,
+    }
+  }
+
+  // The visual editor reads linear graph definitions (nodes / edges / trigger
+  // metadata) from here.  Plain TS workflows are still listed, with graph:null.
+  add('GET', '/api/workflows', () => ({
+    workflows: definitions.list().map((record) => workflowView(record)),
+  }))
+
+  add('GET', '/api/workflows/:id', (request) => {
+    const id = request.params.id ?? ''
+    const record = definitions.get(id)
+    if (!record) throw new HttpError(404, 'DEFINITION_NOT_FOUND', `workflow "${id}" was not found`)
+    return { workflow: workflowView(record) }
+  })
+
+  // Save a graph definition from the visual editor.  The server writes the
+  // generated TS source, compiles it, and (effectively) bumps the revision.
+  add('PUT', '/api/workflows/:id/graph', (request) => {
+    const id = request.params.id ?? ''
+    const body = objectBody(request)
+    if (body.id !== undefined && body.id !== id) {
+      throw new HttpError(400, 'BAD_REQUEST', 'body id does not match the URL id')
+    }
+    if (!Array.isArray(body.nodes) || !Array.isArray(body.edges)) {
+      throw new HttpError(400, 'BAD_REQUEST', 'nodes and edges arrays are required')
+    }
+    if (body.title !== undefined && typeof body.title !== 'string') {
+      throw new HttpError(400, 'BAD_REQUEST', 'title must be a string')
+    }
+    if (body.description !== undefined && typeof body.description !== 'string') {
+      throw new HttpError(400, 'BAD_REQUEST', 'description must be a string')
+    }
+    const record = definitions.saveGraph({
+      id,
+      title: body.title as string | undefined,
+      description: body.description as string | undefined,
+      nodes: body.nodes as WorkflowGraphNode[],
+      edges: body.edges as WorkflowGraphEdge[],
+    })
+    return { ok: true, workflow: workflowView(record) }
+  })
+
+  // Metadata for the visual editor's node palette.
+  add('GET', '/api/nodes', () => {
+    const schemaOf = (schema: unknown): unknown => {
+      const candidate = schema as { toJSONSchema?: () => unknown } | undefined
+      if (!candidate || typeof candidate.toJSONSchema !== 'function') return null
+      try {
+        return candidate.toJSONSchema()
+      } catch {
+        return null
+      }
+    }
+    return {
+      nodes: ctx.nodes.list().map((node) => ({
+        name: node.name,
+        title: node.title ?? node.name,
+        description: node.description ?? '',
+        effect: node.effect,
+        inputSchema: schemaOf(node.input),
+        outputSchema: schemaOf(node.output),
+      })),
+      triggers: [
+        {
+          type: 'trigger.schedule',
+          title: '定时触发',
+          description: '按 cron 表达式定时启动工作流',
+          configSchema: {
+            type: 'object',
+            required: ['cron'],
+            properties: {
+              cron: {
+                type: 'string',
+                title: 'cron 表达式',
+                description: '5 段（分 时 日 月 周）或 6 段（含秒）',
+                default: '0 * * * *',
+              },
+              timezone: {
+                type: 'string',
+                title: '时区',
+                default: 'Asia/Shanghai',
+              },
+              input: {
+                type: 'object',
+                title: '触发时传入的 input',
+                description: '可选，作为工作流 input 传给 run(ctx)',
+              },
+            },
+          },
+        },
+        {
+          type: 'trigger.manual',
+          title: '手动触发',
+          description: '入口标记；点击手动运行会跳过所有触发器',
+          configSchema: { type: 'object', properties: {} },
+        },
+      ],
+    }
+  })
+
   add('GET', '/api/triggers', () => {
     const triggers = ctx.get<{ list(): unknown[] }>('triggers')
     return { triggers: triggers?.list() ?? [] }
@@ -94,7 +205,7 @@ export function apply(ctx: Context): void {
       throw new HttpError(400, 'BAD_REQUEST', 'definitionId is required')
     }
     return workflows.start(body.definitionId, body.input, {
-      trigger: { source: 'http' },
+      trigger: { type: 'manual', source: 'http' },
     })
   })
 

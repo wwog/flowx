@@ -1,0 +1,10 @@
+{
+  "title": "flowx",
+  "dataDir": ".flowx/data",
+  "workflowsDir": "examples/basic/workflows",
+  "pluginDirs": ["plugins", "examples/basic/plugins"],
+  "listen": {
+    "host": "127.0.0.1",
+    "port": 8787
+  }
+}

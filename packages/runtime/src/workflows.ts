@@ -175,7 +175,18 @@ export class RuntimeService implements WorkflowsService {
       )
     }
 
-    const runId = randomUUID()
+    let runId: string
+    if (options?.runId !== undefined) {
+      if (typeof options.runId !== 'string' || options.runId.length === 0) {
+        throw new FlowxError('SCHEMA_VALIDATION', 'start option runId must be a non-empty string')
+      }
+      if (this.store.read(options.runId).length > 0) {
+        throw new FlowxError('RUN_ALREADY_EXISTS', `run "${options.runId}" already exists`)
+      }
+      runId = options.runId
+    } else {
+      runId = randomUUID()
+    }
     const data: Record<string, unknown> = {
       definitionId: record.id,
       revision: record.revision,

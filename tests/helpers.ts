@@ -56,6 +56,8 @@ export interface CoreHarnessOptions {
   workflowDir?: string
   /** Directory for a LocalBlobStore; enables ctx.blobs before runtime starts. */
   blobsDir?: string
+  /** Set false to register more plugins before calling runtime.recover() manually. */
+  recover?: boolean
 }
 
 /**
@@ -119,7 +121,7 @@ export function createCoreHarness(dir: string, options: CoreHarnessOptions = {})
       const runtime = new RuntimeService(pluginCtx)
       pluginCtx.provide('workflows', runtime)
       pluginCtx.effect(() => () => runtime.shutdown())
-      runtime.recover()
+      if (options.recover !== false) runtime.recover()
     },
   })
 

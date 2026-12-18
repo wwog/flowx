@@ -20,5 +20,8 @@
     "@types/node": "^26.6.12",
     "jsdom": "^31.3.0",
     "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "croner": "^11.1.0"
   }
 }

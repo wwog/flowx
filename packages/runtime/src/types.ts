@@ -58,6 +58,7 @@ export interface RunView {
   updatedAt?: string
   callCount: number
   wait?: WaitView
+  trigger?: unknown
 }
 
 export interface ListRunsFilter {
@@ -72,6 +73,12 @@ export interface ListWaitsFilter {
 
 export interface StartOptions {
   trigger?: unknown
+  /**
+   * Explicit run id, used by idempotent callers such as a durable subflow
+   * node.  Starting with an id that already has a journal fails with
+   * RUN_ALREADY_EXISTS.
+   */
+  runId?: string
 }
 
 export interface WorkflowsService {

@@ -13,7 +13,9 @@ export const BASE_ENABLED = [
   'flowx-api',
   'flowx-blobs',
   'flowx-triggers',
+  'flowx-workflow-call',
   'demo-nodes',
+  'http-log-nodes',
   'trigger-webhook',
 ]
 
@@ -22,6 +24,7 @@ export interface ExampleHostOptions {
   enabledPlugins?: string[]
   dataDir?: string
   title?: string
+  workflowDir?: string
 }
 
 export interface TestHost {
@@ -56,7 +59,7 @@ export async function startExampleHost(options: ExampleHostOptions = {}): Promis
     JSON.stringify({
       title: options.title ?? 'flowx test',
       dataDir,
-      workflowsDir: join(repo, 'examples/basic/workflows'),
+      workflowsDir: options.workflowDir ?? join(repo, 'examples/basic/workflows'),
       pluginDirs: [join(repo, 'plugins'), join(repo, 'examples/basic/plugins')],
       enabledPlugins: options.enabledPlugins ?? BASE_ENABLED,
       plugins: options.plugins ?? {},

@@ -1,10 +1,17 @@
 import { createRequire } from 'node:module'
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildSync } from 'esbuild'
 import type { z } from 'zod'
-import type { WorkflowDefinition } from '@flowx/sdk'
+import {
+  FlowxError,
+  analyzeWorkflowGraph,
+  type WorkflowDefinition,
+  type WorkflowGraph,
+  type WorkflowGraphEdge,
+  type WorkflowGraphNode,
+} from '@flowx/sdk'
 import type { FlowxDatabase } from '@flowx/sqlite'
 import { nowIso, withTransaction } from '@flowx/sqlite'
 import { sha256 } from './json.ts'
@@ -40,6 +47,27 @@ export interface DefinitionsService {
   registerSource(sourcePath: string): DefinitionRecord
   /** Compile and register all top-level *.ts files; returns per-file errors. */
   registerDirectory(directory: string): Array<{ file: string; error: string }>
+  /**
+   * Create or update a linear graph workflow by writing a generated
+   * *.ts definition into the configured workflow directory.  Returns the
+   * newly registered revision.
+   */
+  saveGraph(spec: SaveGraphSpec): DefinitionRecord
+}
+
+export interface SaveGraphSpec {
+  id: string
+  title?: string
+  description?: string
+  nodes: WorkflowGraphNode[]
+  edges: WorkflowGraphEdge[]
+}
+
+export interface SqliteDefinitionsOptions {
+  /** Directory where generated graph workflows are written. */
+  workflowDir?: string
+  /** Called after a graph workflow is successfully saved. */
+  onGraphSaved?: (record: DefinitionRecord) => void
 }
 
 type ConfigSchema = { safeParse?: unknown; toJSONSchema?: unknown }
@@ -106,9 +134,13 @@ export function validateWorkflowDefinition(value: unknown): AnyWorkflowDefinitio
 export class SqliteDefinitions implements DefinitionsService {
   private readonly db: FlowxDatabase
   private readonly cache = new Map<string, AnyWorkflowDefinition>()
+  private readonly workflowDir?: string
+  private readonly onGraphSaved?: (record: DefinitionRecord) => void
 
-  constructor(db: FlowxDatabase) {
+  constructor(db: FlowxDatabase, options: SqliteDefinitionsOptions = {}) {
     this.db = db
+    this.workflowDir = options.workflowDir === undefined ? undefined : resolve(options.workflowDir)
+    this.onGraphSaved = options.onGraphSaved
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS definitions (
         id TEXT NOT NULL,
@@ -341,6 +373,116 @@ export class SqliteDefinitions implements DefinitionsService {
     }
     return errors
   }
+
+  /**
+   * Persist a graph workflow as a generated TS source file, compile it and
+   * make the new revision current.  Existing workflows keep their source
+   * path; a brand-new workflow gets `<workflowDir>/<id>.ts`.
+   *
+   * The file write is rolled back if compilation/registration fails, so a
+   * rejected editor save never corrupts the previous source file.
+   */
+  saveGraph(spec: SaveGraphSpec): DefinitionRecord {
+    if (typeof spec.id !== 'string' || spec.id.length === 0) {
+      throw new FlowxError('INVALID_GRAPH', 'workflow id must be a non-empty string')
+    }
+    const graph: WorkflowGraph = {
+      nodes: Array.isArray(spec.nodes) ? spec.nodes : [],
+      edges: Array.isArray(spec.edges) ? spec.edges : [],
+    }
+    // Validates topology and throws FlowxError(INVALID_GRAPH) with a useful
+    // message before touching any file.
+    analyzeWorkflowGraph(graph)
+    if (spec.title !== undefined && typeof spec.title !== 'string') {
+      throw new FlowxError('INVALID_GRAPH', 'workflow title must be a string')
+    }
+    if (spec.description !== undefined && typeof spec.description !== 'string') {
+      throw new FlowxError('INVALID_GRAPH', 'workflow description must be a string')
+    }
+
+    const existing = this.get(spec.id)
+    const title = spec.title ?? existing?.title
+    const description = spec.description ?? existing?.description
+    let file: string
+    if (existing) {
+      file = existing.sourcePath
+    } else {
+      if (!this.workflowDir) {
+        throw new FlowxError(
+          'GRAPH_STORAGE_UNAVAILABLE',
+          'flowx-definitions has no workflowDir configured; cannot save new graph workflows',
+        )
+      }
+      if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(spec.id)) {
+        throw new FlowxError(
+          'INVALID_GRAPH',
+          'new workflow ids must start with a letter and contain only letters, digits, "_" or "-"',
+        )
+      }
+      file = join(this.workflowDir, `${spec.id}.ts`)
+      if (existsSync(file)) {
+        throw new FlowxError(
+          'GRAPH_FILE_EXISTS',
+          `a workflow source file already exists at ${file} but is not registered`,
+        )
+      }
+    }
+
+    const source = renderGraphSource({
+      id: spec.id,
+      ...(title === undefined ? {} : { title }),
+      ...(description === undefined ? {} : { description }),
+      graph,
+    })
+    const previous = existsSync(file) ? readFileSync(file, 'utf8') : undefined
+    writeFileSync(file, source)
+    let record: DefinitionRecord
+    try {
+      record = this.registerSource(file)
+    } catch (error) {
+      try {
+        if (previous === undefined) unlinkSync(file)
+        else writeFileSync(file, previous)
+      } catch {
+        // Keep the original registration error; rollback is best effort.
+      }
+      throw new FlowxError(
+        'INVALID_GRAPH',
+        `graph workflow "${spec.id}" could not be compiled: ${errorText(error)}`,
+      )
+    }
+    try {
+      this.onGraphSaved?.(record)
+    } catch {
+      // A listener must not turn a successful save into a failed request.
+    }
+    return record
+  }
+}
+
+function renderGraphSource(spec: {
+  id: string
+  title?: string
+  description?: string
+  graph: WorkflowGraph
+}): string {
+  const graph = JSON.stringify(spec.graph, null, 2)
+    .split('\n')
+    .map((line) => `  ${line}`)
+    .join('\n')
+  const lines = [
+    '// Generated by the flowx visual flow editor.',
+    "import { defineGraphWorkflow } from '@flowx/sdk'",
+    '',
+    'export default defineGraphWorkflow({',
+    `  id: ${JSON.stringify(spec.id)},`,
+  ]
+  if (spec.title !== undefined) lines.push(`  title: ${JSON.stringify(spec.title)},`)
+  if (spec.description !== undefined) {
+    lines.push(`  description: ${JSON.stringify(spec.description)},`)
+  }
+  lines.push(`  graph: ${graph},`, '})', '')
+  return lines.join('\n')
 }
 
 declare module '@flowx/kernel' {
