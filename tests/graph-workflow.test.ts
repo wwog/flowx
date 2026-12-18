@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { FlowxError, defineGraphWorkflow, z } from '../packages/sdk/src/index.ts'
 import {
   SqliteDefinitions,
+  validateWorkflowDefinition,
   type AnyNodeDefinition,
 } from '../packages/runtime/src/index.ts'
 import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
@@ -71,6 +72,17 @@ test('defineGraphWorkflow rejects invalid topology with INVALID_GRAPH', () => {
     /reserved node id/,
   )
   invalid(
+    { nodes: [step('constructor')], edges: [] },
+    /reserved node id/,
+  )
+  invalid(
+    {
+      nodes: [{ id: 't', type: 'trigger.' }, step('a')],
+      edges: [{ id: 'e1', from: 't', to: 'a' }],
+    },
+    /empty trigger type/,
+  )
+  invalid(
     {
       nodes: [{ id: 't', type: 'trigger.manual' }, step('a')],
       edges: [{ id: 'e1', from: 'a', to: 't' }],
@@ -87,6 +99,56 @@ test('defineGraphWorkflow rejects invalid topology with INVALID_GRAPH', () => {
       ],
     },
     /disconnected or unreachable/,
+  )
+  invalid(
+    {
+      nodes: [step('a'), step('b'), { id: 't', type: 'trigger.manual' }],
+      edges: [
+        { id: 'e1', from: 'a', to: 'b' },
+        { id: 'e2', from: 't', to: 'b' },
+      ],
+    },
+    /must connect to the first step node "a"/,
+  )
+})
+
+test('workflow definition validation rejects malformed triggers and invalid graph metadata', () => {
+  const base = { id: 'validated', run() { return null } }
+  assert.doesNotThrow(() =>
+    validateWorkflowDefinition({
+      ...base,
+      triggers: [
+        { id: 'every', type: 'schedule', config: { cron: '* * * * *' } },
+        { type: 'manual' },
+      ],
+    }),
+  )
+  assert.throws(
+    () => validateWorkflowDefinition({ ...base, triggers: 'not-an-array' }),
+    /triggers must be an array/,
+  )
+  assert.throws(
+    () => validateWorkflowDefinition({ ...base, triggers: [null] }),
+    /triggers\[0\] must be an object/,
+  )
+  assert.throws(
+    () => validateWorkflowDefinition({ ...base, triggers: [{ type: '' }] }),
+    /type must be a non-empty string/,
+  )
+  assert.throws(
+    () => validateWorkflowDefinition({ ...base, triggers: [{ type: 'schedule', config: 1n }] }),
+    /config must be JSON/,
+  )
+  assert.throws(
+    () =>
+      validateWorkflowDefinition({
+        ...base,
+        graph: {
+          nodes: [{ id: 'a', type: 'echo' }, { id: 'b', type: 'echo' }],
+          edges: [{ id: 'e1', from: 'a', to: 'b' }, { id: 'e2', from: 'a', to: 'b' }],
+        },
+      }),
+    /invalid graph/,
   )
 })
 
@@ -246,6 +308,36 @@ export default defineGraphWorkflow({
   )
 })
 
+test('graph templates only read own properties (prototype-chain paths are template errors)', async (t) => {
+  const workflows = workflowDir('graph-proto-template-')
+  writeFileSync(
+    join(workflows, 'proto-template.ts'),
+    `import { defineGraphWorkflow } from '@flowx/sdk'
+export default defineGraphWorkflow({
+  id: 'proto-template',
+  graph: {
+    nodes: [
+      { id: 'manual', type: 'trigger.manual', config: {} },
+      { id: 'e', type: 'echo', config: { text: '{{constructor}}' } },
+    ],
+    edges: [{ id: 'e1', from: 'manual', to: 'e' }],
+  },
+})
+`,
+  )
+  const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
+  t.after(() => harness.cleanup())
+  const { runId } = await harness.workflows.start('proto-template', {})
+  await harness.workflows.waitForIdle()
+  const view = await harness.workflows.get(runId)
+  assert.equal(view?.status, 'failed')
+  assert.equal(view?.error?.code, 'GRAPH_TEMPLATE_ERROR')
+  assert.deepEqual(
+    (await harness.workflows.getEvents(runId)).map((event) => event.type),
+    ['run/created', 'run/failed'],
+  )
+})
+
 test('SqliteDefinitions.saveGraph writes a generated TS graph, bumps revision, and rejects invalid graphs without touching the file', (t) => {
   const dir = makeTempDir('graph-save-')
   const workflowDirPath = join(dir, 'workflows')
@@ -321,6 +413,25 @@ test('SqliteDefinitions.saveGraph writes a generated TS graph, bumps revision, a
   )
   assert.equal(readFileSync(file, 'utf8'), sourceBeforeInvalid)
   assert.equal(definitions.get('saved-graph')!.revision, second.revision)
+  assert.equal(saved, 2)
+
+  // A hand-written TS workflow must not be overwritten by a graph save.
+  const plainFile = join(workflowDirPath, 'plain-ts.ts')
+  const plainSource = `import { defineWorkflow } from '@flowx/sdk'
+export default defineWorkflow({
+  id: 'plain-ts',
+  async run() { return { ok: true } },
+})
+`
+  writeFileSync(plainFile, plainSource)
+  const plainRecord = definitions.registerSource(plainFile)
+  assert.equal(plainRecord.id, 'plain-ts')
+  assert.throws(
+    () => definitions.saveGraph({ id: 'plain-ts', nodes, edges }),
+    (error: unknown) => error instanceof FlowxError && error.code === 'NOT_A_GRAPH_WORKFLOW',
+  )
+  assert.equal(readFileSync(plainFile, 'utf8'), plainSource)
+  assert.equal(definitions.get('plain-ts')!.revision, plainRecord.revision)
   assert.equal(saved, 2)
 
   // New ids need a filesystem-safe name.

@@ -10,5 +10,6 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   })
   ctx.provide('workflows', runtime)
   ctx.effect(() => () => runtime.shutdown())
-  runtime.recover()
+  // Recovery is started by the host after every enabled plugin has applied;
+  // node plugins loaded after flowx-runtime must be registered first.
 }

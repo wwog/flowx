@@ -310,3 +310,48 @@ test('a failed child turns the parent step into SUBFLOW_FAILED', async (t) => {
   assert.equal(child?.status, 'failed')
   assert.equal(child?.error?.code, 'BOOM_CHILD')
 })
+
+test('host shutdown leaves an in-flight parent/child pair recoverable instead of cancelling the child', async (t) => {
+  const workflows = workflowDir('call-shutdown-')
+  writeCallWorkflows(workflows)
+  const harness = createCoreHarness(join(workflows, '..'), {
+    workflowDir: workflows,
+    nodes: [askNode, boomNode],
+  })
+  t.after(() => harness.cleanup())
+  harness.ctx.plugin({
+    name: 'test-workflow-call',
+    inject: ['nodes', 'workflows'],
+    apply(pluginCtx) {
+      applyWorkflowCall(pluginCtx)
+    },
+  })
+
+  const { runId: parentRunId } = await harness.workflows.start('parent-wait', {})
+  let childRunId = ''
+  await waitFor(
+    async () => {
+      const runs = await harness.workflows.list({ definitionId: 'child-wait' })
+      if (runs.length === 0) return false
+      childRunId = runs[0]!.runId
+      return runs[0]!.status === 'waiting'
+    },
+    3000,
+    'child waiting before shutdown',
+  )
+  const childEventsBefore = (await harness.workflows.getEvents(childRunId)).length
+
+  harness.runtime.shutdown()
+  await harness.workflows.waitForIdle()
+
+  // Shutdown is not a user cancellation: the parent stays open (recoverable
+  // attempt 1) and the waiting child is not cancelled.
+  assert.equal((await harness.workflows.get(parentRunId))?.status, 'running')
+  assert.equal((await harness.workflows.get(childRunId))?.status, 'waiting')
+  assert.equal((await harness.workflows.getEvents(childRunId)).length, childEventsBefore)
+  assert.equal(
+    (await harness.workflows.getEvents(parentRunId)).some((event) => event.type === 'run/failed'),
+    false,
+  )
+  assert.equal(harness.runtime.errors.length, 0)
+})

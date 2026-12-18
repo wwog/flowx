@@ -15,8 +15,18 @@ interface ScheduleConfig {
   input?: unknown
 }
 
+const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
+const IN_FLIGHT_POLL_MS = 150
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
 }
 
 /**
@@ -24,10 +34,16 @@ function errorText(error: unknown): string {
  * derived from trigger.schedule graph nodes) and starts runs when the cron
  * fires.  These are the only starts that carry a `schedule` trigger; manual
  * runs and calls from another workflow never go through this plugin.
+ *
+ * A trigger does not stack runs: while a run it started is still running or
+ * waiting, later ticks for that same trigger are skipped.  Manual runs or
+ * subflow calls of the same workflow do not block the schedule.
  */
 export function apply(ctx: Context, rawConfig?: unknown): void {
   const config = (rawConfig ?? {}) as Config
-  let jobs = new Map<string, Cron>()
+  const jobs = new Map<string, Cron>()
+  /** jobKey -> runId (or "starting" while start() is being called). */
+  const inFlight = new Map<string, string>()
   let disposed = false
 
   const stopAll = (): void => {
@@ -39,65 +55,132 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       }
     }
     jobs.clear()
+    inFlight.clear()
+  }
+
+  const watchRun = async (key: string, runId: string): Promise<void> => {
+    while (!disposed && inFlight.get(key) === runId) {
+      let view
+      try {
+        view = await ctx.workflows.get(runId)
+      } catch {
+        if (inFlight.get(key) === runId) inFlight.delete(key)
+        return
+      }
+      if (disposed || inFlight.get(key) !== runId) return
+      if (!view || TERMINAL_RUN_STATUSES.has(view.status)) {
+        inFlight.delete(key)
+        return
+      }
+      await pause(IN_FLIGHT_POLL_MS)
+    }
+  }
+
+  const startScheduledRun = async (
+    key: string,
+    definitionId: string,
+    triggerId: string,
+    input: unknown,
+  ): Promise<void> => {
+    try {
+      const { runId } = await ctx.workflows.start(definitionId, input, {
+        trigger: { type: 'schedule', definitionId, triggerId },
+      })
+      if (disposed || inFlight.get(key) !== 'starting') return
+      inFlight.set(key, runId)
+      void watchRun(key, runId)
+    } catch (error) {
+      if (inFlight.get(key) === 'starting') inFlight.delete(key)
+      console.error(
+        `[flowx] schedule: could not start workflow "${definitionId}" (trigger "${triggerId}"): ${errorText(error)}`,
+      )
+    }
+  }
+
+  const scheduleTrigger = (
+    summaryId: string,
+    trigger: WorkflowTriggerSpec,
+    index: number,
+  ): void => {
+    if (trigger.type !== 'schedule') return
+    const triggerId =
+      typeof trigger.id === 'string' && trigger.id.length > 0 ? trigger.id : `schedule-${index}`
+    const triggerConfig =
+      trigger.config && typeof trigger.config === 'object' && !Array.isArray(trigger.config)
+        ? (trigger.config as ScheduleConfig)
+        : {}
+    if (typeof triggerConfig.cron !== 'string' || triggerConfig.cron.trim() === '') {
+      console.error(
+        `[flowx] schedule: trigger "${triggerId}" of workflow "${summaryId}" needs config.cron`,
+      )
+      return
+    }
+    const timezone =
+      typeof triggerConfig.timezone === 'string' && triggerConfig.timezone.length > 0
+        ? triggerConfig.timezone
+        : config.defaultTimezone
+    const key = `${summaryId}:${triggerId}:${index}`
+    let job: Cron
+    try {
+      job = new Cron(
+        triggerConfig.cron,
+        {
+          ...(timezone === undefined ? {} : { timezone }),
+          // protect only guards the synchronous callback below; the inFlight
+          // map is what prevents overlapping runs for the same trigger.
+          protect: true,
+          name: `${summaryId}:${triggerId}`,
+        },
+        () => {
+          if (disposed) return
+          if (inFlight.has(key)) return
+          inFlight.set(key, 'starting')
+          void startScheduledRun(
+            key,
+            summaryId,
+            triggerId,
+            triggerConfig.input === undefined ? null : triggerConfig.input,
+          )
+        },
+      )
+    } catch (error) {
+      console.error(
+        `[flowx] schedule: invalid cron for trigger "${triggerId}" of workflow "${summaryId}": ${errorText(error)}`,
+      )
+      return
+    }
+    jobs.set(key, job)
   }
 
   const sync = (): void => {
     if (disposed) return
     stopAll()
     for (const summary of ctx.definitions.list()) {
-      const record = ctx.definitions.get(summary.id)
-      if (!record) continue
-      let definition
       try {
-        definition = ctx.definitions.load(record)
+        const record = ctx.definitions.get(summary.id)
+        if (!record) continue
+        const definition = ctx.definitions.load(record)
+        const rawTriggers: unknown = definition.triggers
+        const triggers = Array.isArray(rawTriggers) ? rawTriggers : []
+        triggers.forEach((entry, index) => {
+          try {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+              throw new Error('trigger entry must be an object')
+            }
+            const trigger = entry as WorkflowTriggerSpec
+            if (typeof trigger.type !== 'string' || trigger.type.length === 0) {
+              throw new Error('trigger.type must be a non-empty string')
+            }
+            scheduleTrigger(summary.id, trigger, index)
+          } catch (error) {
+            console.error(
+              `[flowx] schedule: invalid trigger #${index} of workflow "${summary.id}": ${errorText(error)}`,
+            )
+          }
+        })
       } catch (error) {
         console.error(`[flowx] schedule: cannot load workflow "${summary.id}": ${errorText(error)}`)
-        continue
       }
-      const triggers: WorkflowTriggerSpec[] = definition.triggers ?? []
-      triggers.forEach((trigger, index) => {
-        if (trigger.type !== 'schedule') return
-        const triggerConfig = (trigger.config ?? {}) as ScheduleConfig
-        if (typeof triggerConfig.cron !== 'string' || triggerConfig.cron.trim() === '') {
-          console.error(
-            `[flowx] schedule: trigger "${trigger.id ?? index}" of workflow "${summary.id}" needs config.cron`,
-          )
-          return
-        }
-        const triggerId = trigger.id ?? `schedule-${index}`
-        const timezone =
-          typeof triggerConfig.timezone === 'string' && triggerConfig.timezone.length > 0
-            ? triggerConfig.timezone
-            : config.defaultTimezone
-        let job: Cron
-        try {
-          job = new Cron(
-            triggerConfig.cron,
-            {
-              ...(timezone === undefined ? {} : { timezone }),
-              protect: true,
-              name: `${summary.id}:${triggerId}`,
-            },
-            () => {
-              void ctx.workflows
-                .start(summary.id, triggerConfig.input === undefined ? null : triggerConfig.input, {
-                  trigger: { type: 'schedule', definitionId: summary.id, triggerId },
-                })
-                .catch((error: unknown) => {
-                  console.error(
-                    `[flowx] schedule: could not start workflow "${summary.id}" (trigger "${triggerId}"): ${errorText(error)}`,
-                  )
-                })
-            },
-          )
-        } catch (error) {
-          console.error(
-            `[flowx] schedule: invalid cron for trigger "${triggerId}" of workflow "${summary.id}": ${errorText(error)}`,
-          )
-          return
-        }
-        jobs.set(`${summary.id}:${triggerId}:${index}`, job)
-      })
     }
   }
 

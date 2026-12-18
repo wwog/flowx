@@ -16,6 +16,10 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function isShutdownAbort(signal: AbortSignal): boolean {
+  return signal.aborted && signal.reason === 'shutdown'
+}
+
 /**
  * `workflow.call` runs another workflow synchronously (from the caller's point
  * of view) and returns its output.  It is the "workflow calls workflow" entry:
@@ -54,8 +58,16 @@ export function apply(ctx: Context): void {
         }
 
         if (exec.signal.aborted) {
-          await cancelChild()
-          throw new FlowxError('ABORTED', 'workflow.call was aborted')
+          // A host shutdown must leave the child run in the journal so the
+          // restarted host can recover and re-attach to it.  A user
+          // cancellation, on the other hand, propagates to the child.
+          if (!isShutdownAbort(exec.signal)) await cancelChild()
+          throw new FlowxError(
+            'ABORTED',
+            isShutdownAbort(exec.signal)
+              ? 'host is shutting down; subflow left for recovery'
+              : 'workflow.call was aborted',
+          )
         }
 
         let existing = await ctx.workflows.get(childRunId)
@@ -83,8 +95,13 @@ export function apply(ctx: Context): void {
 
         for (;;) {
           if (exec.signal.aborted) {
-            await cancelChild()
-            throw new FlowxError('ABORTED', 'workflow.call was aborted')
+            if (!isShutdownAbort(exec.signal)) await cancelChild()
+            throw new FlowxError(
+              'ABORTED',
+              isShutdownAbort(exec.signal)
+                ? 'host is shutting down; subflow left for recovery'
+                : 'workflow.call was aborted',
+            )
           }
           const view = existing ?? (await ctx.workflows.get(childRunId))
           if (!view) {

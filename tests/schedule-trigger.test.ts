@@ -125,3 +125,69 @@ test('trigger.schedule starts graph runs with schedule metadata; manual runs ski
   assert.deepEqual(savedBody.workflow.triggers, [])
   assert.equal(savedBody.workflow.graph.nodes.length, 1)
 })
+
+test('a schedule trigger does not stack runs while its previous run is running or waiting; after resolution it fires again', async (t) => {
+  const workflowDir = join(makeTempDir('schedule-overlap-'), 'workflows')
+  mkdirSync(workflowDir, { recursive: true })
+  const th = await startExampleHost({
+    workflowDir,
+    enabledPlugins: [...BASE_ENABLED, 'flowx-schedule'],
+  })
+  t.after(async () => {
+    await th.host.stop()
+  })
+
+  const saved = await th.url('/api/workflows/overlap-graph/graph', {
+    method: 'PUT',
+    body: {
+      title: 'Overlap graph',
+      description: 'schedule must not stack waiting runs',
+      nodes: [
+        {
+          id: 'every',
+          type: 'trigger.schedule',
+          config: { cron: '* * * * * *', timezone: 'Asia/Shanghai' },
+        },
+        {
+          id: 'confirm',
+          type: 'demo.confirm',
+          config: { question: 'overlap?' },
+        },
+      ],
+      edges: [{ id: 'e1', from: 'every', to: 'confirm' }],
+    },
+  })
+  assert.equal(saved.status, 200, await saved.clone().text())
+
+  const scheduleRuns = async () => {
+    const runs = await th.host.ctx.workflows.list({ definitionId: 'overlap-graph' })
+    return runs.filter((run) => (run.trigger as { type?: string } | undefined)?.type === 'schedule')
+  }
+  const first = await waitFor(async () => {
+    const runs = await scheduleRuns()
+    const run = runs[0]
+    return run && run.status === 'waiting' ? run : undefined
+  }, 5000)
+  assert.ok(first)
+  assert.ok(first.wait)
+  assert.equal((await scheduleRuns()).length, 1)
+
+  // Several one-second ticks pass while the first run is waiting; none may
+  // start another scheduled run.
+  await sleep(1500)
+  const whileWaiting = await scheduleRuns()
+  assert.equal(whileWaiting.length, 1, 'ticks while a previous run is waiting must be skipped')
+  assert.equal(whileWaiting[0]?.runId, first.runId)
+  assert.equal(whileWaiting[0]?.status, 'waiting')
+
+  await th.host.ctx.workflows.resume(first.wait.waitId, true)
+  await th.host.ctx.workflows.waitForIdle()
+  assert.equal((await th.host.ctx.workflows.get(first.runId))?.status, 'completed')
+  const second = await waitFor(async () => {
+    const runs = await scheduleRuns()
+    return runs.find((run) => run.runId !== first.runId)
+  }, 5000)
+  assert.ok(second)
+  assert.notEqual(second.runId, first.runId)
+  assert.equal(second.status === 'waiting' || second.status === 'completed', true)
+})

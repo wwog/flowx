@@ -14,7 +14,7 @@ import {
 } from '@flowx/sdk'
 import type { FlowxDatabase } from '@flowx/sqlite'
 import { nowIso, withTransaction } from '@flowx/sqlite'
-import { sha256 } from './json.ts'
+import { canonicalJson, sha256 } from './json.ts'
 
 export type AnyWorkflowDefinition = WorkflowDefinition<any, any>
 
@@ -127,6 +127,48 @@ export function validateWorkflowDefinition(value: unknown): AnyWorkflowDefinitio
   }
   if (definition.output !== undefined && !isSchemaLike(definition.output)) {
     throw new TypeError(`workflow "${definition.id}" output must be a Zod schema`)
+  }
+  const raw = value as Record<string, unknown>
+  if (raw.graph !== undefined) {
+    try {
+      analyzeWorkflowGraph(raw.graph as WorkflowGraph)
+    } catch (error) {
+      throw new TypeError(
+        `workflow "${definition.id}" has an invalid graph: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
+  }
+  if (raw.triggers !== undefined) {
+    if (!Array.isArray(raw.triggers)) {
+      throw new TypeError(`workflow "${definition.id}" triggers must be an array`)
+    }
+    raw.triggers.forEach((entry, index) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new TypeError(`workflow "${definition.id}" triggers[${index}] must be an object`)
+      }
+      const trigger = entry as Record<string, unknown>
+      if (typeof trigger.type !== 'string' || trigger.type.length === 0) {
+        throw new TypeError(
+          `workflow "${definition.id}" triggers[${index}].type must be a non-empty string`,
+        )
+      }
+      if (trigger.id !== undefined && (typeof trigger.id !== 'string' || trigger.id.length === 0)) {
+        throw new TypeError(
+          `workflow "${definition.id}" triggers[${index}].id must be a non-empty string when present`,
+        )
+      }
+      try {
+        canonicalJson(trigger.config === undefined ? null : trigger.config)
+      } catch (error) {
+        throw new TypeError(
+          `workflow "${definition.id}" triggers[${index}].config must be JSON: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+      }
+    })
   }
   return definition as AnyWorkflowDefinition
 }
@@ -405,6 +447,13 @@ export class SqliteDefinitions implements DefinitionsService {
     const description = spec.description ?? existing?.description
     let file: string
     if (existing) {
+      const existingDefinition = this.load(existing)
+      if (existingDefinition.graph === undefined) {
+        throw new FlowxError(
+          'NOT_A_GRAPH_WORKFLOW',
+          `workflow "${spec.id}" is a TS-script workflow; save it in its source file or create a new graph workflow instead`,
+        )
+      }
       file = existing.sourcePath
     } else {
       if (!this.workflowDir) {

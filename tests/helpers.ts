@@ -121,9 +121,9 @@ export function createCoreHarness(dir: string, options: CoreHarnessOptions = {})
       const runtime = new RuntimeService(pluginCtx)
       pluginCtx.provide('workflows', runtime)
       pluginCtx.effect(() => () => runtime.shutdown())
-      if (options.recover !== false) runtime.recover()
     },
   })
+  if (options.recover !== false) (ctx.workflows as RuntimeService).recover()
 
   return {
     kernel,

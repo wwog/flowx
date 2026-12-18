@@ -91,6 +91,10 @@ export async function startHost(
     if (kernel.errors.length > 0) {
       throw new Error(`flowx failed to start plugins:\n${describeKernelErrors(kernel)}`)
     }
+    // Recover only after all enabled plugins (including node plugins that may
+    // sort after flowx-runtime) have applied and registered their nodes.
+    const workflows = ctx.get<{ recover?: () => void }>('workflows')
+    workflows?.recover?.()
     server = ctx.get<ServerService>('server')
     let url: string | undefined
     if (server) {

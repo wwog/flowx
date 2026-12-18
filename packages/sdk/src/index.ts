@@ -180,7 +180,23 @@ export function defineWorkflow<Input = unknown, Output = unknown>(
   return definition
 }
 
-const RESERVED_GRAPH_IDS = new Set(['input', 'prev'])
+const RESERVED_GRAPH_IDS = new Set([
+  'input',
+  'prev',
+  '__proto__',
+  'prototype',
+  'constructor',
+  'toString',
+  'valueOf',
+  'toLocaleString',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
+])
 
 export function isTriggerNodeType(type: string): boolean {
   return type.startsWith('trigger.')
@@ -226,6 +242,9 @@ export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
     if (byId.has(node.id)) invalid(`duplicate graph node id "${node.id}"`)
     if (typeof node.type !== 'string' || node.type.length === 0) {
       invalid(`graph node "${node.id}" needs a type`)
+    }
+    if (isTriggerNodeType(node.type) && node.type.length <= 'trigger.'.length) {
+      invalid(`graph node "${node.id}" has an empty trigger type`)
     }
     if (node.config !== undefined && (typeof node.config !== 'object' || node.config === null || Array.isArray(node.config))) {
       invalid(`graph node "${node.id}" config must be an object`)
@@ -297,6 +316,17 @@ export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
   if (order.length !== steps.length) {
     invalid('graph contains disconnected or unreachable nodes; only one linear chain is supported')
   }
+  const firstStepId = starts[0]!.id
+  for (const node of graph.nodes) {
+    if (!isTriggerNodeType(node.type)) continue
+    for (const target of outgoing.get(node.id) ?? []) {
+      if (target !== firstStepId) {
+        invalid(
+          `trigger node "${node.id}" must connect to the first step node "${firstStepId}", not "${target}"`,
+        )
+      }
+    }
+  }
   return { order, triggers: collectGraphTriggers(graph) }
 }
 
@@ -310,6 +340,9 @@ function templatePath(scope: Record<string, unknown>, expression: string): unkno
     }
     if (typeof current !== 'object') {
       throw new FlowxError('GRAPH_TEMPLATE_ERROR', `template path "${expression}" traverses a primitive`)
+    }
+    if (!Object.prototype.hasOwnProperty.call(current, part)) {
+      throw new FlowxError('GRAPH_TEMPLATE_ERROR', `template path "${expression}" does not exist`)
     }
     current = (current as Record<string, unknown>)[part]
   }
@@ -334,7 +367,12 @@ function resolveGraphTemplate(value: unknown, scope: Record<string, unknown>): u
   if (value && typeof value === 'object') {
     const resolved: Record<string, unknown> = {}
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      resolved[key] = resolveGraphTemplate(item, scope)
+      Object.defineProperty(resolved, key, {
+        value: resolveGraphTemplate(item, scope),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
     }
     return resolved
   }
@@ -353,7 +391,7 @@ export async function runWorkflowGraph(
   graph: WorkflowGraph,
 ): Promise<unknown> {
   const { order } = analyzeWorkflowGraph(graph)
-  const outputs: Record<string, unknown> = {}
+  const outputs: Record<string, unknown> = Object.create(null)
   let previous: unknown = null
   for (const node of order) {
     const scope: Record<string, unknown> = {

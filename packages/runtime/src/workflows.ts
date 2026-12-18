@@ -265,7 +265,7 @@ export class RuntimeService implements WorkflowsService {
       { type: 'run/cancelled', data },
     )
     if (appended) {
-      this.abortControllers.get(runId)?.abort()
+      this.abortControllers.get(runId)?.abort('cancelled')
     }
   }
 
@@ -361,7 +361,7 @@ export class RuntimeService implements WorkflowsService {
 
   shutdown(): void {
     this.shuttingDown = true
-    for (const controller of this.abortControllers.values()) controller.abort()
+    for (const controller of this.abortControllers.values()) controller.abort('shutdown')
     this.abortControllers.clear()
     this.requestedDrives.clear()
     for (const resolve of this.idleWaiters.splice(0)) resolve()
@@ -775,6 +775,7 @@ export class RuntimeService implements WorkflowsService {
         }
         if (error instanceof SuspendSignal) throw new StopDrive()
         if (error instanceof StopDrive) throw error
+        if (this.shuttingDown) throw new StopDrive()
         if (!this.isRunning(runId)) {
           state.stopReason = 'cancelled'
           throw new StopDrive()
@@ -802,6 +803,7 @@ export class RuntimeService implements WorkflowsService {
       }
 
       if (suspended) throw new StopDrive()
+      if (this.shuttingDown) throw new StopDrive()
       if (state.stopReason) throw new StopDrive()
       if (!this.isRunning(runId)) {
         state.stopReason = 'cancelled'
@@ -1048,6 +1050,9 @@ export class RuntimeService implements WorkflowsService {
       scriptError = error
     }
 
+    // A host shutdown aborts in-flight nodes but must not append failures or
+    // cancellations after the store is disposed; the journal stays recoverable.
+    if (this.shuttingDown) return
     if (state.stopReason) return
     if (state.fatalError) {
       failRun(state.fatalError)

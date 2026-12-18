@@ -4,6 +4,10 @@ flowx 是一个可插拔的工作流平台：插件提供节点和 UI，用户�
 
 架构见 [docs/architecture.md](docs/architecture.md)。本文件记录**已经落地的是什么、怎么运行、还差什么**。
 
+![flowx 深色节点画布工作台：成都天气播报工作流，左侧节点画布，右侧可添加节点](docs/screenshots/flow-editor.png)
+
+手动运行后（输出、步骤日志和定时/手动触发器来源）：[flow-editor-run.png](docs/screenshots/flow-editor-run.png)。
+
 ## 快速开始
 
 要求 Node.js 26+ 和 pnpm。
@@ -24,7 +28,7 @@ http://127.0.0.1:8787/?flowx_token=...
 ### 怎么测试
 
 1. `pnpm install && pnpm flowx`，打开终端打印的带 `flowx_token` 的 URL（默认 `http://127.0.0.1:8787/?flowx_token=...`）。
-2. 顶栏选择 **成都天气播报**。画布上应看到 `定时触发 → 获取成都天气 → 打印天气日志` 三个节点；右侧是「可添加节点」，可以拖节点、拖端口连线、编辑配置和保存。
+2. 顶栏选择 **成都天气播报**。画布上应看到 `定时触发 → 获取成都天气 → 打印天气日志` 三个节点；右侧是「可添加节点」，可以拖节点、拖端口连线、编辑配置和保存。添加节点后需要把它连进单链（每个节点最多一入一出）才能保存，否则服务端返回 `INVALID_GRAPH`。
 3. 点 **手动运行**：应立刻看到 `http.fetch` 调 `wttr.in`、`log.print` 在终端打印类似 `[flowx] 成都天气：Chengdu: 🌦️  +5°C` 的日志；运行面板显示 `{ "printed": true, "message": ... }`。手动运行记录的 `trigger.type` 是 `manual`，**跳过 `trigger.schedule` 节点**。
 4. 定时触发：成都天气的 `trigger.schedule` 默认 `* * * * *`（Asia/Shanghai 时区，每分钟一次）。保持 host 运行，最多等一分钟，终端会再打印一条天气日志，这次 run 的 `trigger` 是 `{"type":"schedule",...}`。想更快可以在画布里点 `定时触发` 节点把 cron 改成 `* * * * * *`（6 段含秒）并保存。
 5. `workflow.call` 节点用于工作流调用工作流；被调用工作流直接 start（`trigger.type = "workflow"`），同样**跳过它自己的触发器**。参见 [tests/workflow-call.test.ts](tests/workflow-call.test.ts)。
@@ -33,7 +37,7 @@ http://127.0.0.1:8787/?flowx_token=...
 示例工作流在 [examples/basic/workflows](examples/basic/workflows)（`hello`、`confirm-demo`、`bugfix-demo`、`chengdu-weather`）；示例节点在 [examples/basic/plugins/demo-nodes](examples/basic/plugins/demo-nodes)（`demo.*`）和 [examples/basic/plugins/http-log-nodes](examples/basic/plugins/http-log-nodes)（`http.fetch`、`log.print`）。示例数据写到 `.flowx/data`（根配置）或 `.flowx/basic`（demo 配置），删掉即可重置。
 
 ```bash
-pnpm test        # node:test，66 个集成/单元测试
+pnpm test        # node:test，79 个集成/单元测试
 pnpm typecheck   # tsc --noEmit
 ```
 
@@ -72,6 +76,7 @@ pnpm typecheck   # tsc --noEmit
 - **SSE**：`GET /api/events` 先用 `event: hello` 握手，之后每个 `flowx/run-event` 发一条精简的 `event: run-event`（runId、seq、type、ts、callIndex、node）；连接有 15s 心跳，不保存 Last-Event-ID 回放，重连后客户端自己拉快照。工作台已用 EventSource，并保留 1.5s 轮询兜底。
 - **触发器**：`flowx-triggers` 提供描述注册表；`trigger-webhook` 按配置注册可选的 public webhook 路由（`secret` / `secretEnv` 校验，`x-flowx-secret` 请求头或 `flowx_secret` 查询参数），只调用 `ctx.workflows.start` / `resume`，不实现外部事件去重。
 - **图形工作流与触发器语义**：`defineGraphWorkflow` 把一个线性图定义成正常 workflow；`trigger.*` 节点只声明入口，不进入步骤链。`flowx-schedule` 按 `trigger.schedule.config.cron` 定时 `start`；手动 `POST /api/runs` 记录 `trigger.type = "manual"`、`workflow.call` 子流程记录 `trigger.type = "workflow"`，两者都不经过触发器。运行事件里带 `trigger`，`RunView` 也暴露 `trigger`。`workflow.call` 用父 run 的稳定 `idempotencyKey` 派生确定性子 run id，并在崩溃恢复时重新接上同一个子 run；父 run 取消会取消等待中的子 run。
+- **优雅停机**：`ctx.workflows.recover()` 由 host 在**所有**插件 apply 完成后才触发（节点插件在字母序上可能晚于 `flowx-runtime`，不能提前恢复）；host 停止时对在途节点发 `shutdown` abort，不写取消/失败事件，journal 留待下次启动恢复；只有真正的用户取消才传播到 `workflow.call` 的子 run。
 - **认证**：`flowx-auth` 是可选的单用户密码插件；配上 `password` 或 `passwordEnv` 后提供 `POST /auth/login`、`POST /auth/logout`、`GET /auth/session`，会话是内存 Map + HttpOnly SameSite=Strict cookie。把 `flowx-server` 配成 `tokenRequired: false` 时由它的 access check（或其它插件）决定是否放行；没有 access check 时等价于信任前置代理。
 
 ## HTTP API（第一版）
@@ -164,6 +169,8 @@ pnpm typecheck   # tsc --noEmit
 - 画布图形工作流目前只支持**线性单链**（每个节点至多一个入边/出边）；分支、循环、并行和任意表达式仍写在 TS 工作流里，或后续扩展图解释器。`trigger.*` 画布节点目前支持 `trigger.schedule` 和 `trigger.manual`；`trigger-webhook` 仍是 host 配置的独立入口。
 - `workflow.call` 是同步语义：父 run 在子流程结束（包括等待人工确认）前保持 `running` 并占用一个在途 call；它不做跨工作流并行。
 - 画布保存只写 definition；外部直接编辑 `workflows/*.ts` 仍要重启 host 才会登记（UI/API 保存会自动重排定时器）。
+- 画布保存只能创建/更新图形工作流；对 `graph: null` 的手写 TS 工作流调用 `PUT /api/workflows/:id/graph` 会返回 `NOT_A_GRAPH_WORKFLOW`，不会覆盖源码。
+- 同一个 `trigger.schedule` 不会堆叠 run：上次它启动的 run 仍在 `running`/`waiting` 时后续 tick 跳过，直到 run 终态；手动运行和 `workflow.call` 不受此限制。
 
 ## 目录速览
 
