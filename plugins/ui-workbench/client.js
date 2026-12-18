@@ -858,10 +858,18 @@ function drawEdges() {
     const source = nodeEls.get(edge.from)
     const target = nodeEls.get(edge.to)
     if (!source || !target) continue
-    const sx = source.offsetLeft + source.offsetWidth
-    const sy = source.offsetTop + source.offsetHeight / 2
-    const tx = target.offsetLeft
-    const ty = target.offsetTop + target.offsetHeight / 2
+    const sourcePort = edgePortAnchor(source, edge.fromPort ? `out:${edge.fromPort}` : 'out') || {
+      x: source.offsetLeft + source.offsetWidth,
+      y: source.offsetTop + source.offsetHeight / 2,
+    }
+    const targetPort = edgePortAnchor(target, 'in') || {
+      x: target.offsetLeft,
+      y: target.offsetTop + target.offsetHeight / 2,
+    }
+    const sx = sourcePort.x
+    const sy = sourcePort.y
+    const tx = targetPort.x
+    const ty = targetPort.y
     const offset = Math.max(46, Math.abs(tx - sx) * 0.45)
     const d = `M ${sx} ${sy} C ${sx + offset} ${sy}, ${tx - offset} ${ty}, ${tx} ${ty}`
     const selected = edge.id === state.selectedEdgeId
@@ -873,6 +881,15 @@ function drawEdges() {
   }
   parts.push('<path id="fx-edge-temp" class="fx-edge-temp" d=""></path>')
   svg.innerHTML = parts.join('')
+}
+
+function edgePortAnchor(nodeEl, portName) {
+  const port = [...nodeEl.querySelectorAll('.fx-port')].find((element) => element.dataset.port === portName)
+  if (!port) return null
+  return {
+    x: nodeEl.offsetLeft + port.offsetLeft + port.offsetWidth / 2,
+    y: nodeEl.offsetTop + port.offsetTop + port.offsetHeight / 2,
+  }
 }
 
 // ---------------------------------------------------------------------------
