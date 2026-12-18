@@ -435,7 +435,14 @@ async function refreshRuns(options = {}) {
       if (l !== r) return r.localeCompare(l)
       return String(left.runId).localeCompare(String(right.runId))
     })
+    const previousRunListSignature = state.runs
+      .map((item) => `${item.runId}:${item.status}:${item.updatedAt || ''}`)
+      .join('|')
     state.runs = runs
+    const runListChanged =
+      runs
+        .map((item) => `${item.runId}:${item.status}:${item.updatedAt || ''}`)
+        .join('|') !== previousRunListSignature
     const latest = runs[0] || null
     const previousSignature = state.latestRun
       ? `${state.latestRun.runId}:${state.latestRun.status}:${state.latestRun.updatedAt || ''}`
@@ -464,6 +471,8 @@ async function refreshRuns(options = {}) {
       const current = state.history.run
       if (listed && (!current || listed.status !== current.status || listed.updatedAt !== current.updatedAt)) {
         void refreshHistoryDetail()
+      } else if (runListChanged) {
+        renderHistoryEditor()
       }
     } else if (!state.history.open) {
       refreshEditorNodeContext()
@@ -1147,13 +1156,13 @@ function renderPaletteSidebar() {
         h('h2', { class: 'fx-side-title', text: '可添加节点' }),
         h('span', { class: 'fx-side-count', text: `· ${total}` }),
       ),
-      h('div', { class: 'fx-side-hint', text: '点 + 添加节点，拖动右侧端口连接。条件判断有「是 / 否」两个输出，迭代 / 循环有「循环体 / 完成」两个输出；普通节点最多一个输出，允许多条线汇合。节点标出 [built-in] 和插件名，详细说明点标题旁的 ? 查看。' }),
       h('input', {
         class: 'fx-search',
         type: 'search',
         placeholder: '搜索节点，例如 定时、Bash、循环…',
         'data-palette-search': '',
         value: state.paletteQuery,
+        style: { marginTop: '12px' },
       }),
     ),
     h('div', { class: 'fx-side-scroll', 'data-palette-list': '' }, renderPaletteList()),

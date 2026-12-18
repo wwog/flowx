@@ -66,6 +66,48 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     await host.host.stop()
   })
 
+  // A run recorded before graph trace metadata existed: its step timeline
+  // must still work, while the canvas says "no node location" instead of
+  // claiming every node was never executed.
+  const workflowsBody = (await (await host.url('/api/workflows')).json()) as {
+    workflows: Array<{ id: string; revision: string }>
+  }
+  const official = workflowsBody.workflows.find((item) => item.id === 'official-demo')!
+  ;(host.host.ctx as any).runStore.append('legacy-run', [
+    {
+      type: 'run/created',
+      data: {
+        definitionId: 'official-demo',
+        revision: official.revision,
+        input: {},
+        trigger: { type: 'manual', source: 'legacy' },
+      },
+    },
+    {
+      type: 'step/started',
+      data: {
+        callIndex: 1,
+        node: 'bash',
+        effect: 'external',
+        input: { command: 'echo legacy' },
+        inputHash: 'legacy-hash',
+        attempt: 1,
+      },
+    },
+    {
+      type: 'step/completed',
+      data: {
+        callIndex: 1,
+        node: 'bash',
+        attempt: 1,
+        inputHash: 'legacy-hash',
+        output: { exitCode: 0, ok: true, stdout: 'legacy\n' },
+      },
+    },
+    { type: 'run/completed', data: { output: { stdout: 'legacy\n' } } },
+  ])
+  await sleep(20)
+
   const runResponse = await host.url('/api/runs', {
     method: 'POST',
     body: { definitionId: 'official-demo', input: {} },
@@ -192,6 +234,32 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   )
   assert.ok(revealed >= 1 && revealed < 5, `expected partial playback, got ${revealed}`)
   assert.ok(root.querySelectorAll('.fx-node.current').length >= 1)
+
+  // Switch to the legacy run from the history run selector. Its single step
+  // remains readable, but canvas nodes must not be labelled "unexecuted".
+  const historyRunSelect = root.querySelector('[data-history-run-select]') as HTMLSelectElement
+  historyRunSelect.value = 'legacy-run'
+  historyRunSelect.dispatchEvent(new domWindow.Event('change', { bubbles: true }))
+  await waitFor(
+    () =>
+      root.querySelectorAll('.fx-history-step').length === 1 &&
+      root.querySelector('.fx-history-step')?.textContent?.includes('legacy'),
+    'legacy run history',
+  )
+  const legacyNode = (id: string) =>
+    [...root.querySelectorAll('.fx-history-node')].find(
+      (node) => (node as HTMLElement).dataset.nodeId === id,
+    )!
+  assert.ok(legacyNode('hello').classList.contains('fx-hstate-unmapped'))
+  assert.ok(legacyNode('repeat').classList.contains('fx-hstate-unmapped'))
+  assert.ok(legacyNode('manual').classList.contains('fx-hstate-entry'))
+  ;(legacyNode('repeat') as HTMLElement).click()
+  await waitFor(
+    () => legacyNode('repeat').classList.contains('selected'),
+    'legacy loop node inspector',
+  )
+  assert.match(root.querySelector('.fx-sidebar')?.textContent ?? '', /缺少节点定位信息/)
+  assert.doesNotMatch(root.querySelector('.fx-sidebar')?.textContent ?? '', /没有执行这个循环节点/)
 
   // Return to the editor and check the selected node's latest-run context.
   ;(root.querySelector('[data-action="close-history"]') as HTMLElement).click()
