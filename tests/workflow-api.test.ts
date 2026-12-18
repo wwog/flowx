@@ -149,6 +149,26 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   assert.equal(output.stdout, 'saved says hello-weather\n')
   assert.deepEqual(run?.trigger, { type: 'manual', source: 'http' })
 
+  // Run history uses the exact graph revision that executed: step events carry
+  // graph node ids, and the detail response includes that revision's snapshot.
+  const detailResponse = await th.url(`/api/runs/${runId}`)
+  assert.equal(detailResponse.status, 200)
+  const detail = (await detailResponse.json()) as {
+    run: { revision: string }
+    events: Array<{ type: string; data: { graph?: { nodeId?: string } } }>
+    workflow: { id: string; revision: string; title: string; graph: typeof graph }
+  }
+  assert.equal(detail.run.revision, saved.workflow.revision)
+  assert.equal(detail.workflow.revision, saved.workflow.revision)
+  assert.equal(detail.workflow.title, 'Saved weather')
+  assert.deepEqual(detail.workflow.graph, graph)
+  assert.deepEqual(
+    detail.events
+      .filter((event) => event.type === 'step/started')
+      .map((event) => event.data.graph?.nodeId),
+    ['fetch', 'log'],
+  )
+
   // Invalid graph -> 400 INVALID_GRAPH, previous source/revision untouched.
   const file = join(workflowDir, 'saved-weather.ts')
   const beforeInvalid = readFileSync(file, 'utf8')
@@ -173,4 +193,31 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   assert.equal(readFileSync(file, 'utf8'), beforeInvalid)
   const unchanged = await th.url('/api/workflows/saved-weather')
   assert.equal(((await unchanged.json()) as { workflow: { revision: string } }).workflow.revision, saved.workflow.revision)
+
+  // A later save changes the current definition, but an old run's history
+  // keeps referring to (and rendering) the snapshot it actually executed.
+  const updated = await th.url('/api/workflows/saved-weather/graph', {
+    method: 'PUT',
+    body: {
+      title: 'Saved weather v2',
+      description: 'after the run',
+      nodes: [
+        graph.nodes[0]!,
+        { ...graph.nodes[1]!, title: '取文本（改名）' },
+        graph.nodes[2]!,
+      ],
+      edges: graph.edges,
+    },
+  })
+  assert.equal(updated.status, 200, await updated.clone().text())
+  const updatedBody = (await updated.json()) as { workflow: { revision: string } }
+  assert.notEqual(updatedBody.workflow.revision, saved.workflow.revision)
+  const historical = (await (await th.url(`/api/runs/${runId}`)).json()) as {
+    run: { revision: string }
+    workflow: { revision: string; title: string; graph: typeof graph }
+  }
+  assert.equal(historical.run.revision, saved.workflow.revision)
+  assert.equal(historical.workflow.revision, saved.workflow.revision)
+  assert.equal(historical.workflow.title, 'Saved weather')
+  assert.equal(historical.workflow.graph.nodes.find((node) => node.id === 'fetch')?.title, '取文本')
 })

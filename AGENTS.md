@@ -18,7 +18,7 @@
 - 写进 journal 的数据必须是 JSON；`canonicalJson` 是 inputHash 的依据。
 - 重要不变量：每 run 单 driver、单在途 `ctx.call`、条件写/终态不可变、重放必须消费全部已记录 callIndex、`suspend` 不返回且 resume 不重入节点、`external` 崩溃后只人工 retry。
 - 插件通过 `plugin.json` 的标准文件夹交付；首方插件实现放 `packages/`，`plugins/flowx-*` 只是标准文件夹包装。
-- 系统节点在 `plugins/flowx-node-bash`（`bash`）、`plugins/flowx-node-flow`（`flow.if`/`flow.loop`/`flow.foreach`）、`plugins/flowx-node-http-log`（`http.fetch`/`log.print`）、`plugins/flowx-node-human`（`human.confirm`）、`plugins/flowx-workflow-call`（`workflow.call`）。`bash` 无沙箱，属于 `external` effect。节点视图（`/api/nodes` + UI）必须显示 `[built-in]`/`[plugin]` 与提供节点的插件名；节点说明保持简短，长说明放 `help` 并通过标题旁统一的 `?` 图标展示，不在属性面板堆叠文本。
+- 系统节点在 `plugins/flowx-node-bash`（`bash`）、`plugins/flowx-node-flow`（`flow.if`/`flow.loop`/`flow.foreach`）、`plugins/flowx-node-human`（`human.confirm`）、`plugins/flowx-workflow-call`（`workflow.call`）；不内建 HTTP / 日志节点（天气等场景用 `bash` + `curl`）。`bash` 无沙箱，属于 `external` effect。节点视图（`/api/nodes` + UI）必须显示 `[built-in]`/`[plugin]` 与提供节点的插件名；节点说明保持简短，长说明放 `help` 并通过标题旁统一的 `?` 图标展示，不在属性面板堆叠文本。
 - 生成物（`flowx-env.d.ts`、`tsconfig.flowx.json`）不要手写；它们由 `flowx-definitions` 在工作流目录生成。
 
 ## 完成标准

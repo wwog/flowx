@@ -25,6 +25,7 @@ const RESERVED_NODE_IDS = new Set([
   'toLocaleString', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
 ])
 const POLL_MS = 2000
+const HISTORY_PLAY_BASE_MS = 900
 
 function styleFor(type) {
   return NODE_STYLES[type] || { icon: '⚙', color: '#b4b9c8', bg: 'rgba(164,170,188,.14)' }
@@ -158,6 +159,23 @@ const state = {
   busy: null,
   toast: null,
   fitPending: true,
+  history: {
+    open: false,
+    runId: null,
+    run: null,
+    events: [],
+    workflow: null,
+    steps: [],
+    revealedCount: 0,
+    currentStepIndex: null,
+    selectedNodeId: null,
+    playing: false,
+    speed: 1,
+    loading: false,
+    error: null,
+    loadToken: 0,
+    savedViewport: null,
+  },
 }
 
 let rootEl = null
@@ -165,6 +183,7 @@ let eventSource = null
 let pollTimer = null
 let runRefreshTimer = null
 let toastTimer = null
+let historyPlayTimer = null
 let dragState = null
 let connectState = null
 
@@ -174,6 +193,14 @@ function selectedNode() {
 
 function selectedEdge() {
   return state.draft?.edges.find((edge) => edge.id === state.selectedEdgeId) || null
+}
+
+function activeGraph() {
+  return state.history.open ? state.history.workflow?.graph || null : state.draft
+}
+
+function activeSelectedNodeId() {
+  return state.history.open ? state.history.selectedNodeId : state.selectedNodeId
 }
 
 function nodeMetaFor(type) {
@@ -432,6 +459,15 @@ async function refreshRuns(options = {}) {
     if (!options.silent) replaceRunPanel()
     else if (options.preservePanel !== false && signature !== state.lastRunPanelSignature) replaceRunPanel()
     state.lastRunPanelSignature = signature
+    if (state.history.open && state.history.runId) {
+      const listed = runs.find((item) => item.runId === state.history.runId)
+      const current = state.history.run
+      if (listed && (!current || listed.status !== current.status || listed.updatedAt !== current.updatedAt)) {
+        void refreshHistoryDetail()
+      }
+    } else if (!state.history.open) {
+      refreshEditorNodeContext()
+    }
   } catch {
     // A transient polling failure should not disturb editing; the next tick
     // or SSE event retries. Initial load errors are handled by loadAll().
@@ -549,6 +585,12 @@ function renderTopbar() {
         h('span', { class: 'fx-live-dot' }),
         h('span', { 'data-live-text': '', text: state.sseConnected ? 'SSE 实时已连接' : '轮询兜底（2s）' }),
       ),
+      h('button', {
+        class: 'fx-btn fx-btn-ghost fx-btn-sm',
+        'data-action': 'open-history',
+        title: '在画布中查看一次运行历史、逐步回放每个步骤',
+        text: '运行历史',
+      }),
       h('span', { class: 'fx-save-state', 'data-save-state': '', text: state.dirty ? '● 未保存' : '已保存' }),
       h('button', {
         class: 'fx-btn',
@@ -568,7 +610,9 @@ function renderTopbar() {
   )
 }
 
-function renderNodeCard(node) {
+function renderNodeCard(node, options = {}) {
+  const historyMode = options.history === true
+  const historyInfo = historyMode ? options.historyInfo || historyNodeInfo(node) : null
   const style = styleFor(node.type)
   const meta = nodeMetaFor(node.type)
   const isTrigger = node.type.startsWith('trigger.')
@@ -591,11 +635,22 @@ function renderNodeCard(node) {
           ]
         : [{ port: 'out', edgePort: undefined, label: '', title: '从这里拖线到下一个节点' }]
   const isControl = node.type === 'flow.if' || isLoopNodeType(node.type)
+  const selectedId = historyMode ? state.history.selectedNodeId : state.selectedNodeId
+  const cardClasses = [
+    'fx-node',
+    isTrigger ? 'trigger-node' : '',
+    isControl ? 'control-node' : '',
+    node.id === selectedId ? 'selected' : '',
+    historyMode ? 'fx-history-node' : '',
+    historyMode ? `fx-hstate-${historyInfo.state}` : '',
+    historyMode && historyInfo.current ? 'current' : '',
+  ].filter(Boolean).join(' ')
   const card = h(
     'div',
     {
-      class: `fx-node${isTrigger ? ' trigger-node' : ''}${isControl ? ' control-node' : ''}${node.id === state.selectedNodeId ? ' selected' : ''}`,
+      class: cardClasses,
       'data-node-id': node.id,
+      ...(historyMode ? { 'data-action': 'history-select-node', 'data-history-node': '' } : {}),
       style: { left: `${node.position?.x ?? 120}px`, top: `${node.position?.y ?? 220}px` },
     },
     h(
@@ -611,11 +666,63 @@ function renderNodeCard(node) {
       effectLabel ? h('span', { class: `fx-node-tag${isTrigger ? ' trigger' : ''}`, text: effectLabel }) : null,
     ),
     originBadge(node.type, 'fx-node-origin'),
-    nodeDisplayDescription(node)
+    !historyMode && nodeDisplayDescription(node)
       ? h('div', { class: 'fx-node-desc', text: nodeDisplayDescription(node) })
       : null,
-    h('div', { class: 'fx-node-config', text: configSummary(node) }),
+    historyMode ? null : h('div', { class: 'fx-node-config', text: configSummary(node) }),
   )
+  if (historyMode) {
+    card.appendChild(
+      h(
+        'div',
+        { class: 'fx-history-node-foot' },
+        h('span', {
+          class: `fx-history-node-state fx-hstate-${historyInfo.state}`,
+          text: historyStateLabel(historyInfo),
+        }),
+        h('span', {
+          class: 'fx-history-node-meta',
+          text:
+            !historyInfo.isTrigger &&
+            !historyInfo.isLoop &&
+            historyInfo.latest?.durationMs != null
+              ? formatDuration(historyInfo.latest.durationMs)
+              : '',
+        }),
+      ),
+    )
+    if (!historyInfo.isTrigger && !historyInfo.isLoop && historyInfo.latest) {
+      const step = historyInfo.latest
+      const outcomeLabel = step.status === 'failed' ? '错误' : step.status === 'waiting' ? '等待' : '输出'
+      const outcomeText = historyStepOutcomeText(step) || '—'
+      card.appendChild(
+        h(
+          'div',
+          { class: 'fx-history-node-io' },
+          h(
+            'div',
+            { class: 'fx-history-io-row' },
+            h('span', { class: 'fx-history-io-key', text: '输入' }),
+            h('span', {
+              class: 'fx-history-io-val',
+              text: summarizeValue(step.input, 76) || '—',
+              title: summarizeValue(step.input, 400),
+            }),
+          ),
+          h(
+            'div',
+            { class: 'fx-history-io-row' },
+            h('span', { class: 'fx-history-io-key', text: outcomeLabel }),
+            h('span', {
+              class: 'fx-history-io-val',
+              text: outcomeText,
+              title: summarizeValue(step.status === 'failed' ? step.error : step.output, 400),
+            }),
+          ),
+        ),
+      )
+    }
+  }
   if (!isTrigger) card.appendChild(h('div', { class: 'fx-port in', 'data-port': 'in', title: '输入端口' }))
   outputPorts.forEach((output, index) => {
     const top = outputPorts.length > 1 ? (index === 0 ? '36%' : '68%') : '50%'
@@ -697,22 +804,7 @@ function renderCanvasArea() {
   const overlays = []
   if (draft) {
     overlays.push(
-      h(
-        'div',
-        { class: 'fx-zoom-bar' },
-        h('button', { class: 'fx-icon-btn', 'data-action': 'zoom-out', title: '缩小', text: '−' }),
-        h('span', { class: 'fx-zoom-value', 'data-zoom-value': '', text: `${Math.round(state.zoom * 100)}%` }),
-        h('button', { class: 'fx-icon-btn', 'data-action': 'zoom-in', title: '放大', text: '+' }),
-        h('span', { class: 'fx-zoom-sep' }),
-        h('button', { class: 'fx-icon-btn', 'data-action': 'fit', title: '适应画布', text: '⛶' }),
-        h('button', {
-          class: `fx-icon-btn${state.tool === 'hand' ? ' active' : ''}`,
-          'data-action': 'toggle-hand',
-          'data-hand': '',
-          title: '手型工具 / 选择工具',
-          text: '✋',
-        }),
-      ),
+      renderZoomBar(),
       h(
         'div',
         { class: 'fx-fab' },
@@ -731,8 +823,31 @@ function renderCanvasArea() {
   return wrap
 }
 
+function renderZoomBar() {
+  return h(
+    'div',
+    { class: 'fx-zoom-bar' },
+    h('button', { class: 'fx-icon-btn', 'data-action': 'zoom-out', title: '缩小', text: '−' }),
+    h('span', { class: 'fx-zoom-value', 'data-zoom-value': '', text: `${Math.round(state.zoom * 100)}%` }),
+    h('button', { class: 'fx-icon-btn', 'data-action': 'zoom-in', title: '放大', text: '+' }),
+    h('span', { class: 'fx-zoom-sep' }),
+    h('button', { class: 'fx-icon-btn', 'data-action': 'fit', title: '适应画布', text: '⛶' }),
+    h('button', {
+      class: `fx-icon-btn${state.tool === 'hand' ? ' active' : ''}`,
+      'data-action': 'toggle-hand',
+      'data-hand': '',
+      title: '手型工具 / 选择工具',
+      text: '✋',
+    }),
+  )
+}
+
 function renderEditor() {
   if (!rootEl) return
+  if (state.history.open) {
+    renderHistoryEditor()
+    return
+  }
   const wasScrolled = rootEl.querySelector('[data-sidebar]')?.scrollTop || 0
   rootEl.replaceChildren(
     renderTopbar(),
@@ -825,7 +940,8 @@ function zoomBy(factor) {
 
 function fitView() {
   const canvas = canvasEl()
-  if (!canvas || !state.draft || state.draft.nodes.length === 0) return
+  const graph = activeGraph()
+  if (!canvas || !graph || graph.nodes.length === 0) return
   const width = canvas.clientWidth
   const height = canvas.clientHeight
   if (width < 10 || height < 10) return
@@ -834,7 +950,7 @@ function fitView() {
   let maxX = -Infinity
   let maxY = -Infinity
   const nodeEls = new Map([...rootEl.querySelectorAll('.fx-node')].map((el) => [el.dataset.nodeId, el]))
-  for (const node of state.draft.nodes) {
+  for (const node of graph.nodes) {
     const el = nodeEls.get(node.id)
     const x = node.position?.x ?? 120
     const y = node.position?.y ?? 220
@@ -874,6 +990,9 @@ function drawEdges() {
   const svg = rootEl && rootEl.querySelector('[data-edges]')
   const world = worldEl()
   if (!svg || !world) return
+  const graph = activeGraph()
+  const historyMode = state.history.open
+  const activeHistoryEdges = historyMode ? historyActiveEdgeIds() : new Set()
   const nodeEls = new Map([...world.querySelectorAll('.fx-node')].map((el) => [el.dataset.nodeId, el]))
   const parts = [
     '<defs>',
@@ -882,7 +1001,7 @@ function drawEdges() {
     '</linearGradient>',
     '</defs>',
   ]
-  for (const edge of state.draft?.edges || []) {
+  for (const edge of graph?.edges || []) {
     const source = nodeEls.get(edge.from)
     const target = nodeEls.get(edge.to)
     if (!source || !target) continue
@@ -900,12 +1019,19 @@ function drawEdges() {
     const ty = targetPort.y
     const offset = Math.max(46, Math.abs(tx - sx) * 0.45)
     const d = `M ${sx} ${sy} C ${sx + offset} ${sy}, ${tx - offset} ${ty}, ${tx} ${ty}`
-    const selected = edge.id === state.selectedEdgeId
+    const selected = !historyMode && edge.id === state.selectedEdgeId
     if (selected) parts.push(`<path class="fx-edge-glow" d="${d}"></path>`)
+    const historyClass = historyMode
+      ? activeHistoryEdges.has(edge.id)
+        ? ' fx-edge-history-active'
+        : ' fx-edge-history-dim'
+      : ''
     parts.push(
-      `<path class="fx-edge-line${selected ? ' selected' : ''}" data-edge-line="${escapeAttr(edge.id)}" d="${d}"${selected ? '' : ' stroke="url(#fx-edge-gradient)"'}></path>`,
+      `<path class="fx-edge-line${selected ? ' selected' : ''}${historyClass}" data-edge-line="${escapeAttr(edge.id)}" d="${d}"${selected || historyClass ? '' : ' stroke="url(#fx-edge-gradient)"'}></path>`,
     )
-    parts.push(`<path class="fx-edge-hit" data-edge-id="${escapeAttr(edge.id)}" d="${d}"></path>`)
+    if (!historyMode) {
+      parts.push(`<path class="fx-edge-hit" data-edge-id="${escapeAttr(edge.id)}" d="${d}"></path>`)
+    }
   }
   parts.push('<path id="fx-edge-temp" class="fx-edge-temp" d=""></path>')
   svg.innerHTML = parts.join('')
@@ -1025,7 +1151,7 @@ function renderPaletteSidebar() {
       h('input', {
         class: 'fx-search',
         type: 'search',
-        placeholder: '搜索节点，例如 定时、HTTP、日志…',
+        placeholder: '搜索节点，例如 定时、Bash、循环…',
         'data-palette-search': '',
         value: state.paletteQuery,
       }),
@@ -1224,6 +1350,7 @@ function renderNodeInspector(node) {
         ),
         fields,
       ),
+      h('div', { 'data-node-run-context-slot': '' }, renderLatestRunContext(node)),
       h(
         'div',
         { class: 'fx-inspector-actions' },
@@ -1337,9 +1464,18 @@ function clearSelection() {
 
 function updateSelectionClasses() {
   if (!rootEl) return
+  const selectedId = activeSelectedNodeId()
   for (const el of rootEl.querySelectorAll('.fx-node')) {
-    el.classList.toggle('selected', el.dataset.nodeId === state.selectedNodeId)
+    el.classList.toggle('selected', el.dataset.nodeId === selectedId)
   }
+}
+
+function clearActiveSelection() {
+  if (state.history.open) {
+    historyClearSelection()
+    return
+  }
+  clearSelection()
 }
 
 function selectNode(id) {
@@ -1509,6 +1645,13 @@ function renderRunPanel() {
       ),
       h('div', { class: 'fx-run-head-spacer' }),
       h('button', {
+        class: 'fx-btn fx-btn-ghost fx-btn-sm fx-run-history-btn',
+        'data-action': 'open-history',
+        'data-run-id': run.runId,
+        title: '在画布中查看本次运行的步骤和上下文',
+        text: '历史画板',
+      }),
+      h('button', {
         class: 'fx-icon-btn',
         'data-action': 'toggle-runpanel',
         title: collapsed ? '展开' : '收起',
@@ -1521,9 +1664,1623 @@ function renderRunPanel() {
 
 function replaceRunPanel() {
   if (!rootEl) return
+  if (state.history.open) return
   const slot = rootEl.querySelector('[data-run-slot]')
   if (slot) setChildren(slot, renderRunPanel())
   else renderEditor()
+}
+
+// ---------------------------------------------------------------------------
+// Run history: normalized steps, canvas overlay and step-by-step playback
+// ---------------------------------------------------------------------------
+
+function formatDateTime(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  })
+}
+
+function formatDuration(ms) {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return ''
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`
+  const minutes = Math.floor(ms / 60_000)
+  const seconds = Math.round((ms % 60_000) / 1000)
+  return `${minutes}m ${seconds}s`
+}
+
+function normalizeHistoryLoops(raw) {
+  if (!Array.isArray(raw)) return []
+  const loops = []
+  for (const frame of raw) {
+    if (!frame || typeof frame !== 'object') continue
+    if (
+      typeof frame.nodeId !== 'string' ||
+      typeof frame.index !== 'number' ||
+      typeof frame.total !== 'number'
+    ) {
+      continue
+    }
+    loops.push({
+      nodeId: frame.nodeId,
+      index: frame.index,
+      total: frame.total,
+      kind: frame.kind === 'foreach' ? 'foreach' : 'loop',
+    })
+  }
+  return loops
+}
+
+function historyDurationMs(start, end) {
+  if (!start || !end) return null
+  const from = new Date(start).getTime()
+  const to = new Date(end).getTime()
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return null
+  return to - from
+}
+
+/**
+ * Group journal step/* events by callIndex and keep each attempt.  This is
+ * what turns the streaming journal into a human-playable list of steps.
+ */
+function normalizeHistorySteps(events, runStatus) {
+  if (!Array.isArray(events)) return []
+  const byCall = new Map()
+  let interruptedCallIndex = null
+  for (const event of events) {
+    if (event?.type === 'run/interrupted' && typeof event.data?.callIndex === 'number') {
+      interruptedCallIndex = event.data.callIndex
+    }
+  }
+  for (const event of events) {
+    if (!event || typeof event.type !== 'string') continue
+    if (!event.type.startsWith('step/')) {
+      if (event.type === 'run/interrupted' && typeof event.data?.callIndex === 'number') {
+        const interrupted = byCall.get(event.data.callIndex)
+        if (interrupted && interrupted.status === 'running') {
+          interrupted.status = 'interrupted'
+          interrupted.interruptedError = event.data.error
+          const attempt = interrupted.attempts[interrupted.attempts.length - 1]
+          if (attempt && attempt.status === 'running') attempt.status = 'interrupted'
+        }
+      }
+      continue
+    }
+    const callIndex = event.data?.callIndex
+    if (typeof callIndex !== 'number') continue
+    let step = byCall.get(callIndex)
+    if (!step) {
+      step = {
+        callIndex,
+        nodeType: String(event.data?.node ?? ''),
+        graphNodeId: null,
+        loops: [],
+        events: [],
+        attempts: [],
+        status: 'running',
+        attempt: 1,
+      }
+      byCall.set(callIndex, step)
+    }
+    step.events.push(event)
+    const graph = event.data?.graph
+    if (graph && typeof graph === 'object' && typeof graph.nodeId === 'string') {
+      step.graphNodeId = graph.nodeId
+      step.loops = normalizeHistoryLoops(graph.loops)
+    }
+    const attemptNumber = typeof event.data?.attempt === 'number' ? event.data.attempt : 1
+    let attempt = step.attempts.find((item) => item.attempt === attemptNumber)
+    if (!attempt) {
+      attempt = { attempt: attemptNumber, status: 'running' }
+      step.attempts.push(attempt)
+    }
+    step.attempt = attemptNumber
+    if (event.type === 'step/started') {
+      step.nodeType = String(event.data?.node ?? step.nodeType)
+      step.status = 'running'
+      step.startedAt = event.ts
+      step.finishedAt = undefined
+      step.input = event.data?.input
+      step.output = undefined
+      step.error = undefined
+      step.waiting = undefined
+      attempt.status = 'running'
+      attempt.startedAt = event.ts
+      attempt.finishedAt = undefined
+      attempt.input = event.data?.input
+      attempt.output = undefined
+      attempt.error = undefined
+      attempt.waiting = undefined
+    } else if (event.type === 'step/completed') {
+      step.status = 'completed'
+      step.finishedAt = event.ts
+      step.output = event.data?.output
+      step.error = undefined
+      step.waiting = undefined
+      attempt.status = 'completed'
+      attempt.finishedAt = event.ts
+      attempt.output = event.data?.output
+      attempt.error = undefined
+    } else if (event.type === 'step/failed') {
+      step.status = 'failed'
+      step.finishedAt = event.ts
+      step.error = event.data?.error
+      step.output = undefined
+      step.waiting = undefined
+      attempt.status = 'failed'
+      attempt.finishedAt = event.ts
+      attempt.error = event.data?.error
+      attempt.output = undefined
+    } else if (event.type === 'step/waiting') {
+      step.status = 'waiting'
+      step.waiting = event.data
+      step.waitingAt = event.ts
+      step.finishedAt = undefined
+      step.error = undefined
+      step.output = undefined
+      attempt.status = 'waiting'
+      attempt.waiting = event.data
+      attempt.waitingAt = event.ts
+      attempt.finishedAt = undefined
+    }
+  }
+  const steps = [...byCall.values()]
+    .sort((left, right) => left.callIndex - right.callIndex)
+    .map((step, index) => ({ ...step, index }))
+  for (const step of steps) {
+    if (step.status === 'running' && runStatus === 'interrupted' && interruptedCallIndex === step.callIndex) {
+      step.status = 'interrupted'
+    }
+    if (runStatus === 'cancelled' && ['running', 'waiting'].includes(step.status)) {
+      step.status = 'cancelled'
+      const attempt = step.attempts[step.attempts.length - 1]
+      if (attempt && ['running', 'waiting'].includes(attempt.status)) attempt.status = 'cancelled'
+    }
+    step.durationMs = historyDurationMs(step.startedAt, step.finishedAt)
+    for (const attempt of step.attempts) {
+      attempt.durationMs = historyDurationMs(attempt.startedAt, attempt.finishedAt)
+    }
+  }
+  return steps
+}
+
+function historyGraphNodes() {
+  return state.history.workflow?.graph?.nodes || []
+}
+
+function historyNodeById(id) {
+  return historyGraphNodes().find((node) => node.id === id) || null
+}
+
+function stepNodeTitle(step, nodes) {
+  const node = step.graphNodeId ? nodes.find((item) => item.id === step.graphNodeId) : null
+  if (node) return nodeDisplayTitle(node)
+  return step.nodeType || `步骤 #${step.callIndex}`
+}
+
+function summarizeValue(value, max = 96) {
+  if (value === undefined) return ''
+  if (value === null) return 'null'
+  if (typeof value === 'string') return truncate(value.replace(/\s+/g, ' '), max)
+  if (typeof value === 'object') {
+    if (!Array.isArray(value)) {
+      for (const key of ['stdout', 'stderr', 'message', 'text', 'question', 'result']) {
+        if (typeof value[key] === 'string' && value[key].trim()) {
+          return truncate(value[key].replace(/\s+/g, ' '), max)
+        }
+      }
+    }
+    const serialized = JSON.stringify(value)
+    return truncate(serialized === undefined ? String(value) : serialized, max)
+  }
+  return truncate(String(value), max)
+}
+
+function historyStepOutcomeText(step) {
+  if (!step) return ''
+  if (step.status === 'failed') {
+    return `${step.error?.code || 'ERROR'} · ${step.error?.message || ''}`
+  }
+  if (step.status === 'waiting') {
+    return step.waiting?.payload !== undefined
+      ? `等待应答：${summarizeValue(step.waiting.payload, 110)}`
+      : '等待应答'
+  }
+  if (step.status === 'completed') return summarizeValue(step.output, 110) || '（无输出）'
+  if (step.status === 'running') return '执行中…'
+  if (step.status === 'interrupted') return '执行中断，等待人工重试'
+  if (step.status === 'cancelled') return '已取消'
+  return ''
+}
+
+function historyLoopLabel(step, nodes, short = false) {
+  if (!Array.isArray(step.loops) || step.loops.length === 0) return ''
+  return step.loops
+    .map((frame) => {
+      const node = nodes.find((item) => item.id === frame.nodeId)
+      const title = node ? nodeDisplayTitle(node) : frame.nodeId
+      if (short) return `${title} ${frame.index + 1}/${frame.total}`
+      const kind = frame.kind === 'foreach' ? '迭代' : '循环'
+      const prefix = title.startsWith(kind) ? '' : `${kind} `
+      return `${prefix}${title} · 第 ${frame.index + 1}/${frame.total} 轮`
+    })
+    .join(' · ')
+}
+
+function historyTriggerMatches(node, run) {
+  const trigger = run?.trigger
+  if (!trigger || typeof trigger !== 'object') return false
+  if (node.type === 'trigger.manual') return trigger.type === 'manual'
+  if (node.type === 'trigger.schedule') {
+    return trigger.type === 'schedule' && (!trigger.triggerId || trigger.triggerId === node.id)
+  }
+  const kind = node.type.slice('trigger.'.length)
+  if (trigger.type !== kind) return false
+  return !trigger.triggerId || trigger.triggerId === node.id
+}
+
+function historyNodeInfo(node) {
+  const hist = state.history
+  const revealed = Math.max(0, Math.min(hist.steps.length, hist.revealedCount))
+  const hasUnmappedSteps = hist.steps.some((step) => !step.graphNodeId)
+  const allSteps = hist.steps.filter((step) => step.graphNodeId === node.id)
+  const visibleSteps = allSteps.filter((step) => step.index < revealed)
+  const hiddenSteps = allSteps.filter((step) => step.index >= revealed)
+  const isLoop = isLoopNodeType(node.type)
+  const isTrigger = node.type.startsWith('trigger.')
+  const loopSteps = isLoop
+    ? hist.steps
+        .slice(0, revealed)
+        .filter((step) => step.loops.some((frame) => frame.nodeId === node.id))
+    : []
+  let stateKey = 'unexecuted'
+  let loop = null
+  if (isTrigger) {
+    stateKey = historyTriggerMatches(node, hist.run) ? 'entry' : 'unexecuted'
+  } else if (isLoop) {
+    const frames = loopSteps.flatMap((step) =>
+      step.loops.filter((frame) => frame.nodeId === node.id),
+    )
+    const hiddenFrames = hist.steps
+      .slice(revealed)
+      .flatMap((step) => step.loops.filter((frame) => frame.nodeId === node.id))
+    if (frames.length > 0) {
+      const iterations = frames.reduce((max, frame) => Math.max(max, frame.index + 1), 0)
+      const total = frames[frames.length - 1]?.total ?? iterations
+      loop = {
+        iterations,
+        total,
+        kind: frames[frames.length - 1]?.kind === 'foreach' ? 'foreach' : 'loop',
+        active: hiddenFrames.length > 0,
+      }
+      stateKey = loop.active ? 'running' : 'completed'
+    } else if (hiddenFrames.length > 0) {
+      stateKey = 'future'
+    }
+  } else if (visibleSteps.length > 0) {
+    stateKey = visibleSteps.at(-1).status
+  } else if (hiddenSteps.length > 0) {
+    stateKey = 'future'
+  }
+  if (
+    !isTrigger &&
+    stateKey === 'unexecuted' &&
+    hasUnmappedSteps &&
+    hist.steps.length > 0
+  ) {
+    stateKey = 'unmapped'
+  }
+  const currentStep =
+    hist.currentStepIndex !== null ? hist.steps[hist.currentStepIndex] : null
+  const markerStep = currentStep || (revealed > 0 ? hist.steps[revealed - 1] : null)
+  const current = isLoop
+    ? Boolean(markerStep?.loops?.some((frame) => frame.nodeId === node.id)) &&
+      hist.revealedCount < hist.steps.length
+    : Boolean(currentStep && currentStep.graphNodeId === node.id)
+  return {
+    node,
+    isLoop,
+    isTrigger,
+    state: stateKey,
+    allSteps,
+    visibleSteps,
+    hiddenSteps,
+    loopSteps,
+    latest: isLoop ? loopSteps.at(-1) || null : visibleSteps.at(-1) || null,
+    count: isLoop ? loop?.iterations || 0 : visibleSteps.length,
+    loop,
+    current,
+  }
+}
+
+function historyStateLabel(info) {
+  if (info.isTrigger) return info.state === 'entry' ? '触发入口' : '未经过'
+  if (info.isLoop) {
+    const kind = info.loop?.kind === 'foreach' ? '迭代' : '循环'
+    if (info.loop && info.state !== 'unexecuted' && info.state !== 'future') {
+      return `${info.state === 'running' ? `${kind}中` : `${kind}已完成`} · ${info.loop.iterations}/${info.loop.total} 轮`
+    }
+  }
+  if (info.state === 'future') return '待播放'
+  if (info.state === 'unmapped') return '无定位'
+  if (info.state === 'unexecuted') return '未执行'
+  if (info.state === 'completed' && info.count > 1) return `已完成 ×${info.count}`
+  return STATUS_LABELS[info.state] || info.state
+}
+
+function historyActiveEdgeIds() {
+  const hist = state.history
+  const graph = hist.workflow?.graph
+  if (!graph) return new Set()
+  const present = new Set()
+  for (const node of graph.nodes) {
+    const info = historyNodeInfo(node)
+    if (info.state !== 'unexecuted' && info.state !== 'future' && info.state !== 'unmapped') {
+      present.add(node.id)
+    }
+  }
+  const active = new Set()
+  for (const edge of graph.edges) {
+    if (!present.has(edge.from) || !present.has(edge.to)) continue
+    const fromNode = graph.nodes.find((node) => node.id === edge.from)
+    if (!fromNode) continue
+    if (fromNode.type.startsWith('trigger.') && !historyTriggerMatches(fromNode, hist.run)) continue
+    if (fromNode.type === 'flow.if') {
+      const wantedPort = edge.fromPort ?? 'true'
+      const steps = hist.steps
+        .slice(0, hist.revealedCount)
+        .filter((step) => step.graphNodeId === fromNode.id && step.status === 'completed')
+      const matched = steps.some((step) => {
+        const result =
+          step.output && typeof step.output === 'object' ? step.output.result : step.output
+        return typeof result === 'boolean' && (result ? 'true' : 'false') === wantedPort
+      })
+      if (!matched) continue
+    }
+    active.add(edge.id)
+  }
+  return active
+}
+
+function historyRunOptions() {
+  const runs = state.runs.slice()
+  const current = state.history.run
+  if (current && !runs.some((item) => item.runId === current.runId)) runs.unshift(current)
+  return runs.sort((left, right) => {
+    const l = String(left.updatedAt || left.createdAt || '')
+    const r = String(right.updatedAt || right.createdAt || '')
+    if (l !== r) return r.localeCompare(l)
+    return String(left.runId).localeCompare(String(right.runId))
+  })
+}
+
+function historyRunLabel(run) {
+  if (!run) return ''
+  return [
+    formatDateTime(run.createdAt || run.updatedAt),
+    STATUS_LABELS[run.status] || run.status,
+    triggerLabel(run),
+    shortRev(run.runId),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+function historyStepRevealed(index) {
+  return index >= 0 && index < state.history.revealedCount
+}
+
+function historySetStep(index) {
+  const hist = state.history
+  const step = hist.steps[index] || null
+  hist.currentStepIndex = step ? index : null
+  hist.selectedNodeId =
+    step && step.graphNodeId && historyNodeById(step.graphNodeId) ? step.graphNodeId : null
+}
+
+function stopHistoryPlayback() {
+  if (historyPlayTimer !== null) {
+    window.clearTimeout(historyPlayTimer)
+    historyPlayTimer = null
+  }
+  state.history.playing = false
+}
+
+function historySelectStep(index) {
+  const hist = state.history
+  if (!Number.isInteger(index) || index < 0 || index >= hist.steps.length) return
+  if (index >= hist.revealedCount) return
+  stopHistoryPlayback()
+  historySetStep(index)
+  renderEditor()
+}
+
+function selectHistoryNode(id) {
+  const hist = state.history
+  const node = historyNodeById(id)
+  if (!node) return
+  stopHistoryPlayback()
+  hist.selectedNodeId = id
+  const current = hist.currentStepIndex !== null ? hist.steps[hist.currentStepIndex] : null
+  const visible = hist.steps.slice(0, hist.revealedCount)
+  const occurrences = visible.filter((step) => step.graphNodeId === id)
+  if (occurrences.length === 0) hist.currentStepIndex = null
+  else if (!current || current.graphNodeId !== id) hist.currentStepIndex = occurrences.at(-1).index
+  renderEditor()
+}
+
+function historyClearSelection() {
+  stopHistoryPlayback()
+  state.history.selectedNodeId = null
+  state.history.currentStepIndex = null
+  renderEditor()
+}
+
+function historyShowOverview() {
+  stopHistoryPlayback()
+  const hist = state.history
+  hist.revealedCount = hist.steps.length
+  hist.currentStepIndex = null
+  hist.selectedNodeId = null
+  renderEditor()
+}
+
+function historyNext() {
+  const hist = state.history
+  const total = hist.steps.length
+  if (total === 0) return
+  stopHistoryPlayback()
+  if (hist.currentStepIndex === null && hist.revealedCount >= total) {
+    hist.revealedCount = 1
+    historySetStep(0)
+  } else if (hist.revealedCount < total) {
+    hist.revealedCount += 1
+    historySetStep(hist.revealedCount - 1)
+  } else if (hist.currentStepIndex !== null && hist.currentStepIndex < total - 1) {
+    historySetStep(hist.currentStepIndex + 1)
+  }
+  renderEditor()
+}
+
+function historyPrev() {
+  const hist = state.history
+  const total = hist.steps.length
+  if (total === 0) return
+  stopHistoryPlayback()
+  if (hist.revealedCount < total) {
+    hist.revealedCount = Math.max(0, hist.revealedCount - 1)
+    if (hist.revealedCount > 0) historySetStep(hist.revealedCount - 1)
+    else {
+      hist.currentStepIndex = null
+      hist.selectedNodeId = null
+    }
+  } else if (hist.currentStepIndex === null) {
+    historySetStep(total - 1)
+  } else if (hist.currentStepIndex > 0) {
+    historySetStep(hist.currentStepIndex - 1)
+  }
+  renderEditor()
+}
+
+function scheduleHistoryTick() {
+  if (historyPlayTimer !== null) window.clearTimeout(historyPlayTimer)
+  const delay = Math.max(80, Math.round(HISTORY_PLAY_BASE_MS / (state.history.speed || 1)))
+  historyPlayTimer = window.setTimeout(() => {
+    historyPlayTimer = null
+    const hist = state.history
+    if (!hist.open || !hist.playing) return
+    if (hist.revealedCount >= hist.steps.length) {
+      hist.playing = false
+      renderEditor()
+      return
+    }
+    hist.revealedCount += 1
+    historySetStep(hist.revealedCount - 1)
+    if (hist.revealedCount >= hist.steps.length) hist.playing = false
+    renderEditor()
+    if (hist.playing) scheduleHistoryTick()
+  }, delay)
+}
+
+function historyTogglePlay() {
+  const hist = state.history
+  const total = hist.steps.length
+  if (total === 0) return
+  if (hist.playing) {
+    stopHistoryPlayback()
+    renderEditor()
+    return
+  }
+  if (hist.revealedCount === 0 || hist.revealedCount >= total) {
+    hist.revealedCount = 0
+    hist.currentStepIndex = null
+    hist.selectedNodeId = null
+  }
+  hist.playing = true
+  renderEditor()
+  scheduleHistoryTick()
+}
+
+async function loadHistoryRun(runId, options = {}) {
+  const hist = state.history
+  const token = ++hist.loadToken
+  if (options.fresh) {
+    hist.loading = true
+    hist.error = null
+  }
+  try {
+    const body = await apiRequest(`/runs/${encodeURIComponent(runId)}`)
+    if (token !== hist.loadToken || !hist.open || hist.runId !== runId) return
+    const firstLoad = hist.run === null
+    const previousTotal = hist.steps.length
+    const wasOverview = hist.revealedCount >= previousTotal && hist.currentStepIndex === null
+    hist.run = body.run
+    hist.events = body.events || []
+    hist.workflow = body.workflow || null
+    hist.steps = normalizeHistorySteps(hist.events, hist.run?.status)
+    hist.loading = false
+    hist.error = null
+    if (options.fresh || firstLoad) {
+      hist.revealedCount = hist.steps.length
+      hist.currentStepIndex = null
+      hist.selectedNodeId = null
+      hist.playing = false
+      state.fitPending = true
+    } else {
+      hist.revealedCount = wasOverview
+        ? hist.steps.length
+        : Math.min(hist.revealedCount, hist.steps.length)
+      if (hist.currentStepIndex !== null) {
+        if (hist.currentStepIndex >= hist.steps.length) {
+          historySetStep(hist.steps.length - 1)
+        } else if (!hist.selectedNodeId) {
+          const step = hist.steps[hist.currentStepIndex]
+          if (step?.graphNodeId && historyNodeById(step.graphNodeId)) {
+            hist.selectedNodeId = step.graphNodeId
+          }
+        }
+      }
+      if (hist.selectedNodeId && !historyNodeById(hist.selectedNodeId)) {
+        hist.selectedNodeId = null
+      }
+    }
+    renderEditor()
+  } catch (error) {
+    if (token !== hist.loadToken || !hist.open || hist.runId !== runId) return
+    hist.loading = false
+    hist.error = error instanceof Error ? error.message : String(error)
+    renderEditor()
+  }
+}
+
+async function refreshHistoryDetail() {
+  const hist = state.history
+  if (!hist.open || !hist.runId) return
+  await loadHistoryRun(hist.runId, { fresh: false })
+}
+
+function resetHistoryForRun(runId) {
+  const hist = state.history
+  hist.runId = runId
+  hist.run = null
+  hist.events = []
+  hist.workflow = null
+  hist.steps = []
+  hist.revealedCount = 0
+  hist.currentStepIndex = null
+  hist.selectedNodeId = null
+  hist.playing = false
+  hist.loading = true
+  hist.error = null
+  hist.loadToken += 1
+  state.zoom = 1
+  state.panX = 0
+  state.panY = 0
+  state.fitPending = true
+}
+
+async function openHistory(runId) {
+  const targetRunId = runId || state.latestRun?.runId || state.runs[0]?.runId
+  if (!targetRunId) {
+    showToast('还没有可查看的运行历史', 'error')
+    return
+  }
+  stopHistoryPlayback()
+  const hist = state.history
+  if (!hist.open) {
+    hist.savedViewport = { zoom: state.zoom, panX: state.panX, panY: state.panY }
+  }
+  hist.open = true
+  resetHistoryForRun(targetRunId)
+  renderEditor()
+  await loadHistoryRun(targetRunId, { fresh: true })
+  if (state.history.open) void refreshRuns({ silent: true })
+}
+
+function closeHistory() {
+  const hist = state.history
+  if (!hist.open) return
+  stopHistoryPlayback()
+  hist.open = false
+  hist.loadToken += 1
+  const saved = hist.savedViewport
+  if (saved) {
+    state.zoom = saved.zoom
+    state.panX = saved.panX
+    state.panY = saved.panY
+  }
+  hist.savedViewport = null
+  hist.runId = null
+  hist.run = null
+  hist.events = []
+  hist.workflow = null
+  hist.steps = []
+  hist.revealedCount = 0
+  hist.currentStepIndex = null
+  hist.selectedNodeId = null
+  state.fitPending = false
+  renderEditor()
+  requestAnimationFrame(() => drawEdges())
+}
+
+async function switchHistoryRun(runId) {
+  const hist = state.history
+  if (!hist.open || !runId || runId === hist.runId) return
+  stopHistoryPlayback()
+  resetHistoryForRun(runId)
+  renderEditor()
+  await loadHistoryRun(runId, { fresh: true })
+}
+
+// ---------------------------------------------------------------------------
+// Run history: rendering
+// ---------------------------------------------------------------------------
+
+function renderHistoryTopbar() {
+  const hist = state.history
+  const run = hist.run
+  const runs = historyRunOptions()
+  return h(
+    'header',
+    { class: 'fx-topbar fx-history-topbar' },
+    h('button', {
+      class: 'fx-btn fx-btn-ghost fx-btn-sm',
+      'data-action': 'close-history',
+      title: '返回编辑画布',
+      text: '← 返回编辑',
+    }),
+    h('div', { class: 'fx-top-divider' }),
+    h(
+      'div',
+      { class: 'fx-history-title' },
+      h('span', { text: '运行历史' }),
+      hist.workflow?.title ? h('span', { class: 'fx-wf-meta', text: hist.workflow.title }) : null,
+    ),
+    h(
+      'select',
+      {
+        class: 'fx-workflow-select fx-history-run-select',
+        'data-history-run-select': '',
+        title: '选择一次运行',
+        disabled: runs.length === 0,
+      },
+      runs.length > 0
+        ? runs.map((item) =>
+            h('option', { value: item.runId, selected: item.runId === hist.runId }, historyRunLabel(item)),
+          )
+        : h('option', { value: '', disabled: true }, '没有运行记录'),
+    ),
+    h('span', {
+      class: 'fx-wf-meta',
+      text: run ? `${run.definitionId} · ${shortRev(run.revision)}` : '',
+    }),
+    h('div', { class: 'fx-top-spacer' }),
+    h(
+      'div',
+      { class: 'fx-top-actions' },
+      run ? h('span', { class: `fx-badge ${run.status}`, text: STATUS_LABELS[run.status] || run.status }) : null,
+      h(
+        'span',
+        { class: `fx-live${state.sseConnected ? ' online' : ''}`, 'data-live': '' },
+        h('span', { class: 'fx-live-dot' }),
+        h('span', { 'data-live-text': '', text: state.sseConnected ? 'SSE 实时已连接' : '轮询兜底（2s）' }),
+      ),
+      h('button', {
+        class: 'fx-btn fx-btn-ghost fx-btn-sm',
+        'data-action': 'refresh-history',
+        disabled: hist.loading,
+        text: '刷新',
+      }),
+    ),
+  )
+}
+
+function renderHistoryCanvasArea() {
+  const hist = state.history
+  const graph = hist.workflow?.graph || null
+  const world = h('div', { class: 'fx-world', 'data-world': '' })
+  if (graph) {
+    world.appendChild(h('svg', { class: 'fx-edges', 'data-edges': '', width: 4000, height: 2400 }))
+    for (const node of graph.nodes) world.appendChild(renderNodeCard(node, { history: true }))
+  }
+  const canvasChildren = [h('div', { class: 'fx-grid' })]
+  if (graph) canvasChildren.push(world)
+  if (hist.loading && !hist.run) {
+    canvasChildren.push(
+      h('div', { class: 'fx-empty-canvas' }, h('div', { class: 'fx-empty-title', text: '加载运行历史…' })),
+    )
+  }
+  if (hist.error) {
+    canvasChildren.push(
+      h(
+        'div',
+        { class: 'fx-error-banner' },
+        hist.error,
+        h(
+          'div',
+          { style: { marginTop: '8px' } },
+          h('button', { class: 'fx-btn fx-btn-sm', 'data-action': 'refresh-history', text: '重试' }),
+        ),
+      ),
+    )
+  }
+  if (!graph && !hist.loading && !hist.error) {
+    let title = '没有可显示的工作流画布'
+    let text = ''
+    if (hist.workflow && !hist.workflow.graph) {
+      title = 'TS 脚本工作流（无画布定义）'
+      text = '这次运行来自 TS 脚本工作流，没有节点图；右侧仍可按步骤查看完整输入、输出和上一步上下文。'
+    } else if (!hist.workflow) {
+      title = '找不到运行时的定义快照'
+      text = '这次运行记录的 definition revision 已不可读取；右侧的步骤时间线仍然保留。'
+    }
+    canvasChildren.push(
+      h(
+        'div',
+        { class: 'fx-empty-canvas' },
+        h('div', { class: 'fx-empty-icon', text: '⌘' }),
+        h('div', { class: 'fx-empty-title', text: title }),
+        h('div', { class: 'fx-empty-text', text }),
+      ),
+    )
+  }
+  const canvas = h('div', { class: 'fx-canvas fx-history-canvas', 'data-canvas': '' }, canvasChildren)
+  const overlays = []
+  if (graph) overlays.push(renderZoomBar())
+  const playbar = renderHistoryPlaybar()
+  if (playbar) overlays.push(playbar)
+  overlays.push(
+    state.toast
+      ? h('div', { class: `fx-toast ${state.toast.kind || ''}`, 'data-toast-slot': '', text: state.toast.message })
+      : h('div', { 'data-toast-slot': '' }),
+  )
+  return h('section', { class: 'fx-canvas-wrap fx-history-canvas-wrap' }, canvas, overlays)
+}
+
+function renderHistoryPlaybar() {
+  const hist = state.history
+  const total = hist.steps.length
+  if (total === 0) return null
+  const nodes = historyGraphNodes()
+  const revealed = Math.max(0, Math.min(total, hist.revealedCount))
+  const current = hist.currentStepIndex !== null ? hist.steps[hist.currentStepIndex] : null
+  const fullOverview = hist.currentStepIndex === null && revealed >= total
+  const countText = fullOverview
+    ? `全览 · 共 ${total} 步`
+    : revealed >= total
+      ? `全览 · 第 ${(hist.currentStepIndex ?? 0) + 1} / ${total} 步`
+      : `第 ${revealed} / ${total} 步`
+  const info = current
+    ? truncate(
+        [
+          stepNodeTitle(current, nodes),
+          current.loops?.length ? historyLoopLabel(current, nodes, true) : '',
+          historyStepOutcomeText(current),
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        130,
+      )
+    : revealed > 0 && revealed < total
+      ? `已显示前 ${revealed} 步`
+      : '点播放或下一步，按执行顺序逐步查看'
+  const playLabel = hist.playing
+    ? '⏸ 暂停'
+    : revealed > 0 && revealed < total
+      ? '▶ 继续'
+      : '▶ 播放'
+  return h(
+    'div',
+    { class: 'fx-playbar', 'data-playbar': '' },
+    h(
+      'div',
+      { class: 'fx-playbar-row' },
+      h('button', {
+        class: 'fx-btn fx-btn-ghost fx-btn-sm',
+        'data-action': 'history-overview',
+        title: '回到全览，显示所有步骤',
+        text: '全览',
+      }),
+      h('button', { class: 'fx-icon-btn', 'data-action': 'history-prev', title: '上一步', text: '‹' }),
+      h('button', {
+        class: 'fx-btn fx-btn-primary fx-btn-sm fx-play-btn',
+        'data-action': 'history-play',
+        text: playLabel,
+      }),
+      h('button', { class: 'fx-icon-btn', 'data-action': 'history-next', title: '下一步', text: '›' }),
+      h('span', { class: 'fx-playbar-count', text: countText }),
+      h('span', { class: 'fx-playbar-info', text: info, title: info }),
+      h(
+        'select',
+        { class: 'fx-play-speed', 'data-history-speed': '', title: '播放速度', 'aria-label': '播放速度' },
+        [
+          [0.5, '0.5×'],
+          [1, '1×'],
+          [2, '2×'],
+          [4, '4×'],
+        ].map(([value, label]) =>
+          h('option', { value: String(value), selected: hist.speed === value }, label),
+        ),
+      ),
+    ),
+    h(
+      'div',
+      { class: 'fx-playbar-progress' },
+      h('span', { style: { width: `${total > 0 ? Math.round((revealed / total) * 100) : 0}%` } }),
+    ),
+  )
+}
+
+function renderHistoryStepRow(step) {
+  const hist = state.history
+  const nodes = historyGraphNodes()
+  const revealed = historyStepRevealed(step.index)
+  const selected = hist.currentStepIndex === step.index
+  const title = stepNodeTitle(step, nodes)
+  const loop = historyLoopLabel(step, nodes, true)
+  const summary = historyStepOutcomeText(step)
+  const sub = [formatTime(step.startedAt), formatDuration(step.durationMs), loop].filter(Boolean).join(' · ')
+  return h(
+    'button',
+    {
+      class: `fx-history-step${selected ? ' selected' : ''}${revealed ? '' : ' pending'}`,
+      type: 'button',
+      'data-action': 'history-select-step',
+      'data-step-index': String(step.index),
+      disabled: !revealed,
+      title: revealed ? summary || title : '该步骤尚未播放到',
+    },
+    h('span', { class: 'fx-history-step-index', text: `#${step.callIndex}` }),
+    h('span', { class: `fx-history-step-dot ${step.status}` }),
+    h(
+      'span',
+      { class: 'fx-history-step-main' },
+      h(
+        'span',
+        { class: 'fx-history-step-title' },
+        h('span', { text: title }),
+        h('span', { class: 'fx-history-step-type', text: step.nodeType }),
+        h('span', {
+          class: `fx-badge ${step.status}`,
+          text: STATUS_LABELS[step.status] || step.status,
+        }),
+      ),
+      sub ? h('span', { class: 'fx-history-step-sub', text: sub }) : null,
+      summary
+        ? h('span', { class: 'fx-history-step-preview', text: summary, title: summary })
+        : null,
+    ),
+  )
+}
+
+function renderHistoryTimeline() {
+  const hist = state.history
+  if (hist.steps.length === 0) {
+    return h('div', { class: 'fx-run-empty', text: '这次运行还没有产生步骤。' })
+  }
+  return h('div', { class: 'fx-history-timeline' }, hist.steps.map((step) => renderHistoryStepRow(step)))
+}
+
+function historyValueBlock(title, value, extraClass = '') {
+  return h(
+    'div',
+    { class: `fx-history-block${extraClass ? ` ${extraClass}` : ''}` },
+    h('div', { class: 'fx-history-block-title', text: title }),
+    h('pre', { class: 'fx-run-output', text: value === undefined ? '—' : pretty(value) }),
+  )
+}
+
+function renderHistoryOverviewSidebar() {
+  const hist = state.history
+  const run = hist.run
+  if (!run) {
+    return h(
+      'div',
+      { class: 'fx-side-scroll' },
+      h('div', { class: 'fx-palette-empty', text: hist.loading ? '加载中…' : hist.error || '没有运行数据。' }),
+    )
+  }
+  const workflow = hist.workflow
+  const currentRevision =
+    state.workflow && state.workflow.id === run.definitionId ? state.workflow.revision : null
+  const children = [
+    h(
+      'dl',
+      { class: 'fx-kv fx-history-kv' },
+      h('dt', { text: 'run' }),
+      h('dd', { text: run.runId }),
+      h('dt', { text: '工作流' }),
+      h('dd', { text: `${run.definitionId} · ${shortRev(run.revision)}` }),
+      h('dt', { text: '触发' }),
+      h('dd', { text: triggerLabel(run) }),
+      h('dt', { text: '开始' }),
+      h('dd', { text: formatDateTime(run.createdAt) || '—' }),
+      h('dt', { text: '更新' }),
+      h('dd', { text: formatDateTime(run.updatedAt) || '—' }),
+      h('dt', { text: '调用' }),
+      h('dd', { text: `${run.callCount ?? hist.steps.length} 次` }),
+    ),
+  ]
+  if (currentRevision && workflow?.revision && workflow.revision !== currentRevision) {
+    children.push(
+      h('div', {
+        class: 'fx-history-snapshot-note',
+        text: '这是该工作流的历史版本快照；运行之后画布可能已经更新。',
+      }),
+    )
+  }
+  children.push(historyValueBlock('输入', run.input))
+  if (run.error) children.push(historyValueBlock('错误', run.error, 'fx-history-error-block'))
+  if (run.output !== undefined) children.push(historyValueBlock('最终输出', run.output))
+  if (run.wait) {
+    children.push(
+      h(
+        'div',
+        { class: 'fx-run-wait' },
+        h('div', {
+          class: 'fx-run-head-title',
+          text: `等待人工应答 · ${run.wait.node || 'wait'} · call #${run.wait.callIndex ?? ''}`,
+        }),
+        h('pre', { class: 'fx-run-output', text: pretty(run.wait.payload) }),
+        h('div', {
+          class: 'fx-history-note',
+          text: '这是等待中的 payload。提交应答可回到编辑画布使用「最近运行」面板，或调用 /api/waits/:id/resume。',
+        }),
+      ),
+    )
+  }
+  if (hist.error) children.push(h('div', { class: 'fx-history-note fx-danger-text', text: hist.error }))
+  children.push(
+    h(
+      'div',
+      { class: 'fx-history-section-title' },
+      h('span', { text: '步骤时间线' }),
+      h('span', { class: 'fx-small fx-muted', text: `${hist.steps.length} 步` }),
+    ),
+  )
+  if (hist.steps.length > 0 && hist.steps.every((step) => !step.graphNodeId)) {
+    children.push(
+      h('div', {
+        class: 'fx-history-note',
+        text: '这次运行没有节点定位信息（旧版本记录）；画布不会强行把步骤映射到节点，请使用下方时间线查看每一步。',
+      }),
+    )
+  } else if (hist.steps.some((step) => !step.graphNodeId)) {
+    children.push(
+      h('div', {
+        class: 'fx-history-note',
+        text: '部分步骤没有节点定位信息（旧版本记录或 TS 工作流），但仍可在时间线里查看完整输入输出。',
+      }),
+    )
+  }
+  children.push(renderHistoryTimeline())
+  children.push(
+    h('div', {
+      class: 'fx-history-legend',
+      text: '点击画布节点或任意步骤查看详情；「播放」会从第 1 步开始，按 journal 顺序在画布上重演这次运行。',
+    }),
+  )
+  return [
+    h(
+      'div',
+      { class: 'fx-side-head' },
+      h(
+        'div',
+        { class: 'fx-side-title-row' },
+        h('h2', { class: 'fx-side-title', text: '运行概览' }),
+        h('span', { class: `fx-badge ${run.status}`, text: STATUS_LABELS[run.status] || run.status }),
+      ),
+      h('div', {
+        class: 'fx-side-hint',
+        text: '在画布上复用工作流视图回看这次运行：每个节点显示实际输入/输出，选中节点可查看步骤详情和上一步上下文。',
+      }),
+    ),
+    h('div', { class: 'fx-side-scroll fx-history-scroll' }, children),
+  ]
+}
+
+function renderHistoryStepDetailSections(step, previous, nodes) {
+  const sections = []
+  const metaBits = [
+    `call #${step.callIndex}`,
+    `第 ${step.attempt} 次尝试`,
+    formatDuration(step.durationMs),
+    formatTime(step.startedAt),
+  ].filter(Boolean)
+  sections.push(
+    h(
+      'div',
+      { class: 'fx-history-step-meta' },
+      h('span', { class: `fx-badge ${step.status}`, text: STATUS_LABELS[step.status] || step.status }),
+      h('span', { class: 'fx-small fx-muted', text: metaBits.join(' · ') }),
+    ),
+  )
+  if (step.loops?.length) {
+    sections.push(
+      h(
+        'div',
+        { class: 'fx-history-loop-context' },
+        h('span', { class: 'fx-history-io-key', text: '循环上下文' }),
+        h('span', { text: historyLoopLabel(step, nodes) }),
+      ),
+    )
+  }
+  sections.push(
+    h(
+      'div',
+      { class: 'fx-history-block' },
+      h('div', { class: 'fx-history-block-title', text: '输入（模板已解析）' }),
+      h('pre', { class: 'fx-run-output', text: pretty(step.input === undefined ? null : step.input) }),
+      h('div', {
+        class: 'fx-history-note',
+        text: '这是节点在运行时实际收到的值；{{input}}、{{prev}} 和 {{节点.output}} 模板已经按之前的步骤解析。',
+      }),
+    ),
+  )
+  if (step.status === 'completed') {
+    sections.push(
+      h(
+        'div',
+        { class: 'fx-history-block' },
+        h('div', { class: 'fx-history-block-title', text: '输出' }),
+        h('pre', { class: 'fx-run-output', text: step.output === undefined ? '—' : pretty(step.output) }),
+      ),
+    )
+  } else if (step.status === 'failed') {
+    sections.push(
+      h(
+        'div',
+        { class: 'fx-history-block fx-history-error-block' },
+        h('div', { class: 'fx-history-block-title', text: '错误' }),
+        h('div', {
+          class: 'fx-history-error-code',
+          text: `${step.error?.code || step.error?.name || 'ERROR'} · ${step.error?.message || ''}`,
+        }),
+        h('pre', { class: 'fx-run-output', text: pretty(step.error || {}) }),
+      ),
+    )
+  } else if (step.status === 'waiting') {
+    sections.push(
+      h(
+        'div',
+        { class: 'fx-history-block' },
+        h('div', { class: 'fx-history-block-title', text: '等待应答' }),
+        h('pre', { class: 'fx-run-output', text: pretty(step.waiting?.payload) }),
+        h('div', {
+          class: 'fx-history-note',
+          text: '节点已挂起。提交的应答（resume payload）会直接成为这一步的输出；不会重新执行节点。',
+        }),
+      ),
+    )
+  } else if (step.status === 'running') {
+    sections.push(
+      h('div', {
+        class: 'fx-history-note',
+        text: '这一步正在执行或刚刚启动，输出尚未写入 journal。',
+      }),
+    )
+  } else if (step.status === 'interrupted') {
+    sections.push(
+      h('div', {
+        class: 'fx-history-note fx-danger-text',
+        text: `这一步因外部/人工节点中断而停住${
+          step.interruptedError
+            ? `：${step.interruptedError.code || step.interruptedError.name || 'ERROR'} · ${step.interruptedError.message || ''}`
+            : ''
+        }。可在编辑画布下方的「最近运行」面板点击「人工重试」。`,
+      }),
+    )
+  } else if (step.status === 'cancelled') {
+    sections.push(
+      h('div', { class: 'fx-history-note', text: '这一步开始时运行已被取消，结果没有写入。' }),
+    )
+  }
+  if (previous) {
+    sections.push(
+      h(
+        'div',
+        { class: 'fx-history-block' },
+        h('div', { class: 'fx-history-block-title', text: '上一步的上下文' }),
+        h(
+          'button',
+          {
+            class: 'fx-history-prev',
+            type: 'button',
+            'data-action': 'history-select-step',
+            'data-step-index': String(previous.index),
+            title: '查看上一步的输入和输出',
+          },
+          h(
+            'span',
+            { class: 'fx-history-prev-main' },
+            h('span', {
+              class: 'fx-history-prev-title',
+              text: `${stepNodeTitle(previous, nodes)} · call #${previous.callIndex}`,
+            }),
+            h('span', {
+              class: 'fx-history-prev-preview',
+              text: historyStepOutcomeText(previous) || '（无输出）',
+            }),
+          ),
+          h('span', { class: 'fx-history-prev-go', text: '查看 ›' }),
+        ),
+        h('div', {
+          class: 'fx-history-note',
+          text: '“上一步”是 journal 顺序里紧邻的一次节点调用；模板引用还可以来自更早的同节点输出。',
+        }),
+      ),
+    )
+  } else {
+    sections.push(
+      h('div', { class: 'fx-history-note', text: '这是本次运行的第一个步骤，没有前置步骤上下文。' }),
+    )
+  }
+  if (Array.isArray(step.attempts) && step.attempts.length > 1) {
+    sections.push(
+      h(
+        'div',
+        { class: 'fx-history-block' },
+        h('div', { class: 'fx-history-block-title', text: `尝试记录 · ${step.attempts.length}` }),
+        step.attempts.map((attempt) =>
+          h(
+            'div',
+            { class: 'fx-history-attempt' },
+            h('span', { class: `fx-history-attempt-dot ${attempt.status}` }),
+            h('span', { text: `第 ${attempt.attempt} 次` }),
+            h('span', {
+              class: 'fx-small fx-muted',
+              text: [
+                STATUS_LABELS[attempt.status] || attempt.status,
+                attempt.durationMs != null ? formatDuration(attempt.durationMs) : '',
+                attempt.error ? attempt.error.code || attempt.error.message || '' : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            }),
+          ),
+        ),
+      ),
+    )
+  }
+  return sections
+}
+
+function historyConfigDetails(node) {
+  return h(
+    'details',
+    { class: 'fx-history-config' },
+    h('summary', { text: '节点配置（运行时快照）' }),
+    h('pre', { class: 'fx-run-output', text: pretty(node.config || {}) }),
+  )
+}
+
+function renderHistoryLoopInspector(node, info) {
+  const children = []
+  if (info.loopSteps.length > 0) {
+    children.push(
+      h('div', {
+        class: 'fx-history-note',
+        text: `${info.loop?.kind === 'foreach' ? '迭代' : '循环'}控制节点本身不写 step 事件；下面按轮次列出循环体中的步骤。`,
+      }),
+    )
+    const byIteration = new Map()
+    for (const step of info.loopSteps) {
+      const frame = step.loops.find((item) => item.nodeId === node.id)
+      if (!frame) continue
+      const list = byIteration.get(frame.index) || []
+      list.push(step)
+      byIteration.set(frame.index, list)
+    }
+    const total = info.loop?.total ?? 0
+    for (const [iteration, steps] of [...byIteration.entries()].sort((left, right) => left[0] - right[0])) {
+      children.push(
+        h(
+          'div',
+          { class: 'fx-history-loop-iteration' },
+          h(
+            'div',
+            { class: 'fx-history-loop-iteration-head' },
+            h('span', { text: `第 ${iteration + 1} / ${total || '?'} 轮` }),
+            h('span', { class: 'fx-small fx-muted', text: `${steps.length} 步` }),
+          ),
+          h('div', { class: 'fx-history-loop-steps' }, steps.map((step) => renderHistoryStepRow(step))),
+        ),
+      )
+    }
+  } else if (info.state === 'future') {
+    children.push(h('div', { class: 'fx-history-note', text: '尚未播放到这个循环节点。' }))
+  } else {
+    children.push(
+      h('div', {
+        class: 'fx-history-note',
+        text: '在这次运行里没有执行这个循环节点（或在当前播放进度尚未到达）。',
+      }),
+    )
+  }
+  return children
+}
+
+function renderHistoryNodeInspector(node) {
+  const hist = state.history
+  const info = historyNodeInfo(node)
+  const nodes = historyGraphNodes()
+  const style = styleFor(node.type)
+  const children = [
+    h('button', {
+      class: 'fx-btn fx-btn-ghost fx-btn-sm fx-back-btn',
+      'data-action': 'history-back',
+      text: '← 返回运行概览',
+    }),
+    h(
+      'div',
+      { class: 'fx-inspector-head' },
+      h('div', {
+        class: 'fx-inspector-icon',
+        text: style.icon,
+        style: { color: style.color, background: style.bg },
+      }),
+      h(
+        'div',
+        { style: { minWidth: 0, flex: 1 } },
+        h(
+          'div',
+          { class: 'fx-inspector-title-row' },
+          h('div', { class: 'fx-inspector-title', text: nodeDisplayTitle(node) }),
+          h('span', {
+            class: `fx-history-pill fx-hstate-${info.state}`,
+            text: historyStateLabel(info),
+          }),
+        ),
+        h('div', { class: 'fx-inspector-type', text: `${node.type} · ${node.id}` }),
+        originBadge(node.type, 'fx-inspector-origin'),
+      ),
+    ),
+  ]
+  if (info.isTrigger) {
+    children.push(
+      h('div', {
+        class: 'fx-history-note',
+        text: '触发器节点只声明入口，不产生 step 事件；运行时不会把它当步骤执行。',
+      }),
+    )
+    if (historyTriggerMatches(node, hist.run)) {
+      children.push(historyValueBlock('触发信息', hist.run.trigger))
+    } else {
+      children.push(h('div', { class: 'fx-history-note', text: '这次运行没有经过这个触发器。' }))
+    }
+  } else if (info.state === 'unmapped') {
+    children.push(
+      h('div', {
+        class: 'fx-history-note',
+        text: '这次运行缺少节点定位信息（旧版本记录），无法判断该节点是否执行；可在步骤时间线里查看每一步的实际输入输出。',
+      }),
+    )
+  } else if (info.isLoop) {
+    children.push(...renderHistoryLoopInspector(node, info))
+  } else if (info.visibleSteps.length > 0) {
+    const current =
+      hist.currentStepIndex !== null &&
+      hist.steps[hist.currentStepIndex]?.graphNodeId === node.id
+        ? hist.steps[hist.currentStepIndex]
+        : info.visibleSteps.at(-1)
+    if (info.visibleSteps.length > 1) {
+      children.push(
+        h(
+          'div',
+          { class: 'fx-field' },
+          h('div', { class: 'fx-field-label' }, h('span', { text: '执行记录' })),
+          h(
+            'select',
+            { class: 'fx-input', 'data-history-occurrence': '' },
+            info.visibleSteps.map((step, index) =>
+              h(
+                'option',
+                { value: String(step.index), selected: step.index === current?.index },
+                `第 ${index + 1} 次 · call #${step.callIndex} · ${STATUS_LABELS[step.status] || step.status}`,
+              ),
+            ),
+          ),
+        ),
+      )
+    }
+    children.push(
+      ...renderHistoryStepDetailSections(current, hist.steps[current.index - 1] || null, nodes),
+    )
+  } else if (info.hiddenSteps.length > 0) {
+    children.push(
+      h('div', { class: 'fx-history-note', text: '尚未播放到该节点。继续播放或点「下一步」查看执行详情。' }),
+    )
+  } else {
+    children.push(
+      h('div', {
+        class: 'fx-history-note',
+        text: '在这次运行里没有执行该节点（可能走了其它分支，或运行在到达它之前就结束了）。',
+      }),
+    )
+  }
+  children.push(historyConfigDetails(node))
+  return h('div', { class: 'fx-side-scroll' }, h('div', { class: 'fx-inspector' }, children))
+}
+
+function renderHistoryStepInspector(step) {
+  const hist = state.history
+  const nodes = historyGraphNodes()
+  const style = styleFor(step.nodeType)
+  return h(
+    'div',
+    { class: 'fx-side-scroll' },
+    h(
+      'div',
+      { class: 'fx-inspector' },
+      h('button', {
+        class: 'fx-btn fx-btn-ghost fx-btn-sm fx-back-btn',
+        'data-action': 'history-back',
+        text: '← 返回运行概览',
+      }),
+      h(
+        'div',
+        { class: 'fx-inspector-head' },
+        h('div', {
+          class: 'fx-inspector-icon',
+          text: style.icon,
+          style: { color: style.color, background: style.bg },
+        }),
+        h(
+          'div',
+          { style: { minWidth: 0, flex: 1 } },
+          h(
+            'div',
+            { class: 'fx-inspector-title-row' },
+            h('div', { class: 'fx-inspector-title', text: stepNodeTitle(step, nodes) }),
+            h('span', {
+              class: `fx-history-pill fx-hstate-${step.status}`,
+              text: STATUS_LABELS[step.status] || step.status,
+            }),
+          ),
+          h('div', { class: 'fx-inspector-type', text: `${step.nodeType} · call #${step.callIndex}` }),
+          step.graphNodeId
+            ? h('div', {
+                class: 'fx-inspector-type',
+                text: `graph node: ${step.graphNodeId}（当前画布上找不到该节点）`,
+              })
+            : null,
+        ),
+      ),
+      ...renderHistoryStepDetailSections(step, hist.steps[step.index - 1] || null, nodes),
+    ),
+  )
+}
+
+function renderHistorySidebar() {
+  const hist = state.history
+  if (hist.loading && !hist.run) {
+    return h('div', { class: 'fx-side-scroll' }, h('div', { class: 'fx-palette-empty', text: '加载中…' }))
+  }
+  if (!hist.run) {
+    return h(
+      'div',
+      { class: 'fx-side-scroll' },
+      h('div', { class: 'fx-palette-empty', text: hist.error || '没有运行数据。' }),
+    )
+  }
+  if (hist.selectedNodeId) {
+    const node = historyNodeById(hist.selectedNodeId)
+    if (node) return renderHistoryNodeInspector(node)
+  }
+  if (hist.currentStepIndex !== null) {
+    const step = hist.steps[hist.currentStepIndex]
+    if (step) return renderHistoryStepInspector(step)
+  }
+  return renderHistoryOverviewSidebar()
+}
+
+function renderHistoryEditor() {
+  if (!rootEl) return
+  const wasScrolled = rootEl.querySelector('[data-sidebar]')?.scrollTop || 0
+  rootEl.replaceChildren(
+    renderHistoryTopbar(),
+    h(
+      'div',
+      { class: 'fx-main' },
+      renderHistoryCanvasArea(),
+      h(
+        'aside',
+        { class: 'fx-sidebar fx-history-sidebar' },
+        h(
+          'div',
+          {
+            'data-sidebar': '',
+            class: 'fx-sidebar-inner',
+            style: { display: 'flex', flexDirection: 'column', minHeight: '0', height: '100%' },
+          },
+          renderHistorySidebar(),
+        ),
+      ),
+    ),
+  )
+  applyTransform()
+  const sidebar = rootEl.querySelector('[data-sidebar]')
+  if (sidebar) sidebar.scrollTop = wasScrolled
+  updateToolState()
+  updateLive()
+  requestAnimationFrame(() => {
+    if (state.fitPending) {
+      fitView()
+      state.fitPending = false
+    }
+    drawEdges()
+  })
+}
+
+// The editor node inspector shows the selected node's latest run context, so
+// the previous-step context is visible without opening the history canvas.
+function renderLatestRunContext(node) {
+  const run = state.latestRun
+  if (!run) return null
+  const events = state.latestEvents || []
+  const steps = normalizeHistorySteps(events, run.status)
+  const mapped = steps.some((step) => step.graphNodeId)
+  const nodes = state.draft?.nodes || []
+  const occurrences = steps.filter((step) => step.graphNodeId === node.id)
+  const children = [
+    h(
+      'div',
+      { class: 'fx-node-run-context-head' },
+      h('span', { class: 'fx-node-run-context-title', text: '最近运行 · 节点上下文' }),
+      h('span', {
+        class: `fx-badge ${run.status}`,
+        text: STATUS_LABELS[run.status] || run.status,
+      }),
+      h('div', { class: 'fx-run-head-spacer' }),
+      h('button', {
+        class: 'fx-btn fx-btn-ghost fx-btn-sm',
+        'data-action': 'open-history',
+        'data-run-id': run.runId,
+        title: '在画布中查看这次运行',
+        text: '历史画板 ↗',
+      }),
+    ),
+  ]
+  if (!mapped && events.length > 0) {
+    children.push(
+      h('div', {
+        class: 'fx-history-note',
+        text: '这次运行没有节点级定位信息（旧版本记录或 TS 工作流），可在运行历史里按步骤查看。',
+      }),
+    )
+    return h('div', { class: 'fx-node-run-context', 'data-node-run-context': '' }, children)
+  }
+  if (occurrences.length === 0) {
+    children.push(
+      h('div', {
+        class: 'fx-node-run-context-empty',
+        text: '最近这次运行尚未执行到此节点。',
+      }),
+    )
+    return h('div', { class: 'fx-node-run-context', 'data-node-run-context': '' }, children)
+  }
+  const step = occurrences.at(-1)
+  const previous = steps[step.index - 1] || null
+  children.push(
+    h(
+      'div',
+      { class: 'fx-node-run-context-meta' },
+      h('span', {
+        class: `fx-badge ${step.status}`,
+        text: STATUS_LABELS[step.status] || step.status,
+      }),
+      h('span', {
+        class: 'fx-small fx-muted',
+        text: [
+          `call #${step.callIndex}`,
+          step.loops?.length ? historyLoopLabel(step, nodes, true) : '',
+          step.durationMs != null ? formatDuration(step.durationMs) : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      }),
+    ),
+  )
+  if (step.input !== undefined) {
+    children.push(
+      h(
+        'div',
+        { class: 'fx-node-run-context-block' },
+        h('div', { class: 'fx-node-run-context-label', text: '输入' }),
+        h('pre', { class: 'fx-run-output fx-node-run-context-pre', text: pretty(step.input) }),
+      ),
+    )
+  }
+  if (step.status === 'completed') {
+    children.push(
+      h(
+        'div',
+        { class: 'fx-node-run-context-block' },
+        h('div', { class: 'fx-node-run-context-label', text: '输出' }),
+        h('pre', {
+          class: 'fx-run-output fx-node-run-context-pre',
+          text: step.output === undefined ? '—' : pretty(step.output),
+        }),
+      ),
+    )
+  } else if (step.status === 'failed') {
+    children.push(
+      h(
+        'div',
+        { class: 'fx-node-run-context-block' },
+        h('div', { class: 'fx-node-run-context-label fx-danger-text', text: '错误' }),
+        h('pre', {
+          class: 'fx-run-output fx-node-run-context-pre',
+          text: pretty(step.error || {}),
+        }),
+      ),
+    )
+  }
+  if (previous) {
+    children.push(
+      h(
+        'div',
+        { class: 'fx-node-run-context-block' },
+        h('div', { class: 'fx-node-run-context-label', text: '上一步' }),
+        h(
+          'div',
+          { class: 'fx-node-run-context-prev' },
+          h('span', {
+            class: 'fx-node-run-context-prev-title',
+            text: `${stepNodeTitle(previous, nodes)} · call #${previous.callIndex}`,
+          }),
+          h('span', {
+            class: 'fx-node-run-context-prev-text',
+            text: historyStepOutcomeText(previous) || '（无输出）',
+          }),
+        ),
+        h('div', {
+          class: 'fx-history-note',
+          text: '节点输入里的模板变量已按上一步 / 前置节点的实际输出解析。',
+        }),
+      ),
+    )
+  }
+  return h('div', { class: 'fx-node-run-context', 'data-node-run-context': '' }, children)
+}
+
+function refreshEditorNodeContext() {
+  if (!rootEl || state.history.open) return
+  const node = selectedNode()
+  if (!node) return
+  const slot = rootEl.querySelector('[data-node-run-context-slot]')
+  if (!slot) return
+  const content = renderLatestRunContext(node)
+  if (content) setChildren(slot, content)
+  else slot.replaceChildren()
 }
 
 // ---------------------------------------------------------------------------
@@ -1933,11 +3690,35 @@ function endConnect(event) {
 }
 
 function onPointerDown(event) {
-  if (!state.draft || !rootEl) return
+  if (!rootEl) return
+  if (!state.history.open && !state.draft) return
   const target = event.target
   if (!(target instanceof Element)) return
   if (target.closest('[data-action]')) return
-  if (target.closest('.fx-topbar') || target.closest('.fx-sidebar') || target.closest('.fx-runpanel') || target.closest('.fx-zoom-bar') || target.closest('.fx-fab')) return
+  if (target.closest('.fx-topbar') || target.closest('.fx-sidebar') || target.closest('.fx-runpanel') || target.closest('.fx-zoom-bar') || target.closest('.fx-fab') || target.closest('.fx-playbar')) return
+
+  if (state.history.open) {
+    if (target.closest('.fx-canvas')) {
+      dragState = {
+        kind: 'pan',
+        startX: event.clientX,
+        startY: event.clientY,
+        panX: state.panX,
+        panY: state.panY,
+        moved: false,
+      }
+      state.canvasEl = canvasEl()
+      if (state.canvasEl) state.canvasEl.classList.add('panning')
+      if (rootEl.setPointerCapture) {
+        try {
+          rootEl.setPointerCapture(event.pointerId)
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return
+  }
 
   const portEl = target.closest('[data-port]')
   if (portEl && typeof portEl.dataset.port === 'string' && portEl.dataset.port.startsWith('out')) {
@@ -2053,15 +3834,15 @@ function onPointerUp(event) {
     }
   } else if (current.kind === 'pan') {
     if (state.canvasEl) state.canvasEl.classList.remove('panning')
-    if (!current.moved) clearSelection()
+    if (!current.moved) clearActiveSelection()
   }
 }
 
 function onWheel(event) {
-  if (!state.draft || !rootEl) return
+  if (!activeGraph() || !rootEl) return
   const target = event.target
   if (!(target instanceof Element) || !target.closest('.fx-canvas')) return
-  if (target.closest('.fx-runpanel') || target.closest('.fx-sidebar')) return
+  if (target.closest('.fx-runpanel') || target.closest('.fx-sidebar') || target.closest('.fx-playbar')) return
   event.preventDefault()
   const canvas = canvasEl()
   if (!canvas) return
@@ -2177,6 +3958,20 @@ function onChange(event) {
     void selectWorkflow(target.value)
     return
   }
+  if (target.matches('[data-history-run-select]')) {
+    void switchHistoryRun(target.value)
+    return
+  }
+  if (target.matches('[data-history-occurrence]')) {
+    historySelectStep(Number(target.value))
+    return
+  }
+  if (target.matches('[data-history-speed]')) {
+    const speed = Number(target.value)
+    state.history.speed = Number.isFinite(speed) && speed > 0 ? speed : 1
+    if (state.history.playing) scheduleHistoryTick()
+    return
+  }
   if (target.matches('[data-config-key]')) {
     const node = selectedNode()
     if (!node) return
@@ -2201,7 +3996,27 @@ async function onClick(event) {
   const actionEl = target.closest('[data-action]')
   if (!actionEl) return
   const action = actionEl.dataset.action
-  if (action === 'save') {
+  if (action === 'open-history') {
+    void openHistory(actionEl.dataset.runId || null)
+  } else if (action === 'close-history') {
+    closeHistory()
+  } else if (action === 'refresh-history') {
+    await refreshHistoryDetail()
+  } else if (action === 'history-select-step') {
+    historySelectStep(Number(actionEl.dataset.stepIndex))
+  } else if (action === 'history-select-node') {
+    selectHistoryNode(actionEl.dataset.nodeId)
+  } else if (action === 'history-back') {
+    historyClearSelection()
+  } else if (action === 'history-overview') {
+    historyShowOverview()
+  } else if (action === 'history-play') {
+    historyTogglePlay()
+  } else if (action === 'history-prev') {
+    historyPrev()
+  } else if (action === 'history-next') {
+    historyNext()
+  } else if (action === 'save') {
     void saveWorkflow()
   } else if (action === 'run') {
     void runWorkflow()
@@ -2279,6 +4094,9 @@ export function apply(ctx) {
     pollTimer = null
     if (runRefreshTimer !== null) window.clearTimeout(runRefreshTimer)
     runRefreshTimer = null
+    if (historyPlayTimer !== null) window.clearTimeout(historyPlayTimer)
+    historyPlayTimer = null
+    state.history.playing = false
     if (toastTimer !== null) window.clearTimeout(toastTimer)
     toastTimer = null
     if (eventSource !== null) eventSource.close()

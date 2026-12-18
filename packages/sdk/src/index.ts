@@ -123,13 +123,42 @@ export type NodeCallOutput<K extends string> = K extends keyof NodeCalls
     : never
   : unknown
 
+/** One enclosing graph loop / iteration frame at the moment of a node call. */
+export interface GraphLoopFrame {
+  nodeId: string
+  kind: 'loop' | 'foreach'
+  /** Zero-based iteration index. */
+  index: number
+  total: number
+}
+
+/**
+ * Optional call-site metadata for graph executors.  The graph interpreter
+ * passes this to `ctx.call` so the journal can relate each step back to the
+ * graph node and loop iteration that produced it.  It is not part of the
+ * input hash and has no effect on execution semantics.
+ */
+export interface GraphCallInfo {
+  nodeId: string
+  /** Enclosing loops / iterations, outermost first. */
+  loops?: GraphLoopFrame[]
+}
+
+export interface NodeCallOptions {
+  graph?: GraphCallInfo
+}
+
 export interface WorkflowContext<Input = unknown> {
   readonly input: Input
   /**
    * Typed for declared node names.  A node without a declaration (or a
    * dynamic name typed as string) falls back to unknown.
    */
-  call<K extends string>(name: K, input: NodeCallInput<K>): Promise<NodeCallOutput<K>>
+  call<K extends string>(
+    name: K,
+    input: NodeCallInput<K>,
+    options?: NodeCallOptions,
+  ): Promise<NodeCallOutput<K>>
 }
 
 export interface WorkflowTriggerSpec {
@@ -538,6 +567,20 @@ export async function runWorkflowGraph(
   let pc: string | undefined = startId
   let steps = 0
 
+  const graphCallOptions = (nodeId: string): NodeCallOptions => {
+    const loops: GraphLoopFrame[] = []
+    for (const [loopId, frame] of loopFrames) {
+      if (frame.index < 0 || frame.index >= frame.total) continue
+      loops.push({
+        nodeId: loopId,
+        kind: frame.mode === 'items' ? 'foreach' : 'loop',
+        index: frame.index,
+        total: frame.total,
+      })
+    }
+    return loops.length > 0 ? { graph: { nodeId, loops } } : { graph: { nodeId } }
+  }
+
   const restoreOuterLoop = (): void => {
     const active = [...loopFrames.values()]
     const outer = active[active.length - 1]
@@ -662,7 +705,7 @@ export async function runWorkflowGraph(
     }
 
     const input = resolveGraphTemplate(node.config ?? {}, scope)
-    const result = await ctx.call(node.type, input)
+    const result = await ctx.call(node.type, input, graphCallOptions(node.id))
     scope[node.id] = result
     scope.prev = result
 

@@ -233,7 +233,20 @@ export function apply(ctx: Context): void {
     const runId = request.params.runId ?? ''
     const run = await workflows.get(runId)
     if (!run) throw new HttpError(404, 'RUN_NOT_FOUND', `run "${runId}" was not found`)
-    return { run, events: await workflows.getEvents(runId) }
+    const events = await workflows.getEvents(runId)
+    // History/canvas clients need the graph snapshot the run actually used,
+    // not whatever definition is current now.  Revisions are immutable, so
+    // look the recorded revision up directly.
+    let workflow: ReturnType<typeof workflowView> | null = null
+    const record = definitions.get(run.definitionId, run.revision)
+    if (record) {
+      try {
+        workflow = workflowView(record)
+      } catch {
+        workflow = null
+      }
+    }
+    return { run, events, workflow }
   })
 
   add('POST', '/api/runs/:runId/cancel', async (request) => {

@@ -11,6 +11,10 @@ flowx 是一个可插拔的工作流平台：插件提供节点和 UI，用户�
 系统内置 `bash` / `flow.if` / `flow.loop` 节点示例（**Bash · 条件 · 循环**）：[flow-editor-official.png](docs/screenshots/flow-editor-official.png)，手动运行后：[flow-editor-official-run.png](docs/screenshots/flow-editor-official-run.png)。
 节点属性面板的说明统一收在标题旁的 `?` 弹出层：[flow-editor-help.png](docs/screenshots/flow-editor-help.png)。
 
+运行历史复用同一张画布：点顶栏 **运行历史**（或运行面板里的 **历史画板**）进入后默认是全览——节点上标出状态、执行次数、实际输入/输出和循环轮次，右侧是这次运行的步骤时间线；选中节点或步骤可以查看模板解析后的输入、输出 / 错误 / 等待 payload、尝试记录和上一步上下文。底部播放条支持从第 1 步开始按 journal 顺序播放、暂停、上一步 / 下一步、调速和回到全览；画布显示的是该 run 固定 revision 的图快照，不是当前编辑中的图。
+
+运行历史全览：[flow-editor-history.png](docs/screenshots/flow-editor-history.png)；选中步骤后的上下文详情：[flow-editor-history-step.png](docs/screenshots/flow-editor-history-step.png)。
+
 ## 快速开始
 
 要求 Node.js 26+ 和 pnpm。
@@ -31,17 +35,17 @@ http://127.0.0.1:8787/?flowx_token=...
 ### 怎么测试
 
 1. `pnpm install && pnpm flowx`，打开终端打印的带 `flowx_token` 的 URL（默认 `http://127.0.0.1:8787/?flowx_token=...`）。
-2. 顶栏选择 **成都天气播报**。画布上应看到 `定时触发 → 获取成都天气 → 打印天气日志` 三个节点；右侧是「可添加节点」，可以拖节点、拖端口连线、编辑配置和保存。普通节点最多一条出边；条件判断有「是/否」两个输出端口，迭代和循环有「循环体/完成」两个输出端口；多条线可以汇合到同一个节点。所有步骤都必须能从入口到达，否则保存返回 `INVALID_GRAPH`。节点面板、画布节点卡片和属性面板都会标出 `[built-in]`（或第三方节点的 `[plugin]`）以及提供节点的插件名，例如天气工作流里的节点来自 `flowx-node-http-log`。节点说明不堆在属性面板里，点标题旁的 `?` 查看。
-3. 点 **手动运行**：应立刻看到系统节点 `http.fetch` 调 `wttr.in`、系统节点 `log.print` 在终端打印类似 `[flowx] 成都天气：Chengdu: 🌦️  +5°C` 的日志；运行面板显示 `{ "printed": true, "message": ... }`。手动运行记录的 `trigger.type` 是 `manual`，**跳过 `trigger.schedule` 节点**。
-4. 定时触发：成都天气的 `trigger.schedule` 默认 `* * * * *`（Asia/Shanghai 时区，每分钟一次）。保持 host 运行，最多等一分钟，终端会再打印一条天气日志，这次 run 的 `trigger` 是 `{"type":"schedule",...}`。想更快可以在画布里点 `定时触发` 节点把 cron 改成 `* * * * * *`（6 段含秒）并保存。
-5. 顶栏选择 **Bash · 条件 · 循环**（`official-demo`）：画布上是 `手动触发 → 循环 3 次`，循环体的 `打印轮次` 会连回循环节点；循环完成后走 **检查循环次数**（`flow.if` 的「是」分支到「循环完成」，「否」分支到「次数异常」）。点手动运行，运行面板输出 `echo "循环完成，共 3 轮"` 的 bash 结果；步骤日志里能看到 3 次 bash、一次 flow.if 和最后的 bash。这就是系统节点 `bash` / `flow.if` / `flow.loop` 的端到端示例。
+2. 顶栏选择 **成都天气播报**。画布上应看到 `定时触发 → 获取成都天气` 两个节点；右侧是「可添加节点」，可以拖节点、拖端口连线、编辑配置和保存。普通节点最多一条出边；条件判断有「是/否」两个输出端口，迭代和循环有「循环体/完成」两个输出端口；多条线可以汇合到同一个节点。所有步骤都必须能从入口到达，否则保存返回 `INVALID_GRAPH`。节点面板、画布节点卡片和属性面板都会标出 `[built-in]`（或第三方节点的 `[plugin]`）以及提供节点的插件名，例如天气工作流里的 `bash` 节点来自 `flowx-node-bash`。节点说明不堆在属性面板里，点标题旁的 `?` 查看。
+3. 点 **手动运行**：系统节点 `bash` 会执行 `curl` 请求 `wttr.in`；运行面板显示 bash 结果 `{ command, exitCode, signal, stdout, stderr, ok, durationMs }`，`stdout` 是一行天气文本（例如 `Chengdu: 🌦️  +5°C`）。手动运行记录的 `trigger.type` 是 `manual`，**跳过 `trigger.schedule` 节点**。
+4. 定时触发：成都天气的 `trigger.schedule` 默认 `* * * * *`（Asia/Shanghai 时区，每分钟一次）。保持 host 运行，最多等一分钟，运行列表会多一条 `trigger` 为 `{"type":"schedule",...}` 的 run，输出同样在 `stdout` 里。想更快可以在画布里点 `定时触发` 节点把 cron 改成 `* * * * * *`（6 段含秒）并保存。
+5. 顶栏选择 **Bash · 条件 · 循环**（`official-demo`）：画布上是 `手动触发 → 循环 3 次`，循环体的 `打印轮次` 会连回循环节点；循环完成后走 **检查循环次数**（`flow.if` 的「是」分支到「循环完成」，「否」分支到「次数异常」）。点手动运行，运行面板输出 `echo "循环完成，共 3 轮"` 的 bash 结果；步骤日志里能看到 3 次 bash、一次 flow.if 和最后的 bash。这就是系统节点 `bash` / `flow.if` / `flow.loop` 的端到端示例。运行完成后点 **运行历史 / 历史画板**：全览里 `打印轮次` 显示 3 次执行和 3/3 轮，`次数异常` 保持“未执行”；播放时只按 journal 的顺序逐步点亮节点，选中步骤可看实际 command、输出和上一步（例如第 2 次执行的上一步是第 1 次执行）。
 6. `workflow.call` 节点用于工作流调用工作流；被调用工作流直接 start（`trigger.type = "workflow"`），同样**跳过它自己的触发器**。参见 [tests/workflow-call.test.ts](tests/workflow-call.test.ts)。
 7. 命令行测试：`pnpm test`、`pnpm typecheck`。API 级别可直接 `curl`（例如 `curl -H "Authorization: Bearer <token>" http://127.0.0.1:8787/api/workflows`）。
 
-示例工作流在 [examples/basic/workflows](examples/basic/workflows)（`hello`、`confirm-demo`、`bugfix-demo`、`chengdu-weather`、`official-demo`），全部只使用系统节点或纯 TS。`examples/basic/plugins/` 示例节点插件已删除；系统节点插件在 `plugins/flowx-node-bash`、`plugins/flowx-node-flow`、`plugins/flowx-node-http-log`、`plugins/flowx-node-human` 和 `plugins/flowx-workflow-call`，实现分别在 `packages/node-*` 和 `packages/workflow-call`。示例数据写到 `.flowx/data`，删掉即可重置。
+示例工作流在 [examples/basic/workflows](examples/basic/workflows)（`hello`、`confirm-demo`、`bugfix-demo`、`chengdu-weather`、`official-demo`），全部只使用系统节点或纯 TS。`examples/basic/plugins/` 示例节点插件已删除；系统节点插件在 `plugins/flowx-node-bash`、`plugins/flowx-node-flow`、`plugins/flowx-node-human` 和 `plugins/flowx-workflow-call`，实现分别在 `packages/node-*` 和 `packages/workflow-call`。示例数据写到 `.flowx/data`，删掉即可重置。
 
 ```bash
-pnpm test        # node:test，92 个集成/单元测试
+pnpm test        # node:test，95 个集成/单元测试
 pnpm typecheck   # tsc --noEmit
 ```
 
@@ -50,7 +54,7 @@ pnpm typecheck   # tsc --noEmit
 | 包 / 插件 | 内容 |
 |---|---|
 | `packages/kernel` | 自写的 Context / Service / `ctx.provide` / `inject` / fiber-effect / 事件 / 插件 config 校验；provider 消失时 consumer 卸载，恢复后重新 apply |
-| `packages/sdk` | `defineNode`、`defineWorkflow`、`defineGraphWorkflow`/`analyzeWorkflowGraph`/`runWorkflowGraph`（分支 `flow.if`、迭代 `flow.foreach`、循环 `flow.loop`、合并、`{{input}}`/`{{nodeId.path}}`/`{{loop.index}}` 模板）、Zod 重导出、`NodeCalls` 类型表、`ctx.call` 类型、错误序列化 |
+| `packages/sdk` | `defineNode`、`defineWorkflow`、`defineGraphWorkflow`/`analyzeWorkflowGraph`/`runWorkflowGraph`（分支 `flow.if`、迭代 `flow.foreach`、循环 `flow.loop`、合并、`{{input}}`/`{{nodeId.path}}`/`{{loop.index}}` 模板）、Zod 重导出、`NodeCalls` 类型表、`ctx.call` 类型（可选的 `{ graph }` 调用定位元数据）、错误序列化 |
 | `packages/runtime` | nodes 注册表、TS → artifact 编译与 revision、Sqlite definitions（含 `saveGraph` 写回生成 TS）、类型环境生成 + tsc 诊断、drive/replay、wait/resume、cancel、retry、崩溃恢复、determinism 检查 |
 | `packages/run-store-sqlite` | `run_events` append-only journal（条件写由 runtime 串行区 + 事务保证） |
 | `packages/blobs` | 内容寻址的本地 blob 存储 `LocalBlobStore`；`flowx-blobs` 插件提供 `ctx.blobs`；runtime 在存在 `ctx.blobs` 时把超过阈值（默认 32 KiB）的顶层事件 payload 外置并透明还原 |
@@ -59,16 +63,15 @@ pnpm typecheck   # tsc --noEmit
 | `packages/workflow-call` | `flowx-workflow-call` 插件：`workflow.call` 节点，工作流调用工作流，跳过被调用方触发器 |
 | `packages/node-bash` | `flowx-node-bash` 插件：系统内置 `bash` 节点（`bash -lc`，stdout/stderr/exitCode/timeout/env/cwd，effect=external） |
 | `packages/node-flow` | `flowx-node-flow` 插件：系统内置控制流节点 `flow.if`（条件判断，9 种比较运算）、`flow.loop`（按 count 循环，count 支持变量）和 `flow.foreach`（按 items 数组迭代） |
-| `packages/node-http-log` | `flowx-node-http-log` 插件：内置 `http.fetch`（只读 HTTP 请求，解析文本/JSON）和 `log.print`（打印到 host 终端） |
 | `packages/node-human` | `flowx-node-human` 插件：内置 `human.confirm` 人工确认节点（基于 `suspend` / `resume`，输出 boolean） |
 | `packages/auth` | 可选单用户密码认证插件 `flowx-auth`（通过 `ctx.server.addAccessCheck` 钩子工作） |
 | `packages/server` | 原生 `node:http` 路由（含 `:param` 和 `*` 通配、静态前缀 `server.static`）、JSON body、HttpResult、SSE `openSse`、访问令牌 + cookie、`tokenRequired`/`trustProxy`、`public` 路由与 access check 钩子 |
-| `packages/api` | `/api` JSON 路由、`/api/workflows` 画布读写、`/api/nodes` 节点面板元数据（含 `builtin`、`plugin` 来源）、`/api/events` SSE、`/api/triggers`（见下） |
+| `packages/api` | `/api` JSON 路由、`/api/workflows` 画布读写、`/api/nodes` 节点面板元数据（含 `builtin`、`plugin` 来源）、`/api/events` SSE、`/api/triggers`；run 详情带该 run 的 definition revision 快照（见下） |
 | `packages/client-kernel` | 浏览器 ESM 内核：service/inject、effect、slot registry、启动清单加载 |
 | `packages/host` | 配置读取、插件文件夹发现与 `plugin.json` 校验、服务注入、`startHost()` 启动入口、CLI |
-| `plugins/flowx-*` | 系统插件的标准文件夹包装（nodes、definitions、runtime、run-store-sqlite、server、client-modules、api、blobs、triggers、auth、schedule、workflow-call、node-bash、node-flow、node-http-log、node-human） |
+| `plugins/flowx-*` | 系统插件的标准文件夹包装（nodes、definitions、runtime、run-store-sqlite、server、client-modules、api、blobs、triggers、auth、schedule、workflow-call、node-bash、node-flow、node-human） |
 | `plugins/trigger-webhook` | 把 webhook POST 转成 `workflows.start` / `resume` 的触发器插件 |
-| `plugins/ui-shell` / `ui-workbench` | 第一方客户端插件：深色外壳/slot，以及节点画布工作台（画布、节点面板与 `[built-in]`/插件来源标识、多端口分支/循环连线、模板/JSON 属性编辑、缩放平移、手动运行、运行日志、SSE + 轮询兜底） |
+| `plugins/ui-shell` / `ui-workbench` | 第一方客户端插件：深色外壳/slot，以及节点画布工作台（画布、节点面板与 `[built-in]`/插件来源标识、多端口分支/循环连线、模板/JSON 属性编辑、缩放平移、手动运行、运行日志、SSE + 轮询兜底）；运行历史复用画布做全览、节点上下文和按步骤播放 |
 | `examples/basic` | 5 个示例工作流（含 `official-demo`），全部使用系统节点或纯 TS，由根 `flowx.config.json` 加载；没有示例节点插件 |
 
 已覆盖的运行时规则：
@@ -83,8 +86,8 @@ pnpm typecheck   # tsc --noEmit
 - **大 payload**：启用 `flowx-blobs` 时，事件的顶层字段（`input` / `output` / `payload` 等）JSON 超过 `blobThreshold` 会被存进内容寻址 blob 文件，journal 里只留 `{ "$flowxBlob": "<sha256>", "$flowxBlobBytes": <n> }` 引用。`get` / `list` / `listWaits` / `getEvents` / HTTP API 都返回还原后的值，重放同样透明；关闭该插件后没有 blob 引用写入。该 marker 形状是保留的。
 - **SSE**：`GET /api/events` 先用 `event: hello` 握手，之后每个 `flowx/run-event` 发一条精简的 `event: run-event`（runId、seq、type、ts、callIndex、node）；连接有 15s 心跳，不保存 Last-Event-ID 回放，重连后客户端自己拉快照。工作台已用 EventSource，并保留 1.5s 轮询兜底。
 - **触发器**：`flowx-triggers` 提供描述注册表；`trigger-webhook` 按配置注册可选的 public webhook 路由（`secret` / `secretEnv` 校验，`x-flowx-secret` 请求头或 `flowx_secret` 查询参数），只调用 `ctx.workflows.start` / `resume`，不实现外部事件去重。
-- **图形工作流与触发器语义**：`defineGraphWorkflow` 把图定义成正常 workflow；`trigger.*` 节点只声明入口，不进入步骤链。`flow.if` 按配置的 `left/operator/right` 计算 `{ result: boolean }` 并走 `true`/`false` 边；`flow.loop` 只负责**按次数循环**：`count` 可填数字或 `{{node.path}}` 变量模板（解析后为非负整数，默认 1），重复 `body` 边后再走 `done`；`flow.foreach` 只负责**数组迭代**：`items` 可填 JSON 数组或 `{{node.path}}` 模板，对每个元素执行一次 `body` 边，再走 `done`。两者的 body 路径最后都要连回本节点，body 内可用 `{{loop.index}}` / `{{loop.results}}`（迭代另有 `{{loop.item}}`），完成后可用 `{{循环节点id.count}}`、`{{循环节点id.results}}`。`flowx-schedule` 按 `trigger.schedule.config.cron` 定时 `start`；手动 `POST /api/runs` 记录 `trigger.type = "manual"`、`workflow.call` 子流程记录 `trigger.type = "workflow"`，两者都不经过触发器。运行事件里带 `trigger`，`RunView` 也暴露 `trigger`。`workflow.call` 用父 run 的稳定 `idempotencyKey` 派生确定性子 run id，并在崩溃恢复时重新接上同一个子 run；父 run 取消会取消等待中的子 run。
-- **系统节点（built-in）**：`bash`（`bash -lc`，返回 `{ command, exitCode, signal, stdout, stderr, ok, durationMs }`；非零退出不抛错，超时/中止/输出超过 2MB 抛错；effect=`external`，崩溃后需人工 retry）、`flow.if`、`flow.loop`、`flow.foreach`、`http.fetch`（只读 GET，返回 `{ status, ok, text, contentType, json }`）、`log.print`（打印到 host 终端，返回 `{ printed: true, message }`）、`human.confirm`（挂起等待 boolean 应答）、`workflow.call`。这些节点由 `plugins/flowx-*` 提供并标记 `builtin: true`；`/api/nodes` 同时返回来源插件名和 `help`，画布显示为 `[built-in] <插件名>`（第三方节点显示 `[plugin] <插件名>`），长说明统一收在标题旁的 `?` 弹出层里。图形解释器对普通循环（不通过 `flow.loop`/`flow.foreach` 的环）也有 100000 步执行预算，防死循环。
+- **图形工作流与触发器语义**：`defineGraphWorkflow` 把图定义成正常 workflow；`trigger.*` 节点只声明入口，不进入步骤链。`flow.if` 按配置的 `left/operator/right` 计算 `{ result: boolean }` 并走 `true`/`false` 边；`flow.loop` 只负责**按次数循环**：`count` 可填数字或 `{{node.path}}` 变量模板（解析后为非负整数，默认 1），重复 `body` 边后再走 `done`；`flow.foreach` 只负责**数组迭代**：`items` 可填 JSON 数组或 `{{node.path}}` 模板，对每个元素执行一次 `body` 边，再走 `done`。两者的 body 路径最后都要连回本节点，body 内可用 `{{loop.index}}` / `{{loop.results}}`（迭代另有 `{{loop.item}}`），完成后可用 `{{循环节点id.count}}`、`{{循环节点id.results}}`。`flowx-schedule` 按 `trigger.schedule.config.cron` 定时 `start`；手动 `POST /api/runs` 记录 `trigger.type = "manual"`、`workflow.call` 子流程记录 `trigger.type = "workflow"`，两者都不经过触发器。运行事件里带 `trigger`，`RunView` 也暴露 `trigger`。`workflow.call` 用父 run 的稳定 `idempotencyKey` 派生确定性子 run id，并在崩溃恢复时重新接上同一个子 run；父 run 取消会取消等待中的子 run。图形解释器给每次节点调用附带 `{ graph: { nodeId, loops } }` 元数据（不参与 inputHash 与重放比较），写入该调用的所有 `step/*` 事件；`loops` 是外层到内层的 `{ nodeId, kind, index, total }` 帧，供运行历史把 step 映射回画布节点和循环轮次。
+- **系统节点（built-in）**：`bash`（`bash -lc`，返回 `{ command, exitCode, signal, stdout, stderr, ok, durationMs }`；非零退出不抛错，超时/中止/输出超过 2MB 抛错；effect=`external`，崩溃后需人工 retry）、`flow.if`、`flow.loop`、`flow.foreach`、`human.confirm`（挂起等待 boolean 应答）、`workflow.call`。这些节点由 `plugins/flowx-*` 提供并标记 `builtin: true`；`/api/nodes` 同时返回来源插件名和 `help`，画布显示为 `[built-in] <插件名>`（第三方节点显示 `[plugin] <插件名>`），长说明统一收在标题旁的 `?` 弹出层里。图形解释器对普通循环（不通过 `flow.loop`/`flow.foreach` 的环）也有 100000 步执行预算，防死循环。
 - **优雅停机**：`ctx.workflows.recover()` 由 host 在**所有**插件 apply 完成后才触发（节点插件在字母序上可能晚于 `flowx-runtime`，不能提前恢复）；host 停止时对在途节点发 `shutdown` abort，不写取消/失败事件，journal 留待下次启动恢复；只有真正的用户取消才传播到 `workflow.call` 的子 run。
 - **认证**：`flowx-auth` 是可选的单用户密码插件；配上 `password` 或 `passwordEnv` 后提供 `POST /auth/login`、`POST /auth/logout`、`GET /auth/session`，会话是内存 Map + HttpOnly SameSite=Strict cookie。把 `flowx-server` 配成 `tokenRequired: false` 时由它的 access check（或其它插件）决定是否放行；没有 access check 时等价于信任前置代理。
 
@@ -103,7 +106,7 @@ pnpm typecheck   # tsc --noEmit
 | GET | `/api/events` | SSE 流：`hello`、`run-event`；15s 注释心跳 |
 | POST | `/api/runs` | body `{ definitionId, input? }` → `{ runId }`；手动执行，跳过触发器 |
 | GET | `/api/runs?status=&definitionId=` | run 快照列表 |
-| GET | `/api/runs/:runId` | `{ run, events }` |
+| GET | `/api/runs/:runId` | `{ run, events, workflow }`；`workflow` 是 run 固定 revision 的 `id/title/description/revision/triggers/graph` 快照（普通 TS 工作流 `graph: null`；找不到快照时为 null），不是当前 revision |
 | POST | `/api/runs/:runId/cancel` | body `{ reason? }` |
 | POST | `/api/runs/:runId/retry` | 仅 `interrupted` 状态可用 |
 | GET | `/api/waits?onlyOpen=1&runId=` | wait 列表 |
@@ -140,9 +143,9 @@ pnpm typecheck   # tsc --noEmit
 - `plugin.json` 需要 `name`、`version`，以及 `entry`（host ESM）和/或 `client`（浏览器 ES module）之一；可有 `types`。
 - host 插件的入口导出 `apply(ctx, config)` 和可选 `inject`、`Config`；客户端插件导出 `apply(clientCtx)` 和可选 `inject`。
 - 系统插件的实现代码在 `packages/`，标准插件文件夹包装在 `plugins/flowx-*`。工作流作者使用 `@flowx/sdk`；系统节点插件声明了 `NodeCalls` 类型。节点归属由 runtime 在注册时自动记录：提供它的插件名（注册 fiber 的名字）+ `defineNode({ builtin: true })` 标记；`/api/nodes` 返回 `{ builtin, plugin }`，画布据此显示来源。
-- **为什么很多 `plugins/flowx-*/src/index.ts` 只有一行 `export { apply, inject } from '@flowx/...'`？** 这是有意的：`plugins/*` 是“标准插件文件夹”（`plugin.json` + 入口 + 可选 `types` 声明），实现代码统一放 `packages/*`，方便复用、测试和独立发布；host 只认 `plugin.json`/entry，不关心 entry 背后是本仓库 package、npm 包还是本地文件。所有节点插件（`flowx-node-bash`、`flowx-node-flow`、`flowx-node-http-log`、`flowx-node-human`、`flowx-workflow-call`）和 `flowx-runtime` 等都是薄包装，不是空实现；现在没有示例节点插件。
+- **为什么很多 `plugins/flowx-*/src/index.ts` 只有一行 `export { apply, inject } from '@flowx/...'`？** 这是有意的：`plugins/*` 是“标准插件文件夹”（`plugin.json` + 入口 + 可选 `types` 声明），实现代码统一放 `packages/*`，方便复用、测试和独立发布；host 只认 `plugin.json`/entry，不关心 entry 背后是本仓库 package、npm 包还是本地文件。所有节点插件（`flowx-node-bash`、`flowx-node-flow`、`flowx-node-human`、`flowx-workflow-call`）和 `flowx-runtime` 等都是薄包装，不是空实现；现在没有示例节点插件。
 - 工作流输入省略时按 `null` 传入；在 UI 里运行时默认给出 `{}`。
-- `flowx-schedule` 默认由根配置启用；它监听 definition 变更（启动时以及 `saveGraph` 之后）并重排 cron 任务。`flowx-workflow-call`、`flowx-node-bash`、`flowx-node-flow`、`flowx-node-http-log`、`flowx-node-human` 也随根配置自动启用。
+- `flowx-schedule` 默认由根配置启用；它监听 definition 变更（启动时以及 `saveGraph` 之后）并重排 cron 任务。`flowx-workflow-call`、`flowx-node-bash`、`flowx-node-flow`、`flowx-node-human` 也随根配置自动启用。
 
 ### 可选插件配置示例
 
@@ -177,7 +180,8 @@ pnpm typecheck   # tsc --noEmit
 - SSE 没有事件回放；`flowx-auth` 的会话在内存中，重启后需要重新登录。
 - 类型诊断是开发反馈，不阻止定义登记或运行；运行时 Zod 校验才是门禁。
 - 画布图形工作流支持分支（`flow.if` 的 true/false）、按次数循环（`flow.loop` 的 count）、数组迭代（`flow.foreach` 的 items）、合并和普通回边；**不支持并行分支**（只有一个执行游标），也还没有任意表达式/变量赋值语法（复杂条件可用 `bash` 或写 TS 工作流）。`flow.loop` / `flow.foreach` 是解释器控制节点，本身不写 step 事件；body 内的步骤照常进 journal。嵌套循环共用 `loop` 变量（内层覆盖外层），目前不能从内层直接读外层的 `loop.index`。
-- `bash` 节点**没有沙箱**，以 host 进程权限执行任意 shell 命令；只适合可信工作流。`http.fetch` 是系统节点但只做 GET；还没有 HTTP POST/body、JSON 变换/数据映射节点。`human.confirm` 是系统节点，基于已有的 `suspend/resume`；`demo.*` 等示例节点已全部删除。
+- 运行历史的步骤时间线来自 `step/*` journal 事件。`flow.loop` / `flow.foreach` 本身不写 step 事件，画布上的循环轮次由循环体步骤的 `graph.loops` 元数据还原（0 轮的循环不会出现在循环体元数据里）；旧版本运行（没有 `graph` 元数据）或 TS 脚本工作流仍可查看步骤时间线和详情，但不会猜测映射到当前画布节点。历史页只读展示等待 payload；提交应答仍在编辑画布的「最近运行」面板或 `/api/waits/:waitId/resume`。
+- `bash` 节点**没有沙箱**，以 host 进程权限执行任意 shell 命令；只适合可信工作流。没有内建 HTTP / 日志节点：天气这类 HTTP 场景由 `bash` + `curl` 完成；需要结构化 HTTP、JSON 变换/数据映射时写独立节点插件或 TS 工作流。`human.confirm` 是系统节点，基于已有的 `suspend/resume`；`demo.*` 等示例节点已全部删除。
 - 图形中的 `flow.if` 只支持有限的比较运算（truthy/falsy/eq/ne/gt/gte/lt/lte/contains）；`flow.loop` / `flow.foreach` 没有 `while` 配置，需要条件回边时可用 `flow.if` 往回连（有步数预算），或用 TS/`workflow.call` 递归。
 - `workflow.call` 是同步语义：父 run 在子流程结束（包括等待人工确认）前保持 `running` 并占用一个在途 call；它不做跨工作流并行。
 - 画布保存只写 definition；外部直接编辑 `workflows/*.ts` 仍要重启 host 才会登记（UI/API 保存会自动重排定时器）。

@@ -8,8 +8,11 @@ import {
 } from '@flowx/sdk'
 import { isValidBlobId, type BlobStore } from '@flowx/blobs'
 import type {
+  GraphCallInfo,
+  GraphLoopFrame,
   JsonValue,
   NodeEffect,
+  NodeCallOptions,
   NodeExecutionContext,
   SerializedError,
   WorkflowContext,
@@ -51,6 +54,73 @@ class SuspendSignal {
 
 const BLOB_REF_KEY = '$flowxBlob'
 const BLOB_SIZE_KEY = '$flowxBlobBytes'
+
+/**
+ * Validate the optional trace metadata at the ctx.call boundary.  It is
+ * stored next to a step's input/output so a canvas history can relate every
+ * call to its graph node and enclosing loop iterations.  It never
+ * participates in inputHash or replay matching.
+ */
+function normalizeGraphCallInfo(value: unknown): GraphCallInfo | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new FlowxError('SCHEMA_VALIDATION', 'ctx.call options.graph must be an object')
+  }
+  const record = value as Record<string, unknown>
+  if (typeof record.nodeId !== 'string' || record.nodeId.length === 0) {
+    throw new FlowxError('SCHEMA_VALIDATION', 'ctx.call options.graph.nodeId must be a non-empty string')
+  }
+  const info: GraphCallInfo = { nodeId: record.nodeId }
+  if (record.loops === undefined) return info
+  if (!Array.isArray(record.loops)) {
+    throw new FlowxError('SCHEMA_VALIDATION', 'ctx.call options.graph.loops must be an array')
+  }
+  const loops: GraphLoopFrame[] = []
+  for (const [index, raw] of record.loops.entries()) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw new FlowxError('SCHEMA_VALIDATION', `ctx.call options.graph.loops[${index}] must be an object`)
+    }
+    const loop = raw as Record<string, unknown>
+    if (typeof loop.nodeId !== 'string' || loop.nodeId.length === 0) {
+      throw new FlowxError(
+        'SCHEMA_VALIDATION',
+        `ctx.call options.graph.loops[${index}].nodeId must be a non-empty string`,
+      )
+    }
+    if (loop.kind !== 'loop' && loop.kind !== 'foreach') {
+      throw new FlowxError(
+        'SCHEMA_VALIDATION',
+        `ctx.call options.graph.loops[${index}].kind must be "loop" or "foreach"`,
+      )
+    }
+    if (
+      typeof loop.index !== 'number' ||
+      !Number.isInteger(loop.index) ||
+      loop.index < 0 ||
+      typeof loop.total !== 'number' ||
+      !Number.isInteger(loop.total) ||
+      loop.total < 0 ||
+      loop.index >= loop.total
+    ) {
+      throw new FlowxError(
+        'SCHEMA_VALIDATION',
+        `ctx.call options.graph.loops[${index}] must have integer index/total with 0 <= index < total`,
+      )
+    }
+    loops.push({
+      nodeId: loop.nodeId,
+      kind: loop.kind,
+      index: loop.index,
+      total: loop.total,
+    })
+  }
+  if (loops.length > 0) info.loops = loops
+  return info
+}
+
+function graphData(graph: GraphCallInfo | undefined): { graph?: GraphCallInfo } {
+  return graph === undefined ? {} : { graph }
+}
 
 function isBlobRef(value: unknown): value is { [BLOB_REF_KEY]: string; [BLOB_SIZE_KEY]: number } {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
@@ -623,7 +693,9 @@ export class RuntimeService implements WorkflowsService {
       rawInput: unknown,
       inputHash: string,
       attempt: number,
+      graph?: GraphCallInfo,
     ): Promise<unknown> => {
+      const traced = graphData(graph)
       const node = this.nodes.get(name)
       if (!node) {
         const error = new FlowxError('NODE_NOT_FOUND', `node type "${name}" is not installed`)
@@ -638,6 +710,7 @@ export class RuntimeService implements WorkflowsService {
               attempt,
               inputHash,
               error: serializeError(error),
+              ...traced,
             },
           },
         )
@@ -665,6 +738,7 @@ export class RuntimeService implements WorkflowsService {
               attempt,
               inputHash,
               error: serializeError(error),
+              ...traced,
             },
           },
         )
@@ -692,6 +766,7 @@ export class RuntimeService implements WorkflowsService {
               attempt,
               inputHash,
               error: serializeError(validationError),
+              ...traced,
             },
           },
         )
@@ -710,6 +785,7 @@ export class RuntimeService implements WorkflowsService {
             input: parsedInput.data,
             inputHash,
             attempt,
+            ...traced,
           },
         },
       )
@@ -751,6 +827,7 @@ export class RuntimeService implements WorkflowsService {
               waitId,
               payload: normalized,
               responseSchema,
+              ...traced,
             },
           })
           if (!appended) {
@@ -789,6 +866,7 @@ export class RuntimeService implements WorkflowsService {
             attempt,
             inputHash,
             error: serialized,
+            ...traced,
           },
         })
         if (!appended) {
@@ -824,6 +902,7 @@ export class RuntimeService implements WorkflowsService {
             attempt,
             inputHash,
             error: serializeError(error),
+            ...traced,
           },
         })
         if (!appended) {
@@ -851,6 +930,7 @@ export class RuntimeService implements WorkflowsService {
               attempt,
               inputHash,
               error: serializeError(validationError),
+              ...traced,
             },
           },
         )
@@ -865,6 +945,7 @@ export class RuntimeService implements WorkflowsService {
           attempt,
           inputHash,
           output: parsedOutput.data,
+          ...traced,
         },
       })
       if (!completed) {
@@ -902,6 +983,7 @@ export class RuntimeService implements WorkflowsService {
       index: number,
       name: string,
       rawInput: unknown,
+      graph?: GraphCallInfo,
     ): Promise<unknown> => {
       const events = this.readEvents(runId)
       const fold = foldRun(runId, events)
@@ -957,6 +1039,7 @@ export class RuntimeService implements WorkflowsService {
                 attempt: record.data.attempt,
                 inputHash: record.data.inputHash,
                 output: resolved.data.payload,
+                ...(record.data.graph !== undefined ? { graph: record.data.graph } : graphData(graph)),
               },
             },
           )
@@ -992,7 +1075,7 @@ export class RuntimeService implements WorkflowsService {
               `node type "${name}" is not installed`,
             ))
           }
-          return executeNode(index, name, rawInput, inputHash, attempt + 1)
+          return executeNode(index, name, rawInput, inputHash, attempt + 1, graph)
         }
         const corruption = new FlowxError(
           'INVALID_STATE',
@@ -1002,7 +1085,7 @@ export class RuntimeService implements WorkflowsService {
         throw corruption
       }
 
-      return executeNode(index, name, rawInput, inputHash, 1)
+      return executeNode(index, name, rawInput, inputHash, 1, graph)
     }
 
     const handled = <T>(promise: Promise<T>): Promise<T> => {
@@ -1013,7 +1096,7 @@ export class RuntimeService implements WorkflowsService {
       return promise
     }
 
-    const call = ((name: string, input: unknown): Promise<unknown> => {
+    const call = ((name: string, input: unknown, options?: NodeCallOptions): Promise<unknown> => {
       if (state.fatalError) return handled(Promise.reject(state.fatalError))
       if (state.stopReason) return handled(Promise.reject(new StopDrive()))
       if (state.inFlight) {
@@ -1024,12 +1107,23 @@ export class RuntimeService implements WorkflowsService {
         state.fatalError = error
         return handled(Promise.reject(error))
       }
+      let graph: GraphCallInfo | undefined
+      try {
+        graph = normalizeGraphCallInfo(options?.graph)
+      } catch (error) {
+        const invalid =
+          error instanceof FlowxError
+            ? error
+            : new FlowxError('SCHEMA_VALIDATION', `ctx.call options.graph is invalid: ${errorMessage(error)}`)
+        state.fatalError = invalid
+        return handled(Promise.reject(invalid))
+      }
       state.callIndex += 1
       const index = state.callIndex
       state.visited.add(index)
       state.inFlight = true
       return handled(
-        executeCall(index, name, input).finally(() => {
+        executeCall(index, name, input, graph).finally(() => {
           state.inFlight = false
         }),
       )

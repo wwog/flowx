@@ -13,9 +13,9 @@
 
 ### 1.2 需求
 
-- **R1 可插拔平台，无内置业务能力。** 内核只提供插件机制；节点、触发器、存储、HTTP 入口、前端视图都由插件提供。**内核不含任何节点类型**；系统内置节点（`bash`、`flow.if`、`flow.loop`、`flow.foreach`、`http.fetch`、`log.print`、`human.confirm`、`workflow.call`）由随发行版提供的独立插件文件夹（`plugins/flowx-node-*` / `plugins/flowx-workflow-call`）注册，并标记 `builtin: true`；它们和第三方节点走同一注册入口。没有任何节点插件时，系统照常启动，只是 `ctx.call('x')` 会明确报未知节点。发行版不包含示例节点插件。
+- **R1 可插拔平台，无内置业务能力。** 内核只提供插件机制；节点、触发器、存储、HTTP 入口、前端视图都由插件提供。**内核不含任何节点类型**；系统内置节点（`bash`、`flow.if`、`flow.loop`、`flow.foreach`、`human.confirm`、`workflow.call`）由随发行版提供的独立插件文件夹（`plugins/flowx-node-*` / `plugins/flowx-workflow-call`）注册，并标记 `builtin: true`；它们和第三方节点走同一注册入口。没有任何节点插件时，系统照常启动，只是 `ctx.call('x')` 会明确报未知节点。发行版不包含示例节点插件，也不包含 HTTP / 日志节点。
 - **R2 工作流定义：TypeScript 脚本 + 受限图形工作流。** 复杂流程用 `defineWorkflow({ async run(ctx) { ... } })`，用 `ctx.call(node, input)` 调节点；分支和循环就是 TS 的 `if` / `for`。也可以在深色节点画布里用 `defineGraphWorkflow({ graph: { nodes, edges } })` 编排图形工作流：`trigger.*` 节点只声明入口；普通节点通过单出边串联，`flow.if` 用 `true`/`false` 两条边分支，`flow.loop` 按 `count` 次数循环、`flow.foreach` 按 `items` 数组迭代（两者都用 `body`/`done` 两条边，body 路径回到本节点），允许多条边汇合；`node.config` 里用 `{{input.path}}` / `{{nodeId.path}}` / `{{prev.path}}` 以及循环/迭代内的 `{{loop.index}}` / `{{loop.item}}` 插值，`count` 也可写成 `{{...}}` 变量模板。没有通用 JSON 工作流 DSL、执行 IR 或任意表达式语言；图形执行器是单游标、受步数预算保护的（不支持并行分支/通用 DAG）。`tsc` 负责类型检查；节点和工作流在运行时对自己的输入/输出做 schema 校验。
-- **R3 持久执行与人工确认。** 流程可以停在“等人工确认”，进程重启后仍然在等；外部提交确认后从停下的地方继续。崩溃可恢复；有取消与人工重试；能记录每一步的输入输出和错误。
+- **R3 持久执行与人工确认。** 流程可以停在“等人工确认”，进程重启后仍然在等；外部提交确认后从停下的地方继续。崩溃可恢复；有取消与人工重试；能记录每一步的输入输出和错误。运行历史直接读同一份 journal，并复用画布视图回放一次 run（默认全览，可按步骤播放）。
 - **R4 可插拔前端，不做 SSR。** 宿主只发 HTML 壳和启动清单；浏览器加载客户端插件。界面的每一块都来自 view plugin，第一方深色节点画布工作台（ui-workbench）也是插件；视图通过 slot 注册。
 - **R5 部署不改变架构。** 一个 host 进程 + 一个数据目录就是一套完整部署。放在本机可以套 Tauri 壳作为桌面应用，放在服务器就是通过浏览器访问的网页。两种都是同一个 host、同一套宿主插件、同一份客户端产物；没有单独的服务器版代码，也没有多实例同步。
 - **R6 自写内核，整体一个 monorepo。** 学 DSH / Cordis 的 Context、Service、inject、effect/fiber、事件与客户端插件视图等思想，但**不用它们的代码，也不是 DSH bundle**；不采用 DSH 的 profile、preset、client-modules 或其它产品层协议，不做 agent loop / tool / session 那套通用能力。内核、SDK、运行时、客户端内核和首方插件都在同一个 monorepo 中，内核自己写。
@@ -78,7 +78,6 @@
      │    flowx-workflow-call     workflow.call 子流程节点             │
      │    flowx-node-bash         bash 节点（external）                │
      │    flowx-node-flow         flow.if / flow.loop / flow.foreach     │
-     │    flowx-node-http-log     http.fetch / log.print 节点           │
      │    flowx-node-human        human.confirm 人工确认节点            │
      │                                                              │
      │  功能插件（可选安装）：                                         │
@@ -110,7 +109,6 @@ flowx/
     workflow-call/      workflow.call 子流程节点实现
     node-bash/          bash 节点实现（flowx-node-bash）
     node-flow/          flow.if / flow.loop / flow.foreach 实现（flowx-node-flow）
-    node-http-log/      http.fetch / log.print 实现（flowx-node-http-log）
     node-human/         human.confirm 实现（flowx-node-human）
     client-kernel/      浏览器插件内核 + slots
     server/             HTTP seam + client-modules
@@ -118,7 +116,7 @@ flowx/
     run-store-sqlite/   SQLite run journal 存储
     ...
   plugins/              首方功能插件（每个是一个标准插件文件夹）
-    flowx-schedule/ flowx-workflow-call/ flowx-node-bash/ flowx-node-flow/ flowx-node-http-log/ flowx-node-human/ trigger-webhook/ ui-shell/ ui-workbench/
+    flowx-schedule/ flowx-workflow-call/ flowx-node-bash/ flowx-node-flow/ flowx-node-human/ trigger-webhook/ ui-shell/ ui-workbench/
   examples/basic/
     workflows/          TS 工作流定义文件（*.ts，含图形定义与手写脚本）
 ```
@@ -309,12 +307,10 @@ export default defineWorkflow({
 | `flow.if` | `flowx-node-flow` | 普通步骤节点，输入 `{ left?, operator?, right? }`，输出 `{ result: boolean }`。operator 支持 `truthy/falsy/eq/ne/gt/gte/lt/lte/contains`；数值字符串会按数值比较，对象按递归结构比较；没有任意表达式，复杂判断用 bash 或 TS。 |
 | `flow.loop` | `flowx-node-flow` | **按次数循环**的图形解释器控制节点（不写 step 事件，TS 中直接 `ctx.call('flow.loop')` 会报 `GRAPH_ONLY_NODE`）。只接受 `count`：可填数字或 `{{node.path}}` 变量模板（解析后为非负整数，默认 1）；`body` 路径回到本节点算一轮，`done` 走结束；body 内可用 `loop.index` / `loop.results`，结束后 `{{loopId.count}}` / `{{loopId.results}}` 可用。`maxIterations` 默认 1000（上限 100000），超限报 `GRAPH_CONFIG_ERROR`。不接受 `items`（会提示改用 `flow.foreach`）。 |
 | `flow.foreach` | `flowx-node-flow` | **按数组迭代**的图形解释器控制节点（不写 step 事件，TS 中直接 `ctx.call('flow.foreach')` 会报 `GRAPH_ONLY_NODE`）。只接受 `items`：可填 JSON 数组或 `{{node.path}}` 变量模板；对数组每个元素执行一次 `body` 路径，最后走 `done`。body 内可用 `loop.index` / `loop.item` / `loop.results`，结束后 `{{loopId.count}}` / `{{loopId.results}}` 可用；`maxIterations` 默认 1000（上限 100000）。不接受 `count`。 |
-| `http.fetch` | `flowx-node-http-log` | 只读 HTTP 请求（GET），输入 `{ url, headers?, timeoutMs? }`，输出 `{ status, ok, text, contentType, json }`；响应是 JSON 时解析到 `json`。effect=`idempotent`，崩溃恢复可自动重试；中止/超时抛 `ABORTED` / `HTTP_REQUEST_FAILED`。 |
-| `log.print` | `flowx-node-http-log` | 把 `message` 打印到 host 进程 stdout/stderr，输入 `{ message, level? }`，输出 `{ printed: true, message }`；effect=`idempotent`。 |
 | `human.confirm` | `flowx-node-human` | 输入 `{ question }`，调用 `exec.suspend({ question })` 挂起并等待外部 resume 提交 boolean，输出 boolean；effect=`external`。用于人工审批/确认后续流程（`confirm-demo` 使用它）。 |
 | `workflow.call` | `flowx-workflow-call` | 见 §4.7：同步调用子工作流、确定性子 run id、崩溃重挂、父取消传播、跳过子流程触发器。 |
 
-`examples/basic/` 现在只有工作流，没有示例节点插件；`chengdu-weather` 使用系统节点 `http.fetch` + `log.print`，`confirm-demo`/`bugfix-demo` 使用 `human.confirm`，`official-demo` 使用 `bash` / `flow.if` / `flow.loop`。系统节点集合目前承诺“够表达一般流程 + 图灵完备”：`bash` 本身可做任意计算，`flow.if` + `flow.loop` / `flow.foreach` / 回边可做分支循环，`workflow.call` 可递归调用；它们不提供并行分支、任意表达式、变量赋值、JSON 变换、HTTP POST/body 或沙箱。
+`examples/basic/` 现在只有工作流，没有示例节点插件；`chengdu-weather` 使用系统节点 `bash`（`bash -lc` 调 `curl` 请求 `wttr.in`），`confirm-demo`/`bugfix-demo` 使用 `human.confirm`，`official-demo` 使用 `bash` / `flow.if` / `flow.loop`。系统节点集合目前承诺“够表达一般流程 + 图灵完备”：`bash` 本身可做任意计算，`flow.if` + `flow.loop` / `flow.foreach` / 回边可做分支循环，`workflow.call` 可递归调用；它们不提供并行分支、任意表达式、变量赋值、JSON 变换或沙箱，也不内建 HTTP / 日志节点——HTTP 场景用 `bash` + `curl`，结构化 HTTP/JSON 能力由独立节点插件或 TS 工作流提供。
 
 ---
 
@@ -343,10 +339,10 @@ export default defineWorkflow({
 | type | 关键字段 |
 |---|---|
 | `run/created` | definitionId, revision, input, trigger? |
-| `step/started` | callIndex, node, effect, input, inputHash, attempt |
-| `step/completed` | callIndex, node, attempt, inputHash, output |
-| `step/failed` | callIndex, node, attempt, inputHash, error |
-| `step/waiting` | callIndex, node, attempt, inputHash, waitId, payload, responseSchema |
+| `step/started` | callIndex, node, effect, input, inputHash, attempt, graph? |
+| `step/completed` | callIndex, node, attempt, inputHash, output, graph? |
+| `step/failed` | callIndex, node, attempt, inputHash, error, graph? |
+| `step/waiting` | callIndex, node, attempt, inputHash, waitId, payload, responseSchema, graph? |
 | `wait/resolved` | waitId, payload |
 | `run/completed` | output |
 | `run/failed` | error |
@@ -355,6 +351,8 @@ export default defineWorkflow({
 | `run/retried` | callIndex |
 
 `error` 是可序列化的 `{ name, code, message }`；`output`、`payload` 是 JSON。同一个 callIndex 可以有多条不同 attempt 的 `step/started`；fold 时取该 callIndex 在 journal 里的最后一条 step 事件（属于最大 attempt）为准。大 payload 以 blob marker 存在时，read 路径负责在 fold 前还原（§3.4）。
+
+`graph` 是图形解释器通过 `ctx.call(name, input, { graph })` 传入的可选定位元数据：`{ nodeId, loops?: [{ nodeId, kind: 'loop' | 'foreach', index, total }] }`（`loops` 从外到内）。runtime 校验其形状并把它拷贝进该 call 的所有 step 事件；它不参与 `inputHash` 和重放比对，只供运行历史把步骤映射回画布节点和循环轮次。`flow.loop` / `flow.foreach` 本身仍不写 step 事件，历史里的循环状态由循环体步骤的 `loops` 帧还原。旧 run 可以没有该字段。
 
 **状态（由 journal fold 得出，按以下顺序判断）：**
 
@@ -387,7 +385,7 @@ export default defineWorkflow({
 
 driver 把 journal fold 成状态后，**从头重新执行**这个 run 固定 revision 的 artifact 的 `run(context)`。脚本内用一个从 1 开始的计数器：
 
-每遇到 `ctx.call(nodeName, input)`：
+每遇到 `ctx.call(nodeName, input, options?)`（`options.graph` 只是上述 journal 定位元数据，不参与 `inputHash`）：
 
 1. 领取下一个 `callIndex`。
 2. 查 journal 里这个 callIndex 的最新记录（最大 attempt）：
@@ -397,7 +395,7 @@ driver 把 journal fold 成状态后，**从头重新执行**这个 run 固定 r
    - `waiting` 未 resolve → 停止本次 drive，run 保持 waiting；
    - `started` 无结果 → 走崩溃恢复（§4.6）；
    - 没有记录 → 真正调用节点（第 3 步）。
-3. 真正调用：先对 input 做规范 JSON 序列化算 `inputHash`；`ctx.nodes.get(name)`（没有 → 追加 `step/failed`，code `NODE_NOT_FOUND`，抛给脚本；节点类型缺失时没有 started）；按 schema 校验 input（不过 → `step/failed`，`SCHEMA_VALIDATION`）；追加 `step/started`（含 effect 快照 / inputHash / attempt）；`await node.execute(input, exec)`；校验 output 并追加 `step/completed`，或追加 `step/failed` 并把错误抛给脚本；`exec.suspend(payload)` 则追加 `step/waiting` 并结束本次 drive。若节点返回时 run 已被 cancel 或状态已变，结果丢弃，不追加。
+3. 真正调用：先对 input 做规范 JSON 序列化算 `inputHash`；`ctx.nodes.get(name)`（没有 → 追加 `step/failed`，code `NODE_NOT_FOUND`，抛给脚本；节点类型缺失时没有 started）；按 schema 校验 input（不过 → `step/failed`，`SCHEMA_VALIDATION`）；追加 `step/started`（含 effect 快照 / inputHash / attempt / 可选的 graph 定位）；`await node.execute(input, exec)`；校验 output 并追加 `step/completed`，或追加 `step/failed` 并把错误抛给脚本；`exec.suspend(payload)` 则追加 `step/waiting` 并结束本次 drive。若节点返回时 run 已被 cancel 或状态已变，结果丢弃，不追加。
 4. 重放比对：每个已有 callIndex 的最新 step 记录的 `node` 名、`inputHash` 要和现在这次调用一致，不一致 → `DETERMINISM_VIOLATION`。脚本正常返回或抛出未捕获错误之前，必须已经历过日志里已有的全部 callIndex；否则同样按 `DETERMINISM_VIOLATION` 失败（追加 `run/failed`，不追加 `run/completed`），避免脚本换了一条不调用节点的分支就带着旧日志“成功”。
 
 脚本正常返回 → 按 output schema 校验后追加 `run/completed {output}`；抛未捕获错误 → 追加 `run/failed`。**已完成的调用重放时不会重跑节点**；每次驱动既有“读日志对齐”，也有“向前推进”。挂起、恢复、崩溃重试共用这一个循环。
@@ -444,7 +442,7 @@ driver 把 journal fold 成状态后，**从头重新执行**这个 run 固定 r
 1. 宿主启动后，`flowx-client-modules` 收集已启用插件的 `client` 入口，生成启动清单（插件 name、入口 URL）。客户端依赖就是模块导出的 `inject` 声明的服务，没有单独的依赖/预加载字段。
 2. `GET /` 返回**固定 HTML 壳**（挂载点 + script 标签 + `window.__FLOWX_BOOT__ = {...清单...}`），不渲染任何业务内容——没有 SSR，也没有 hydration。
 3. 浏览器（或 Tauri 的 WebView，加载同一地址）加载 client kernel（很小：插件加载、service/inject、effect、slots、事件），再加载清单里的客户端插件 module。
-4. 各客户端插件 `apply(clientCtx)`：向 slots 注册视图；需要数据时 fetch host 的 JSON API（runtime 等 host 插件提供 run 快照、waits、resume 等接口）。`ctx.slots.register(slot, view)` 是 effect：注册归属当前插件 fiber，卸载时撤销；slot 名和 props 契约由定义它的 UI shell 拥有，注册不存在的 slot 会报错。第一方 `ui-workbench` 是深色节点画布编辑器：从 `GET /api/workflows` 读 `graph`，从 `GET /api/nodes` 读节点/触发器元数据（含 `builtin`、`plugin` 来源，`description`、`help`）和配置 schema；节点面板、节点卡片、属性面板都显示 `[built-in]`/`[plugin]` 与插件名；节点卡片按输出端口渲染（普通节点一个，`flow.if` 是/否，`flow.loop` / `flow.foreach` 循环体/完成），拖动节点、从任意输出端口连接并允许合并；右侧属性面板只放标题和字段表单，长说明统一收进标题旁的 `?` 弹出层（触发器、内建节点、第三方节点同一套样式与交互）；未知/对象/数组和并集字段既接受 JSON 也接受整串 `{{node.path}}` 模板（`flow.loop.count` 因此既能填数字也能填变量）；保存时 `PUT /api/workflows/:id/graph`（服务端写生成 TS、编译、bump revision 并让 schedule 重排），运行面板通过 `POST /api/runs`、`GET /api/runs` 和 SSE 刷新，手动运行跳过触发器。普通 TS 工作流（`graph:null`）在画布中提示“TS 脚本工作流”但仍可手动运行。
+4. 各客户端插件 `apply(clientCtx)`：向 slots 注册视图；需要数据时 fetch host 的 JSON API（runtime 等 host 插件提供 run 快照、waits、resume 等接口）。`ctx.slots.register(slot, view)` 是 effect：注册归属当前插件 fiber，卸载时撤销；slot 名和 props 契约由定义它的 UI shell 拥有，注册不存在的 slot 会报错。第一方 `ui-workbench` 是深色节点画布编辑器：从 `GET /api/workflows` 读 `graph`，从 `GET /api/nodes` 读节点/触发器元数据（含 `builtin`、`plugin` 来源，`description`、`help`）和配置 schema；节点面板、节点卡片、属性面板都显示 `[built-in]`/`[plugin]` 与插件名；节点卡片按输出端口渲染（普通节点一个，`flow.if` 是/否，`flow.loop` / `flow.foreach` 循环体/完成），拖动节点、从任意输出端口连接并允许合并；右侧属性面板只放标题和字段表单，长说明统一收进标题旁的 `?` 弹出层（触发器、内建节点、第三方节点同一套样式与交互）；未知/对象/数组和并集字段既接受 JSON 也接受整串 `{{node.path}}` 模板（`flow.loop.count` 因此既能填数字也能填变量）；保存时 `PUT /api/workflows/:id/graph`（服务端写生成 TS、编译、bump revision 并让 schedule 重排），运行面板通过 `POST /api/runs`、`GET /api/runs` 和 SSE 刷新，手动运行跳过触发器。普通 TS 工作流（`graph:null`）在画布中提示“TS 脚本工作流”但仍可手动运行。运行历史复用同一画布：通过 `GET /api/runs/:runId` 取 `{ run, events, workflow }`，其中 `workflow` 按 run 固定 revision 取快照；按 `step/*` 事件（含可选的 `graph.nodeId` / `graph.loops`）还原节点状态、实际输入输出、循环轮次和上一步上下文。进入默认全览，底部播放条按 journal 顺序播放 / 暂停 / 上一步 / 下一步 / 调速；时间线对旧 run 或 TS 工作流仍可展示步骤详情，但不猜测画布映射。
 5. UI shell（首方 view plugin）定义布局与 slots（如 `main`、`sidebar`、`settings.section`），其它 view plugin 把视图放进 slot。没有 view plugin → 空壳；没有任何视图写死在宿主里。
 6. 实时更新用 SSE（`GET /api/events`：`hello` 后每个 run 事件发 `run-event` 摘要；无 Last-Event-ID 回放，重连后拉快照），UI 保留约 2 秒轮询作兜底。刷新页面后重新从 host 读取 workflow/run 快照。
 7. 客户端插件只管展示和把用户操作转成 host API 调用；权限和数据都在 host 的 HTTP 层。没有第二套桌面客户端代码。
