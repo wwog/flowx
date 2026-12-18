@@ -1,0 +1,6 @@
+{
+  "name": "ui-plugins",
+  "version": "0.1.0",
+  "description": "插件管理页面：查看系统/数据目录插件并从本地文件夹或 Git 仓库安装",
+  "client": "./client.js"
+}

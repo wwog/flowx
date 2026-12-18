@@ -16,7 +16,7 @@
 - **R1 可插拔平台，无内置业务能力。** 内核只提供插件机制；节点、触发器、存储、HTTP 入口、前端视图都由插件提供。**内核不含任何节点类型**；系统内置节点（`bash`、`flow.if`、`flow.loop`、`flow.foreach`、`human.confirm`、`workflow.call`）由随发行版提供的独立插件文件夹（`plugins/flowx-node-*` / `plugins/flowx-workflow-call`）注册，并标记 `builtin: true`；它们和第三方节点走同一注册入口。没有任何节点插件时，系统照常启动，只是 `ctx.call('x')` 会明确报未知节点。发行版不包含示例节点插件，也不包含 HTTP / 日志节点。
 - **R2 工作流定义：TypeScript 脚本 + 受限图形工作流。** 复杂流程用 `defineWorkflow({ async run(ctx) { ... } })`，用 `ctx.call(node, input)` 调节点；分支和循环就是 TS 的 `if` / `for`。也可以在深色节点画布里用 `defineGraphWorkflow({ graph: { nodes, edges } })` 编排图形工作流：`trigger.*` 节点只声明入口；普通节点通过单出边串联，`flow.if` 用 `true`/`false` 两条边分支，`flow.loop` 按 `count` 次数循环、`flow.foreach` 按 `items` 数组迭代（两者都用 `body`/`done` 两条边，body 路径回到本节点），允许多条边汇合；`node.config` 里用 `{{input.path}}` / `{{nodeId.path}}` / `{{prev.path}}` 以及循环/迭代内的 `{{loop.index}}` / `{{loop.item}}` 插值，`count` 也可写成 `{{...}}` 变量模板。没有通用 JSON 工作流 DSL、执行 IR 或任意表达式语言；图形执行器是单游标、受步数预算保护的（不支持并行分支/通用 DAG）。`tsc` 负责类型检查；节点和工作流在运行时对自己的输入/输出做 schema 校验。
 - **R3 持久执行与人工确认。** 流程可以停在“等人工确认”，进程重启后仍然在等；外部提交确认后从停下的地方继续。崩溃可恢复；有取消与人工重试；能记录每一步的输入输出和错误。运行历史直接读同一份 journal，并复用画布视图回放一次 run（默认全览，可按步骤播放）。
-- **R4 可插拔前端，不做 SSR。** 宿主只发 HTML 壳和启动清单；浏览器加载客户端插件。界面的每一块都来自 view plugin，第一方深色节点画布工作台（ui-workbench）也是插件；视图通过 slot 注册。
+- **R4 可插拔前端，不做 SSR。** 宿主只发 HTML 壳和启动清单；浏览器加载客户端插件。界面的每一块都来自 view plugin，第一方深色节点画布工作台（ui-workbench）也是插件；视图通过 slot 注册。左侧导航切换工作流与插件页面，插件页面可查看系统插件并从本地文件夹或 Git 仓库安装插件到数据目录。
 - **R5 部署不改变架构。** 一个 host 进程 + 一个数据目录就是一套完整部署。放在本机可以套 Tauri 壳作为桌面应用，放在服务器就是通过浏览器访问的网页。两种都是同一个 host、同一套宿主插件、同一份客户端产物；没有单独的服务器版代码，也没有多实例同步。
 - **R6 自写内核，整体一个 monorepo。** 学 DSH / Cordis 的 Context、Service、inject、effect/fiber、事件与客户端插件视图等思想，但**不用它们的代码，也不是 DSH bundle**；不采用 DSH 的 profile、preset、client-modules 或其它产品层协议，不做 agent loop / tool / session 那套通用能力。内核、SDK、运行时、客户端内核和首方插件都在同一个 monorepo 中，内核自己写。
 
@@ -123,7 +123,7 @@ flowx/
 
 系统插件同样按插件文件夹交付（有自己的 `plugin.json`、入口和构建产物），源码在 `packages/` 下；宿主不区分“系统”和“功能”，只按启用的插件名单加载。
 
-因此 `plugins/flowx-*/src/index.ts` 经常只有一行 `export { apply, inject } from '@flowx/...'`：入口行只是把标准插件文件夹和 `packages/` 里的实现连接起来，真正的 `apply`/schema/逻辑在 `packages/*`（例如 `plugins/flowx-runtime` → `packages/runtime`、`plugins/flowx-node-bash` → `packages/node-bash`）。所有节点插件都是薄包装；没有示例节点插件（`examples/basic/` 只剩工作流）。`trigger-webhook`、`ui-shell`、`ui-workbench` 是直接实现在 `plugins/` 下的非节点插件。
+因此 `plugins/flowx-*/src/index.ts` 经常只有一行 `export { apply, inject } from '@flowx/...'`：入口行只是把标准插件文件夹和 `packages/` 里的实现连接起来，真正的 `apply`/schema/逻辑在 `packages/*`（例如 `plugins/flowx-runtime` → `packages/runtime`、`plugins/flowx-node-bash` → `packages/node-bash`）。所有节点插件都是薄包装；没有示例节点插件（`examples/basic/` 只剩工作流）。`trigger-webhook`、`ui-shell`、`ui-workbench`、`ui-plugins` 是直接实现在 `plugins/` 下的非节点插件。
 
 **插件就是一个标准文件夹**，不要求是 npm 包，也不要求来自本仓库：
 
@@ -151,6 +151,7 @@ my-plugin/
 - 宿主入口导出 `apply(ctx, config)`；需要别的服务时导出 `inject`。客户端入口导出 `apply(clientCtx)`，同样用 `inject` 声明所需客户端服务。插件之间靠 `inject` 声明依赖，不做包管理器式的依赖解析。
 - 宿主从配置的插件目录（可多个）扫描插件文件夹，按 `plugin.json` 读入口。启用的插件名单和每插件 config 由宿主配置给出；config 先过插件自己的 schema 再交给 `apply`。
 - `flowx-client-modules` 扫描已启用插件的 `client` 入口，生成浏览器启动清单。**第一版没有单独的“客户端依赖”“是否立即加载”字段**：启用的客户端插件全部加载，顺序由 `inject` 决定。客户端入口是自包含 ESM（第三方库由插件自己打包），只通过 `clientCtx` 使用内核能力，不 import 内核内部模块。
+- 用户安装的插件位于 `<dataDir>/plugins`，宿主启动时自动扫描（与配置的 `pluginDirs` 一起）；系统插件目录不会被安装操作修改。`flowx-plugins` 提供插件目录与安装 API：先复制本地文件夹、浏览器上传的文件夹（base64 JSON）或 `git clone --depth 1` 到临时目录，校验 `plugin.json`、名称、入口文件存在且位于插件目录内、拒绝与系统插件同名，再替换到 `<dataDir>/plugins/<name>`。安装只落盘，不热加载；重启 host 后生效，配置了 `enabledPlugins` 时还需把插件名加入该名单。安装不执行 `npm install` 或构建脚本。
 - 首方插件也遵守这一格式；`packages/` 里的代码只是它们的源码/构建产物来源，宿主加载时并不关心来自哪个仓库。
 
 ### 3.3 插件内核
@@ -318,8 +319,8 @@ export default defineWorkflow({
 
 ### 4.1 启动与装配
 
-1. 宿主读配置：数据目录、监听地址、插件目录、启用的插件名字、每插件 config、workflow 目录、访问控制配置等。
-2. 扫描插件文件夹的 `plugin.json`，校验 `name` / `version` / `entry` 或 `client`；对启用的宿主插件动态 import 入口，拿到 `apply(ctx, config)` 与 `inject`。
+1. 宿主读配置：数据目录、监听地址、插件目录、启用的插件名字、每插件 config、workflow 目录、访问控制配置等；确保 `<dataDir>/plugins` 存在并把它加入插件发现目录。
+2. 扫描插件文件夹的 `plugin.json`，校验 `name` / `version` / `entry` 或 `client`；对启用的宿主插件动态 import 入口，拿到 `apply(ctx, config)` 与 `inject`。`flowx-plugins` 的 config 会带上系统插件目录、数据目录插件目录、启用名单和本次实际加载的插件名单。
 3. 自写 kernel 依次加载：解析 `inject`；Provider 注册服务，Consumer 的服务就绪后执行 `apply`。系统插件（definitions、nodes、runtime、runStore、server、clientModules 等）与功能插件（节点、触发器、UI）走的是同一套加载过程。
 4. 服务就绪后，`flowx-definitions` 读 workflow 目录的 TS 文件、转译并登记进 DB，然后发出 `flowx/definitions-changed`；`flowx-client-modules` 扫出各插件的客户端入口，生成浏览器启动清单；需要 definition 的插件（如 `flowx-schedule`）在 apply 时扫描当前定义并订阅 `flowx/definitions-changed`。**所有插件 apply 完成后**，host 才调用 `ctx.workflows.recover()` 扫描非终态 run 并按 §4.6 恢复（节点插件可能排在 `flowx-runtime` 之后，提前恢复会把还打开的步骤误判为 `NODE_NOT_FOUND`）。
 5. 若一个节点插件都没有：`ctx.nodes` 为空；不带 `ctx.call` 的纯 TS 工作流仍可创建和跑完；`ctx.call('x')` 得到 `NODE_NOT_FOUND`。
@@ -442,8 +443,8 @@ driver 把 journal fold 成状态后，**从头重新执行**这个 run 固定 r
 1. 宿主启动后，`flowx-client-modules` 收集已启用插件的 `client` 入口，生成启动清单（插件 name、入口 URL）。客户端依赖就是模块导出的 `inject` 声明的服务，没有单独的依赖/预加载字段。
 2. `GET /` 返回**固定 HTML 壳**（挂载点 + script 标签 + `window.__FLOWX_BOOT__ = {...清单...}`），不渲染任何业务内容——没有 SSR，也没有 hydration。
 3. 浏览器（或 Tauri 的 WebView，加载同一地址）加载 client kernel（很小：插件加载、service/inject、effect、slots、事件），再加载清单里的客户端插件 module。
-4. 各客户端插件 `apply(clientCtx)`：向 slots 注册视图；需要数据时 fetch host 的 JSON API（runtime 等 host 插件提供 run 快照、waits、resume 等接口）。`ctx.slots.register(slot, view)` 是 effect：注册归属当前插件 fiber，卸载时撤销；slot 名和 props 契约由定义它的 UI shell 拥有，注册不存在的 slot 会报错。第一方 `ui-workbench` 是深色节点画布编辑器：从 `GET /api/workflows` 读 `graph`，从 `GET /api/nodes` 读节点/触发器元数据（含 `builtin`、`plugin` 来源，`description`、`help`）和配置 schema；节点面板、节点卡片、属性面板都显示 `[built-in]`/`[plugin]` 与插件名；节点卡片按输出端口渲染（普通节点一个，`flow.if` 是/否，`flow.loop` / `flow.foreach` 循环体/完成），拖动节点、从任意输出端口连接并允许合并；右侧属性面板只放标题和字段表单，长说明统一收进标题旁的 `?` 弹出层（触发器、内建节点、第三方节点同一套样式与交互）；未知/对象/数组和并集字段既接受 JSON 也接受整串 `{{node.path}}` 模板（`flow.loop.count` 因此既能填数字也能填变量）；保存时 `PUT /api/workflows/:id/graph`（服务端写生成 TS、编译、bump revision 并让 schedule 重排），运行面板通过 `POST /api/runs`、`GET /api/runs` 和 SSE 刷新，手动运行跳过触发器。普通 TS 工作流（`graph:null`）在画布中提示“TS 脚本工作流”但仍可手动运行。运行历史复用同一画布：通过 `GET /api/runs/:runId` 取 `{ run, events, workflow }`，其中 `workflow` 按 run 固定 revision 取快照；按 `step/*` 事件（含可选的 `graph.nodeId` / `graph.loops`）还原节点状态、实际输入输出、循环轮次和上一步上下文。进入默认全览，底部播放条按 journal 顺序播放 / 暂停 / 上一步 / 下一步 / 调速；时间线对旧 run 或 TS 工作流仍可展示步骤详情，但不猜测画布映射。
-5. UI shell（首方 view plugin）定义布局与 slots（如 `main`、`sidebar`、`settings.section`），其它 view plugin 把视图放进 slot。没有 view plugin → 空壳；没有任何视图写死在宿主里。
+4. 各客户端插件 `apply(clientCtx)`：向 slots 注册视图；需要数据时 fetch host 的 JSON API（runtime 等 host 插件提供 run 快照、waits、resume 等接口）。`ctx.slots.register(slot, view)` 是 effect：注册归属当前插件 fiber，卸载时撤销；slot 名和 props 契约由定义它的 UI shell 拥有，注册不存在的 slot 会报错。第一方 `ui-workbench` 是深色节点画布编辑器：从 `GET /api/workflows` 读 `graph`，从 `GET /api/nodes` 读节点/触发器元数据（含 `builtin`、`plugin` 来源，`description`、`help`）和配置 schema；节点面板、节点卡片、属性面板都显示 `[built-in]`/`[plugin]` 与插件名；节点卡片按输出端口渲染（普通节点一个，`flow.if` 是/否，`flow.loop` / `flow.foreach` 循环体/完成），拖动节点、从任意输出端口连接并允许合并；右侧属性面板只放标题和字段表单，长说明统一收进标题旁的 `?` 弹出层（触发器、内建节点、第三方节点同一套样式与交互）；未知/对象/数组和并集字段既接受 JSON 也接受整串 `{{node.path}}` 模板（`flow.loop.count` 因此既能填数字也能填变量）；保存时 `PUT /api/workflows/:id/graph`（服务端写生成 TS、编译、bump revision 并让 schedule 重排），运行面板通过 `POST /api/runs`、`GET /api/runs` 和 SSE 刷新，手动运行跳过触发器。普通 TS 工作流（`graph:null`）在画布中提示“TS 脚本工作流”但仍可手动运行。运行历史复用同一画布：通过 `GET /api/runs/:runId` 取 `{ run, events, workflow }`，其中 `workflow` 按 run 固定 revision 取快照；按 `step/*` 事件（含可选的 `graph.nodeId` / `graph.loops`）还原节点状态、实际输入输出、循环轮次和上一步上下文。进入默认全览，底部播放条按 journal 顺序播放 / 暂停 / 上一步 / 下一步 / 调速；回放或选中步骤时，用图拓扑、目标步骤的循环帧和已记录的 `flow.if` 结果重建相邻步骤实际经过的边（例如循环体 `hello → repeat → hello`），叠加流动虚线、高亮路径和移动光点；时间线对旧 run 或 TS 工作流仍可展示步骤详情，但不猜测画布映射。
+5. UI shell（首方 view plugin）定义布局、左侧导航与 slots（`main` 工作流页、`plugins` 插件页，其它 slot 可按需扩展），其它 view plugin 把视图放进 slot；`ui-shell` 提供 `shell` 客户端服务，`ui-plugins` 注入它后再注册 `plugins` slot，避免依赖插件加载顺序。`ui-plugins` 从 `GET /api/plugins` 展示系统/数据目录插件和状态，通过 `POST /api/plugins/install/local`（目录选择上传或 host 路径）和 `POST /api/plugins/install/git` 安装，并显示 `<dataDir>/plugins` 位置与待重启提示。没有 view plugin → 空壳；没有任何视图写死在宿主里。
 6. 实时更新用 SSE（`GET /api/events`：`hello` 后每个 run 事件发 `run-event` 摘要；无 Last-Event-ID 回放，重连后拉快照），UI 保留约 2 秒轮询作兜底。刷新页面后重新从 host 读取 workflow/run 快照。
 7. 客户端插件只管展示和把用户操作转成 host API 调用；权限和数据都在 host 的 HTTP 层。没有第二套桌面客户端代码。
 

@@ -293,6 +293,18 @@ importers:
         specifier: workspace:*
         version: link:../sdk
 
+  packages/plugin-manager:
+    dependencies:
+      '@flowx/host':
+        specifier: workspace:*
+        version: link:../host
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/server':
+        specifier: workspace:*
+        version: link:../server
+
   packages/run-store-sqlite:
     dependencies:
       '@flowx/kernel':
@@ -438,6 +450,12 @@ importers:
       '@flowx/runtime':
         specifier: workspace:*
         version: link:../../packages/runtime
+
+  plugins/flowx-plugins:
+    dependencies:
+      '@flowx/plugin-manager':
+        specifier: workspace:*
+        version: link:../../packages/plugin-manager
 
   plugins/flowx-run-store-sqlite:
     dependencies:

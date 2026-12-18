@@ -1,0 +1,179 @@
+/// <reference lib="dom" />
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { JSDOM } from 'jsdom'
+import { makeTempDir, sleep } from './helpers.ts'
+
+// The browser kernel and client plugins are plain JS modules without d.ts.
+// @ts-expect-error -- JS module without declarations
+import { boot } from '../packages/client-kernel/src/kernel.js'
+
+const DOM_GLOBALS = [
+  'window',
+  'document',
+  'Node',
+  'Element',
+  'HTMLElement',
+  'HTMLDetailsElement',
+] as const
+
+function installDom(html: string): () => void {
+  const dom = new JSDOM(html, { url: 'http://localhost/' })
+  const saved = new Map<string, PropertyDescriptor | undefined>()
+  for (const name of DOM_GLOBALS) {
+    saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
+    Object.defineProperty(globalThis, name, {
+      value: name === 'window' ? dom.window : (dom.window as any)[name],
+      configurable: true,
+      writable: true,
+    })
+  }
+  return () => {
+    for (const name of DOM_GLOBALS) {
+      const descriptor = saved.get(name)
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+      else delete (globalThis as any)[name]
+    }
+    dom.window.close()
+  }
+}
+
+async function waitFor<T>(
+  probe: () => T | undefined | false | null,
+  label: string,
+  timeoutMs = 4000,
+): Promise<T> {
+  const started = Date.now()
+  for (;;) {
+    const value = probe()
+    if (value) return value
+    if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${label}`)
+    await sleep(10)
+  }
+}
+
+function jsonResponse(body: unknown) {
+  return { ok: true, status: 200, text: async () => JSON.stringify(body) }
+}
+
+test('ui shell adds a left navigation bar and the plugins page lists and installs plugins', async (t) => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const originalFetch = globalThis.fetch
+  let installed = false
+  const systemPlugin = {
+    name: 'flowx-api',
+    version: '0.1.0',
+    description: '工作流 HTTP JSON API',
+    source: 'system',
+    dir: '/repo/plugins/flowx-api',
+    active: true,
+    enabled: true,
+    hasHostEntry: true,
+    hasClient: false,
+    hasTypes: false,
+  }
+  const installedPlugin = {
+    name: 'demo-installed',
+    version: '1.0.0',
+    description: 'installed from a local folder',
+    source: 'installed',
+    dir: '/tmp/flowx-data/plugins/demo-installed',
+    active: false,
+    enabled: true,
+    hasHostEntry: true,
+    hasClient: false,
+    hasTypes: false,
+  }
+  const requests: string[] = []
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input)
+    requests.push(`${init?.method || 'GET'} ${url}`)
+    if (url === '/api/plugins' && (!init?.method || init.method === 'GET')) {
+      return jsonResponse({
+        plugins: installed ? [systemPlugin, installedPlugin] : [systemPlugin],
+        installedDir: '/tmp/flowx-data/plugins',
+      })
+    }
+    if (url === '/api/plugins/install/local' && init?.method === 'POST') {
+      installed = true
+      return jsonResponse({
+        ok: true,
+        plugin: installedPlugin,
+        installedDir: '/tmp/flowx-data/plugins',
+        restartRequired: true,
+      })
+    }
+    throw new Error(`unexpected request ${url}`)
+  }) as typeof fetch
+  ;(globalThis.window as any).fetch = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    restoreDom()
+  })
+
+  const dir = makeTempDir('ui-plugins-')
+  const stubPath = join(dir, 'main-stub.mjs')
+  writeFileSync(
+    stubPath,
+    `export const inject = ['slots']
+let view
+export function apply(ctx) {
+  ctx.slots.register('main', () => {
+    view = view || document.createElement('div')
+    view.id = 'stub-main'
+    view.textContent = 'WORKBENCH'
+    return view
+  })
+}
+`,
+  )
+
+  await boot({
+    title: 'plugins test',
+    kernel: '/flowx/client-kernel.js',
+    plugins: [
+      { name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href },
+      { name: 'main-stub', url: pathToFileURL(stubPath).href },
+      { name: 'ui-plugins', url: pathToFileURL(join(process.cwd(), 'plugins/ui-plugins/client.js')).href },
+    ],
+  })
+
+  assert.equal(document.querySelectorAll('.fx-nav-item').length, 2)
+  assert.ok(document.querySelector('[data-nav="main"]'))
+  assert.ok(document.querySelector('[data-nav="plugins"]'))
+  assert.ok(document.querySelector('#stub-main'))
+  assert.equal(document.querySelector('.fx-plugins-page'), null)
+
+  ;(document.querySelector('[data-nav="plugins"]') as HTMLElement).click()
+  await waitFor(
+    () => document.querySelector('.fx-plugins-page') && document.querySelectorAll('.fx-plugin-card').length === 1,
+    'plugins page',
+  )
+  const page = document.querySelector('.fx-plugins-page')!
+  assert.match(page.textContent ?? '', /系统插件/)
+  assert.match(page.textContent ?? '', /flowx-api/)
+  assert.match(page.textContent ?? '', /数据目录插件/)
+  assert.match(page.textContent ?? '', /\/tmp\/flowx-data\/plugins/)
+  assert.ok(page.querySelector('[data-plugin-folder]'))
+  assert.ok(page.querySelector('[data-plugin-git-url]'))
+
+  const pathInput = page.querySelector('[data-plugin-path]') as HTMLInputElement
+  pathInput.value = '/tmp/demo-installed'
+  pathInput.dispatchEvent(new (window as any).Event('input', { bubbles: true }))
+  ;(page.querySelector('[data-action="install-local-path"]') as HTMLElement).click()
+  await waitFor(
+    () => document.querySelectorAll('.fx-plugin-card').length === 2,
+    'installed plugin card',
+  )
+  assert.match(document.querySelector('.fx-plugin-notice')?.textContent ?? '', /已安装 demo-installed/)
+  assert.match(document.querySelector('.fx-plugin-notice')?.textContent ?? '', /重启 flowx/)
+  assert.match(document.body.textContent ?? '', /待重启生效/)
+  assert.ok(requests.includes('POST /api/plugins/install/local'))
+
+  ;(document.querySelector('[data-nav="main"]') as HTMLElement).click()
+  await waitFor(() => document.querySelector('#stub-main'), 'main view restored')
+  assert.equal(document.querySelector('.fx-plugins-page'), null)
+})

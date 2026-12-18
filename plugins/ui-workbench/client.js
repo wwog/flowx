@@ -175,6 +175,7 @@ const state = {
     error: null,
     loadToken: 0,
     savedViewport: null,
+    flow: null,
   },
 }
 
@@ -556,14 +557,6 @@ function renderTopbar() {
   return h(
     'header',
     { class: 'fx-topbar' },
-    h(
-      'div',
-      { class: 'fx-brand' },
-      h('span', { class: 'fx-brand-mark', text: '✦' }),
-      h('span', { text: 'flowx' }),
-      h('span', { class: 'fx-brand-sub', text: 'FLOW STUDIO' }),
-    ),
-    h('div', { class: 'fx-top-divider' }),
     h(
       'div',
       { class: 'fx-top-workflow' },
@@ -1002,6 +995,9 @@ function drawEdges() {
   const graph = activeGraph()
   const historyMode = state.history.open
   const activeHistoryEdges = historyMode ? historyActiveEdgeIds() : new Set()
+  const flowEdgeIds =
+    historyMode && state.history.flow ? new Set(state.history.flow.edgeIds) : new Set()
+  const edgePathById = new Map()
   const nodeEls = new Map([...world.querySelectorAll('.fx-node')].map((el) => [el.dataset.nodeId, el]))
   const parts = [
     '<defs>',
@@ -1028,6 +1024,7 @@ function drawEdges() {
     const ty = targetPort.y
     const offset = Math.max(46, Math.abs(tx - sx) * 0.45)
     const d = `M ${sx} ${sy} C ${sx + offset} ${sy}, ${tx - offset} ${ty}, ${tx} ${ty}`
+    edgePathById.set(edge.id, d)
     const selected = !historyMode && edge.id === state.selectedEdgeId
     if (selected) parts.push(`<path class="fx-edge-glow" d="${d}"></path>`)
     const historyClass = historyMode
@@ -1035,11 +1032,31 @@ function drawEdges() {
         ? ' fx-edge-history-active'
         : ' fx-edge-history-dim'
       : ''
+    const flowClass =
+      historyMode && flowEdgeIds.has(edge.id) ? ' fx-edge-flow-edge' : ''
     parts.push(
-      `<path class="fx-edge-line${selected ? ' selected' : ''}${historyClass}" data-edge-line="${escapeAttr(edge.id)}" d="${d}"${selected || historyClass ? '' : ' stroke="url(#fx-edge-gradient)"'}></path>`,
+      `<path class="fx-edge-line${selected ? ' selected' : ''}${historyClass}${flowClass}" data-edge-line="${escapeAttr(edge.id)}" d="${d}"${selected || historyClass ? '' : ' stroke="url(#fx-edge-gradient)"'}></path>`,
     )
     if (!historyMode) {
       parts.push(`<path class="fx-edge-hit" data-edge-id="${escapeAttr(edge.id)}" d="${d}"></path>`)
+    }
+  }
+  if (historyMode && state.history.flow?.edgeIds?.length) {
+    const flowParts = state.history.flow.edgeIds
+      .map((edgeId) => edgePathById.get(edgeId))
+      .filter(Boolean)
+    if (flowParts.length > 0) {
+      const flowPath = flowParts.join(' ')
+      const duration = Math.max(1, flowParts.length * 0.65).toFixed(2)
+      const reduceMotion =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      parts.push(`<path class="fx-edge-flow" data-flow-path="" d="${flowPath}"></path>`)
+      if (!reduceMotion) {
+        parts.push(
+          `<circle class="fx-flow-dot" r="4.2"><animateMotion dur="${duration}s" repeatCount="indefinite" path="${escapeAttr(flowPath)}"></animateMotion></circle>`,
+        )
+      }
     }
   }
   parts.push('<path id="fx-edge-temp" class="fx-edge-temp" d=""></path>')
@@ -2087,12 +2104,108 @@ function historyStepRevealed(index) {
   return index >= 0 && index < state.history.revealedCount
 }
 
+function historyEntryNodeId(graph, run) {
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]))
+  const matchingTrigger = graph.nodes.find(
+    (node) => node.type.startsWith('trigger.') && historyTriggerMatches(node, run),
+  )
+  if (matchingTrigger) return matchingTrigger.id
+  const triggerTarget = graph.edges.find((edge) =>
+    byId.get(edge.from)?.type.startsWith('trigger.'),
+  )?.to
+  if (triggerTarget) return triggerTarget
+  const incoming = new Set(
+    graph.edges
+      .filter((edge) => !byId.get(edge.from)?.type.startsWith('trigger.'))
+      .map((edge) => edge.to),
+  )
+  return (
+    graph.nodes.find(
+      (node) => !node.type.startsWith('trigger.') && !incoming.has(node.id),
+    )?.id || null
+  )
+}
+
+function historyFlowPorts(node, targetStep, hist) {
+  if (node.type === 'flow.if') {
+    const source = [...hist.steps.slice(0, targetStep.index + 1)]
+      .reverse()
+      .find(
+        (step) => step.graphNodeId === node.id && step.status === 'completed',
+      )
+    const result =
+      source?.output && typeof source.output === 'object'
+        ? source.output.result
+        : source?.output
+    return typeof result === 'boolean' ? [result ? 'true' : 'false'] : ['true', 'false']
+  }
+  if (isLoopNodeType(node.type)) {
+    const insideLoop = targetStep.loops?.some((frame) => frame.nodeId === node.id)
+    return [insideLoop ? 'body' : 'done']
+  }
+  return [undefined]
+}
+
+/**
+ * Edges traversed between the previous step and this step.  Control nodes
+ * such as flow.loop do not write step events, so this walks the graph (using
+ * the target step's loop frames and recorded if-results) to reconstruct the
+ * exact route, including loop body edges when the same node runs again.
+ */
+function historyFlowEdgesForStep(step) {
+  const hist = state.history
+  const graph = hist.workflow?.graph
+  if (!graph || !step || !step.graphNodeId) return null
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]))
+  if (!byId.has(step.graphNodeId)) return null
+  const previous = step.index > 0 ? hist.steps[step.index - 1] : null
+  if (previous && !previous.graphNodeId) return null
+  const startId = previous?.graphNodeId || historyEntryNodeId(graph, hist.run)
+  if (!startId || !byId.has(startId)) return null
+  if (!previous && startId === step.graphNodeId) return null
+
+  const walk = (nodeId, path, isStart, seen) => {
+    if (!isStart && nodeId === step.graphNodeId) return path
+    if (seen.has(nodeId)) return null
+    const node = byId.get(nodeId)
+    if (!node) return null
+    const nextSeen = new Set(seen)
+    nextSeen.add(nodeId)
+    for (const port of historyFlowPorts(node, step, hist)) {
+      for (const edge of graph.edges) {
+        if (edge.from !== nodeId) continue
+        const edgePort =
+          edge.fromPort ?? (node.type === 'flow.if' ? 'true' : undefined)
+        if (port !== undefined && edgePort !== port) continue
+        const nextNode = byId.get(edge.to)
+        if (!nextNode || nextNode.type.startsWith('trigger.')) continue
+        if (edge.to === step.graphNodeId) return [...path, edge.id]
+        const found = walk(edge.to, [...path, edge.id], false, nextSeen)
+        if (found) return found
+      }
+    }
+    return null
+  }
+
+  const edgeIds = walk(startId, [], true, new Set())
+  if (!edgeIds || edgeIds.length === 0) return null
+  return { stepIndex: step.index, edgeIds }
+}
+
+function syncHistoryFlow() {
+  const hist = state.history
+  const step =
+    hist.currentStepIndex !== null ? hist.steps[hist.currentStepIndex] : null
+  hist.flow = step ? historyFlowEdgesForStep(step) : null
+}
+
 function historySetStep(index) {
   const hist = state.history
   const step = hist.steps[index] || null
   hist.currentStepIndex = step ? index : null
   hist.selectedNodeId =
     step && step.graphNodeId && historyNodeById(step.graphNodeId) ? step.graphNodeId : null
+  hist.flow = step ? historyFlowEdgesForStep(step) : null
 }
 
 function stopHistoryPlayback() {
@@ -2123,6 +2236,7 @@ function selectHistoryNode(id) {
   const occurrences = visible.filter((step) => step.graphNodeId === id)
   if (occurrences.length === 0) hist.currentStepIndex = null
   else if (!current || current.graphNodeId !== id) hist.currentStepIndex = occurrences.at(-1).index
+  syncHistoryFlow()
   renderEditor()
 }
 
@@ -2130,6 +2244,7 @@ function historyClearSelection() {
   stopHistoryPlayback()
   state.history.selectedNodeId = null
   state.history.currentStepIndex = null
+  state.history.flow = null
   renderEditor()
 }
 
@@ -2139,6 +2254,7 @@ function historyShowOverview() {
   hist.revealedCount = hist.steps.length
   hist.currentStepIndex = null
   hist.selectedNodeId = null
+  hist.flow = null
   renderEditor()
 }
 
@@ -2170,6 +2286,7 @@ function historyPrev() {
     else {
       hist.currentStepIndex = null
       hist.selectedNodeId = null
+      hist.flow = null
     }
   } else if (hist.currentStepIndex === null) {
     historySetStep(total - 1)
@@ -2212,6 +2329,7 @@ function historyTogglePlay() {
     hist.revealedCount = 0
     hist.currentStepIndex = null
     hist.selectedNodeId = null
+    hist.flow = null
   }
   hist.playing = true
   renderEditor()
@@ -2261,6 +2379,7 @@ async function loadHistoryRun(runId, options = {}) {
         hist.selectedNodeId = null
       }
     }
+    syncHistoryFlow()
     renderEditor()
   } catch (error) {
     if (token !== hist.loadToken || !hist.open || hist.runId !== runId) return
@@ -2286,6 +2405,7 @@ function resetHistoryForRun(runId) {
   hist.revealedCount = 0
   hist.currentStepIndex = null
   hist.selectedNodeId = null
+  hist.flow = null
   hist.playing = false
   hist.loading = true
   hist.error = null
@@ -2335,6 +2455,7 @@ function closeHistory() {
   hist.revealedCount = 0
   hist.currentStepIndex = null
   hist.selectedNodeId = null
+  hist.flow = null
   state.fitPending = false
   renderEditor()
   requestAnimationFrame(() => drawEdges())

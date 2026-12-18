@@ -1,0 +1,6 @@
+{
+  "name": "flowx-plugins",
+  "version": "0.1.0",
+  "description": "插件目录与安装 API（系统插件、数据目录插件、本地/Git 安装）",
+  "entry": "./src/index.ts"
+}

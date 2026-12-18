@@ -199,6 +199,20 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   assert.match(sidebar.textContent ?? '', /打印轮次 · call #1/)
   assert.equal(root.querySelectorAll('.fx-node.current').length, 1)
   assert.equal((root.querySelector('.fx-node.current') as HTMLElement | null)?.dataset.nodeId, 'hello')
+  // Selecting the second loop-body execution animates the route back through
+  // the loop node: hello -> repeat (body) -> hello.
+  await waitFor(
+    () => root.querySelectorAll('.fx-edge-flow-edge').length === 2,
+    'loop data-flow route',
+  )
+  assert.deepEqual(
+    [...root.querySelectorAll('.fx-edge-flow-edge')]
+      .map((edge) => edge.getAttribute('data-edge-line'))
+      .sort(),
+    ['edge-body-hello', 'edge-hello-repeat'],
+  )
+  assert.ok(root.querySelector('[data-flow-path]'))
+  assert.ok(root.querySelector('.fx-flow-dot'))
 
   // Next/previous move the selected execution without losing the overlay.
   ;(root.querySelector('[data-action="history-next"]') as HTMLElement).click()
@@ -215,6 +229,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     'overview reset',
   )
   assert.equal(root.querySelectorAll('.fx-history-step.selected').length, 0)
+  assert.equal(root.querySelectorAll('.fx-edge-flow-edge').length, 0)
   const speed = root.querySelector('[data-history-speed]') as HTMLSelectElement
   speed.value = '4'
   speed.dispatchEvent(new domWindow.Event('change', { bubbles: true }))
@@ -263,7 +278,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
 
   // Return to the editor and check the selected node's latest-run context.
   ;(root.querySelector('[data-action="close-history"]') as HTMLElement).click()
-  await waitFor(() => root.querySelector('.fx-topbar .fx-brand'), 'return to editor')
+  await waitFor(() => root.querySelector('.fx-topbar .fx-workflow-select'), 'return to editor')
   assert.equal(root.querySelector('.fx-history-topbar'), null)
   const helloNode = root.querySelector('.fx-node[data-node-id="hello"]') as HTMLElement
   helloNode.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))

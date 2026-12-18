@@ -37,8 +37,33 @@ button { cursor: pointer; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: #282b35; border-radius: 8px; border: 2px solid var(--fx-panel); }
-.fx-shell { height: 100%; width: 100%; display: flex; flex-direction: column; min-height: 0; }
+.fx-shell { height: 100%; width: 100%; display: flex; flex-direction: row; min-height: 0; }
 .fx-shell-main { flex: 1; min-height: 0; display: flex; min-width: 0; }
+.fx-shell-nav {
+  width: 186px; flex: 0 0 186px; min-height: 0; display: flex; flex-direction: column;
+  gap: 4px; padding: 17px 11px 14px; background: #0b0c10; border-right: 1px solid #1b1d24;
+}
+.fx-nav-brand { padding: 3px 8px 18px; }
+.fx-nav-section-label {
+  padding: 2px 10px 6px; color: #5e6473; font-family: var(--fx-mono); font-size: 9px;
+  font-weight: 700; letter-spacing: .14em; text-transform: uppercase;
+}
+.fx-nav-item {
+  width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px;
+  border: 1px solid transparent; border-radius: 9px; background: transparent;
+  color: #8d93a3; text-align: left; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.fx-nav-item:hover { background: #14161b; color: #d7dbe6; }
+.fx-nav-item.active { background: #191b21; border-color: #2b2e39; color: #f1f3f8; box-shadow: inset 2px 0 0 #f5a623; }
+.fx-nav-item-icon { width: 18px; text-align: center; font-size: 15px; color: #7d8496; }
+.fx-nav-item.active .fx-nav-item-icon { color: #f5b24a; }
+.fx-nav-item-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fx-nav-spacer { flex: 1; }
+.fx-nav-foot {
+  padding: 8px 10px 2px; border-top: 1px solid #1b1d24; color: #555b6a;
+  font-family: var(--fx-mono); font-size: 9px; line-height: 1.6;
+}
 .fx-empty { color: var(--fx-muted); padding: 40px 0; text-align: center; }
 .fx-error {
   margin: 12px 0; padding: 12px 14px; border: 1px solid #6e3636;
@@ -382,6 +407,18 @@ button { cursor: pointer; }
 .fx-hstate-unmapped { color: #c9ad79; }
 .fx-edge-history-active { stroke: #f5a623; stroke-width: 2.4; opacity: .95; }
 .fx-edge-history-dim { opacity: .22; }
+.fx-edge-line.fx-edge-flow-edge { stroke: #ffd27a; stroke-width: 2.8; opacity: 1; }
+.fx-edge-flow {
+  fill: none; stroke: #ffd27a; stroke-width: 2.6; stroke-linecap: round;
+  stroke-dasharray: 8 10; opacity: .95; pointer-events: none;
+  animation: fx-flow-dash .65s linear infinite;
+  filter: drop-shadow(0 0 3px rgba(245, 166, 35, 0.55));
+}
+.fx-flow-dot { fill: #fff1c9; stroke: #f5a623; stroke-width: 1; pointer-events: none; filter: drop-shadow(0 0 6px rgba(245, 166, 35, 0.95)); }
+@keyframes fx-flow-dash { to { stroke-dashoffset: -36; } }
+@media (prefers-reduced-motion: reduce) {
+  .fx-edge-flow { animation: none; }
+}
 .fx-history-pill { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 650; line-height: 1.35; white-space: nowrap; background: rgba(140, 144, 156, 0.1); }
 .fx-history-pill.fx-hstate-completed { background: rgba(85, 201, 139, 0.12); }
 .fx-history-pill.fx-hstate-failed { background: rgba(242, 109, 109, 0.12); }
@@ -482,6 +519,13 @@ button { cursor: pointer; }
   .fx-playbar { width: calc(100% - 24px); }
   .fx-playbar-info { display: none; }
 }
+@media (max-width: 1000px) {
+  .fx-shell-nav { width: 64px; flex-basis: 64px; padding: 15px 8px 12px; }
+  .fx-nav-brand { padding: 3px 4px 16px; justify-content: center; }
+  .fx-nav-brand .fx-brand-sub, .fx-nav-brand-name, .fx-nav-section-label,
+  .fx-nav-item-label, .fx-nav-foot { display: none; }
+  .fx-nav-item { justify-content: center; padding: 9px 4px; }
+}
 `
 
 function el(tag, className, text) {
@@ -490,6 +534,8 @@ function el(tag, className, text) {
   if (text !== undefined) element.textContent = text
   return element
 }
+
+let activeView = 'main'
 
 export function apply(ctx) {
   const root = document.getElementById('flowx-root')
@@ -500,25 +546,66 @@ export function apply(ctx) {
     style.textContent = CSS
     document.head.appendChild(style)
   }
+  ctx.provide('shell', { activeView: () => activeView })
 
   ctx.effect(() => {
     root.replaceChildren()
     const shell = el('div', 'fx-shell')
+    const nav = el('nav', 'fx-shell-nav')
+    const brand = el('div', 'fx-brand fx-nav-brand')
+    brand.append(el('span', 'fx-brand-mark', '✦'))
+    brand.append(el('span', 'fx-nav-brand-name', 'flowx'))
+    brand.append(el('span', 'fx-brand-sub', 'FLOW STUDIO'))
+    nav.appendChild(brand)
+    nav.appendChild(el('div', 'fx-nav-section-label', '导航'))
+
+    const navItems = new Map()
+    const makeNavItem = (view, icon, label) => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'fx-nav-item'
+      button.dataset.nav = view
+      button.appendChild(el('span', 'fx-nav-item-icon', icon))
+      button.appendChild(el('span', 'fx-nav-item-label', label))
+      button.addEventListener('click', () => {
+        if (activeView === view) return
+        activeView = view
+        updateNav()
+        renderMain()
+      })
+      navItems.set(view, button)
+      nav.appendChild(button)
+    }
+    makeNavItem('main', '▦', '工作流')
+    makeNavItem('plugins', '◈', '插件')
+    nav.appendChild(el('div', 'fx-nav-spacer'))
+    nav.appendChild(el('div', 'fx-nav-foot', 'flowx · local studio'))
+
     const main = el('main', 'fx-shell-main')
+    shell.appendChild(nav)
     shell.appendChild(main)
     root.appendChild(shell)
 
     ctx.slots.define('main')
+    ctx.slots.define('plugins')
 
-    const renderMain = () => {
-      ctx.slots.renderInto(main, 'main')
-      if (main.childNodes.length === 0) {
-        main.appendChild(el('div', 'fx-empty', '还没有视图插件（view plugin）注册到 main slot。'))
+    const updateNav = () => {
+      for (const [view, button] of navItems) {
+        button.classList.toggle('active', view === activeView)
       }
     }
+    const renderMain = () => {
+      ctx.slots.renderInto(main, activeView)
+      if (main.childNodes.length === 0) {
+        main.appendChild(
+          el('div', 'fx-empty', `还没有视图插件（view plugin）注册到 ${activeView} slot。`),
+        )
+      }
+    }
+    updateNav()
     renderMain()
     const off = ctx.slots.onChange((name) => {
-      if (name === 'main') renderMain()
+      if (name === activeView) renderMain()
     })
     return () => {
       off()

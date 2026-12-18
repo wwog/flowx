@@ -174,6 +174,7 @@ export function resolvePluginConfig(
   host: ResolvedHostConfig,
   clientEntries: Array<{ name: string; clientPath: string }>,
   typeEntries: readonly string[] = [],
+  activePlugins: readonly string[] = [],
 ): unknown {
   const base = recordConfig(host.pluginConfigs, manifest.name)
   switch (manifest.name) {
@@ -202,6 +203,15 @@ export function resolvePluginConfig(
         ...base,
         plugins: clientEntries,
         title: typeof base.title === 'string' ? base.title : host.title,
+      }
+    case 'flowx-plugins':
+      return {
+        ...base,
+        dataDir: host.dataDir,
+        systemPluginDirs: [...host.pluginDirs],
+        installedPluginsDir: join(host.dataDir, 'plugins'),
+        enabledPlugins: host.enabledPlugins,
+        activePlugins: [...activePlugins],
       }
     default:
       return base

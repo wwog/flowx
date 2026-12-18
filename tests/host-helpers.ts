@@ -17,7 +17,9 @@ export const BASE_ENABLED = [
   'flowx-node-bash',
   'flowx-node-flow',
   'flowx-node-human',
+  'flowx-plugins',
   'trigger-webhook',
+  'ui-plugins',
 ]
 
 export interface ExampleHostOptions {

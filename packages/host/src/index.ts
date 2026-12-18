@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import type { Kernel } from '@flowx/kernel'
 import { createKernel } from '@flowx/kernel'
 import { closeFlowxDatabase } from '@flowx/sqlite'
@@ -45,7 +46,15 @@ export async function startHost(
   input?: string | ResolvedHostConfig,
 ): Promise<HostInstance> {
   const config = typeof input === 'string' || input === undefined ? loadHostConfig(input) : input
-  const allManifests = discoverPlugins(config.pluginDirs)
+  const installedPluginsDir = join(config.dataDir, 'plugins')
+  mkdirSync(installedPluginsDir, { recursive: true })
+  const discoveryDirs = [
+    ...new Set([
+      ...config.pluginDirs.map((dir) => resolve(dir)),
+      resolve(installedPluginsDir),
+    ]),
+  ]
+  const allManifests = discoverPlugins(discoveryDirs)
   const manifests = selectEnabledPlugins(allManifests, config.enabledPlugins)
 
   for (const manifest of manifests) {
@@ -61,6 +70,7 @@ export async function startHost(
   const typeEntries = manifests
     .filter((manifest) => manifest.types !== undefined)
     .map((manifest) => manifest.types!)
+  const activePlugins = manifests.map((manifest) => manifest.name)
 
   const kernel = createKernel()
   const ctx = kernel.rootContext
@@ -85,7 +95,10 @@ export async function startHost(
     for (const manifest of manifests) {
       if (!manifest.entry) continue
       const plugin = await loadHostPlugin(manifest)
-      ctx.plugin(plugin, resolvePluginConfig(manifest, config, clientEntries, typeEntries))
+      ctx.plugin(
+        plugin,
+        resolvePluginConfig(manifest, config, clientEntries, typeEntries, activePlugins),
+      )
     }
     kernel.resolve()
     if (kernel.errors.length > 0) {

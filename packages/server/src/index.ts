@@ -207,7 +207,9 @@ interface RouteRecord {
   public: boolean
 }
 
-const MAX_BODY_BYTES = 2 * 1024 * 1024
+// Plugin-folder uploads use base64 JSON bodies; keep enough headroom for a
+// reasonably sized plugin while still bounding ordinary API requests.
+const MAX_BODY_BYTES = 24 * 1024 * 1024
 
 function normalizePath(pathname: string): string {
   if (pathname.length > 1 && pathname.endsWith('/')) return pathname.slice(0, -1)
