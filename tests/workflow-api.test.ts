@@ -65,6 +65,7 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
     ['flow.if', 'flowx-node-flow'],
     ['flow.loop', 'flowx-node-flow'],
     ['flow.foreach', 'flowx-node-flow'],
+    ['delay', 'flowx-node-delay'],
     ['human.confirm', 'flowx-node-human'],
     ['workflow.call', 'flowx-workflow-call'],
   ] as const) {

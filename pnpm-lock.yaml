@@ -284,6 +284,15 @@ importers:
         specifier: workspace:*
         version: link:../sdk
 
+  packages/node-delay:
+    dependencies:
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
   packages/node-flow:
     dependencies:
       '@flowx/kernel':
@@ -438,6 +447,12 @@ importers:
       '@flowx/node-bash':
         specifier: workspace:*
         version: link:../../packages/node-bash
+
+  plugins/flowx-node-delay:
+    dependencies:
+      '@flowx/node-delay':
+        specifier: workspace:*
+        version: link:../../packages/node-delay
 
   plugins/flowx-node-flow:
     dependencies:

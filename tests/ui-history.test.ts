@@ -166,7 +166,12 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   const glyph = (selector: string) => root.querySelector(selector + ' svg')?.innerHTML
   const bashIcon = glyph('[data-node-id="hello"] .fx-node-icon')
   assert.ok(bashIcon)
+  const showPalette = () => root.querySelector<HTMLElement>('[data-action="add-node-focus"]')!.click()
+  assert.equal(root.querySelector('.fx-sidebar'), null)
+  showPalette()
   assert.equal(glyph('[data-palette-card="bash"] .fx-palette-icon'), bashIcon)
+  domWindow.dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Escape' }))
+  assert.equal(root.querySelector('.fx-sidebar'), null)
   const icons = root.querySelectorAll('.fx-node-icon[aria-hidden="true"] svg')
   assert.equal(icons.length, 6)
   assert.equal(new Set([...icons].map((icon) => icon.innerHTML)).size, 4)
@@ -195,6 +200,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   assert.equal(nodeState('fallback'), 'fx-hstate-unexecuted')
   assert.match(root.querySelector('.fx-playbar-count')?.textContent ?? '', /全览 · 共 5 步/)
   assert.match(root.querySelector('.fx-history-node[data-node-id="repeat"]')?.textContent ?? '', /3\/3 轮/)
+  await waitFor(() => root.querySelector('.fx-edge-history-active'), 'history edge layer drawn')
   assert.equal(root.querySelectorAll('.fx-edge-history-active').length, 5)
   assert.equal(root.querySelectorAll('.fx-edge-history-dim').length, 1)
 
@@ -292,6 +298,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   assert.equal(root.querySelector('.fx-history-topbar'), null)
   const helloNode = root.querySelector('.fx-node[data-node-id="hello"]') as HTMLElement
   helloNode.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+  helloNode.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
   await waitFor(() => root.querySelector('.fx-inspector-title')?.textContent === '打印轮次', 'editor node selected')
   assert.equal(glyph('.fx-inspector-icon'), bashIcon)
   const context = root.querySelector('[data-node-run-context]')
@@ -299,6 +306,10 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   assert.match(context.textContent ?? '', /最近运行 · 节点上下文/)
   assert.match(context.textContent ?? '', /上一步/)
   assert.match(context.textContent ?? '', /call #2/)
+  const canvas = root.querySelector('[data-canvas]')!
+  canvas.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+  canvas.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
+  assert.equal(root.querySelector('.fx-sidebar'), null)
 
   await t.test('only nearby input ports snap and accept a connection', async () => {
     await waitFor(() => root.querySelector('[data-edge-line]'), 'editor edge layer')
@@ -358,6 +369,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   })
 
   await t.test('an unconnected node can start a wire while required fields are incomplete', async () => {
+    showPalette()
     root.querySelector<HTMLElement>('[data-action="add-node"][data-type="bash"]')!.click()
     const card = root.querySelector<HTMLElement>('[data-node-id="bash"]')!
     assert.match(card.querySelector('[role="alert"]')!.textContent, /command/)
@@ -392,7 +404,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     assert.match(root.querySelector('.fx-inspector')!.textContent, /Bash 命令/)
   })
 
-  await t.test('the outlet button adds a step and a blank drop replaces only its source branch', async () => {
+  await t.test('the outlet button adds a step and a blank drop inserts into its source branch', async () => {
     const get = (selector: string) => root.querySelector<HTMLElement>(selector)!
     const count = () => root.querySelectorAll('[data-edge-line]').length
     const stepCount = root.querySelectorAll('.fx-node').length
@@ -437,8 +449,10 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     assert.ok(get('[data-node-id="fallback"] .in.connected'))
     drop(get('[data-canvas]'))
     get('[data-next-type="flow.loop"]').click()
-    await waitFor(() => count() === edgeCount + 1, 'branch redirected without adding a second edge')
-    assert.ok(get('[data-node-id="fallback"] .in:not(.connected)'))
+    await waitFor(() => count() === edgeCount + 2, 'new loop connects back to the original downstream')
+    assert.ok(get('[data-node-id="fallback"] .in.connected'))
+    assert.ok(get('[data-node-id="repeat-2"] [data-port="out:done"].connected'))
+    assert.ok(get('[data-node-id="repeat-2"] [data-port="out:body"]:not(.connected)'))
     assert.ok(get('[data-node-id="repeat-2"] .in.connected'))
     assert.equal(root.querySelectorAll('.fx-node').length, stepCount + 2)
     const edge = get('[data-edge-id="edge-check-false"]')
@@ -448,5 +462,75 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     assert.equal(root.querySelectorAll('.fx-port.highlight').length, 2)
     edge.dispatchEvent(new domWindow.MouseEvent('pointerout', { bubbles: true }))
     assert.equal(get('.fx-port.highlight'), null)
+  })
+
+  await t.test('inserting on one branch preserves its target, sibling and loop back-edge on save', async () => {
+    const get = (selector: string) => root.querySelector<HTMLElement>(selector)!
+    const choose = (id: string) => {
+      const select = get('[data-workflow-select]') as HTMLSelectElement
+      select.value = id
+      select.dispatchEvent(new domWindow.Event('change', { bubbles: true }))
+    }
+    choose('chengdu-weather')
+    choose('official-demo')
+    await waitFor(() => get('[data-edge-line="edge-check-true"]'), 'fresh workflow')
+    const plus = get('[data-node-id="check"] .fx-next-step[data-from-port="true"]')
+    assert.ok(plus.classList.contains('connected'))
+    plus.click()
+    assert.match(get('dialog').textContent, /自动接回「循环完成」/)
+    get('dialog button').click()
+    assert.equal(get('[data-save-state]').textContent, '已保存')
+    plus.click()
+    get('[data-next-type="bash"]').click()
+    const command = get('[data-config-key="command"]') as HTMLInputElement
+    command.value = 'echo inserted'
+    command.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+    get('[data-action="back"]').click()
+    assert.equal(get('.fx-sidebar'), null)
+    get('[data-node-id="bash"] .fx-next-step.connected').click()
+    get('[data-next-type="flow.if"]').click()
+    get('[data-action="save"]').click()
+    await waitFor(() => get('[data-save-state]').textContent === '已保存', 'save inserted steps')
+    const body = await (await host.url('/api/workflows/official-demo')).json() as {
+      workflow: { graph: {
+        nodes: { id: string; position: { x: number } }[]
+        edges: { id: string; from: string; to: string; fromPort?: string }[]
+      } }
+    }
+    const { nodes, edges } = body.workflow.graph
+    const target = (from: string, port?: string) => edges.find((e) => e.from === from && e.fromPort === port)?.to
+    assert.equal(edges.length, 9)
+    assert.equal(edges.find((e) => e.id === 'edge-check-true')?.to, 'bash')
+    assert.equal(target('check', 'false'), 'fallback')
+    assert.equal(target('hello'), 'repeat')
+    const condition = target('bash')!
+    assert.equal(target(condition, 'true'), 'summary')
+    assert.equal(target(condition, 'false'), 'summary')
+    const x = (id: string) => nodes.find((n) => n.id === id)!.position.x
+    assert.ok(x('check') < x('bash') && x('bash') < x(condition) && x(condition) < x('summary'))
+
+    // A new first step must be shared by all triggers, but not by a loop's back-edge.
+    showPalette()
+    get('[data-action="add-node"][data-type="trigger.schedule"]').click()
+    const schedule = get('[data-node-id="schedule"] .out')
+    const repeat = get('[data-node-id="repeat"] .in')
+    document.elementFromPoint = () => repeat
+    repeat.getBoundingClientRect = () => new domWindow.DOMRect(294, 194, 12, 12)
+    schedule.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+    schedule.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true, clientX: 300, clientY: 200 }))
+    get('[data-node-id="manual"] .fx-next-step').click()
+    assert.match(get('dialog').textContent, /所有已连接的触发器/)
+    get('[data-next-type="human.confirm"]').click()
+    const question = get('[data-config-key="question"]') as HTMLInputElement
+    question.value = '继续？'
+    question.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+    get('[data-action="save"]').click()
+    await waitFor(() => get('[data-save-state]').textContent === '已保存', 'save shared entry')
+    const updated = await (await host.url('/api/workflows/official-demo')).json() as typeof body
+    const updatedTarget = (from: string) => updated.workflow.graph.edges.find((e) => e.from === from)?.to
+    assert.equal(updatedTarget('manual'), 'confirm')
+    assert.equal(updatedTarget('schedule'), 'confirm')
+    assert.equal(updatedTarget('confirm'), 'repeat')
+    assert.equal(updatedTarget('hello'), 'repeat')
   })
 })

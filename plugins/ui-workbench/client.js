@@ -205,6 +205,8 @@ const state = {
   resumeText: 'true',
   runInputText: '{}',
   paletteQuery: '',
+  paletteOpen: false,
+  fitOnPanelClose: false,
   zoom: 1,
   panX: 0,
   panY: 0,
@@ -401,6 +403,8 @@ function applyWorkflow(workflow) {
     ? { nodes: clone(workflow.graph.nodes), edges: clone(workflow.graph.edges) }
     : null
   state.dirty = false
+  state.fitOnPanelClose = false
+  state.paletteOpen = false
   state.selectedNodeId = null
   state.selectedEdgeId = null
   state.helpNodeId = null
@@ -833,7 +837,7 @@ function renderNodeCard(node, options = {}) {
       }),
     )
     if (!historyMode) {
-      const title = `${nodeDisplayTitle(node)} · ${output.label || '出口'} · ${connected ? '替换' : '添加'}下一步`
+      const title = `${nodeDisplayTitle(node)} · ${output.label || '出口'} · ${connected ? '插入' : '添加'}下一步`
       card.appendChild(h('button', {
         class: `fx-next-step${connected ? ' connected' : ''}`, type: 'button',
         'data-action': 'next-step', 'data-from-port': output.edgePort,
@@ -964,7 +968,7 @@ function renderEditor() {
       'div',
       { class: 'fx-main' },
       renderCanvasArea(),
-      h('aside', { class: 'fx-sidebar' }, h('div', { 'data-sidebar': '', class: 'fx-sidebar-inner', style: { display: 'flex', flexDirection: 'column', minHeight: '0', height: '100%' } }, renderSidebar())),
+      renderEditorPanel(),
     ),
   )
   // A full re-render replaces the transformed world element, so re-apply the
@@ -980,6 +984,7 @@ function renderEditor() {
       fitView()
       state.fitPending = false
     }
+    revealSelectedNode()
     drawEdges()
     updateDirtyIndicator()
   })
@@ -1040,6 +1045,7 @@ function setZoom(nextZoom, anchorX, anchorY) {
   const py = anchorY === undefined ? canvas.clientHeight / 2 : anchorY
   const worldX = (px - state.panX) / state.zoom
   const worldY = (py - state.panY) / state.zoom
+  if (!state.history.open) state.fitOnPanelClose = false
   state.zoom = zoom
   state.panX = px - worldX * zoom
   state.panY = py - worldY * zoom
@@ -1048,6 +1054,17 @@ function setZoom(nextZoom, anchorX, anchorY) {
 
 function zoomBy(factor) {
   setZoom(state.zoom * factor)
+}
+
+function revealSelectedNode() {
+  const canvas = canvasEl()
+  const card = canvas?.querySelector('.fx-node.selected')
+  if (!card || !canvas.clientWidth) return
+  const right = (card.offsetLeft + card.offsetWidth) * state.zoom + state.panX + 42
+  if (right > canvas.clientWidth) {
+    state.panX -= right - canvas.clientWidth
+    applyTransform()
+  }
 }
 
 function fitView() {
@@ -1275,6 +1292,7 @@ function renderPaletteSidebar() {
         { class: 'fx-side-title-row' },
         h('h2', { class: 'fx-side-title', text: '可添加节点' }),
         h('span', { class: 'fx-side-count', text: `· ${total}` }),
+        h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-panel-close', 'data-action': 'back', text: '关闭' }),
       ),
       h('input', {
         class: 'fx-search',
@@ -1423,7 +1441,7 @@ function renderNodeInspector(node) {
     h(
       'div',
       { class: 'fx-inspector' },
-      h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-back-btn', 'data-action': 'back', text: '← 返回节点列表' }),
+      h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-back-btn', 'data-action': 'back', text: '关闭' }),
       h(
         'div',
         { class: 'fx-inspector-head' },
@@ -1499,7 +1517,7 @@ function renderEdgeInspector(edge) {
     h(
       'div',
       { class: 'fx-inspector' },
-      h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-back-btn', 'data-action': 'back', text: '← 返回节点列表' }),
+      h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-back-btn', 'data-action': 'back', text: '关闭' }),
       h(
         'div',
         { class: 'fx-inspector-head' },
@@ -1521,7 +1539,7 @@ function renderEdgeInspector(edge) {
         h('dt', { text: 'to' }),
         h('dd', { text: `${nodeDisplayTitle(to || { type: edge.to, title: edge.to })} (${edge.to})` }),
       ),
-      h('div', { class: 'fx-inspector-note', text: '双击连线可删除。拖动已连接的出口到另一个入口，可以替换这条连线。' }),
+      h('div', { class: 'fx-inspector-note', text: '双击线段可删除。悬停出口后点击「＋」可插入一步，拖到其他入口可改接。' }),
       h(
         'div',
         { class: 'fx-inspector-actions' },
@@ -1571,13 +1589,27 @@ function renderSidebar() {
   return renderPaletteSidebar()
 }
 
+function renderEditorPanel() {
+  if (state.draft && !state.paletteOpen && !selectedNode() && !selectedEdge()) return null
+  return h('aside', { class: 'fx-sidebar fx-editor-panel' },
+    h('div', { 'data-sidebar': '', class: 'fx-sidebar-inner' }, renderSidebar()))
+}
+
 function renderSidebarOnly() {
-  const sidebar = rootEl && rootEl.querySelector('[data-sidebar]')
-  if (sidebar) setChildren(sidebar, renderSidebar())
+  const main = rootEl?.querySelector('.fx-main')
+  if (!main || state.history.open) return
+  main.querySelector('.fx-editor-panel')?.remove()
+  const panel = renderEditorPanel()
+  if (panel) main.appendChild(panel)
+  else if (state.fitOnPanelClose) {
+    state.fitOnPanelClose = false
+    fitView()
+  }
 }
 
 function clearSelection() {
-  if (state.selectedNodeId === null && state.selectedEdgeId === null) return
+  if (!state.paletteOpen && state.selectedNodeId === null && state.selectedEdgeId === null) return
+  state.paletteOpen = false
   state.selectedNodeId = null
   state.selectedEdgeId = null
   state.helpNodeId = null
@@ -1623,6 +1655,7 @@ function clearActiveSelection() {
 
 function selectNode(id) {
   if (state.selectedNodeId === id && state.selectedEdgeId === null) return
+  state.paletteOpen = false
   state.selectedNodeId = id
   state.selectedEdgeId = null
   state.helpNodeId = null
@@ -1630,12 +1663,18 @@ function selectNode(id) {
   renderSidebarOnly()
 }
 
-function selectEdge(id) {
+function selectEdge(id, clientX) {
+  state.paletteOpen = false
   state.selectedEdgeId = id
   state.selectedNodeId = null
   state.helpNodeId = null
   updateSelectionClasses()
   renderSidebarOnly()
+  // Keep the hit path under the pointer for the second click of a double-click.
+  const panel = rootEl.querySelector('.fx-editor-panel')
+  if (panel && clientX >= panel.getBoundingClientRect().left - 8) {
+    panel.classList.add('fx-edge-panel-left')
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3522,6 +3561,26 @@ function refreshEditorNodeContext() {
 // Mutations: add/delete/save/run/resume/cancel
 // ---------------------------------------------------------------------------
 
+function insertionPosition(fromId, downstream, anchor) {
+  const source = nodeById(fromId)
+  const left = source.position.x + (source.type.startsWith('trigger.') ? 226 : 264)
+  const right = downstream.position.x
+  if (right < left) return defaultPosition({ x: left + 96, y: anchor.y - 85 })
+
+  // Open one column only after the user chooses a step. Keep existing rows aligned.
+  const gap = 80
+  const shift = Math.max(0, left + 264 + gap * 2 - right)
+  if (shift) {
+    for (const node of state.draft.nodes) {
+      if (node.position.x >= right) node.position.x += shift
+    }
+  }
+  return defaultPosition({
+    x: (left + right + shift - 264) / 2,
+    y: (anchor.y - 85 + downstream.position.y) / 2,
+  })
+}
+
 function defaultPosition(preferred) {
   const canvas = canvasEl()
   const nodes = state.draft?.nodes || []
@@ -3531,10 +3590,10 @@ function defaultPosition(preferred) {
     cx = (canvas.clientWidth / 2 - state.panX) / state.zoom - 132
     cy = (canvas.clientHeight / 2 - state.panY) / state.zoom - 50
   }
-  const cards = [...(worldEl()?.querySelectorAll('.fx-node') || [])].map((card) => ({
-    left: card.offsetLeft, right: card.offsetLeft + card.offsetWidth,
-    top: card.offsetTop, bottom: card.offsetTop + card.offsetHeight,
-  }))
+  const cards = [...(worldEl()?.querySelectorAll('.fx-node') || [])].map((card) => {
+    const { x, y } = nodeById(card.dataset.nodeId).position
+    return { left: x, right: x + card.offsetWidth, top: y, bottom: y + card.offsetHeight }
+  })
   // Find the closest open position without covering existing handles.
   const free = (x, y) => cards.every((card) =>
     x + 300 < card.left || x > card.right + 36 ||
@@ -3570,16 +3629,18 @@ function defaultPosition(preferred) {
   return { x: Math.round(cx), y: Math.round(cy) }
 }
 
-function openNextStep(fromId, fromPort, position) {
+function openNextStep(fromId, fromPort, position, anchor) {
   const from = nodeById(fromId)
   if (!from || state.history.open || rootEl.querySelector('.fx-step-picker')) return
-  if (from.type.startsWith('trigger.') && otherTriggerEntry(fromId)) {
+  const previous = edgeFrom(fromId, fromPort)
+  const sharedEntry = from.type.startsWith('trigger.') && otherTriggerEntry(fromId)
+  if (!previous && sharedEntry) {
     showToast('其他触发器已指定首步骤，请拖线到同一入口。', 'error')
     return
   }
-  const previous = edgeFrom(fromId, fromPort)
+  const heading = previous ? '插入一步' : '选择下一步'
   const branch = { true: '是', false: '否', body: '循环体', done: '完成' }[fromPort] || '出口'
-  const dialog = h('dialog', { class: 'fx-step-picker', 'aria-label': '选择下一步' })
+  const dialog = h('dialog', { class: 'fx-step-picker', 'aria-label': heading })
   const dismiss = () => {
     dialog.close?.()
     dialog.remove()
@@ -3597,13 +3658,15 @@ function openNextStep(fromId, fromPort, position) {
       class: 'fx-step-option', type: 'button', 'data-next-type': entry.type,
       onclick: () => {
         dismiss()
-        addNode(entry.type, { fromId, fromPort, position })
+        addNode(entry.type, { fromId, fromPort, position, anchor })
       },
     },
     renderNodeIcon(entry.type, 'fx-palette-icon'),
     h('div', { class: 'fx-palette-body' },
       h('div', { class: 'fx-palette-title', text: entry.title }),
       originBadge(entry.type, 'fx-palette-origin'),
+      previous && entry.type === 'flow.if' && h('div', { class: 'fx-palette-desc', text: '是、否两路都接回原下游' }),
+      previous && isLoopNodeType(entry.type) && h('div', { class: 'fx-palette-desc', text: '完成后接回原下游，需另接循环体' }),
     ),
     h('span', { class: 'fx-step-type', text: entry.type }),
     ))
@@ -3617,14 +3680,16 @@ function openNextStep(fromId, fromPort, position) {
   })
   dialog.append(
     h('div', { class: 'fx-side-title-row' },
-      h('h2', { class: 'fx-side-title', text: '选择下一步' }),
+      h('h2', { class: 'fx-side-title', text: heading }),
       h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm', type: 'button', text: '取消', onclick: dismiss }),
     ),
     h('div', { class: 'fx-step-source', text: `${nodeDisplayTitle(from)} · ${branch}` }),
   )
   if (previous) {
-    dialog.append(h('div', { class: 'fx-step-warning',
-      text: `将替换通往「${nodeDisplayTitle(nodeById(previous.to))}」的连线，保留原节点。` }))
+    const downstream = nodeDisplayTitle(nodeById(previous.to))
+    dialog.append(h('div', { class: 'fx-step-notice',
+      text: sharedEntry ? `所有已连接的触发器将经过新步骤，再进入「${downstream}」。`
+        : `新步骤会自动接回「${downstream}」。` }))
   }
   dialog.append(search, list)
   renderChoices()
@@ -3666,18 +3731,40 @@ function addNode(type, next) {
     description: info.description || '',
     config,
   }
-  if (next) {
+  const previous = next && edgeFrom(next.fromId, next.fromPort)
+  const downstream = previous && nodeById(previous.to)
+  const sharedEntry = downstream && nodeById(next.fromId)?.type.startsWith('trigger.')
+  if (next && !sharedEntry) {
     const problem = validateNewEdge(next.fromId, node, next.fromPort)
     if (problem) return showToast(problem, 'error')
   }
-  node.position = defaultPosition(next?.position)
+  node.position = downstream && next.anchor
+    ? insertionPosition(next.fromId, downstream, next.anchor)
+    : defaultPosition(next?.position)
+  if (next) {
+    state.fitPending = true
+    state.fitOnPanelClose = true
+  }
   state.draft.nodes.push(node)
-  if (next) connectOutput(next.fromId, node.id, next.fromPort)
+  if (sharedEntry) {
+    // All connected triggers must still agree on the entry. Keep step back-edges intact.
+    for (const edge of state.draft.edges) {
+      if (nodeById(edge.from)?.type.startsWith('trigger.')) edge.to = node.id
+    }
+  } else if (next) {
+    connectOutput(next.fromId, node.id, next.fromPort)
+  }
+  if (downstream) {
+    const ports = type === 'flow.if' ? ['true', 'false'] : isLoopNodeType(type) ? ['done'] : [undefined]
+    for (const port of ports) connectOutput(node.id, downstream.id, port)
+  }
+  state.paletteOpen = false
   state.selectedNodeId = node.id
   state.selectedEdgeId = null
   state.helpNodeId = null
   state.dirty = true
   renderEditor()
+  if (downstream && isLoopNodeType(type)) showToast('已接回原下游，请连接循环体后再保存。')
   if (!next) showToast(`已添加「${node.title}」，可拖右侧端口连接下一步`)
 }
 
@@ -3768,6 +3855,7 @@ function createEdge(fromId, toId, fromPort) {
   }
   if (edgeFrom(fromId, fromPort)?.to === toId) return true
   const edge = connectOutput(fromId, toId, fromPort)
+  state.paletteOpen = false
   state.selectedEdgeId = edge.id
   state.selectedNodeId = null
   state.helpNodeId = null
@@ -4119,7 +4207,7 @@ function onPointerDown(event) {
   const edgeEl = target.closest('[data-edge-id]')
   if (edgeEl) {
     event.preventDefault()
-    selectEdge(edgeEl.dataset.edgeId)
+    selectEdge(edgeEl.dataset.edgeId, event.clientX)
     return
   }
   const nodeEl = target.closest('.fx-node')
@@ -4127,7 +4215,6 @@ function onPointerDown(event) {
     const node = state.draft.nodes.find((item) => item.id === nodeEl.dataset.nodeId)
     if (!node) return
     event.preventDefault()
-    selectNode(node.id)
     dragState = {
       kind: 'node',
       node,
@@ -4192,6 +4279,7 @@ function onPointerMove(event) {
     const dx = event.clientX - dragState.startX
     const dy = event.clientY - dragState.startY
     if (!dragState.moved && Math.abs(dx) + Math.abs(dy) > 2) dragState.moved = true
+    if (!state.history.open && dragState.moved) state.fitOnPanelClose = false
     state.panX = dragState.panX + dx
     state.panY = dragState.panY + dy
     applyTransform()
@@ -4211,6 +4299,9 @@ function onPointerUp(event) {
     if (current.moved) {
       state.dirty = true
       updateDirtyIndicator()
+    } else if (event.type === 'pointerup') {
+      selectNode(current.node.id)
+      revealSelectedNode()
     }
   } else if (current.kind === 'pan') {
     if (state.canvasEl) state.canvasEl.classList.remove('panning')
@@ -4406,11 +4497,18 @@ async function onClick(event) {
     const card = actionEl.closest('.fx-node')
     const fromPort = actionEl.dataset.fromPort
     const anchor = edgePortAnchor(card, fromPort ? `out:${fromPort}` : 'out')
-    openNextStep(card.dataset.nodeId, fromPort, { x: anchor.x + 96, y: anchor.y - 85 })
+    openNextStep(card.dataset.nodeId, fromPort, { x: anchor.x + 96, y: anchor.y - 85 }, anchor)
   } else if (action === 'add-node') {
     addNode(actionEl.dataset.type)
   } else if (action === 'add-node-focus') {
-    clearSelection()
+    if (state.paletteOpen) return clearSelection()
+    state.selectedNodeId = null
+    state.selectedEdgeId = null
+    state.helpNodeId = null
+    state.paletteOpen = true
+    state.paletteQuery = ''
+    updateSelectionClasses()
+    renderSidebarOnly()
     const search = rootEl.querySelector('[data-palette-search]')
     if (search) search.focus()
   } else if (action === 'toggle-help') {
@@ -4453,6 +4551,13 @@ async function onClick(event) {
 // View lifecycle
 // ---------------------------------------------------------------------------
 
+function onEditorKeyDown(event) {
+  if (event.key !== 'Escape' || event.isComposing || state.history.open ||
+    !rootEl?.isConnected || rootEl.querySelector('dialog[open]')) return
+  if (connectState) clearConnection()
+  else clearSelection()
+}
+
 function createView() {
   if (rootEl) return rootEl
   rootEl = h('div', { class: 'fx-editor' })
@@ -4464,6 +4569,7 @@ function createView() {
   rootEl.addEventListener('input', onInput)
   rootEl.addEventListener('change', onChange)
   rootEl.addEventListener('wheel', onWheel, { passive: false })
+  window.addEventListener('keydown', onEditorKeyDown)
   window.addEventListener('pointermove', onPointerMove)
   window.addEventListener('pointerup', onPointerUp)
   window.addEventListener('pointercancel', onPointerUp)
@@ -4500,6 +4606,7 @@ export function apply(ctx) {
       rootEl.removeEventListener('wheel', onWheel)
       rootEl.replaceChildren()
     }
+    window.removeEventListener('keydown', onEditorKeyDown)
     window.removeEventListener('pointermove', onPointerMove)
     window.removeEventListener('pointerup', onPointerUp)
     window.removeEventListener('pointercancel', onPointerUp)

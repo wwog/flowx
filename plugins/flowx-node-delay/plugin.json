@@ -1,0 +1,7 @@
+{
+  "name": "flowx-node-delay",
+  "version": "0.1.0",
+  "description": "系统节点：delay（延迟）",
+  "entry": "./src/index.ts",
+  "types": "./src/types.d.ts"
+}

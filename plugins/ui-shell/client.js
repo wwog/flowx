@@ -121,7 +121,7 @@ button { cursor: pointer; }
 .fx-btn-danger:hover { background: #2b191b; border-color: #7d3e3e; }
 .fx-btn-sm { padding: 6px 10px; font-size: 11.5px; border-radius: 8px; }
 
-.fx-main { flex: 1; min-height: 0; display: flex; min-width: 0; }
+.fx-main { position: relative; flex: 1; min-height: 0; display: flex; min-width: 0; }
 .fx-canvas-wrap { position: relative; flex: 1; min-width: 0; min-height: 0; background: var(--fx-canvas); overflow: hidden; }
 .fx-canvas {
   position: absolute; inset: 0; overflow: hidden; cursor: grab;
@@ -217,10 +217,14 @@ button { cursor: pointer; }
 .fx-next-step.connected {
   --step-offset: -22px;
   transform: scale(var(--port-scale, 1)) translate(2px, var(--step-offset));
-  opacity: .65;
+  opacity: 0; pointer-events: none;
 }
 .fx-next-step:is([data-from-port="false"], [data-from-port="done"]).connected { --step-offset: 22px; }
-.fx-node:hover .fx-next-step, .fx-next-step:focus-visible { opacity: 1; }
+.fx-port.out:hover + .fx-next-step.connected,
+.fx-next-step.connected:is(:hover, :focus-visible) { opacity: 1; pointer-events: auto; }
+.fx-next-step.connected::before {
+  content: ''; position: absolute; inset: -5px; border-radius: 50%;
+}
 .fx-next-step:hover, .fx-next-step:focus-visible { background: #7351c6; color: white; }
 .fx-editor.is-connecting .fx-next-step { visibility: hidden; }
 .fx-step-picker {
@@ -232,7 +236,7 @@ button { cursor: pointer; }
 .fx-step-picker::backdrop { background: #06060a90; }
 .fx-step-picker .fx-side-title-row { justify-content: space-between; }
 .fx-step-source { color: #cabdff; font-size: 13px; overflow-wrap: anywhere; }
-.fx-step-warning { padding: 9px 12px; background: #443922; color: #f0b65e; border-radius: 8px; font-size: 12px; }
+.fx-step-notice { padding: 9px 12px; background: #302a42; color: #d4caff; border-radius: 8px; font-size: 12px; }
 .fx-step-options { overflow: auto; min-height: 0; }
 .fx-step-option {
   display: flex; width: 100%; align-items: center; gap: 12px; text-align: left;
@@ -332,6 +336,12 @@ button { cursor: pointer; }
   width: 432px; flex: 0 0 432px; min-height: 0; background: #111216; border-left: 1px solid #20222a;
   display: flex; flex-direction: column; min-width: 0;
 }
+.fx-edge-panel-left {
+  position: absolute; inset: 0 auto 0 0; z-index: 25; max-width: 48%;
+  border-left: none; border-right: 1px solid #20222a;
+}
+.fx-editor-panel .fx-sidebar-inner { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.fx-panel-close { margin-left: auto; }
 .fx-side-head { padding: 22px 22px 14px; flex: 0 0 auto; }
 .fx-side-title-row { display: flex; align-items: baseline; gap: 8px; }
 .fx-side-title { font-size: 15px; font-weight: 700; color: #f0f1f5; margin: 0; letter-spacing: .01em; }
