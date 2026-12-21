@@ -24,7 +24,7 @@ const PLUGIN_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 type PluginManifest = ReturnType<typeof readPluginManifest>
 
-export type PluginSource = 'system' | 'installed'
+export type PluginSource = 'system' | 'external' | 'installed'
 
 export interface PluginInfo {
   name: string
@@ -46,6 +46,8 @@ export interface PluginManagerConfig {
   dataDir?: string
   /** Directories that ship with the host (never modified by installation). */
   systemPluginDirs?: string[]
+  /** Directories loaded in place as external plugins (never modified by installation). */
+  externalPluginDirs?: string[]
   /** Where installed plugins are copied; defaults to <dataDir>/plugins. */
   installedPluginsDir?: string
   enabledPlugins?: string[]
@@ -232,9 +234,11 @@ export class PluginManager {
   readonly installedDir: string
   private readonly dataDir: string
   private readonly systemDirs: string[]
+  private readonly externalDirs: string[]
   private readonly enabled: Set<string> | null
   private readonly active: Set<string>
   private systemManifestsCache: PluginManifest[] | undefined
+  private externalManifestsCache: PluginManifest[] | undefined
 
   constructor(config: PluginManagerConfig) {
     if (typeof config.dataDir !== 'string' || config.dataDir.length === 0) {
@@ -243,6 +247,7 @@ export class PluginManager {
     this.dataDir = resolve(config.dataDir)
     this.installedDir = resolve(config.installedPluginsDir ?? join(this.dataDir, 'plugins'))
     this.systemDirs = (config.systemPluginDirs ?? []).map((dir) => resolve(dir))
+    this.externalDirs = (config.externalPluginDirs ?? []).map((dir) => resolve(dir))
     this.enabled = config.enabledPlugins === undefined ? null : new Set(config.enabledPlugins)
     this.active = new Set(config.activePlugins ?? [])
     mkdirSync(this.installedDir, { recursive: true })
@@ -258,6 +263,14 @@ export class PluginManager {
   private installedManifests(): PluginManifest[] {
     if (!existsSync(this.installedDir)) return []
     return discoverPlugins([this.installedDir])
+  }
+
+  private externalManifests(): PluginManifest[] {
+    if (this.externalDirs.length === 0) return []
+    if (!this.externalManifestsCache) {
+      this.externalManifestsCache = discoverPlugins(this.externalDirs)
+    }
+    return this.externalManifestsCache
   }
 
   private describe(manifest: PluginManifest, source: PluginSource): PluginInfo {
@@ -285,6 +298,7 @@ export class PluginManager {
   list(): { plugins: PluginInfo[]; installedDir: string } {
     const plugins = [
       ...this.systemManifests().map((manifest) => this.describe(manifest, 'system')),
+      ...this.externalManifests().map((manifest) => this.describe(manifest, 'external')),
       ...this.installedManifests().map((manifest) => this.describe(manifest, 'installed')),
     ]
     return { plugins, installedDir: this.installedDir }
@@ -292,11 +306,15 @@ export class PluginManager {
 
   private finalizeStagedPlugin(stagingRoot: string, stagedDir: string): InstallResult {
     const manifest = validateStagedPlugin(stagedDir)
-    if (this.systemManifests().some((item) => item.name === manifest.name)) {
+    if (
+      [...this.systemManifests(), ...this.externalManifests()].some(
+        (item) => item.name === manifest.name,
+      )
+    ) {
       throw new HttpError(
         409,
         'PLUGIN_CONFLICT',
-        `plugin "${manifest.name}" is already provided by the system plugin directories`,
+        `plugin "${manifest.name}" is already provided by a configured plugin directory`,
       )
     }
     const target = join(this.installedDir, manifest.name)

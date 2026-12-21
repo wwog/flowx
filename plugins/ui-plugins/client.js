@@ -63,6 +63,7 @@ const CSS = `
 .fx-plugin-hot.restart { border-color: #4c3d2c; color: #d1ad75; }
 .fx-plugin-source { margin-left: auto; font-size: 9.5px; color: #858c9c; }
 .fx-plugin-source.system { color: #9fb0d7; }
+.fx-plugin-source.external { color: #c0a2ff; }
 .fx-plugin-source.installed { color: #d4b170; }
 .fx-plugin-dir { color: #5f6676; font-family: var(--fx-mono, monospace); font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-plugin-empty { padding: 18px; border: 1px dashed #2b2f3a; border-radius: 12px; color: #747b8c; font-size: 11.5px; text-align: center; }
@@ -149,6 +150,12 @@ const state = {
 
 let rootEl = null
 
+function sourceLabel(source) {
+  if (source === 'system') return '系统'
+  if (source === 'external') return '外部'
+  return '数据目录'
+}
+
 function renderPluginCard(plugin) {
   const status = plugin.active
     ? ['running', '运行中']
@@ -188,7 +195,8 @@ function renderPluginCard(plugin) {
       }),
       h('span', {
         class: `fx-plugin-source ${plugin.source}`,
-        text: plugin.source === 'system' ? '系统' : '数据目录',
+        'data-plugin-source': plugin.source,
+        text: sourceLabel(plugin.source),
       }),
     ),
     h('div', { class: 'fx-plugin-dir', title: plugin.dir, text: plugin.dir }),
@@ -313,6 +321,7 @@ function renderInstallCards() {
 function render() {
   if (!rootEl) return
   const system = state.plugins.filter((plugin) => plugin.source === 'system')
+  const external = state.plugins.filter((plugin) => plugin.source === 'external')
   const installed = state.plugins.filter((plugin) => plugin.source === 'installed')
   const notice = state.notice
     ? h('div', { class: `fx-plugin-notice ${state.notice.kind || ''}`, text: state.notice.message })
@@ -328,7 +337,7 @@ function render() {
         h('div', { class: 'fx-plugin-eyebrow', text: 'EXTENSIONS' }),
         h('h1', { text: '插件' }),
         h('p', {
-          text: '系统插件随 flowx 发行；自行安装的插件会同步到数据目录的 plugins 文件夹。仅含 client 入口的视图插件支持热重载，含 host 入口的插件需要重启 flowx 后生效。',
+          text: '系统插件随 flowx 发行；外部插件来自配置的 externalPluginDirs，原地加载；自行安装的插件会复制到数据目录的 plugins 文件夹。仅含 client 入口的视图插件支持热重载，含 host 入口的插件需要重启 flowx 后生效。',
         }),
       ),
       h(
@@ -336,7 +345,7 @@ function render() {
         { class: 'fx-plugin-hero-actions' },
         h('span', {
           class: 'fx-plugin-count',
-          text: `系统 ${system.length} · 数据目录 ${installed.length}`,
+          text: `系统 ${system.length} · 外部 ${external.length} · 数据目录 ${installed.length}`,
         }),
         h('button', {
           class: 'fx-btn fx-btn-ghost fx-btn-sm',
@@ -384,6 +393,21 @@ function render() {
         : h('div', { class: 'fx-plugin-empty', text: '没有找到系统插件。' }),
     ),
   )
+  if (external.length > 0) {
+    content.push(
+      h(
+        'section',
+        { class: 'fx-plugin-section' },
+        h(
+          'div',
+          { class: 'fx-plugin-section-head' },
+          h('h2', { text: '外部插件' }),
+          h('span', { text: String(external.length) }),
+        ),
+        h('div', { class: 'fx-plugin-grid' }, external.map((plugin) => renderPluginCard(plugin))),
+      ),
+    )
+  }
   content.push(
     h(
       'section',

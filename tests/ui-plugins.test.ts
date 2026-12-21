@@ -190,6 +190,19 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const originalFetch = globalThis.fetch
   let active = false
+  const externalPlugin = {
+    name: 'external-demo',
+    version: '0.1.0',
+    description: 'configured external plugin',
+    source: 'external',
+    dir: '/external/external-demo',
+    active: true,
+    enabled: true,
+    hasHostEntry: false,
+    hasClient: true,
+    hasTypes: false,
+    hotReloadable: true,
+  }
   const plugin = () => ({
     name: 'demo-hot',
     version: '0.1.0',
@@ -206,7 +219,10 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = String(input)
     if (url === '/api/plugins' && (!init?.method || init.method === 'GET')) {
-      return jsonResponse({ plugins: [plugin()], installedDir: '/tmp/flowx-data/plugins' })
+      return jsonResponse({
+        plugins: [externalPlugin, plugin()],
+        installedDir: '/tmp/flowx-data/plugins',
+      })
     }
     if (url === '/api/plugins/install/local' && init?.method === 'POST') {
       active = true
@@ -251,6 +267,12 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
       ?.getAttribute('data-plugin-hot'),
     'true',
   )
+  assert.equal(
+    document.querySelector('[data-plugin-name="external-demo"] [data-plugin-source]')?.textContent,
+    '外部',
+  )
+  assert.ok(document.querySelector('[data-plugin-name="external-demo"] .fx-plugin-source.external'))
+  assert.match(document.querySelector('.fx-plugin-count')?.textContent ?? '', /外部 1/)
 
   const page = document.querySelector('.fx-plugins-page')!
   const pathInput = page.querySelector('[data-plugin-path]') as HTMLInputElement

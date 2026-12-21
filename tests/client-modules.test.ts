@@ -120,10 +120,7 @@ test('the shared React vendor exports React, React DOM, and JSX runtime from one
 })
 
 test('a client-only plugin installs hot, appears in the boot manifest, and edits push revisions over SSE', async (t) => {
-  const host = await startExampleHost({
-    enabledPlugins: null,
-    pluginDirs: [join(process.cwd(), 'examples', 'external-plugins')],
-  })
+  const host = await startExampleHost({ enabledPlugins: null })
   let sse: Awaited<ReturnType<typeof openSse>> | undefined
   t.after(async () => {
     await sse?.close()
@@ -131,20 +128,17 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   })
 
   const initial = (await (await host.url('/api/plugins')).json()) as {
-    plugins: Array<{ name: string; hotReloadable: boolean }>
+    plugins: Array<{ name: string; source: string; hotReloadable: boolean }>
   }
   assert.equal(initial.plugins.find((plugin) => plugin.name === 'ui-shell')?.hotReloadable, true)
+  assert.equal(initial.plugins.find((plugin) => plugin.name === 'ui-shell')?.source, 'system')
   assert.equal(initial.plugins.find((plugin) => plugin.name === 'flowx-api')?.hotReloadable, false)
-  assert.equal(
-    initial.plugins.find((plugin) => plugin.name === 'flowx-nav-test')?.hotReloadable,
-    true,
-  )
+  assert.equal(initial.plugins.some((plugin) => plugin.name === 'flowx-nav-test'), false)
 
   const html = await (await host.url('/')).text()
   assert.match(html, /<script type="importmap">/)
   assert.match(html, /"events":"\/flowx\/client-events"/)
   assert.match(html, /\/flowx\/client\/ui-shell\.js\?rev=/)
-  assert.match(html, /\/flowx\/client\/flowx-nav-test\.js\?rev=/)
   const vendor = await host.url('/flowx/vendor/react.js')
   assert.equal(vendor.status, 200)
   assert.match(vendor.headers.get('content-type') ?? '', /javascript/)
@@ -177,10 +171,11 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   const installed = (await installResponse.json()) as {
     restartRequired: boolean
     hotReloaded: boolean
-    plugin: { name: string; active: boolean; hotReloadable: boolean }
+    plugin: { name: string; source: string; active: boolean; hotReloadable: boolean }
   }
   assert.equal(installed.restartRequired, false)
   assert.equal(installed.hotReloaded, true)
+  assert.equal(installed.plugin.source, 'installed')
   assert.equal(installed.plugin.active, true)
   assert.equal(installed.plugin.hotReloadable, true)
 
@@ -226,4 +221,25 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   ) as { url: string; rev: string }
   assert.notEqual(second.rev, first.rev)
   assert.match(second.url, new RegExp(`\\?rev=${second.rev}$`))
+
+  // The external example is not auto-loaded; installing its folder is what
+  // makes it appear (and, being client-only, it is hot-loaded immediately).
+  const exampleInstall = await host.url('/api/plugins/install/local', {
+    method: 'POST',
+    body: { path: join(process.cwd(), 'examples', 'external-plugins', 'flowx-nav-test') },
+  })
+  assert.equal(exampleInstall.status, 200, await exampleInstall.clone().text())
+  const example = (await exampleInstall.json()) as {
+    restartRequired: boolean
+    hotReloaded: boolean
+    plugin: { name: string; source: string; active: boolean; hotReloadable: boolean }
+  }
+  assert.equal(example.restartRequired, false)
+  assert.equal(example.hotReloaded, true)
+  assert.equal(example.plugin.name, 'flowx-nav-test')
+  assert.equal(example.plugin.source, 'installed')
+  assert.equal(example.plugin.active, true)
+  assert.equal(example.plugin.hotReloadable, true)
+  const afterExample = await (await host.url('/')).text()
+  assert.match(afterExample, /\/flowx\/client\/flowx-nav-test\.js\?rev=/)
 })

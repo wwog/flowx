@@ -6,6 +6,8 @@ export interface HostConfigFile {
   dataDir?: string
   workflowsDir?: string
   pluginDirs?: string[]
+  /** Plugin folders loaded in place as external plugins (not copied). */
+  externalPluginDirs?: string[]
   enabledPlugins?: string[]
   plugins?: Record<string, unknown>
   listen?: {
@@ -21,6 +23,7 @@ export interface ResolvedHostConfig {
   dataDir: string
   workflowsDir: string
   pluginDirs: string[]
+  externalPluginDirs: string[]
   enabledPlugins?: string[]
   pluginConfigs: Record<string, unknown>
   listen: { host: string; port: number }
@@ -78,6 +81,9 @@ export function loadHostConfig(configPath?: string): ResolvedHostConfig {
   if (file.pluginDirs !== undefined && !isStringArray(file.pluginDirs)) {
     throw new Error('flowx config: pluginDirs must be an array of strings')
   }
+  if (file.externalPluginDirs !== undefined && !isStringArray(file.externalPluginDirs)) {
+    throw new Error('flowx config: externalPluginDirs must be an array of strings')
+  }
   if (file.enabledPlugins !== undefined && !isStringArray(file.enabledPlugins)) {
     throw new Error('flowx config: enabledPlugins must be an array of strings')
   }
@@ -107,6 +113,9 @@ export function loadHostConfig(configPath?: string): ResolvedHostConfig {
   const pluginDirs = (file.pluginDirs ?? ['plugins']).map((dir) =>
     expandPath(configDir, dir),
   )
+  const externalPluginDirs = (file.externalPluginDirs ?? []).map((dir) =>
+    expandPath(configDir, dir),
+  )
   if (!existsSync(workflowsDir)) {
     throw new Error(`workflows directory does not exist: ${workflowsDir}`)
   }
@@ -116,6 +125,7 @@ export function loadHostConfig(configPath?: string): ResolvedHostConfig {
     dataDir,
     workflowsDir,
     pluginDirs,
+    externalPluginDirs,
     enabledPlugins: file.enabledPlugins,
     pluginConfigs: file.plugins ?? {},
     listen: { host, port },

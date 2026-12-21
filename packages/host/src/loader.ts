@@ -209,6 +209,7 @@ export function resolvePluginConfig(
         ...base,
         dataDir: host.dataDir,
         systemPluginDirs: [...host.pluginDirs],
+        externalPluginDirs: [...host.externalPluginDirs],
         installedPluginsDir: join(host.dataDir, 'plugins'),
         enabledPlugins: host.enabledPlugins,
         activePlugins: [...activePlugins],

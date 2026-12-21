@@ -43,15 +43,15 @@ http://127.0.0.1:8787/?flowx_token=...
 3. 点 **手动运行**：系统节点 `bash` 会执行 `curl` 请求 `wttr.in`；运行面板显示 bash 结果 `{ command, exitCode, signal, stdout, stderr, ok, durationMs }`，`stdout` 是一行天气文本（例如 `Chengdu: 🌦️  +5°C`）。手动运行记录的 `trigger.type` 是 `manual`，**跳过 `trigger.schedule` 节点**。
 4. 定时触发：成都天气的 `trigger.schedule` 默认 `* * * * *`（Asia/Shanghai 时区，每分钟一次）。保持 host 运行，最多等一分钟，运行列表会多一条 `trigger` 为 `{"type":"schedule",...}` 的 run，输出同样在 `stdout` 里。想更快可以在画布里点 `定时触发` 节点把 cron 改成 `* * * * * *`（6 段含秒）并保存。
 5. 顶栏选择 **Bash · 条件 · 循环**（`official-demo`）：画布上是 `手动触发 → 循环 3 次`，循环体的 `打印轮次` 会连回循环节点；循环完成后走 **检查循环次数**（`flow.if` 的「是」分支到「循环完成」，「否」分支到「次数异常」）。点手动运行，运行面板输出 `echo "循环完成，共 3 轮"` 的 bash 结果；步骤日志里能看到 3 次 bash、一次 flow.if 和最后的 bash。这就是系统节点 `bash` / `flow.if` / `flow.loop` 的端到端示例。运行完成后点 **运行历史 / 历史画板**：全览里 `打印轮次` 显示 3 次执行和 3/3 轮，`次数异常` 保持“未执行”；播放时只按 journal 的顺序逐步点亮节点，选中步骤可看实际 command、输出和上一步（例如第 2 次执行的上一步是第 1 次执行）。
-6. 左侧导航点 **插件**：可以看到系统插件（`pluginDirs`）和数据目录插件（`<dataDir>/plugins`）及其运行中 / 待重启 / 未启用状态，以及每个插件是「热重载」还是「需重启」。可以从 **本地文件夹**（浏览器目录选择，或 host 本机路径）或 **Git 仓库** 安装：安装会校验 `plugin.json` 及入口文件，复制到数据目录下的 `plugins/<name>`。只有 `client` 入口的视图插件在当前启用名单允许时会立即热加载（返回 `hotReloaded: true`、`restartRequired: false`），无需重启；含 host 入口或不在启用名单里的插件提示重启 `flowx` 后生效（配置了 `enabledPlugins` 时还要把插件名加入名单）。安装不会运行 `npm install` 或构建脚本。
-7. 左侧导航点 **导航测试**：这是 `examples/external-plugins/flowx-nav-test` 的外部视图插件（通过根配置的额外 `pluginDirs` 目录加载，不在 `plugins/` 系统插件目录里），使用共享 React 渲染测试页。修改它的 `client.js` 保存后，已打开的页面会自动替换这个插件（导航项和页面内容更新），不需要刷新页面或重启 host；在插件页安装/重装一个只含 client 入口的插件也会立即生效。宿主侧插件不热重载，插件页会显示「需重启」。
+6. 左侧导航点 **插件**：可以看到系统插件（`pluginDirs`）、外部插件（`externalPluginDirs`，来源标为「外部」）和数据目录插件（`<dataDir>/plugins`，来源标为「数据目录」）及其运行中 / 待重启 / 未启用状态，以及每个插件是「热重载」还是「需重启」。可以从 **本地文件夹**（浏览器目录选择，或 host 本机路径）或 **Git 仓库** 安装：安装会校验 `plugin.json` 及入口文件，复制到数据目录下的 `plugins/<name>`。只有 `client` 入口的视图插件在当前启用名单允许时会立即热加载（返回 `hotReloaded: true`、`restartRequired: false`），无需重启；含 host 入口或不在启用名单里的插件提示重启 `flowx` 后生效（配置了 `enabledPlugins` 时还要把插件名加入名单）。安装不会运行 `npm install` 或构建脚本。
+7. **自己安装外部测试插件**：左侧导航点 **插件** →「从本地文件夹安装」的 host 本机路径填 `examples/external-plugins/flowx-nav-test`（或绝对路径）→ 点 **安装路径**。它默认不加载，也不是系统插件；安装后会被复制到 `<dataDir>/plugins/flowx-nav-test`，因为只有 `client` 入口且当前启用，会立即热加载，左侧出现 **导航测试**。插件页把它列在「数据目录插件」，来源显示「数据目录」。验证热重载可以编辑安装后的 `.flowx/data/plugins/flowx-nav-test/client.js` 保存，或修改示例源码后重新安装一次。若想原地加载示例目录，可在配置中设置 `externalPluginDirs: ["examples/external-plugins"]` 并重启 host（来源会显示「外部」）；默认配置故意不包含它。
 8. `workflow.call` 节点用于工作流调用工作流；被调用工作流直接 start（`trigger.type = "workflow"`），同样**跳过它自己的触发器**。参见 [tests/workflow-call.test.ts](tests/workflow-call.test.ts)。
 9. 命令行测试：`pnpm test`、`pnpm typecheck`。API 级别可直接 `curl`（例如 `curl -H "Authorization: Bearer <token>" http://127.0.0.1:8787/api/workflows`）。
 
 示例工作流在 [examples/basic/workflows](examples/basic/workflows)（`hello`、`confirm-demo`、`bugfix-demo`、`chengdu-weather`、`official-demo`），全部只使用系统节点或纯 TS。`examples/basic/plugins/` 示例节点插件已删除；系统节点插件在 `plugins/flowx-node-bash`、`plugins/flowx-node-flow`、`plugins/flowx-node-human` 和 `plugins/flowx-workflow-call`，实现分别在 `packages/node-*` 和 `packages/workflow-call`。示例数据写到 `.flowx/data`，删掉即可重置。
 
 ```bash
-pnpm test        # node:test，108 个集成/单元测试
+pnpm test        # node:test，109 个集成/单元测试
 pnpm typecheck   # tsc --noEmit
 pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生成物已提交）
 ```
@@ -77,12 +77,12 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 | `packages/client-kernel` | 浏览器 ESM 内核：service/inject、effect、slot registry（含 `{node, dispose}` 视图清理）、启动清单加载、按 revision 的客户端热重载与依赖级联（inject 服务提供方 / slot 定义方） |
 | `packages/client-modules` | `flowx-client-modules` 插件：客户端启动清单（内容 hash revision）、bundle 路由、`/flowx/client-events` SSE、热安装 `upsert/remove`、共享 React vendor `/flowx/vendor/react.js` 与 HTML import map |
 | `packages/host` | 配置读取、插件文件夹发现（含 `<dataDir>/plugins` 自动发现）与 `plugin.json` 校验、服务注入、`startHost()` 启动入口、CLI |
-| `packages/plugin-manager` | `flowx-plugins` 插件：`/api/plugins` 目录与安装 API；系统/数据目录插件列表、本地路径/文件夹上传/Git 克隆安装、清单校验、冲突检测、安装到 `<dataDir>/plugins` |
+| `packages/plugin-manager` | `flowx-plugins` 插件：`/api/plugins` 目录与安装 API；系统/外部/数据目录插件列表与来源标记、本地路径/文件夹上传/Git 克隆安装、清单校验、冲突检测、安装到 `<dataDir>/plugins` |
 | `plugins/flowx-*` | 系统插件的标准文件夹包装（nodes、definitions、runtime、run-store-sqlite、server、client-modules、api、blobs、triggers、auth、schedule、workflow-call、node-bash、node-flow、node-human、plugins） |
 | `plugins/trigger-webhook` | 把 webhook POST 转成 `workflows.start` / `resume` 的触发器插件 |
 | `plugins/ui-shell` / `ui-workbench` | 第一方客户端插件：深色外壳/slot 与左侧导航（工作流 / 插件，及 `ctx.shell.registerPage` 动态导航页），以及节点画布工作台（画布、节点面板与 `[built-in]`/插件来源标识、多端口分支/循环连线、模板/JSON 属性编辑、缩放平移、手动运行、运行日志、SSE + 轮询兜底）；运行历史复用画布做全览、节点上下文、按步骤播放和数据流动画 |
 | `plugins/ui-plugins` | 第一方插件页面：系统/数据目录插件列表与状态（热重载 / 需重启）、本地文件夹选择/本机路径安装、Git 仓库安装 |
-| `examples/external-plugins/flowx-nav-test` | 外部视图插件示例：向左侧导航注册「导航测试」页，使用共享 React 渲染，并可通过修改 `client.js` 验证热重载 |
+| `examples/external-plugins/flowx-nav-test` | 外部视图插件示例（默认不加载，由你从插件页安装）：向左侧导航注册「导航测试」页，使用共享 React 渲染，并可通过修改 `client.js` 验证热重载 |
 | `scripts/build-react-vendor.ts` | 把 React、React DOM 和 JSX runtime 打包成一个共享浏览器 ESM（`packages/client-modules/vendor/react.js`） |
 | `examples/basic` | 5 个示例工作流（含 `official-demo`），全部使用系统节点或纯 TS，由根 `flowx.config.json` 加载；没有示例节点插件 |
 
@@ -99,7 +99,7 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 - **SSE**：`GET /api/events` 先用 `event: hello` 握手，之后每个 `flowx/run-event` 发一条精简的 `event: run-event`（runId、seq、type、ts、callIndex、node）；连接有 15s 心跳，不保存 Last-Event-ID 回放，重连后客户端自己拉快照。工作台已用 EventSource，并保留 1.5s 轮询兜底。
 - **触发器**：`flowx-triggers` 提供描述注册表；`trigger-webhook` 按配置注册可选的 public webhook 路由（`secret` / `secretEnv` 校验，`x-flowx-secret` 请求头或 `flowx_secret` 查询参数），只调用 `ctx.workflows.start` / `resume`，不实现外部事件去重。
 - **图形工作流与触发器语义**：`defineGraphWorkflow` 把图定义成正常 workflow；`trigger.*` 节点只声明入口，不进入步骤链。`flow.if` 按配置的 `left/operator/right` 计算 `{ result: boolean }` 并走 `true`/`false` 边；`flow.loop` 只负责**按次数循环**：`count` 可填数字或 `{{node.path}}` 变量模板（解析后为非负整数，默认 1），重复 `body` 边后再走 `done`；`flow.foreach` 只负责**数组迭代**：`items` 可填 JSON 数组或 `{{node.path}}` 模板，对每个元素执行一次 `body` 边，再走 `done`。两者的 body 路径最后都要连回本节点，body 内可用 `{{loop.index}}` / `{{loop.results}}`（迭代另有 `{{loop.item}}`），完成后可用 `{{循环节点id.count}}`、`{{循环节点id.results}}`。`flowx-schedule` 按 `trigger.schedule.config.cron` 定时 `start`；手动 `POST /api/runs` 记录 `trigger.type = "manual"`、`workflow.call` 子流程记录 `trigger.type = "workflow"`，两者都不经过触发器。运行事件里带 `trigger`，`RunView` 也暴露 `trigger`。`workflow.call` 用父 run 的稳定 `idempotencyKey` 派生确定性子 run id，并在崩溃恢复时重新接上同一个子 run；父 run 取消会取消等待中的子 run。图形解释器给每次节点调用附带 `{ graph: { nodeId, loops } }` 元数据（不参与 inputHash 与重放比较），写入该调用的所有 `step/*` 事件；`loops` 是外层到内层的 `{ nodeId, kind, index, total }` 帧，供运行历史把 step 映射回画布节点和循环轮次。
-- **插件安装、热加载与热重载**：系统插件来自配置的 `pluginDirs`，宿主不会修改它们；`<dataDir>/plugins` 是用户插件目录，宿主启动时自动扫描（`discoverPlugins` 同时扫描系统目录和该目录）。`flowx-plugins` 提供 `GET /api/plugins`、`POST /api/plugins/install/local` 和 `POST /api/plugins/install/git`：安装先复制/上传/克隆到临时目录，校验 `plugin.json` 的名称格式、入口文件位于插件目录内且存在，并拒绝覆盖同名系统插件；通过后替换到 `<dataDir>/plugins/<name>`。安装不执行 `npm install` / 构建脚本，Git 仓库根目录或唯一一级子目录必须有 `plugin.json`，浏览器文件夹上传上限 16 MB。`PluginInfo.hotReloadable` 标记只有 `client` 入口的插件；这类插件若当前启用且 `flowx-client-modules` 可用，安装后会立即 `upsert` 到客户端清单并热加载到已打开的页面（返回 `restartRequired: false`、`hotReloaded: true`、`plugin.active: true`）。含 host 入口、未启用或缺少客户端模块服务的插件返回 `restartRequired: true`，重启 host 后生效；配置了 `enabledPlugins` 时还需把插件名加入该名单。已经启用的客户端入口文件（包括混合插件的 client 入口）由 `flowx-client-modules` 轮询内容 hash；变化时通过 `GET /flowx/client-events` 推送新 revision，浏览器内核只替换变化的插件和依赖它的插件（`inject` 的服务提供方或 slot 定义方），无关插件保持运行；替换会重置该插件的 React 状态。host 插件本身不热重载，混合插件的 host 部分仍需重启。
+- **插件安装、热加载与热重载**：系统插件来自配置的 `pluginDirs`；外部插件来自 `externalPluginDirs`，原地加载、不复制，`source` 为 `external`（插件页显示「外部」）；`<dataDir>/plugins` 是安装目录，`source` 为 `installed`（插件页显示「数据目录」）。宿主启动时自动扫描这几类目录（`discoverPlugins`）。`flowx-plugins` 提供 `GET /api/plugins`、`POST /api/plugins/install/local` 和 `POST /api/plugins/install/git`：安装先复制/上传/克隆到临时目录，校验 `plugin.json` 的名称格式、入口文件位于插件目录内且存在，并拒绝覆盖同名系统或外部插件；通过后替换到 `<dataDir>/plugins/<name>`。安装不执行 `npm install` / 构建脚本，Git 仓库根目录或唯一一级子目录必须有 `plugin.json`，浏览器文件夹上传上限 16 MB。`PluginInfo.hotReloadable` 标记只有 `client` 入口的插件；这类插件若当前启用且 `flowx-client-modules` 可用，安装后会立即 `upsert` 到客户端清单并热加载到已打开的页面（返回 `restartRequired: false`、`hotReloaded: true`、`plugin.active: true`）。含 host 入口、未启用或缺少客户端模块服务的插件返回 `restartRequired: true`，重启 host 后生效；配置了 `enabledPlugins` 时还需把插件名加入该名单。已经启用的客户端入口文件（包括混合插件的 client 入口）由 `flowx-client-modules` 轮询内容 hash；变化时通过 `GET /flowx/client-events` 推送新 revision，浏览器内核只替换变化的插件和依赖它的插件（`inject` 的服务提供方或 slot 定义方），无关插件保持运行；替换会重置该插件的 React 状态。host 插件本身不热重载，混合插件的 host 部分仍需重启。
 - **视图插件与共享 React**：客户端入口导出 `apply(clientCtx)` 与可选 `inject`。`ctx.slots.register(slot, view)` 仍是底层扩展位（slot 名由 UI shell 定义，如 `main` / `plugins`）；视图函数可返回 DOM Node、字符串、数组，或 `{ node, dispose }`，切换页面或插件卸载时会调用 `dispose`（适合 `ReactDOM.createRoot(...).unmount()`）。UI shell 额外提供 `ctx.shell`：`registerPage({ id, label, icon, order }, view)` 会定义一个由注册插件拥有的 `page:<id>` slot、添加导航按钮，并在插件卸载时一起移除；使用它的插件需要 `inject: ['slots', 'shell']`。HTML 壳注入 import map，把 `react`、`react-dom`、`react-dom/client`、`react/jsx-runtime`、`react/jsx-dev-runtime` 都映射到 `/flowx/vendor/react.js`（同一份 React 实例），视图插件可以直接 `import { createElement, useState } from 'react'` 与 `import { createRoot } from 'react-dom/client'`，无需自己打包 React；也可以继续自带打包。现有第一方 UI（`ui-shell` / `ui-workbench` / `ui-plugins`）仍是原生 DOM JS，新的视图插件可用 React；外部示例见 `examples/external-plugins/flowx-nav-test`。
 - **系统节点（built-in）**：`bash`（`bash -lc`，返回 `{ command, exitCode, signal, stdout, stderr, ok, durationMs }`；非零退出不抛错，超时/中止/输出超过 2MB 抛错；effect=`external`，崩溃后需人工 retry）、`flow.if`、`flow.loop`、`flow.foreach`、`human.confirm`（挂起等待 boolean 应答）、`workflow.call`。这些节点由 `plugins/flowx-*` 提供并标记 `builtin: true`；`/api/nodes` 同时返回来源插件名和 `help`，画布显示为 `[built-in] <插件名>`（第三方节点显示 `[plugin] <插件名>`），长说明统一收在标题旁的 `?` 弹出层里。图形解释器对普通循环（不通过 `flow.loop`/`flow.foreach` 的环）也有 100000 步执行预算，防死循环。
 - **优雅停机**：`ctx.workflows.recover()` 由 host 在**所有**插件 apply 完成后才触发（节点插件在字母序上可能晚于 `flowx-runtime`，不能提前恢复）；host 停止时对在途节点发 `shutdown` abort，不写取消/失败事件，journal 留待下次启动恢复；只有真正的用户取消才传播到 `workflow.call` 的子 run。
@@ -159,12 +159,14 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
   "title": "flowx",
   "dataDir": ".flowx/data",
   "workflowsDir": "examples/basic/workflows",
-  "pluginDirs": ["plugins", "examples/external-plugins"],
+  "pluginDirs": ["plugins"],
+  "externalPluginDirs": [],
   "listen": { "host": "127.0.0.1", "port": 8787 }
 }
 ```
 
 - `pluginDirs` 里每个子文件夹如果有 `plugin.json` 就会被发现；`enabledPlugins` 省略时启用全部发现的插件。
+- `externalPluginDirs`（默认 `[]`）里的插件目录原地加载，来源标记为 `external`（「外部」），不会被复制到数据目录；`pluginDirs` 是系统插件目录（来源「系统」），`<dataDir>/plugins` 是安装目录（来源「数据目录」）。`examples/external-plugins` 默认不在任何一份目录配置里，所以测试插件不会被自动加载。
 - `plugin.json` 需要 `name`、`version`，以及 `entry`（host ESM）和/或 `client`（浏览器 ES module）之一；可有 `types`。
 - host 插件的入口导出 `apply(ctx, config)` 和可选 `inject`、`Config`；客户端插件导出 `apply(clientCtx)` 和可选 `inject`。
 - 系统插件的实现代码在 `packages/`，标准插件文件夹包装在 `plugins/flowx-*`。工作流作者使用 `@flowx/sdk`；系统节点插件声明了 `NodeCalls` 类型。节点归属由 runtime 在注册时自动记录：提供它的插件名（注册 fiber 的名字）+ `defineNode({ builtin: true })` 标记；`/api/nodes` 返回 `{ builtin, plugin }`，画布据此显示来源。
@@ -220,7 +222,7 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 packages/           内核、sdk、runtime、blobs、triggers、auth、schedule-trigger、workflow-call、node-*、server、api、client-kernel、client-modules（含 vendor/react.js）、host、plugin-manager
 plugins/            系统插件的标准插件文件夹 + trigger-webhook + ui-shell/ui-workbench
 examples/basic/     示例工作流（全部使用系统节点或纯 TS；没有示例节点插件）
-examples/external-plugins/  外部视图插件示例（flowx-nav-test）
+examples/external-plugins/  外部视图插件示例（flowx-nav-test；默认不加载，由插件页安装或配置 externalPluginDirs）
 scripts/            构建脚本（build-react-vendor.ts）
 tests/              kernel / definitions / runtime / blobs / server / sse / triggers / auth / graph / schedule / workflow-call / host 测试
 docs/architecture.md

@@ -51,6 +51,7 @@ export async function startHost(
   const discoveryDirs = [
     ...new Set([
       ...config.pluginDirs.map((dir) => resolve(dir)),
+      ...config.externalPluginDirs.map((dir) => resolve(dir)),
       resolve(installedPluginsDir),
     ]),
   ]

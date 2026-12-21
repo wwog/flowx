@@ -28,6 +28,8 @@ export interface ExampleHostOptions {
   enabledPlugins?: string[] | null
   /** Extra plugin folders appended after the product plugins (test fixtures). */
   pluginDirs?: string[]
+  /** Extra plugin folders loaded in place and reported as external plugins. */
+  externalPluginDirs?: string[]
   dataDir?: string
   title?: string
   workflowDir?: string
@@ -65,6 +67,7 @@ export async function startExampleHost(options: ExampleHostOptions = {}): Promis
     dataDir,
     workflowsDir: options.workflowDir ?? join(repo, 'examples/basic/workflows'),
     pluginDirs: [join(repo, 'plugins'), ...(options.pluginDirs ?? [])],
+    externalPluginDirs: options.externalPluginDirs ?? [],
     plugins: options.plugins ?? {},
     listen: { host: '127.0.0.1', port: 0 },
   }

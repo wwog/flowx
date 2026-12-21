@@ -11,7 +11,7 @@ interface PluginInfo {
   name: string
   version: string
   description: string
-  source: 'system' | 'installed'
+  source: 'system' | 'external' | 'installed'
   dir: string
   active: boolean
   enabled: boolean
@@ -217,4 +217,36 @@ test('plugin manager installs a plugin from a git repository', async (t) => {
   })
   assert.equal(invalidUrl.status, 400)
   assert.equal(((await invalidUrl.json()) as { error: { code: string } }).error.code, 'BAD_GIT_URL')
+})
+
+test('plugins from externalPluginDirs are labeled external and are not copied into dataDir', async (t) => {
+  const externalRoot = makeTempDir('external-plugin-root-')
+  writePlugin(join(externalRoot, 'test-external'), 'test-external')
+  const host = await startExampleHost({
+    enabledPlugins: null,
+    externalPluginDirs: [externalRoot],
+  })
+  t.after(async () => {
+    await host.host.stop()
+  })
+
+  const list = (await (await host.url('/api/plugins')).json()) as PluginList
+  const external = list.plugins.find((plugin) => plugin.name === 'test-external')
+  assert.ok(external)
+  assert.equal(external.source, 'external')
+  assert.equal(external.active, true)
+  assert.equal(external.enabled, true)
+  assert.equal(existsSync(join(host.dataDir, 'plugins', 'test-external')), false)
+  assert.equal(list.plugins.find((plugin) => plugin.name === 'ui-shell')?.source, 'system')
+
+  // Installing the same plugin name would create a duplicate; reject it.
+  const install = await host.url('/api/plugins/install/local', {
+    method: 'POST',
+    body: { path: join(externalRoot, 'test-external') },
+  })
+  assert.equal(install.status, 409)
+  assert.equal(
+    ((await install.json()) as { error: { code: string } }).error.code,
+    'PLUGIN_CONFLICT',
+  )
 })
