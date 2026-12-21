@@ -16,6 +16,7 @@
   "include": [
     "packages/**/*.ts",
     "plugins/**/*.ts",
+    "scripts/**/*.ts",
     "tests/**/*.ts",
     "examples/**/*.ts",
     "workflows/**/*.ts"

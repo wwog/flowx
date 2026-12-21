@@ -6,17 +6,42 @@
  * all product UI lives in client plugins.
  */
 
-function appendView(container, value) {
+function disposeView(entry) {
+  for (const dispose of [...entry.disposers]) {
+    entry.disposers.delete(dispose)
+    try {
+      dispose()
+    } catch (error) {
+      console.error('[flowx client] view dispose failed:', error)
+    }
+  }
+}
+
+function appendView(container, value, entry, rendered) {
   if (value === null || value === undefined || value === false) return
   if (Array.isArray(value)) {
-    for (const item of value) appendView(container, item)
+    for (const item of value) appendView(container, item, entry, rendered)
     return
   }
   if (value instanceof Node) {
     container.appendChild(value)
+    rendered.add(entry)
+    return
+  }
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'node' in value &&
+    (value.node instanceof Node || typeof value.node === 'string' || Array.isArray(value.node))
+  ) {
+    appendView(container, value.node, entry, rendered)
+    if (typeof value.dispose === 'function') {
+      entry.disposers.add(value.dispose)
+    }
     return
   }
   container.appendChild(document.createTextNode(String(value)))
+  rendered.add(entry)
 }
 
 class SlotRegistry {
@@ -24,6 +49,7 @@ class SlotRegistry {
     this.kernel = kernel
     this.records = new Map()
     this.listeners = new Set()
+    this.rendered = new WeakMap()
   }
 
   caller() {
@@ -40,10 +66,11 @@ class SlotRegistry {
     }
     const caller = this.caller()
     if (this.records.has(name)) throw new Error(`slot "${name}" is already defined`)
-    const record = { name, views: [] }
+    const record = { name, views: [], owner: caller.pluginName }
     this.records.set(name, record)
     caller.effect(() => () => {
       if (this.records.get(name) === record) {
+        for (const entry of record.views.splice(0)) disposeView(entry)
         this.records.delete(name)
         this.notify(name)
       }
@@ -56,13 +83,14 @@ class SlotRegistry {
     const record = this.records.get(name)
     if (!record) throw new Error(`slot "${name}" is not defined`)
     if (typeof view !== 'function') throw new TypeError('slot view must be a function')
-    const entry = { view }
+    const entry = { view, owner: caller.pluginName, disposers: new Set() }
     record.views.push(entry)
     this.notify(name)
     caller.effect(() => () => {
       const index = record.views.indexOf(entry)
       if (index >= 0) {
         record.views.splice(index, 1)
+        disposeView(entry)
         this.notify(name)
       }
     })
@@ -84,14 +112,30 @@ class SlotRegistry {
     }
   }
 
+  /** Plugin names that own views registered in slots owned by `owners`. */
+  viewOwnersInSlots(owners) {
+    const result = new Set()
+    for (const record of this.records.values()) {
+      if (!owners.has(record.owner)) continue
+      for (const entry of record.views) result.add(entry.owner)
+    }
+    return result
+  }
+
   /** Replace `container` with the views registered for `name`. */
   renderInto(container, name, props) {
-    const record = this.records.get(name)
+    const previous = this.rendered.get(container)
+    if (previous) {
+      for (const entry of previous) disposeView(entry)
+      this.rendered.delete(container)
+    }
     container.replaceChildren()
+    const record = this.records.get(name)
     if (!record) return
+    const rendered = new Set()
     for (const entry of [...record.views]) {
       try {
-        appendView(container, entry.view(props))
+        appendView(container, entry.view(props), entry, rendered)
       } catch (error) {
         console.error(`[flowx client] slot "${name}" view failed:`, error)
         const message = document.createElement('pre')
@@ -100,6 +144,7 @@ class SlotRegistry {
         container.appendChild(message)
       }
     }
+    if (rendered.size > 0) this.rendered.set(container, rendered)
   }
 
   names() {
@@ -112,9 +157,15 @@ class ClientKernel {
     this.manifest = manifest
     this.root = root
     this.services = new Map()
+    this.serviceOwners = new Map()
     this.listeners = new Map()
     this.currentContext = undefined
     this.listenersExceeded = false
+    this.plugins = new Map()
+    this.slots = undefined
+    this.generation = 0
+    this.eventSource = undefined
+    this.reloadQueue = Promise.resolve()
   }
 
   get(name) {
@@ -177,8 +228,14 @@ class ClientKernel {
           throw new Error(`client service "${name}" is already provided`)
         }
         kernel.services.set(name, value)
+        kernel.serviceOwners.set(name, pluginName)
         base.effect(() => () => {
-          if (kernel.services.get(name) === value) kernel.services.delete(name)
+          if (kernel.services.get(name) === value) {
+            kernel.services.delete(name)
+            if (kernel.serviceOwners.get(name) === pluginName) {
+              kernel.serviceOwners.delete(name)
+            }
+          }
         })
       },
       get(name) {
@@ -210,6 +267,230 @@ class ClientKernel {
       },
     })
   }
+
+  /** Subscribe to the host's client-module revision stream. */
+  watch(eventsUrl) {
+    if (!eventsUrl || typeof EventSource === 'undefined') return
+    try {
+      const source = new EventSource(eventsUrl)
+      this.eventSource = source
+      const onSnapshot = (event) => {
+        try {
+          const data = JSON.parse(event.data)
+          if (!data || !Array.isArray(data.plugins)) return
+          void this.updateModules(data.plugins).catch((error) => {
+            console.error('[flowx client] module update failed:', error)
+          })
+        } catch (error) {
+          console.error('[flowx client] invalid client-modules event:', error)
+        }
+      }
+      source.addEventListener('hello', onSnapshot)
+      source.addEventListener('modules', onSnapshot)
+    } catch (error) {
+      console.error('[flowx client] cannot watch client modules:', error)
+    }
+  }
+
+  /**
+   * Apply the host's current client module list.  Changed plugins and every
+   * plugin that depends on them (services or slot ownership) are re-applied;
+   * unrelated plugins keep running.
+   */
+  updateModules(modules) {
+    const run = this.reloadQueue.then(() => this.applyModuleUpdate(modules))
+    this.reloadQueue = run.catch(() => undefined)
+    return run
+  }
+
+  dependsOn(record, affected) {
+    for (const dependency of record.inject) {
+      const owner = this.serviceOwners.get(dependency)
+      if (owner !== undefined && affected.has(owner)) return true
+    }
+    if (this.slots) {
+      for (const owner of this.slots.viewOwnersInSlots(affected)) {
+        if (owner === record.entry.name) return true
+      }
+    }
+    return false
+  }
+
+  async applyModuleUpdate(modules) {
+    if (!Array.isArray(modules)) throw new TypeError('client module list must be an array')
+    const next = new Map()
+    for (const raw of modules) {
+      if (
+        !raw ||
+        typeof raw.name !== 'string' ||
+        raw.name.length === 0 ||
+        typeof raw.url !== 'string' ||
+        raw.url.length === 0
+      ) {
+        throw new TypeError('client module entries need a name and url')
+      }
+      if (next.has(raw.name)) throw new Error(`duplicate client plugin "${raw.name}"`)
+      next.set(raw.name, { name: raw.name, url: raw.url, rev: raw.rev })
+    }
+
+    const changed = new Set()
+    const added = new Set()
+    const removed = new Set()
+    for (const [name, entry] of next) {
+      const current = this.plugins.get(name)
+      if (!current) added.add(name)
+      else if (
+        current.entry.url !== entry.url ||
+        (current.entry.rev ?? '') !== (entry.rev ?? '')
+      ) {
+        changed.add(name)
+      }
+    }
+    for (const name of this.plugins.keys()) {
+      if (!next.has(name)) removed.add(name)
+    }
+    if (changed.size === 0 && added.size === 0 && removed.size === 0) return
+
+    const affected = new Set([...changed, ...removed])
+    let grew = true
+    while (grew) {
+      grew = false
+      for (const [name, record] of this.plugins) {
+        if (affected.has(name)) continue
+        if (this.dependsOn(record, affected)) {
+          affected.add(name)
+          grew = true
+        }
+      }
+    }
+    const toReload = new Set([...affected, ...added])
+
+    // Unload affected contexts (dependents first when possible).  Context
+    // disposal removes services, slot definitions, views, listeners and timers.
+    const existing = [...this.plugins.entries()].reverse()
+    for (const [name, record] of existing) {
+      if (!affected.has(name)) continue
+      this.plugins.delete(name)
+      record.context.dispose()
+    }
+    for (const name of removed) this.plugins.delete(name)
+
+    const generation = ++this.generation
+    const failures = []
+    const imported = []
+    for (const name of toReload) {
+      const entry = next.get(name)
+      if (!entry) continue
+      try {
+        const module = await import(withReloadParam(entry.url, generation))
+        imported.push({ entry, module, inject: Array.isArray(module.inject) ? module.inject : [] })
+      } catch (error) {
+        failures.push(
+          `客户端插件 ${name} 加载失败: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+
+    const pending = [...imported]
+    let progress = true
+    while (pending.length > 0 && progress) {
+      progress = false
+      for (let index = 0; index < pending.length; index += 1) {
+        const item = pending[index]
+        if (!item.inject.every((name) => this.services.has(name))) continue
+        if (typeof item.module.apply !== 'function') {
+          failures.push(`client plugin "${item.entry.name}" does not export apply(ctx)`)
+          pending.splice(index, 1)
+          index -= 1
+          progress = true
+          continue
+        }
+        const context = this.createContext(item.entry.name)
+        this.currentContext = context
+        try {
+          await item.module.apply(context)
+          this.plugins.set(item.entry.name, {
+            entry: item.entry,
+            module: item.module,
+            inject: item.inject,
+            context,
+          })
+          pending.splice(index, 1)
+          index -= 1
+          progress = true
+        } catch (error) {
+          context.dispose()
+          failures.push(
+            `客户端插件 ${item.entry.name} 启动失败: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          )
+        } finally {
+          this.currentContext = undefined
+        }
+      }
+    }
+    if (pending.length > 0) {
+      const missing = new Set()
+      for (const item of pending) {
+        for (const dependency of item.inject) {
+          if (!this.services.has(dependency)) missing.add(dependency)
+        }
+      }
+      failures.push(
+        `客户端插件未能启动（缺少服务 ${[...missing].join(', ') || '未知'}）：${pending
+          .map((item) => item.entry.name)
+          .join(', ')}`,
+      )
+    }
+
+    if (failures.length > 0) {
+      this.showReloadError(new Error(failures.join('\n')))
+    } else {
+      this.clearReloadError()
+    }
+  }
+
+  showReloadError(error) {
+    if (typeof document === 'undefined' || !document.body) return
+    let element = document.getElementById('flowx-reload-error')
+    if (!element) {
+      element = document.createElement('div')
+      element.id = 'flowx-reload-error'
+      element.setAttribute('role', 'alert')
+      element.style.cssText = [
+        'position:fixed',
+        'right:16px',
+        'bottom:16px',
+        'z-index:2147483647',
+        'max-width:520px',
+        'padding:12px 14px',
+        'border:1px solid #6a3636',
+        'border-radius:10px',
+        'background:#251618',
+        'color:#ffc0c0',
+        'font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace',
+        'white-space:pre-wrap',
+        'box-shadow:0 12px 32px rgba(0,0,0,.35)',
+      ].join(';')
+      document.body.appendChild(element)
+    }
+    element.textContent = `flowx 插件热重载失败：\n${
+      error instanceof Error ? error.message : String(error)
+    }`
+  }
+
+  clearReloadError() {
+    if (typeof document === 'undefined') return
+    document.getElementById('flowx-reload-error')?.remove()
+  }
+}
+
+function withReloadParam(url, generation) {
+  const hashIndex = url.indexOf('#')
+  const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : ''
+  return `${base}${base.includes('?') ? '&' : '?'}flowxReload=${generation}${hash}`
 }
 
 function showFatal(root, error) {
@@ -226,6 +507,7 @@ export async function boot(manifest) {
   const kernel = new ClientKernel(manifest, root)
   window.__FLOWX_CLIENT__ = kernel
   const slots = new SlotRegistry(kernel)
+  kernel.slots = slots
   kernel.services.set('slots', slots)
 
   const seen = new Set()
@@ -260,12 +542,14 @@ export async function boot(manifest) {
       try {
         await mod.apply(context)
       } catch (error) {
+        context.dispose()
         console.error(`[flowx client] plugin "${entry.name}" failed:`, error)
         showFatal(root, error)
         throw error
       } finally {
         kernel.currentContext = undefined
       }
+      kernel.plugins.set(entry.name, { entry, module: mod, inject, context })
       pending.splice(index, 1)
       index -= 1
       progress = true
@@ -289,4 +573,7 @@ export async function boot(manifest) {
     showFatal(root, new Error(message))
     throw new Error(message)
   }
+
+  kernel.watch(manifest.events)
+  return kernel
 }

@@ -48,6 +48,7 @@ button { cursor: pointer; }
   padding: 2px 10px 6px; color: #5e6473; font-family: var(--fx-mono); font-size: 9px;
   font-weight: 700; letter-spacing: .14em; text-transform: uppercase;
 }
+.fx-nav-list { display: flex; flex-direction: column; gap: 4px; }
 .fx-nav-item {
   width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px;
   border: 1px solid transparent; border-radius: 9px; background: transparent;
@@ -536,6 +537,7 @@ function el(tag, className, text) {
 }
 
 let activeView = 'main'
+const PAGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 export function apply(ctx) {
   const root = document.getElementById('flowx-root')
@@ -546,7 +548,6 @@ export function apply(ctx) {
     style.textContent = CSS
     document.head.appendChild(style)
   }
-  ctx.provide('shell', { activeView: () => activeView })
 
   ctx.effect(() => {
     root.replaceChildren()
@@ -559,25 +560,8 @@ export function apply(ctx) {
     nav.appendChild(brand)
     nav.appendChild(el('div', 'fx-nav-section-label', '导航'))
 
-    const navItems = new Map()
-    const makeNavItem = (view, icon, label) => {
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.className = 'fx-nav-item'
-      button.dataset.nav = view
-      button.appendChild(el('span', 'fx-nav-item-icon', icon))
-      button.appendChild(el('span', 'fx-nav-item-label', label))
-      button.addEventListener('click', () => {
-        if (activeView === view) return
-        activeView = view
-        updateNav()
-        renderMain()
-      })
-      navItems.set(view, button)
-      nav.appendChild(button)
-    }
-    makeNavItem('main', '▦', '工作流')
-    makeNavItem('plugins', '◈', '插件')
+    const navList = el('div', 'fx-nav-list')
+    nav.appendChild(navList)
     nav.appendChild(el('div', 'fx-nav-spacer'))
     nav.appendChild(el('div', 'fx-nav-foot', 'flowx · local studio'))
 
@@ -589,25 +573,98 @@ export function apply(ctx) {
     ctx.slots.define('main')
     ctx.slots.define('plugins')
 
-    const updateNav = () => {
-      for (const [view, button] of navItems) {
-        button.classList.toggle('active', view === activeView)
+    const pages = new Map([
+      ['main', { id: 'main', label: '工作流', icon: '▦', slot: 'main', order: 0 }],
+      ['plugins', { id: 'plugins', label: '插件', icon: '◈', slot: 'plugins', order: 10 }],
+    ])
+    let destroyed = false
+
+    const renderNav = () => {
+      if (destroyed) return
+      if (!pages.has(activeView)) activeView = 'main'
+      navList.replaceChildren()
+      const items = [...pages.values()].sort(
+        (left, right) => left.order - right.order || left.label.localeCompare(right.label),
+      )
+      for (const page of items) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'fx-nav-item'
+        button.dataset.nav = page.id
+        button.appendChild(el('span', 'fx-nav-item-icon', page.icon))
+        button.appendChild(el('span', 'fx-nav-item-label', page.label))
+        button.classList.toggle('active', page.id === activeView)
+        button.addEventListener('click', () => navigate(page.id))
+        navList.appendChild(button)
       }
     }
     const renderMain = () => {
-      ctx.slots.renderInto(main, activeView)
+      if (destroyed) return
+      if (!pages.has(activeView)) activeView = 'main'
+      const page = pages.get(activeView)
+      ctx.slots.renderInto(main, page ? page.slot : activeView)
       if (main.childNodes.length === 0) {
         main.appendChild(
-          el('div', 'fx-empty', `还没有视图插件（view plugin）注册到 ${activeView} slot。`),
+          el(
+            'div',
+            'fx-empty',
+            `还没有视图插件（view plugin）注册到 ${page ? page.slot : activeView} slot。`,
+          ),
         )
       }
     }
-    updateNav()
+    const navigate = (id) => {
+      if (!pages.has(id)) throw new Error(`unknown shell page "${id}"`)
+      if (activeView === id) return
+      activeView = id
+      renderNav()
+      renderMain()
+    }
+    const registerPage = (meta, view) => {
+      if (!meta || typeof meta !== 'object') {
+        throw new TypeError('shell.registerPage(meta, view) needs a page descriptor')
+      }
+      const id = meta.id
+      if (typeof id !== 'string' || !PAGE_ID_PATTERN.test(id)) {
+        throw new TypeError('shell page id must match /^[A-Za-z0-9][A-Za-z0-9._-]*$/')
+      }
+      if (pages.has(id)) throw new Error(`shell page "${id}" is already registered`)
+      const slot = `page:${id}`
+      if (ctx.slots.names().includes(slot)) throw new Error(`slot "${slot}" is already defined`)
+      const label =
+        typeof meta.label === 'string' && meta.label.length > 0 ? meta.label : id
+      const icon = typeof meta.icon === 'string' ? meta.icon : '◆'
+      const order =
+        typeof meta.order === 'number' && Number.isFinite(meta.order) ? meta.order : 100
+      const caller = ctx.slots.caller()
+      ctx.slots.define(slot)
+      ctx.slots.register(slot, view)
+      pages.set(id, { id, label, icon, slot, order })
+      caller.effect(() => () => {
+        if (pages.get(id)?.slot === slot) pages.delete(id)
+        if (activeView === id) activeView = 'main'
+        renderNav()
+        renderMain()
+      })
+      renderNav()
+      if (activeView === id) renderMain()
+      return { id, slot }
+    }
+    ctx.provide('shell', {
+      activeView: () => activeView,
+      navigate,
+      registerPage,
+      pages: () => [...pages.keys()],
+    })
+
+    renderNav()
     renderMain()
     const off = ctx.slots.onChange((name) => {
-      if (name === activeView) renderMain()
+      const page = pages.get(activeView)
+      if (page && name === page.slot) renderMain()
     })
     return () => {
+      destroyed = true
       off()
       root.replaceChildren()
     }

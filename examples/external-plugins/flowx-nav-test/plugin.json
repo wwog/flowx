@@ -1,0 +1,6 @@
+{
+  "name": "flowx-nav-test",
+  "version": "0.1.0",
+  "description": "外部视图插件示例：向左侧导航插入一个使用共享 React 渲染的测试页",
+  "client": "./client.js"
+}

@@ -9,6 +9,7 @@
   },
   "scripts": {
     "flowx": "node packages/host/src/cli.ts",
+    "build:react-vendor": "node scripts/build-react-vendor.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test --test-concurrency=1 tests/*.test.ts"
   },
@@ -17,7 +18,10 @@
     "@flowx/sdk": "workspace:*",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^26.6.12",
+    "esbuild": "0.28.2",
     "jsdom": "^31.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "^7.1.2"
   },
   "dependencies": {

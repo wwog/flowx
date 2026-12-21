@@ -37,6 +37,8 @@ export interface PluginInfo {
   hasHostEntry: boolean
   hasClient: boolean
   hasTypes: boolean
+  /** A client-only plugin can be activated/reloaded without a host restart. */
+  hotReloadable: boolean
   updatedAt?: string
 }
 
@@ -55,6 +57,7 @@ export interface InstallResult {
   plugin: PluginInfo
   installedDir: string
   restartRequired: boolean
+  hotReloaded: boolean
 }
 
 function errorMessage(error: unknown): string {
@@ -269,6 +272,7 @@ export class PluginManager {
       hasHostEntry: manifest.entry !== undefined,
       hasClient: manifest.client !== undefined,
       hasTypes: manifest.types !== undefined,
+      hotReloadable: manifest.client !== undefined && manifest.entry === undefined,
     }
     try {
       info.updatedAt = statSync(manifest.dir).mtime.toISOString()
@@ -322,7 +326,13 @@ export class PluginManager {
       plugin: this.describe(installedManifest, 'installed'),
       installedDir: this.installedDir,
       restartRequired: true,
+      hotReloaded: false,
     }
+  }
+
+  /** Mark a client-only plugin as active in this running host. */
+  activate(name: string): void {
+    this.active.add(name)
   }
 
   private withStaging<T>(work: (stagingRoot: string, stagedDir: string) => T): T {
@@ -412,12 +422,42 @@ export class PluginManager {
 
 export function apply(ctx: Context, rawConfig: unknown): void {
   const manager = new PluginManager((rawConfig ?? {}) as PluginManagerConfig)
+  const hotActivate = (result: InstallResult): InstallResult => {
+    const info = result.plugin
+    if (
+      result.restartRequired === false ||
+      !info.enabled ||
+      !info.hasClient ||
+      info.hasHostEntry
+    ) {
+      return result
+    }
+    const clientModules = ctx.get<{
+      upsert?: (entry: { name: string; clientPath: string }) => unknown
+    }>('clientModules')
+    if (!clientModules || typeof clientModules.upsert !== 'function') return result
+    const manifest = readPluginManifest(info.dir)
+    if (!manifest.client) return result
+    try {
+      clientModules.upsert({ name: info.name, clientPath: manifest.client })
+    } catch (error) {
+      console.error(`[flowx-plugins] failed to hot-load plugin "${info.name}":`, error)
+      return result
+    }
+    manager.activate(info.name)
+    return {
+      ...result,
+      plugin: { ...info, active: true },
+      restartRequired: false,
+      hotReloaded: true,
+    }
+  }
   ctx.server.route('GET', '/api/plugins', () => manager.list())
   ctx.server.route('POST', '/api/plugins/install/local', (request) =>
-    manager.installLocal(request.body),
+    hotActivate(manager.installLocal(request.body)),
   )
-  ctx.server.route('POST', '/api/plugins/install/git', (request) =>
-    manager.installGit(request.body),
+  ctx.server.route('POST', '/api/plugins/install/git', async (request) =>
+    hotActivate(await manager.installGit(request.body)),
   )
 }
 

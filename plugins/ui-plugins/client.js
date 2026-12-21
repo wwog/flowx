@@ -59,6 +59,8 @@ const CSS = `
 .fx-plugin-description { margin: 0; min-height: 32px; color: #8e95a6; font-size: 11px; line-height: 1.55; }
 .fx-plugin-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .fx-plugin-chip { padding: 1px 5px; border: 1px solid #303441; border-radius: 5px; color: #8d95a8; font-family: var(--fx-mono, monospace); font-size: 9px; }
+.fx-plugin-hot { padding: 1px 6px; border: 1px solid #2f4d3d; border-radius: 5px; color: #8fceb0; font-family: var(--fx-mono, monospace); font-size: 9px; white-space: nowrap; }
+.fx-plugin-hot.restart { border-color: #4c3d2c; color: #d1ad75; }
 .fx-plugin-source { margin-left: auto; font-size: 9.5px; color: #858c9c; }
 .fx-plugin-source.system { color: #9fb0d7; }
 .fx-plugin-source.installed { color: #d4b170; }
@@ -177,6 +179,14 @@ function renderPluginCard(plugin) {
       plugin.hasClient ? h('span', { class: 'fx-plugin-chip', text: 'client' }) : null,
       plugin.hasTypes ? h('span', { class: 'fx-plugin-chip', text: 'types' }) : null,
       h('span', {
+        class: `fx-plugin-hot${plugin.hotReloadable ? '' : ' restart'}`,
+        'data-plugin-hot': plugin.hotReloadable ? 'true' : 'false',
+        title: plugin.hotReloadable
+          ? '仅含 client 入口：支持热重载和热安装'
+          : '含 host 入口或未启用：需要重启 flowx 生效',
+        text: plugin.hotReloadable ? '热重载' : '需重启',
+      }),
+      h('span', {
         class: `fx-plugin-source ${plugin.source}`,
         text: plugin.source === 'system' ? '系统' : '数据目录',
       }),
@@ -187,6 +197,9 @@ function renderPluginCard(plugin) {
 
 function installedNotice(result) {
   const plugin = result.plugin
+  if (result.restartRequired === false) {
+    return `已安装 ${plugin.name} v${plugin.version} 到数据目录（${plugin.dir}），并已热加载到当前页面，无需重启 flowx。`
+  }
   const suffix = plugin.enabled
     ? '重启 flowx 后生效。'
     : '重启 flowx 并把插件名加入 enabledPlugins 后生效。'
@@ -203,7 +216,9 @@ function renderInstallCards() {
       'div',
       { class: 'fx-plugin-install-card-body' },
       h('h2', { text: '从本地文件夹安装' }),
-      h('p', { text: '选择包含 plugin.json 的插件文件夹；文件会复制到数据目录，重启 flowx 后加载。' }),
+      h('p', {
+        text: '选择包含 plugin.json 的插件文件夹；仅含 client 入口的视图插件会热加载，含 host 入口的插件需要重启 flowx 后生效。',
+      }),
       h(
         'div',
         { class: 'fx-plugin-install-row' },
@@ -313,7 +328,7 @@ function render() {
         h('div', { class: 'fx-plugin-eyebrow', text: 'EXTENSIONS' }),
         h('h1', { text: '插件' }),
         h('p', {
-          text: '系统插件随 flowx 发行；自行安装的插件会同步到数据目录的 plugins 文件夹，重启 flowx 后加载并出现在这里。',
+          text: '系统插件随 flowx 发行；自行安装的插件会同步到数据目录的 plugins 文件夹。仅含 client 入口的视图插件支持热重载，含 host 入口的插件需要重启 flowx 后生效。',
         }),
       ),
       h(

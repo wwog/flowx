@@ -18,6 +18,7 @@ interface PluginInfo {
   hasHostEntry: boolean
   hasClient: boolean
   hasTypes: boolean
+  hotReloadable: boolean
 }
 
 interface PluginList {
@@ -60,6 +61,8 @@ test('plugin catalog lists system plugins and installs local plugins into the da
   assert.equal(systemApi.source, 'system')
   assert.equal(systemApi.active, true)
   assert.equal(systemApi.enabled, true)
+  assert.equal(systemApi.hotReloadable, false)
+  assert.equal(initial.plugins.find((plugin) => plugin.name === 'ui-plugins')?.hotReloadable, true)
   assert.ok(initial.plugins.some((plugin) => plugin.name === 'flowx-plugins' && plugin.active))
   assert.equal(initial.plugins.some((plugin) => plugin.source === 'installed'), false)
 
@@ -74,9 +77,11 @@ test('plugin catalog lists system plugins and installs local plugins into the da
     ok: boolean
     plugin: PluginInfo
     restartRequired: boolean
+    hotReloaded: boolean
   }
   assert.equal(installBody.ok, true)
   assert.equal(installBody.restartRequired, true)
+  assert.equal(installBody.hotReloaded, false)
   assert.equal(installBody.plugin.name, 'test-installed')
   assert.equal(installBody.plugin.source, 'installed')
   assert.equal(installBody.plugin.active, false)

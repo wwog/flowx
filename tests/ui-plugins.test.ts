@@ -74,6 +74,7 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
     hasHostEntry: true,
     hasClient: false,
     hasTypes: false,
+    hotReloadable: false,
   }
   const installedPlugin = {
     name: 'demo-installed',
@@ -86,6 +87,7 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
     hasHostEntry: true,
     hasClient: false,
     hasTypes: false,
+    hotReloadable: false,
   }
   const requests: string[] = []
   globalThis.fetch = (async (input: any, init?: any) => {
@@ -111,6 +113,8 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
   ;(globalThis.window as any).fetch = globalThis.fetch
   t.after(() => {
     globalThis.fetch = originalFetch
+    const kernel = (window as any).__FLOWX_CLIENT__
+    for (const record of kernel?.plugins?.values?.() ?? []) record.context.dispose()
     restoreDom()
   })
 
@@ -155,6 +159,10 @@ export function apply(ctx) {
   const page = document.querySelector('.fx-plugins-page')!
   assert.match(page.textContent ?? '', /系统插件/)
   assert.match(page.textContent ?? '', /flowx-api/)
+  assert.equal(
+    page.querySelector('[data-plugin-name="flowx-api"] [data-plugin-hot]')?.textContent,
+    '需重启',
+  )
   assert.match(page.textContent ?? '', /数据目录插件/)
   assert.match(page.textContent ?? '', /\/tmp\/flowx-data\/plugins/)
   assert.ok(page.querySelector('[data-plugin-folder]'))
@@ -176,4 +184,86 @@ export function apply(ctx) {
   ;(document.querySelector('[data-nav="main"]') as HTMLElement).click()
   await waitFor(() => document.querySelector('#stub-main'), 'main view restored')
   assert.equal(document.querySelector('.fx-plugins-page'), null)
+})
+
+test('plugins page marks client-only plugins as hot reloadable and reports a hot install', async (t) => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const originalFetch = globalThis.fetch
+  let active = false
+  const plugin = () => ({
+    name: 'demo-hot',
+    version: '0.1.0',
+    description: 'client-only view plugin',
+    source: 'installed',
+    dir: '/tmp/flowx-data/plugins/demo-hot',
+    active,
+    enabled: true,
+    hasHostEntry: false,
+    hasClient: true,
+    hasTypes: false,
+    hotReloadable: true,
+  })
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input)
+    if (url === '/api/plugins' && (!init?.method || init.method === 'GET')) {
+      return jsonResponse({ plugins: [plugin()], installedDir: '/tmp/flowx-data/plugins' })
+    }
+    if (url === '/api/plugins/install/local' && init?.method === 'POST') {
+      active = true
+      return jsonResponse({
+        ok: true,
+        plugin: plugin(),
+        installedDir: '/tmp/flowx-data/plugins',
+        restartRequired: false,
+        hotReloaded: true,
+      })
+    }
+    throw new Error(`unexpected request ${url}`)
+  }) as typeof fetch
+  ;(globalThis.window as any).fetch = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    const kernel = (window as any).__FLOWX_CLIENT__
+    for (const record of kernel?.plugins?.values?.() ?? []) record.context.dispose()
+    restoreDom()
+  })
+
+  await boot({
+    title: 'hot plugin ui test',
+    kernel: '/flowx/client-kernel.js',
+    plugins: [
+      { name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href },
+      { name: 'ui-plugins', url: pathToFileURL(join(process.cwd(), 'plugins/ui-plugins/client.js')).href },
+    ],
+  })
+  ;(document.querySelector('[data-nav="plugins"]') as HTMLElement).click()
+  await waitFor(
+    () => document.querySelector('[data-plugin-name="demo-hot"] [data-plugin-hot]'),
+    'plugins page card',
+  )
+  assert.equal(
+    document.querySelector('[data-plugin-name="demo-hot"] [data-plugin-hot]')?.textContent,
+    '热重载',
+  )
+  assert.equal(
+    document
+      .querySelector('[data-plugin-name="demo-hot"] [data-plugin-hot]')
+      ?.getAttribute('data-plugin-hot'),
+    'true',
+  )
+
+  const page = document.querySelector('.fx-plugins-page')!
+  const pathInput = page.querySelector('[data-plugin-path]') as HTMLInputElement
+  pathInput.value = '/tmp/demo-hot'
+  pathInput.dispatchEvent(new (window as any).Event('input', { bubbles: true }))
+  ;(page.querySelector('[data-action="install-local-path"]') as HTMLElement).click()
+  await waitFor(
+    () => document.querySelector('.fx-plugin-notice')?.textContent?.includes('已热加载'),
+    'hot install notice',
+  )
+  assert.match(document.querySelector('.fx-plugin-notice')?.textContent ?? '', /无需重启 flowx/)
+  assert.match(
+    document.querySelector('[data-plugin-name="demo-hot"] .fx-plugin-status')?.textContent ?? '',
+    /运行中/,
+  )
 })

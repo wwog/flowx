@@ -1,0 +1,142 @@
+/// <reference lib="dom" />
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { cpSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { JSDOM } from 'jsdom'
+import { makeTempDir, sleep } from './helpers.ts'
+
+// The browser kernel is a plain JS module and intentionally has no d.ts.
+// @ts-expect-error -- JS module without declarations
+import { boot } from '../packages/client-kernel/src/kernel.js'
+
+const DOM_GLOBALS = [
+  'window',
+  'document',
+  'Node',
+  'Element',
+  'HTMLElement',
+  'HTMLDetailsElement',
+] as const
+
+function installDom(html: string): () => void {
+  const dom = new JSDOM(html, { url: 'http://localhost/' })
+  const saved = new Map<string, PropertyDescriptor | undefined>()
+  for (const name of DOM_GLOBALS) {
+    saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
+    Object.defineProperty(globalThis, name, {
+      value: name === 'window' ? dom.window : (dom.window as any)[name],
+      configurable: true,
+      writable: true,
+    })
+  }
+  return () => {
+    for (const name of DOM_GLOBALS) {
+      const descriptor = saved.get(name)
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+      else delete (globalThis as any)[name]
+    }
+    dom.window.close()
+  }
+}
+
+async function waitFor<T>(
+  probe: () => T | undefined | false | null,
+  label: string,
+  timeoutMs = 5000,
+): Promise<T> {
+  const started = Date.now()
+  for (;;) {
+    const value = probe()
+    if (value) return value
+    if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${label}`)
+    await sleep(10)
+  }
+}
+
+test('an external React view plugin adds a nav page and hot reloads without a restart', async (t) => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const dir = makeTempDir('ui-view-plugin-')
+  const pluginDir = join(dir, 'flowx-nav-test')
+  cpSync(join(process.cwd(), 'examples/external-plugins/flowx-nav-test'), pluginDir, {
+    recursive: true,
+  })
+  const pluginClient = join(pluginDir, 'client.js')
+  const stubPath = join(dir, 'main-stub.mjs')
+  writeFileSync(
+    stubPath,
+    `export const inject = ['slots']
+export function apply(ctx) {
+  ctx.slots.register('main', () => {
+    const element = document.createElement('div')
+    element.id = 'stub-main'
+    element.textContent = 'WORKBENCH'
+    return element
+  })
+}
+`,
+  )
+
+  const entries = [
+    {
+      name: 'ui-shell',
+      url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href,
+      rev: '1',
+    },
+    { name: 'main-stub', url: pathToFileURL(stubPath).href, rev: '1' },
+    { name: 'flowx-nav-test', url: pathToFileURL(pluginClient).href, rev: '1' },
+  ]
+  const kernel = await boot({ title: 'view plugin test', kernel: '', events: '', plugins: entries })
+  t.after(async () => {
+    for (const record of [...kernel.plugins.values()]) record.context.dispose()
+    kernel.eventSource?.close?.()
+    await sleep(40)
+    restoreDom()
+  })
+
+  await waitFor(() => document.querySelector('[data-nav="nav-test"]'), 'react nav item to render')
+  assert.equal(document.querySelectorAll('.fx-nav-item').length, 3)
+  const nav = document.querySelector('[data-nav="nav-test"]') as HTMLElement
+  assert.match(nav.textContent ?? '', /导航测试/)
+  assert.ok(document.querySelector('#stub-main'))
+
+  nav.click()
+  await waitFor(
+    () => document.querySelector('[data-nav-test-page]')?.textContent?.includes('导航测试页'),
+    'nav page content',
+  )
+  const page = document.querySelector('[data-nav-test-page]') as HTMLElement
+  assert.match(page.textContent ?? '', /flowx-nav-test/)
+  const button = page.querySelector('button') as HTMLButtonElement
+  assert.match(button.textContent ?? '', /点击次数：0/)
+  button.click()
+  await waitFor(
+    () => button.textContent?.includes('点击次数：1'),
+    'React state update inside the nav page',
+  )
+
+  const source = readFileSync(pluginClient, 'utf8')
+  writeFileSync(
+    pluginClient,
+    source.replaceAll('导航测试页', '导航测试页 v2').replaceAll("'导航测试'", "'导航测试 v2'"),
+  )
+  await kernel.updateModules([entries[0], entries[1], { ...entries[2], rev: '2' }])
+
+  await waitFor(
+    () => document.querySelector('[data-nav="nav-test"]')?.textContent?.includes('导航测试 v2'),
+    'hot reloaded nav label',
+  )
+  assert.equal(document.querySelectorAll('.fx-nav-item').length, 3)
+  assert.ok(document.querySelector('#stub-main'), 'removing the active page falls back to main')
+  ;(document.querySelector('[data-nav="nav-test"]') as HTMLElement).click()
+  await waitFor(
+    () => document.querySelector('[data-nav-test-page]')?.textContent?.includes('导航测试页 v2'),
+    'hot reloaded page content',
+  )
+  assert.match(
+    (document.querySelector('[data-nav-test-page]') as HTMLElement).textContent ?? '',
+    /点击次数：0/,
+    'a reloaded plugin gets a fresh React tree',
+  )
+})

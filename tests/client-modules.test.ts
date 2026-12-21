@@ -1,0 +1,229 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { ClientModules } from '../packages/client-modules/src/index.ts'
+import { startExampleHost } from './host-helpers.ts'
+import { makeTempDir, sleep } from './helpers.ts'
+
+interface SseEvent {
+  event: string
+  data: any
+}
+
+async function openSse(url: string, token: string) {
+  const controller = new AbortController()
+  const response = await fetch(url, {
+    headers: { authorization: `Bearer ${token}` },
+    signal: controller.signal,
+  })
+  assert.equal(response.status, 200)
+  const reader = response.body!.getReader()
+  const decoder = new TextDecoder()
+  const events: SseEvent[] = []
+  let buffer = ''
+  const pump = (async () => {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        let index = buffer.indexOf('\n\n')
+        while (index >= 0) {
+          const block = buffer.slice(0, index)
+          buffer = buffer.slice(index + 2)
+          let event = 'message'
+          const data: string[] = []
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event: ')) event = line.slice(7)
+            else if (line.startsWith('data: ')) data.push(line.slice(6))
+          }
+          if (data.length > 0) events.push({ event, data: JSON.parse(data.join('\n')) })
+          index = buffer.indexOf('\n\n')
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) throw error
+    }
+  })()
+  return {
+    events,
+    async waitForEvent(
+      predicate: (event: SseEvent) => boolean,
+      label: string,
+      timeoutMs = 5000,
+    ): Promise<SseEvent> {
+      const started = Date.now()
+      for (;;) {
+        const found = events.find(predicate)
+        if (found) return found
+        if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${label}`)
+        await sleep(15)
+      }
+    },
+    async close() {
+      controller.abort()
+      await reader.cancel().catch(() => undefined)
+      await pump.catch(() => undefined)
+    },
+  }
+}
+
+test('ClientModules tracks content revisions, notifies subscribers, and accepts dynamic entries', () => {
+  const dir = makeTempDir('client-modules-unit-')
+  const file = join(dir, 'client.js')
+  writeFileSync(file, "export function apply() { return 1 }\n")
+  const modules = new ClientModules({
+    title: 'revision test',
+    pollIntervalMs: 1000,
+    plugins: [{ name: 'demo', clientPath: file }],
+  })
+  const initial = modules.list()
+  assert.equal(initial.length, 1)
+  assert.match(initial[0]!.url, /^\/flowx\/client\/demo\.js\?rev=/)
+  assert.ok(initial[0]!.rev.length > 0)
+  assert.equal(modules.bootManifest().events, '/flowx/client-events')
+  assert.equal(modules.bootManifest().plugins[0]!.rev, initial[0]!.rev)
+
+  let notifications = 0
+  const unsubscribe = modules.subscribe(() => {
+    notifications += 1
+  })
+  writeFileSync(file, "export function apply() { return 2 }\n")
+  assert.equal(modules.refresh(), true)
+  assert.equal(notifications, 1)
+  const changed = modules.list()[0]!
+  assert.notEqual(changed.rev, initial[0]!.rev)
+  assert.equal(modules.refresh(), false)
+  assert.equal(notifications, 1)
+
+  const second = join(dir, 'second.js')
+  writeFileSync(second, 'export function apply() {}\n')
+  const record = modules.upsert({ name: 'second', clientPath: second })
+  assert.match(record.url, /^\/flowx\/client\/second\.js\?rev=/)
+  assert.equal(modules.list().length, 2)
+  assert.equal(notifications, 2)
+  assert.equal(modules.remove('second'), true)
+  assert.equal(modules.list().length, 1)
+  assert.equal(notifications, 3)
+  unsubscribe()
+})
+
+test('the shared React vendor exports React, React DOM, and JSX runtime from one ESM', async () => {
+  // @ts-expect-error -- generated browser bundle without declarations
+  const react = await import('../packages/client-modules/vendor/react.js')
+  assert.equal(typeof react.createElement, 'function')
+  assert.equal(typeof react.useState, 'function')
+  assert.equal(typeof react.createRoot, 'function')
+  assert.equal(typeof react.jsx, 'function')
+  assert.equal(typeof react.default?.createElement, 'function')
+})
+
+test('a client-only plugin installs hot, appears in the boot manifest, and edits push revisions over SSE', async (t) => {
+  const host = await startExampleHost({
+    enabledPlugins: null,
+    pluginDirs: [join(process.cwd(), 'examples', 'external-plugins')],
+  })
+  let sse: Awaited<ReturnType<typeof openSse>> | undefined
+  t.after(async () => {
+    await sse?.close()
+    await host.host.stop()
+  })
+
+  const initial = (await (await host.url('/api/plugins')).json()) as {
+    plugins: Array<{ name: string; hotReloadable: boolean }>
+  }
+  assert.equal(initial.plugins.find((plugin) => plugin.name === 'ui-shell')?.hotReloadable, true)
+  assert.equal(initial.plugins.find((plugin) => plugin.name === 'flowx-api')?.hotReloadable, false)
+  assert.equal(
+    initial.plugins.find((plugin) => plugin.name === 'flowx-nav-test')?.hotReloadable,
+    true,
+  )
+
+  const html = await (await host.url('/')).text()
+  assert.match(html, /<script type="importmap">/)
+  assert.match(html, /"events":"\/flowx\/client-events"/)
+  assert.match(html, /\/flowx\/client\/ui-shell\.js\?rev=/)
+  assert.match(html, /\/flowx\/client\/flowx-nav-test\.js\?rev=/)
+  const vendor = await host.url('/flowx/vendor/react.js')
+  assert.equal(vendor.status, 200)
+  assert.match(vendor.headers.get('content-type') ?? '', /javascript/)
+  assert.match(await vendor.text(), /createRoot/)
+  assert.equal((await host.url('/flowx/vendor/missing.js')).status, 404)
+
+  sse = await openSse(`${host.base}/flowx/client-events`, host.token)
+  const hello = await sse.waitForEvent((event) => event.event === 'hello', 'client-modules hello')
+  assert.ok(Array.isArray(hello.data.plugins))
+
+  const sourceDir = makeTempDir('client-hot-install-')
+  writeFileSync(
+    join(sourceDir, 'plugin.json'),
+    JSON.stringify({
+      name: 'test-client-hot',
+      version: '1.0.0',
+      description: 'client-only hot reload test',
+      client: './client.js',
+    }),
+  )
+  writeFileSync(
+    join(sourceDir, 'client.js'),
+    "export const inject = ['slots']\nexport function apply(ctx) {}\n",
+  )
+  const installResponse = await host.url('/api/plugins/install/local', {
+    method: 'POST',
+    body: { path: sourceDir },
+  })
+  assert.equal(installResponse.status, 200, await installResponse.clone().text())
+  const installed = (await installResponse.json()) as {
+    restartRequired: boolean
+    hotReloaded: boolean
+    plugin: { name: string; active: boolean; hotReloadable: boolean }
+  }
+  assert.equal(installed.restartRequired, false)
+  assert.equal(installed.hotReloaded, true)
+  assert.equal(installed.plugin.active, true)
+  assert.equal(installed.plugin.hotReloadable, true)
+
+  const listed = (await (await host.url('/api/plugins')).json()) as {
+    plugins: Array<{ name: string; active: boolean }>
+  }
+  assert.equal(listed.plugins.find((plugin) => plugin.name === 'test-client-hot')?.active, true)
+
+  const afterInstall = await sse.waitForEvent(
+    (event) =>
+      event.event === 'modules' &&
+      event.data.plugins.some((plugin: { name: string }) => plugin.name === 'test-client-hot'),
+    'modules event after hot install',
+  )
+  const first = afterInstall.data.plugins.find(
+    (plugin: { name: string }) => plugin.name === 'test-client-hot',
+  ) as { name: string; url: string; rev: string }
+  assert.match(first.url, /^\/flowx\/client\/test-client-hot\.js\?rev=/)
+  assert.ok(first.rev.length > 0)
+
+  const htmlAfter = await (await host.url('/')).text()
+  assert.match(htmlAfter, /\/flowx\/client\/test-client-hot\.js\?rev=/)
+  const bundle = await host.url('/flowx/client/test-client-hot.js')
+  assert.equal(bundle.status, 200)
+  assert.match(await bundle.text(), /inject/)
+
+  const installedClient = join(host.dataDir, 'plugins', 'test-client-hot', 'client.js')
+  writeFileSync(
+    installedClient,
+    "export const inject = ['slots']\nexport function apply(ctx) { /* v2 */ }\n",
+  )
+  const afterEdit = await sse.waitForEvent(
+    (event) =>
+      event.event === 'modules' &&
+      event.data.plugins.find(
+        (plugin: { name: string; rev: string }) => plugin.name === 'test-client-hot',
+      )?.rev !== first.rev,
+    'modules event after editing the installed client bundle',
+    8000,
+  )
+  const second = afterEdit.data.plugins.find(
+    (plugin: { name: string }) => plugin.name === 'test-client-hot',
+  ) as { url: string; rev: string }
+  assert.notEqual(second.rev, first.rev)
+  assert.match(second.url, new RegExp(`\\?rev=${second.rev}$`))
+})

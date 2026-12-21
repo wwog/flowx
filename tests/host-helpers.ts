@@ -24,7 +24,8 @@ export const BASE_ENABLED = [
 
 export interface ExampleHostOptions {
   plugins?: Record<string, unknown>
-  enabledPlugins?: string[]
+  /** `null` omits enabledPlugins so every discovered plugin is enabled. */
+  enabledPlugins?: string[] | null
   /** Extra plugin folders appended after the product plugins (test fixtures). */
   pluginDirs?: string[]
   dataDir?: string
@@ -59,18 +60,18 @@ export async function startExampleHost(options: ExampleHostOptions = {}): Promis
   const dataDir = options.dataDir ?? join(dir, 'data')
   mkdirSync(dataDir, { recursive: true })
   const configPath = join(dir, 'flowx.config.json')
-  writeFileSync(
-    configPath,
-    JSON.stringify({
-      title: options.title ?? 'flowx test',
-      dataDir,
-      workflowsDir: options.workflowDir ?? join(repo, 'examples/basic/workflows'),
-      pluginDirs: [join(repo, 'plugins'), ...(options.pluginDirs ?? [])],
-      enabledPlugins: options.enabledPlugins ?? BASE_ENABLED,
-      plugins: options.plugins ?? {},
-      listen: { host: '127.0.0.1', port: 0 },
-    }),
-  )
+  const configObject: Record<string, unknown> = {
+    title: options.title ?? 'flowx test',
+    dataDir,
+    workflowsDir: options.workflowDir ?? join(repo, 'examples/basic/workflows'),
+    pluginDirs: [join(repo, 'plugins'), ...(options.pluginDirs ?? [])],
+    plugins: options.plugins ?? {},
+    listen: { host: '127.0.0.1', port: 0 },
+  }
+  if (options.enabledPlugins !== null) {
+    configObject.enabledPlugins = options.enabledPlugins ?? BASE_ENABLED
+  }
+  writeFileSync(configPath, JSON.stringify(configObject))
   const config = loadHostConfig(configPath)
   const host = await startHost(config)
   const server = host.server
