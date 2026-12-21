@@ -1,3 +1,4 @@
+import { icon } from '../ui/icons.js'
 import { nodeById, nodeDisplayTitle } from '../model/graph.js'
 import { h } from '../ui/dom.js'
 import { renderNodeCard } from './node-card.js'
@@ -28,20 +29,22 @@ function renderInsertButton(state, edge) {
 }
 
 export function renderZoomBar(state) {
+  const tool = (action, name, title, attrs) => h('button', {
+    class: 'fx-icon-btn', 'data-action': action, title, 'aria-label': title, ...attrs,
+  }, icon(name, 17))
   return h(
     'div',
-    { class: 'fx-zoom-bar' },
-    h('button', { class: 'fx-icon-btn', 'data-action': 'zoom-out', title: '缩小', text: '−' }),
+    { class: 'fx-zoom-bar', role: 'group', 'aria-label': '画布工具' },
+    tool('zoom-out', 'minus', '缩小'),
     h('span', { class: 'fx-zoom-value', 'data-zoom-value': '', text: `${Math.round(state.zoom * 100)}%` }),
-    h('button', { class: 'fx-icon-btn', 'data-action': 'zoom-in', title: '放大', text: '+' }),
+    tool('zoom-in', 'plus', '放大'),
     h('span', { class: 'fx-zoom-sep' }),
-    h('button', { class: 'fx-icon-btn', 'data-action': 'fit', title: '适应画布', text: '⛶' }),
-    h('button', {
-      class: `fx-icon-btn${state.tool === 'hand' ? ' active' : ''}`,
-      'data-action': 'toggle-hand',
-      'data-hand': '',
-      title: '手型工具 / 选择工具',
-      text: '✋',
-    }),
+    tool('fit', 'fit', '适应画布'),
+    tool('toggle-hand', 'hand', '手型工具', { 'data-hand': '', 'aria-pressed': String(state.tool === 'hand') }),
+    !state.history.open && [
+      h('span', { class: 'fx-zoom-sep' }),
+      h('button', { class: 'fx-btn fx-btn-sm', 'data-action': 'save', hidden: !state.dirty }, icon('save'), '保存'),
+      h('button', { class: 'fx-btn fx-btn-primary fx-btn-sm', 'data-action': 'add-node-focus' }, icon('plus'), '添加节点'),
+    ],
   )
 }

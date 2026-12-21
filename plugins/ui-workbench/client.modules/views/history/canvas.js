@@ -1,3 +1,4 @@
+import { icon } from '../../ui/icons.js'
 import {
   historyGraphNodes,
   historyLoopLabel,
@@ -21,13 +22,12 @@ export function renderHistoryTopbar(state) {
       class: 'fx-btn fx-btn-ghost fx-btn-sm',
       'data-action': 'close-history',
       title: '返回编辑画布',
-      text: '← 返回编辑',
-    }),
+    }, icon('back'), '返回编辑'),
     h('div', { class: 'fx-top-divider' }),
     h(
       'div',
       { class: 'fx-history-title' },
-      h('span', { text: '运行历史' }),
+      h('span', { text: '执行历史' }),
       hist.workflow?.title ? h('span', { class: 'fx-wf-meta', text: hist.workflow.title }) : null,
     ),
     h(
@@ -53,12 +53,6 @@ export function renderHistoryTopbar(state) {
       'div',
       { class: 'fx-top-actions' },
       run ? h('span', { class: `fx-badge ${run.status}`, text: STATUS_LABELS[run.status] || run.status }) : null,
-      h(
-        'span',
-        { class: `fx-live${state.sseConnected ? ' online' : ''}`, 'data-live': '' },
-        h('span', { class: 'fx-live-dot' }),
-        h('span', { 'data-live-text': '', text: state.sseConnected ? 'SSE 实时已连接' : '轮询兜底（2s）' }),
-      ),
       h('button', {
         class: 'fx-btn fx-btn-ghost fx-btn-sm',
         'data-action': 'refresh-history',
@@ -76,7 +70,7 @@ export function renderHistoryCanvasArea(state) {
   if (graph) canvasChildren.push(renderWorld(state, graph))
   if (hist.loading && !hist.run) {
     canvasChildren.push(
-      h('div', { class: 'fx-empty-canvas' }, h('div', { class: 'fx-empty-title', text: '加载运行历史…' })),
+      h('div', { class: 'fx-empty-canvas' }, h('div', { class: 'fx-empty-title', text: '加载执行历史…' })),
     )
   }
   if (hist.error) {
@@ -150,10 +144,10 @@ function renderHistoryPlaybar(state) {
       ? `已显示前 ${revealed} 步`
       : '点播放或下一步，按执行顺序逐步查看'
   const playLabel = hist.playing
-    ? '⏸ 暂停'
+    ? '暂停'
     : revealed > 0 && revealed < total
-      ? '▶ 继续'
-      : '▶ 播放'
+      ? '继续'
+      : '播放'
   return h(
     'div',
     { class: 'fx-playbar', 'data-playbar': '' },
@@ -166,13 +160,12 @@ function renderHistoryPlaybar(state) {
         title: '回到全览，显示所有步骤',
         text: '全览',
       }),
-      h('button', { class: 'fx-icon-btn', 'data-action': 'history-prev', title: '上一步', text: '‹' }),
+      h('button', { class: 'fx-icon-btn', 'data-action': 'history-prev', title: '上一步', 'aria-label': '上一步' }, icon('prev')),
       h('button', {
         class: 'fx-btn fx-btn-primary fx-btn-sm fx-play-btn',
         'data-action': 'history-play',
-        text: playLabel,
-      }),
-      h('button', { class: 'fx-icon-btn', 'data-action': 'history-next', title: '下一步', text: '›' }),
+      }, icon(hist.playing ? 'pause' : 'play', 14), playLabel),
+      h('button', { class: 'fx-icon-btn', 'data-action': 'history-next', title: '下一步', 'aria-label': '下一步' }, icon('next')),
       h('span', { class: 'fx-playbar-count', text: countText }),
       h('span', { class: 'fx-playbar-info', text: info, title: info }),
       h(

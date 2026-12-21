@@ -61,17 +61,40 @@ export function apply(ctx: Context): void {
     }
   }
 
-  // The visual editor reads linear graph definitions (nodes / edges / trigger
-  // metadata) from here.  Plain TS workflows are still listed, with graph:null.
+  // Current trigger settings are independent of the revision pinned to a run.
+  const editorView = (record: ReturnType<typeof definitions.list>[number]) => {
+    const workflow = workflowView(record)
+    const registry = ctx.get<{ list(): { config?: unknown }[] }>('triggers')
+    const hasExternalTrigger = registry?.list().some(({ config }) =>
+      config && typeof config === 'object' && 'action' in config && config.action === 'start' &&
+      'definitionId' in config && config.definitionId === record.id,
+    ) ?? false
+    return { ...workflow, hasExternalTrigger, triggersEnabled: definitions.triggersEnabled(record.id) }
+  }
+
   add('GET', '/api/workflows', () => ({
-    workflows: definitions.list().map((record) => workflowView(record)),
+    workflows: definitions.list().map(editorView),
   }))
 
   add('GET', '/api/workflows/:id', (request) => {
     const id = request.params.id ?? ''
     const record = definitions.get(id)
     if (!record) throw new HttpError(404, 'DEFINITION_NOT_FOUND', `workflow "${id}" was not found`)
-    return { workflow: workflowView(record) }
+    return { workflow: editorView(record) }
+  })
+
+  add('PUT', '/api/workflows/:id/title', (request) => {
+    const { title } = objectBody(request)
+    if (typeof title !== 'string' || !title.trim()) throw new HttpError(400, 'BAD_REQUEST', 'title is required')
+    definitions.setDisplayTitle(request.params.id ?? '', title.trim())
+    return { ok: true, title: title.trim() }
+  })
+
+  add('PUT', '/api/workflows/:id/triggers', (request) => {
+    const { enabled } = objectBody(request)
+    if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled must be a boolean')
+    definitions.setTriggersEnabled(request.params.id ?? '', enabled)
+    return { ok: true, enabled }
   })
 
   // Save a graph definition from the visual editor.  The server writes the
@@ -98,7 +121,7 @@ export function apply(ctx: Context): void {
       nodes: body.nodes as WorkflowGraphNode[],
       edges: body.edges as WorkflowGraphEdge[],
     })
-    return { ok: true, workflow: workflowView(record) }
+    return { ok: true, workflow: editorView(record) }
   })
 
   // Metadata for the visual editor's node palette.
@@ -221,6 +244,26 @@ export function apply(ctx: Context): void {
   add('GET', '/api/runs', async (request) => {
     const status = request.query.get('status') ?? undefined
     const definitionId = request.query.get('definitionId') ?? undefined
+    // Share the existing journal scan across the tree and the selected
+    // workflow. Only the selected workflow sends full run data to the client.
+    if (request.query.get('overview') === '1' && definitionId && !status) {
+      const all = await workflows.list()
+      const active = new Map<string, string>()
+      for (const run of all) {
+        if (run.status === 'running' || (run.status === 'waiting' && !active.has(run.definitionId))) {
+          active.set(run.definitionId, run.status)
+        }
+      }
+      const times = ctx.get<{ nextRuns(): Map<string, string> }>('schedule')?.nextRuns()
+      const overview = definitions.list().map(({ id }) => {
+        const triggersEnabled = definitions.triggersEnabled(id)
+        return {
+          id, triggersEnabled, status: active.get(id) ?? null,
+          nextRunAt: triggersEnabled ? times?.get(id) ?? null : null,
+        }
+      })
+      return { runs: all.filter((run) => run.definitionId === definitionId), overview }
+    }
     return {
       runs: await workflows.list({
         status: status as never,

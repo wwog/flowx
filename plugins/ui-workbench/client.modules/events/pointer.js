@@ -47,7 +47,7 @@ export function onPointerDown(app, event) {
   const target = event.target
   if (!(target instanceof Element)) return
   if (target.closest('[data-action], .fx-step-picker')) return
-  if (target.closest('.fx-topbar, .fx-sidebar, .fx-runpanel, .fx-zoom-bar, .fx-fab, .fx-playbar')) return
+  if (target.closest('.fx-topbar, .fx-sidebar, .fx-runpanel, .fx-zoom-bar, .fx-playbar')) return
 
   const canvas = target.closest('.fx-canvas')
   if (state.history.open) {
@@ -75,6 +75,7 @@ export function onPointerDown(app, event) {
   }
   const nodeEl = target.closest('.fx-node')
   if (nodeEl) {
+    if (state.tool === 'hand' && canvas) return beginPan(app, event, canvas)
     const node = nodeById(state, nodeEl.getAttribute('data-node-id'))
     if (!node) return
     event.preventDefault()

@@ -41,13 +41,13 @@ function pause(ms: number): Promise<void> {
  */
 export function apply(ctx: Context, rawConfig?: unknown): void {
   const config = (rawConfig ?? {}) as Config
-  const jobs = new Map<string, Cron>()
+  const jobs = new Map<string, { definitionId: string; job: Cron }>()
   /** jobKey -> runId (or "starting" while start() is being called). */
   const inFlight = new Map<string, string>()
   let disposed = false
 
   const stopAll = (): void => {
-    for (const job of jobs.values()) {
+    for (const { job } of jobs.values()) {
       try {
         job.stop()
       } catch {
@@ -132,8 +132,8 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
           name: `${summaryId}:${triggerId}`,
         },
         () => {
-          if (disposed) return
-          if (inFlight.has(key)) return
+          // Keep the in-flight guard intact across disable / enable.
+          if (disposed || inFlight.has(key) || !ctx.definitions.triggersEnabled(summaryId)) return
           inFlight.set(key, 'starting')
           void startScheduledRun(
             key,
@@ -149,7 +149,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       )
       return
     }
-    jobs.set(key, job)
+    jobs.set(key, { definitionId: summaryId, job })
   }
 
   const sync = (): void => {
@@ -184,6 +184,18 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     }
   }
 
+  ctx.provide('schedule', {
+    nextRuns(): Map<string, string> {
+      const times = new Map<string, string>()
+      for (const [key, { definitionId, job }] of jobs) {
+        if (inFlight.has(key)) continue
+        const time = job.nextRun()?.toISOString()
+        const earliest = times.get(definitionId)
+        if (time && (!earliest || time < earliest)) times.set(definitionId, time)
+      }
+      return times
+    },
+  })
   sync()
   const off = ctx.on('flowx/definitions-changed', () => sync())
   ctx.effect(() => () => {

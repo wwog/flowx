@@ -3,6 +3,10 @@ import { clone } from './values.js'
 export function viewWorkflow(workflow) {
   return {
     id: workflow.id,
+    revision: workflow.revision,
+    triggers: workflow.triggers || [],
+    triggersEnabled: workflow.triggersEnabled !== false,
+    hasExternalTrigger: workflow.hasExternalTrigger,
     title: workflow.title || workflow.id,
     description: workflow.description || '',
     graph: workflow.graph
@@ -36,4 +40,8 @@ export function applyWorkflow(state, workflow) {
   state.runPanelOpen = false
   state.resumeText = 'true'
   state.fitPending = true
+}
+
+export function hasAutomaticTrigger(workflow) {
+  return workflow?.hasExternalTrigger || workflow?.triggers?.some((trigger) => trigger.type !== 'manual')
 }

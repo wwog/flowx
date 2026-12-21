@@ -29,7 +29,7 @@ export async function openHistory(app, runId) {
   const { state } = app
   const targetRunId = runId || state.latestRun?.runId || state.runs[0]?.runId
   if (!targetRunId) {
-    showToast(app, '还没有可查看的运行历史', 'error')
+    showToast(app, '还没有可查看的执行历史', 'error')
     return
   }
   stopHistoryPlayback(app)
@@ -37,6 +37,7 @@ export async function openHistory(app, runId) {
   if (!hist.open) {
     hist.savedViewport = { zoom: state.zoom, panX: state.panX, panY: state.panY }
   }
+  state.runPanelOpen = false
   hist.open = true
   resetHistoryForRun(state, targetRunId)
   renderEditor(app)

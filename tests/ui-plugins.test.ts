@@ -133,7 +133,8 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
     `export const inject = ['slots']
 let view
 export function apply(ctx) {
-  ctx.slots.register('main', () => {
+  ctx.slots.register('main', ({ navigation }) => {
+    navigation.textContent = 'workflows'
     view = view || document.createElement('div')
     view.id = 'stub-main'
     view.textContent = 'WORKBENCH'
@@ -154,7 +155,14 @@ export function apply(ctx) {
   })
 
   assert.equal(document.querySelectorAll('.fx-nav-item').length, 2)
-  assert.ok(document.querySelector('[data-nav="main"]'))
+  const mainNav = document.querySelector<HTMLButtonElement>('[data-nav="main"]')!
+  const tree = document.querySelector<HTMLElement>('.fx-nav-children')!
+  assert.equal(tree.textContent, 'workflows')
+  mainNav.click()
+  assert.equal(tree.hidden, true)
+  assert.equal(mainNav.getAttribute('aria-expanded'), 'false')
+  mainNav.click()
+  assert.equal(tree.hidden, false)
   assert.ok(document.querySelector('[data-nav="plugins"]'))
   assert.ok(document.querySelector('#stub-main'))
   assert.equal(document.querySelector('.fx-plugins-page'), null)

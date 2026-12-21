@@ -1,4 +1,5 @@
-import { STATUS_LABELS, formatTime, pretty, summarizeEvent, triggerLabel } from '../shared/format.js'
+import { icon } from '../ui/icons.js'
+import { STATUS_LABELS, formatDateTime, pretty, summarizeEvent, triggerLabel } from '../shared/format.js'
 import { h } from '../ui/dom.js'
 
 function renderRunEvents(state) {
@@ -20,112 +21,81 @@ function renderRunEvents(state) {
   return list
 }
 
-export function renderRunPanel(state) {
-  const run = state.latestRun
-  if (!run) {
-    if (!state.runPanelOpen) return null
-    return h(
-      'div',
-      { class: 'fx-runpanel', 'data-run-panel': '' },
-      h(
-        'div',
-        { class: 'fx-run-head' },
-        h('div', { class: 'fx-run-head-title', text: '最近运行' }),
-        h('div', { class: 'fx-run-head-spacer' }),
-        h('button', { class: 'fx-icon-btn', 'data-action': 'toggle-runpanel', title: '收起', text: '×' }),
-      ),
-      h(
-        'div',
-        { class: 'fx-run-body' },
-        h(
-          'div',
-          { class: 'fx-run-empty' },
-          '还没有运行。点右上角「手动运行」执行这个工作流（手动执行会跳过触发器）。',
-        ),
-      ),
-    )
-  }
-  const collapsed = !state.runPanelOpen
+function renderLatestDetails(state, run) {
   const wait = run.wait
-  const body = []
-  if (!collapsed) {
+  const body = [h('div', { class: 'fx-run-head-title', text: '最新一次执行' })]
+  body.push(
+    h(
+      'div',
+      { class: 'fx-run-meta' },
+      h('code', { text: run.runId }),
+      h('span', { text: triggerLabel(run) }),
+      h('span', { text: formatDateTime(run.updatedAt || run.createdAt) }),
+    ),
+  )
+  if (run.error) {
+    body.push(h('div', { class: 'fx-run-head-title', text: '错误' }))
+    body.push(h('pre', { class: 'fx-run-output', text: pretty(run.error) }))
+  }
+  if (run.output !== undefined) {
+    body.push(h('div', { class: 'fx-run-head-title', text: '输出' }))
+    body.push(h('pre', { class: 'fx-run-output', text: pretty(run.output) }))
+  }
+  if (wait) {
     body.push(
       h(
         'div',
-        { class: 'fx-run-meta' },
-        h('code', { text: run.runId }),
-        h('span', { text: triggerLabel(run) }),
-        h('span', { text: formatTime(run.updatedAt || run.createdAt) }),
+        { class: 'fx-run-wait' },
+        h('div', { class: 'fx-run-head-title', text: `等待人工应答 · ${wait.node || 'wait'} · call #${wait.callIndex ?? ''}` }),
+        h('pre', { class: 'fx-run-output', text: pretty(wait.payload) }),
+        h('textarea', {
+          class: 'fx-run-input',
+          'data-resume-input': '',
+          placeholder: '应答 JSON，例如 true',
+          text: state.resumeText,
+        }),
+        h('div', { class: 'fx-run-actions' }, h('button', {
+          class: 'fx-btn fx-btn-primary fx-btn-sm',
+          'data-action': 'resume-wait',
+          text: '提交应答',
+        })),
       ),
     )
-    if (run.error) {
-      body.push(h('div', { class: 'fx-run-head-title', text: '错误' }))
-      body.push(h('pre', { class: 'fx-run-output', text: pretty(run.error) }))
-    }
-    if (run.output !== undefined) {
-      body.push(h('div', { class: 'fx-run-head-title', text: '输出' }))
-      body.push(h('pre', { class: 'fx-run-output', text: pretty(run.output) }))
-    }
-    if (wait) {
-      body.push(
-        h(
-          'div',
-          { class: 'fx-run-wait' },
-          h('div', { class: 'fx-run-head-title', text: `等待人工应答 · ${wait.node || 'wait'} · call #${wait.callIndex ?? ''}` }),
-          h('pre', { class: 'fx-run-output', text: pretty(wait.payload) }),
-          h('textarea', {
-            class: 'fx-run-input',
-            'data-resume-input': '',
-            placeholder: '应答 JSON，例如 true',
-            text: state.resumeText,
-          }),
-          h('div', { class: 'fx-run-actions' }, h('button', {
-            class: 'fx-btn fx-btn-primary fx-btn-sm',
-            'data-action': 'resume-wait',
-            text: '提交应答',
-          })),
-        ),
-      )
-    }
-    body.push(h('div', { class: 'fx-run-head-title', text: '步骤 / 日志' }))
-    body.push(renderRunEvents(state))
-    const actions = [h('button', { class: 'fx-btn fx-btn-sm', 'data-action': 'refresh-runs', text: '刷新' })]
-    if (['running', 'waiting', 'interrupted'].includes(run.status)) {
-      actions.push(h('button', { class: 'fx-btn fx-btn-danger fx-btn-sm', 'data-action': 'cancel-run', text: '取消运行' }))
-    }
-    if (run.status === 'interrupted') {
-      actions.push(h('button', { class: 'fx-btn fx-btn-primary fx-btn-sm', 'data-action': 'retry-run', text: '人工重试' }))
-    }
-    body.push(h('div', { class: 'fx-run-actions' }, actions))
   }
-  return h(
-    'div',
-    { class: `fx-runpanel${collapsed ? ' collapsed' : ''}`, 'data-run-panel': '' },
-    h(
-      'div',
-      { class: 'fx-run-head' },
-      h(
-        'div',
-        { class: 'fx-run-head-title' },
-        h('span', { text: '最近运行' }),
-        h('span', { class: `fx-badge ${run.status}`, text: STATUS_LABELS[run.status] || run.status }),
-        h('span', { class: 'fx-small fx-muted', text: triggerLabel(run) }),
-      ),
+  body.push(h('div', { class: 'fx-run-head-title', text: '步骤 / 日志' }))
+  body.push(renderRunEvents(state))
+  const actions = [h('button', { class: 'fx-btn fx-btn-sm', 'data-action': 'refresh-runs', text: '刷新' })]
+  if (['running', 'waiting', 'interrupted'].includes(run.status)) {
+    actions.push(h('button', { class: 'fx-btn fx-btn-danger fx-btn-sm', 'data-action': 'cancel-run', text: '取消运行' }))
+  }
+  if (run.status === 'interrupted') {
+    actions.push(h('button', { class: 'fx-btn fx-btn-primary fx-btn-sm', 'data-action': 'retry-run', text: '人工重试' }))
+  }
+  body.push(h('div', { class: 'fx-run-actions' }, actions))
+  return body
+}
+
+export function renderRunPanel(state) {
+  if (!state.runPanelOpen) return null
+  const latest = state.latestRun
+  const runs = latest ? [latest, ...state.runs.filter((run) => run.runId !== latest.runId)] : []
+  return h('section', { class: 'fx-runpanel', 'data-run-panel': '', 'aria-label': '执行历史' },
+    h('div', { class: 'fx-run-head' },
+      h('strong', { text: '执行历史' }),
       h('div', { class: 'fx-run-head-spacer' }),
       h('button', {
-        class: 'fx-btn fx-btn-ghost fx-btn-sm fx-run-history-btn',
-        'data-action': 'open-history',
-        'data-run-id': run.runId,
-        title: '在画布中查看本次运行的步骤和上下文',
-        text: '历史画板',
-      }),
-      h('button', {
-        class: 'fx-icon-btn',
-        'data-action': 'toggle-runpanel',
-        title: collapsed ? '展开' : '收起',
-        text: collapsed ? '⌃' : '⌄',
-      }),
-    ),
-    collapsed ? null : h('div', { class: 'fx-run-body' }, body),
+        class: 'fx-icon-btn', 'data-action': 'toggle-runpanel', 'aria-label': '关闭执行历史',
+      }, icon('close'))),
+    latest ? [
+      h('div', { class: 'fx-run-list' }, runs.map((run) =>
+        h('button', {
+          class: 'fx-run-row', 'data-action': 'open-history', 'data-run-id': run.runId,
+          title: `查看回放 · ${run.runId}`,
+        },
+        h('span', { class: `fx-badge ${run.status}`, text: STATUS_LABELS[run.status] || run.status }),
+        h('span', { class: 'fx-run-source', text: triggerLabel(run) }),
+        h('time', { text: formatDateTime(run.createdAt) }), icon('next', 14)))),
+      h('div', { class: 'fx-run-body' }, renderLatestDetails(state, latest)),
+    ] : h('div', { class: 'fx-run-body fx-muted', text: '暂无执行记录' }),
   )
 }

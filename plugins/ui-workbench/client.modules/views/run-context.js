@@ -29,7 +29,7 @@ export function renderLatestRunContext(state, node) {
         'data-action': 'open-history',
         'data-run-id': run.runId,
         title: '在画布中查看这次运行',
-        text: '历史画板 ↗',
+        text: '查看回放',
       }),
     ),
   ]
@@ -37,7 +37,7 @@ export function renderLatestRunContext(state, node) {
     children.push(
       h('div', {
         class: 'fx-history-note',
-        text: '这次运行没有节点级定位信息（旧版本记录或 TS 工作流），可在运行历史里按步骤查看。',
+        text: '这次运行没有节点级定位信息（旧版本记录或 TS 工作流），可在执行历史里按步骤查看。',
       }),
     )
     return h('div', { class: 'fx-node-run-context', 'data-node-run-context': '' }, children)

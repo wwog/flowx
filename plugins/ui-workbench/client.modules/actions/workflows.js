@@ -1,3 +1,6 @@
+import { askAboutDraft } from '../views/unsaved.js'
+import { renderWorkflowTree } from '../views/workflow-tree.js'
+import { closeHistory } from './history.js'
 import { refreshRuns } from './runs.js'
 import { apiRequest } from '../api.js'
 import { triggerMetaFor, uniqueNodeId } from '../model/graph.js'
@@ -40,9 +43,18 @@ export async function loadAll(app) {
   }
 }
 
+async function canLeaveDraft(app) {
+  const choice = await askAboutDraft(app)
+  if (choice === 'save') return saveWorkflow(app, { quiet: true })
+  return choice === 'discard'
+}
+
 export async function selectWorkflow(app, id) {
   const { state } = app
-  if (!id || id === state.selectedWorkflowId) return
+  if (!id || state.busy) return
+  if (id === state.selectedWorkflowId) return closeHistory(app)
+  if (state.dirty && !(await canLeaveDraft(app))) return
+  closeHistory(app)
   const workflow = state.workflows.find((item) => item.id === id)
   if (!workflow) return
   state.selectedWorkflowId = id
@@ -53,11 +65,35 @@ export async function selectWorkflow(app, id) {
   await refreshRuns(app, { silent: true })
 }
 
+export async function toggleTriggers(app) {
+  const { state } = app
+  const workflow = state.workflow
+  if (!workflow || state.busy) return
+  state.busy = 'triggers'
+  const button = app.rootEl.querySelector('[data-action="toggle-triggers"]')
+  button.disabled = true
+  try {
+    const { enabled } = await apiRequest(`/workflows/${encodeURIComponent(workflow.id)}/triggers`, {
+      method: 'PUT', body: { enabled: !workflow.triggersEnabled },
+    })
+    workflow.triggersEnabled = enabled
+    const item = state.workflows.find((item) => item.id === workflow.id)
+    if (item) item.triggersEnabled = enabled
+    void refreshRuns(app, { silent: true })
+  } catch (error) {
+    showToast(app, `切换自动触发失败：${error.message}`, 'error')
+  } finally {
+    state.busy = null
+    renderEditor(app)
+  }
+}
+
 export async function saveWorkflow(app, options = {}) {
   const { state } = app
   if (!state.workflow?.graph || !state.draft || state.busy) return false
   state.busy = 'save'
   try {
+    await app.titleSave
     const body = await apiRequest(`/workflows/${encodeURIComponent(state.selectedWorkflowId)}/graph`, {
       method: 'PUT',
       body: {
@@ -73,9 +109,9 @@ export async function saveWorkflow(app, options = {}) {
     else state.workflows.push(updated)
     state.workflow = viewWorkflow(updated)
     state.dirty = false
+    state.busy = null
+    renderEditor(app)
     if (!options.quiet) {
-      state.busy = null
-      renderEditor(app)
       showToast(app, '已保存并重新编译', 'success')
     }
     return true
@@ -103,6 +139,8 @@ export async function runWorkflow(app) {
     try {
       input = JSON.parse(state.runInputText || '{}')
     } catch {
+      state.busy = null
+      renderEditor(app)
       showToast(app, '手动运行输入不是有效 JSON', 'error')
       return
     }
@@ -112,6 +150,9 @@ export async function runWorkflow(app) {
     })
     state.busy = null
     state.runPanelOpen = true
+    state.overview.set(state.selectedWorkflowId, {
+      ...state.overview.get(state.selectedWorkflowId), status: 'running',
+    })
     state.latestRun = {
       runId: result.runId,
       definitionId: state.selectedWorkflowId,
@@ -177,15 +218,17 @@ export async function resumeLatestWait(app) {
 
 export async function createNewWorkflow(app) {
   const { state } = app
-  if (state.busy) return
-  const name = window.prompt('新工作流名称（可留空使用默认名）', '')
-  if (name === null) return
-  const title = name.trim() || '未命名工作流'
+  if (state.busy || state.loading) return
+  if (state.dirty && !(await canLeaveDraft(app))) return
+  const titles = new Set(state.workflows.map((item) => item.title || item.id))
+  let title = '未命名工作流'
+  for (let index = 2; titles.has(title); index++) title = `未命名工作流 ${index}`
   const id = `workflow-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`
   const triggerType = state.triggerMeta.some((item) => item.type === 'trigger.manual') ? 'trigger.manual' : null
   const firstNode =
     state.nodeMeta.find((node) => node.name === 'bash') ||
-    state.nodeMeta[0]
+    state.nodeMeta.find((node) => node.name === 'delay') ||
+    state.nodeMeta.find((node) => !['flow.loop', 'flow.foreach'].includes(node.name))
   const nodes = []
   if (triggerType) {
     nodes.push({
@@ -199,9 +242,10 @@ export async function createNewWorkflow(app) {
   }
   if (firstNode) {
     const firstConfig = defaultConfigFromSchema(firstNode.inputSchema)
+    if (firstNode.name === 'delay') firstConfig.durationMs = 0
     if (firstNode.name === 'bash' && !firstConfig.command) firstConfig.command = 'echo "hello flowx"'
     nodes.push({
-      id: uniqueNodeId(state, firstNode.name),
+      id: uniqueNodeId({ draft: { nodes } }, firstNode.name),
       type: firstNode.name,
       title: firstNode.title || firstNode.name,
       description: firstNode.description || '',
@@ -209,23 +253,26 @@ export async function createNewWorkflow(app) {
       position: { x: 420, y: 240 },
     })
   }
-  if (nodes.length === 0) {
+  if (!firstNode) {
     showToast(app, '没有可用节点，无法创建图形工作流', 'error')
     return
   }
   const edges = nodes.length >= 2 ? [{ id: 'edge-1', from: nodes[0].id, to: nodes[1].id }] : []
-  state.busy = 'save'
+  state.busy = 'create'
+  renderWorkflowTree(app)
   try {
     const body = await apiRequest(`/workflows/${encodeURIComponent(id)}/graph`, {
       method: 'PUT',
       body: { title, description: '通过画布新建', nodes, edges },
     })
-    state.workflows.push(body.workflow)
+    closeHistory(app)
+    state.workflows.unshift(body.workflow)
     state.selectedWorkflowId = id
     applyWorkflow(state, viewWorkflow(body.workflow))
     state.busy = null
     renderEditor(app)
-    showToast(app, '已创建工作流', 'success')
+    app.tree.scrollTop = 0
+    app.rootEl.querySelector('[data-workflow-title]')?.focus()
   } catch (error) {
     state.busy = null
     renderEditor(app)

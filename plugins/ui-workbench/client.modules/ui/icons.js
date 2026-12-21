@@ -69,3 +69,30 @@ export function renderNodeIcon(type, className) {
     h('path', { d: accent, fill: 'currentColor' }),
   ))
 }
+
+const ACTION_ICONS = {
+  edit: 'M4 16 16.5 3.5a2.8 2.8 0 0 1 4 4L8 20l-5 1ZM14.5 5.5l4 4',
+  minus: 'M5 12h14',
+  plus: 'M5 12h14M12 5v14',
+  fit: 'M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5',
+  hand: 'M7 13V5a1.75 1.75 0 0 1 3.5 0v6-7a1.75 1.75 0 0 1 3.5 0v7-5a1.75 1.75 0 0 1 3.5 0v6-3a1.75 1.75 0 0 1 3.5 0v6a7 7 0 0 1-7 7h-2q-3 0-5-3l-4.2-6a1.9 1.9 0 0 1 3-2.3Z',
+  save: 'M4 3h12l5 5v13H3V3ZM8 3v6h8V3M8 21v-7h8v7',
+  play: 'M6 4v16l14-8Z',
+  pause: 'M8 5v14M16 5v14',
+  history: 'M3 5v5h5M3.4 10a9 9 0 1 1 1 6M12 7v5l3 2',
+  close: 'M6 6l12 12M18 6 6 18',
+  graph: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14',
+  script: 'M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',
+  next: 'M9 6l6 6-6 6',
+  prev: 'M15 6l-6 6 6 6',
+  back: 'M20 12H4m7-7-7 7 7 7',
+}
+
+export function icon(name, size = 16) {
+  return h('svg', {
+    width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': 'true',
+    fill: name === 'play' ? 'currentColor' : 'none', stroke: 'currentColor',
+    'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+    'pointer-events': 'none',
+  }, h('path', { d: ACTION_ICONS[name] }))
+}

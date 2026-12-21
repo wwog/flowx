@@ -20,6 +20,8 @@ import {
   retryLatestRun,
   runWorkflow,
   saveWorkflow,
+  selectWorkflow,
+  toggleTriggers,
 } from '../actions/workflows.js'
 import { edgePortAnchor, updateSelectionClasses } from '../canvas/edges.js'
 import { fitView, worldEl, zoomBy } from '../canvas/viewport.js'
@@ -59,6 +61,10 @@ export async function onClick(app, event) {
     void saveWorkflow(app)
   } else if (action === 'run') {
     void runWorkflow(app)
+  } else if (action === 'toggle-triggers') {
+    await toggleTriggers(app)
+  } else if (action === 'select-workflow') {
+    await selectWorkflow(app, actionEl.dataset.workflowId)
   } else if (action === 'new-workflow') {
     void createNewWorkflow(app)
   } else if (action === 'next-step') {

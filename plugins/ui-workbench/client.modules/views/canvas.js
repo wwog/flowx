@@ -1,6 +1,6 @@
 import { h } from '../ui/dom.js'
 import { renderToast } from '../ui/toast.js'
-import { renderRunPanel } from './run-panel.js'
+import { icon } from '../ui/icons.js'
 import { renderWorld, renderZoomBar } from './world.js'
 
 export function renderCanvasArea(state) {
@@ -29,9 +29,9 @@ export function renderCanvasArea(state) {
       h(
         'div',
         { class: 'fx-empty-canvas' },
-        h('div', { class: 'fx-empty-icon', text: '◇' }),
+        h('div', { class: 'fx-empty-icon' }, icon('graph', 30)),
         h('div', { class: 'fx-empty-title', text: '还没有工作流' }),
-        h('div', { class: 'fx-empty-text', text: '点击顶栏「新建」创建一个画布工作流。' }),
+        h('div', { class: 'fx-empty-text', text: '点击左侧「添加工作流」创建一个画布工作流。' }),
       ),
     )
   } else if (!workflow.graph) {
@@ -39,7 +39,7 @@ export function renderCanvasArea(state) {
       h(
         'div',
         { class: 'fx-empty-canvas' },
-        h('div', { class: 'fx-empty-icon', text: '⌘' }),
+        h('div', { class: 'fx-empty-icon' }, icon('script', 30)),
         h('div', { class: 'fx-empty-title', text: 'TS 脚本工作流（无画布定义）' }),
         h('div', {
           class: 'fx-empty-text',
@@ -53,19 +53,8 @@ export function renderCanvasArea(state) {
 
   const canvas = h('div', { class: 'fx-canvas', 'data-canvas': '' }, canvasChildren)
   const overlays = []
-  if (draft) {
-    overlays.push(
-      renderZoomBar(state),
-      h(
-        'div',
-        { class: 'fx-fab' },
-        h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'fit', text: '适应画布' }),
-        h('button', { class: 'fx-btn-add', 'data-action': 'add-node-focus', text: '＋ 添加节点' }),
-      ),
-    )
-  }
+  if (draft) overlays.push(renderZoomBar(state))
   overlays.push(renderToast(state))
-  overlays.push(h('div', { 'data-run-slot': '' }, renderRunPanel(state)))
 
   const wrap = h('section', { class: 'fx-canvas-wrap' }, canvas, overlays)
   return wrap

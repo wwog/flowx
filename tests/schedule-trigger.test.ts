@@ -86,6 +86,23 @@ test('trigger.schedule starts graph runs with schedule metadata; manual runs ski
   }, 5000)
   assert.notEqual(secondScheduled.runId, scheduled.runId)
 
+  const toggle = (enabled: boolean) => th.url('/api/workflows/tick-graph/triggers', {
+    method: 'PUT', body: { enabled },
+  })
+  const overview = async () => {
+    const response = await th.url('/api/runs?definitionId=other&overview=1')
+    const body = await response.json() as { runs: unknown[]; overview: { id: string; nextRunAt: string | null }[] }
+    assert.deepEqual(body.runs, [])
+    return body.overview.find((item) => item.id === 'tick-graph')!
+  }
+  await waitFor(async () => (await overview()).nextRunAt || false)
+  assert.equal((await toggle(false)).status, 200)
+  assert.equal((await overview()).nextRunAt, null)
+  const count = async () => (await th.host.ctx.workflows.list({ definitionId: 'tick-graph' })).length
+  const countBefore = await count()
+  await sleep(1250)
+  assert.equal(await count(), countBefore)
+
   // Manual POST /api/runs does not involve the schedule trigger: trigger.type
   // is manual, and it receives the manually supplied input.
   const manual = await th.url('/api/runs', {
@@ -100,6 +117,9 @@ test('trigger.schedule starts graph runs with schedule metadata; manual runs ski
   assert.equal((manualView?.output as { exitCode?: number }).exitCode, 0)
   assert.equal((manualView?.output as { stdout?: string }).stdout, 'hi manual\n')
   assert.deepEqual(manualView?.trigger, { type: 'manual', source: 'http' })
+
+  assert.equal((await toggle(true)).status, 200)
+  await waitFor(async () => (await count()) > countBefore + 1)
 
   // Remove the trigger from the graph.  The save must stop the existing cron
   // job; after the in-flight runs settle no further scheduled runs appear.
@@ -172,6 +192,9 @@ test('a schedule trigger does not stack runs while its previous run is running o
   }, 5000)
   assert.ok(first)
   assert.ok(first.wait)
+  const response = await th.url('/api/runs?definitionId=another&overview=1')
+  const { overview } = await response.json() as { overview: unknown[] }
+  assert.deepEqual(overview, [{ id: 'overlap-graph', status: 'waiting', triggersEnabled: true, nextRunAt: null }])
   assert.equal((await scheduleRuns()).length, 1)
 
   // Several one-second ticks pass while the first run is waiting; none may

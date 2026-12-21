@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { cpSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { apply as applyNodeDelay } from '../packages/node-delay/src/index.ts'
 import { apply as applyNodeBash } from '../packages/node-bash/src/index.ts'
 import { createCoreHarness, makeTempDir } from './helpers.ts'
 
@@ -20,7 +21,6 @@ test('chengdu-weather uses the system bash node: schedule trigger, curl command,
   const repo = process.cwd()
   const sourcePath = join(repo, 'examples/basic/workflows/chengdu-weather.ts')
   const source = readFileSync(sourcePath, 'utf8')
-  assert.match(source, /type:\s*'bash'/)
   assert.doesNotMatch(source, /http\.fetch|log\.print|node-http-log/)
   assert.match(source, /https:\/\/wttr\.in\/Chengdu\?format=3&lang=zh/)
   assert.match(source, /trigger\.schedule/)
@@ -54,6 +54,7 @@ test('chengdu-weather uses the system bash node: schedule trigger, curl command,
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows })
   t.after(() => harness.cleanup())
   useBashNode(harness)
+  harness.ctx.plugin({ name: 'test-node-delay', inject: ['nodes', 'workflows'], apply: applyNodeDelay })
 
   const record = harness.definitions.get('chengdu-weather')
   assert.ok(record, 'the weather workflow must be registered')
@@ -61,10 +62,16 @@ test('chengdu-weather uses the system bash node: schedule trigger, curl command,
   assert.deepEqual(definition.triggers, [
     { id: 'schedule', type: 'schedule', config: { cron: '* * * * *', timezone: 'Asia/Shanghai' } },
   ])
-  assert.deepEqual(
-    definition.graph?.nodes.map((node) => node.type),
-    ['trigger.schedule', 'bash'],
-  )
+  // Graph saves can change source quoting and append an inserted node to
+  // the nodes array. Verify the actual path and journal execution order.
+  const graph = definition.graph!
+  const delay = graph.nodes.find((node) => node.type === 'delay')
+  const path = delay ? ['schedule', delay.id, 'weather'] : ['schedule', 'weather']
+  assert.equal(graph.nodes.length, path.length)
+  assert.equal(graph.nodes.find((node) => node.id === 'weather')?.type, 'bash')
+  for (const [i, from] of path.slice(0, -1).entries()) {
+    assert.equal(graph.edges.find((edge) => edge.from === from)?.to, path[i + 1])
+  }
 
   const { runId } = await harness.workflows.start(
     'chengdu-weather',
@@ -101,6 +108,6 @@ test('chengdu-weather uses the system bash node: schedule trigger, curl command,
     events
       .filter((event) => event.type === 'step/started')
       .map((event) => event.data.node),
-    ['bash'],
+    delay ? ['delay', 'bash'] : ['bash'],
   )
 })

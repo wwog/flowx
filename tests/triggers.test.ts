@@ -77,6 +77,13 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
   const waitingDefault = await th.host.ctx.workflows.get(runIdDefault)
   assert.equal((waitingDefault?.wait?.payload as { question: string }).question, 'from hook input')
 
+  const workflow = await (await th.url('/api/workflows/confirm-demo')).json() as {
+    workflow: { hasExternalTrigger: boolean }
+  }
+  assert.equal(workflow.workflow.hasExternalTrigger, true)
+  th.host.ctx.definitions.setTriggersEnabled('confirm-demo', false)
+  assert.equal((await post('/hooks/confirm-start', {}, secret)).status, 409)
+
   // A resume hook resolves a wait by waitId.
   const waitId = waitingDefault!.wait!.waitId
   const resumed = await post(

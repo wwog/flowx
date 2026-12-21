@@ -1,6 +1,7 @@
 export function createState() {
   return {
     workflows: [],
+    overview: new Map(),
     nodeMeta: [],
     triggerMeta: [],
     selectedWorkflowId: null,
@@ -27,7 +28,6 @@ export function createState() {
     tool: 'select',
     loading: true,
     error: null,
-    sseConnected: false,
     busy: null,
     toast: null,
     fitPending: true,

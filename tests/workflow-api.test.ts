@@ -41,7 +41,10 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   }
   const weather = workflowsBody.workflows.find((item) => item.id === 'chengdu-weather')!
   assert.ok(weather.graph)
-  assert.deepEqual(weather.graph.nodes.map((node) => node.type), ['trigger.schedule', 'bash'])
+  const weatherTypes = weather.graph.nodes.map((node) => node.type).sort()
+  assert.deepEqual(weatherTypes, weatherTypes.includes('delay')
+    ? ['bash', 'delay', 'trigger.schedule']
+    : ['bash', 'trigger.schedule'])
   assert.deepEqual(weather.triggers, [{ type: 'schedule', id: 'schedule', config: { cron: '* * * * *', timezone: 'Asia/Shanghai' } }])
   const hello = workflowsBody.workflows.find((item) => item.id === 'hello')!
   assert.equal(hello.graph, null)
@@ -221,4 +224,33 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   assert.equal(historical.workflow.revision, saved.workflow.revision)
   assert.equal(historical.workflow.title, 'Saved weather')
   assert.equal(historical.workflow.graph.nodes.find((node) => node.id === 'fetch')?.title, '取文本')
+})
+
+test('automatic trigger switches survive host restarts without changing the workflow revision', async (t) => {
+  const workflowDir = join(makeTempDir('workflow-switch-'), 'workflows')
+  cpSync(join(process.cwd(), 'examples/basic/workflows'), workflowDir, { recursive: true })
+  const first = await startExampleHost({ workflowDir })
+  const path = '/api/workflows/chengdu-weather/triggers'
+  const revision = first.host.ctx.definitions.get('chengdu-weather')!.revision
+  try {
+    assert.equal((await first.url(path, { method: 'PUT', body: { enabled: 'false' } })).status, 400)
+    assert.equal((await first.url('/api/workflows/unknown/triggers', { method: 'PUT', body: { enabled: false } })).status, 404)
+    assert.equal((await first.url(path, { method: 'PUT', body: { enabled: false } })).status, 200)
+    assert.equal(first.host.ctx.definitions.triggersEnabled('hello'), true)
+    const source = readFileSync(join(workflowDir, 'hello.ts'), 'utf8')
+    const rename = (title: string) => first.url('/api/workflows/hello/title', { method: 'PUT', body: { title } })
+    assert.equal((await rename('   ')).status, 400)
+    assert.equal((await rename('新标题')).status, 200)
+    assert.equal(readFileSync(join(workflowDir, 'hello.ts'), 'utf8'), source)
+  } finally {
+    await first.host.stop()
+  }
+  const restarted = await startExampleHost({ workflowDir, dataDir: first.dataDir })
+  t.after(() => restarted.host.stop())
+  const { workflow } = await (await restarted.url('/api/workflows/chengdu-weather')).json() as {
+    workflow: { triggersEnabled: boolean; revision: string }
+  }
+  assert.equal(restarted.host.ctx.definitions.get('hello')?.title, '新标题')
+  assert.equal(workflow.triggersEnabled, false)
+  assert.equal(workflow.revision, revision)
 })

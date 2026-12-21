@@ -41,6 +41,9 @@ export interface DefinitionSummary {
 
 export interface DefinitionsService {
   list(): DefinitionSummary[]
+  triggersEnabled(id: string): boolean
+  setTriggersEnabled(id: string, enabled: boolean): void
+  setDisplayTitle(id: string, title: string): void
   get(definitionId: string, revision?: string): DefinitionRecord | undefined
   load(record: DefinitionRecord): AnyWorkflowDefinition
   /** Compile and register one workflow source file. */
@@ -202,16 +205,39 @@ export class SqliteDefinitions implements DefinitionsService {
         revision TEXT NOT NULL
       )
     `)
+    // The switch belongs to the workflow, independent of its source revisions.
+    this.db.exec('CREATE TABLE IF NOT EXISTS workflow_titles (id TEXT PRIMARY KEY, title TEXT NOT NULL)')
+    this.db.exec('CREATE TABLE IF NOT EXISTS disabled_workflow_triggers (id TEXT PRIMARY KEY)')
+  }
+
+  // A display name can also be set for a hand-written script. Historical
+  // revisions always retain the title from their original source.
+  setDisplayTitle(id: string, title: string): void {
+    if (!this.get(id)) throw new FlowxError('DEFINITION_NOT_FOUND', `workflow "${id}" was not found`)
+    this.db.prepare('INSERT OR REPLACE INTO workflow_titles (id, title) VALUES (?, ?)').run(id, title)
+  }
+
+  triggersEnabled(id: string): boolean {
+    return !this.db.prepare('SELECT 1 FROM disabled_workflow_triggers WHERE id = ?').get(id)
+  }
+
+  setTriggersEnabled(id: string, enabled: boolean): void {
+    if (!this.get(id)) throw new FlowxError('DEFINITION_NOT_FOUND', `workflow "${id}" was not found`)
+    const sql = enabled
+      ? 'DELETE FROM disabled_workflow_triggers WHERE id = ?'
+      : 'INSERT OR IGNORE INTO disabled_workflow_triggers (id) VALUES (?)'
+    this.db.prepare(sql).run(id)
   }
 
   list(): DefinitionSummary[] {
     const rows = this.db
       .prepare(
         `SELECT d.id AS id, d.revision AS revision, d.source_hash AS sourceHash,
-                d.source_path AS sourcePath, d.title AS title,
+                d.source_path AS sourcePath, COALESCE(t.title, d.title) AS title,
                 d.description AS description, d.created_at AS createdAt
            FROM definitions d
            JOIN definition_current c ON c.id = d.id AND c.revision = d.revision
+           LEFT JOIN workflow_titles t ON t.id = d.id
           ORDER BY d.id`,
       )
       .all() as Array<Record<string, unknown>>
@@ -243,10 +269,11 @@ export class SqliteDefinitions implements DefinitionsService {
       row = this.db
         .prepare(
           `SELECT d.id AS id, d.revision AS revision, d.source_hash AS sourceHash,
-                  d.source_path AS sourcePath, d.artifact AS artifact, d.title AS title,
+                  d.source_path AS sourcePath, d.artifact AS artifact, COALESCE(t.title, d.title) AS title,
                   d.description AS description, d.created_at AS createdAt
              FROM definitions d
              JOIN definition_current c ON c.id = d.id AND c.revision = d.revision
+             LEFT JOIN workflow_titles t ON t.id = d.id
             WHERE d.id = ?`,
         )
         .get(definitionId) as Record<string, unknown> | undefined
@@ -500,6 +527,8 @@ export class SqliteDefinitions implements DefinitionsService {
         `graph workflow "${spec.id}" could not be compiled: ${errorText(error)}`,
       )
     }
+    // The generated source now carries the chosen title.
+    this.db.prepare('DELETE FROM workflow_titles WHERE id = ?').run(spec.id)
     try {
       this.onGraphSaved?.(record)
     } catch {

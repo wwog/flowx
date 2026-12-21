@@ -129,7 +129,7 @@ export function renderHistoryOverviewSidebar(state) {
         h('pre', { class: 'fx-run-output', text: pretty(run.wait.payload) }),
         h('div', {
           class: 'fx-history-note',
-          text: '这是等待中的 payload。提交应答可回到编辑画布使用「最近运行」面板，或调用 /api/waits/:id/resume。',
+          text: '这是等待中的 payload。提交应答可回到编辑画布打开「执行历史」，或调用 /api/waits/:id/resume。',
         }),
       ),
     )

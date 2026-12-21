@@ -1,6 +1,5 @@
 import { switchHistoryRun } from '../actions/history.js'
 import { historySelectStep, scheduleHistoryTick } from '../actions/playback.js'
-import { selectWorkflow } from '../actions/workflows.js'
 import { selectedNode } from '../model/graph.js'
 import { parseSmartValue } from '../model/values.js'
 import { refreshNodeCard } from '../views/node-card.js'
@@ -107,10 +106,6 @@ export function onChange(app, event) {
   const { state } = app
   const target = event.target
   if (!(target instanceof Element) || !('value' in target) || typeof target.value !== 'string') return
-  if (target.matches('[data-workflow-select]')) {
-    void selectWorkflow(app, target.value)
-    return
-  }
   if (target.matches('[data-history-run-select]')) {
     void switchHistoryRun(app, target.value)
     return

@@ -222,6 +222,11 @@ export class RuntimeService implements WorkflowsService {
     if (!record) {
       throw new FlowxError('DEFINITION_NOT_FOUND', `workflow definition "${definitionId}" was not found`)
     }
+    const trigger = options?.trigger
+    const type = trigger && typeof trigger === 'object' && 'type' in trigger ? trigger.type : undefined
+    if (trigger != null && type !== 'manual' && type !== 'workflow' && !this.definitions.triggersEnabled(definitionId)) {
+      throw new FlowxError('INVALID_STATE', `automatic triggers for "${definitionId}" are disabled`)
+    }
     const definition = this.loadDefinition(record)
 
     const rawInput = input === undefined ? null : input

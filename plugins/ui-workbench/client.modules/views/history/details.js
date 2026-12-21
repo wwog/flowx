@@ -90,7 +90,7 @@ export function renderHistoryStepDetailSections(state, step, previous, nodes) {
           step.interruptedError
             ? `：${step.interruptedError.code || step.interruptedError.name || 'ERROR'} · ${step.interruptedError.message || ''}`
             : ''
-        }。可在编辑画布下方的「最近运行」面板点击「人工重试」。`,
+        }。可在编辑画布右上角的「执行历史」面板点击「人工重试」。`,
       }),
     )
   } else if (step.status === 'cancelled') {

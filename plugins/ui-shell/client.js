@@ -40,7 +40,7 @@ button { cursor: pointer; }
 .fx-shell { height: 100%; width: 100%; display: flex; flex-direction: row; min-height: 0; }
 .fx-shell-main { flex: 1; min-height: 0; display: flex; min-width: 0; }
 .fx-shell-nav {
-  width: 186px; flex: 0 0 186px; min-height: 0; display: flex; flex-direction: column;
+  width: 288px; flex: 0 0 288px; min-height: 0; display: flex; flex-direction: column;
   gap: 4px; padding: 17px 11px 14px; background: #0b0c10; border-right: 1px solid #1b1d24;
 }
 .fx-nav-brand { padding: 3px 8px 18px; }
@@ -48,9 +48,9 @@ button { cursor: pointer; }
   padding: 2px 10px 6px; color: #5e6473; font-family: var(--fx-mono); font-size: 9px;
   font-weight: 700; letter-spacing: .14em; text-transform: uppercase;
 }
-.fx-nav-list { display: flex; flex-direction: column; gap: 4px; }
+.fx-nav-list { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
 .fx-nav-item {
-  width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px;
+  flex: none; width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px;
   border: 1px solid transparent; border-radius: 9px; background: transparent;
   color: #8d93a3; text-align: left; font-size: 12.5px; font-weight: 600; cursor: pointer;
   transition: background .15s, border-color .15s, color .15s;
@@ -60,6 +60,42 @@ button { cursor: pointer; }
 .fx-nav-item-icon { width: 18px; text-align: center; font-size: 15px; color: #7d8496; }
 .fx-nav-item.active .fx-nav-item-icon { color: #f5b24a; }
 .fx-nav-item-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fx-nav-item-icon { display: grid; place-items: center; }
+.fx-nav-chevron { margin-left: auto; display: flex; }
+.fx-nav-item[aria-expanded="true"] .fx-nav-chevron { transform: rotate(90deg); }
+.fx-nav-children { min-height: 84px; display: flex; }
+.fx-nav-children[hidden] { display: none; }
+.fx-nav-children:empty { display: none; }
+.fx-workflow-tree { width: 100%; min-width: 0; overflow-y: auto; margin: 2px 0 6px 19px; padding-left: 8px; border-left: 1px solid #30323b; }
+.fx-workflow-row, .fx-workflow-new {
+  border: 0; background: transparent; width: 100%; align-items: center;
+  border-radius: 8px; color: #c2c6d0; text-align: left;
+}
+.fx-workflow-row {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 4px 9px; padding: 10px 9px; margin-bottom: 3px;
+}
+.fx-workflow-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 13px; font-weight: 550; }
+.fx-workflow-row > svg { color: #9299aa; }
+.fx-workflow-row:hover, .fx-workflow-new:hover { background: #191b21; color: #eceef4; }
+.fx-workflow-row[aria-current] { background: #302619; color: #ffc161; }
+.fx-workflow-row[aria-current] > svg { color: inherit; }
+.fx-workflow-new {
+  display: flex; gap: 9px; padding: 8px 9px; font-size: 12px; font-weight: 550; color: #b3b8c7;
+  border: 1px solid #272a33; background: #131419; margin-bottom: 6px; position: sticky; top: 0; z-index: 1;
+}
+.fx-workflow-new:hover { color: var(--fx-amber); border-color: #51402a; }
+.fx-script-tag { font: 10px var(--fx-mono); color: #858b9a; }
+.fx-workflow-status {
+  grid-column: 2 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 3px 9px;
+  font-size: 11px; font-variant-numeric: tabular-nums; color: #949aa9;
+}
+.fx-workflow-status span { display: inline-flex; align-items: center; gap: 5px; }
+.fx-workflow-status span::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.fx-workflow-status .is-enabled { color: #6fd69f; }
+.fx-workflow-status .is-running { color: #89b5ff; }
+.fx-workflow-status .is-waiting { color: #ffbe5c; }
+.fx-workflow-status time { white-space: nowrap; }
 .fx-nav-spacer { flex: 1; }
 .fx-nav-foot {
   padding: 8px 10px 2px; border-top: 1px solid #1b1d24; color: #555b6a;
@@ -89,7 +125,34 @@ button { cursor: pointer; }
 }
 .fx-brand-sub { color: var(--fx-faint); font-size: 11px; font-weight: 500; margin-left: 3px; }
 .fx-top-divider { width: 1px; height: 22px; background: #24262e; }
-.fx-top-workflow { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.fx-editor-actions { justify-content: flex-end; position: relative; z-index: 30; }
+.fx-workflow-title {
+  display: flex; gap: 7px; align-items: center; min-width: 0; max-width: 100%;
+  margin-right: auto; padding: 6px 9px; margin-left: -9px; color: #838997; border-radius: 8px;
+  cursor: text; border: 1px solid transparent;
+}
+.fx-workflow-title input {
+  field-sizing: content; min-width: 0; border: 0; padding: 0; background: transparent; outline: none;
+  text-overflow: ellipsis; color: var(--fx-ink); font-size: 15px; font-weight: 600;
+}
+.fx-workflow-title svg { flex: none; }
+.fx-workflow-title:hover { background: #1a1b21; color: #c6cad4; }
+.fx-workflow-title:focus-within { background: #17181e; border-color: #c28a37; color: var(--fx-amber); }
+.fx-workflow-title:focus-within input { min-width: min(180px, calc(100% - 24px)); }
+.fx-unsaved .fx-muted { overflow-wrap: anywhere; }
+.fx-editor-actions [data-run-slot] { position: absolute; inset: 100% 0 auto; }
+.fx-editor-actions [aria-expanded="true"] { color: var(--fx-amber); background: #282218; }
+.fx-trigger-switch {
+  display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font-size: 12px;
+  color: #b1b6c3; background: transparent; border: none; padding: 8px 7px;
+}
+.fx-switch-track { width: 30px; height: 17px; padding: 3px; border-radius: 10px; background: #535764; }
+.fx-switch-track::before {
+  content: ''; display: block; width: 11px; height: 11px; background: white; border-radius: 50%;
+  transition: transform .15s;
+}
+.fx-trigger-switch[aria-checked="true"] .fx-switch-track { background: #3cb87d; }
+.fx-trigger-switch[aria-checked="true"] .fx-switch-track::before { transform: translateX(13px); }
 .fx-workflow-select {
   max-width: 250px; background: #15161b; border: 1px solid var(--fx-border); color: var(--fx-ink);
   border-radius: 9px; padding: 7px 28px 7px 11px; font-size: 12.5px; font-weight: 600;
@@ -101,10 +164,6 @@ button { cursor: pointer; }
 .fx-wf-meta { color: var(--fx-faint); font-size: 11px; font-family: var(--fx-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fx-top-spacer { flex: 1; }
 .fx-top-actions { display: flex; align-items: center; gap: 9px; }
-.fx-live { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fx-faint); margin-right: 4px; white-space: nowrap; }
-.fx-live-dot { width: 6px; height: 6px; border-radius: 50%; background: #565b68; }
-.fx-live.online .fx-live-dot { background: var(--fx-green); box-shadow: 0 0 8px rgba(85, 201, 139, 0.7); }
-.fx-live.online { color: #8fcaa9; }
 .fx-btn {
   border: 1px solid var(--fx-border-strong); background: #17181e; color: var(--fx-ink);
   border-radius: 9px; padding: 8px 13px; font-size: 12.5px; font-weight: 550;
@@ -128,7 +187,7 @@ button { cursor: pointer; }
   background: #101012;
 }
 .fx-canvas.panning { cursor: grabbing; }
-.fx-canvas.hand-mode { cursor: grab; }
+.fx-canvas.hand-mode.panning .fx-node { cursor: grabbing; }
 .fx-grid {
   position: absolute; inset: 0; pointer-events: none;
   background-image: radial-gradient(circle, #323237 1.1px, transparent 1.2px);
@@ -251,29 +310,29 @@ button { cursor: pointer; }
   color: #aeb3c1; display: inline-flex; align-items: center; justify-content: center; font-size: 15px;
 }
 .fx-icon-btn:hover { background: #242630; color: #fff; }
-.fx-icon-btn.active { background: #2a2416; border-color: #5a4522; color: var(--fx-amber); }
+.fx-icon-btn[aria-pressed="true"] { background: #2a2416; border-color: #5a4522; color: var(--fx-amber); }
 .fx-zoom-sep { width: 1px; height: 18px; background: #2b2e38; margin: 0 3px; }
 
-.fx-fab {
-  position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%);
-  display: flex; align-items: center; gap: 6px; padding: 5px; border-radius: 13px;
-  background: rgba(19, 20, 25, 0.92); border: 1px solid #2c2f39; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(10px); z-index: 20;
-}
-.fx-fab .fx-btn-add {
-  border: 1px solid #e3a233; background: linear-gradient(180deg, #f6b649, #e89a26); color: #211501;
-  border-radius: 9px; padding: 8px 15px; font-weight: 700; font-size: 12.5px; display: inline-flex; gap: 6px; align-items: center;
-}
-.fx-fab .fx-btn-add:hover { filter: brightness(1.06); }
+.fx-zoom-bar .fx-btn[hidden] { display: none; }
+.fx-zoom-bar .fx-btn { margin-left: 2px; }
+.fx-zoom-bar { max-width: calc(100% - 24px); flex-wrap: wrap; }
+.fx-canvas-wrap:not(.fx-history-canvas-wrap) .fx-zoom-bar { left: 50%; transform: translateX(-50%); width: max-content; }
+.fx-history-canvas-wrap:has(.fx-playbar) .fx-zoom-bar { bottom: 94px; }
 
 .fx-runpanel {
-  position: absolute; right: 20px; bottom: 78px; width: min(440px, calc(100% - 40px)); max-height: min(44vh, 340px);
+  position: absolute; right: 16px; top: 6px; width: min(430px, calc(100% - 32px)); max-height: min(68vh, 560px);
   display: flex; flex-direction: column; background: rgba(19, 20, 25, 0.96); border: 1px solid #2d303a;
   border-radius: 14px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55); backdrop-filter: blur(12px); z-index: 22; overflow: hidden;
 }
-.fx-runpanel.collapsed { max-height: 43px; }
+.fx-run-list { flex: none; max-height: min(22vh, 180px); padding: 5px; overflow: auto; border-bottom: 1px solid var(--fx-border); }
+.fx-run-row {
+  width: 100%; display: flex; align-items: center; gap: 9px; background: transparent; border: none;
+  text-align: left; font-size: 12px; padding: 8px; border-radius: 7px; color: #cbd0dc;
+}
+.fx-run-row:hover { background: #252732; }
+.fx-run-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-run-row time { margin-left: auto; white-space: nowrap; color: #969aaa; font: 11px var(--fx-mono); }
 .fx-run-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid #252731; background: rgba(24, 25, 31, 0.8); }
-.fx-runpanel.collapsed .fx-run-head { border-bottom-color: transparent; }
 .fx-run-head-title { font-size: 11.5px; font-weight: 650; color: #d9dce5; display: flex; align-items: center; gap: 7px; min-width: 0; }
 .fx-run-head-spacer { flex: 1; }
 .fx-run-body { overflow: auto; padding: 11px 13px 13px; display: flex; flex-direction: column; gap: 9px; }
@@ -533,7 +592,6 @@ button { cursor: pointer; }
 .fx-history-loop-iteration-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10.5px; font-weight: 650; color: #cbd0dc; }
 .fx-history-loop-steps { display: flex; flex-direction: column; gap: 5px; }
 .fx-history-loop-steps .fx-history-step { background: #181a20; }
-.fx-run-history-btn { flex: 0 0 auto; padding: 4px 7px; font-size: 10.5px; }
 
 .fx-node-run-context { display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; border: 1px solid #2a2d38; border-radius: 11px; background: linear-gradient(180deg, #15161b, #121318); }
 .fx-node-run-context-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
@@ -554,15 +612,26 @@ button { cursor: pointer; }
 }
 @media (max-width: 820px) {
   .fx-topbar { gap: 8px; padding: 0 10px; }
-  .fx-top-actions .fx-live { display: none; }
   .fx-sidebar { width: 320px; flex-basis: 320px; }
   .fx-workflow-select { max-width: 150px; }
-  .fx-runpanel { display: none; }
   .fx-history-run-select { max-width: 150px; }
   .fx-playbar { width: calc(100% - 24px); }
   .fx-playbar-info { display: none; }
 }
 @media (max-width: 1000px) {
+  .fx-shell-nav { width: 236px; flex-basis: 236px; padding-inline: 6px; }
+  .fx-workflow-tree { margin-left: 12px; padding-left: 4px; }
+}
+@media (max-width: 850px) {
+  .fx-editor-actions { height: auto; flex-basis: auto; flex-wrap: wrap; padding-block: 8px; gap: 4px; }
+  .fx-editor-actions .fx-workflow-title { max-width: 100%; }
+}
+@media (max-width: 700px) {
+  .fx-nav-children { position: absolute; left: 64px; top: 58px; width: min(268px, calc(100vw - 72px)); max-height: 70vh; background: #121317; z-index: 80; border: 1px solid var(--fx-border); border-radius: 10px; }
+  .fx-nav-chevron { display: none; }
+  .fx-editor-actions .fx-btn { padding: 8px; }
+  .fx-editor-actions .fx-top-actions { gap: 2px; }
+  .fx-editor-actions .fx-btn svg { display: none; }
   .fx-shell-nav { width: 64px; flex-basis: 64px; padding: 15px 8px 12px; }
   .fx-nav-brand { padding: 3px 4px 16px; justify-content: center; }
   .fx-nav-brand .fx-brand-sub, .fx-nav-brand-name, .fx-nav-section-label,
@@ -578,18 +647,33 @@ function el(tag, className, text) {
   return element
 }
 
+function navIcon(path) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  const line = document.createElementNS(svg.namespaceURI, 'path')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('width', '16')
+  svg.setAttribute('height', '16')
+  svg.setAttribute('aria-hidden', 'true')
+  line.setAttribute('d', path)
+  line.setAttribute('fill', 'none')
+  line.setAttribute('stroke', 'currentColor')
+  line.setAttribute('stroke-width', '1.8')
+  line.setAttribute('stroke-linejoin', 'round')
+  line.setAttribute('stroke-linecap', 'round')
+  svg.append(line)
+  return svg
+}
+
 let activeView = 'main'
 const PAGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 export function apply(ctx) {
   const root = document.getElementById('flowx-root')
   if (!root) throw new Error('missing #flowx-root')
-  if (!document.getElementById('flowx-shell-style')) {
-    const style = document.createElement('style')
-    style.id = 'flowx-shell-style'
-    style.textContent = CSS
-    document.head.appendChild(style)
-  }
+  const style = document.getElementById('flowx-shell-style') || document.createElement('style')
+  style.id = 'flowx-shell-style'
+  style.textContent = CSS
+  if (!style.isConnected) document.head.appendChild(style)
 
   ctx.effect(() => {
     root.replaceChildren()
@@ -602,6 +686,9 @@ export function apply(ctx) {
     nav.appendChild(brand)
     nav.appendChild(el('div', 'fx-nav-section-label', '导航'))
 
+    const navigation = el('div', 'fx-nav-children')
+    const compact = window.matchMedia?.('(max-width: 700px)')
+    navigation.hidden = !!compact?.matches
     const navList = el('div', 'fx-nav-list')
     nav.appendChild(navList)
     nav.appendChild(el('div', 'fx-nav-spacer'))
@@ -616,11 +703,20 @@ export function apply(ctx) {
     ctx.slots.define('plugins')
 
     const pages = new Map([
-      ['main', { id: 'main', label: '工作流', icon: '▦', slot: 'main', order: 0 }],
-      ['plugins', { id: 'plugins', label: '插件', icon: '◈', slot: 'plugins', order: 10 }],
+      ['main', { id: 'main', label: '工作流', icon: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14', slot: 'main', order: 0 }],
+      ['plugins', { id: 'plugins', label: '插件', icon: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6m-3-3v6', slot: 'plugins', order: 10 }],
     ])
     let destroyed = false
 
+    const expandTree = (expanded) => {
+      navigation.hidden = !expanded
+      if (activeView === 'main') navList.querySelector('[data-nav="main"]')?.setAttribute('aria-expanded', String(expanded))
+    }
+    const onResize = () => expandTree(!compact.matches)
+    compact?.addEventListener('change', onResize)
+    shell.addEventListener('click', (event) => {
+      if (compact?.matches && !event.target.closest('[data-nav="main"]')) expandTree(false)
+    })
     const renderNav = () => {
       if (destroyed) return
       if (!pages.has(activeView)) activeView = 'main'
@@ -633,18 +729,31 @@ export function apply(ctx) {
         button.type = 'button'
         button.className = 'fx-nav-item'
         button.dataset.nav = page.id
-        button.appendChild(el('span', 'fx-nav-item-icon', page.icon))
+        button.title = page.label
+        const icon = el('span', 'fx-nav-item-icon')
+        icon.append(page.id === 'main' || page.id === 'plugins' ? navIcon(page.icon) : page.icon)
+        button.appendChild(icon)
         button.appendChild(el('span', 'fx-nav-item-label', page.label))
         button.classList.toggle('active', page.id === activeView)
-        button.addEventListener('click', () => navigate(page.id))
         navList.appendChild(button)
+        if (page.id === 'main' && activeView === 'main') {
+          const arrow = el('span', 'fx-nav-chevron')
+          arrow.append(navIcon('M9 6l6 6-6 6'))
+          button.append(arrow)
+          navList.append(navigation)
+          button.setAttribute('aria-expanded', String(!navigation.hidden))
+          button.addEventListener('click', () => expandTree(navigation.hidden))
+        } else {
+          button.addEventListener('click', () => navigate(page.id))
+        }
       }
     }
     const renderMain = () => {
       if (destroyed) return
       if (!pages.has(activeView)) activeView = 'main'
       const page = pages.get(activeView)
-      ctx.slots.renderInto(main, page ? page.slot : activeView)
+      navigation.replaceChildren()
+      ctx.slots.renderInto(main, page ? page.slot : activeView, activeView === 'main' ? { navigation } : undefined)
       if (main.childNodes.length === 0) {
         main.appendChild(
           el(
@@ -658,6 +767,7 @@ export function apply(ctx) {
     const navigate = (id) => {
       if (!pages.has(id)) throw new Error(`unknown shell page "${id}"`)
       if (activeView === id) return
+      if (id === 'main') navigation.hidden = false
       activeView = id
       renderNav()
       renderMain()
@@ -707,6 +817,7 @@ export function apply(ctx) {
     })
     return () => {
       destroyed = true
+      compact?.removeEventListener('change', onResize)
       off()
       root.replaceChildren()
     }

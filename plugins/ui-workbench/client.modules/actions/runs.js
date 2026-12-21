@@ -1,8 +1,9 @@
+import { renderTriggerSwitch } from '../views/topbar.js'
+import { updateWorkflowStatuses } from '../views/workflow-tree.js'
 import { refreshHistoryDetail } from './history-data.js'
 import { apiRequest } from '../api.js'
 import { renderEditor, replaceRunPanel } from '../views/editor.js'
 import { refreshEditorNodeContext } from '../views/run-context.js'
-import { updateLive } from '../views/topbar.js'
 
 export async function refreshRuns(app, options = {}) {
   const { state } = app
@@ -11,11 +12,27 @@ export async function refreshRuns(app, options = {}) {
     return
   }
   const workflowId = state.selectedWorkflowId
+  const enabledBeforeRefresh = state.workflow?.triggersEnabled
   if (!workflowId) return
   app.refreshRunsInFlight = true
   try {
-    const body = await apiRequest(`/runs?definitionId=${encodeURIComponent(workflowId)}`)
+    const body = await apiRequest(`/runs?definitionId=${encodeURIComponent(workflowId)}&overview=1`)
     if (state.selectedWorkflowId !== workflowId) return
+    if (body.overview) {
+      state.overview = new Map(body.overview.map((item) => [item.id, item]))
+      for (const item of state.workflows) {
+        const info = state.overview.get(item.id)
+        if (!info) continue
+        if (item.id === workflowId && (state.busy === 'triggers' || item.triggersEnabled !== enabledBeforeRefresh)) continue
+        item.triggersEnabled = info.triggersEnabled
+        if (item.id === workflowId && state.workflow.triggersEnabled !== info.triggersEnabled) {
+          state.workflow.triggersEnabled = info.triggersEnabled
+          const toggle = app.rootEl?.querySelector('[data-action="toggle-triggers"]')
+          if (toggle) toggle.replaceWith(renderTriggerSwitch(state))
+        }
+      }
+      updateWorkflowStatuses(app)
+    }
     const runs = (body.runs || []).slice().sort((left, right) => {
       const l = String(left.updatedAt || left.createdAt || '')
       const r = String(right.updatedAt || right.createdAt || '')
@@ -51,7 +68,7 @@ export async function refreshRuns(app, options = {}) {
       ? `${latest.runId}:${latest.status}:${latest.updatedAt || ''}:${state.latestEvents.length}`
       : 'none'
     if (!options.silent) replaceRunPanel(app)
-    else if (options.preservePanel !== false && signature !== state.lastRunPanelSignature) replaceRunPanel(app)
+    else if (options.preservePanel !== false && (runListChanged || signature !== state.lastRunPanelSignature)) replaceRunPanel(app)
     state.lastRunPanelSignature = signature
     if (state.history.open && state.history.runId) {
       const listed = runs.find((item) => item.runId === state.history.runId)
@@ -85,23 +102,11 @@ function scheduleRunRefresh(app) {
 }
 
 export function connectEvents(app) {
-  const { state } = app
   if (typeof EventSource === 'undefined') return
   try {
     app.eventSource = new EventSource('/api/events')
-    app.eventSource.addEventListener('hello', () => {
-      state.sseConnected = true
-      updateLive(app)
-    })
-    app.eventSource.addEventListener('run-event', () => {
-      scheduleRunRefresh(app)
-    })
-    app.eventSource.onerror = () => {
-      state.sseConnected = false
-      updateLive(app)
-    }
+    app.eventSource.addEventListener('run-event', () => scheduleRunRefresh(app))
   } catch {
     app.eventSource = null
-    state.sseConnected = false
   }
 }

@@ -1,3 +1,4 @@
+import { commitTitle } from './actions/title.js'
 import { connectEvents, refreshRuns } from './actions/runs.js'
 import { clearSelection } from './actions/selection.js'
 import { loadAll } from './actions/workflows.js'
@@ -14,6 +15,7 @@ import {
 } from './events/pointer.js'
 import { createState } from './model/state.js'
 import { h } from './ui/dom.js'
+import { replaceRunPanel } from './views/editor.js'
 
 const POLL_MS = 2000
 
@@ -21,6 +23,12 @@ function onEditorKeyDown(app, event) {
   const { state } = app
   if (event.key !== 'Escape' || event.isComposing || state.history.open ||
     !app.rootEl?.isConnected || app.rootEl.querySelector('dialog[open]')) return
+  if (state.runPanelOpen) {
+    state.runPanelOpen = false
+    replaceRunPanel(app)
+    app.rootEl.querySelector('[data-action="toggle-runpanel"]')?.focus()
+    return
+  }
   window.clearTimeout(app.pendingInsert)
   if (app.connectState) clearConnection(app)
   else clearSelection(app)
@@ -49,15 +57,28 @@ export function createWorkbench() {
     listeners.push(() => target.removeEventListener(type, listener))
   }
 
-  function mount() {
+  function mount({ navigation } = {}) {
+    if (!app.tree) {
+      app.tree = h('div', { class: 'fx-workflow-tree', role: 'group', 'aria-label': '所有工作流' })
+      listen(app.tree, 'click', onClick)
+    }
+    navigation?.appendChild(app.tree)
     if (app.rootEl) return app.rootEl
     const root = h('div', { class: 'fx-editor' })
     app.rootEl = root
+    listen(document, 'pointerdown', (app, event) => {
+      const focused = document.activeElement
+      if (focused?.matches('[data-workflow-title]') && !event.target.closest?.('.fx-workflow-title')) focused.blur()
+      if (!app.state.runPanelOpen || event.target.closest?.('[data-run-panel], [data-action="toggle-runpanel"]')) return
+      app.state.runPanelOpen = false
+      replaceRunPanel(app)
+    })
     listen(root, 'pointerdown', onPointerDown)
     listen(root, 'click', onClick)
     listen(root, 'dblclick', onDoubleClick)
     listen(root, 'pointerover', onEdgeHover)
     listen(root, 'pointerout', onEdgeHover)
+    listen(root, 'focusout', commitTitle)
     listen(root, 'input', onInput)
     listen(root, 'change', onChange)
     listen(root, 'wheel', onWheel, { passive: false })
@@ -82,6 +103,8 @@ export function createWorkbench() {
     window.clearTimeout(app.toastTimer)
     app.state.history.playing = false
     app.eventSource?.close()
+    app.tree?.remove()
+    app.tree = null
     app.rootEl?.replaceChildren()
     app.rootEl = null
     app.dragState = null
