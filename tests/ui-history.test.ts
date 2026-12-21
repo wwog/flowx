@@ -58,6 +58,24 @@ async function waitFor<T>(
   }
 }
 
+function registerWorkbench() {
+  let cleanup: (() => void) | undefined
+  let viewFactory: (() => HTMLElement) | undefined
+  ;(applyWorkbench as (ctx: any) => void)({
+    effect(fn: () => unknown) {
+      const result = fn()
+      if (typeof result === 'function') cleanup = result as () => void
+    },
+    slots: {
+      register(name: string, factory: () => HTMLElement) {
+        if (name === 'main') viewFactory = factory
+      },
+    },
+  })
+  assert.ok(viewFactory, 'workbench registered a main view')
+  return { mount: viewFactory, dispose: () => cleanup?.() }
+}
+
 test('run history reuses the canvas, shows step details, and plays steps one at a time', async (t) => {
   const workflowDir = join(makeTempDir('ui-history-'), 'workflows')
   cpSync(join(process.cwd(), 'examples/basic/workflows'), workflowDir, { recursive: true })
@@ -128,24 +146,11 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   }) as typeof fetch
   domWindow.fetch = globalThis.fetch
 
-  let cleanup: (() => void) | undefined
-  let viewFactory: (() => HTMLElement) | undefined
-  ;(applyWorkbench as (ctx: any) => void)({
-    effect(fn: () => unknown) {
-      const result = fn()
-      if (typeof result === 'function') cleanup = result as () => void
-    },
-    slots: {
-      register(name: string, factory: () => HTMLElement) {
-        if (name === 'main') viewFactory = factory
-      },
-    },
-  })
-  assert.ok(viewFactory, 'workbench registered a main view')
-  const root = viewFactory!()
+  const workbench = registerWorkbench()
+  const root = workbench.mount()
   document.body.appendChild(root)
   t.after(() => {
-    cleanup?.()
+    workbench.dispose()
     root.remove()
     globalThis.fetch = originalFetch
     restoreDom()
@@ -162,6 +167,29 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     () => root.querySelectorAll('.fx-node').length === 6 && root.querySelector('[data-run-panel]'),
     'editor canvas and latest run panel',
   )
+
+  await t.test('separate plugin instances own their view, state and cleanup', async () => {
+    assert.equal(workbench.mount(), root)
+    const second = registerWorkbench()
+    const other = second.mount()
+    document.body.appendChild(other)
+    try {
+      assert.notEqual(other, root)
+      const add = await waitFor(
+        () => other.querySelector<HTMLElement>('[data-action="add-node-focus"]'),
+        'second workbench ready',
+      )
+      add.click()
+      assert.ok(other.querySelector('.fx-sidebar'))
+      assert.equal(root.querySelector('.fx-sidebar'), null)
+      assert.equal(workflowSelect.value, 'official-demo')
+    } finally {
+      second.dispose()
+      other.remove()
+    }
+    assert.equal(other.childElementCount, 0)
+    assert.equal(root.querySelectorAll('.fx-node').length, 6)
+  })
 
   const glyph = (selector: string) => root.querySelector(selector + ' svg')?.innerHTML
   const bashIcon = glyph('[data-node-id="hello"] .fx-node-icon')

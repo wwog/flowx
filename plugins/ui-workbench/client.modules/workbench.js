@@ -1,0 +1,92 @@
+import { connectEvents, refreshRuns } from './actions/runs.js'
+import { clearSelection } from './actions/selection.js'
+import { loadAll } from './actions/workflows.js'
+import { clearConnection } from './canvas/edges.js'
+import { onClick } from './events/click.js'
+import { onChange, onInput } from './events/forms.js'
+import { onEdgeHover } from './events/hover.js'
+import {
+  onDoubleClick,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  onWheel,
+} from './events/pointer.js'
+import { createState } from './model/state.js'
+import { h } from './ui/dom.js'
+
+const POLL_MS = 2000
+
+function onEditorKeyDown(app, event) {
+  const { state } = app
+  if (event.key !== 'Escape' || event.isComposing || state.history.open ||
+    !app.rootEl?.isConnected || app.rootEl.querySelector('dialog[open]')) return
+  window.clearTimeout(app.pendingInsert)
+  if (app.connectState) clearConnection(app)
+  else clearSelection(app)
+}
+
+export function createWorkbench() {
+  const app = {
+    state: createState(),
+    rootEl: null,
+    eventSource: null,
+    pollTimer: null,
+    runRefreshTimer: null,
+    toastTimer: null,
+    historyPlayTimer: null,
+    dragState: null,
+    connectState: null,
+    pendingInsert: null,
+    refreshRunsInFlight: false,
+    refreshRunsQueued: false,
+  }
+  const listeners = []
+
+  function listen(target, type, handler, options) {
+    const listener = (event) => handler(app, event)
+    target.addEventListener(type, listener, options)
+    listeners.push(() => target.removeEventListener(type, listener))
+  }
+
+  function mount() {
+    if (app.rootEl) return app.rootEl
+    const root = h('div', { class: 'fx-editor' })
+    app.rootEl = root
+    listen(root, 'pointerdown', onPointerDown)
+    listen(root, 'click', onClick)
+    listen(root, 'dblclick', onDoubleClick)
+    listen(root, 'pointerover', onEdgeHover)
+    listen(root, 'pointerout', onEdgeHover)
+    listen(root, 'input', onInput)
+    listen(root, 'change', onChange)
+    listen(root, 'wheel', onWheel, { passive: false })
+    listen(window, 'keydown', onEditorKeyDown)
+    listen(window, 'pointermove', onPointerMove)
+    listen(window, 'pointerup', onPointerUp)
+    listen(window, 'pointercancel', onPointerUp)
+    void loadAll(app)
+    connectEvents(app)
+    app.pollTimer = window.setInterval(() => {
+      if (!document.hidden) void refreshRuns(app, { silent: true })
+    }, POLL_MS)
+    return root
+  }
+
+  function dispose() {
+    for (const remove of listeners.splice(0)) remove()
+    window.clearTimeout(app.pendingInsert)
+    window.clearInterval(app.pollTimer)
+    window.clearTimeout(app.runRefreshTimer)
+    window.clearTimeout(app.historyPlayTimer)
+    window.clearTimeout(app.toastTimer)
+    app.state.history.playing = false
+    app.eventSource?.close()
+    app.rootEl?.replaceChildren()
+    app.rootEl = null
+    app.dragState = null
+    app.connectState = null
+  }
+
+  return { mount, dispose }
+}

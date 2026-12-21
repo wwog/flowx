@@ -136,6 +136,7 @@ my-plugin/
   plugin.json             ← 必需，元数据
   dist/host.js            ← 可选：宿主入口（ESM）
   dist/client.js          ← 可选：浏览器入口（ESM）
+  dist/client.modules/    ← 可选：入口用相对路径导入的浏览器 JS 子模块
   dist/types.d.ts         ← 可选：节点 TS 类型声明
   ...                     其余文件随意
 ```
@@ -154,7 +155,8 @@ my-plugin/
 
 - 宿主入口导出 `apply(ctx, config)`；需要别的服务时导出 `inject`。客户端入口导出 `apply(clientCtx)`，同样用 `inject` 声明所需客户端服务。插件之间靠 `inject` 声明依赖，不做包管理器式的依赖解析。
 - 宿主从配置的插件目录（可多个）扫描插件文件夹，按 `plugin.json` 读入口。启用的插件名单和每插件 config 由宿主配置给出；config 先过插件自己的 schema 再交给 `apply`。
-- `flowx-client-modules` 扫描已启用插件的 `client` 入口，生成浏览器启动清单：每个入口带内容 sha256 前 16 位的 revision 和 `?rev=` URL，并默认每 500 ms 重新 hash 文件。变化时通过 `GET /flowx/client-events`（SSE，`hello` / `modules`）推送完整清单。**第一版没有单独的“客户端依赖”“是否立即加载”字段**：启用的客户端插件全部加载，顺序由 `inject` 决定。客户端入口仍是自包含 ESM（第三方库由插件自己打包）；唯一例外是 HTML 壳的 import map 把 `react`、`react-dom`、`react-dom/client`、`react/jsx-runtime`、`react/jsx-dev-runtime` 映射到 `/flowx/vendor/react.js`（同一份 React + React DOM + JSX runtime），所以视图插件可以直接 import React，也可以继续自己打包。客户端入口只通过 `clientCtx` 使用内核能力，不 import 内核内部模块。
+- `flowx-client-modules` 扫描已启用插件的 `client` 入口，生成浏览器启动清单：每个入口带内容 SHA-256 前 16 位的 revision 和 `?rev=` URL，默认每 500 ms 检查一次入口和子模块。变化时通过 `GET /flowx/client-events`（SSE，`hello` / `modules`）推送完整清单。**第一版没有单独的“客户端依赖”“是否立即加载”字段**：启用的客户端插件全部加载，顺序由 `inject` 决定。客户端使用原生 ESM，可通过相对路径导入插件自己的子模块。第三方库由插件自己打包，HTML 壳的 import map 把 `react`、`react-dom`、`react-dom/client`、`react/jsx-runtime`、`react/jsx-dev-runtime` 映射到 `/flowx/vendor/react.js`（同一份 React + React DOM + JSX runtime），所以视图插件可以直接 import React，也可以继续自己打包。客户端入口只通过 `clientCtx` 使用内核能力，不 import 内核内部模块。
+- **浏览器子模块**沿用 `plugin.json` 的 `client` 字段。单文件保持原有 URL 和内容哈希。多文件插件在入口旁放置同名的 `<入口主名>.modules/` 目录，例如 `client.js` 导入 `./client.modules/workbench.js`。宿主为每个插件保存当前版本的入口和目录内普通 `.js` 文件快照，跳过符号链接、隐藏项和 `node_modules`。按相对路径排序后，将路径和源码一起计算 revision。入口请求临时重定向到 `/flowx/client/<插件名>/<revision>/<入口文件名>`，浏览器沿用这个版本路径解析所有相对导入。子文件修改、增加或删除都会更新整棵模块树的 URL。请求只查当前启用插件的快照，旧版本、未发布路径和已移除插件返回 404。
 - 用户安装的插件位于 `<dataDir>/plugins`，宿主启动时自动扫描（与配置的 `pluginDirs`、`externalPluginDirs` 一起）；系统/外部插件目录不会被安装操作修改。`pluginDirs` 里的插件 `source` 是 `system`；`externalPluginDirs` 里的插件原地加载，`source` 是 `external`，不会复制到数据目录。`flowx-plugins` 提供插件目录与安装 API：先复制本地文件夹、浏览器上传的文件夹（base64 JSON）或 `git clone --depth 1` 到临时目录，校验 `plugin.json`、名称、入口文件存在且位于插件目录内、拒绝与系统或外部插件同名，再替换到 `<dataDir>/plugins/<name>`（`source:installed`）。安装先落盘；若插件只有 `client` 入口、当前启用名单允许且 `flowx-client-modules` 可用，则把它 `upsert` 进客户端清单并立即在已打开的页面加载（返回 `restartRequired:false`、`hotReloaded:true`、`plugin.active:true`）。含 host 入口、不在启用名单或缺少客户端模块服务的插件返回 `restartRequired:true`，重启 host 后生效（启用名单还需加入插件名）。安装不执行 `npm install` 或构建脚本。
 - 插件管理仅对 `external` 和 `installed` 开放。`POST /api/plugins/enabled` 接收 `{ name, enabled }`，按名称将停用名单 `disabled` 和移除记录 `removed` 原子写入 `<dataDir>/plugin-state.json`。宿主在导入入口和收集客户端模块、类型声明之前过滤这两组名称。系统插件不受该文件影响。`allowed` 表示配置名单允许，`enabled` 表示下次启动时启用，`active` 表示当前加载状态。纯客户端插件通过 `clientModules.upsert/remove` 即时同步，含 host 入口的启停需重启。
 - `POST /api/plugins/remove` 接收 `{ name }`。删除安装副本只操作目录清单中确认的安装目录直属子目录。若安装插件仍在 `enabledPlugins` 中，记录其名称，启动时容许该名称缺失，重新安装时清除记录。外部插件移除后仍保留原目录并参与名称冲突检查，从 `removed` 中去掉名称并重启即可恢复。移除时撤下客户端模块，已加载的 host 代码运行到宿主重启。
@@ -455,7 +457,22 @@ driver 把 journal fold 成状态后，**从头重新执行**这个 run 固定 r
 5. UI shell（首方 view plugin）定义布局、左侧导航与 slots（`main` 工作流页、`plugins` 插件页，其它 slot 可按需扩展），其它 view plugin 把视图放进 slot；`ui-shell` 提供 `shell` 客户端服务（`activeView()`、`navigate(id)`、`registerPage({ id, label, icon, order }, view)`）。`registerPage` 为调用方插件定义并注册一个归它所有的 `page:<id>` slot、添加导航项；插件卸载时一起移除（调用方需 `inject: ['slots', 'shell']`）。`ui-plugins` 注入 `shell` 后再注册 `plugins` slot，避免依赖插件加载顺序。`ui-plugins` 从 `GET /api/plugins` 展示系统 / 外部 / 数据目录插件和状态（运行中 / 待重启 / 未启用，以及「热重载」或「需重启」），通过 `POST /api/plugins/install/local`（目录选择上传或 host 路径）和 `POST /api/plugins/install/git` 安装；仅含 client 入口且启用的插件会立即热加载，其余显示 `<dataDir>/plugins` 位置与待重启提示。没有 view plugin → 空壳；没有任何视图写死在宿主里。
 6. 实时更新用 SSE（`GET /api/events`：`hello` 后每个 run 事件发 `run-event` 摘要；无 Last-Event-ID 回放，重连后拉快照），UI 保留约 2 秒轮询作兜底。刷新页面后重新从 host 读取 workflow/run 快照。
 7. 客户端插件只管展示和把用户操作转成 host API 调用；权限和数据都在 host 的 HTTP 层。没有第二套桌面客户端代码。
-8. 客户端热重载：`flowx-client-modules` 把每个 `client` 入口的内容 hash 作为 revision，轮询到变化或热安装 `upsert` 时通过 SSE `modules` 推送完整清单。client kernel 比较 revision，只卸载并重新 import/apply 变化的插件及依赖它的插件（它 `inject` 的服务由 affected 插件提供，或它的视图注册在 affected 插件定义的 slot 中）；无关插件保持运行。旧 context 的 effect 清理会撤销服务、slot、视图、监听和定时器；新的 import URL 带 `flowxReload` 参数避免模块缓存。替换会重置该插件的 React 状态；加载/启动失败在页面右下角显示错误条。任何有 `client` 入口的插件（包括混合插件）都会热重载其浏览器侧；`hotReloadable` / 热安装只对仅含 `client` 入口的插件为 true，host 侧插件不热重载，插件页对含 host 入口的插件显示「需重启」，安装接口返回 `restartRequired:true`。外部示例 `examples/external-plugins/flowx-nav-test` 使用 `registerPage` 和共享 React，验证导航页注册与热重载。
+8. 客户端热重载：`flowx-client-modules` 把每个 `client` 入口及其子模块的内容 hash 作为 revision，轮询到变化或热安装 `upsert` 时通过 SSE `modules` 推送完整清单。client kernel 比较 revision，只卸载并重新 import/apply 变化的插件及依赖它的插件（它 `inject` 的服务由 affected 插件提供，或它的视图注册在 affected 插件定义的 slot 中）；无关插件保持运行。旧 context 的 effect 清理会撤销服务、slot、视图、监听和定时器；新的 import URL 带 `flowxReload` 参数避免模块缓存。替换会重置该插件的 React 状态；加载/启动失败在页面右下角显示错误条。任何有 `client` 入口的插件（包括混合插件）都会热重载其浏览器侧；`hotReloadable` / 热安装只对仅含 `client` 入口的插件为 true，host 侧插件不热重载，插件页对含 host 入口的插件显示「需重启」，安装接口返回 `restartRequired:true`。外部示例 `examples/external-plugins/flowx-nav-test` 使用 `registerPage` 和共享 React，验证导航页注册与热重载。
+
+#### 工作台视图分层
+
+[`ui-workbench/client.js`](../plugins/ui-workbench/client.js) 注册 `main` 视图，[工作台实例](../plugins/ui-workbench/client.modules/workbench.js) 负责挂载、事件委托、轮询、SSE 和卸载。每次 `apply` 都创建独立实例。同一实例切换页面时复用根元素，插件卸载时释放监听、定时器和事件流。
+
+| `client.modules/` 下的目录或文件 | 职责 |
+| --- | --- |
+| `model/` | 创建状态、处理工作流草稿、校验和修改图、归一化执行记录、推导回放路径。可在无 DOM 环境测试 |
+| `shared/format.js`、`ui/` | 格式化数据，提供 DOM、图标和提示等基础组件 |
+| `canvas/` | 计算视口变换、卡片布局和端口位置，绘制连线 |
+| `views/`、`views/history/` | 组合编辑页和回放页。两页共用 `editor.js` 的挂载与测量流程、`world.js` 的画布内容、节点卡片和缩放条，各自提供工具栏和侧栏 |
+| `actions/`、`api.js` | 编排编辑、保存、运行和回放操作，按需更新视图。HTTP 请求统一由 `api.js` 发出 |
+| `events/` | 将点击、表单、拖拽、吸附和悬停事件转为操作，处理指针捕获和临时反馈 |
+
+新组件优先从参数读取 `state` 并返回 DOM，需访问根元素或控制定时器时才传工作台实例。视图通过 `data-action` 或回调上报操作，避免反向导入事件或操作模块。新增连线入口复用 [图约束](../plugins/ui-workbench/client.modules/model/graph.js) 和 [插入逻辑](../plugins/ui-workbench/client.modules/model/nodes.js)。
 
 ---
 

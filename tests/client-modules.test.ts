@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ClientModules } from '../packages/client-modules/src/index.ts'
 import { startExampleHost } from './host-helpers.ts'
@@ -242,4 +242,55 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   assert.equal(example.plugin.hotReloadable, true)
   const afterExample = await (await host.url('/')).text()
   assert.match(afterExample, /\/flowx\/client\/flowx-nav-test\.js\?rev=/)
+})
+
+test('browser imports share a revision and only resolve published plugin sources', async (t) => {
+  const host = await startExampleHost({
+    plugins: { 'flowx-client-modules': { pollIntervalMs: 60_000 } },
+  })
+  t.after(() => host.host.stop())
+  const dir = makeTempDir('client-tree-')
+  const views = join(dir, 'entry.modules', 'views')
+  mkdirSync(views, { recursive: true })
+  const entry = join(dir, 'entry.js')
+  const child = join(views, 'card.js')
+  writeFileSync(entry, "export { card } from './entry.modules/views/card.js'")
+  writeFileSync(child, 'export const card = 1')
+  writeFileSync(join(dir, 'server.js'), 'private')
+  writeFileSync(join(views, 'config.json'), '{}')
+  writeFileSync(join(views, '.hidden.js'), 'hidden')
+  symlinkSync(join(dir, 'server.js'), join(views, 'link.js'))
+
+  const modules = host.host.ctx.clientModules
+  const first = modules.upsert({ name: 'demo', clientPath: entry })
+  const response = await host.url(first.url)
+  const prefix = `/flowx/client/demo/${first.rev}/`
+  assert.equal(new URL(response.url).pathname, prefix + 'entry.js')
+  assert.match(await response.text(), /entry.modules\/views\/card.js/)
+  const relative = 'entry.modules/views/card.js'
+  const original = prefix + relative
+  const card = await host.url(original)
+  assert.match(card.headers.get('content-type') ?? '', /javascript/)
+  assert.equal(await card.text(), 'export const card = 1')
+  for (const file of [
+    'server.js',
+    'entry.modules/views/config.json',
+    'entry.modules/views/.hidden.js',
+    'entry.modules/views/link.js',
+  ]) {
+    assert.equal((await host.url(prefix + file)).status, 404)
+  }
+  assert.equal((await host.url(original, { auth: false })).status, 401)
+
+  writeFileSync(child, 'export const card = 2')
+  assert.equal(await (await host.url(original)).text(), 'export const card = 1')
+  assert.equal(modules.refresh(), true)
+  const second = modules.list().find((item) => item.name === 'demo')!
+  assert.notEqual(first.rev, second.rev)
+  assert.equal((await host.url(original)).status, 404)
+  const updated = original.replace(first.rev, second.rev)
+  assert.equal(await (await host.url(updated)).text(), 'export const card = 2')
+  assert.equal(modules.refresh(), false)
+  modules.remove('demo')
+  assert.equal((await host.url(updated)).status, 404)
 })

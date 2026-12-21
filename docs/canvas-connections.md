@@ -1,6 +1,6 @@
 # 画板连线规则
 
-本规范适用于 flowx 画板编辑器。所有添加、拖线、改接和删除操作都必须保持下列规则。图结构的校验入口是 [SDK 的 analyzeWorkflowGraph](../packages/sdk/src/index.ts)，画板交互由 [ui-workbench](../plugins/ui-workbench/client.js) 实现。
+本规范适用于 flowx 画板编辑器。所有添加、拖线、改接和删除操作都必须保持下列规则。图结构的校验入口是 [SDK 的 analyzeWorkflowGraph](../packages/sdk/src/index.ts)，工作台的[端口判定与吸附](../plugins/ui-workbench/client.modules/events/connection.js)、[图约束](../plugins/ui-workbench/client.modules/model/graph.js)和[步骤插入](../plugins/ui-workbench/client.modules/model/nodes.js)分层实现。
 
 ## 一、连接方向与数量
 
@@ -63,6 +63,6 @@
 
 ## 四、修改与验收
 
-改动连线时，先检查本规范、SDK 和编辑器是否一致。涉及行为变化，须同步更新本规范、架构文档、README 和回归测试。基础用例见 [画板交互测试](../tests/ui-history.test.ts) 和 [图工作流测试](../tests/graph-workflow.test.ts)。
+改动连线时，先检查本规范、SDK 和编辑器是否一致。涉及行为变化，须同步更新本规范、架构文档、README 和回归测试。基础用例见 [图模型测试](../tests/ui-model.test.ts)、[画板交互测试](../tests/ui-history.test.ts) 和 [图工作流测试](../tests/graph-workflow.test.ts)。
 
 验收时另用真实浏览器在缩放和平移后检查端口命中、光圈、短线上的双击删除，以及「＋」与拖到空白处的添加和取消。插入后保存并重新读取图，核对原下游仍可达、其他分支和回边未改变。删除一条汇入线后核对另一条仍在。

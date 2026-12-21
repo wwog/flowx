@@ -1,22 +1,22 @@
-import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@flowx/kernel'
 import type { HttpResult } from '@flowx/server'
 import { HttpResult as Result, openSse, type SseStream } from '@flowx/server'
 import { clientKernelPath } from '@flowx/client-kernel'
+import { readClientSources, type ClientSources } from './sources.ts'
 
 export interface ClientPluginEntry {
   /** Stable plugin name from plugin.json (used in the bundle URL). */
   name: string
-  /** Absolute path to the self-contained browser ESM entry. */
+  /** Absolute path to the browser ESM entry. */
   clientPath: string
 }
 
 export interface ClientModulesConfig {
   plugins?: ClientPluginEntry[]
   title?: string
-  /** How often client entry files are checked for changes. Defaults to 500 ms. */
+  /** How often client sources are checked for changes. Defaults to 500 ms. */
   pollIntervalMs?: number
 }
 
@@ -47,14 +47,14 @@ export interface ClientModulesService {
 export class ClientModules implements ClientModulesService {
   readonly pollIntervalMs: number
   private readonly entries = new Map<string, ClientPluginEntry>()
-  private readonly revisions = new Map<string, string>()
+  private readonly sources = new Map<string, ClientSources>()
   private readonly listeners = new Set<() => void>()
   private readonly title: string
 
   constructor(config: ClientModulesConfig = {}) {
     for (const entry of config.plugins ?? []) this.entries.set(entry.name, { ...entry })
     for (const [name, entry] of this.entries) {
-      this.revisions.set(name, this.revisionOf(entry.clientPath))
+      this.sources.set(name, readClientSources(entry.clientPath))
     }
     this.title = config.title ?? 'flowx'
     this.pollIntervalMs =
@@ -65,7 +65,7 @@ export class ClientModules implements ClientModulesService {
 
   list(): ClientModuleRecord[] {
     return [...this.entries.values()].map((entry) => {
-      const rev = this.revisions.get(entry.name) ?? ''
+      const rev = this.sources.get(entry.name)?.rev ?? ''
       const query = rev.length > 0 ? `?rev=${encodeURIComponent(rev)}` : ''
       return {
         name: entry.name,
@@ -105,12 +105,12 @@ export class ClientModules implements ClientModulesService {
     const previous = this.entries.get(entry.name)
     const next = { ...entry }
     this.entries.set(entry.name, next)
-    const rev = this.revisionOf(next.clientPath)
+    const sources = readClientSources(next.clientPath)
     const changed =
       previous === undefined ||
       previous.clientPath !== next.clientPath ||
-      this.revisions.get(entry.name) !== rev
-    this.revisions.set(entry.name, rev)
+      this.sources.get(entry.name)?.rev !== sources.rev
+    this.sources.set(entry.name, sources)
     if (changed) this.notify()
     const record = this.list().find((item) => item.name === entry.name)
     if (!record) throw new Error(`client module "${entry.name}" could not be registered`)
@@ -119,7 +119,7 @@ export class ClientModules implements ClientModulesService {
 
   remove(name: string): boolean {
     if (!this.entries.delete(name)) return false
-    this.revisions.delete(name)
+    this.sources.delete(name)
     this.notify()
     return true
   }
@@ -127,9 +127,9 @@ export class ClientModules implements ClientModulesService {
   refresh(): boolean {
     let changed = false
     for (const [name, entry] of this.entries) {
-      const rev = this.revisionOf(entry.clientPath)
-      if (this.revisions.get(name) !== rev) {
-        this.revisions.set(name, rev)
+      const sources = readClientSources(entry.clientPath)
+      if (this.sources.get(name)?.rev !== sources.rev) {
+        this.sources.set(name, sources)
         changed = true
       }
     }
@@ -142,12 +142,15 @@ export class ClientModules implements ClientModulesService {
     return () => this.listeners.delete(listener)
   }
 
-  private revisionOf(path: string): string {
-    try {
-      return createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16)
-    } catch {
-      return ''
-    }
+  moduleUrl(name: string): string | undefined {
+    const source = this.sources.get(name)
+    if (!source?.tree) return undefined
+    return `/flowx/client/${encodeURIComponent(name)}/${source.rev}/${encodeURIComponent(source.tree.entry)}`
+  }
+
+  moduleSource(name: string, rev: string, file: string): string | undefined {
+    const source = this.sources.get(name)
+    return source?.rev === rev ? source.tree?.files.get(file) : undefined
   }
 
   private notify(): void {
@@ -305,6 +308,18 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     }
   })
 
+  ctx.server.route('GET', '/flowx/client/:name/:rev/*', (request) => {
+    const { name, rev, '*': file } = request.params
+    const source = modules.moduleSource(name ?? '', rev ?? '', file ?? '')
+    if (source === undefined) {
+      return Result.json(
+        { error: { code: 'NOT_FOUND', message: 'unknown client module' } },
+        { status: 404 },
+      )
+    }
+    return asset(name ?? '', source)
+  })
+
   ctx.server.route('GET', '/flowx/client/:file', (request) => {
     const file = request.params.file ?? ''
     const name = file.endsWith('.js') ? file.slice(0, -3) : file
@@ -314,6 +329,11 @@ export function apply(ctx: Context, rawConfig: unknown): void {
         { error: { code: 'NOT_FOUND', message: `unknown client plugin "${file}"` } },
         { status: 404 },
       )
+    }
+    // Keep direct entry links usable with relative imports.
+    const location = modules.moduleUrl(name)
+    if (location) {
+      return Result.text('', { status: 307, headers: { location, 'cache-control': 'no-store' } })
     }
     try {
       return asset(entry.name, readFileSync(entry.clientPath, 'utf8'))
