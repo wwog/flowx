@@ -1,16 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from '../packages/sdk/src/index.ts'
 import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
-import { createCoreHarness, makeTempDir } from './helpers.ts'
+import { createCoreHarness, makeTempDir, writeSteps } from './helpers.ts'
 
-function setupWorkflows(prefix: string, name: string, source: string) {
+function setupWorkflows(prefix: string) {
   const dir = makeTempDir(prefix)
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeFileSync(join(workflows, name), source)
   return { dir, workflows }
 }
 
@@ -26,21 +25,8 @@ const flakyNode = (seen: Array<{ attempt: number; key: string }>) => ({
 })
 
 test('crash recovery auto-retries an open pure step with attempt+1 and a stable idempotencyKey', async (t) => {
-  const { dir, workflows } = setupWorkflows(
-    'recovery-pure-',
-    'crash-pure.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'crash-pure',
-  input: z.object({ text: z.string() }),
-  output: z.object({ text: z.string() }),
-  async run(ctx) {
-    const value = await ctx.call('flaky', { text: ctx.input.text })
-    return { text: value.text }
-  },
-})
-`,
-  )
+  const { dir, workflows } = setupWorkflows('recovery-pure-')
+  writeSteps(workflows, 'crash-pure', ['flaky', { text: '{{input.text}}' }])
 
   const setup = createCoreHarness(dir, { workflowDir: workflows })
   t.after(() => setup.cleanup())
@@ -85,20 +71,8 @@ export default defineWorkflow({
 })
 
 test('an open external step becomes interrupted on recovery; retry authorizes exactly one new attempt', async (t) => {
-  const { dir, workflows } = setupWorkflows(
-    'recovery-external-',
-    'crash-ext.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'crash-ext',
-  input: z.object({ text: z.string() }),
-  async run(ctx) {
-    const value = await ctx.call('ext', { text: ctx.input.text })
-    return { ok: value.ok }
-  },
-})
-`,
-  )
+  const { dir, workflows } = setupWorkflows('recovery-external-')
+  writeSteps(workflows, 'crash-ext', ['ext', { text: '{{input.text}}' }])
   const setup = createCoreHarness(dir, { workflowDir: workflows })
   t.after(() => setup.cleanup())
   const record = setup.definitions.get('crash-ext')!
@@ -156,17 +130,8 @@ export default defineWorkflow({
 })
 
 test('auto-retry requires both the recorded effect and the current node effect to be safe', async (t) => {
-  const { dir, workflows } = setupWorkflows(
-    'recovery-effect-change-',
-    'effect-change.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'effect-change',
-  input: z.object({ text: z.string() }),
-  async run(ctx) { return await ctx.call('changed', { text: ctx.input.text }) },
-})
-`,
-  )
+  const { dir, workflows } = setupWorkflows('recovery-effect-change-')
+  writeSteps(workflows, 'effect-change', ['changed', { text: '{{input.text}}' }])
   const setup = createCoreHarness(dir, { workflowDir: workflows })
   t.after(() => setup.cleanup())
   const record = setup.definitions.get('effect-change')!
@@ -206,17 +171,8 @@ export default defineWorkflow({
 })
 
 test('a spent retry authorization does not auto-retry a second crash of an external step', async (t) => {
-  const { dir, workflows } = setupWorkflows(
-    'recovery-auth-spent-',
-    'auth-spent.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'auth-spent',
-  input: z.object({ text: z.string() }),
-  async run(ctx) { return await ctx.call('ext', { text: ctx.input.text }) },
-})
-`,
-  )
+  const { dir, workflows } = setupWorkflows('recovery-auth-spent-')
+  writeSteps(workflows, 'auth-spent', ['ext', { text: '{{input.text}}' }])
   const setup = createCoreHarness(dir, { workflowDir: workflows })
   t.after(() => setup.cleanup())
   const record = setup.definitions.get('auth-spent')!
@@ -264,19 +220,8 @@ export default defineWorkflow({
 })
 
 test('a wait resolved before the crash is continued on recovery without re-running the node', async (t) => {
-  const { dir, workflows } = setupWorkflows(
-    'recovery-resolved-wait-',
-    'wait-recover.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'wait-recover',
-  async run(ctx) {
-    const ok = await ctx.call('confirm', {})
-    return { ok }
-  },
-})
-`,
-  )
+  const { dir, workflows } = setupWorkflows('recovery-resolved-wait-')
+  writeSteps(workflows, 'wait-recover', ['confirm'])
   const setup = createCoreHarness(dir, {
     workflowDir: workflows,
     nodes: [
@@ -323,7 +268,7 @@ export default defineWorkflow({
   await worker.workflows.waitForIdle()
   const view = await worker.workflows.get(runId)
   assert.equal(view?.status, 'completed')
-  assert.deepEqual(view?.output, { ok: true })
+  assert.equal(view?.output, true)
   assert.equal(workerExecutions, 0)
   assert.deepEqual(
     (await worker.workflows.getEvents(runId)).map((event) => event.type),

@@ -120,8 +120,7 @@ function evaluate(input: {
  * `flow.if` is a normal step node: it evaluates a boolean condition and the
  * graph interpreter follows its "true"/"false" edge.  `flow.loop` (count) and
  * `flow.foreach` (array items) are graph-interpreter control nodes using
- * body/done edges; calling them directly from a TS workflow is rejected
- * because TS already has for/while loops.
+ * body/done edges. Their registrations provide the canvas with metadata.
  */
 export function apply(ctx: Context): void {
   ctx.nodes.register(
@@ -172,7 +171,7 @@ export function apply(ctx: Context): void {
       execute() {
         throw new FlowxError(
           'GRAPH_ONLY_NODE',
-          'flow.loop 是图形工作流控制节点，只能在 defineGraphWorkflow 的 graph 中使用；TS 工作流请直接写 for / while',
+          'flow.loop 是画布控制节点，由图形执行器处理',
         )
       },
     }),
@@ -202,7 +201,7 @@ export function apply(ctx: Context): void {
       execute() {
         throw new FlowxError(
           'GRAPH_ONLY_NODE',
-          'flow.foreach 是图形工作流控制节点，只能在 defineGraphWorkflow 的 graph 中使用；TS 工作流请直接写 for / while',
+          'flow.foreach 是画布控制节点，由图形执行器处理',
         )
       },
     }),

@@ -35,7 +35,7 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
     workflows: Array<{
       id: string
       title: string
-      graph: null | { nodes: Array<{ id: string; type: string; config?: Record<string, unknown> }>; edges: unknown[] }
+      graph: { nodes: Array<{ id: string; type: string; config?: Record<string, unknown> }>; edges: unknown[] }
       triggers: Array<{ type: string }>
     }>
   }
@@ -46,8 +46,8 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
     ? ['bash', 'delay', 'trigger.schedule']
     : ['bash', 'trigger.schedule'])
   assert.deepEqual(weather.triggers, [{ type: 'schedule', id: 'schedule', config: { cron: '* * * * *', timezone: 'Asia/Shanghai' } }])
-  const hello = workflowsBody.workflows.find((item) => item.id === 'hello')!
-  assert.equal(hello.graph, null)
+  assert.deepEqual(workflowsBody.workflows.map((item) => item.id), ['chengdu-weather', 'official-demo'])
+  assert.ok(workflowsBody.workflows.every((item) => item.graph.nodes.length > 0))
 
   const nodesResponse = await th.url('/api/nodes')
   assert.equal(nodesResponse.status, 200)
@@ -128,7 +128,7 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   assert.equal(saved.workflow.title, 'Saved weather')
   assert.deepEqual(saved.workflow.triggers, [{ id: 'manual', type: 'manual', config: {} }])
   assert.deepEqual(saved.workflow.graph, graph)
-  assert.equal(existsSync(join(workflowDir, 'saved-weather.ts')), true)
+  assert.equal(existsSync(join(workflowDir, 'saved-weather.flowx.json')), true)
 
   const fetched = await th.url('/api/workflows/saved-weather')
   assert.equal(fetched.status, 200)
@@ -174,7 +174,7 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   )
 
   // Invalid graph -> 400 INVALID_GRAPH, previous source/revision untouched.
-  const file = join(workflowDir, 'saved-weather.ts')
+  const file = join(workflowDir, 'saved-weather.flowx.json')
   const beforeInvalid = readFileSync(file, 'utf8')
   const branch = await th.url('/api/workflows/saved-weather/graph', {
     method: 'PUT',
@@ -236,12 +236,12 @@ test('automatic trigger switches survive host restarts without changing the work
     assert.equal((await first.url(path, { method: 'PUT', body: { enabled: 'false' } })).status, 400)
     assert.equal((await first.url('/api/workflows/unknown/triggers', { method: 'PUT', body: { enabled: false } })).status, 404)
     assert.equal((await first.url(path, { method: 'PUT', body: { enabled: false } })).status, 200)
-    assert.equal(first.host.ctx.definitions.triggersEnabled('hello'), true)
-    const source = readFileSync(join(workflowDir, 'hello.ts'), 'utf8')
-    const rename = (title: string) => first.url('/api/workflows/hello/title', { method: 'PUT', body: { title } })
+    assert.equal(first.host.ctx.definitions.triggersEnabled('official-demo'), true)
+    const source = readFileSync(join(workflowDir, 'official-demo.flowx.json'), 'utf8')
+    const rename = (title: string) => first.url('/api/workflows/official-demo/title', { method: 'PUT', body: { title } })
     assert.equal((await rename('   ')).status, 400)
     assert.equal((await rename('新标题')).status, 200)
-    assert.equal(readFileSync(join(workflowDir, 'hello.ts'), 'utf8'), source)
+    assert.equal(readFileSync(join(workflowDir, 'official-demo.flowx.json'), 'utf8'), source)
   } finally {
     await first.host.stop()
   }
@@ -250,7 +250,7 @@ test('automatic trigger switches survive host restarts without changing the work
   const { workflow } = await (await restarted.url('/api/workflows/chengdu-weather')).json() as {
     workflow: { triggersEnabled: boolean; revision: string }
   }
-  assert.equal(restarted.host.ctx.definitions.get('hello')?.title, '新标题')
+  assert.equal(restarted.host.ctx.definitions.get('official-demo')?.title, '新标题')
   assert.equal(workflow.triggersEnabled, false)
   assert.equal(workflow.revision, revision)
 })

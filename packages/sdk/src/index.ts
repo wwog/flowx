@@ -1,11 +1,5 @@
-/**
- * The public authoring surface for flowx nodes and workflows.
- *
- * `zod` is re-exported on purpose: node and workflow schemas are the single
- * source of both runtime validation and TypeScript types.
- */
+/** Node plugin API and the canvas graph model and interpreter. */
 import { z } from 'zod'
-import type { Disposer } from '@flowx/kernel'
 
 export { z }
 
@@ -100,29 +94,6 @@ export function defineNode<Input = unknown, Output = unknown>(
 // Workflows
 // ---------------------------------------------------------------------------
 
-/**
- * Augmented by node plugins through declaration merging:
- *
- *   declare module '@flowx/sdk' {
- *     interface NodeCalls {
- *       'tapd.fetch': { input: FetchInput; output: FetchOutput }
- *     }
- *   }
- */
-export interface NodeCalls {}
-
-export type NodeCallInput<K extends string> = K extends keyof NodeCalls
-  ? NodeCalls[K] extends { input: infer I }
-    ? I
-    : never
-  : unknown
-
-export type NodeCallOutput<K extends string> = K extends keyof NodeCalls
-  ? NodeCalls[K] extends { output: infer O }
-    ? O
-    : never
-  : unknown
-
 /** One enclosing graph loop / iteration frame at the moment of a node call. */
 export interface GraphLoopFrame {
   nodeId: string
@@ -133,7 +104,7 @@ export interface GraphLoopFrame {
 }
 
 /**
- * Optional call-site metadata for graph executors.  The graph interpreter
+ * Call-site metadata from the graph interpreter. The interpreter
  * passes this to `ctx.call` so the journal can relate each step back to the
  * graph node and loop iteration that produced it.  It is not part of the
  * input hash and has no effect on execution semantics.
@@ -144,21 +115,9 @@ export interface GraphCallInfo {
   loops?: GraphLoopFrame[]
 }
 
-export interface NodeCallOptions {
-  graph?: GraphCallInfo
-}
-
-export interface WorkflowContext<Input = unknown> {
-  readonly input: Input
-  /**
-   * Typed for declared node names.  A node without a declaration (or a
-   * dynamic name typed as string) falls back to unknown.
-   */
-  call<K extends string>(
-    name: K,
-    input: NodeCallInput<K>,
-    options?: NodeCallOptions,
-  ): Promise<NodeCallOutput<K>>
+export interface GraphExecutionContext {
+  readonly input: unknown
+  call(name: string, input: unknown, graph: GraphCallInfo): Promise<unknown>
 }
 
 export interface WorkflowTriggerSpec {
@@ -191,7 +150,7 @@ export interface WorkflowGraphEdge {
 
 /**
  * A workflow graph.  Trigger nodes are entry declarations and are never
- * executed by run().  Ordinary nodes form chains; flow.if nodes branch via
+ * executed as steps.  Ordinary nodes form chains; flow.if nodes branch via
  * true/false ports and flow.loop nodes repeat a body via body/done ports.
  */
 export interface WorkflowGraph {
@@ -208,23 +167,15 @@ export const FOREACH_NODE_TYPE = 'flow.foreach'
 export const CONDITION_PORTS = ['true', 'false'] as const
 export const LOOP_PORTS = ['body', 'done'] as const
 
-export interface WorkflowDefinition<Input = unknown, Output = unknown> {
+export interface GraphWorkflowSpec {
   id: string
   title?: string
   description?: string
-  input?: z.ZodType<Input>
-  output?: z.ZodType<Output>
-  /** Attached by defineGraphWorkflow(); editable by the visual editor. */
-  graph?: WorkflowGraph
-  /** Triggers declared by the definition (derived from trigger.* graph nodes). */
-  triggers?: WorkflowTriggerSpec[]
-  run(ctx: WorkflowContext<Input>): Output | Promise<Output>
+  graph: WorkflowGraph
 }
 
-export function defineWorkflow<Input = unknown, Output = unknown>(
-  definition: WorkflowDefinition<Input, Output>,
-): WorkflowDefinition<Input, Output> {
-  return definition
+export interface WorkflowDefinition extends GraphWorkflowSpec {
+  triggers: WorkflowTriggerSpec[]
 }
 
 const RESERVED_GRAPH_IDS = new Set([
@@ -529,7 +480,7 @@ function parseLoopCount(value: unknown): number | undefined {
  * Trigger nodes are skipped.  Execution starts at the first step node:
  * config is resolved against `{{input}}`, `{{prev}}`, `{{<nodeId>...}}`,
  * and (inside a loop) `{{loop.index}}` / `{{loop.item}}` / `{{loop.results}}`,
- * then executed with ctx.call(node.type, config).
+ * then executed with ctx.call(node.type, config, graph).
  *
  * - flow.if: executes like a normal node (its plugin returns `{ result }`);
  *   the interpreter follows the "true"/"false" edge.
@@ -549,7 +500,7 @@ function parseLoopCount(value: unknown): number | undefined {
  * Missing branch edges end the workflow with the last step result as output.
  */
 export async function runWorkflowGraph(
-  ctx: WorkflowContext<unknown>,
+  ctx: GraphExecutionContext,
   graph: WorkflowGraph,
 ): Promise<unknown> {
   const { startId } = analyzeWorkflowGraph(graph)
@@ -567,7 +518,7 @@ export async function runWorkflowGraph(
   let pc: string | undefined = startId
   let steps = 0
 
-  const graphCallOptions = (nodeId: string): NodeCallOptions => {
+  const graphCallInfo = (nodeId: string): GraphCallInfo => {
     const loops: GraphLoopFrame[] = []
     for (const [loopId, frame] of loopFrames) {
       if (frame.index < 0 || frame.index >= frame.total) continue
@@ -578,7 +529,7 @@ export async function runWorkflowGraph(
         total: frame.total,
       })
     }
-    return loops.length > 0 ? { graph: { nodeId, loops } } : { graph: { nodeId } }
+    return loops.length > 0 ? { nodeId, loops } : { nodeId }
   }
 
   const restoreOuterLoop = (): void => {
@@ -705,7 +656,7 @@ export async function runWorkflowGraph(
     }
 
     const input = resolveGraphTemplate(node.config ?? {}, scope)
-    const result = await ctx.call(node.type, input, graphCallOptions(node.id))
+    const result = await ctx.call(node.type, input, graphCallInfo(node.id))
     scope[node.id] = result
     scope.prev = result
 
@@ -733,38 +684,23 @@ export async function runWorkflowGraph(
   return scope.prev
 }
 
-export interface GraphWorkflowSpec<Input = unknown, Output = unknown> {
-  id: string
-  title?: string
-  description?: string
-  input?: z.ZodType<Input>
-  output?: z.ZodType<Output>
-  graph: WorkflowGraph
-  /** Usually derived from trigger.* nodes; explicit extras are supported. */
-  triggers?: WorkflowTriggerSpec[]
-}
-
-export function defineGraphWorkflow<Input = unknown, Output = unknown>(
-  spec: GraphWorkflowSpec<Input, Output>,
-): WorkflowDefinition<Input, Output> {
-  analyzeWorkflowGraph(spec.graph)
-  const triggers = [...collectGraphTriggers(spec.graph), ...(spec.triggers ?? [])]
+export function defineGraphWorkflow(spec: GraphWorkflowSpec): WorkflowDefinition {
+  if (
+    !spec || typeof spec !== 'object' || Array.isArray(spec) ||
+    Object.keys(spec).some((key) => !['id', 'title', 'description', 'graph'].includes(key))
+  ) {
+    throw new FlowxError('INVALID_GRAPH', 'expected a canvas workflow with id, optional title/description and graph')
+  }
+  const { id, title, description, graph } = spec
+  if (typeof id !== 'string' || !id.trim()) throw new FlowxError('INVALID_GRAPH', 'workflow id is required')
+  if (title !== undefined && typeof title !== 'string') throw new FlowxError('INVALID_GRAPH', 'workflow title must be a string')
+  if (description !== undefined && typeof description !== 'string') throw new FlowxError('INVALID_GRAPH', 'workflow description must be a string')
+  const { triggers } = analyzeWorkflowGraph(graph)
   return {
-    id: spec.id,
-    ...(spec.title === undefined ? {} : { title: spec.title }),
-    ...(spec.description === undefined ? {} : { description: spec.description }),
-    ...(spec.input === undefined ? {} : { input: spec.input }),
-    ...(spec.output === undefined ? {} : { output: spec.output }),
+    id,
+    ...(title === undefined ? {} : { title }),
+    ...(description === undefined ? {} : { description }),
+    graph,
     triggers,
-    graph: spec.graph,
-    async run(ctx: WorkflowContext<Input>) {
-      return (await runWorkflowGraph(ctx as WorkflowContext<unknown>, spec.graph)) as Output
-    },
   }
 }
-
-/** Helper type for node plugin declaration files. */
-export type NodeCallSpec = { input: unknown; output: unknown }
-
-/** Re-exported for convenience in .d.ts declaration merging. */
-export type DisposerLike = Disposer

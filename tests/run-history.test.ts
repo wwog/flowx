@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { z, type NodeDefinition } from '../packages/sdk/src/index.ts'
 import { apply as applyNodeFlow } from '../packages/node-flow/src/index.ts'
-import { createCoreHarness, makeTempDir } from './helpers.ts'
+import { createCoreHarness, makeTempDir, writeGraph } from './helpers.ts'
 
 function workflowDir(prefix: string): string {
   const dir = join(makeTempDir(prefix), 'workflows')
@@ -43,32 +43,27 @@ function traceOf(event: { data: Record<string, unknown> }): GraphTrace | undefin
 
 test('graph step events record graph node ids and enclosing loop frames', async (t) => {
   const workflows = workflowDir('history-graph-meta-')
-  writeFileSync(
-    join(workflows, 'graph-history.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'graph-history',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'repeat', type: 'flow.loop', config: { count: 2 } },
-      { id: 'body', type: 'echo', config: { text: 'n={{loop.index}}' } },
-      { id: 'check', type: 'flow.if', config: { left: '{{repeat.count}}', operator: 'eq', right: 2 } },
-      { id: 'ok', type: 'echo', config: { text: 'ok' } },
-      { id: 'bad', type: 'echo', config: { text: 'bad' } },
-    ],
-    edges: [
-      { id: 'e0', from: 'manual', to: 'repeat' },
-      { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
-      { id: 'e2', from: 'body', to: 'repeat' },
-      { id: 'e3', from: 'repeat', to: 'check', fromPort: 'done' },
-      { id: 'e4', from: 'check', to: 'ok', fromPort: 'true' },
-      { id: 'e5', from: 'check', to: 'bad', fromPort: 'false' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'graph-history',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'repeat', type: 'flow.loop', config: { count: 2 } },
+        { id: 'body', type: 'echo', config: { text: 'n={{loop.index}}' } },
+        { id: 'check', type: 'flow.if', config: { left: '{{repeat.count}}', operator: 'eq', right: 2 } },
+        { id: 'ok', type: 'echo', config: { text: 'ok' } },
+        { id: 'bad', type: 'echo', config: { text: 'bad' } },
+      ],
+      edges: [
+        { id: 'e0', from: 'manual', to: 'repeat' },
+        { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
+        { id: 'e2', from: 'body', to: 'repeat' },
+        { id: 'e3', from: 'repeat', to: 'check', fromPort: 'done' },
+        { id: 'e4', from: 'check', to: 'ok', fromPort: 'true' },
+        { id: 'e5', from: 'check', to: 'bad', fromPort: 'false' },
+      ],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
   t.after(() => harness.cleanup())
   installFlowNodes(harness)
@@ -110,31 +105,26 @@ export default defineGraphWorkflow({
 
 test('nested loop frames are recorded outermost first', async (t) => {
   const workflows = workflowDir('history-nested-loops-')
-  writeFileSync(
-    join(workflows, 'nested.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'nested',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'outer', type: 'flow.loop', config: { count: 2 } },
-      { id: 'inner', type: 'flow.loop', config: { count: 2 } },
-      { id: 'leaf', type: 'echo', config: { text: 'x' } },
-      { id: 'after', type: 'echo', config: { text: 'after' } },
-    ],
-    edges: [
-      { id: 'e0', from: 'manual', to: 'outer' },
-      { id: 'e1', from: 'outer', to: 'inner', fromPort: 'body' },
-      { id: 'e2', from: 'inner', to: 'leaf', fromPort: 'body' },
-      { id: 'e3', from: 'leaf', to: 'inner' },
-      { id: 'e4', from: 'inner', to: 'outer', fromPort: 'done' },
-      { id: 'e5', from: 'outer', to: 'after', fromPort: 'done' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'nested',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'outer', type: 'flow.loop', config: { count: 2 } },
+        { id: 'inner', type: 'flow.loop', config: { count: 2 } },
+        { id: 'leaf', type: 'echo', config: { text: 'x' } },
+        { id: 'after', type: 'echo', config: { text: 'after' } },
+      ],
+      edges: [
+        { id: 'e0', from: 'manual', to: 'outer' },
+        { id: 'e1', from: 'outer', to: 'inner', fromPort: 'body' },
+        { id: 'e2', from: 'inner', to: 'leaf', fromPort: 'body' },
+        { id: 'e3', from: 'leaf', to: 'inner' },
+        { id: 'e4', from: 'inner', to: 'outer', fromPort: 'done' },
+        { id: 'e5', from: 'outer', to: 'after', fromPort: 'done' },
+      ],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
   t.after(() => harness.cleanup())
   installFlowNodes(harness)
@@ -176,25 +166,20 @@ export default defineGraphWorkflow({
 
 test('graph trace survives wait/resume and replay does not duplicate step events', async (t) => {
   const workflows = workflowDir('history-wait-meta-')
-  writeFileSync(
-    join(workflows, 'wait-history.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'wait-history',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'question', type: 'ask', config: { question: 'continue {{input.name}}?' } },
-      { id: 'finish', type: 'echo', config: { text: 'answer={{question}}' } },
-    ],
-    edges: [
-      { id: 'e0', from: 'manual', to: 'question' },
-      { id: 'e1', from: 'question', to: 'finish' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'wait-history',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'question', type: 'ask', config: { question: 'continue {{input.name}}?' } },
+        { id: 'finish', type: 'echo', config: { text: 'answer={{question}}' } },
+      ],
+      edges: [
+        { id: 'e0', from: 'manual', to: 'question' },
+        { id: 'e1', from: 'question', to: 'finish' },
+      ],
+    },
+  })
   const askNode: NodeDefinition<{ question: string }, string> = {
     name: 'ask',
     effect: 'external',

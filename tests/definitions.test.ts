@@ -1,28 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { SqliteDefinitions } from '../packages/runtime/src/index.ts'
 import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
 import { makeTempDir } from './helpers.ts'
 
 function source(id: string, message = 'hi'): string {
-  return `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: '${id}',
-  input: z.object({ name: z.string() }),
-  async run(ctx) { return { message: '${message}, ' + ctx.input.name } },
-})
-`
+  return JSON.stringify({ id, graph: { nodes: [{ id: 'step', type: 'echo', config: { message } }], edges: [] } })
 }
 
 test('definitions: identical content keeps revision, edits create a new current revision and keep the old one', (t) => {
   const dir = makeTempDir('defs-revisions-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  const aPath = join(workflows, 'a.ts')
+  const aPath = join(workflows, 'a.flowx.json')
   writeFileSync(aPath, source('alpha'))
-  writeFileSync(join(workflows, 'b.ts'), source('beta'))
+  writeFileSync(join(workflows, 'b.flowx.json'), source('beta'))
 
   const db = openFlowxDatabase(dir)
   t.after(() => closeFlowxDatabase(dir))
@@ -34,8 +28,13 @@ test('definitions: identical content keeps revision, edits create a new current 
   assert.ok(first.revision.length === 64)
   assert.equal(first.title, undefined)
 
+  const spec = JSON.parse(source('alpha'))
+  assert.deepEqual(JSON.parse(first.artifact), spec)
+  writeFileSync(aPath, JSON.stringify({ graph: spec.graph, id: spec.id }, null, 2))
   assert.deepEqual(definitions.registerDirectory(workflows), [])
-  assert.equal(definitions.get('alpha')!.revision, first.revision)
+  const reformatted = definitions.get('alpha')!
+  assert.equal(reformatted.revision, first.revision)
+  assert.notEqual(reformatted.sourceHash, first.sourceHash)
 
   writeFileSync(aPath, source('alpha', 'hello'))
   assert.deepEqual(definitions.registerDirectory(workflows), [])
@@ -57,8 +56,8 @@ test('definitions: duplicate ids in two files are rejected without registering e
   const dir = makeTempDir('defs-duplicate-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeFileSync(join(workflows, 'one.ts'), source('same'))
-  writeFileSync(join(workflows, 'two.ts'), source('same', 'other'))
+  writeFileSync(join(workflows, 'one.flowx.json'), source('same'))
+  writeFileSync(join(workflows, 'two.flowx.json'), source('same', 'other'))
 
   const db = openFlowxDatabase(dir)
   t.after(() => closeFlowxDatabase(dir))
@@ -70,22 +69,38 @@ test('definitions: duplicate ids in two files are rejected without registering e
   assert.deepEqual(definitions.list(), [])
 })
 
-test('definitions: syntax or export failures are reported per file and do not block valid files', (t) => {
+test('definitions: syntax or graph validation failures are reported per file and do not block valid files', (t) => {
   const dir = makeTempDir('defs-errors-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeFileSync(join(workflows, 'good.ts'), source('good'))
-  writeFileSync(join(workflows, 'syntax.ts'), 'export default {')
-  writeFileSync(
-    join(workflows, 'no-run.ts'),
-    `import { defineWorkflow } from '@flowx/sdk'\nexport default defineWorkflow({ id: 'no-run' })\n`,
-  )
+  writeFileSync(join(workflows, 'good.flowx.json'), source('good'))
+  writeFileSync(join(workflows, 'syntax.flowx.json'), '{')
+  writeFileSync(join(workflows, 'no-graph.flowx.json'), JSON.stringify({ id: 'no-graph' }))
 
   const db = openFlowxDatabase(dir)
   t.after(() => closeFlowxDatabase(dir))
   const definitions = new SqliteDefinitions(db)
   const errors = definitions.registerDirectory(workflows)
   assert.equal(errors.length, 2)
-  assert.deepEqual(errors.map((item) => item.file).sort(), [join(workflows, 'no-run.ts'), join(workflows, 'syntax.ts')])
+  assert.deepEqual(errors.map((item) => item.file).sort(), [join(workflows, 'no-graph.flowx.json'), join(workflows, 'syntax.flowx.json')])
   assert.deepEqual(definitions.list().map((item) => item.id), ['good'])
+})
+
+test('only canvas files and data revisions are available, including after upgrading an existing database', (t) => {
+  const dir = makeTempDir('defs-data-only-')
+  const db = openFlowxDatabase(dir)
+  t.after(() => closeFlowxDatabase(dir))
+  const definitions = new SqliteDefinitions(db, { workflowDir: dir })
+  const marker = join(dir, 'executed')
+  const script = `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'unexpected')`
+  writeFileSync(join(dir, 'ignored.ts'), script)
+  writeFileSync(join(dir, 'wrong.flowx.json'), JSON.stringify({ ...JSON.parse(source('wrong')), run: 'unexpected' }))
+  db.prepare('INSERT INTO definitions (id, revision, source_hash, source_path, artifact, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run('old', 'v1', 'hash', join(dir, 'old.ts'), script, '2026-01-01')
+  db.prepare('INSERT INTO definition_current (id, revision) VALUES (?, ?)').run('old', 'v1')
+  assert.deepEqual(definitions.registerDirectory(dir).map((item) => item.file), [join(dir, 'wrong.flowx.json')])
+  assert.deepEqual(definitions.list(), [])
+  assert.equal(definitions.get('old'), undefined)
+  assert.equal(definitions.get('old', 'v1'), undefined)
+  assert.equal(existsSync(marker), false)
 })

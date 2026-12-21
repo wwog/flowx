@@ -1,9 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { makeTempDir, writeConfirmation, writeSteps } from './helpers.ts'
 import { startExampleHost } from './host-helpers.ts'
 
 test('host restart: waiting run, journal and API wait survive; resume completes it; blobs stay hydrated', async (t) => {
-  const first = await startExampleHost()
+  const workflowDir = makeTempDir('restart-')
+  writeConfirmation(workflowDir)
+  writeSteps(workflowDir, 'quick', ['delay', { durationMs: 0 }])
+  const first = await startExampleHost({ workflowDir })
   let second: Awaited<ReturnType<typeof startExampleHost>> | undefined
   t.after(async () => {
     await second?.host.stop()
@@ -11,7 +15,7 @@ test('host restart: waiting run, journal and API wait survive; resume completes 
 
   const starting = await first.url('/api/runs', {
     method: 'POST',
-    body: { definitionId: 'confirm-demo', input: { question: 'across restart?' } },
+    body: { definitionId: 'confirmation', input: { question: 'across restart?' } },
   })
   assert.equal(starting.status, 200)
   const { runId } = (await starting.json()) as { runId: string }
@@ -30,7 +34,7 @@ test('host restart: waiting run, journal and API wait survive; resume completes 
   const big = 'z'.repeat(50000)
   const bigRun = await first.url('/api/runs', {
     method: 'POST',
-    body: { definitionId: 'hello', input: { name: big } },
+    body: { definitionId: 'quick', input: { name: big } },
   })
   const bigRunId = ((await bigRun.json()) as { runId: string }).runId
   await first.host.ctx.workflows.waitForIdle()
@@ -38,11 +42,12 @@ test('host restart: waiting run, journal and API wait survive; resume completes 
   const rawCreated = bigRawEvents.find((event) => event.type === 'run/created')!
   assert.equal(typeof (rawCreated.data.input as Record<string, unknown>)['$flowxBlob'], 'string')
   const bigView = await first.host.ctx.workflows.get(bigRunId)
-  assert.equal((bigView?.output as { message: string }).message, `Hello, ${big}!`)
+  assert.deepEqual(bigView?.output, { durationMs: 0 })
+  assert.deepEqual(bigView?.input, { name: big })
 
   await first.host.stop()
 
-  second = await startExampleHost({ dataDir: first.dataDir })
+  second = await startExampleHost({ workflowDir, dataDir: first.dataDir })
   await second.host.ctx.workflows.waitForIdle()
   const persisted = await second.host.ctx.workflows.get(runId)
   assert.equal(persisted?.status, 'waiting')
@@ -60,7 +65,7 @@ test('host restart: waiting run, journal and API wait survive; resume completes 
   await second.host.ctx.workflows.waitForIdle()
   const after = await second.host.ctx.workflows.get(runId)
   assert.equal(after?.status, 'completed')
-  assert.deepEqual(after?.output, { approved: true })
+  assert.equal(after?.output, true)
   const eventsAfter = await second.host.ctx.workflows.getEvents(runId)
   assert.ok(eventsAfter.length > eventsBefore)
   assert.ok(eventsAfter.some((event) => event.type === 'run/completed'))

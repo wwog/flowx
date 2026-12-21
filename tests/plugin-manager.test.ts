@@ -17,7 +17,6 @@ interface PluginInfo {
   enabled: boolean
   hasHostEntry: boolean
   hasClient: boolean
-  hasTypes: boolean
   hotReloadable: boolean
 }
 

@@ -80,9 +80,6 @@ export async function startHost(
   const clientEntries = manifests
     .filter((manifest) => manifest.client !== undefined)
     .map((manifest) => ({ name: manifest.name, clientPath: manifest.client! }))
-  const typeEntries = manifests
-    .filter((manifest) => manifest.types !== undefined)
-    .map((manifest) => manifest.types!)
   const activePlugins = manifests.map((manifest) => manifest.name)
 
   const kernel = createKernel()
@@ -110,7 +107,7 @@ export async function startHost(
       const plugin = await loadHostPlugin(manifest)
       ctx.plugin(
         plugin,
-        resolvePluginConfig(manifest, config, clientEntries, typeEntries, activePlugins),
+        resolvePluginConfig(manifest, config, clientEntries, activePlugins),
       )
     }
     kernel.resolve()

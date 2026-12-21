@@ -154,7 +154,7 @@ export function renderHistoryOverviewSidebar(state) {
     children.push(
       h('div', {
         class: 'fx-history-note',
-        text: '部分步骤没有节点定位信息（旧版本记录或 TS 工作流），但仍可在时间线里查看完整输入输出。',
+        text: '部分步骤没有节点定位信息，但仍可在时间线里查看完整输入输出。',
       }),
     )
   }

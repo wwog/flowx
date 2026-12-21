@@ -352,15 +352,6 @@ importers:
       '@flowx/sqlite':
         specifier: workspace:*
         version: link:../sqlite
-      esbuild:
-        specifier: ^0.28.2
-        version: 0.28.2
-      typescript:
-        specifier: ^7.1.2
-        version: 7.1.2
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
 
   packages/schedule-trigger:
     dependencies:
@@ -376,9 +367,6 @@ importers:
 
   packages/sdk:
     dependencies:
-      '@flowx/kernel':
-        specifier: workspace:*
-        version: link:../kernel
       zod:
         specifier: ^4.6.7
         version: 4.6.7

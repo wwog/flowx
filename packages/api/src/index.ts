@@ -56,8 +56,8 @@ export function apply(ctx: Context): void {
       description: record.description ?? definition.description ?? '',
       revision: record.revision,
       createdAt: record.createdAt,
-      triggers: definition.triggers ?? [],
-      graph: definition.graph ?? null,
+      triggers: definition.triggers,
+      graph: definition.graph,
     }
   }
 
@@ -97,8 +97,7 @@ export function apply(ctx: Context): void {
     return { ok: true, enabled }
   })
 
-  // Save a graph definition from the visual editor.  The server writes the
-  // generated TS source, compiles it, and (effectively) bumps the revision.
+  // Save the canvas and register its immutable graph revision.
   add('PUT', '/api/workflows/:id/graph', (request) => {
     const id = request.params.id ?? ''
     const body = objectBody(request)
@@ -151,8 +150,8 @@ export function apply(ctx: Context): void {
         {
           type: 'trigger.schedule',
           title: '定时触发',
-          description: '按 cron 表达式定时启动工作流。',
-          help: '按 cron 配置定时启动工作流（5 段或 6 段，可配时区）。保存画布后会重新编译并重排定时器；同一触发器上一次 run 还在 running/waiting 时会跳过本次触发。手动运行不会经过它。',
+          description: '按指定时间或固定间隔启动工作流。',
+          help: '在面板选择频率，或直接填写 Cron 表达式。时间按下方时区计算，固定间隔从整点或午夜起算。保存后重新调度。上一次定时运行仍在执行或等待时，本次触发会跳过。手动运行不经过此节点。',
           builtin: true,
           plugin: 'flowx-schedule',
           configSchema: {

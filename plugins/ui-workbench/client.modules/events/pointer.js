@@ -4,7 +4,7 @@ import { clearActiveSelection, selectEdge, selectNode } from '../actions/selecti
 import { drawEdges } from '../canvas/edges.js'
 import { applyTransform, canvasEl, clamp, revealSelectedNode, setZoom } from '../canvas/viewport.js'
 import { activeGraph, nodeById } from '../model/graph.js'
-import { updateDirtyIndicator } from '../views/topbar.js'
+import { scheduleAutosave } from '../actions/autosave.js'
 
 function capturePointer(app, event) {
   try {
@@ -75,7 +75,6 @@ export function onPointerDown(app, event) {
   }
   const nodeEl = target.closest('.fx-node')
   if (nodeEl) {
-    if (state.tool === 'hand' && canvas) return beginPan(app, event, canvas)
     const node = nodeById(state, nodeEl.getAttribute('data-node-id'))
     if (!node) return
     event.preventDefault()
@@ -108,12 +107,14 @@ export function onPointerMove(app, event) {
     if (!app.dragState.moved && Math.abs(event.clientX - app.dragState.startX) + Math.abs(event.clientY - app.dragState.startY) > 2) {
       app.dragState.moved = true
     }
-    app.dragState.node.position = {
+    if (!app.dragState.moved) return
+    // Preview in the DOM so a pending field save can't capture a partial drag.
+    app.dragState.position = {
       x: Math.round(app.dragState.initial.x + dx),
       y: Math.round(app.dragState.initial.y + dy),
     }
-    app.dragState.nodeEl.style.left = `${app.dragState.node.position.x}px`
-    app.dragState.nodeEl.style.top = `${app.dragState.node.position.y}px`
+    app.dragState.nodeEl.style.left = `${app.dragState.position.x}px`
+    app.dragState.nodeEl.style.top = `${app.dragState.position.y}px`
     drawEdges(app)
   } else if (app.dragState.kind === 'pan') {
     const dx = event.clientX - app.dragState.startX
@@ -127,7 +128,6 @@ export function onPointerMove(app, event) {
 }
 
 export function onPointerUp(app, event) {
-  const { state } = app
   if (app.connectState) {
     endConnect(app, event)
     return
@@ -137,9 +137,17 @@ export function onPointerUp(app, event) {
   app.dragState = null
   if (current.kind === 'node') {
     current.nodeEl.classList.remove('dragging')
+    if (!app.rootEl?.contains(current.nodeEl)) return
     if (current.moved) {
-      state.dirty = true
-      updateDirtyIndicator(app)
+      const { initial, position } = current
+      if (event.type === 'pointercancel') {
+        current.nodeEl.style.left = `${initial.x}px`
+        current.nodeEl.style.top = `${initial.y}px`
+        drawEdges(app)
+      } else if (position.x !== initial.x || position.y !== initial.y) {
+        current.node.position = position
+        scheduleAutosave(app)
+      }
     } else if (event.type === 'pointerup') {
       selectNode(app, current.node.id)
       revealSelectedNode(app)

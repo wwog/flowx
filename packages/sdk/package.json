@@ -7,7 +7,6 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@flowx/kernel": "workspace:*",
     "zod": "^4.6.7"
   }
 }

@@ -1,18 +1,18 @@
+import { flushAutosave, scheduleAutosave } from '../actions/autosave.js'
 import { switchHistoryRun } from '../actions/history.js'
 import { historySelectStep, scheduleHistoryTick } from '../actions/playback.js'
 import { selectedNode } from '../model/graph.js'
 import { parseSmartValue } from '../model/values.js'
 import { refreshNodeCard } from '../views/node-card.js'
 import { renderPaletteListOnly } from '../views/palette.js'
-import { updateDirtyIndicator } from '../views/topbar.js'
 
 function parseConfigInput(app, target, node) {
-  const { state } = app
   const key = target.dataset.configKey
   const kind = target.dataset.configKind
   if (!key || !node) return
   if (!node.config || typeof node.config !== 'object') node.config = {}
   const config = node.config
+  const previous = config[key]
   if (kind === 'boolean') {
     config[key] = Boolean(target.checked)
     const label = target.closest('.fx-check')?.querySelector('[data-check-label]')
@@ -47,9 +47,9 @@ function parseConfigInput(app, target, node) {
   } else {
     config[key] = target.value
   }
-  state.dirty = true
+  if (previous === config[key] || (kind === 'smart' && JSON.stringify(previous) === JSON.stringify(config[key]))) return
   refreshNodeCard(app, node.id)
-  updateDirtyIndicator(app)
+  scheduleAutosave(app, { defer: kind !== 'boolean' && kind !== 'enum' })
 }
 
 export function onInput(app, event) {
@@ -70,12 +70,12 @@ export function onInput(app, event) {
     return
   }
   const node = selectedNode(state)
-  if (!node) return
+  if (!node || event.isComposing) return
   if (target.matches('[data-node-title]')) {
+    if (node.title === target.value) return
     node.title = target.value
-    state.dirty = true
     refreshNodeCard(app, node.id)
-    updateDirtyIndicator(app)
+    scheduleAutosave(app, { defer: true })
     return
   }
   if (target.matches('[data-config-key]')) {
@@ -89,12 +89,12 @@ export function onInput(app, event) {
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('config 必须是一个 JSON 对象')
       }
-      node.config = parsed
       target.classList.remove('invalid')
       if (errorLabel) errorLabel.textContent = ''
-      state.dirty = true
+      if (JSON.stringify(node.config) === JSON.stringify(parsed)) return
+      node.config = parsed
       refreshNodeCard(app, node.id)
-      updateDirtyIndicator(app)
+      scheduleAutosave(app, { defer: true })
     } catch (error) {
       target.classList.add('invalid')
       if (errorLabel) errorLabel.textContent = `JSON 无效：${error instanceof Error ? error.message : String(error)}`
@@ -120,9 +120,8 @@ export function onChange(app, event) {
     if (state.history.playing) scheduleHistoryTick(app)
     return
   }
-  if (target.matches('[data-config-key]')) {
-    const node = selectedNode(state)
-    if (!node) return
-    parseConfigInput(app, target, node)
+  if (target.matches('[data-config-key], [data-config-json], [data-node-title]')) {
+    onInput(app, event)
+    void flushAutosave(app)
   }
 }

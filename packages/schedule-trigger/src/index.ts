@@ -30,8 +30,7 @@ function pause(ms: number): Promise<void> {
 }
 
 /**
- * Watches workflow definitions for `trigger.schedule` declarations (normally
- * derived from trigger.schedule graph nodes) and starts runs when the cron
+ * Watches `trigger.schedule` nodes on the canvas and starts runs when the cron
  * fires.  These are the only starts that carry a `schedule` trigger; manual
  * runs and calls from another workflow never go through this plugin.
  *

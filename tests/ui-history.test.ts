@@ -5,7 +5,7 @@ import { cpSync } from 'node:fs'
 import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { startExampleHost } from './host-helpers.ts'
-import { makeTempDir, sleep } from './helpers.ts'
+import { makeTempDir, sleep, writeConfirmation } from './helpers.ts'
 
 // The browser workbench is a plain JS module and intentionally has no d.ts.
 // @ts-expect-error -- JS client plugin without declarations
@@ -84,10 +84,15 @@ function registerWorkbench() {
 test('run history reuses the canvas, shows step details, and plays steps one at a time', async (t) => {
   const workflowDir = join(makeTempDir('ui-history-'), 'workflows')
   cpSync(join(process.cwd(), 'examples/basic/workflows'), workflowDir, { recursive: true })
+  writeConfirmation(workflowDir)
   const host = await startExampleHost({ workflowDir })
   t.after(async () => {
     await host.host.stop()
   })
+
+  const { definitions } = host.host.ctx
+  const originalGraph = definitions.load(definitions.get('official-demo')!).graph
+  definitions.saveGraph({ id: 'branch-test', ...originalGraph })
 
   // A run recorded before graph trace metadata existed: its step timeline
   // must still work, while the canvas says "no node location" instead of
@@ -139,7 +144,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   const { runId } = (await runResponse.json()) as { runId: string }
   await host.host.ctx.workflows.waitForIdle()
 
-  const background = await host.host.ctx.workflows.start('confirm-demo', { question: 'test' })
+  const background = await host.host.ctx.workflows.start('confirmation', { question: 'test' })
   await host.host.ctx.workflows.waitForIdle()
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const domWindow = globalThis.window as unknown as Window & typeof globalThis
@@ -168,37 +173,33 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   assert.equal(workbench.navigation.querySelectorAll('[data-workflow-id]').length, workflowsBody.workflows.length)
   assert.ok(workbench.navigation.querySelector('[data-action="new-workflow"]'))
   assert.equal(row('chengdu-weather').getAttribute('aria-current'), 'page')
-  assert.ok(row('hello').textContent?.includes('TS'))
-  assert.match(row('confirm-demo').textContent!, /等待中/)
+  assert.doesNotMatch(workbench.navigation.textContent!, /\bTS\b/)
+  assert.match(row('confirmation').textContent!, /等待中/)
   await host.host.ctx.workflows.cancel(background.runId)
   assert.equal(root.querySelector('.fx-topbar select, .fx-topbar [data-live], .fx-topbar [data-action="save"]'), null)
   assert.equal(root.querySelectorAll('[data-action="fit"]').length, 1)
   assert.equal(root.querySelectorAll('.fx-zoom-bar button:not(:has(svg))').length, 0)
   assert.ok(root.querySelector('.fx-zoom-bar [data-action="add-node-focus"]'))
   assert.equal(root.querySelector('[data-run-panel]'), null)
-  const hand = root.querySelector<HTMLButtonElement>('[data-hand]')!
+  assert.equal(root.querySelector('[data-hand], [data-action="toggle-hand"], [data-action="save"]'), null)
   const card = root.querySelector<HTMLElement>('.fx-node')!
   const world = root.querySelector<HTMLElement>('[data-world]')!
   const beforePan = world.style.transform
   const beforeLeft = card.style.left
-  hand.click()
-  assert.equal(hand.getAttribute('aria-pressed'), 'true')
-  card.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true, clientX: 40 }))
+  world.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true, clientX: 40 }))
   domWindow.dispatchEvent(new domWindow.MouseEvent('pointermove', { clientX: 100 }))
   domWindow.dispatchEvent(new domWindow.MouseEvent('pointerup', { clientX: 100 }))
   assert.notEqual(world.style.transform, beforePan)
   assert.equal(card.style.left, beforeLeft)
-  assert.ok(root.querySelector('[data-action="save"][hidden]'))
-  hand.click()
-  assert.equal(hand.getAttribute('aria-pressed'), 'false')
+  assert.equal(root.querySelector('.fx-save-status')?.textContent, '')
   const toggle = () => root.querySelector<HTMLButtonElement>('[role="switch"]')!
   assert.equal(toggle().getAttribute('aria-checked'), 'true')
   toggle().click()
   await waitFor(() => toggle().getAttribute('aria-checked') === 'false', 'disable automatic triggers')
   assert.equal(host.host.ctx.definitions.triggersEnabled('chengdu-weather'), false)
   assert.match(row('chengdu-weather').textContent!, /已停用/)
-  assert.match(row('hello').textContent!, /手动/)
-  row('hello').click()
+  assert.match(row('confirmation').textContent!, /手动/)
+  row('confirmation').click()
   assert.equal(toggle(), null)
   row('chengdu-weather').click()
   assert.equal(toggle().getAttribute('aria-checked'), 'false')
@@ -257,6 +258,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   )
   assert.equal(root.querySelectorAll('.fx-history-node').length, 6)
   assert.equal(root.querySelector('.fx-next-step'), null)
+  assert.equal(root.querySelector('[data-action="toggle-hand"], [data-action="save"]'), null)
   const nodeIds = [...root.querySelectorAll('.fx-history-node')].map(
     (node) => (node as HTMLElement).dataset.nodeId,
   )
@@ -507,6 +509,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     assert.ok(get('[data-node-id="summary"] .out.connected'))
     assert.ok(get('[data-node-id="confirm"].selected .in.connected'))
     assert.ok(get('[data-node-id="confirm"] .out:not(.connected)'))
+    await waitFor(() => !get('.fx-save-status').textContent, 'valid graph saved before adding a loop')
 
     const branch = get('[data-node-id="check"] [data-port="out:false"]')
     const drop = (hit: HTMLElement, type = 'pointerup') => {
@@ -542,16 +545,43 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     assert.equal(get('.fx-port.highlight'), null)
   })
 
-  await t.test('inserting on one branch preserves its target, sibling and loop back-edge on save', async () => {
+  await t.test('an unfinished loop stays in the tab without replacing the saved workflow', async () => {
+    await waitFor(() => root.querySelector('.fx-save-status.error'), 'incomplete loop warning')
+    const saved = definitions.load(definitions.get('official-demo')!).graph
+    assert.ok(saved.nodes.some((node) => node.id === 'confirm'))
+    assert.ok(!saved.nodes.some((node) => node.id === 'repeat-2'))
+    row('chengdu-weather').click()
+    assert.equal(root.querySelector('dialog'), null)
+    assert.ok(row('chengdu-weather').hasAttribute('aria-current'))
+    row('official-demo').click()
+    assert.ok(root.querySelector('[data-node-id="repeat-2"]'))
+    assert.ok(root.querySelector('.fx-save-status.error'))
+    root.querySelector<HTMLElement>('[data-action="run"]')!.click()
+    assert.match(root.querySelector('[data-toast-slot]')!.textContent, /无法运行/)
+
+    const reopened = registerWorkbench()
+    const editor = reopened.mount()
+    document.body.appendChild(editor)
+    try {
+      const workflowRow = await waitFor(() => reopened.navigation.querySelector<HTMLElement>(
+        '[data-workflow-id="official-demo"]'), 'reloaded workflows')
+      workflowRow.click()
+      assert.ok(editor.querySelector('[data-node-id="repeat-2"]'))
+      assert.ok(editor.querySelector('.fx-save-status.error'))
+    } finally {
+      reopened.dispose()
+      editor.remove()
+    }
+    root.querySelector<HTMLElement>('[data-node-id="repeat-2"] [data-action="next-step"]')!.click()
+    root.querySelector<HTMLElement>('[data-next-type="delay"]')!.click()
+    await waitFor(() => !root.querySelector('.fx-save-status')!.textContent, 'fixed loop autosaved')
+    assert.ok(definitions.load(definitions.get('official-demo')!).graph.edges
+      .some((edge) => edge.from === 'repeat-2' && edge.fromPort === 'body' && edge.to === 'delay'))
+  })
+
+  await t.test('autosaving branch insertions preserves the target, sibling and loop back-edge', async () => {
     const get = (selector: string) => root.querySelector<HTMLElement>(selector)!
-    const choose = (id: string) => row(id).click()
-    choose('chengdu-weather')
-    get('[data-draft-choice="cancel"]').click()
-    assert.equal(row('official-demo').getAttribute('aria-current'), 'page')
-    choose('chengdu-weather')
-    get('[data-draft-choice="discard"]').click()
-    await waitFor(() => row('chengdu-weather').hasAttribute('aria-current'), 'discard in the workbench')
-    choose('official-demo')
+    row('branch-test').click()
     await waitFor(() => get('[data-edge-line="edge-check-true"]'), 'fresh workflow')
     const plus = get('[data-insert-edge="edge-check-true"]')
     assert.ok(plus.classList.contains('connected'))
@@ -567,7 +597,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     plus.click()
     assert.match(get('dialog').textContent, /自动接回「循环完成」/)
     get('dialog button').click()
-    assert.equal(get('[data-action="save"]').hidden, true)
+    assert.equal(get('.fx-save-status').textContent, '')
     plus.click()
     get('[data-next-type="bash"]').click()
     const command = get('[data-config-key="command"]') as HTMLInputElement
@@ -577,9 +607,9 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     assert.equal(get('.fx-sidebar'), null)
     get('[data-insert-edge="edge-1"]').click()
     get('[data-next-type="flow.if"]').click()
-    get('[data-action="save"]').click()
-    await waitFor(() => get('[data-action="save"]').hidden, 'save inserted steps')
-    const body = await (await host.url('/api/workflows/official-demo')).json() as {
+    assert.equal(get('[data-action="save"]'), null)
+    await waitFor(() => !get('.fx-save-status').textContent, 'autosave inserted steps')
+    const body = await (await host.url('/api/workflows/branch-test')).json() as {
       workflow: { graph: {
         nodes: { id: string; position: { x: number } }[]
         edges: { id: string; from: string; to: string; fromPort?: string }[]
@@ -613,14 +643,15 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     const question = get('[data-config-key="question"]') as HTMLInputElement
     question.value = '继续？'
     question.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
-    get('[data-action="save"]').click()
-    await waitFor(() => get('[data-action="save"]').hidden, 'save shared entry')
-    const updated = await (await host.url('/api/workflows/official-demo')).json() as typeof body
+    await waitFor(() => !get('.fx-save-status').textContent, 'autosave shared entry')
+    const updated = await (await host.url('/api/workflows/branch-test')).json() as typeof body
     const updatedTarget = (from: string) => updated.workflow.graph.edges.find((e) => e.from === from)?.to
     assert.equal(updatedTarget('manual'), 'confirm')
     assert.equal(updatedTarget('schedule'), 'confirm')
     assert.equal(updatedTarget('confirm'), 'repeat')
     assert.equal(updatedTarget('hello'), 'repeat')
+    assert.equal(definitions.load(definitions.get('branch-test')!).graph.nodes
+      .find((node) => node.id === 'confirm')?.config?.question, '继续？')
   })
 
   await t.test('one click creates a workflow and the title is editable without a native prompt', async () => {
@@ -641,12 +672,108 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     title().value = '取消改动'
     title().dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     assert.equal(title().value, '每日工作流')
-    row('hello').click()
+    row('confirmation').click()
     title().focus()
-    title().value = '脚本标题'
+    title().value = '确认工作流'
     title().blur()
-    await waitFor(() => host.host.ctx.definitions.get('hello')?.title === '脚本标题', 'script display name')
+    await waitFor(() => host.host.ctx.definitions.get('confirmation')?.title === '确认工作流', 'workflow display name')
     row(id).click()
     assert.equal(title().value, '每日工作流')
+  })
+
+  await t.test('drag commits on release and slow saves coalesce edits across navigation', async (t) => {
+    const id = root.querySelector<HTMLElement>('[data-workflow-title]')!.dataset.workflowTitle!
+    const savedNode = () => definitions.load(definitions.get(id)!).graph.nodes.find((node) => node.id === 'bash')!
+    const startX = savedNode().position!.x
+    const bash = root.querySelector<HTMLElement>('[data-node-id="bash"]')!
+    const pointer = (type: string, clientX: number) =>
+      bash.dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true, clientX }))
+    const request = globalThis.fetch
+    let writes = 0
+    let release!: () => void
+    const blocked = new Promise<void>((resolve) => { release = resolve })
+    globalThis.fetch = async (url, init) => {
+      if (url === `/api/workflows/${id}/graph` && ++writes === 1) await blocked
+      return request(url, init)
+    }
+    t.after(() => { release(); globalThis.fetch = request })
+    pointer('pointerdown', 0)
+    pointer('pointermove', 40)
+    pointer('pointercancel', 40)
+    assert.equal(bash.style.left, `${startX}px`)
+    pointer('pointerdown', 0)
+    pointer('pointermove', 40)
+    pointer('pointermove', 60)
+    assert.equal(writes, 0)
+    pointer('pointerup', 60)
+    assert.equal(writes, 1)
+    assert.equal(root.querySelector('.fx-sidebar'), null)
+    pointer('pointerdown', 60)
+    pointer('pointerup', 60)
+    const command = root.querySelector<HTMLInputElement>('[data-config-key="command"]')!
+    for (const text of ['echo first', 'echo latest']) {
+      command.value = text
+      command.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+    }
+    row('confirmation').click()
+    assert.ok(row('confirmation').hasAttribute('aria-current'))
+    assert.equal(root.querySelector('dialog'), null)
+    assert.equal(writes, 1)
+    release()
+    await waitFor(() => savedNode().config?.command === 'echo latest', 'queued graph persisted')
+    assert.equal(writes, 2)
+    assert.equal(savedNode().position!.x, startX + 60)
+    assert.equal(definitions.get(id)?.title, '每日工作流')
+    assert.ok(row('confirmation').hasAttribute('aria-current'))
+    row(id).click()
+    await waitFor(() => !root.querySelector('.fx-save-status')!.textContent, 'editor caught up')
+    assert.match(root.querySelector('[data-node-id="bash"]')!.textContent, /echo latest/)
+  })
+
+  await t.test('failed autosaves retain the draft and retry when the browser is online', async (t) => {
+    const id = root.querySelector<HTMLElement>('[data-workflow-title]')!.dataset.workflowTitle!
+    const previous = definitions.get(id)!.revision
+    const request = globalThis.fetch
+    let offline = true
+    globalThis.fetch = async (url, init) => {
+      if (offline && url === `/api/workflows/${id}/graph`) throw new TypeError('offline')
+      return request(url, init)
+    }
+    t.after(() => { globalThis.fetch = request })
+    const node = root.querySelector<HTMLElement>('[data-node-id="bash"]')!
+    node.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+    node.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
+    const title = root.querySelector<HTMLInputElement>('[data-node-title]')!
+    title.value = '离线改动'
+    title.dispatchEvent(new domWindow.Event('change', { bubbles: true }))
+    await waitFor(() => root.querySelector('.fx-save-status.error'), 'offline warning')
+    assert.equal(definitions.get(id)!.revision, previous)
+    assert.equal(title.value, '离线改动')
+    offline = false
+    domWindow.dispatchEvent(new domWindow.Event('online'))
+    await waitFor(() => !root.querySelector('.fx-save-status')!.textContent, 'online retry')
+    assert.ok(definitions.load(definitions.get(id)!).graph.nodes.some((item) => item.title === '离线改动'))
+    row('confirmation').click()
+    row(id).click()
+  })
+
+  await t.test('typing preserves focus and a manual run waits for the latest graph', async () => {
+    const id = root.querySelector<HTMLElement>('[data-workflow-title]')!.dataset.workflowTitle!
+    const node = root.querySelector<HTMLElement>('[data-node-id="bash"]')!
+    node.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+    node.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
+    const title = root.querySelector<HTMLInputElement>('[data-node-title]')!
+    title.focus()
+    title.value = '自动保存测试'
+    title.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+    await waitFor(() => !root.querySelector('.fx-save-status')!.textContent, 'debounced title saved')
+    assert.equal(document.activeElement, title)
+    assert.ok(definitions.load(definitions.get(id)!).graph.nodes.some((node) => node.title === title.value))
+    const command = root.querySelector<HTMLInputElement>('[data-config-key="command"]')!
+    command.value = 'echo just-before-run'
+    command.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+    root.querySelector<HTMLElement>('[data-action="run"]')!.click()
+    const output = await waitFor(() => root.querySelector('.fx-run-output'), 'manual run output')
+    assert.match(output.textContent, /just-before-run/)
   })
 })

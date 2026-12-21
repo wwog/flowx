@@ -37,7 +37,6 @@ export interface PluginInfo {
   allowed: boolean
   hasHostEntry: boolean
   hasClient: boolean
-  hasTypes: boolean
   /** A client-only plugin can be activated/reloaded without a host restart. */
   hotReloadable: boolean
   updatedAt?: string
@@ -114,7 +113,7 @@ function validateStagedPlugin(dir: string): PluginManifest {
       `plugin name "${manifest.name}" must start with a letter or digit and contain only letters, digits, ".", "_" or "-"`,
     )
   }
-  for (const field of ['entry', 'client', 'types'] as const) {
+  for (const field of ['entry', 'client'] as const) {
     const file = manifest[field]
     if (!file) continue
     if (!isInside(dir, file) || !existsSync(file) || !statSync(file).isFile()) {
@@ -283,7 +282,6 @@ export class PluginManager {
       enabled: allowed && (source === 'system' || !this.state.disabled.includes(manifest.name)),
       hasHostEntry: manifest.entry !== undefined,
       hasClient: manifest.client !== undefined,
-      hasTypes: manifest.types !== undefined,
       hotReloadable: manifest.client !== undefined && manifest.entry === undefined,
     }
     try {

@@ -37,7 +37,7 @@ export function renderLatestRunContext(state, node) {
     children.push(
       h('div', {
         class: 'fx-history-note',
-        text: '这次运行没有节点级定位信息（旧版本记录或 TS 工作流），可在执行历史里按步骤查看。',
+        text: '这次运行没有节点级定位信息，可在执行历史里按步骤查看。',
       }),
     )
     return h('div', { class: 'fx-node-run-context', 'data-node-run-context': '' }, children)

@@ -4,7 +4,6 @@ import { showToast } from '../ui/toast.js'
 function displayTitle(app, item, title) {
   item.title = title
   if (app.state.workflow?.id === item.id) {
-    app.state.workflow.title = title
     const input = app.rootEl?.querySelector('[data-workflow-title]')
     if (input) input.value = title
   }
@@ -26,7 +25,7 @@ export function commitTitle(app, event) {
   input.value = title || previous
   if (!title || title === previous) return
   displayTitle(app, item, title)
-  // A blur can be followed immediately by another rename, save or run.
+  // A blur can be followed immediately by another rename.
   app.titleSave = Promise.resolve(app.titleSave).then(async () => {
     try {
       await apiRequest(`/workflows/${encodeURIComponent(id)}/title`, { method: 'PUT', body: { title } })

@@ -19,7 +19,7 @@ function useBashNode(harness: ReturnType<typeof createCoreHarness>): void {
 
 test('chengdu-weather uses the system bash node: schedule trigger, curl command, and a manual run returns weather stdout', async (t) => {
   const repo = process.cwd()
-  const sourcePath = join(repo, 'examples/basic/workflows/chengdu-weather.ts')
+  const sourcePath = join(repo, 'examples/basic/workflows/chengdu-weather.flowx.json')
   const source = readFileSync(sourcePath, 'utf8')
   assert.doesNotMatch(source, /http\.fetch|log\.print|node-http-log/)
   assert.match(source, /https:\/\/wttr\.in\/Chengdu\?format=3&lang=zh/)
@@ -48,7 +48,7 @@ test('chengdu-weather uses the system bash node: schedule trigger, curl command,
   const workflows = join(makeTempDir('weather-example-'), 'workflows')
   cpSync(join(repo, 'examples/basic/workflows'), workflows, { recursive: true })
   writeFileSync(
-    join(workflows, 'chengdu-weather.ts'),
+    join(workflows, 'chengdu-weather.flowx.json'),
     source.replace('https://wttr.in/Chengdu?format=3&lang=zh', localUrl),
   )
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows })
@@ -64,7 +64,7 @@ test('chengdu-weather uses the system bash node: schedule trigger, curl command,
   ])
   // Graph saves can change source quoting and append an inserted node to
   // the nodes array. Verify the actual path and journal execution order.
-  const graph = definition.graph!
+  const graph = definition.graph
   const delay = graph.nodes.find((node) => node.type === 'delay')
   const path = delay ? ['schedule', delay.id, 'weather'] : ['schedule', 'weather']
   assert.equal(graph.nodes.length, path.length)

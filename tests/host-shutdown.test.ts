@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, type ServerResponse } from 'node:http'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
-import { makeTempDir, sleep } from './helpers.ts'
+import { makeTempDir, sleep, writeGraph } from './helpers.ts'
 
 test('host.stop during an in-flight idempotent node leaves the run recoverable and does not hit the closed store', async (t) => {
   let requests = 0
@@ -31,21 +31,16 @@ test('host.stop during an in-flight idempotent node leaves the run recoverable a
 
   const workflowDir = join(makeTempDir('host-shutdown-'), 'workflows')
   mkdirSync(workflowDir, { recursive: true })
-  writeFileSync(
-    join(workflowDir, 'slow-fetch.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'slow-fetch',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'fetch', type: 'test.fetch', config: { url: ${JSON.stringify(url)}, timeoutMs: 5000 } },
-    ],
-    edges: [{ id: 'e1', from: 'manual', to: 'fetch' }],
-  },
-})
-`,
-  )
+  writeGraph(workflowDir, {
+    id: 'slow-fetch',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'fetch', type: 'test.fetch', config: { url: url, timeoutMs: 5000 } },
+      ],
+      edges: [{ id: 'e1', from: 'manual', to: 'fetch' }],
+    },
+  })
 
   const fixturePluginDirs = [join(process.cwd(), 'tests/fixtures/plugins')]
   const enabled = [...BASE_ENABLED, 'zz-test-nodes']

@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadHostConfig, startHost } from '../packages/host/src/index.ts'
-import { makeTempDir } from './helpers.ts'
+import { makeTempDir, writeConfirmation } from './helpers.ts'
 
 test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and client bundles', async (t) => {
   const repo = process.cwd()
@@ -13,6 +13,9 @@ test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and
 
   const dir = makeTempDir('host-')
   const configPath = join(dir, 'flowx.config.json')
+  const workflowDir = join(dir, 'workflows')
+  cpSync(rootConfig.workflowsDir, workflowDir, { recursive: true })
+  writeConfirmation(workflowDir)
   const dataDir = join(dir, 'data')
   mkdirSync(dataDir, { recursive: true })
   writeFileSync(
@@ -20,7 +23,7 @@ test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and
     JSON.stringify({
       title: 'flowx test',
       dataDir: './data',
-      workflowsDir: join(repo, 'examples/basic/workflows'),
+      workflowsDir: './workflows',
       pluginDirs: [join(repo, 'plugins')],
       enabledPlugins: [
         'flowx-nodes',
@@ -76,7 +79,7 @@ test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and
   assert.equal(definitions.status, 200)
   assert.deepEqual(
     definitions.json.definitions.map((item: any) => item.id),
-    ['bugfix-demo', 'chengdu-weather', 'confirm-demo', 'hello', 'official-demo'],
+    ['chengdu-weather', 'confirmation', 'official-demo'],
   )
 
   const html = await fetch(`${base}/`, { headers: { authorization: `Bearer ${token}` } })
@@ -112,22 +115,17 @@ test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and
   })
   assert.equal(cookieResponse.status, 200)
 
-  const started = await api('/api/runs', {
+  const missing = await api('/api/runs', {
     method: 'POST',
     body: { definitionId: 'hello', input: { name: 'api' } },
   })
-  assert.equal(started.status, 200)
-  const helloRunId = started.json.runId
-  await host.ctx.workflows.waitForIdle()
-  const helloDetail = await api(`/api/runs/${helloRunId}`)
-  assert.equal(helloDetail.json.run.status, 'completed')
-  assert.deepEqual(helloDetail.json.run.output, { message: 'Hello, api!' })
-  assert.ok(helloDetail.json.events.some((event: any) => event.type === 'run/completed'))
+  assert.equal(missing.status, 404)
 
   const confirmStart = await api('/api/runs', {
     method: 'POST',
-    body: { definitionId: 'confirm-demo', input: { question: '真的继续？' } },
+    body: { definitionId: 'confirmation', input: { question: '真的继续？' } },
   })
+  assert.equal(confirmStart.status, 200)
   const confirmRunId = confirmStart.json.runId
   await host.ctx.workflows.waitForIdle()
 
@@ -153,7 +151,8 @@ test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and
   await host.ctx.workflows.waitForIdle()
   const completed = await api(`/api/runs/${confirmRunId}`)
   assert.equal(completed.json.run.status, 'completed')
-  assert.deepEqual(completed.json.run.output, { approved: true })
+  assert.equal(completed.json.run.output, true)
+  assert.ok(completed.json.events.some((event: any) => event.type === 'run/completed'))
 
   const openWaits = await api('/api/waits?onlyOpen=1')
   assert.equal(openWaits.json.waits.length, 0)

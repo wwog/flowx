@@ -1,7 +1,9 @@
 import { formatSmartValue } from '../model/values.js'
 import { h } from '../ui/dom.js'
+import { scheduleField } from './schedule.js'
 
 export function fieldElement(node, key, property, required, value) {
+  if (node.type === 'trigger.schedule' && key === 'cron') return scheduleField(value, property.description)
   const type = property.type
   const label = h(
     'div',

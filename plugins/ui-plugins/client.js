@@ -186,7 +186,6 @@ function renderPluginCard(plugin) {
       { class: 'fx-plugin-meta' },
       plugin.hasHostEntry ? h('span', { class: 'fx-plugin-chip', text: 'host' }) : null,
       plugin.hasClient ? h('span', { class: 'fx-plugin-chip', text: 'client' }) : null,
-      plugin.hasTypes ? h('span', { class: 'fx-plugin-chip', text: 'types' }) : null,
       h('span', {
         class: `fx-plugin-hot${plugin.hotReloadable ? '' : ' restart'}`,
         'data-plugin-hot': plugin.hotReloadable ? 'true' : 'false',

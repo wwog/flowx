@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   FlowxError,
@@ -9,7 +9,7 @@ import {
   type WorkflowGraph,
 } from '../packages/sdk/src/index.ts'
 import { apply as applyNodeFlow } from '../packages/node-flow/src/index.ts'
-import { createCoreHarness, makeTempDir } from './helpers.ts'
+import { createCoreHarness, makeTempDir, writeGraph } from './helpers.ts'
 import { startExampleHost } from './host-helpers.ts'
 
 function workflowDir(prefix: string): string {
@@ -40,30 +40,25 @@ function installFlowNodes(harness: ReturnType<typeof createCoreHarness>): void {
 
 test('flow.if takes the true/false branch and merges at the shared continuation', async (t) => {
   const workflows = workflowDir('branch-')
-  writeFileSync(
-    join(workflows, 'branch.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'branch',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'check', type: 'flow.if', config: { left: '{{input.status}}', operator: 'eq', right: 200 } },
-      { id: 'ok', type: 'echo', config: { text: 'ok {{input.name}}' } },
-      { id: 'bad', type: 'echo', config: { text: 'bad {{input.name}}' } },
-      { id: 'merge', type: 'echo', config: { text: 'merged' } },
-    ],
-    edges: [
-      { id: 'e0', from: 'manual', to: 'check' },
-      { id: 'e1', from: 'check', to: 'ok', fromPort: 'true' },
-      { id: 'e2', from: 'check', to: 'bad', fromPort: 'false' },
-      { id: 'e3', from: 'ok', to: 'merge' },
-      { id: 'e4', from: 'bad', to: 'merge' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'branch',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'check', type: 'flow.if', config: { left: '{{input.status}}', operator: 'eq', right: 200 } },
+        { id: 'ok', type: 'echo', config: { text: 'ok {{input.name}}' } },
+        { id: 'bad', type: 'echo', config: { text: 'bad {{input.name}}' } },
+        { id: 'merge', type: 'echo', config: { text: 'merged' } },
+      ],
+      edges: [
+        { id: 'e0', from: 'manual', to: 'check' },
+        { id: 'e1', from: 'check', to: 'ok', fromPort: 'true' },
+        { id: 'e2', from: 'check', to: 'bad', fromPort: 'false' },
+        { id: 'e3', from: 'ok', to: 'merge' },
+        { id: 'e4', from: 'bad', to: 'merge' },
+      ],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
   t.after(() => harness.cleanup())
   installFlowNodes(harness)
@@ -102,28 +97,23 @@ export default defineGraphWorkflow({
 
 test('flow.loop with count repeats its body via body/done edges and exposes loop variables/results', async (t) => {
   const workflows = workflowDir('loop-count-')
-  writeFileSync(
-    join(workflows, 'loop-count.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'loop-count',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'repeat', type: 'flow.loop', config: { count: 3 } },
-      { id: 'body', type: 'echo', config: { text: 'n={{loop.index}}' } },
-      { id: 'after', type: 'echo', config: { text: 'done={{repeat.count}} first={{repeat.results.0.text}} last={{repeat.results.2.text}}' } },
-    ],
-    edges: [
-      { id: 'e0', from: 'manual', to: 'repeat' },
-      { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
-      { id: 'e2', from: 'body', to: 'repeat' },
-      { id: 'e3', from: 'repeat', to: 'after', fromPort: 'done' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'loop-count',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'repeat', type: 'flow.loop', config: { count: 3 } },
+        { id: 'body', type: 'echo', config: { text: 'n={{loop.index}}' } },
+        { id: 'after', type: 'echo', config: { text: 'done={{repeat.count}} first={{repeat.results.0.text}} last={{repeat.results.2.text}}' } },
+      ],
+      edges: [
+        { id: 'e0', from: 'manual', to: 'repeat' },
+        { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
+        { id: 'e2', from: 'body', to: 'repeat' },
+        { id: 'e3', from: 'repeat', to: 'after', fromPort: 'done' },
+      ],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
   t.after(() => harness.cleanup())
   installFlowNodes(harness)
@@ -156,28 +146,23 @@ export default defineGraphWorkflow({
 
 test('flow.loop count can come from a {{...}} variable and rejects non-integer values', async (t) => {
   const workflows = workflowDir('loop-count-var-')
-  writeFileSync(
-    join(workflows, 'loop-count-var.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'loop-count-var',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'repeat', type: 'flow.loop', config: { count: '{{input.times}}' } },
-      { id: 'body', type: 'echo', config: { text: 'n={{loop.index}}' } },
-      { id: 'after', type: 'echo', config: { text: 'total={{repeat.count}}' } },
-    ],
-    edges: [
-      { id: 'e0', from: 'manual', to: 'repeat' },
-      { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
-      { id: 'e2', from: 'body', to: 'repeat' },
-      { id: 'e3', from: 'repeat', to: 'after', fromPort: 'done' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'loop-count-var',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'repeat', type: 'flow.loop', config: { count: '{{input.times}}' } },
+        { id: 'body', type: 'echo', config: { text: 'n={{loop.index}}' } },
+        { id: 'after', type: 'echo', config: { text: 'total={{repeat.count}}' } },
+      ],
+      edges: [
+        { id: 'e0', from: 'manual', to: 'repeat' },
+        { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
+        { id: 'e2', from: 'body', to: 'repeat' },
+        { id: 'e3', from: 'repeat', to: 'after', fromPort: 'done' },
+      ],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
   t.after(() => harness.cleanup())
   installFlowNodes(harness)
@@ -208,28 +193,23 @@ export default defineGraphWorkflow({
 
 test('flow.foreach with items iterates an input array and collects body results', async (t) => {
   const workflows = workflowDir('foreach-items-')
-  writeFileSync(
-    join(workflows, 'foreach-items.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'foreach-items',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'repeat', type: 'flow.foreach', config: { items: '{{input.items}}' } },
-      { id: 'body', type: 'echo', config: { text: 'item={{loop.item}}@{{loop.index}}' } },
-      { id: 'after', type: 'echo', config: { text: 'count={{repeat.count}};first={{repeat.results.0.text}};second={{repeat.results.1.text}}' } },
-    ],
-    edges: [
-      { id: 'e0', from: 'manual', to: 'repeat' },
-      { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
-      { id: 'e2', from: 'body', to: 'repeat' },
-      { id: 'e3', from: 'repeat', to: 'after', fromPort: 'done' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'foreach-items',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'repeat', type: 'flow.foreach', config: { items: '{{input.items}}' } },
+        { id: 'body', type: 'echo', config: { text: 'item={{loop.item}}@{{loop.index}}' } },
+        { id: 'after', type: 'echo', config: { text: 'count={{repeat.count}};first={{repeat.results.0.text}};second={{repeat.results.1.text}}' } },
+      ],
+      edges: [
+        { id: 'e0', from: 'manual', to: 'repeat' },
+        { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
+        { id: 'e2', from: 'body', to: 'repeat' },
+        { id: 'e3', from: 'repeat', to: 'after', fromPort: 'done' },
+      ],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
   t.after(() => harness.cleanup())
   installFlowNodes(harness)
@@ -251,28 +231,23 @@ export default defineGraphWorkflow({
   ])
 
   // An empty array skips the body and goes straight to done.
-  writeFileSync(
-    join(workflows, 'foreach-empty.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'foreach-empty',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'repeat', type: 'flow.foreach', config: { items: '{{input.items}}' } },
-      { id: 'body', type: 'echo', config: { text: 'item={{loop.item}}' } },
-      { id: 'after', type: 'echo', config: { text: 'empty count={{repeat.count}}' } },
-    ],
-    edges: [
-      { id: 'e0', from: 'manual', to: 'repeat' },
-      { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
-      { id: 'e2', from: 'body', to: 'repeat' },
-      { id: 'e3', from: 'repeat', to: 'after', fromPort: 'done' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'foreach-empty',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'repeat', type: 'flow.foreach', config: { items: '{{input.items}}' } },
+        { id: 'body', type: 'echo', config: { text: 'item={{loop.item}}' } },
+        { id: 'after', type: 'echo', config: { text: 'empty count={{repeat.count}}' } },
+      ],
+      edges: [
+        { id: 'e0', from: 'manual', to: 'repeat' },
+        { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
+        { id: 'e2', from: 'body', to: 'repeat' },
+        { id: 'e3', from: 'repeat', to: 'after', fromPort: 'done' },
+      ],
+    },
+  })
   assert.deepEqual(
     harness.definitions.registerDirectory(workflows),
     [],
@@ -293,33 +268,28 @@ export default defineGraphWorkflow({
 
 test('nested flow.loop nodes maintain separate frames and restore the outer loop after the inner done', async (t) => {
   const workflows = workflowDir('loop-nested-')
-  writeFileSync(
-    join(workflows, 'loop-nested.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'loop-nested',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'outer', type: 'flow.loop', config: { count: 2 } },
-      { id: 'inner', type: 'flow.loop', config: { count: 2 } },
-      { id: 'tick', type: 'echo', config: { text: 'i={{loop.index}}' } },
-      { id: 'afterInner', type: 'echo', config: { text: 'after={{inner.count}}' } },
-      { id: 'summary', type: 'echo', config: { text: 'outer={{outer.count}};inner={{inner.count}}' } },
-    ],
-    edges: [
-      { id: 'e0', from: 'manual', to: 'outer' },
-      { id: 'e1', from: 'outer', to: 'inner', fromPort: 'body' },
-      { id: 'e2', from: 'inner', to: 'tick', fromPort: 'body' },
-      { id: 'e3', from: 'tick', to: 'inner' },
-      { id: 'e4', from: 'inner', to: 'afterInner', fromPort: 'done' },
-      { id: 'e5', from: 'afterInner', to: 'outer' },
-      { id: 'e6', from: 'outer', to: 'summary', fromPort: 'done' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'loop-nested',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'outer', type: 'flow.loop', config: { count: 2 } },
+        { id: 'inner', type: 'flow.loop', config: { count: 2 } },
+        { id: 'tick', type: 'echo', config: { text: 'i={{loop.index}}' } },
+        { id: 'afterInner', type: 'echo', config: { text: 'after={{inner.count}}' } },
+        { id: 'summary', type: 'echo', config: { text: 'outer={{outer.count}};inner={{inner.count}}' } },
+      ],
+      edges: [
+        { id: 'e0', from: 'manual', to: 'outer' },
+        { id: 'e1', from: 'outer', to: 'inner', fromPort: 'body' },
+        { id: 'e2', from: 'inner', to: 'tick', fromPort: 'body' },
+        { id: 'e3', from: 'tick', to: 'inner' },
+        { id: 'e4', from: 'inner', to: 'afterInner', fromPort: 'done' },
+        { id: 'e5', from: 'afterInner', to: 'outer' },
+        { id: 'e6', from: 'outer', to: 'summary', fromPort: 'done' },
+      ],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
   t.after(() => harness.cleanup())
   installFlowNodes(harness)
@@ -376,7 +346,7 @@ test('saving a flow.if/flow.loop graph via API round-trips fromPort edges and th
   assert.equal(saved.ok, true)
   assert.equal(saved.workflow.id, 'saved-control')
   assert.equal(saved.workflow.graph.edges.length, 6)
-  const source = readFileSync(join(workflows, 'saved-control.ts'), 'utf8')
+  const source = readFileSync(join(workflows, 'saved-control.flowx.json'), 'utf8')
   assert.match(source, /"fromPort": "body"/)
   assert.match(source, /"fromPort": "true"/)
   assert.deepEqual(
@@ -423,28 +393,23 @@ test('saving a flow.if/flow.loop graph via API round-trips fromPort edges and th
 
 test('flow.loop enforces maxIterations and reports a clear GRAPH_CONFIG_ERROR before any step starts', async (t) => {
   const workflows = workflowDir('loop-limit-')
-  writeFileSync(
-    join(workflows, 'too-many.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'too-many',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'repeat', type: 'flow.loop', config: { count: 5, maxIterations: 2 } },
-      { id: 'body', type: 'echo', config: { text: 'x' } },
-      { id: 'after', type: 'echo', config: { text: 'after' } },
-    ],
-    edges: [
-      { id: 'e0', from: 'manual', to: 'repeat' },
-      { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
-      { id: 'e2', from: 'body', to: 'repeat' },
-      { id: 'e3', from: 'repeat', to: 'after', fromPort: 'done' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'too-many',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'repeat', type: 'flow.loop', config: { count: 5, maxIterations: 2 } },
+        { id: 'body', type: 'echo', config: { text: 'x' } },
+        { id: 'after', type: 'echo', config: { text: 'after' } },
+      ],
+      edges: [
+        { id: 'e0', from: 'manual', to: 'repeat' },
+        { id: 'e1', from: 'repeat', to: 'body', fromPort: 'body' },
+        { id: 'e2', from: 'body', to: 'repeat' },
+        { id: 'e3', from: 'repeat', to: 'after', fromPort: 'done' },
+      ],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
   t.after(() => harness.cleanup())
   installFlowNodes(harness)
@@ -482,7 +447,7 @@ test('a cycle without flow.loop is bounded by GRAPH_STEP_LIMIT and does not hang
           calls += 1
           return { text: 'x' }
         },
-      } as never,
+      },
       graph,
     ),
     (error: unknown) => error instanceof FlowxError && error.code === 'GRAPH_STEP_LIMIT',

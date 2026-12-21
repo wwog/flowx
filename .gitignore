@@ -4,6 +4,4 @@ node_modules/
 .flowx-*/
 .tmp/
 *.log
-flowx-env.d.ts
-tsconfig.flowx.json
 .DS_Store

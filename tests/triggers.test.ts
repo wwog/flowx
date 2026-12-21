@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { makeTempDir, writeConfirmation } from './helpers.ts'
 import { startExampleHost } from './host-helpers.ts'
 
 test('trigger-webhook: public start/resume routes, secret check, triggers registry and API', async (t) => {
@@ -10,7 +11,10 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
     delete process.env[envName]
   })
 
+  const workflowDir = makeTempDir('webhook-')
+  writeConfirmation(workflowDir)
   const th = await startExampleHost({
+    workflowDir,
     plugins: {
       'trigger-webhook': {
         hooks: [
@@ -18,7 +22,7 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
             id: 'confirm-start',
             path: '/hooks/confirm-start',
             action: 'start',
-            definitionId: 'confirm-demo',
+            definitionId: 'confirmation',
             title: 'Start confirm demo',
             secretEnv: envName,
             input: { question: 'from hook input' },
@@ -77,11 +81,11 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
   const waitingDefault = await th.host.ctx.workflows.get(runIdDefault)
   assert.equal((waitingDefault?.wait?.payload as { question: string }).question, 'from hook input')
 
-  const workflow = await (await th.url('/api/workflows/confirm-demo')).json() as {
+  const workflow = await (await th.url('/api/workflows/confirmation')).json() as {
     workflow: { hasExternalTrigger: boolean }
   }
   assert.equal(workflow.workflow.hasExternalTrigger, true)
-  th.host.ctx.definitions.setTriggersEnabled('confirm-demo', false)
+  th.host.ctx.definitions.setTriggersEnabled('confirmation', false)
   assert.equal((await post('/hooks/confirm-start', {}, secret)).status, 409)
 
   // A resume hook resolves a wait by waitId.
@@ -97,7 +101,7 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
   await th.host.ctx.workflows.waitForIdle()
   const completed = await th.host.ctx.workflows.get(runIdDefault)
   assert.equal(completed?.status, 'completed')
-  assert.deepEqual(completed?.output, { approved: true })
+  assert.equal(completed?.output, true)
 
   // Resume validation errors map to HTTP statuses, not a 500.
   const unknownWait = await post(
@@ -122,7 +126,7 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
   assert.deepEqual(startTrigger.config, {
     path: '/hooks/confirm-start',
     action: 'start',
-    definitionId: 'confirm-demo',
+    definitionId: 'confirmation',
     hasSecret: true,
   })
 

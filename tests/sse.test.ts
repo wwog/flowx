@@ -43,7 +43,7 @@ test('GET /api/events streams hello + run-event SSE notifications and requires t
 
   const started = await th.url('/api/runs', {
     method: 'POST',
-    body: { definitionId: 'hello', input: { name: 'sse' } },
+    body: { definitionId: 'official-demo', input: { name: 'sse' } },
   })
   assert.equal(started.status, 200)
   const { runId } = (await started.json()) as { runId: string }

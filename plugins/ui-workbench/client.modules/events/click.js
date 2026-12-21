@@ -19,7 +19,6 @@ import {
   resumeLatestWait,
   retryLatestRun,
   runWorkflow,
-  saveWorkflow,
   selectWorkflow,
   toggleTriggers,
 } from '../actions/workflows.js'
@@ -28,7 +27,6 @@ import { fitView, worldEl, zoomBy } from '../canvas/viewport.js'
 import { effectiveEdgePort, selectedEdge } from '../model/graph.js'
 import { replaceRunPanel } from '../views/editor.js'
 import { renderSidebarOnly } from '../views/inspector.js'
-import { updateToolState } from '../views/topbar.js'
 
 export async function onClick(app, event) {
   const { state } = app
@@ -57,8 +55,6 @@ export async function onClick(app, event) {
     historyPrev(app)
   } else if (action === 'history-next') {
     historyNext(app)
-  } else if (action === 'save') {
-    void saveWorkflow(app)
   } else if (action === 'run') {
     void runWorkflow(app)
   } else if (action === 'toggle-triggers') {
@@ -111,9 +107,6 @@ export async function onClick(app, event) {
     zoomBy(app, 1 / 1.18)
   } else if (action === 'fit') {
     fitView(app)
-  } else if (action === 'toggle-hand') {
-    state.tool = state.tool === 'hand' ? 'select' : 'hand'
-    updateToolState(app)
   } else if (action === 'toggle-runpanel') {
     state.runPanelOpen = !state.runPanelOpen
     replaceRunPanel(app)

@@ -12,8 +12,6 @@ export interface PluginManifest {
   entry?: string
   /** Browser entry, absolute path. */
   client?: string
-  /** Node type declarations, absolute path. */
-  types?: string
   /** Folder containing plugin.json. */
   dir: string
 }
@@ -44,7 +42,7 @@ export function readPluginManifest(dir: string): PluginManifest {
       `plugin manifest ${manifestPath} (${data.name}) must declare "entry" and/or "client"`,
     )
   }
-  for (const field of ['entry', 'client', 'types'] as const) {
+  for (const field of ['entry', 'client'] as const) {
     if (data[field] !== undefined && typeof data[field] !== 'string') {
       throw new Error(`plugin manifest ${manifestPath}: "${field}" must be a string`)
     }
@@ -55,7 +53,7 @@ export function readPluginManifest(dir: string): PluginManifest {
     dir: absolute,
   }
   if (typeof data.description === 'string') manifest.description = data.description
-  for (const field of ['entry', 'client', 'types'] as const) {
+  for (const field of ['entry', 'client'] as const) {
     if (typeof data[field] === 'string') {
       manifest[field] = resolve(absolute, data[field] as string)
     }
@@ -173,7 +171,6 @@ export function resolvePluginConfig(
   manifest: PluginManifest,
   host: ResolvedHostConfig,
   clientEntries: Array<{ name: string; clientPath: string }>,
-  typeEntries: readonly string[] = [],
   activePlugins: readonly string[] = [],
 ): unknown {
   const base = recordConfig(host.pluginConfigs, manifest.name)
@@ -185,7 +182,6 @@ export function resolvePluginConfig(
         ...base,
         dataDir: host.dataDir,
         workflowDir: resolve(host.configDir, workflowDir),
-        types: [...typeEntries],
       }
     }
     case 'flowx-run-store-sqlite':

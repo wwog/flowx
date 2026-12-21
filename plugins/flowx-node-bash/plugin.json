@@ -2,6 +2,5 @@
   "name": "flowx-node-bash",
   "version": "0.1.0",
   "description": "系统节点：bash 命令执行",
-  "entry": "./src/index.ts",
-  "types": "./src/types.d.ts"
+  "entry": "./src/index.ts"
 }

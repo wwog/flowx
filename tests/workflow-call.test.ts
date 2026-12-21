@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { FlowxError, z } from '../packages/sdk/src/index.ts'
 import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
+import { upperNode } from './fixtures/plugins/zz-test-nodes/src/index.ts'
 import { apply as applyWorkflowCall } from '../packages/workflow-call/src/index.ts'
-import { createCoreHarness, makeTempDir, sleep } from './helpers.ts'
+import { createCoreHarness, makeTempDir, sleep, writeGraph, writeSteps } from './helpers.ts'
 
 function workflowDir(prefix: string): string {
   const dir = join(makeTempDir(prefix), 'workflows')
@@ -24,68 +25,21 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 
 }
 
 function writeCallWorkflows(workflows: string): void {
-  writeFileSync(
-    join(workflows, 'child-echo.ts'),
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'child-echo',
-  triggers: [{ id: 'every-sec', type: 'schedule', config: { cron: '* * * * * *' } }],
-  input: z.object({ text: z.string() }),
-  output: z.object({ upper: z.string() }),
-  async run(ctx) {
-    return { upper: ctx.input.text.toUpperCase() }
-  },
-})
-`,
-  )
-  writeFileSync(
-    join(workflows, 'parent-call.ts'),
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'parent-call',
-  input: z.object({ text: z.string() }),
-  async run(ctx) {
-    return await ctx.call('workflow.call', { definitionId: 'child-echo', input: { text: ctx.input.text } })
-  },
-})
-`,
-  )
-  writeFileSync(
-    join(workflows, 'child-wait.ts'),
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'child-wait',
-  async run(ctx) { return await ctx.call('ask', { question: 'continue?' }) },
-})
-`,
-  )
-  writeFileSync(
-    join(workflows, 'parent-wait.ts'),
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'parent-wait',
-  async run(ctx) { return await ctx.call('workflow.call', { definitionId: 'child-wait', input: {} }) },
-})
-`,
-  )
-  writeFileSync(
-    join(workflows, 'child-fail.ts'),
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'child-fail',
-  async run(ctx) { return await ctx.call('boom', {}) },
-})
-`,
-  )
-  writeFileSync(
-    join(workflows, 'parent-fail.ts'),
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'parent-fail',
-  async run(ctx) { return await ctx.call('workflow.call', { definitionId: 'child-fail', input: {} }) },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'child-echo',
+    graph: {
+      nodes: [
+        { id: 'every-sec', type: 'trigger.schedule', config: { cron: '* * * * * *' } },
+        { id: 'upper', type: 'test.upper', config: { text: '{{input.text}}' } },
+      ],
+      edges: [{ id: 'e', from: 'every-sec', to: 'upper' }],
+    },
+  })
+  writeSteps(workflows, 'parent-call', ['workflow.call', { definitionId: 'child-echo', input: { text: '{{input.text}}' } }])
+  writeSteps(workflows, 'child-wait', ['ask', { question: 'continue?' }])
+  writeSteps(workflows, 'parent-wait', ['workflow.call', { definitionId: 'child-wait', input: {} }])
+  writeSteps(workflows, 'child-fail', ['boom'])
+  writeSteps(workflows, 'parent-fail', ['workflow.call', { definitionId: 'child-fail', input: {} }])
 }
 
 const askNode = {
@@ -111,7 +65,7 @@ const boomNode = {
 test('workflow.call runs a child workflow directly (trigger.type=workflow) and returns its output', async (t) => {
   const workflows = workflowDir('call-success-')
   writeCallWorkflows(workflows)
-  let harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [askNode, boomNode] })
+  let harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [askNode, boomNode, upperNode] })
   t.after(() => harness.cleanup())
   harness.ctx.plugin({
     name: 'test-workflow-call',
@@ -206,7 +160,7 @@ test('recovered parent re-attaches to its deterministic child run instead of sta
 
   const worker = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
-    nodes: [askNode, boomNode],
+    nodes: [askNode, boomNode, upperNode],
     recover: false,
   })
   t.after(() => worker.cleanup())
@@ -249,7 +203,7 @@ test('cancelling the parent cancels an in-flight waiting child and both become c
   writeCallWorkflows(workflows)
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
-    nodes: [askNode, boomNode],
+    nodes: [askNode, boomNode, upperNode],
   })
   t.after(() => harness.cleanup())
   harness.ctx.plugin({
@@ -290,7 +244,7 @@ test('a failed child turns the parent step into SUBFLOW_FAILED', async (t) => {
   writeCallWorkflows(workflows)
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
-    nodes: [askNode, boomNode],
+    nodes: [askNode, boomNode, upperNode],
   })
   t.after(() => harness.cleanup())
   harness.ctx.plugin({
@@ -316,7 +270,7 @@ test('host shutdown leaves an in-flight parent/child pair recoverable instead of
   writeCallWorkflows(workflows)
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
-    nodes: [askNode, boomNode],
+    nodes: [askNode, boomNode, upperNode],
   })
   t.after(() => harness.cleanup())
   harness.ctx.plugin({

@@ -3,12 +3,17 @@ import { FlowxError, defineNode, z } from '../../../../../packages/sdk/src/index
 
 export const inject = ['nodes']
 
-/**
- * Test-only idempotent HTTP fetch used by host recovery/shutdown tests.
- * It is loaded through a temporary test plugin dir, never by the shipped root
- * config, so the product does not depend on a built-in HTTP node.
- */
+export const upperNode = defineNode({
+  name: 'test.upper',
+  effect: 'pure',
+  input: z.object({ text: z.string() }),
+  output: z.object({ upper: z.string() }),
+  execute(input) { return { upper: input.text.toUpperCase() } },
+})
+
 export function apply(ctx: Context): void {
+  ctx.nodes.register(upperNode)
+  // Test-only idempotent fetch for host recovery and shutdown.
   ctx.nodes.register(
     defineNode({
       name: 'test.fetch',

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { FlowxError, z } from '../packages/sdk/src/index.ts'
 import {
@@ -8,9 +8,10 @@ import {
   sha256,
   type AnyNodeDefinition,
 } from '../packages/runtime/src/index.ts'
+import { upperNode } from './fixtures/plugins/zz-test-nodes/src/index.ts'
 import { apply as applyWorkflowCall } from '../packages/workflow-call/src/index.ts'
 import { apply as applyScheduleTrigger } from '../packages/schedule-trigger/src/index.ts'
-import { createCoreHarness, makeTempDir, sleep } from './helpers.ts'
+import { createCoreHarness, makeTempDir, sleep, writeGraph, writeSteps } from './helpers.ts'
 
 type Harness = ReturnType<typeof createCoreHarness>
 
@@ -24,12 +25,6 @@ function workflowDir(prefix: string): string {
   const dir = join(makeTempDir(prefix), 'workflows')
   mkdirSync(dir, { recursive: true })
   return dir
-}
-
-function writeWorkflow(dir: string, file: string, source: string): string {
-  const path = join(dir, file)
-  writeFileSync(path, source)
-  return path
 }
 
 async function waitFor<T>(
@@ -93,35 +88,23 @@ function createAskNode(): { node: AnyNodeDefinition; calls: () => number } {
 
 test('graph workflow without trigger nodes has empty triggers, runs manually, and is never started by the scheduler', async (t) => {
   const workflows = workflowDir('review-no-trigger-')
-  writeWorkflow(
-    workflows,
-    'plain-graph.ts',
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'plain-graph',
-  graph: {
-    nodes: [{ id: 'say', type: 'echo', config: { text: 'hello {{input.name}}' } }],
-    edges: [],
-  },
-})
-`,
-  )
-  writeWorkflow(
-    workflows,
-    'cron-graph.ts',
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'cron-graph',
-  graph: {
-    nodes: [
-      { id: 'tick', type: 'trigger.schedule', config: { cron: '* * * * * *' } },
-      { id: 'say', type: 'echo', config: { text: 'tick' } },
-    ],
-    edges: [{ id: 'e1', from: 'tick', to: 'say' }],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'plain-graph',
+    graph: {
+      nodes: [{ id: 'say', type: 'echo', config: { text: 'hello {{input.name}}' } }],
+      edges: [],
+    },
+  })
+  writeGraph(workflows, {
+    id: 'cron-graph',
+    graph: {
+      nodes: [
+        { id: 'tick', type: 'trigger.schedule', config: { cron: '* * * * * *' } },
+        { id: 'say', type: 'echo', config: { text: 'tick' } },
+      ],
+      edges: [{ id: 'e1', from: 'tick', to: 'say' }],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
     nodes: [echoNode],
@@ -190,30 +173,8 @@ export default defineGraphWorkflow({
 
 test('workflow.call keeps the parent running while the child waits; resuming the child completes the parent once', async (t) => {
   const workflows = workflowDir('review-call-wait-')
-  writeWorkflow(
-    workflows,
-    'child-wait.ts',
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'child-wait',
-  async run(ctx) {
-    return await ctx.call('ask', { question: 'continue?' })
-  },
-})
-`,
-  )
-  writeWorkflow(
-    workflows,
-    'parent-wait.ts',
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'parent-wait',
-  async run(ctx) {
-    return await ctx.call('workflow.call', { definitionId: 'child-wait', input: {} })
-  },
-})
-`,
-  )
+  writeSteps(workflows, 'child-wait', ['ask', { question: 'continue?' }])
+  writeSteps(workflows, 'parent-wait', ['workflow.call', { definitionId: 'child-wait', input: {} }])
   const ask = createAskNode()
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
@@ -314,30 +275,8 @@ export default defineWorkflow({
 
 test('recovering a parent whose workflow.call step was open re-attaches to the same waiting child', async (t) => {
   const workflows = workflowDir('review-call-replay-')
-  writeWorkflow(
-    workflows,
-    'child-wait.ts',
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'child-wait',
-  async run(ctx) {
-    return await ctx.call('ask', { question: 'continue?' })
-  },
-})
-`,
-  )
-  writeWorkflow(
-    workflows,
-    'parent-wait.ts',
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'parent-wait',
-  async run(ctx) {
-    return await ctx.call('workflow.call', { definitionId: 'child-wait', input: {} })
-  },
-})
-`,
-  )
+  writeSteps(workflows, 'child-wait', ['ask', { question: 'continue?' }])
+  writeSteps(workflows, 'parent-wait', ['workflow.call', { definitionId: 'child-wait', input: {} }])
   const base = join(workflows, '..')
   const setup = createCoreHarness(base, { workflowDir: workflows })
   const parentRunId = 'review-parent-crashed-during-call'
@@ -436,18 +375,7 @@ export default defineWorkflow({
 
 test('workflow.call to a missing definition fails the parent step/run with DEFINITION_NOT_FOUND and does not create a child', async (t) => {
   const workflows = workflowDir('review-call-missing-')
-  writeWorkflow(
-    workflows,
-    'parent-missing.ts',
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'parent-missing',
-  async run(ctx) {
-    return await ctx.call('workflow.call', { definitionId: 'ghost-child', input: { x: 1 } })
-  },
-})
-`,
-  )
+  writeSteps(workflows, 'parent-missing', ['workflow.call', { definitionId: 'ghost-child', input: { x: 1 } }])
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows })
   t.after(() => harness.cleanup())
   installWorkflowCall(harness)
@@ -477,54 +405,25 @@ export default defineWorkflow({
 
 test('sequential workflow.call steps in one parent create distinct child runs with correct outputs', async (t) => {
   const workflows = workflowDir('review-call-multi-')
-  writeWorkflow(
-    workflows,
-    'child-echo.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'child-echo',
-  input: z.object({ text: z.string() }),
-  output: z.object({ upper: z.string() }),
-  async run(ctx) {
-    return { upper: ctx.input.text.toUpperCase() }
-  },
-})
-`,
-  )
-  writeWorkflow(
-    workflows,
-    'child-graph.ts',
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'child-graph',
-  graph: {
-    nodes: [
-      { id: 'cron', type: 'trigger.schedule', config: { cron: '* * * * * *' } },
-      { id: 'echo', type: 'echo', config: { text: 'graph:{{input.text}}' } },
-    ],
-    edges: [{ id: 'e1', from: 'cron', to: 'echo' }],
-  },
-})
-`,
-  )
-  writeWorkflow(
-    workflows,
-    'parent-multi.ts',
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'parent-multi',
-  async run(ctx) {
-    const first = await ctx.call('workflow.call', { definitionId: 'child-echo', input: { text: 'one' } })
-    const second = await ctx.call('workflow.call', { definitionId: 'child-echo', input: { text: 'one' } })
-    const third = await ctx.call('workflow.call', { definitionId: 'child-graph', input: { text: 'two' } })
-    return { first, second, third }
-  },
-})
-`,
+  writeSteps(workflows, 'child-echo', ['test.upper', { text: '{{input.text}}' }])
+  writeGraph(workflows, {
+    id: 'child-graph',
+    graph: {
+      nodes: [
+        { id: 'cron', type: 'trigger.schedule', config: { cron: '* * * * * *' } },
+        { id: 'echo', type: 'echo', config: { text: 'graph:{{input.text}}' } },
+      ],
+      edges: [{ id: 'e1', from: 'cron', to: 'echo' }],
+    },
+  })
+  writeSteps(workflows, 'parent-multi',
+    ['workflow.call', { definitionId: 'child-echo', input: { text: 'one' } }],
+    ['workflow.call', { definitionId: 'child-echo', input: { text: 'one' } }],
+    ['workflow.call', { definitionId: 'child-graph', input: { text: 'two' } }],
   )
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
-    nodes: [echoNode],
+    nodes: [upperNode, echoNode],
   })
   t.after(() => harness.cleanup())
   installWorkflowCall(harness)
@@ -539,12 +438,12 @@ export default defineWorkflow({
   const parent = await harness.workflows.get(parentRunId)
   assert.equal(parent?.status, 'completed')
   assert.equal(parent?.callCount, 3)
-  const output = parent?.output as {
-    first: SubflowCallResult
-    second: SubflowCallResult
-    third: SubflowCallResult
-  }
-  assert.ok(output)
+  const parentEvents = await harness.workflows.getEvents(parentRunId)
+  const [first, second, third] = parentEvents.filter((event) => event.type === 'step/completed')
+    .map((event) => event.data.output as SubflowCallResult)
+  assert.ok(first && second && third)
+  const output = { first, second, third }
+  assert.deepEqual(parent?.output, third)
   assert.equal(output.first.status, 'completed')
   assert.equal(output.second.status, 'completed')
   assert.equal(output.third.status, 'completed')
@@ -555,7 +454,6 @@ export default defineWorkflow({
   assert.notEqual(output.first.runId, output.third.runId)
   assert.notEqual(output.second.runId, output.third.runId)
 
-  const parentEvents = await harness.workflows.getEvents(parentRunId)
   assert.deepEqual(
     parentEvents.map((event) => event.type),
     [
@@ -626,40 +524,16 @@ export default defineWorkflow({
 
 test('workflow.call after a parent wait suspends at the wait, then resumes and replays only once', async (t) => {
   const workflows = workflowDir('review-call-after-wait-')
-  writeWorkflow(
-    workflows,
-    'child-echo.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'child-echo',
-  input: z.object({ text: z.string() }),
-  output: z.object({ upper: z.string() }),
-  async run(ctx) {
-    return { upper: ctx.input.text.toUpperCase() }
-  },
-})
-`,
-  )
-  writeWorkflow(
-    workflows,
-    'parent-wait-then-call.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'parent-wait-then-call',
-  input: z.object({ tag: z.string() }),
-  async run(ctx) {
-    const answer = await ctx.call('ask', { question: 'ready ' + ctx.input.tag })
-    const first = await ctx.call('workflow.call', { definitionId: 'child-echo', input: { text: answer } })
-    const second = await ctx.call('workflow.call', { definitionId: 'child-echo', input: { text: answer } })
-    return { answer, first, second }
-  },
-})
-`,
+  writeSteps(workflows, 'child-echo', ['test.upper', { text: '{{input.text}}' }])
+  writeSteps(workflows, 'parent-wait-then-call',
+    ['ask', { question: 'ready {{input.tag}}' }],
+    ['workflow.call', { definitionId: 'child-echo', input: { text: '{{step1}}' } }],
+    ['workflow.call', { definitionId: 'child-echo', input: { text: '{{step1}}' } }],
   )
   const ask = createAskNode()
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
-    nodes: [ask.node],
+    nodes: [upperNode, ask.node],
   })
   t.after(() => harness.cleanup())
   installWorkflowCall(harness)
@@ -688,11 +562,11 @@ export default defineWorkflow({
   const parent = await harness.workflows.get(parentRunId)
   assert.equal(parent?.status, 'completed')
   assert.equal(ask.calls(), 1, 'resuming the parent wait must not re-enter the ask node')
-  const output = parent?.output as {
-    answer: string
-    first: SubflowCallResult
-    second: SubflowCallResult
-  }
+  const results = (await harness.workflows.getEvents(parentRunId))
+    .filter((event) => event.type === 'step/completed').map((event) => event.data.output)
+  const [answer, first, second] = results as [string, SubflowCallResult, SubflowCallResult]
+  const output = { answer, first, second }
+  assert.deepEqual(parent?.output, second)
   assert.equal(output.answer, 'done')
   assert.deepEqual(output.first.output, { upper: 'DONE' })
   assert.deepEqual(output.second.output, { upper: 'DONE' })
@@ -840,16 +714,10 @@ test('graph templates preserve whole-placeholder types, resolve nested arrays/ob
     ],
     edges: [{ id: 'e1', from: 'pack', to: 'inspect' }],
   }
-  writeWorkflow(
-    workflows,
-    'template-types.ts',
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'template-types',
-  graph: ${JSON.stringify(graph, null, 2)},
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'template-types',
+    graph,
+  })
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
     nodes: [packNode, inspectNode],
@@ -903,26 +771,20 @@ export default defineGraphWorkflow({
 
 test('an invalid cron trigger is logged while a valid schedule trigger in the same graph still fires and resyncs', async (t) => {
   const workflows = workflowDir('review-invalid-cron-')
-  writeWorkflow(
-    workflows,
-    'mixed-cron.ts',
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'mixed-cron',
-  graph: {
-    nodes: [
-      { id: 'broken', type: 'trigger.schedule', config: { cron: 'not a cron' } },
-      { id: 'tick', type: 'trigger.schedule', config: { cron: '* * * * * *' } },
-      { id: 'say', type: 'echo', config: { text: 'tick' } },
-    ],
-    edges: [
-      { id: 'e1', from: 'broken', to: 'say' },
-      { id: 'e2', from: 'tick', to: 'say' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'mixed-cron',
+    graph: {
+      nodes: [
+        { id: 'broken', type: 'trigger.schedule', config: { cron: 'not a cron' } },
+        { id: 'tick', type: 'trigger.schedule', config: { cron: '* * * * * *' } },
+        { id: 'say', type: 'echo', config: { text: 'tick' } },
+      ],
+      edges: [
+        { id: 'e1', from: 'broken', to: 'say' },
+        { id: 'e2', from: 'tick', to: 'say' },
+      ],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
     nodes: [echoNode],

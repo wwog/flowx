@@ -1,4 +1,5 @@
 import { truncate } from '../shared/format.js'
+import { scheduleSummary } from './schedule.js'
 
 const RESERVED_NODE_IDS = new Set([
   'input', 'prev', 'loop', '__proto__', 'prototype', 'constructor', 'toString', 'valueOf',
@@ -52,7 +53,9 @@ export function nodeDisplayDescription(state, node) {
 export function configSummary(node) {
   const config = node.config || {}
   if (node.type.startsWith('trigger.')) {
-    if (typeof config.cron === 'string' && config.cron) return `cron  ${config.cron}`
+    if (typeof config.cron === 'string' && config.cron) {
+      return node.type === 'trigger.schedule' ? scheduleSummary(config.cron) : `cron  ${config.cron}`
+    }
     if (node.type === 'trigger.manual') return '点击「手动运行」时跳过此入口'
     return node.type.replace('trigger.', '')
   }

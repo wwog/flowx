@@ -1,12 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readdirSync, writeFileSync } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { z } from '../packages/sdk/src/index.ts'
 import { LocalBlobStore } from '../packages/blobs/src/index.ts'
-import { createCoreHarness, makeTempDir } from './helpers.ts'
+import { createCoreHarness, makeTempDir, writeSteps } from './helpers.ts'
 
 test('LocalBlobStore: content-addressed writes, dedupe, and path validation', (t) => {
   const dir = makeTempDir('blobs-store-')
@@ -31,20 +31,7 @@ test('runtime offloads large inputs/outputs to ctx.blobs and hydrates views, eve
   const dir = makeTempDir('blobs-runtime-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeFileSync(
-    join(workflows, 'big.ts'),
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'big',
-  input: z.object({ text: z.string() }),
-  output: z.object({ text: z.string(), length: z.number() }),
-  async run(ctx) {
-    const value = await ctx.call('big', { text: ctx.input.text })
-    return { text: value.text, length: value.text.length }
-  },
-})
-`,
-  )
+  writeSteps(workflows, 'big', ['big', { text: '{{input.text}}' }])
 
   const harness = createCoreHarness(dir, {
     workflowDir: workflows,
@@ -73,7 +60,7 @@ export default defineWorkflow({
   assert.equal(view?.status, 'completed')
   assert.equal((view?.input as { text: string }).text, big)
   assert.equal((view?.output as { text: string }).text, big + big)
-  assert.equal((view?.output as { length: number }).length, big.length * 2)
+  assert.equal((view?.output as { text: string }).text.length, big.length * 2)
 
   const rawEvents = harness.store.read(runId)
   const rawCreated = rawEvents.find((event) => event.type === 'run/created')!
@@ -117,19 +104,7 @@ test('runtime offloads large wait payloads and resume payloads and validates the
   const dir = makeTempDir('blobs-wait-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeFileSync(
-    join(workflows, 'wait-big.ts'),
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'wait-big',
-  output: z.object({ answer: z.string() }),
-  async run(ctx) {
-    const answer = await ctx.call('ask-big', {})
-    return { answer }
-  },
-})
-`,
-  )
+  writeSteps(workflows, 'wait-big', ['ask-big'])
   const harness = createCoreHarness(dir, {
     workflowDir: workflows,
     nodes: [
@@ -166,7 +141,7 @@ export default defineWorkflow({
   await harness.workflows.waitForIdle()
   const view = await harness.workflows.get(runId)
   assert.equal(view?.status, 'completed')
-  assert.deepEqual(view?.output, { answer })
+  assert.equal(view?.output, answer)
   const rawResolved = harness.store
     .read(runId)
     .find((event) => event.type === 'wait/resolved')!

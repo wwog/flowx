@@ -73,7 +73,6 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
     enabled: true,
     hasHostEntry: true,
     hasClient: false,
-    hasTypes: false,
     hotReloadable: false,
   }
   const installedPlugin = {
@@ -86,7 +85,6 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
     enabled: true,
     hasHostEntry: true,
     hasClient: false,
-    hasTypes: false,
     hotReloadable: false,
   }
   const requests: string[] = []
@@ -154,6 +152,9 @@ export function apply(ctx) {
     ],
   })
 
+  const brand = document.querySelector('.fx-nav-brand')!
+  assert.equal(brand.textContent, 'Flowx')
+  assert.ok(brand.nextElementSibling?.matches('.fx-nav-list:last-child'))
   assert.equal(document.querySelectorAll('.fx-nav-item').length, 2)
   const mainNav = document.querySelector<HTMLButtonElement>('[data-nav="main"]')!
   const tree = document.querySelector<HTMLElement>('.fx-nav-children')!
@@ -229,7 +230,6 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
     enabled: true,
     hasHostEntry: false,
     hasClient: true,
-    hasTypes: false,
     hotReloadable: true,
   }
   const plugin = () => ({
@@ -242,7 +242,6 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
     enabled: true,
     hasHostEntry: false,
     hasClient: true,
-    hasTypes: false,
     hotReloadable: true,
   })
   globalThis.fetch = (async (input: any, init?: any) => {

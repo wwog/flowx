@@ -2,11 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
 import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
-import { makeTempDir } from './helpers.ts'
+import { makeTempDir, writeGraph, writeSteps } from './helpers.ts'
 
 test('host recovery runs after late-ordered node plugins are registered: idempotent fixture node auto-retries and workflow.call re-attaches', async (t) => {
   let requests = 0
@@ -27,44 +27,18 @@ test('host recovery runs after late-ordered node plugins are registered: idempot
 
   const workflowDir = join(makeTempDir('host-recovery-'), 'workflows')
   mkdirSync(workflowDir, { recursive: true })
-  writeFileSync(
-    join(workflowDir, 'child-call.ts'),
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'child-call',
-  input: z.object({ text: z.string() }),
-  output: z.object({ upper: z.string() }),
-  async run(ctx) { return { upper: ctx.input.text.toUpperCase() } },
-})
-`,
-  )
-  writeFileSync(
-    join(workflowDir, 'parent-call.ts'),
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'parent-call',
-  input: z.object({ text: z.string() }),
-  async run(ctx) {
-    return await ctx.call('workflow.call', { definitionId: 'child-call', input: { text: ctx.input.text } })
-  },
-})
-`,
-  )
-  writeFileSync(
-    join(workflowDir, 'fetch-graph.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'fetch-graph',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'fetch', type: 'test.fetch', config: { url: ${JSON.stringify(url)} } },
-    ],
-    edges: [{ id: 'e1', from: 'manual', to: 'fetch' }],
-  },
-})
-`,
-  )
+  writeSteps(workflowDir, 'child-call', ['test.upper', { text: '{{input.text}}' }])
+  writeSteps(workflowDir, 'parent-call', ['workflow.call', { definitionId: 'child-call', input: { text: '{{input.text}}' } }])
+  writeGraph(workflowDir, {
+    id: 'fetch-graph',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'fetch', type: 'test.fetch', config: { url: url } },
+      ],
+      edges: [{ id: 'e1', from: 'manual', to: 'fetch' }],
+    },
+  })
 
   const fixturePluginDirs = [join(process.cwd(), 'tests/fixtures/plugins')]
   const enabled = [...BASE_ENABLED, 'zz-test-nodes']

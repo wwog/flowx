@@ -1,4 +1,4 @@
-import { askAboutDraft } from '../views/unsaved.js'
+import { flushAutosave, restoreDraft, scheduleAutosave } from './autosave.js'
 import { renderWorkflowTree } from '../views/workflow-tree.js'
 import { closeHistory } from './history.js'
 import { refreshRuns } from './runs.js'
@@ -19,17 +19,20 @@ export async function loadAll(app) {
       apiRequest('/workflows'),
       apiRequest('/nodes'),
     ])
-    state.workflows = workflowsBody.workflows || []
+    state.workflows = (workflowsBody.workflows || []).filter((item) => item.graph).map(viewWorkflow)
+    for (const workflow of state.workflows) {
+      restoreDraft(workflow)
+      if (workflow.edit?.pending) void flushAutosave(app, workflow)
+    }
     state.nodeMeta = nodesBody.nodes || []
     state.triggerMeta = nodesBody.triggers || []
     const preferred =
       state.workflows.find((item) => item.id === state.selectedWorkflowId) ||
       state.workflows.find((item) => item.id === 'chengdu-weather') ||
-      state.workflows.find((item) => item.graph) ||
       state.workflows[0]
     if (preferred) {
       state.selectedWorkflowId = preferred.id
-      applyWorkflow(state, viewWorkflow(preferred))
+      applyWorkflow(state, preferred)
       await refreshRuns(app, { silent: true, preservePanel: false })
     } else {
       state.workflow = null
@@ -43,24 +46,18 @@ export async function loadAll(app) {
   }
 }
 
-async function canLeaveDraft(app) {
-  const choice = await askAboutDraft(app)
-  if (choice === 'save') return saveWorkflow(app, { quiet: true })
-  return choice === 'discard'
-}
-
 export async function selectWorkflow(app, id) {
   const { state } = app
   if (!id || state.busy) return
   if (id === state.selectedWorkflowId) return closeHistory(app)
-  if (state.dirty && !(await canLeaveDraft(app))) return
+  void flushAutosave(app)
   closeHistory(app)
   const workflow = state.workflows.find((item) => item.id === id)
   if (!workflow) return
   state.selectedWorkflowId = id
   state.error = null
   state.paletteQuery = ''
-  applyWorkflow(state, viewWorkflow(workflow))
+  applyWorkflow(state, workflow)
   renderEditor(app)
   await refreshRuns(app, { silent: true })
 }
@@ -77,8 +74,6 @@ export async function toggleTriggers(app) {
       method: 'PUT', body: { enabled: !workflow.triggersEnabled },
     })
     workflow.triggersEnabled = enabled
-    const item = state.workflows.find((item) => item.id === workflow.id)
-    if (item) item.triggersEnabled = enabled
     void refreshRuns(app, { silent: true })
   } catch (error) {
     showToast(app, `切换自动触发失败：${error.message}`, 'error')
@@ -88,52 +83,24 @@ export async function toggleTriggers(app) {
   }
 }
 
-export async function saveWorkflow(app, options = {}) {
-  const { state } = app
-  if (!state.workflow?.graph || !state.draft || state.busy) return false
-  state.busy = 'save'
-  try {
-    await app.titleSave
-    const body = await apiRequest(`/workflows/${encodeURIComponent(state.selectedWorkflowId)}/graph`, {
-      method: 'PUT',
-      body: {
-        title: state.workflow.title,
-        description: state.workflow.description,
-        nodes: state.draft.nodes,
-        edges: state.draft.edges,
-      },
-    })
-    const updated = body.workflow
-    const index = state.workflows.findIndex((item) => item.id === updated.id)
-    if (index >= 0) state.workflows[index] = updated
-    else state.workflows.push(updated)
-    state.workflow = viewWorkflow(updated)
-    state.dirty = false
-    state.busy = null
-    renderEditor(app)
-    if (!options.quiet) {
-      showToast(app, '已保存并重新编译', 'success')
-    }
-    return true
-  } catch (error) {
-    state.busy = null
-    showToast(app, `保存失败：${error instanceof Error ? error.message : String(error)}`, 'error')
-    if (!options.quiet) renderEditor(app)
-    return false
-  } finally {
-    state.busy = null
-  }
-}
-
 export async function runWorkflow(app) {
   const { state } = app
   if (!state.workflow || state.busy) return
+  const invalid = app.rootEl.querySelector('[data-sidebar] .invalid')
+  if (invalid) {
+    invalid.focus()
+    showToast(app, '请先修正节点配置中的格式错误', 'error')
+    return
+  }
+  state.busy = 'run'
   try {
-    if (state.dirty && state.draft) {
-      const saved = await saveWorkflow(app, { quiet: true })
-      if (!saved) return
+    if (state.workflow.edit?.error?.retryable) scheduleAutosave(app)
+    while (state.workflow.edit && !state.workflow.edit.error) await flushAutosave(app)
+    if (state.workflow.edit?.error) {
+      state.busy = null
+      showToast(app, `无法运行，当前改动未保存：${state.workflow.edit.error.message}`, 'error')
+      return
     }
-    state.busy = 'run'
     renderEditor(app)
     let input = {}
     try {
@@ -219,7 +186,7 @@ export async function resumeLatestWait(app) {
 export async function createNewWorkflow(app) {
   const { state } = app
   if (state.busy || state.loading) return
-  if (state.dirty && !(await canLeaveDraft(app))) return
+  void flushAutosave(app)
   const titles = new Set(state.workflows.map((item) => item.title || item.id))
   let title = '未命名工作流'
   for (let index = 2; titles.has(title); index++) title = `未命名工作流 ${index}`
@@ -266,9 +233,10 @@ export async function createNewWorkflow(app) {
       body: { title, description: '通过画布新建', nodes, edges },
     })
     closeHistory(app)
-    state.workflows.unshift(body.workflow)
+    const workflow = viewWorkflow(body.workflow)
+    state.workflows.unshift(workflow)
     state.selectedWorkflowId = id
-    applyWorkflow(state, viewWorkflow(body.workflow))
+    applyWorkflow(state, workflow)
     state.busy = null
     renderEditor(app)
     app.tree.scrollTop = 0

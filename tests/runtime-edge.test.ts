@@ -1,16 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { FlowxError, z } from '../packages/sdk/src/index.ts'
 import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
-import { createCoreHarness, makeTempDir, sleep } from './helpers.ts'
-
-function writeWorkflowFile(dir: string, file: string, source: string): string {
-  const path = join(dir, file)
-  writeFileSync(path, source)
-  return path
-}
+import { createCoreHarness, makeTempDir, sleep, writeSteps } from './helpers.ts'
 
 function workflowDir(prefix: string): string {
   const dir = join(makeTempDir(prefix), 'workflows')
@@ -28,108 +22,11 @@ const confirmNode = {
   },
 }
 
-test('a failed call is replayed as the same error so a workflow catch branch works after resume', async (t) => {
-  const workflows = workflowDir('edge-catch-')
-  writeWorkflowFile(
-    workflows,
-    'catch-error.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'catch-error',
-  output: z.object({ code: z.string(), ok: z.boolean() }),
-  async run(ctx) {
-    let code = 'none'
-    try {
-      await ctx.call('always-fail', {})
-    } catch (error) {
-      code = error?.code ?? error?.message ?? 'unknown'
-    }
-    const ok = await ctx.call('confirm', {})
-    return { code, ok }
-  },
-})
-`,
-  )
-  let failures = 0
-  let confirms = 0
-  const harness = createCoreHarness(join(workflows, '..'), {
-    workflowDir: workflows,
-    nodes: [
-      {
-        name: 'always-fail',
-        effect: 'pure',
-        input: z.object({}),
-        output: z.object({}),
-        execute() {
-          failures += 1
-          throw new FlowxError('BOOM', 'intentional failure')
-        },
-      },
-      {
-        ...confirmNode,
-        execute(_input, exec) {
-          confirms += 1
-          exec.suspend({})
-        },
-      },
-    ],
-  })
-  t.after(() => harness.cleanup())
-
-  const { runId } = await harness.workflows.start('catch-error', {})
-  await harness.workflows.waitForIdle()
-  assert.equal((await harness.workflows.get(runId))?.status, 'waiting')
-  assert.equal(failures, 1)
-  assert.equal(confirms, 1)
-
-  const before = await harness.workflows.getEvents(runId)
-  assert.deepEqual(
-    before.map((event) => event.type),
-    ['run/created', 'step/started', 'step/failed', 'step/started', 'step/waiting'],
-  )
-  assert.equal(before[2]?.data.callIndex, 1)
-  assert.equal((before[2]?.data.error as { code?: string }).code, 'BOOM')
-
-  const wait = (await harness.workflows.listWaits({ onlyOpen: true }))[0]!
-  await harness.workflows.resume(wait.waitId, true)
-  await harness.workflows.waitForIdle()
-  const view = await harness.workflows.get(runId)
-  assert.equal(view?.status, 'completed')
-  assert.deepEqual(view?.output, { code: 'BOOM', ok: true })
-  // Replay reused the recorded failure: the node did not run a second time.
-  assert.equal(failures, 1)
-  assert.equal(confirms, 1)
-})
-
 test('unknown nodes and schema-invalid node inputs/outputs record step/failed with clear codes', async (t) => {
   const workflows = workflowDir('edge-validation-')
-  writeWorkflowFile(
-    workflows,
-    'unknown.ts',
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({ id: 'unknown', async run(ctx) { return await ctx.call('ghost', {}) } })
-`,
-  )
-  writeWorkflowFile(
-    workflows,
-    'bad-input.ts',
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'bad-input',
-  async run(ctx) { return await ctx.call('strict', { n: 'nope' }) },
-})
-`,
-  )
-  writeWorkflowFile(
-    workflows,
-    'bad-output.ts',
-    `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'bad-output-node',
-  async run(ctx) { return await ctx.call('wrong-output', {}) },
-})
-`,
-  )
+  writeSteps(workflows, 'unknown', ['ghost'])
+  writeSteps(workflows, 'bad-input', ['strict', { n: 'nope' }])
+  writeSteps(workflows, 'bad-output-node', ['wrong-output'])
   let strictCalls = 0
   let wrongOutputCalls = 0
   const harness = createCoreHarness(join(workflows, '..'), {
@@ -198,23 +95,31 @@ export default defineWorkflow({
   )
 })
 
+test('replay reuses a recorded failure and never starts its downstream step', async (t) => {
+  const workflows = workflowDir('edge-replay-failed-')
+  writeSteps(workflows, 'failed', ['first'], ['second'], ['unreachable'])
+  const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, recover: false })
+  t.after(() => harness.cleanup())
+  const { revision } = harness.definitions.get('failed')!
+  const runId = 'crash-after-step-failed'
+  const inputHash = sha256(canonicalJson({}))
+  const error = { name: 'FlowxError', code: 'EXTERNAL_FAILED', message: 'recorded failure' }
+  harness.store.append(runId, [
+    { type: 'run/created', data: { definitionId: 'failed', revision, input: {} } },
+    { type: 'step/completed', data: { callIndex: 1, node: 'first', attempt: 1, inputHash, output: true } },
+    { type: 'step/failed', data: { callIndex: 2, node: 'second', attempt: 1, inputHash, error } },
+  ])
+  harness.runtime.recover()
+  await harness.workflows.waitForIdle()
+  assert.deepEqual((await harness.workflows.get(runId))?.error, error)
+  assert.deepEqual(harness.store.read(runId).map((event) => event.type), [
+    'run/created', 'step/completed', 'step/failed', 'run/failed',
+  ])
+})
+
 test('sequential waits in one run resolve independently and listWaits tracks each status', async (t) => {
   const workflows = workflowDir('edge-multi-wait-')
-  writeWorkflowFile(
-    workflows,
-    'two-waits.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'two-waits',
-  output: z.object({ first: z.boolean(), second: z.boolean() }),
-  async run(ctx) {
-    const first = await ctx.call('confirm', {})
-    const second = await ctx.call('confirm', {})
-    return { first, second }
-  },
-})
-`,
-  )
+  writeSteps(workflows, 'two-waits', ['confirm'], ['confirm'])
   let calls = 0
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
@@ -256,7 +161,9 @@ export default defineWorkflow({
   await harness.workflows.waitForIdle()
   const completed = await harness.workflows.get(runId)
   assert.equal(completed?.status, 'completed')
-  assert.deepEqual(completed?.output, { first: true, second: false })
+  assert.equal(completed?.output, false)
+  assert.deepEqual((await harness.workflows.getEvents(runId))
+    .filter((event) => event.type === 'step/completed').map((event) => event.data.output), [true, false])
   assert.equal(await harness.workflows.getWait(firstWait.waitId).then((wait) => wait?.status), 'resolved')
   assert.equal((await harness.workflows.listWaits({ onlyOpen: true })).length, 0)
   await assert.rejects(
@@ -273,18 +180,7 @@ export default defineWorkflow({
 
 test('retry requires interrupted state and an installed node; installing the node later lets retry finish', async (t) => {
   const workflows = workflowDir('edge-retry-missing-')
-  writeWorkflowFile(
-    workflows,
-    'ext.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'ext-retry',
-  input: z.object({ text: z.string() }),
-  output: z.object({ text: z.string() }),
-  async run(ctx) { return await ctx.call('ext', { text: ctx.input.text }) },
-})
-`,
-  )
+  writeSteps(workflows, 'ext-retry', ['ext', { text: '{{input.text}}' }])
   const base = join(workflows, '..')
   const setup = createCoreHarness(base, { workflowDir: workflows })
   t.after(() => setup.cleanup())
@@ -352,21 +248,20 @@ export default defineWorkflow({
 
 test('a run stays pinned to its definition revision while new runs use the newly registered revision', async (t) => {
   const workflows = workflowDir('edge-revision-')
-  const source = (version: string) => `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'pin',
-  output: z.object({ version: z.string(), ok: z.boolean() }),
-  async run(ctx) {
-    const ok = await ctx.call('confirm', {})
-    return { version: '${version}', ok }
-  },
-})
-`
-  const path = writeWorkflowFile(workflows, 'pin.ts', source('v1'))
+  const writeVersion = (version: string) => writeSteps(workflows, 'pin',
+    ['confirm'], ['result', { version, ok: '{{prev}}' }])
+  writeVersion('v1')
   let confirms = 0
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
     nodes: [
+      {
+        name: 'result',
+        effect: 'pure',
+        input: z.object({ version: z.string(), ok: z.boolean() }),
+        output: z.object({ version: z.string(), ok: z.boolean() }),
+        execute: (input) => input,
+      },
       {
         ...confirmNode,
         execute(_input, exec) {
@@ -383,7 +278,7 @@ export default defineWorkflow({
   await harness.workflows.waitForIdle()
   assert.equal((await harness.workflows.get(oldRun.runId))?.status, 'waiting')
 
-  writeFileSync(path, source('v2'))
+  writeVersion('v2')
   assert.deepEqual(harness.definitions.registerDirectory(workflows), [])
   const newRevision = harness.definitions.get('pin')!.revision
   assert.notEqual(newRevision, oldRevision)
@@ -414,17 +309,7 @@ export default defineWorkflow({
 
 test('node registration is owned by the registering plugin: dispose removes the type and re-registering restores it', async (t) => {
   const workflows = workflowDir('edge-node-plugin-')
-  writeWorkflowFile(
-    workflows,
-    'uses-temp.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'uses-temp',
-  output: z.object({ text: z.string() }),
-  async run(ctx) { return await ctx.call('temp.node', {}) },
-})
-`,
-  )
+  writeSteps(workflows, 'uses-temp', ['temp.node'])
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows })
   t.after(() => harness.cleanup())
 
@@ -465,17 +350,7 @@ export default defineWorkflow({
 
 test('a node that catches the suspend control-flow signal still cannot fake a result', async (t) => {
   const workflows = workflowDir('edge-suspend-catch-')
-  writeWorkflowFile(
-    workflows,
-    'sneaky.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'sneaky',
-  output: z.object({ answer: z.boolean() }),
-  async run(ctx) { return { answer: await ctx.call('sneaky', {}) } },
-})
-`,
-  )
+  writeSteps(workflows, 'sneaky', ['sneaky'])
   let executions = 0
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
@@ -505,27 +380,13 @@ export default defineWorkflow({
   const wait = (await harness.workflows.listWaits({ onlyOpen: true }))[0]!
   await harness.workflows.resume(wait.waitId, true)
   await harness.workflows.waitForIdle()
-  assert.deepEqual((await harness.workflows.get(runId))?.output, { answer: true })
+  assert.equal((await harness.workflows.get(runId))?.output, true)
   assert.equal(executions, 1)
 })
 
 test('many overlapping runs make progress concurrently without crossing their journals', async (t) => {
   const workflows = workflowDir('edge-many-')
-  writeWorkflowFile(
-    workflows,
-    'echo.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'echo-many',
-  input: z.object({ n: z.number() }),
-  output: z.object({ n: z.number() }),
-  async run(ctx) {
-    await ctx.call('slow-echo', { n: ctx.input.n })
-    return await ctx.call('echo', { n: ctx.input.n })
-  },
-})
-`,
-  )
+  writeSteps(workflows, 'echo-many', ['slow-echo', { n: '{{input.n}}' }], ['echo', { n: '{{input.n}}' }])
   const harness = createCoreHarness(join(workflows, '..'), {
     workflowDir: workflows,
     nodes: [

@@ -29,8 +29,8 @@ function renderInsertButton(state, edge) {
 }
 
 export function renderZoomBar(state) {
-  const tool = (action, name, title, attrs) => h('button', {
-    class: 'fx-icon-btn', 'data-action': action, title, 'aria-label': title, ...attrs,
+  const tool = (action, name, title) => h('button', {
+    class: 'fx-icon-btn', 'data-action': action, title, 'aria-label': title,
   }, icon(name, 17))
   return h(
     'div',
@@ -40,10 +40,8 @@ export function renderZoomBar(state) {
     tool('zoom-in', 'plus', '放大'),
     h('span', { class: 'fx-zoom-sep' }),
     tool('fit', 'fit', '适应画布'),
-    tool('toggle-hand', 'hand', '手型工具', { 'data-hand': '', 'aria-pressed': String(state.tool === 'hand') }),
     !state.history.open && [
       h('span', { class: 'fx-zoom-sep' }),
-      h('button', { class: 'fx-btn fx-btn-sm', 'data-action': 'save', hidden: !state.dirty }, icon('save'), '保存'),
       h('button', { class: 'fx-btn fx-btn-primary fx-btn-sm', 'data-action': 'add-node-focus' }, icon('plus'), '添加节点'),
     ],
   )

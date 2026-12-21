@@ -7,7 +7,7 @@ import {
   selectedNode,
   triggerMetaFor,
 } from '../model/graph.js'
-import { pretty, shortRev } from '../shared/format.js'
+import { pretty } from '../shared/format.js'
 import { h } from '../ui/dom.js'
 import { renderNodeIcon } from '../ui/icons.js'
 import { fieldElement } from './fields.js'
@@ -166,31 +166,6 @@ function renderSidebar(state) {
   }
   if (!state.workflow) {
     return h('div', { class: 'fx-side-scroll' }, h('div', { class: 'fx-palette-empty', text: '选择一个工作流。' }))
-  }
-  if (!state.draft) {
-    return [
-      h(
-        'div',
-        { class: 'fx-side-head' },
-        h('div', { class: 'fx-side-title-row' }, h('h2', { class: 'fx-side-title', text: 'TS 脚本工作流' })),
-        h('div', { class: 'fx-side-hint', text: '这个工作流没有 graph 定义，不能在这里编辑节点。你可以点顶栏「手动运行」直接执行（跳过触发器），或用 IDE 修改 workflows/*.ts 后重启 host。' }),
-      ),
-      h(
-        'div',
-        { class: 'fx-side-scroll' },
-        h('div', { class: 'fx-inspector-note', text: state.workflow.description || '暂无描述。' }),
-        h(
-          'dl',
-          { class: 'fx-kv', style: { marginTop: '14px' } },
-          h('dt', { text: 'id' }),
-          h('dd', { text: state.workflow.id }),
-          h('dt', { text: 'revision' }),
-          h('dd', { text: shortRev(state.workflow.revision) }),
-          h('dt', { text: '触发器' }),
-          h('dd', { text: (state.workflow.triggers || []).map((trigger) => trigger.type).join(', ') || '无' }),
-        ),
-      ),
-    ]
   }
   const node = selectedNode(state)
   if (node) return renderNodeInspector(state, node)

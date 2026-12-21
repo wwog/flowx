@@ -1,15 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { FlowxError, defineGraphWorkflow, z } from '../packages/sdk/src/index.ts'
 import {
   SqliteDefinitions,
-  validateWorkflowDefinition,
   type AnyNodeDefinition,
 } from '../packages/runtime/src/index.ts'
 import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
-import { createCoreHarness, makeTempDir } from './helpers.ts'
+import { createCoreHarness, makeTempDir, writeGraph } from './helpers.ts'
 
 function workflowDir(prefix: string): string {
   const dir = join(makeTempDir(prefix), 'workflows')
@@ -160,76 +159,31 @@ test('defineGraphWorkflow rejects invalid topology with INVALID_GRAPH', () => {
   invalid({ nodes: [{ id: 'loop', type: 'echo' }], edges: [] }, /reserved node id/)
 })
 
-test('workflow definition validation rejects malformed triggers and invalid graph metadata', () => {
-  const base = { id: 'validated', run() { return null } }
-  assert.doesNotThrow(() =>
-    validateWorkflowDefinition({
-      ...base,
-      triggers: [
-        { id: 'every', type: 'schedule', config: { cron: '* * * * *' } },
-        { type: 'manual' },
-      ],
-    }),
-  )
-  assert.throws(
-    () => validateWorkflowDefinition({ ...base, triggers: 'not-an-array' }),
-    /triggers must be an array/,
-  )
-  assert.throws(
-    () => validateWorkflowDefinition({ ...base, triggers: [null] }),
-    /triggers\[0\] must be an object/,
-  )
-  assert.throws(
-    () => validateWorkflowDefinition({ ...base, triggers: [{ type: '' }] }),
-    /type must be a non-empty string/,
-  )
-  assert.throws(
-    () => validateWorkflowDefinition({ ...base, triggers: [{ type: 'schedule', config: 1n }] }),
-    /config must be JSON/,
-  )
-  assert.throws(
-    () =>
-      validateWorkflowDefinition({
-        ...base,
-        graph: {
-          nodes: [{ id: 'a', type: 'echo' }, { id: 'b', type: 'echo' }],
-          edges: [{ id: 'e1', from: 'a', to: 'b' }, { id: 'e2', from: 'a', to: 'b' }],
-        },
-      }),
-    /invalid graph/,
-  )
-})
-
 test('graph workflow skips trigger nodes, resolves {{input}}/{{nodeId}} templates, and runs as a normal run', async (t) => {
   const workflows = workflowDir('graph-basic-')
-  writeFileSync(
-    join(workflows, 'graph-basic.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'graph-basic',
-  title: 'Graph basic',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', title: '手动触发', config: {} },
-      { id: 'first', type: 'echo', config: { text: 'Hi {{input.name}}' } },
-      { id: 'second', type: 'echo', config: { text: '{{first.text}} => {{input.city}}' } },
-    ],
-    edges: [
-      { id: 'e1', from: 'manual', to: 'first' },
-      { id: 'e2', from: 'first', to: 'second' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'graph-basic',
+    title: 'Graph basic',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', title: '手动触发', config: {} },
+        { id: 'first', type: 'echo', config: { text: 'Hi {{input.name}}' } },
+        { id: 'second', type: 'echo', config: { text: '{{first.text}} => {{input.city}}' } },
+      ],
+      edges: [
+        { id: 'e1', from: 'manual', to: 'first' },
+        { id: 'e2', from: 'first', to: 'second' },
+      ],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
   t.after(() => harness.cleanup())
 
   const record = harness.definitions.get('graph-basic')!
   const definition = harness.definitions.load(record)
   assert.deepEqual(definition.triggers, [{ id: 'manual', type: 'manual', config: {} }])
-  assert.equal(definition.graph?.nodes.length, 3)
-  assert.equal(definition.graph?.edges.length, 2)
+  assert.equal(definition.graph.nodes.length, 3)
+  assert.equal(definition.graph.edges.length, 2)
 
   const { runId } = await harness.workflows.start(
     'graph-basic',
@@ -258,25 +212,20 @@ export default defineGraphWorkflow({
 
 test('graph workflow wait/resume replays completed steps and continues after the suspended node', async (t) => {
   const workflows = workflowDir('graph-wait-')
-  writeFileSync(
-    join(workflows, 'graph-wait.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'graph-wait',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'ask', type: 'ask', config: { question: 'Q for {{input.name}}' } },
-      { id: 'finish', type: 'echo', config: { text: 'answer={{ask}}' } },
-    ],
-    edges: [
-      { id: 'e1', from: 'manual', to: 'ask' },
-      { id: 'e2', from: 'ask', to: 'finish' },
-    ],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'graph-wait',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'ask', type: 'ask', config: { question: 'Q for {{input.name}}' } },
+        { id: 'finish', type: 'echo', config: { text: 'answer={{ask}}' } },
+      ],
+      edges: [
+        { id: 'e1', from: 'manual', to: 'ask' },
+        { id: 'e2', from: 'ask', to: 'finish' },
+      ],
+    },
+  })
   let asks = 0
   let echoes = 0
   const harness = createCoreHarness(join(workflows, '..'), {
@@ -328,21 +277,16 @@ export default defineGraphWorkflow({
 
 test('a graph template error fails the run before the step starts', async (t) => {
   const workflows = workflowDir('graph-bad-template-')
-  writeFileSync(
-    join(workflows, 'bad-template.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'bad-template',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'e', type: 'echo', config: { text: '{{missing.field}}' } },
-    ],
-    edges: [{ id: 'e1', from: 'manual', to: 'e' }],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'bad-template',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'e', type: 'echo', config: { text: '{{missing.field}}' } },
+      ],
+      edges: [{ id: 'e1', from: 'manual', to: 'e' }],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
   t.after(() => harness.cleanup())
   const { runId } = await harness.workflows.start('bad-template', {})
@@ -358,21 +302,16 @@ export default defineGraphWorkflow({
 
 test('graph templates only read own properties (prototype-chain paths are template errors)', async (t) => {
   const workflows = workflowDir('graph-proto-template-')
-  writeFileSync(
-    join(workflows, 'proto-template.ts'),
-    `import { defineGraphWorkflow } from '@flowx/sdk'
-export default defineGraphWorkflow({
-  id: 'proto-template',
-  graph: {
-    nodes: [
-      { id: 'manual', type: 'trigger.manual', config: {} },
-      { id: 'e', type: 'echo', config: { text: '{{constructor}}' } },
-    ],
-    edges: [{ id: 'e1', from: 'manual', to: 'e' }],
-  },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'proto-template',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', config: {} },
+        { id: 'e', type: 'echo', config: { text: '{{constructor}}' } },
+      ],
+      edges: [{ id: 'e1', from: 'manual', to: 'e' }],
+    },
+  })
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
   t.after(() => harness.cleanup())
   const { runId } = await harness.workflows.start('proto-template', {})
@@ -386,7 +325,7 @@ export default defineGraphWorkflow({
   )
 })
 
-test('SqliteDefinitions.saveGraph writes a generated TS graph, bumps revision, and rejects invalid graphs without touching the file', (t) => {
+test('SqliteDefinitions.saveGraph writes a data-only graph, bumps revision, and rejects invalid graphs without touching the file', (t) => {
   const dir = makeTempDir('graph-save-')
   const workflowDirPath = join(dir, 'workflows')
   mkdirSync(workflowDirPath, { recursive: true })
@@ -413,10 +352,10 @@ test('SqliteDefinitions.saveGraph writes a generated TS graph, bumps revision, a
     edges,
   })
   assert.equal(saved, 1)
-  const file = join(workflowDirPath, 'saved-graph.ts')
+  const file = join(workflowDirPath, 'saved-graph.flowx.json')
   assert.equal(existsSync(file), true)
   const source = readFileSync(file, 'utf8')
-  assert.match(source, /defineGraphWorkflow/)
+  assert.deepEqual(JSON.parse(source).graph, { nodes, edges })
   assert.match(source, /saved-graph/)
   assert.equal(first.id, 'saved-graph')
   assert.equal(first.title, 'Saved graph')
@@ -441,7 +380,7 @@ test('SqliteDefinitions.saveGraph writes a generated TS graph, bumps revision, a
   assert.equal(saved, 2)
   assert.notEqual(second.revision, first.revision)
   assert.equal(definitions.get('saved-graph')!.revision, second.revision)
-  assert.equal(readFileSync(file, 'utf8'), readFileSync(file, 'utf8'))
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).title, 'Saved graph v2')
 
   // Invalid topology is rejected before writing; old source and current
   // revision stay intact.
@@ -461,25 +400,6 @@ test('SqliteDefinitions.saveGraph writes a generated TS graph, bumps revision, a
   )
   assert.equal(readFileSync(file, 'utf8'), sourceBeforeInvalid)
   assert.equal(definitions.get('saved-graph')!.revision, second.revision)
-  assert.equal(saved, 2)
-
-  // A hand-written TS workflow must not be overwritten by a graph save.
-  const plainFile = join(workflowDirPath, 'plain-ts.ts')
-  const plainSource = `import { defineWorkflow } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'plain-ts',
-  async run() { return { ok: true } },
-})
-`
-  writeFileSync(plainFile, plainSource)
-  const plainRecord = definitions.registerSource(plainFile)
-  assert.equal(plainRecord.id, 'plain-ts')
-  assert.throws(
-    () => definitions.saveGraph({ id: 'plain-ts', nodes, edges }),
-    (error: unknown) => error instanceof FlowxError && error.code === 'NOT_A_GRAPH_WORKFLOW',
-  )
-  assert.equal(readFileSync(plainFile, 'utf8'), plainSource)
-  assert.equal(definitions.get('plain-ts')!.revision, plainRecord.revision)
   assert.equal(saved, 2)
 
   // New ids need a filesystem-safe name.

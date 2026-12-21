@@ -1,40 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { FlowxError, z } from '../packages/sdk/src/index.ts'
-import { createCoreHarness, makeTempDir, sleep } from './helpers.ts'
-
-function workflowDir(): string {
-  const dir = join(makeTempDir('core-'), 'workflows')
-  mkdirSync(dir, { recursive: true })
-  return dir
-}
-
-function writeWorkflow(dir: string, name: string, source: string): void {
-  writeFileSync(join(dir, name), source)
-}
+import { createCoreHarness, makeTempDir, writeSteps } from './helpers.ts'
 
 test('executes a workflow, validates its output, and replays completed calls from the journal', async (t) => {
   const dir = makeTempDir('core-echo-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeWorkflow(
-    workflows,
-    'echo.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'echo',
-  input: z.object({ text: z.string() }),
-  output: z.object({ text: z.string() }),
-  async run(ctx) {
-    const first = await ctx.call('echo', { text: ctx.input.text })
-    const second = await ctx.call('echo', { text: first.text })
-    return { text: second.text }
-  },
-})
-`,
-  )
+  writeSteps(workflows, 'echo', ['echo', { text: '{{input.text}}' }], ['echo', { text: '{{prev.text}}' }])
 
   let calls = 0
   const harness = createCoreHarness(dir, {
@@ -108,167 +83,69 @@ export default defineWorkflow({
   assert.equal(secondHarness.runtime.errors.length, 0)
 })
 
-test('rejects invalid workflow input without creating a run', async (t) => {
+test('canvas steps wait for the previous node to settle and stop on errors', async (t) => {
+  const dir = makeTempDir('core-serial-')
+  writeSteps(dir, 'serial', ['first'], ['fail'], ['unreachable'])
+  let signalStart!: () => void
+  let release!: () => void
+  const started = new Promise<void>((resolve) => { signalStart = resolve })
+  const blocked = new Promise<void>((resolve) => { release = resolve })
+  const harness = createCoreHarness(dir, {
+    workflowDir: dir,
+    nodes: [
+      {
+        name: 'first',
+        effect: 'pure',
+        input: z.object({}),
+        output: z.boolean(),
+        async execute() {
+          signalStart()
+          await blocked
+          return true
+        },
+      },
+      {
+        name: 'fail',
+        effect: 'pure',
+        input: z.object({}),
+        output: z.boolean(),
+        execute() { throw new FlowxError('STEP_ERROR', 'stop here') },
+      },
+    ],
+  })
+  t.after(() => harness.cleanup())
+  const { runId } = await harness.workflows.start('serial')
+  await started
+  const events = () => harness.store.read(runId).map((event) => event.type)
+  assert.deepEqual(events(), ['run/created', 'step/started'])
+  release()
+  await harness.workflows.waitForIdle()
+  assert.deepEqual(events(), [
+    'run/created', 'step/started', 'step/completed', 'step/started', 'step/failed', 'run/failed',
+  ])
+  assert.equal((await harness.workflows.get(runId))?.error?.code, 'STEP_ERROR')
+})
+
+test('rejects non-JSON workflow input without creating a run', async (t) => {
   const dir = makeTempDir('core-input-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeWorkflow(
-    workflows,
-    'typed.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'typed',
-  input: z.object({ n: z.number() }),
-  async run(ctx) { return { n: ctx.input.n } },
-})
-`,
-  )
+  writeSteps(workflows, 'typed', ['echo'])
   const harness = createCoreHarness(dir, { workflowDir: workflows })
   t.after(() => harness.cleanup())
 
   await assert.rejects(
-    harness.workflows.start('typed', { n: 'not-a-number' }),
+    harness.workflows.start('typed', { n: 1n }),
     (error: unknown) => (error as { code?: string }).code === 'SCHEMA_VALIDATION',
   )
   assert.deepEqual(await harness.workflows.list(), [])
-})
-
-test('a workflow returning invalid output fails with SCHEMA_VALIDATION', async (t) => {
-  const dir = makeTempDir('core-output-')
-  const workflows = join(dir, 'workflows')
-  mkdirSync(workflows, { recursive: true })
-  writeWorkflow(
-    workflows,
-    'bad-output.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'bad-output',
-  output: z.object({ n: z.number() }),
-  async run() { return { n: 'oops' } },
-})
-`,
-  )
-  const harness = createCoreHarness(dir, { workflowDir: workflows })
-  t.after(() => harness.cleanup())
-  const { runId } = await harness.workflows.start('bad-output', {})
-  await harness.workflows.waitForIdle()
-  const view = await harness.workflows.get(runId)
-  assert.equal(view?.status, 'failed')
-  assert.equal(view?.error?.code, 'SCHEMA_VALIDATION')
-})
-
-test('overlapping ctx.call is a fatal CONCURRENT_CALL, and late node results are discarded', async (t) => {
-  const dir = makeTempDir('core-concurrent-')
-  const workflows = join(dir, 'workflows')
-  mkdirSync(workflows, { recursive: true })
-  writeWorkflow(
-    workflows,
-    'parallel.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'parallel',
-  input: z.object({}),
-  async run(ctx) {
-    const a = ctx.call('slow', { id: 1 })
-    const b = ctx.call('slow', { id: 2 })
-    return await Promise.all([a, b])
-  },
-})
-`,
-  )
-  let started = 0
-  const harness = createCoreHarness(dir, {
-    workflowDir: workflows,
-    nodes: [
-      {
-        name: 'slow',
-        effect: 'pure',
-        input: z.object({ id: z.number() }),
-        output: z.object({ id: z.number() }),
-        async execute(input) {
-          started += 1
-          await sleep(25)
-          return input
-        },
-      },
-    ],
-  })
-  t.after(() => harness.cleanup())
-
-  const { runId } = await harness.workflows.start('parallel', {})
-  await sleep(60)
-  await harness.workflows.waitForIdle()
-  const view = await harness.workflows.get(runId)
-  assert.equal(view?.status, 'failed')
-  assert.equal(view?.error?.code, 'CONCURRENT_CALL')
-  assert.equal(started, 1)
-  const events = await harness.workflows.getEvents(runId)
-  assert.deepEqual(
-    events.map((event) => event.type),
-    ['run/created', 'step/started', 'run/failed'],
-  )
-})
-
-test('returning while an un-awaited ctx.call is in flight fails CONCURRENT_CALL', async (t) => {
-  const dir = makeTempDir('core-unawaited-')
-  const workflows = join(dir, 'workflows')
-  mkdirSync(workflows, { recursive: true })
-  writeWorkflow(
-    workflows,
-    'unawaited.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'unawaited',
-  input: z.object({}),
-  async run(ctx) {
-    ctx.call('slow', { id: 1 })
-    return { ok: true }
-  },
-})
-`,
-  )
-  const harness = createCoreHarness(dir, {
-    workflowDir: workflows,
-    nodes: [
-      {
-        name: 'slow',
-        effect: 'pure',
-        input: z.object({ id: z.number() }),
-        output: z.object({ id: z.number() }),
-        async execute(input) {
-          await sleep(30)
-          return input
-        },
-      },
-    ],
-  })
-  t.after(() => harness.cleanup())
-  const { runId } = await harness.workflows.start('unawaited', {})
-  await harness.workflows.waitForIdle()
-  await sleep(50)
-  const view = await harness.workflows.get(runId)
-  assert.equal(view?.status, 'failed')
-  assert.equal(view?.error?.code, 'CONCURRENT_CALL')
 })
 
 test('wait/resume: validation, one-time use, no execute re-entry, and JSON Schema snapshot', async (t) => {
   const dir = makeTempDir('core-wait-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeWorkflow(
-    workflows,
-    'confirm.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'confirm',
-  input: z.object({ q: z.string() }),
-  async run(ctx) {
-    const ok = await ctx.call('confirm', { q: ctx.input.q })
-    return { ok }
-  },
-})
-`,
-  )
+  writeSteps(workflows, 'confirm', ['confirm', { q: '{{input.q}}' }])
   let executions = 0
   const harness = createCoreHarness(dir, {
     workflowDir: workflows,
@@ -320,7 +197,7 @@ export default defineWorkflow({
 
   const view = await harness.workflows.get(runId)
   assert.equal(view?.status, 'completed')
-  assert.deepEqual(view?.output, { ok: true })
+  assert.equal(view?.output, true)
   assert.equal(executions, 1, 'resume must not run the node execute() again')
 
   const events = await harness.workflows.getEvents(runId)
@@ -345,16 +222,7 @@ test('cancelling a waiting run invalidates its wait', async (t) => {
   const dir = makeTempDir('core-cancel-wait-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeWorkflow(
-    workflows,
-    'confirm.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'confirm',
-  async run(ctx) { return await ctx.call('confirm', {}) },
-})
-`,
-  )
+  writeSteps(workflows, 'confirm', ['confirm'])
   const harness = createCoreHarness(dir, {
     workflowDir: workflows,
     nodes: [
@@ -390,17 +258,7 @@ test('cancel while a node is executing is terminal, aborts the signal, and disca
   const dir = makeTempDir('core-cancel-run-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeWorkflow(
-    workflows,
-    'hang.ts',
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'hang',
-  input: z.object({}),
-  async run(ctx) { return await ctx.call('hang', {}) },
-})
-`,
-  )
+  writeSteps(workflows, 'hang', ['hang'])
   let startedResolve!: () => void
   const nodeStarted = new Promise<void>((resolve) => {
     startedResolve = resolve

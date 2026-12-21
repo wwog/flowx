@@ -101,9 +101,9 @@ test('official-demo example runs bash + flow.if + flow.loop end to end', async (
   const record = harness.definitions.get('official-demo')
   assert.ok(record, 'official-demo example must be registered')
   const definition = harness.definitions.load(record)
-  assert.equal(definition.graph?.nodes.filter((node) => node.type === 'flow.loop').length, 1)
-  assert.equal(definition.graph?.nodes.filter((node) => node.type === 'flow.if').length, 1)
-  assert.equal(definition.graph?.nodes.filter((node) => node.type === 'bash').length, 3)
+  assert.equal(definition.graph.nodes.filter((node) => node.type === 'flow.loop').length, 1)
+  assert.equal(definition.graph.nodes.filter((node) => node.type === 'flow.if').length, 1)
+  assert.equal(definition.graph.nodes.filter((node) => node.type === 'bash').length, 3)
 
   const { runId } = await harness.workflows.start('official-demo', {})
   await harness.workflows.waitForIdle()
@@ -144,7 +144,7 @@ test('official-demo example runs bash + flow.if + flow.loop end to end', async (
   assert.equal(harness.runtime.errors.length, 0)
 })
 
-test('flow.loop cannot be called directly from a TS workflow', async (t) => {
+test('flow.loop is an interpreter control and cannot execute as a standalone step', async (t) => {
   const harness = createCoreHarness(makeTempDir('loop-direct-'), {})
   t.after(() => harness.cleanup())
   installOfficialNodes(harness)

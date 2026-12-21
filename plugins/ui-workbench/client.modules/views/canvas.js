@@ -34,19 +34,6 @@ export function renderCanvasArea(state) {
         h('div', { class: 'fx-empty-text', text: '点击左侧「添加工作流」创建一个画布工作流。' }),
       ),
     )
-  } else if (!workflow.graph) {
-    canvasChildren.push(
-      h(
-        'div',
-        { class: 'fx-empty-canvas' },
-        h('div', { class: 'fx-empty-icon' }, icon('script', 30)),
-        h('div', { class: 'fx-empty-title', text: 'TS 脚本工作流（无画布定义）' }),
-        h('div', {
-          class: 'fx-empty-text',
-          text: `${workflow.title} 由 TypeScript 脚本定义，没有可编辑的节点图。仍可点右上角「手动运行」直接执行（会跳过它的触发器）；要可视化编排，请选择带画布的工作流。`,
-        }),
-      ),
-    )
   } else {
     canvasChildren.push(renderWorld(state, draft))
   }

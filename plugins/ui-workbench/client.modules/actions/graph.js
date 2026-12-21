@@ -1,3 +1,4 @@
+import { scheduleAutosave } from './autosave.js'
 import { defaultPosition, insertionPosition } from '../canvas/layout.js'
 import {
   connectOutput,
@@ -30,9 +31,9 @@ export function addNode(app, type, next) {
   state.selectedNodeId = node.id
   state.selectedEdgeId = null
   state.helpNodeId = null
-  state.dirty = true
+  scheduleAutosave(app)
   renderEditor(app)
-  if (result.downstream && isLoopNodeType(type)) showToast(app, '已接回原下游，请连接循环体后再保存。')
+  if (result.downstream && isLoopNodeType(type)) showToast(app, '已接回原下游，请连接循环体。')
   if (!next) showToast(app, `已添加「${node.title}」，可拖右侧端口连接下一步`)
 }
 
@@ -45,7 +46,7 @@ export function deleteSelectedNode(app) {
   state.selectedNodeId = null
   state.selectedEdgeId = null
   state.helpNodeId = null
-  state.dirty = true
+  scheduleAutosave(app)
   renderEditor(app)
   showToast(app, '已删除节点及相连的连线')
 }
@@ -56,7 +57,7 @@ export function deleteEdge(app, edge) {
   state.draft.edges = state.draft.edges.filter((item) => item.id !== edge.id)
   state.selectedEdgeId = null
   state.helpNodeId = null
-  state.dirty = true
+  scheduleAutosave(app)
   renderEditor(app)
   showToast(app, '已删除连线')
 }
@@ -74,7 +75,7 @@ export function createEdge(app, fromId, toId, fromPort) {
   state.selectedEdgeId = edge.id
   state.selectedNodeId = null
   state.helpNodeId = null
-  state.dirty = true
+  scheduleAutosave(app)
   renderEditor(app)
   return true
 }

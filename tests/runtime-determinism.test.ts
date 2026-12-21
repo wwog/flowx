@@ -1,27 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from '../packages/sdk/src/index.ts'
 import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
-import { createCoreHarness, makeTempDir } from './helpers.ts'
+import { createCoreHarness, makeTempDir, writeGraph, writeSteps } from './helpers.ts'
 
 test('replay compares node name and inputHash and fails DETERMINISM_VIOLATION on a mismatch', async (t) => {
   const dir = makeTempDir('determinism-hash-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeFileSync(
-    join(workflows, 'wf.ts'),
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'mismatch',
-  input: z.object({ text: z.string() }),
-  async run(ctx) {
-    return await ctx.call('echo', { text: ctx.input.text })
-  },
-})
-`,
-  )
+  writeSteps(workflows, 'mismatch', ['echo', { text: '{{input.text}}' }])
   const setup = createCoreHarness(dir, { workflowDir: workflows })
   t.after(() => setup.cleanup())
   const record = setup.definitions.get('mismatch')!
@@ -76,16 +65,13 @@ test('finishing without consuming every recorded callIndex is DETERMINISM_VIOLAT
   const dir = makeTempDir('determinism-exhaust-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeFileSync(
-    join(workflows, 'noop.ts'),
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'noop',
-  input: z.object({}),
-  async run() { return { ok: true } },
-})
-`,
-  )
+  writeGraph(workflows, {
+    id: 'noop',
+    graph: {
+      nodes: [{ id: 'skip', type: 'flow.loop', config: { count: 0 } }, { id: 'body', type: 'stale' }],
+      edges: [{ id: 'e', from: 'skip', fromPort: 'body', to: 'body' }],
+    },
+  })
   const setup = createCoreHarness(dir, { workflowDir: workflows })
   t.after(() => setup.cleanup())
   const record = setup.definitions.get('noop')!
@@ -119,16 +105,7 @@ test('changing a call name on replay is a determinism violation', async (t) => {
   const dir = makeTempDir('determinism-name-')
   const workflows = join(dir, 'workflows')
   mkdirSync(workflows, { recursive: true })
-  writeFileSync(
-    join(workflows, 'name.ts'),
-    `import { defineWorkflow, z } from '@flowx/sdk'
-export default defineWorkflow({
-  id: 'name-mismatch',
-  input: z.object({ text: z.string() }),
-  async run(ctx) { return await ctx.call('right', { text: ctx.input.text }) },
-})
-`,
-  )
+  writeSteps(workflows, 'name-mismatch', ['right', { text: '{{input.text}}' }])
   const setup = createCoreHarness(dir, { workflowDir: workflows })
   t.after(() => setup.cleanup())
   const record = setup.definitions.get('name-mismatch')!

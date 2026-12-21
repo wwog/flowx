@@ -88,15 +88,8 @@ export function renderHistoryCanvasArea(state) {
     )
   }
   if (!graph && !hist.loading && !hist.error) {
-    let title = '没有可显示的工作流画布'
-    let text = ''
-    if (hist.workflow && !hist.workflow.graph) {
-      title = 'TS 脚本工作流（无画布定义）'
-      text = '这次运行来自 TS 脚本工作流，没有节点图；右侧仍可按步骤查看完整输入、输出和上一步上下文。'
-    } else if (!hist.workflow) {
-      title = '找不到运行时的定义快照'
-      text = '这次运行记录的 definition revision 已不可读取；右侧的步骤时间线仍然保留。'
-    }
+    const title = '没有可显示的工作流画布'
+    const text = '找不到这次运行对应的画布版本，仍可在时间线查看步骤记录。'
     canvasChildren.push(
       h(
         'div',

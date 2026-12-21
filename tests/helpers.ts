@@ -1,5 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { GraphWorkflowSpec } from '../packages/sdk/src/index.ts'
 import { createKernel, type Kernel } from '../packages/kernel/src/index.ts'
 import {
   NodesRegistry,
@@ -38,6 +39,24 @@ export function makeTempDir(prefix = 'flowx-test-'): string {
   const dir = mkdtempSync(join(root, prefix))
   createdTempDirs.add(dir)
   return dir
+}
+
+export function writeGraph(directory: string, spec: GraphWorkflowSpec): void {
+  writeFileSync(join(directory, spec.id + '.flowx.json'), JSON.stringify(spec))
+}
+
+export function writeSteps(
+  directory: string,
+  id: string,
+  ...steps: [type: string, config?: Record<string, unknown>][]
+): void {
+  const nodes = steps.map(([type, config], index) => ({ id: 'step' + (index + 1), type, config }))
+  const edges = nodes.slice(1).map((node, i) => ({ id: 'edge' + i, from: nodes[i]!.id, to: node.id }))
+  writeGraph(directory, { id, graph: { nodes, edges } })
+}
+
+export function writeConfirmation(directory: string): void {
+  writeSteps(directory, 'confirmation', ['human.confirm', { question: '{{input.question}}' }])
 }
 
 export interface CoreHarness {

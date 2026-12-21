@@ -46,9 +46,8 @@ export function renderWorkflowTree(app) {
       class: 'fx-workflow-row', 'data-action': 'select-workflow', 'data-workflow-id': item.id,
       'aria-current': active ? 'page' : null, title: `${title} · ${item.id}`,
       disabled: state.busy !== null,
-    }, icon(item.graph ? 'graph' : 'script', 16),
+    }, icon('graph', 16),
     h('span', { class: 'fx-workflow-name', text: title }),
-    item.graph ? null : h('span', { class: 'fx-script-tag', text: 'TS' }),
     h('span', { class: 'fx-workflow-status' }))
     updateStatus(row, item, state.overview.get(item.id))
     return row

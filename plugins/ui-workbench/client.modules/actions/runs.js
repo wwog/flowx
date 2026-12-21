@@ -24,9 +24,9 @@ export async function refreshRuns(app, options = {}) {
         const info = state.overview.get(item.id)
         if (!info) continue
         if (item.id === workflowId && (state.busy === 'triggers' || item.triggersEnabled !== enabledBeforeRefresh)) continue
+        if (item.triggersEnabled === info.triggersEnabled) continue
         item.triggersEnabled = info.triggersEnabled
-        if (item.id === workflowId && state.workflow.triggersEnabled !== info.triggersEnabled) {
-          state.workflow.triggersEnabled = info.triggersEnabled
+        if (item.id === workflowId) {
           const toggle = app.rootEl?.querySelector('[data-action="toggle-triggers"]')
           if (toggle) toggle.replaceWith(renderTriggerSwitch(state))
         }

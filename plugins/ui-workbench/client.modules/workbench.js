@@ -1,3 +1,4 @@
+import { flushDrafts, retryAutosaves } from './actions/autosave.js'
 import { commitTitle } from './actions/title.js'
 import { connectEvents, refreshRuns } from './actions/runs.js'
 import { clearSelection } from './actions/selection.js'
@@ -80,9 +81,12 @@ export function createWorkbench() {
     listen(root, 'pointerout', onEdgeHover)
     listen(root, 'focusout', commitTitle)
     listen(root, 'input', onInput)
+    listen(root, 'compositionend', onInput)
     listen(root, 'change', onChange)
     listen(root, 'wheel', onWheel, { passive: false })
     listen(window, 'keydown', onEditorKeyDown)
+    listen(window, 'pagehide', flushDrafts)
+    listen(window, 'online', retryAutosaves)
     listen(window, 'pointermove', onPointerMove)
     listen(window, 'pointerup', onPointerUp)
     listen(window, 'pointercancel', onPointerUp)
@@ -95,6 +99,7 @@ export function createWorkbench() {
   }
 
   function dispose() {
+    flushDrafts(app)
     for (const remove of listeners.splice(0)) remove()
     window.clearTimeout(app.pendingInsert)
     window.clearInterval(app.pollTimer)
