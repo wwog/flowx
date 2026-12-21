@@ -108,6 +108,14 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
         restartRequired: true,
       })
     }
+    if (url === '/api/plugins/enabled' && init?.method === 'POST') {
+      installedPlugin.enabled = JSON.parse(init.body).enabled
+      return jsonResponse({ ok: true, restartRequired: installedPlugin.enabled })
+    }
+    if (url === '/api/plugins/remove' && init?.method === 'POST') {
+      installed = false
+      return jsonResponse({ ok: true, restartRequired: false })
+    }
     throw new Error(`unexpected request ${url}`)
   }) as typeof fetch
   ;(globalThis.window as any).fetch = globalThis.fetch
@@ -180,6 +188,19 @@ export function apply(ctx) {
   assert.match(document.querySelector('.fx-plugin-notice')?.textContent ?? '', /重启 flowx/)
   assert.match(document.body.textContent ?? '', /待重启生效/)
   assert.ok(requests.includes('POST /api/plugins/install/local'))
+
+  const action = (id: string) => document.querySelector<HTMLButtonElement>(`[data-action="${id}"]`)!
+  assert.equal(document.querySelectorAll('[data-action="toggle-plugin"]').length, 1)
+  action('toggle-plugin').click()
+  await waitFor(() => action('toggle-plugin').textContent === '启用', 'disabled plugin')
+  action('toggle-plugin').click()
+  await waitFor(() => action('toggle-plugin').textContent === '停用', 'enabled plugin')
+  window.confirm = () => false
+  action('remove-plugin').click()
+  assert.ok(!requests.includes('POST /api/plugins/remove'))
+  window.confirm = () => true
+  action('remove-plugin').click()
+  await waitFor(() => !action('remove-plugin'), 'plugin deleted')
 
   ;(document.querySelector('[data-nav="main"]') as HTMLElement).click()
   await waitFor(() => document.querySelector('#stub-main'), 'main view restored')

@@ -19,7 +19,7 @@ const CSS = `
 .fx-plugin-hero p { margin: 9px 0 0; max-width: 760px; color: #8f95a6; font-size: 12px; line-height: 1.7; }
 .fx-plugin-hero-actions { display: flex; align-items: center; gap: 10px; padding-top: 4px; }
 .fx-plugin-count { font-family: var(--fx-mono, monospace); font-size: 10.5px; color: #7e8495; white-space: nowrap; }
-.fx-plugin-notice { display: flex; align-items: flex-start; gap: 8px; padding: 11px 13px; border: 1px solid #2d4e3d; border-radius: 10px; background: #142119; color: #a9e1c1; font-size: 11.5px; line-height: 1.55; }
+.fx-plugin-notice { position: sticky; top: 0; z-index: 1; display: flex; align-items: flex-start; gap: 8px; padding: 11px 13px; border: 1px solid #2d4e3d; border-radius: 10px; background: #142119; color: #a9e1c1; font-size: 11.5px; line-height: 1.55; }
 .fx-plugin-notice.error { border-color: #6a3636; background: #251618; color: #ffc0c0; }
 .fx-plugin-notice.info { border-color: #36415f; background: #141a28; color: #b8c9f1; }
 .fx-plugin-busy { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; color: #d7bd83; }
@@ -66,6 +66,8 @@ const CSS = `
 .fx-plugin-source.external { color: #c0a2ff; }
 .fx-plugin-source.installed { color: #d4b170; }
 .fx-plugin-dir { color: #5f6676; font-family: var(--fx-mono, monospace); font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-plugin-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; margin-top: auto; padding-top: 8px; border-top: 1px solid #272a34; }
+.fx-plugin-actions .fx-btn[data-action="remove-plugin"] { color: #ef9a99; }
 .fx-plugin-empty { padding: 18px; border: 1px dashed #2b2f3a; border-radius: 12px; color: #747b8c; font-size: 11.5px; text-align: center; }
 .fx-plugin-loading { padding: 60px 0; text-align: center; color: #7c8394; font-size: 12px; }
 .fx-plugin-load-error { padding: 18px; border: 1px solid #6a3636; border-radius: 12px; background: #251618; color: #ffc0c0; font-size: 12px; line-height: 1.6; }
@@ -158,7 +160,7 @@ function sourceLabel(source) {
 
 function renderPluginCard(plugin) {
   const status = plugin.active
-    ? ['running', '运行中']
+    ? (plugin.enabled ? ['running', '运行中'] : ['pending', '重启后停用'])
     : plugin.enabled
       ? ['pending', '待重启生效']
       : ['disabled', '未启用']
@@ -200,6 +202,21 @@ function renderPluginCard(plugin) {
       }),
     ),
     h('div', { class: 'fx-plugin-dir', title: plugin.dir, text: plugin.dir }),
+    plugin.source !== 'system' && h(
+      'div', { class: 'fx-plugin-actions' },
+      plugin.allowed === false
+        ? h('span', { class: 'fx-plugin-hint', text: '请先加入 enabledPlugins 并重启' })
+        : h('button', {
+            class: 'fx-btn fx-btn-sm', type: 'button', 'data-action': 'toggle-plugin',
+            disabled: Boolean(state.busy) || state.loading,
+            text: plugin.enabled ? '停用' : '启用',
+          }),
+      h('button', {
+        class: 'fx-btn fx-btn-ghost fx-btn-sm', type: 'button', 'data-action': 'remove-plugin',
+        disabled: Boolean(state.busy) || state.loading,
+        text: plugin.source === 'installed' ? '删除' : '移除',
+      }),
+    ),
   )
 }
 
@@ -210,7 +227,9 @@ function installedNotice(result) {
   }
   const suffix = plugin.enabled
     ? '重启 flowx 后生效。'
-    : '重启 flowx 并把插件名加入 enabledPlugins 后生效。'
+    : plugin.allowed === false
+      ? '请把插件名加入 enabledPlugins 并重启 flowx。'
+      : '插件已停用，可在插件卡片中启用。'
   return `已安装 ${plugin.name} v${plugin.version} 到数据目录（${plugin.dir}）。${suffix}`
 }
 
@@ -579,13 +598,46 @@ async function onChange(event) {
   }
 }
 
+async function managePlugin(plugin, remove) {
+  if (!plugin || state.busy || state.loading) return
+  const { name, enabled } = plugin
+  const installed = plugin.source === 'installed'
+  const action = remove ? (installed ? '删除' : '移除') : (enabled ? '停用' : '启用')
+  if (remove) {
+    const detail = installed ? `将永久删除安装目录及其内容：${plugin.dir}` : '仅从 flowx 移除，保留外部目录中的文件。'
+    const restart = plugin.active && plugin.hasHostEntry ? '\n正在运行的 host 插件将在重启后停止。' : ''
+    if (!window.confirm(`确定要${action}插件「${name}」吗？\n${detail}${restart}`)) return
+  }
+  state.busy = `正在${action} ${name}…`
+  state.notice = null
+  render()
+  try {
+    const result = await apiRequest(remove ? '/plugins/remove' : '/plugins/enabled', {
+      method: 'POST', body: remove ? { name } : { name, enabled: !enabled },
+    })
+    state.notice = {
+      kind: result.restartRequired ? 'info' : 'success',
+      message: result.restartRequired ? `${name} 将在重启 flowx 后完成${action}。` : `已${action} ${name}。`,
+    }
+    await loadPlugins()
+  } catch (error) {
+    state.notice = { kind: 'error', message: `${action}失败：${error.message}` }
+  } finally {
+    state.busy = null
+    render()
+  }
+}
+
 async function onClick(event) {
   const target = event.target
   if (!(target instanceof Element)) return
   const actionEl = target.closest('[data-action]')
   if (!actionEl) return
   const action = actionEl.dataset.action
-  if (action === 'reload-plugins') await loadPlugins()
+  if (action === 'toggle-plugin' || action === 'remove-plugin') {
+    const name = actionEl.closest('[data-plugin-name]').dataset.pluginName
+    await managePlugin(state.plugins.find((plugin) => plugin.name === name), action === 'remove-plugin')
+  } else if (action === 'reload-plugins') await loadPlugins()
   else if (action === 'install-local-path') await installLocalPath()
   else if (action === 'install-git') await installGit()
 }

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { Kernel } from '@flowx/kernel'
 import { createKernel } from '@flowx/kernel'
 import { closeFlowxDatabase } from '@flowx/sqlite'
@@ -12,7 +12,9 @@ import {
   selectEnabledPlugins,
   type PluginManifest,
 } from './loader.ts'
+import { readPluginState } from './plugin-state.ts'
 
+export { readPluginState, writePluginState } from './plugin-state.ts'
 export { loadHostConfig, type HostConfigFile, type ResolvedHostConfig } from './config.ts'
 export { discoverPlugins, loadHostPlugin, readPluginManifest } from './loader.ts'
 
@@ -56,7 +58,17 @@ export async function startHost(
     ]),
   ]
   const allManifests = discoverPlugins(discoveryDirs)
-  const manifests = selectEnabledPlugins(allManifests, config.enabledPlugins)
+  const state = readPluginState(config.dataDir)
+  const systemDirs = new Set(config.pluginDirs.map((dir) => resolve(dir)))
+  const available = new Set(allManifests.map((manifest) => manifest.name))
+  // A deleted installation may still be named in the static allowlist.
+  const enabled = config.enabledPlugins?.filter(
+    (name) => available.has(name) || !state.removed.includes(name),
+  )
+  const manifests = selectEnabledPlugins(allManifests, enabled).filter(({ name, dir }) => {
+    if (systemDirs.has(dir) || systemDirs.has(dirname(dir))) return true
+    return !state.disabled.includes(name) && !state.removed.includes(name)
+  })
 
   for (const manifest of manifests) {
     if (manifest.client && !existsSync(manifest.client)) {

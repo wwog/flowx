@@ -39,11 +39,13 @@ http://127.0.0.1:8787/?flowx_token=...
 ### 怎么测试
 
 1. `pnpm install && pnpm flowx`，打开终端打印的带 `flowx_token` 的 URL（默认 `http://127.0.0.1:8787/?flowx_token=...`）。
-2. 顶栏选择 **成都天气播报**。画布上应看到 `定时触发 → 获取成都天气` 两个节点；右侧是「可添加节点」，可以拖节点、拖端口连线、编辑配置和保存。普通节点最多一条出边；条件判断有「是/否」两个输出端口，迭代和循环有「循环体/完成」两个输出端口；多条线可以汇合到同一个节点。所有步骤都必须能从入口到达，否则保存返回 `INVALID_GRAPH`。节点面板、画布节点卡片和属性面板都会标出 `[built-in]`（或第三方节点的 `[plugin]`）以及提供节点的插件名，例如天气工作流里的 `bash` 节点来自 `flowx-node-bash`。节点说明不堆在属性面板里，点标题旁的 `?` 查看。
+2. 顶栏选择 **成都天气播报**。画布上应看到 `定时触发 → 获取成都天气` 两个节点；右侧是「可添加节点」，可以拖节点、拖端口连线、编辑配置和保存。从右侧出口拖到目标节点左侧入口附近，入口圆点高亮、线头吸附后松手完成连接。落在卡片主体或其他出口上不会连线。普通节点最多一条出边；条件判断有「是/否」两个输出端口，迭代和循环有「循环体/完成」两个输出端口；多条线可以汇合到同一个节点。所有步骤都必须能从入口到达，否则保存返回 `INVALID_GRAPH`。节点面板、画布节点卡片和属性面板都会标出 `[built-in]`（或第三方节点的 `[plugin]`）以及提供节点的插件名，例如天气工作流里的 `bash` 节点来自 `flowx-node-bash`。节点说明不堆在属性面板里，点标题旁的 `?` 查看。
 3. 点 **手动运行**：系统节点 `bash` 会执行 `curl` 请求 `wttr.in`；运行面板显示 bash 结果 `{ command, exitCode, signal, stdout, stderr, ok, durationMs }`，`stdout` 是一行天气文本（例如 `Chengdu: 🌦️  +5°C`）。手动运行记录的 `trigger.type` 是 `manual`，**跳过 `trigger.schedule` 节点**。
 4. 定时触发：成都天气的 `trigger.schedule` 默认 `* * * * *`（Asia/Shanghai 时区，每分钟一次）。保持 host 运行，最多等一分钟，运行列表会多一条 `trigger` 为 `{"type":"schedule",...}` 的 run，输出同样在 `stdout` 里。想更快可以在画布里点 `定时触发` 节点把 cron 改成 `* * * * * *`（6 段含秒）并保存。
 5. 顶栏选择 **Bash · 条件 · 循环**（`official-demo`）：画布上是 `手动触发 → 循环 3 次`，循环体的 `打印轮次` 会连回循环节点；循环完成后走 **检查循环次数**（`flow.if` 的「是」分支到「循环完成」，「否」分支到「次数异常」）。点手动运行，运行面板输出 `echo "循环完成，共 3 轮"` 的 bash 结果；步骤日志里能看到 3 次 bash、一次 flow.if 和最后的 bash。这就是系统节点 `bash` / `flow.if` / `flow.loop` 的端到端示例。运行完成后点 **运行历史 / 历史画板**：全览里 `打印轮次` 显示 3 次执行和 3/3 轮，`次数异常` 保持“未执行”；播放时只按 journal 的顺序逐步点亮节点，选中步骤可看实际 command、输出和上一步（例如第 2 次执行的上一步是第 1 次执行）。
 6. 左侧导航点 **插件**：可以看到系统插件（`pluginDirs`）、外部插件（`externalPluginDirs`，来源标为「外部」）和数据目录插件（`<dataDir>/plugins`，来源标为「数据目录」）及其运行中 / 待重启 / 未启用状态，以及每个插件是「热重载」还是「需重启」。可以从 **本地文件夹**（浏览器目录选择，或 host 本机路径）或 **Git 仓库** 安装：安装会校验 `plugin.json` 及入口文件，复制到数据目录下的 `plugins/<name>`。只有 `client` 入口的视图插件在当前启用名单允许时会立即热加载（返回 `hotReloaded: true`、`restartRequired: false`），无需重启；含 host 入口或不在启用名单里的插件提示重启 `flowx` 后生效（配置了 `enabledPlugins` 时还要把插件名加入名单）。安装不会运行 `npm install` 或构建脚本。
+
+   在插件卡片上点击 **停用** 或 **启用**，选择会保留到下次启动。纯客户端插件支持即时切换，含 host 入口的插件需重启 flowx。系统插件只读，未列入 `enabledPlugins` 的插件需先加入名单并重启。确认 **删除** 会永久删除数据目录里的安装副本。对 `externalPluginDirs` 中的插件，**移除** 只会从列表和加载名单中移除，保留源文件。如需恢复，停止 flowx 后从 `<dataDir>/plugin-state.json` 的 `removed` 数组移除对应名称，再启动 flowx。
 7. **自己安装外部测试插件**：左侧导航点 **插件** →「从本地文件夹安装」的 host 本机路径填 `examples/external-plugins/flowx-nav-test`（或绝对路径）→ 点 **安装路径**。它默认不加载，也不是系统插件；安装后会被复制到 `<dataDir>/plugins/flowx-nav-test`，因为只有 `client` 入口且当前启用，会立即热加载，左侧出现 **导航测试**。插件页把它列在「数据目录插件」，来源显示「数据目录」。验证热重载可以编辑安装后的 `.flowx/data/plugins/flowx-nav-test/client.js` 保存，或修改示例源码后重新安装一次。若想原地加载示例目录，可在配置中设置 `externalPluginDirs: ["examples/external-plugins"]` 并重启 host（来源会显示「外部」）；默认配置故意不包含它。
 8. `workflow.call` 节点用于工作流调用工作流；被调用工作流直接 start（`trigger.type = "workflow"`），同样**跳过它自己的触发器**。参见 [tests/workflow-call.test.ts](tests/workflow-call.test.ts)。
 9. 命令行测试：`pnpm test`、`pnpm typecheck`。API 级别可直接 `curl`（例如 `curl -H "Authorization: Bearer <token>" http://127.0.0.1:8787/api/workflows`）。
@@ -122,6 +124,8 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 | GET | `/api/runs?status=&definitionId=` | run 快照列表 |
 | GET | `/api/runs/:runId` | `{ run, events, workflow }`；`workflow` 是 run 固定 revision 的 `id/title/description/revision/triggers/graph` 快照（普通 TS 工作流 `graph: null`；找不到快照时为 null），不是当前 revision |
 | GET | `/api/plugins` | `{ plugins, installedDir }`；每项含 `name/version/description/source(system/installed)/dir/active/enabled/hasHostEntry/hasClient/hasTypes/hotReloadable` |
+| POST | `/api/plugins/enabled` | body `{ name, enabled: boolean }`，返回插件状态、`restartRequired` 和 `hotReloaded` |
+| POST | `/api/plugins/remove` | body `{ name }`，删除安装副本或移除外部引用，返回 `restartRequired` |
 | POST | `/api/plugins/install/local` | body `{ path }`（host 本机文件夹）或 `{ files: [{ path, contentBase64 }] }`（浏览器选择的文件夹）；复制到 `<dataDir>/plugins/<name>`；返回 `restartRequired` / `hotReloaded` |
 | POST | `/api/plugins/install/git` | body `{ url, ref? }`；`git clone --depth 1` 后校验并复制到 `<dataDir>/plugins/<name>`；返回 `restartRequired` / `hotReloaded` |
 | POST | `/api/runs/:runId/cancel` | body `{ reason? }` |
@@ -165,7 +169,7 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 }
 ```
 
-- `pluginDirs` 里每个子文件夹如果有 `plugin.json` 就会被发现；`enabledPlugins` 省略时启用全部发现的插件。
+- `pluginDirs` 里每个子文件夹如果有 `plugin.json` 就会被发现；`enabledPlugins` 省略时默认启用所有发现的插件，已停用或移除的插件除外。
 - `externalPluginDirs`（默认 `[]`）里的插件目录原地加载，来源标记为 `external`（「外部」），不会被复制到数据目录；`pluginDirs` 是系统插件目录（来源「系统」），`<dataDir>/plugins` 是安装目录（来源「数据目录」）。`examples/external-plugins` 默认不在任何一份目录配置里，所以测试插件不会被自动加载。
 - `plugin.json` 需要 `name`、`version`，以及 `entry`（host ESM）和/或 `client`（浏览器 ES module）之一；可有 `types`。
 - host 插件的入口导出 `apply(ctx, config)` 和可选 `inject`、`Config`；客户端插件导出 `apply(clientCtx)` 和可选 `inject`。

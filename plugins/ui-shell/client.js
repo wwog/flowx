@@ -154,7 +154,7 @@ button { cursor: pointer; }
   box-shadow: 0 10px 32px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.03);
   cursor: grab; user-select: none; z-index: 2; transition: border-color .15s, box-shadow .15s;
 }
-.fx-node:hover { border-color: #444958; box-shadow: 0 14px 38px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.04); }
+:where(.fx-editor:not(.is-connecting)) .fx-node:hover { border-color: #444958; box-shadow: 0 14px 38px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.04); }
 .fx-node.selected { border-color: rgba(245, 166, 35, 0.78); box-shadow: 0 0 0 1px rgba(245, 166, 35, 0.25), 0 14px 38px rgba(0, 0, 0, 0.45); }
 .fx-node.dragging { cursor: grabbing; z-index: 10; box-shadow: 0 22px 50px rgba(0, 0, 0, 0.58); }
 .fx-node.trigger-node { width: 226px; min-height: 72px; padding: 13px 15px; background: linear-gradient(180deg, #201d19 0%, #191712 100%); border-color: #463a27; }
@@ -194,13 +194,17 @@ button { cursor: pointer; }
   background: #121318; border: 2px solid #6f7587; z-index: 4; cursor: crosshair;
   transition: transform .12s, border-color .12s, background .12s;
 }
-.fx-port:hover { transform: scale(1.3); border-color: var(--fx-amber); background: #2a2112; }
+:where(.fx-editor:not(.is-connecting)) .fx-port:hover { transform: scale(1.3); border-color: var(--fx-amber); background: #2a2112; }
 .fx-port.in { left: -7px; }
 .fx-port.out { right: -7px; border-color: #7a8095; }
-.fx-port.out:hover { border-color: var(--fx-amber); }
+:where(.fx-editor:not(.is-connecting)) .fx-port.out:hover { border-color: var(--fx-amber); }
 .fx-node.trigger-node .fx-port.in { display: none; }
 .fx-node.trigger-node .fx-port.out { border-color: #c48a35; background: #231b10; }
-.fx-port.connecting { border-color: var(--fx-amber); background: var(--fx-amber); box-shadow: 0 0 0 4px rgba(245, 166, 35, 0.16); }
+.fx-port.in.snap-target {
+  transform: scale(1.35); border-color: #ffe0a3; background: var(--fx-amber);
+  box-shadow: 0 0 0 4px rgba(245,166,35,.22), 0 0 14px rgba(245,166,35,.55);
+}
+.fx-editor .fx-port.connecting { border-color: var(--fx-amber); background: var(--fx-amber); box-shadow: 0 0 0 4px rgba(245, 166, 35, 0.16); }
 .fx-edge-temp { pointer-events: none; }
 
 /* ---------- canvas overlays ---------- */

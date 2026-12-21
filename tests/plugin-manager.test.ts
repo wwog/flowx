@@ -250,3 +250,84 @@ test('plugins from externalPluginDirs are labeled external and are not copied in
     'PLUGIN_CONFLICT',
   )
 })
+
+test('managed host plugins respect the allowlist, persist switches and keep external files', async (t) => {
+  const dataDir = makeTempDir('managed-data-')
+  const external = makeTempDir('managed-external-')
+  const installed = join(dataDir, 'plugins', 'managed')
+  writePlugin(installed, 'managed')
+  writePlugin(external, 'in-place')
+  writePlugin(join(dataDir, 'plugins', 'blocked'), 'blocked')
+  const options = {
+    dataDir, externalPluginDirs: [external], enabledPlugins: [...BASE_ENABLED, 'managed', 'in-place'],
+  }
+  let host = await startExampleHost(options)
+  t.after(() => host.host.stop())
+  const post = (action: string, body: object) =>
+    host.url('/api/plugins/' + action, { method: 'POST', body })
+  const restart = async () => {
+    await host.host.stop()
+    host = await startExampleHost(options)
+  }
+  assert.equal((await post('remove', { name: 'flowx-api' })).status, 403)
+  assert.equal((await post('enabled', { name: 'flowx-api', enabled: false })).status, 403)
+  assert.equal((await post('enabled', { name: 'blocked', enabled: true })).status, 409)
+  assert.equal((await post('enabled', { name: 'managed', enabled: 'false' })).status, 400)
+  assert.equal((await post('remove', { name: '../managed' })).status, 404)
+  for (const name of ['managed', 'in-place']) {
+    const result = await (await post('enabled', { name, enabled: false })).json() as {
+      restartRequired: boolean; plugin: PluginInfo
+    }
+    assert.equal(result.restartRequired, true)
+    assert.equal(result.plugin.active, true)
+    assert.equal(result.plugin.enabled, false)
+  }
+  await restart()
+  assert.equal(host.host.ctx.get('managedService'), undefined)
+  assert.equal(host.host.ctx.get('in_placeService'), undefined)
+  assert.equal((await post('enabled', { name: 'managed', enabled: true })).status, 200)
+  await restart()
+  assert.ok(host.host.ctx.get('managedService'))
+  assert.deepEqual(await (await post('remove', { name: 'managed' })).json(), {
+    ok: true, restartRequired: true,
+  })
+  assert.equal((await post('remove', { name: 'in-place' })).status, 200)
+  assert.equal(existsSync(installed), false)
+  assert.ok(existsSync(join(external, 'plugin.json')))
+  await restart()
+  const list = await (await host.url('/api/plugins')).json() as PluginList
+  assert.ok(!list.plugins.some((p) => ['managed', 'in-place'].includes(p.name)))
+  assert.equal(host.host.ctx.get('in_placeService'), undefined)
+
+  const source = makeTempDir('managed-reinstall-')
+  writePlugin(source, 'managed')
+  assert.equal((await post('install/local', { path: source })).status, 200)
+  await restart()
+  assert.ok(host.host.ctx.get('managedService'))
+})
+
+test('client-only plugin switches and removal update the live client manifest', async (t) => {
+  const host = await startExampleHost({ enabledPlugins: null })
+  t.after(() => host.host.stop())
+  const path = makeTempDir('managed-client-')
+  const name = 'managed-client'
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ name, version: '1', client: './client.js' }))
+  writeFileSync(join(path, 'client.js'), 'export function apply() {}')
+  const post = async (action: string, body: object) => {
+    const res = await host.url('/api/plugins/' + action, { method: 'POST', body })
+    assert.equal(res.status, 200)
+    assert.equal((await res.json() as { restartRequired: boolean }).restartRequired, false)
+  }
+  const bundle = async () => (await host.url('/flowx/client/managed-client.js')).status
+  await post('install/local', { path })
+  assert.equal(await bundle(), 200)
+  await post('enabled', { name, enabled: false })
+  assert.equal(await bundle(), 404)
+  await post('enabled', { name, enabled: true })
+  assert.equal(await bundle(), 200)
+  await post('remove', { name })
+  assert.equal(await bundle(), 404)
+  assert.ok(existsSync(join(path, 'client.js')))
+  await post('install/local', { path })
+  assert.equal(await bundle(), 200)
+})

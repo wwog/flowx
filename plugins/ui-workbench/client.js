@@ -1,15 +1,75 @@
 export const inject = ['slots']
 
-const NODE_STYLES = {
-  'trigger.schedule': { icon: '◷', color: '#f5b24a', bg: 'rgba(245,166,35,.15)' },
-  'trigger.manual': { icon: '⚡', color: '#f5b24a', bg: 'rgba(245,166,35,.15)' },
-  'human.confirm': { icon: '✓', color: '#f6c06b', bg: 'rgba(246,173,60,.15)' },
-  'workflow.call': { icon: '🧩', color: '#a58bff', bg: 'rgba(139,108,255,.16)' },
-  'flow.if': { icon: '⑂', color: '#f5b24a', bg: 'rgba(245,166,35,.15)' },
-  'flow.foreach': { icon: '⇉', color: '#6fd3c7', bg: 'rgba(111,211,199,.14)' },
-  'flow.loop': { icon: '↻', color: '#7fb1ff', bg: 'rgba(76,125,255,.16)' },
-  bash: { icon: '›_', color: '#c1d16e', bg: 'rgba(193,209,110,.14)' },
+// All glyphs share a 24-unit grid. The solid accent stays visible at canvas scale.
+const NODE_ICONS = {
+  'trigger.manual': {
+    color: '#ffbd58',
+    line: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Z',
+    accent: 'M9.5 8.6Q9.5 7.6 10.4 8.1L16 11.5Q16.8 12 16 12.5L10.4 15.9Q9.5 16.4 9.5 15.4Z',
+  },
+  'trigger.schedule': {
+    color: '#ffbd58',
+    line: 'M12 21a8 8 0 1 1 0-16 8 8 0 0 1 0 16ZM3 6l3-3m12 0 3 3M12 9v4l3 1.8',
+    accent: 'M12 14.6a1.6 1.6 0 1 1 0-3.2 1.6 1.6 0 0 1 0 3.2',
+  },
+  'human.confirm': {
+    color: '#ff9a88',
+    line: 'M9 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8ZM2.5 20v-1a5 5 0 0 1 5-5h3',
+    accent: 'M12.1 17.2l1.7-1.7 2.6 2.6 4.9-5 1.7 1.7-6.6 6.7Z',
+  },
+  'workflow.call': {
+    color: '#b39aff',
+    line: 'M11 12H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h5a3 3 0 0 1 3 3v2M10 12h8a3 3 0 0 1 3 3v3a3 3 0 0 1-3 3h-5a3 3 0 0 1-3-3v-6',
+    accent: 'M6.8 5.4v4.2l3.8-2.1ZM14 14.2v4.6l4-2.3Z',
+  },
+  'flow.if': {
+    color: '#f4ca6a',
+    line: 'M3 12h3q3 0 5-3l1-1.5Q13.7 5 16 5h5m-3-3 3 3-3 3M8 12q1.5.3 3 3l1 1.5Q13.7 19 16 19h5m-3-3 3 3-3 3',
+    accent: 'M4 14.2a2.2 2.2 0 1 1 0-4.4 2.2 2.2 0 0 1 0 4.4',
+  },
+  'flow.foreach': {
+    color: '#57d8c0',
+    line: 'M9 5h10M9 12h5M9 19h5M18 9l3 3-3 3',
+    accent: 'M2.5 3h4v4h-4ZM2.5 10h4v4h-4ZM2.5 17h4v4h-4Z',
+  },
+  'flow.loop': {
+    color: '#80b5ff',
+    line: 'M3 12v-1a5 5 0 0 1 5-5h12m-3.5-3.5L20 6l-3.5 3.5M21 12v1a5 5 0 0 1-5 5H4m3.5 3.5L4 18l3.5-3.5',
+    accent: 'M12 14a2 2 0 1 1 0-4 2 2 0 0 1 0 4',
+  },
+  bash: {
+    color: '#a9dc84',
+    line: 'M5.5 4h13a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-13a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3ZM7 9l3 3-3 3',
+    accent: 'M12 14h5v2h-5Z',
+  },
 }
+const PLUGIN_ICON = {
+  color: '#a9b9d5',
+  line: 'M12 2.5 20.5 7v10L12 21.5 3.5 17V7ZM3.5 7 12 11.5 20.5 7M12 11.5v10',
+  accent: 'M12 2.5 20.5 7 12 11.5 3.5 7Z',
+}
+
+function renderNodeIcon(type, className) {
+  const { color, line, accent } = Object.hasOwn(NODE_ICONS, type) ? NODE_ICONS[type] : PLUGIN_ICON
+  return h('div', {
+    class: className,
+    style: {
+      color,
+      background: `linear-gradient(145deg, ${color}29, ${color}10)`,
+      boxShadow: `inset 0 0 0 1px ${color}26`,
+    },
+    'aria-hidden': 'true',
+  }, h(
+    'svg',
+    {
+      width: '64%', height: '64%', viewBox: '0 0 24 24', fill: 'none',
+      'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'pointer-events': 'none',
+    },
+    h('path', { d: line, stroke: 'currentColor', 'stroke-width': 1.9 }),
+    h('path', { d: accent, fill: 'currentColor' }),
+  ))
+}
+
 const EFFECT_LABELS = { pure: '纯函数', idempotent: '幂等', external: '外部 / 人工' }
 const TRIGGER_LABELS = { manual: '手动运行', schedule: '定时触发', workflow: '工作流调用' }
 const STATUS_LABELS = {
@@ -26,10 +86,6 @@ const RESERVED_NODE_IDS = new Set([
 ])
 const POLL_MS = 2000
 const HISTORY_PLAY_BASE_MS = 900
-
-function styleFor(type) {
-  return NODE_STYLES[type] || { icon: '⚙', color: '#b4b9c8', bg: 'rgba(164,170,188,.14)' }
-}
 
 function isLoopNodeType(type) {
   return type === 'flow.loop' || type === 'flow.foreach'
@@ -615,15 +671,10 @@ function renderTopbar() {
 function renderNodeCard(node, options = {}) {
   const historyMode = options.history === true
   const historyInfo = historyMode ? options.historyInfo || historyNodeInfo(node) : null
-  const style = styleFor(node.type)
   const meta = nodeMetaFor(node.type)
   const isTrigger = node.type.startsWith('trigger.')
   const effectLabel = isTrigger ? '触发器' : EFFECT_LABELS[meta?.effect] || ''
-  const icon = h('div', {
-    class: 'fx-node-icon',
-    text: style.icon,
-    style: { color: style.color, background: style.bg },
-  })
+  const icon = renderNodeIcon(node.type, 'fx-node-icon')
   const outputPorts =
     node.type === 'flow.if'
       ? [
@@ -635,7 +686,7 @@ function renderNodeCard(node, options = {}) {
             { port: 'out:body', edgePort: 'body', label: '循环体', title: '每次迭代执行的 body 分支' },
             { port: 'out:done', edgePort: 'done', label: '完成', title: '循环结束后的 done 分支' },
           ]
-        : [{ port: 'out', edgePort: undefined, label: '', title: '从这里拖线到下一个节点' }]
+        : [{ port: 'out', edgePort: undefined, label: '', title: '拖到目标节点左侧的输入端口' }]
   const isControl = node.type === 'flow.if' || isLoopNodeType(node.type)
   const selectedId = historyMode ? state.history.selectedNodeId : state.selectedNodeId
   const cardClasses = [
@@ -846,6 +897,7 @@ function renderZoomBar() {
 
 function renderEditor() {
   if (!rootEl) return
+  if (connectState) clearConnection()
   if (state.history.open) {
     renderHistoryEditor()
     return
@@ -1101,16 +1153,11 @@ function paletteEntries() {
 }
 
 function renderPaletteCard(entry) {
-  const style = styleFor(entry.type)
   const kindText = entry.kind === 'trigger' ? '触发器' : EFFECT_LABELS[entry.effect] || '节点'
   return h(
     'div',
     { class: 'fx-palette-card', 'data-palette-card': entry.type },
-    h('div', {
-      class: 'fx-palette-icon',
-      text: style.icon,
-      style: { color: style.color, background: style.bg },
-    }),
+    renderNodeIcon(entry.type, 'fx-palette-icon'),
     h(
       'div',
       { class: 'fx-palette-body' },
@@ -1285,7 +1332,6 @@ function fieldElement(node, key, property, required, value) {
 }
 
 function renderNodeInspector(node) {
-  const style = styleFor(node.type)
   const meta = nodeMetaFor(node.type)
   const trigger = triggerMetaFor(node.type)
   const schema = trigger?.configSchema || meta?.inputSchema || null
@@ -1325,11 +1371,7 @@ function renderNodeInspector(node) {
       h(
         'div',
         { class: 'fx-inspector-head' },
-        h('div', {
-          class: 'fx-inspector-icon',
-          text: style.icon,
-          style: { color: style.color, background: style.bg },
-        }),
+        renderNodeIcon(node.type, 'fx-inspector-icon'),
         h(
           'div',
           { style: { minWidth: 0, flex: 1 } },
@@ -3062,7 +3104,6 @@ function renderHistoryNodeInspector(node) {
   const hist = state.history
   const info = historyNodeInfo(node)
   const nodes = historyGraphNodes()
-  const style = styleFor(node.type)
   const children = [
     h('button', {
       class: 'fx-btn fx-btn-ghost fx-btn-sm fx-back-btn',
@@ -3072,11 +3113,7 @@ function renderHistoryNodeInspector(node) {
     h(
       'div',
       { class: 'fx-inspector-head' },
-      h('div', {
-        class: 'fx-inspector-icon',
-        text: style.icon,
-        style: { color: style.color, background: style.bg },
-      }),
+      renderNodeIcon(node.type, 'fx-inspector-icon'),
       h(
         'div',
         { style: { minWidth: 0, flex: 1 } },
@@ -3163,7 +3200,6 @@ function renderHistoryNodeInspector(node) {
 function renderHistoryStepInspector(step) {
   const hist = state.history
   const nodes = historyGraphNodes()
-  const style = styleFor(step.nodeType)
   return h(
     'div',
     { class: 'fx-side-scroll' },
@@ -3178,11 +3214,7 @@ function renderHistoryStepInspector(step) {
       h(
         'div',
         { class: 'fx-inspector-head' },
-        h('div', {
-          class: 'fx-inspector-icon',
-          text: style.icon,
-          style: { color: style.color, background: style.bg },
-        }),
+        renderNodeIcon(step.nodeType, 'fx-inspector-icon'),
         h(
           'div',
           { style: { minWidth: 0, flex: 1 } },
@@ -3764,32 +3796,48 @@ function canvasPoint(event) {
   }
 }
 
-function nodeAtPoint(clientX, clientY) {
-  if (typeof document.elementFromPoint !== 'function') return null
-  const element = document.elementFromPoint(clientX, clientY)
-  return element && element.closest ? element.closest('.fx-node') : null
+// Compare in screen pixels so the snap distance stays usable at every zoom.
+const INPUT_SNAP_RADIUS = 18
+
+function inputAtPoint(clientX, clientY) {
+  const hit = document.elementFromPoint?.(clientX, clientY)
+  if (hit && (!canvasEl()?.contains(hit) || hit.closest('.fx-port.out, .fx-runpanel'))) return null
+  let nearest = null
+  let distance = INPUT_SNAP_RADIUS
+  for (const port of rootEl.querySelectorAll('.fx-node .fx-port.in')) {
+    const rect = port.getBoundingClientRect()
+    if (!rect.width || !rect.height) continue
+    const dx = clientX - (rect.left + rect.width / 2)
+    const dy = clientY - (rect.top + rect.height / 2)
+    const gap = Math.hypot(dx, dy)
+    if (gap > distance) continue
+    const node = port.closest('.fx-node')
+    if (node.dataset.nodeId === connectState.fromId) continue
+    distance = gap
+    nearest = port
+  }
+  return nearest
 }
 
 function updateTempEdge(clientX, clientY) {
-  if (!connectState) return
-  const sourceEl = [...rootEl.querySelectorAll('.fx-node')].find((el) => el.dataset.nodeId === connectState.fromId)
+  const { source, fromId, fromPort, target } = connectState
   const temp = rootEl.querySelector('#fx-edge-temp')
-  if (!sourceEl || !temp) return
+  if (!temp) return
+  const port = inputAtPoint(clientX, clientY)
+  const node = port?.closest('.fx-node')
+  const valid = node && !validateNewEdge(fromId, node.dataset.nodeId, fromPort)
+  const next = valid ? port : null
+  if (target !== next) {
+    target?.classList.remove('snap-target')
+    next?.classList.add('snap-target')
+    connectState.target = next
+  }
+
+  const { x: sx, y: sy } = edgePortAnchor(source, fromPort ? `out:${fromPort}` : 'out')
   const point = canvasPoint({ clientX, clientY })
-  const sourceAnchor = edgePortAnchor(sourceEl, connectState.fromPort ? `out:${connectState.fromPort}` : 'out') || {
-    x: sourceEl.offsetLeft + sourceEl.offsetWidth,
-    y: sourceEl.offsetTop + sourceEl.offsetHeight / 2,
-  }
-  const sx = sourceAnchor.x
-  const sy = sourceAnchor.y
-  const tx = point.wx
-  const ty = point.wy
-  const offset = Math.max(40, Math.abs(tx - sx) * 0.45)
+  const { x: tx, y: ty } = next ? edgePortAnchor(node, 'in') : { x: point.wx, y: point.wy }
+  const offset = Math.max(46, Math.abs(tx - sx) * 0.45)
   temp.setAttribute('d', `M ${sx} ${sy} C ${sx + offset} ${sy}, ${tx - offset} ${ty}, ${tx} ${ty}`)
-  const hover = nodeAtPoint(clientX, clientY)
-  for (const el of rootEl.querySelectorAll('.fx-node')) {
-    el.style.outline = hover === el && el.dataset.nodeId !== connectState.fromId ? '1px solid rgba(245,166,35,.75)' : ''
-  }
 }
 
 function beginConnect(fromId, portEl) {
@@ -3798,30 +3846,31 @@ function beginConnect(fromId, portEl) {
   if (!fromNode) return
   const rawPort = portEl.dataset.port || 'out'
   const fromPort = rawPort.startsWith('out:') ? rawPort.slice('out:'.length) : undefined
-  connectState = { fromId, fromPort }
+  connectState = { fromId, fromPort, source: portEl.closest('.fx-node'), target: null }
+  rootEl.classList.add('is-connecting')
   portEl.classList.add('connecting')
   const temp = rootEl.querySelector('#fx-edge-temp')
   if (temp) temp.setAttribute('d', '')
 }
 
-function endConnect(event) {
-  if (!connectState) return
-  const { fromId, fromPort } = connectState
-  const hovered = nodeAtPoint(event.clientX, event.clientY)
-  const toId = hovered ? hovered.dataset.nodeId : null
-  for (const el of rootEl.querySelectorAll('.fx-node')) el.style.outline = ''
-  for (const el of rootEl.querySelectorAll('.fx-port.connecting')) el.classList.remove('connecting')
+function clearConnection() {
+  rootEl.classList.remove('is-connecting')
+  connectState.target?.classList.remove('snap-target')
+  rootEl.querySelector('.fx-port.connecting')?.classList.remove('connecting')
+  rootEl.querySelector('#fx-edge-temp')?.setAttribute('d', '')
   connectState = null
-  if (!toId || toId === fromId) {
-    drawEdges()
-    return
-  }
-  createEdge(fromId, toId, fromPort)
+}
+
+function endConnect(event) {
+  const { fromId, fromPort } = connectState
+  const port = event.type === 'pointercancel' ? null : inputAtPoint(event.clientX, event.clientY)
+  clearConnection()
+  if (port) createEdge(fromId, port.closest('.fx-node').dataset.nodeId, fromPort)
 }
 
 function onPointerDown(event) {
   if (!rootEl) return
-  if (!state.history.open && !state.draft) return
+  if (connectState || (!state.history.open && !state.draft)) return
   const target = event.target
   if (!(target instanceof Element)) return
   if (target.closest('[data-action]')) return
@@ -3851,6 +3900,7 @@ function onPointerDown(event) {
   }
 
   const portEl = target.closest('[data-port]')
+  if (portEl?.dataset.port === 'in') return
   if (portEl && typeof portEl.dataset.port === 'string' && portEl.dataset.port.startsWith('out')) {
     const nodeEl = portEl.closest('.fx-node')
     if (!nodeEl) return

@@ -15,7 +15,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@flowx/kernel'
 import { HttpError } from '@flowx/server'
-import { discoverPlugins, readPluginManifest } from '@flowx/host'
+import { discoverPlugins, readPluginManifest, readPluginState, writePluginState } from '@flowx/host'
 
 const execFileAsync = promisify(execFile)
 const MAX_UPLOAD_FILES = 4000
@@ -34,6 +34,7 @@ export interface PluginInfo {
   dir: string
   active: boolean
   enabled: boolean
+  allowed: boolean
   hasHostEntry: boolean
   hasClient: boolean
   hasTypes: boolean
@@ -224,18 +225,13 @@ function validateGitUrl(raw: unknown): string {
   )
 }
 
-/**
- * Owns the plugin catalog and installation into <dataDir>/plugins.  The
- * catalog is recomputed from disk so newly copied plugins show up immediately;
- * activation happens on the next host start (the manifest/client module lists
- * are built at startup).
- */
 export class PluginManager {
   readonly installedDir: string
   private readonly dataDir: string
   private readonly systemDirs: string[]
   private readonly externalDirs: string[]
   private readonly enabled: Set<string> | null
+  private state: ReturnType<typeof readPluginState>
   private readonly active: Set<string>
   private systemManifestsCache: PluginManifest[] | undefined
   private externalManifestsCache: PluginManifest[] | undefined
@@ -249,6 +245,7 @@ export class PluginManager {
     this.systemDirs = (config.systemPluginDirs ?? []).map((dir) => resolve(dir))
     this.externalDirs = (config.externalPluginDirs ?? []).map((dir) => resolve(dir))
     this.enabled = config.enabledPlugins === undefined ? null : new Set(config.enabledPlugins)
+    this.state = readPluginState(this.dataDir)
     this.active = new Set(config.activePlugins ?? [])
     mkdirSync(this.installedDir, { recursive: true })
   }
@@ -274,6 +271,7 @@ export class PluginManager {
   }
 
   private describe(manifest: PluginManifest, source: PluginSource): PluginInfo {
+    const allowed = this.enabled === null || this.enabled.has(manifest.name)
     const info: PluginInfo = {
       name: manifest.name,
       version: manifest.version,
@@ -281,7 +279,8 @@ export class PluginManager {
       source,
       dir: manifest.dir,
       active: this.active.has(manifest.name),
-      enabled: this.enabled === null || this.enabled.has(manifest.name),
+      allowed,
+      enabled: allowed && (source === 'system' || !this.state.disabled.includes(manifest.name)),
       hasHostEntry: manifest.entry !== undefined,
       hasClient: manifest.client !== undefined,
       hasTypes: manifest.types !== undefined,
@@ -301,7 +300,69 @@ export class PluginManager {
       ...this.externalManifests().map((manifest) => this.describe(manifest, 'external')),
       ...this.installedManifests().map((manifest) => this.describe(manifest, 'installed')),
     ]
-    return { plugins, installedDir: this.installedDir }
+    return {
+      plugins: plugins.filter((p) => p.source === 'system' || !this.state.removed.includes(p.name)),
+      installedDir: this.installedDir,
+    }
+  }
+
+  private save(state: ReturnType<typeof readPluginState>): void {
+    writePluginState(this.dataDir, state)
+    this.state = state
+  }
+
+  private managed(name: unknown): PluginInfo {
+    if (typeof name !== 'string' || !name) throw new HttpError(400, 'BAD_REQUEST', 'name is required')
+    const plugin = this.list().plugins.find((item) => item.name === name)
+    if (!plugin) throw new HttpError(404, 'PLUGIN_NOT_FOUND', '未找到插件')
+    if (plugin.source === 'system') throw new HttpError(403, 'SYSTEM_PLUGIN', '系统插件不可修改')
+    return plugin
+  }
+
+  setEnabled(body: unknown): PluginInfo {
+    const { name, enabled } = objectBody(body)
+    if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled must be boolean')
+    const plugin = this.managed(name)
+    if (enabled && !plugin.allowed) {
+      throw new HttpError(409, 'PLUGIN_NOT_ALLOWED', '请先将插件加入 enabledPlugins 并重启 flowx')
+    }
+    const disabled = this.state.disabled.filter((item) => item !== name)
+    if (!enabled) disabled.push(plugin.name)
+    this.save({ ...this.state, disabled })
+    return { ...plugin, enabled }
+  }
+
+  remove(body: unknown): PluginInfo {
+    const plugin = this.managed(objectBody(body).name)
+    const { name, dir } = plugin
+    const state = {
+      disabled: this.state.disabled.filter((item) => item !== name),
+      removed: plugin.source === 'external' || this.enabled?.has(name)
+        ? [...this.state.removed, name]
+        : this.state.removed,
+    }
+    if (plugin.source === 'external') {
+      this.save(state)
+    } else {
+      if (dirname(dir) !== this.installedDir) {
+        throw new HttpError(409, 'INVALID_PLUGIN_DIR', '只能删除安装目录下的插件子目录')
+      }
+      // Move the discovered directory out of the catalog before committing removal.
+      const staging = mkdtempSync(join(this.dataDir, '.plugin-remove-'))
+      const backup = join(staging, 'plugin')
+      try {
+        renameSync(dir, backup)
+        try {
+          this.save(state)
+        } catch (error) {
+          renameSync(backup, dir)
+          throw error
+        }
+      } finally {
+        if (!existsSync(backup) || this.state === state) rmSync(staging, { recursive: true })
+      }
+    }
+    return plugin
   }
 
   private finalizeStagedPlugin(stagingRoot: string, stagedDir: string): InstallResult {
@@ -327,6 +388,17 @@ export class PluginManager {
     if (hadExisting) renameSync(target, backup)
     try {
       renameSync(stagedDir, target)
+      if (this.state.removed.includes(manifest.name)) {
+        try {
+          this.save({
+            ...this.state,
+            removed: this.state.removed.filter((name) => name !== manifest.name),
+          })
+        } catch (error) {
+          renameSync(target, stagedDir)
+          throw error
+        }
+      }
     } catch (error) {
       if (hadExisting && existsSync(backup) && !existsSync(target)) {
         try {
@@ -348,9 +420,9 @@ export class PluginManager {
     }
   }
 
-  /** Mark a client-only plugin as active in this running host. */
-  activate(name: string): void {
-    this.active.add(name)
+  setActive(name: string, active: boolean): void {
+    if (active) this.active.add(name)
+    else this.active.delete(name)
   }
 
   private withStaging<T>(work: (stagingRoot: string, stagedDir: string) => T): T {
@@ -462,7 +534,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       console.error(`[flowx-plugins] failed to hot-load plugin "${info.name}":`, error)
       return result
     }
-    manager.activate(info.name)
+    manager.setActive(info.name, true)
     return {
       ...result,
       plugin: { ...info, active: true },
@@ -470,6 +542,29 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       hotReloaded: true,
     }
   }
+  const unloadClient = (plugin: PluginInfo) => {
+    const modules = ctx.get<{ remove(name: string): boolean }>('clientModules')
+    if (!modules || !plugin.hasClient || !plugin.active) return false
+    modules.remove(plugin.name)
+    if (!plugin.hasHostEntry) manager.setActive(plugin.name, false)
+    return true
+  }
+  ctx.server.route('POST', '/api/plugins/enabled', (request) => {
+    const plugin = manager.setEnabled(request.body)
+    const result: InstallResult = {
+      ok: true, plugin, installedDir: manager.installedDir,
+      restartRequired: plugin.active !== plugin.enabled, hotReloaded: false,
+    }
+    if (!result.restartRequired || !plugin.hotReloadable) return result
+    if (plugin.enabled) return hotActivate(result)
+    if (!unloadClient(plugin)) return result
+    return { ...result, plugin: { ...plugin, active: false }, restartRequired: false, hotReloaded: true }
+  })
+  ctx.server.route('POST', '/api/plugins/remove', (request) => {
+    const plugin = manager.remove(request.body)
+    const unloaded = unloadClient(plugin)
+    return { ok: true, restartRequired: plugin.active && (plugin.hasHostEntry || !unloaded) }
+  })
   ctx.server.route('GET', '/api/plugins', () => manager.list())
   ctx.server.route('POST', '/api/plugins/install/local', (request) =>
     hotActivate(manager.installLocal(request.body)),

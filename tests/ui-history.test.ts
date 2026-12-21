@@ -163,6 +163,14 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     'editor canvas and latest run panel',
   )
 
+  const glyph = (selector: string) => root.querySelector(selector + ' svg')?.innerHTML
+  const bashIcon = glyph('[data-node-id="hello"] .fx-node-icon')
+  assert.ok(bashIcon)
+  assert.equal(glyph('[data-palette-card="bash"] .fx-palette-icon'), bashIcon)
+  const icons = root.querySelectorAll('.fx-node-icon[aria-hidden="true"] svg')
+  assert.equal(icons.length, 6)
+  assert.equal(new Set([...icons].map((icon) => icon.innerHTML)).size, 4)
+
   // Open the history canvas from the topbar.
   ;(root.querySelector('[data-action="open-history"]') as HTMLElement).click()
   await waitFor(
@@ -193,6 +201,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   const rows = [...root.querySelectorAll('.fx-history-step')] as HTMLElement[]
   rows[1]!.click()
   await waitFor(() => root.querySelector('.fx-inspector-title')?.textContent === '打印轮次', 'node inspector')
+  assert.equal(glyph('.fx-inspector-icon'), bashIcon)
   const sidebar = root.querySelector('.fx-sidebar')!
   assert.match(sidebar.textContent ?? '', /第 1 轮：你好 flowx/)
   assert.match(sidebar.textContent ?? '', /上一步的上下文/)
@@ -283,9 +292,55 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   const helloNode = root.querySelector('.fx-node[data-node-id="hello"]') as HTMLElement
   helloNode.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
   await waitFor(() => root.querySelector('.fx-inspector-title')?.textContent === '打印轮次', 'editor node selected')
+  assert.equal(glyph('.fx-inspector-icon'), bashIcon)
   const context = root.querySelector('[data-node-run-context]')
   assert.ok(context)
   assert.match(context.textContent ?? '', /最近运行 · 节点上下文/)
   assert.match(context.textContent ?? '', /上一步/)
   assert.match(context.textContent ?? '', /call #2/)
+
+  await t.test('only nearby input ports snap and accept a connection', async () => {
+    await waitFor(() => root.querySelector('#fx-edge-temp'), 'editor edge layer')
+    const output = root.querySelector<HTMLElement>('[data-node-id="summary"] .fx-port.out')!
+    const target = root.querySelector<HTMLElement>('[data-node-id="fallback"]')!
+    const input = target.querySelector<HTMLElement>('.fx-port.in')!
+    const otherOutput = target.querySelector<HTMLElement>('.fx-port.out')!
+    const preview = root.querySelector('#fx-edge-temp')!
+    const count = root.querySelectorAll('[data-edge-line]').length
+    // jsdom has no layout. Put the input at (300, 200) in screen coordinates.
+    input.getBoundingClientRect = () => new domWindow.DOMRect(294, 194, 12, 12)
+    Object.defineProperties(target, { offsetLeft: { value: 420 }, offsetTop: { value: 160 } })
+    Object.defineProperties(input, { offsetLeft: { value: -6 }, offsetWidth: { value: 12 },
+      offsetTop: { value: 44 }, offsetHeight: { value: 12 } })
+    let hit = target
+    document.elementFromPoint = () => hit
+    const fire = (type: string, clientX: number) => {
+      output.dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true, clientX, clientY: 200 }))
+    }
+    fire('pointerdown', 100)
+    fire('pointermove', 312)
+    assert.ok(input.classList.contains('snap-target'))
+    assert.equal(target.style.outline, '')
+    assert.match(preview.getAttribute('d')!, /, 420 210$/)
+    fire('pointermove', 350)
+    assert.ok(!input.classList.contains('snap-target'))
+    fire('pointerup', 350)
+    assert.equal(preview.getAttribute('d'), '')
+
+    fire('pointerdown', 100)
+    fire('pointermove', 312)
+    hit = otherOutput
+    fire('pointerup', 312)
+    assert.ok(!input.classList.contains('snap-target'))
+    hit = target
+    fire('pointerdown', 100)
+    fire('pointermove', 312)
+    fire('pointercancel', 312)
+    assert.equal(root.querySelector('.connecting, .snap-target'), null)
+    assert.equal(root.querySelectorAll('[data-edge-line]').length, count)
+
+    fire('pointerdown', 100)
+    fire('pointerup', 312)
+    await waitFor(() => root.querySelectorAll('[data-edge-line]').length === count + 1, 'new edge')
+  })
 })
