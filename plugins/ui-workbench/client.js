@@ -245,6 +245,7 @@ let toastTimer = null
 let historyPlayTimer = null
 let dragState = null
 let connectState = null
+let pendingInsert = null
 
 function selectedNode() {
   return state.draft?.nodes.find((node) => node.id === state.selectedNodeId) || null
@@ -836,10 +837,10 @@ function renderNodeCard(node, options = {}) {
         style: { top, color: edgeColor(output.edgePort) },
       }),
     )
-    if (!historyMode) {
-      const title = `${nodeDisplayTitle(node)} · ${output.label || '出口'} · ${connected ? '插入' : '添加'}下一步`
+    if (!historyMode && !connected) {
+      const title = `${nodeDisplayTitle(node)} · ${output.label || '出口'} · 添加下一步`
       card.appendChild(h('button', {
-        class: `fx-next-step${connected ? ' connected' : ''}`, type: 'button',
+        class: 'fx-next-step', type: 'button',
         'data-action': 'next-step', 'data-from-port': output.edgePort,
         'aria-label': title, title, text: '＋', style: { top },
       }))
@@ -866,6 +867,13 @@ function renderCanvasArea() {
     world.appendChild(h('svg', { class: 'fx-edges fx-preview-layer', width: 4000, height: 2400 },
       h('path', { id: 'fx-edge-temp', class: 'fx-edge-temp', d: '' })))
     for (const node of draft.nodes) world.appendChild(renderNodeCard(node))
+    for (const edge of draft.edges) {
+      const title = `在「${nodeDisplayTitle(nodeById(edge.from))}」和「${nodeDisplayTitle(nodeById(edge.to))}」之间插入一步`
+      world.appendChild(h('button', {
+        class: 'fx-next-step connected', type: 'button', 'data-action': 'insert-step',
+        'data-insert-edge': edge.id, 'aria-label': title, title, text: '＋',
+      }))
+    }
   }
   const canvasChildren = [h('div', { class: 'fx-grid' })]
   if (state.loading) {
@@ -1134,6 +1142,9 @@ function drawEdges() {
   const activeHistoryEdges = historyMode ? historyActiveEdgeIds() : new Set()
   const flowEdgeIds =
     historyMode && state.history.flow ? new Set(state.history.flow.edgeIds) : new Set()
+  const insertButtons = new Map([...world.querySelectorAll('[data-insert-edge]')].map(
+    (button) => [button.dataset.insertEdge, button],
+  ))
   const edgePathById = new Map()
   const nodeEls = new Map([...world.querySelectorAll('.fx-node')].map((el) => [el.dataset.nodeId, el]))
   const parts = []
@@ -1149,6 +1160,12 @@ function drawEdges() {
     const targetPort = edgePortAnchor(target, 'in') || {
       x: target.offsetLeft,
       y: target.offsetTop + target.offsetHeight / 2,
+    }
+    const button = insertButtons.get(edge.id)
+    if (button) {
+      // connectionPath uses point-symmetric cubic handles, so this also bisects its arc length.
+      button.style.left = `${(sourcePort.x + targetPort.x) / 2}px`
+      button.style.top = `${(sourcePort.y + targetPort.y) / 2}px`
     }
     const d = connectionPath(sourcePort, targetPort)
     edgePathById.set(edge.id, d)
@@ -1539,7 +1556,7 @@ function renderEdgeInspector(edge) {
         h('dt', { text: 'to' }),
         h('dd', { text: `${nodeDisplayTitle(to || { type: edge.to, title: edge.to })} (${edge.to})` }),
       ),
-      h('div', { class: 'fx-inspector-note', text: '双击线段可删除。悬停出口后点击「＋」可插入一步，拖到其他入口可改接。' }),
+      h('div', { class: 'fx-inspector-note', text: '双击线段可删除。悬停连线后点击中点的「＋」可插入一步，拖到其他入口可改接。' }),
       h(
         'div',
         { class: 'fx-inspector-actions' },
@@ -1630,10 +1647,25 @@ function highlightEdgePorts(id) {
   }
 }
 
+function hoveredEdgeId(target) {
+  const hit = target?.closest?.('[data-edge-id], [data-insert-edge], .fx-port.out.connected')
+  if (!hit) return null
+  if (hit.dataset.port) {
+    const port = hit.dataset.port.split(':')[1]
+    return edgeFrom(hit.closest('.fx-node').dataset.nodeId, port)?.id
+  }
+  return hit.dataset.edgeId ?? hit.dataset.insertEdge
+}
+
 function onEdgeHover(event) {
-  const edge = event.target.closest?.('[data-edge-id]')
-  if (!edge || connectState) return
-  highlightEdgePorts(event.type === 'pointerover' ? edge.dataset.edgeId : state.selectedEdgeId)
+  if (connectState || state.history.open) return
+  const id = hoveredEdgeId(event.target)
+  if (id == null) return
+  const next = event.type === 'pointerover' ? id : hoveredEdgeId(event.relatedTarget)
+  for (const button of rootEl.querySelectorAll('[data-insert-edge]')) {
+    button.classList.toggle('visible', button.dataset.insertEdge === next)
+  }
+  highlightEdgePorts(next ?? state.selectedEdgeId)
 }
 
 function updateSelectionClasses() {
@@ -4106,6 +4138,7 @@ function beginConnect(fromId, portEl, event) {
   const inputs = [...rootEl.querySelectorAll('.fx-node .fx-port.in')].filter((port) =>
     !validateNewEdge(fromId, nodeById(port.closest('.fx-node').dataset.nodeId), fromPort))
   highlightEdgePorts(null)
+  rootEl.querySelector('.fx-next-step.visible')?.classList.remove('visible')
   for (const port of inputs) port.classList.add('available')
   if (state.toast) {
     state.toast = null
@@ -4150,9 +4183,11 @@ function endConnect(event) {
 
 function onDoubleClick(event) {
   if (state.history.open || !state.draft) return
-  const hit = event.target.closest?.('[data-edge-id]')
+  const hit = event.target.closest?.('[data-edge-id], [data-insert-edge]')
   if (!hit) return
-  const edge = state.draft.edges.find((item) => item.id === hit.dataset.edgeId)
+  window.clearTimeout(pendingInsert)
+  const id = hit.dataset.edgeId ?? hit.dataset.insertEdge
+  const edge = state.draft.edges.find((item) => item.id === id)
   if (edge) deleteEdge(edge)
 }
 
@@ -4497,7 +4532,21 @@ async function onClick(event) {
     const card = actionEl.closest('.fx-node')
     const fromPort = actionEl.dataset.fromPort
     const anchor = edgePortAnchor(card, fromPort ? `out:${fromPort}` : 'out')
-    openNextStep(card.dataset.nodeId, fromPort, { x: anchor.x + 96, y: anchor.y - 85 }, anchor)
+    openNextStep(card.dataset.nodeId, fromPort, { x: anchor.x + 96, y: anchor.y - 85 })
+  } else if (action === 'insert-step') {
+    const insert = () => {
+      if (!actionEl.isConnected || state.history.open) return
+      const edge = state.draft.edges.find((item) => item.id === actionEl.dataset.insertEdge)
+      if (!edge) return
+      const fromPort = effectiveEdgePort(edge)
+      const card = [...worldEl().querySelectorAll('.fx-node')].find((el) => el.dataset.nodeId === edge.from)
+      const anchor = edgePortAnchor(card, fromPort ? `out:${fromPort}` : 'out')
+      openNextStep(edge.from, fromPort, undefined, anchor)
+    }
+    // On short edges the button can cover the whole segment. Reserve double-click for deletion.
+    window.clearTimeout(pendingInsert)
+    if (!event.detail) insert()
+    else if (event.detail === 1) pendingInsert = window.setTimeout(insert, 260)
   } else if (action === 'add-node') {
     addNode(actionEl.dataset.type)
   } else if (action === 'add-node-focus') {
@@ -4554,6 +4603,7 @@ async function onClick(event) {
 function onEditorKeyDown(event) {
   if (event.key !== 'Escape' || event.isComposing || state.history.open ||
     !rootEl?.isConnected || rootEl.querySelector('dialog[open]')) return
+  window.clearTimeout(pendingInsert)
   if (connectState) clearConnection()
   else clearSelection()
 }
@@ -4584,6 +4634,7 @@ function createView() {
 
 export function apply(ctx) {
   ctx.effect(() => () => {
+    window.clearTimeout(pendingInsert)
     if (pollTimer !== null) window.clearInterval(pollTimer)
     pollTimer = null
     if (runRefreshTimer !== null) window.clearTimeout(runRefreshTimer)

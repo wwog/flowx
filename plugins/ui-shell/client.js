@@ -215,16 +215,10 @@ button { cursor: pointer; }
   transform: scale(var(--port-scale, 1)) translateX(23px);
 }
 .fx-next-step.connected {
-  --step-offset: -22px;
-  transform: scale(var(--port-scale, 1)) translate(2px, var(--step-offset));
+  transform: scale(var(--port-scale, 1));
   opacity: 0; pointer-events: none;
 }
-.fx-next-step:is([data-from-port="false"], [data-from-port="done"]).connected { --step-offset: 22px; }
-.fx-port.out:hover + .fx-next-step.connected,
-.fx-next-step.connected:is(:hover, :focus-visible) { opacity: 1; pointer-events: auto; }
-.fx-next-step.connected::before {
-  content: ''; position: absolute; inset: -5px; border-radius: 50%;
-}
+.fx-next-step.connected:is(.visible, :focus-visible) { opacity: 1; pointer-events: auto; }
 .fx-next-step:hover, .fx-next-step:focus-visible { background: #7351c6; color: white; }
 .fx-editor.is-connecting .fx-next-step { visibility: hidden; }
 .fx-step-picker {
