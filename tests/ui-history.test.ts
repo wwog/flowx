@@ -178,6 +178,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     'history canvas with five steps',
   )
   assert.equal(root.querySelectorAll('.fx-history-node').length, 6)
+  assert.equal(root.querySelector('.fx-next-step'), null)
   const nodeIds = [...root.querySelectorAll('.fx-history-node')].map(
     (node) => (node as HTMLElement).dataset.nodeId,
   )
@@ -300,7 +301,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   assert.match(context.textContent ?? '', /call #2/)
 
   await t.test('only nearby input ports snap and accept a connection', async () => {
-    await waitFor(() => root.querySelector('#fx-edge-temp'), 'editor edge layer')
+    await waitFor(() => root.querySelector('[data-edge-line]'), 'editor edge layer')
     const output = root.querySelector<HTMLElement>('[data-node-id="summary"] .fx-port.out')!
     const target = root.querySelector<HTMLElement>('[data-node-id="fallback"]')!
     const input = target.querySelector<HTMLElement>('.fx-port.in')!
@@ -318,6 +319,8 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
       output.dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true, clientX, clientY: 200 }))
     }
     fire('pointerdown', 100)
+    assert.ok(input.classList.contains('available'))
+    assert.equal(root.querySelector('[data-node-id="summary"] .available, .out.available'), null)
     fire('pointermove', 312)
     assert.ok(input.classList.contains('snap-target'))
     assert.equal(target.style.outline, '')
@@ -342,5 +345,108 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     fire('pointerdown', 100)
     fire('pointerup', 312)
     await waitFor(() => root.querySelectorAll('[data-edge-line]').length === count + 1, 'new edge')
+    const line = root.querySelector('[data-edge-line="edge-1"]')!
+    assert.equal(line.getAttribute('stroke'), preview.getAttribute('stroke'))
+    const segment = root.querySelector('[data-edge-id="edge-1"]')!
+    segment.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+    assert.ok(segment.isConnected)
+    segment.dispatchEvent(new domWindow.MouseEvent('dblclick', { bubbles: true }))
+    await waitFor(() => root.querySelectorAll('[data-edge-line]').length === count, 'double-click delete')
+    assert.equal(root.querySelector('[data-edge-id="edge-1"]'), null)
+    assert.ok(root.querySelector('[data-node-id="fallback"] .in.connected'), 'other incoming edge remains')
+    assert.ok(root.querySelector('[data-node-id="summary"] .out:not(.connected)'))
+  })
+
+  await t.test('an unconnected node can start a wire while required fields are incomplete', async () => {
+    root.querySelector<HTMLElement>('[data-action="add-node"][data-type="bash"]')!.click()
+    const card = root.querySelector<HTMLElement>('[data-node-id="bash"]')!
+    assert.match(card.querySelector('[role="alert"]')!.textContent, /command/)
+    const command = root.querySelector<HTMLInputElement>('[data-config-key="command"]')!
+    command.value = 'echo ok'
+    command.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+    assert.equal(card.querySelector('[role="alert"]'), null)
+    command.value = '  '
+    command.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+    assert.ok(card.classList.contains('invalid'))
+
+    const drag = (output: Element, targetId: string) => {
+      const port = root.querySelector<HTMLElement>(`[data-node-id="${targetId}"] .in`)!
+      document.elementFromPoint = () => port
+      port.getBoundingClientRect = () => new domWindow.DOMRect(294, 194, 12, 12)
+      output.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+      assert.ok(port.classList.contains('available'))
+      const stroke = root.querySelector('#fx-edge-temp')!.getAttribute('stroke')
+      output.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true, clientX: 300, clientY: 200 }))
+      return stroke
+    }
+    drag(card.querySelector('.out')!, 'summary')
+    await waitFor(() => root.querySelector('[data-edge-line="edge-1"]'), 'standalone connection')
+    const branch = root.querySelector('[data-node-id="check"] [data-port="out:true"]')!
+    const color = drag(branch, 'bash')
+    await waitFor(() => root.querySelector('[data-edge-line="edge-check-true"]'), 'reconnected branch')
+    const yes = root.querySelector('[data-edge-line="edge-check-true"]')!
+    const no = root.querySelector('[data-edge-line="edge-check-false"]')!
+    assert.equal(yes.getAttribute('stroke'), color)
+    assert.notEqual(no.getAttribute('stroke'), color)
+    assert.equal(root.querySelectorAll('[data-edge-line]').length, 7)
+    assert.match(root.querySelector('.fx-inspector')!.textContent, /Bash 命令/)
+  })
+
+  await t.test('the outlet button adds a step and a blank drop replaces only its source branch', async () => {
+    const get = (selector: string) => root.querySelector<HTMLElement>(selector)!
+    const count = () => root.querySelectorAll('[data-edge-line]').length
+    const stepCount = root.querySelectorAll('.fx-node').length
+    const edgeCount = count()
+    const plus = get('[data-node-id="summary"] .fx-next-step')
+    assert.equal(root.querySelectorAll('.fx-next-step').length, root.querySelectorAll('.fx-port.out').length)
+    plus.click()
+    assert.ok(get('dialog[open]'))
+    assert.equal(get('[data-next-type="trigger.manual"]'), null)
+    assert.equal(root.querySelectorAll('.fx-node').length, stepCount)
+    get('dialog button').click()
+    assert.equal(get('dialog'), null)
+    assert.equal(count(), edgeCount)
+    plus.click()
+    const search = get('dialog input') as HTMLInputElement
+    search.value = 'human.confirm'
+    search.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+    assert.equal(root.querySelectorAll('[data-next-type]').length, 1)
+    get('[data-next-type="human.confirm"]').click()
+    await waitFor(() => count() === edgeCount + 1, 'new step and edge')
+    assert.equal(root.querySelectorAll('.fx-node').length, stepCount + 1)
+    assert.ok(get('[data-node-id="summary"] .out.connected'))
+    assert.ok(get('[data-node-id="confirm"].selected .in.connected'))
+    assert.ok(get('[data-node-id="confirm"] .out:not(.connected)'))
+
+    const branch = get('[data-node-id="check"] [data-port="out:false"]')
+    const drop = (hit: HTMLElement, type = 'pointerup') => {
+      document.elementFromPoint = () => hit
+      branch.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+      branch.dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true, clientX: 640, clientY: 300 }))
+    }
+    drop(get('[data-world]'), 'pointercancel')
+    assert.equal(get('dialog'), null)
+    drop(get('[data-node-id="summary"]'))
+    assert.equal(get('dialog'), null)
+    drop(get('[data-edge-id="edge-check-false"]'))
+    assert.equal(get('dialog'), null)
+    drop(get('[data-world]'))
+    assert.match(get('dialog').textContent, /检查循环次数 · 否/)
+    assert.match(get('dialog').textContent, /次数异常/)
+    get('dialog').dispatchEvent(new domWindow.Event('cancel'))
+    assert.ok(get('[data-node-id="fallback"] .in.connected'))
+    drop(get('[data-canvas]'))
+    get('[data-next-type="flow.loop"]').click()
+    await waitFor(() => count() === edgeCount + 1, 'branch redirected without adding a second edge')
+    assert.ok(get('[data-node-id="fallback"] .in:not(.connected)'))
+    assert.ok(get('[data-node-id="repeat-2"] .in.connected'))
+    assert.equal(root.querySelectorAll('.fx-node').length, stepCount + 2)
+    const edge = get('[data-edge-id="edge-check-false"]')
+    edge.dispatchEvent(new domWindow.MouseEvent('pointerover', { bubbles: true }))
+    assert.ok(get('[data-node-id="check"] [data-port="out:false"].highlight'))
+    assert.ok(get('[data-node-id="repeat-2"] .in.highlight'))
+    assert.equal(root.querySelectorAll('.fx-port.highlight').length, 2)
+    edge.dispatchEvent(new domWindow.MouseEvent('pointerout', { bubbles: true }))
+    assert.equal(get('.fx-port.highlight'), null)
   })
 })
