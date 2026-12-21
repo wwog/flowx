@@ -1,7 +1,7 @@
 export async function apiRequest(path, init = {}) {
   const response = await fetch(`/api${path}`, {
     method: init.method || 'GET',
-    headers: init.body === undefined ? undefined : { 'content-type': 'application/json' },
+    headers: init.body === undefined ? init.headers : { 'content-type': 'application/json', ...init.headers },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   })
   const text = await response.text()

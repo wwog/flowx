@@ -1,12 +1,13 @@
+import { renderCancelRun } from '../run-panel.js'
 import { icon } from '../../ui/icons.js'
 import {
   historyGraphNodes,
   historyLoopLabel,
-  historyRunOptions,
+  isLiveRun,
   historyStepOutcomeText,
   stepNodeTitle,
 } from '../../model/history.js'
-import { STATUS_LABELS, historyRunLabel, shortRev, truncate } from '../../shared/format.js'
+import { STATUS_LABELS, formatDateTime, shortRev, triggerLabel, truncate } from '../../shared/format.js'
 import { h } from '../../ui/dom.js'
 import { renderToast } from '../../ui/toast.js'
 import { renderWorld, renderZoomBar } from '../world.js'
@@ -14,7 +15,6 @@ import { renderWorld, renderZoomBar } from '../world.js'
 export function renderHistoryTopbar(state) {
   const hist = state.history
   const run = hist.run
-  const runs = historyRunOptions(state)
   return h(
     'header',
     { class: 'fx-topbar fx-history-topbar' },
@@ -27,23 +27,15 @@ export function renderHistoryTopbar(state) {
     h(
       'div',
       { class: 'fx-history-title' },
-      h('span', { text: '执行历史' }),
+      h('span', { text: isLiveRun(run) ? '实时运行' : '执行历史' }),
       hist.workflow?.title ? h('span', { class: 'fx-wf-meta', text: hist.workflow.title }) : null,
     ),
-    h(
-      'select',
-      {
-        class: 'fx-workflow-select fx-history-run-select',
-        'data-history-run-select': '',
-        title: '选择一次运行',
-        disabled: runs.length === 0,
-      },
-      runs.length > 0
-        ? runs.map((item) =>
-            h('option', { value: item.runId, selected: item.runId === hist.runId }, historyRunLabel(item)),
-          )
-        : h('option', { value: '', disabled: true }, '没有运行记录'),
-    ),
+    h('button', {
+      class: 'fx-btn fx-btn-sm fx-history-browse', 'data-action': 'browse-runs',
+      'data-run-id': hist.runId, 'aria-haspopup': 'dialog',
+      title: run ? `${triggerLabel(run)} · ${run.runId}` : '查询执行历史',
+    }, icon('history'), '切换运行',
+    run && h('span', { text: `${formatDateTime(run.createdAt)} · ${shortRev(run.runId)}` })),
     h('span', {
       class: 'fx-wf-meta',
       text: run ? `${run.definitionId} · ${shortRev(run.revision)}` : '',
@@ -59,6 +51,7 @@ export function renderHistoryTopbar(state) {
         disabled: hist.loading,
         text: '刷新',
       }),
+      renderCancelRun(run),
     ),
   )
 }
@@ -70,7 +63,7 @@ export function renderHistoryCanvasArea(state) {
   if (graph) canvasChildren.push(renderWorld(state, graph))
   if (hist.loading && !hist.run) {
     canvasChildren.push(
-      h('div', { class: 'fx-empty-canvas' }, h('div', { class: 'fx-empty-title', text: '加载执行历史…' })),
+      h('div', { class: 'fx-empty-canvas' }, h('div', { class: 'fx-empty-title', text: '加载运行详情…' })),
     )
   }
   if (hist.error) {
@@ -112,7 +105,7 @@ export function renderHistoryCanvasArea(state) {
 function renderHistoryPlaybar(state) {
   const hist = state.history
   const total = hist.steps.length
-  if (total === 0) return null
+  if (total === 0 || isLiveRun(hist.run)) return null
   const nodes = historyGraphNodes(state)
   const revealed = Math.max(0, Math.min(total, hist.revealedCount))
   const current = hist.currentStepIndex !== null ? hist.steps[hist.currentStepIndex] : null

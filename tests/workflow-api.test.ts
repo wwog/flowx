@@ -1,10 +1,132 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, readFileSync } from 'node:fs'
+import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { startExampleHost } from './host-helpers.ts'
 import { makeTempDir } from './helpers.ts'
+
+test('cloning uses the current title and a new ID, deleting preserves the revision of a waiting run', async (t) => {
+  const workflowDir = makeTempDir('workflow-management-')
+  const file = join(workflowDir, 'custom-name.flowx.json')
+  const graph = {
+    nodes: [
+      { id: 'cron', type: 'trigger.schedule', config: { cron: '0 8 * * *' }, position: { x: 20, y: 20 } },
+      { id: 'ask', type: 'human.confirm', config: { question: 'ok?' }, position: { x: 300, y: 20 } },
+    ],
+    edges: [{ id: 'start', from: 'cron', to: 'ask' }],
+  }
+  const original = { id: 'approval', title: '审批', description: '每日审批', graph }
+  writeFileSync(file, JSON.stringify(original))
+  const first = await startExampleHost({ workflowDir })
+  const path = '/api/workflows/approval'
+  const { definitions, workflows } = first.host.ctx
+  const revision = definitions.get('approval')!.revision
+  const clone = async () => {
+    const result = await first.url(`${path}/clone`, { method: 'POST' })
+    assert.equal(result.status, 200, await result.clone().text())
+    return ((await result.json()) as {
+      workflow: typeof original & { revision: string; triggersEnabled: boolean }
+    }).workflow
+  }
+  let copyId: string, runId: string, waitId: string
+  try {
+    const started = await workflows.start('approval')
+    runId = started.runId
+    await workflows.waitForIdle()
+    waitId = (await workflows.get(runId))!.wait!.waitId
+    definitions.setDisplayTitle('approval', '采购')
+    const copy = await clone()
+    copyId = copy.id
+    assert.notEqual(copyId, original.id)
+    assert.notEqual(copy.revision, revision)
+    assert.equal(copy.title, '采购（副本）')
+    assert.equal(copy.description, original.description)
+    assert.deepEqual(copy.graph, original.graph)
+    assert.equal(copy.triggersEnabled, false)
+    assert.equal(definitions.triggersEnabled('approval'), true)
+    assert.deepEqual(await workflows.list({ definitionId: copyId }), [])
+    const another = await clone()
+    assert.notEqual(another.id, copyId)
+    assert.equal(another.title, '采购（副本 2）')
+    assert.equal(readFileSync(file, 'utf8'), JSON.stringify(original))
+    assert.equal(definitions.get('approval')!.revision, revision)
+
+    definitions.setTriggersEnabled('approval', false)
+    assert.equal((await first.url(path, { method: 'DELETE', auth: false })).status, 401)
+    const remove = await first.url(path, { method: 'DELETE' })
+    assert.equal(remove.status, 200)
+    assert.equal(existsSync(file), false)
+    assert.equal(definitions.get('approval'), undefined)
+    assert.equal(definitions.triggersEnabled('approval'), true)
+    assert.equal((await first.url(path)).status, 404)
+    assert.equal((await first.url(path, { method: 'DELETE' })).status, 404)
+    assert.equal((await first.url(`${path}/clone`, { method: 'POST' })).status, 404)
+    assert.equal((await first.url('/api/runs', { method: 'POST', body: { definitionId: 'approval' } })).status, 404)
+    const lateSave = await first.url(`${path}/graph`, { method: 'PUT', headers: { 'If-Match': '*' }, body: graph })
+    assert.equal(lateSave.status, 412)
+  } finally {
+    await first.host.stop()
+  }
+  const restarted = await startExampleHost({ workflowDir, dataDir: first.dataDir })
+  t.after(() => restarted.host.stop())
+  const ctx = restarted.host.ctx
+  assert.equal(ctx.definitions.list().length, 2)
+  assert.equal(ctx.definitions.get('approval'), undefined)
+  assert.equal(ctx.definitions.triggersEnabled(copyId), false)
+  assert.deepEqual(ctx.definitions.load(ctx.definitions.get(copyId)!).graph, graph)
+  await ctx.workflows.resume(waitId, true)
+  await ctx.workflows.waitForIdle()
+  const detail = await (await restarted.url(`/api/runs/${runId}`)).json() as {
+    run: { status: string }; workflow: typeof original & { revision: string }
+  }
+  assert.equal(detail.run.status, 'completed')
+  assert.equal(detail.workflow.revision, revision)
+  assert.deepEqual(detail.workflow.graph, graph)
+  assert.equal(detail.workflow.title, '审批')
+})
+
+test('unfinished canvases persist across restarts and cannot start runs until reconnected', async (t) => {
+  const workflowDir = makeTempDir('workflow-incomplete-')
+  const first = await startExampleHost({ workflowDir })
+  const path = '/api/workflows/edit'
+  const file = join(workflowDir, 'edit.flowx.json')
+  const nodes = ['a', 'b'].map((id) => ({ id, type: 'delay', config: { durationMs: 0 } }))
+  const disconnected = { nodes, edges: [] }
+  try {
+    for (const graph of [
+      { nodes: [], edges: [] },
+      { nodes: [{ id: 'manual', type: 'trigger.manual' }], edges: [] },
+      { nodes: [{ id: 'each', type: 'flow.foreach' }], edges: [] },
+      { nodes, edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'ba', from: 'b', to: 'a' }] },
+      disconnected,
+    ]) {
+      const saved = await first.url(path + '/graph', { method: 'PUT', body: graph })
+      assert.equal(saved.status, 200)
+      assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).graph, graph)
+      const run = await first.url('/api/runs', { method: 'POST', body: { definitionId: 'edit' } })
+      assert.equal(run.status, 400)
+      assert.equal((await run.json() as { error: { code: string } }).error.code, 'INVALID_GRAPH')
+    }
+    assert.deepEqual(await first.host.ctx.workflows.list({ definitionId: 'edit' }), [])
+  } finally {
+    await first.host.stop()
+  }
+  // Rebuild from the workflow file alone, without browser storage or the old database.
+  const next = await startExampleHost({ workflowDir })
+  t.after(() => next.host.stop())
+  const { definitions, workflows } = next.host.ctx
+  const view = await (await next.url(path)).json() as { workflow: { graph: unknown } }
+  assert.deepEqual(view.workflow.graph, disconnected)
+  const copy = definitions.cloneGraph('edit')
+  assert.deepEqual(definitions.load(copy).graph, disconnected)
+  await assert.rejects(workflows.start(copy.id), { code: 'INVALID_GRAPH' })
+  const repaired = { nodes, edges: [{ id: 'ab', from: 'a', to: 'b' }] }
+  assert.equal((await next.url(path + '/graph', { method: 'PUT', body: repaired })).status, 200)
+  const { runId } = await workflows.start('edit')
+  await workflows.waitForIdle()
+  assert.equal((await workflows.get(runId))?.status, 'completed')
+})
 
 test('workflow API: graph list/create/save, node palette metadata, manual run and validation', async (t) => {
   const workflowDir = join(makeTempDir('workflow-api-'), 'workflows')

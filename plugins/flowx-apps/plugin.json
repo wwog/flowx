@@ -1,0 +1,7 @@
+{
+  "name": "flowx-apps",
+  "version": "0.1.0",
+  "description": "Apps 应用连接与授权管理",
+  "entry": "./src/index.ts",
+  "client": "./client.js"
+}

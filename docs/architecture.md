@@ -179,7 +179,7 @@ my-plugin/
 |---|---|---|
 | `ctx.nodes` | 节点类型注册表：`register(definition)`（effect）/ `get(name)` / `list()` | `flowx-nodes` |
 | `ctx.definitions` | 校验并登记画布，保存快照，按 id 和 revision 读取，列出当前版本 | `flowx-definitions` |
-| `ctx.workflows` | run API：`start(definitionId, input)`、`resume(waitId, payload)`、`cancel(runId, reason?)`、`retry(runId)`、`get`、`list`、`listWaits`、`getWait`；语义见 §4 | `flowx-runtime` |
+| `ctx.workflows` | 提供 `start(definitionId, input)`、`resume(waitId, payload)`、`cancel(runId, reason?)`、`retry(runId)`、`get`、`list`、`listSummaries`、`listWaits`、`getWait`，语义见 §4 | `flowx-runtime` |
 | `ctx.runStore` | journal：条件追加、读、列出 | `flowx-run-store-sqlite`（第一版唯一首方实现） |
 | `ctx.server` | HTTP seam：其它 host 插件注册 JSON/SSE 路由和静态前缀；业务路由前的访问检查钩子 | `flowx-server` |
 | `ctx.clientModules` | 收集客户端入口，生成带 revision 的启动清单，提供 bundle / vendor 路由、`/flowx/client-events` SSE、动态 `upsert/remove/refresh` | `flowx-client-modules` |
@@ -259,7 +259,7 @@ export function apply(ctx) {
 - `runWorkflowGraph` 接收运行输入和 runtime 提供的节点调用函数。每次等待上一步的结果写入 journal 后再推进。流程以最后一个结果作为输出。节点输入和输出遵守各自的 schema，工作流输入和输出必须是 JSON。
 - 手动执行、定时执行和子流程调用从同一个入口步骤开始，跳过 `trigger.*` 节点。外部操作仅在节点中完成。重放时从固定版本的入口出发，已完成调用直接复用日志结果。
 - 模板提供受限的 `{{path}}` 占位符插值（只读 `input`、`prev`、已完成节点 id 的输出，以及循环内的 `loop.index` / `loop.item` / `loop.results`），不支持函数调用、运算或任意表达式；整串占位符保留原类型，嵌在字符串里则转成字符串/JSON。模板只读取对象自有属性（`hasOwnProperty`），`{{constructor}}` / `{{__proto__.x}}` 等原型链路径按缺失路径报 `GRAPH_TEMPLATE_ERROR`；节点 id 不允许 `input` / `prev` / `loop` 或 `Object.prototype` 上的名字。
-- **图形工作流**：`defineGraphWorkflow` 调用 `analyzeWorkflowGraph` 校验拓扑与 id（非法 → `INVALID_GRAPH`，不登记）；`triggers` 从 `trigger.*` 节点的 `id/type/config` 派生（`type` 去掉 `trigger.` 前缀）。入口规则：有 trigger 出边时，所有 trigger 边必须指向同一个第一个步骤节点；没有 trigger 出边时，唯一没有步骤入边的节点是入口。`flow.if` 的 `fromPort` 只能是 `true`/`false`（省略按 `true`），`flow.loop` / `flow.foreach` 必须有一条 `body` 边、`done` 边至多一条，普通节点最多一条出边；允许多入边汇合与回边，但每个步骤节点都必须从入口可达。运行时解释器维护一个当前节点游标：普通节点解析 `node.config` 的模板后 `ctx.call(node.type, resolvedInput, graph)`；`flow.if` 是普通步骤（插件返回 `{ result: boolean }`），解释器按结果选 `true`/`false` 出边；`flow.loop` 由解释器特殊处理：首次进入时解析 `count`（数字或 `{{...}}` 变量，解析后必须是非负整数，默认 1），重复 `body` 路径 count 次；`flow.foreach` 解析 `items`（JSON 数组或 `{{...}}` 变量）后对每个元素执行一次 `body` 路径。每次 body 路径回到本节点算一轮，结束时把 `{ results, count }` 写到节点 id 和 `prev`，再走 `done` 边；`flow.loop` / `flow.foreach` 本身不写 step 事件。`flow.loop` 不再接受 `items`、`flow.foreach` 不再接受 `count`（分别报 `GRAPH_CONFIG_ERROR`，提示改用另一个节点）。没有对应分支边时工作流以当前结果结束。模板路径缺失 → run 失败 `GRAPH_TEMPLATE_ERROR`（不写 step 事件）；`maxIterations` 超限 → `GRAPH_CONFIG_ERROR`；不含 `flow.loop` / `flow.foreach` 的普通回边由 `GRAPH_STEP_LIMIT`（100000 次节点执行）兜底。图中挂起/恢复、blob、journal 重放全部复用正常 runtime 语义。
+- **图形工作流**：`parseWorkflowCanvas`、`defineGraphWorkflow` 和 `analyzeWorkflowGraph` 共用图校验。保存时拒绝非法节点、端口及连线。后两者还要求图可运行，否则抛出 `INVALID_GRAPH`；`triggers` 从 `trigger.*` 节点的 `id/type/config` 派生（`type` 去掉 `trigger.` 前缀）。运行时有 trigger 出边时，所有 trigger 边必须指向同一个第一个步骤节点；没有 trigger 出边时，唯一没有步骤入边的节点是入口。`flow.if` 的 `fromPort` 只能是 `true`/`false`（省略按 `true`），`flow.loop` / `flow.foreach` 必须有一条 `body` 边、`done` 边至多一条，普通节点最多一条出边；允许多入边汇合与回边，但每个步骤节点都必须从入口可达。运行时解释器维护一个当前节点游标：普通节点解析 `node.config` 的模板后 `ctx.call(node.type, resolvedInput, graph)`；`flow.if` 是普通步骤（插件返回 `{ result: boolean }`），解释器按结果选 `true`/`false` 出边；`flow.loop` 由解释器特殊处理：首次进入时解析 `count`（数字或 `{{...}}` 变量，解析后必须是非负整数，默认 1），重复 `body` 路径 count 次；`flow.foreach` 解析 `items`（JSON 数组或 `{{...}}` 变量）后对每个元素执行一次 `body` 路径。每次 body 路径回到本节点算一轮，结束时把 `{ results, count }` 写到节点 id 和 `prev`，再走 `done` 边；`flow.loop` / `flow.foreach` 本身不写 step 事件。`flow.loop` 不再接受 `items`、`flow.foreach` 不再接受 `count`（分别报 `GRAPH_CONFIG_ERROR`，提示改用另一个节点）。没有对应分支边时工作流以当前结果结束。模板路径缺失 → run 失败 `GRAPH_TEMPLATE_ERROR`（不写 step 事件）；`maxIterations` 超限 → `GRAPH_CONFIG_ERROR`；不含 `flow.loop` / `flow.foreach` 的普通回边由 `GRAPH_STEP_LIMIT`（100000 次节点执行）兜底。图中挂起/恢复、blob、journal 重放全部复用正常 runtime 语义。
 - `revision` 为整个画布文件内容经过 `canonicalJson` 规范化后的 SHA-256。SQLite 以 `artifact` 字段保存这份 JSON，读取时用相同的图规则校验。节点插件按宿主配置加载，不打包到快照中。
 
 ### 3.8 系统内置节点与控制流
@@ -294,8 +294,10 @@ export function apply(ctx) {
 
 1. `flowx-definitions` 只扫描 `workflowsDir` 下的 `*.flowx.json` 文件。逐个解析并校验画布，同一目录中 ID 重复的文件都不登记。一个文件出错不影响其他有效文件。
 2. 保存原始文件的 `sourceHash` 和规范化内容的 `revision`。同一内容对应同一版本，修改内容生成新版本。SQLite 的 `definition_current` 保存当前指针，旧快照用于重放和运行历史。
-3. `PUT /api/workflows/:id/graph` 调用 `SqliteDefinitions.saveGraph`。先校验图和 JSON，再写回原路径，新建时使用 `<workflowsDir>/<id>.flowx.json`。若登记失败则恢复之前的文件。成功后发出 `flowx/definitions-changed`，调度插件随之重排定时器。
-4. 只有画布文件对应的数据快照可列出、读取和执行。旧的可执行产物不参与查询，已有 journal 保留。缺少固定版本时只展示运行记录，不用当前图代替。
+3. `PUT /api/workflows/:id/graph` 调用 `SqliteDefinitions.saveGraph`。先校验节点、已有连线和 JSON，允许尚未连完的图，再写回原路径，新建时使用 `<workflowsDir>/<id>.flowx.json`。若登记失败则恢复之前的文件。成功后发出 `flowx/definitions-changed`，调度插件随之重排定时器。
+4. `POST /api/workflows/:id/clone` 调用 `SqliteDefinitions.cloneGraph`，用当前显示名称加「（副本）」命名，重名时追加序号。副本使用新的 `workflow-<UUID>`，保留说明及整张图，复用保存流程的校验、文件写入和版本登记。含非手动触发节点时，在登记事务里同时关闭副本的自动触发。源工作流的运行记录和按 ID 配置的外部入口仍归原 ID。
+5. `DELETE /api/workflows/:id` 调用 `SqliteDefinitions.deleteGraph`。按登记路径删除画布文件，并在 SQLite 事务中清除 `definition_current`、`workflow_titles` 和 `disabled_workflow_triggers` 中该 ID 的记录。若文件在工作流目录以外或内容与登记的 `sourceHash` 不符，返回 409。保留 `definitions` 中的版本与 journal，已有运行仍可按固定版本恢复、继续和回放。后续按已删除的 ID 启动、克隆或再次删除均返回 404。
+6. 只有画布文件对应的数据快照可列出、读取和执行。旧的可执行产物不参与查询，已有 journal 保留。缺少固定版本时只展示运行记录，不用当前图代替。
 
 ### 4.3 Run 的状态与 journal
 
@@ -395,8 +397,8 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 
 - **定时触发编辑**默认使用「面板选择」，也可切换到「Cron 表达式」。两个标签共用 `trigger.schedule.config.cron`，时区和输入独立保存。面板生成 5 段规则，固定间隔只列出能整除一小时的分钟数或整除一天的小时数。每天、周一至周五、每周多选和每月指定日期（含 `L` 月末）按配置时区执行。面板可回显对应的 5 段规则和秒为 0 的等价 6 段规则，其他表达式保留原文，用户选择新频率后才替换。
 - **触发器声明**由 `trigger.schedule`、`trigger.manual` 等画布节点派生。`definition.triggers` 保留每个触发器的 id 和配置，类型去掉 `trigger.` 前缀。这些节点只声明入口，不参与步骤执行。
-- **触发器的启动者是 host 插件**：`flowx-schedule` 扫描 definitions 的 `trigger.schedule`，用 Croner 按 `config.cron`（5 段或 6 段，支持 `timezone`）建立任务；到点调用 `ctx.workflows.start(definitionId, config.input ?? null, { trigger: { type:'schedule', definitionId, triggerId } })`。它监听 `flowx/definitions-changed`（启动时及画布 API 保存后）重建任务，旧 cron 先 stop。`trigger-webhook` 仍是 host 配置的独立入口：为每个 hook 注册一条 public POST 路由，把请求转成 `start` / `resume`。基础发行版不注册任何业务节点；`trigger-webhook` 和 `flowx-schedule` 都是可选的独立插件。
-- **自动触发开关**由 `PUT /api/workflows/:id/triggers` 接收 `{ enabled: boolean }`。SQLite 表 `disabled_workflow_triggers` 仅记录关闭的工作流 ID，默认开启。开关独立于定义版本，修改时不改写画布文件，不重排定时器。定时器每次触发先检查开关，保留已有的在途记录。运行时在写入 journal 之前拒绝已关闭工作流的新自动启动请求（`INVALID_STATE`）。触发器插件调用 `start` 需提供 `trigger` 元数据。省略该参数的直接调用、`manual`、`workflow` 和已有运行的恢复不受影响。Webhook 的 start 入口关闭时返回 409，resume 仍可用。
+- **触发器的启动者是 host 插件**。`flowx-schedule` 扫描 definitions 的 `trigger.schedule`，用 Croner 按 `config.cron`（5 段或 6 段，支持 `timezone`）建立任务。到点调用 `ctx.workflows.start(definitionId, config.input ?? null, { trigger: { type:'schedule', definitionId, triggerId } })`。启动以及保存、克隆、删除工作流后都会发出 `flowx/definitions-changed`。调度插件先停止旧定时器再重建任务，保留仍存在的任务的在途记录。`trigger-webhook` 为 host 配置的每个 hook 注册一条 public POST 路由，把请求转成 `start` / `resume`。`trigger-webhook` 和 `flowx-schedule` 都是可选的独立插件。
+- **自动触发开关**由 `PUT /api/workflows/:id/triggers` 接收 `{ enabled: boolean }`。SQLite 表 `disabled_workflow_triggers` 仅记录关闭的工作流 ID。含非手动触发节点的克隆副本默认关闭，其余默认开启。开关独立于定义版本，修改时不改写画布文件，不重排定时器。定时器每次触发先检查开关，保留已有的在途记录。运行时在写入 journal 之前拒绝已关闭工作流的新自动启动请求（`INVALID_STATE`）。触发器插件调用 `start` 需提供 `trigger` 元数据。省略该参数的直接调用、`manual`、`workflow` 和已有运行的恢复不受影响。Webhook 的 start 入口关闭时返回 409，resume 仍可用。
 - **手动执行和子流程调用跳过触发器**：UI 的“手动运行”和 `POST /api/runs` 直接走 `ctx.workflows.start(..., { trigger: { type:'manual', source:'http' } })`，不会调用任何触发器插件，也不会执行画布里的 `trigger.*` 节点。`workflow.call` 节点同样直接 `start` 子工作流，记录 `trigger: { type:'workflow', parentRunId, parentCallIndex, node:'workflow.call', definitionId }`；子工作流自己声明的 schedule/webhook 触发器不会被激活。正常自动运行则是由触发器插件带着自己的 `trigger` 元数据调用 `start`。
 - `run/created.trigger` 记录来源；`RunView.trigger` 原样暴露（run 快照列表/详情/UI 都能看到本次是 manual、schedule、webhook 还是 workflow 调用）。
 - **`workflow.call` 子流程节点**（`flowx-workflow-call` 插件，node 类型 `workflow.call`）：输入 `{ definitionId, input? }`，同步等待并返回 `{ runId, status:'completed', output }`。子 run id 由父 run 的 `idempotencyKey`（`<runId>:<callIndex>`）sha256 派生为 `sub-<hash>`，因此节点 effect 是 `idempotent`：父 run 崩溃恢复自动重试同一 callIndex 时，节点先找到并复用已存在的子 run，不会重复创建。子 run `failed` → 父节点抛 `SUBFLOW_FAILED`；子 run `cancelled` → `SUBFLOW_CANCELLED`；`interrupted` → `SUBFLOW_INTERRUPTED`。父 run 被取消时节点会取消还在等待/运行的子 run。子 run 等待人工确认时父 run 保持 `running`（占用该在途 call），等待子 run 被 `resume` 后继续。`StartOptions.runId` 为这种确定性 id 提供入口，已存在同 id 的 run 时 `start` 报 `RUN_ALREADY_EXISTS`。
@@ -409,7 +411,7 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 1. 宿主启动后，`flowx-client-modules` 收集已启用插件的 `client` 入口，生成启动清单（插件 name、带 `?rev=` 的入口 URL、revision）和 SSE 地址 `/flowx/client-events`。客户端依赖就是模块导出的 `inject` 声明的服务，没有单独的依赖/预加载字段。
 2. `GET /` 返回**固定 HTML 壳**（挂载点 + script 标签 + import map + `window.__FLOWX_BOOT__ = {...清单...}`），不渲染任何业务内容——没有 SSR，也没有 hydration。import map 把 `react` / `react-dom` / `react-dom/client` / JSX runtime 映射到 `/flowx/vendor/react.js`（同一份 React 实例）。
 3. 浏览器（或 Tauri 的 WebView，加载同一地址）加载 client kernel（插件加载、service/inject、effect、slots、事件、按 revision 热重载），再加载清单里的客户端插件 module，随后订阅 `/flowx/client-events`。
-4. 各客户端插件 `apply(clientCtx)`：向 slots 注册视图；需要数据时 fetch host 的 JSON API（runtime 等 host 插件提供 run 快照、waits、resume 等接口）。`ctx.slots.register(slot, view)` 是 effect：注册归属当前插件 fiber，卸载时撤销；slot 名和 props 契约由定义它的 UI shell 拥有，注册不存在的 slot 会报错。视图函数可返回 DOM Node、字符串、数组或 `{ node, dispose }`，切换页面或插件卸载时会调用 `dispose`（React root 用它在卸载时 `unmount()`）。第一方 `ui-workbench` 是深色节点画布编辑器：从 `GET /api/workflows` 读 `graph`，从 `GET /api/nodes` 读节点/触发器元数据（含 `builtin`、`plugin` 来源，`description`、`help`）和配置 schema；节点面板、节点卡片、属性面板都显示 `[built-in]`/`[plugin]` 与插件名；节点卡片按输出端口渲染（普通节点一个，`flow.if` 是/否，`flow.loop` / `flow.foreach` 循环体/完成），支持拖动节点和合并连线。所有交互遵守[画板连线规则](canvas-connections.md)。空闲出口旁常显「＋」。悬停连线或其出口时，「＋」显示在曲线中点，随节点位置和画板变换同步更新。点击「＋」和从出口拖到空白处松手共用步骤选择器。空闲出口追加步骤，已连接出口插入步骤并接回原下游，取消不改草稿。插入条件时两路均接回原下游，循环和迭代通过完成出口接回，循环体仍需配置。多个触发器的共同首步骤保持一致。节点列表和设置面板按需打开，关闭后画板恢复全宽。每个出口至多一条线，同一入口可以汇入多条线。编辑时独立节点也可主动连线，连线只能从输出端口拖向其他节点的输入端口。拖动开始时点亮所有可用入口，在 18 px 屏幕距离内吸附到入口圆心，松手时重新检测端口。改接只替换同一出口的目标，取消时保留原线，双击线段删除。编辑态预览和成线按输出端口使用同色，悬停或选中线段只高亮端口。未连接端口显示黄色，连接后两端缩小，悬停时放大并保持空心。卡片按节点或触发器 schema 的 required 列表即时提示缺失字段；右侧属性面板只放标题和字段表单，长说明统一收进标题旁的 `?` 弹出层（触发器、内建节点、第三方节点同一套样式与交互）；未知/对象/数组和并集字段既接受 JSON 也接受整串 `{{node.path}}` 模板（`flow.loop.count` 因此既能填数字也能填变量）；保存时 `PUT /api/workflows/:id/graph`（服务端校验并写入画布文件、登记版本、重排定时器），执行历史面板通过 `POST /api/runs`、`GET /api/runs` 和 SSE 刷新，手动运行跳过触发器。运行历史复用同一画布：通过 `GET /api/runs/:runId` 取 `{ run, events, workflow }`，其中 `workflow` 按 run 固定 revision 取快照；按 `step/*` 事件（含可选的 `graph.nodeId` / `graph.loops`）还原节点状态、实际输入输出、循环轮次和上一步上下文。进入默认全览，底部播放条按 journal 顺序播放 / 暂停 / 上一步 / 下一步 / 调速；回放或选中步骤时，用图拓扑、目标步骤的循环帧和已记录的 `flow.if` 结果重建相邻步骤实际经过的边（例如循环体 `hello → repeat → hello`），叠加流动虚线、高亮路径和移动光点；若缺少画布快照或节点定位信息，时间线仍展示步骤详情，不猜测画布映射。
+4. 各客户端插件 `apply(clientCtx)`：向 slots 注册视图；需要数据时 fetch host 的 JSON API（runtime 等 host 插件提供 run 快照、waits、resume 等接口）。`ctx.slots.register(slot, view)` 是 effect：注册归属当前插件 fiber，卸载时撤销；slot 名和 props 契约由定义它的 UI shell 拥有，注册不存在的 slot 会报错。视图函数可返回 DOM Node、字符串、数组或 `{ node, dispose }`，切换页面或插件卸载时会调用 `dispose`（React root 用它在卸载时 `unmount()`）。第一方 `ui-workbench` 是深色节点画布编辑器：从 `GET /api/workflows` 读 `graph`，从 `GET /api/nodes` 读节点/触发器元数据（含 `builtin`、`plugin` 来源，`description`、`help`）和配置 schema；节点面板、节点卡片、属性面板都显示 `[built-in]`/`[plugin]` 与插件名；节点卡片按输出端口渲染（普通节点一个，`flow.if` 是/否，`flow.loop` / `flow.foreach` 循环体/完成），支持拖动节点和合并连线。所有交互遵守[画板连线规则](canvas-connections.md)。空闲出口旁常显「＋」。悬停连线或其出口时，「＋」显示在曲线中点，随节点位置和画板变换同步更新。点击「＋」和从出口拖到空白处松手共用步骤选择器。空闲出口追加步骤，已连接出口插入步骤并接回原下游，取消不改草稿。插入条件时两路均接回原下游，循环和迭代通过完成出口接回，循环体仍需配置。多个触发器的共同首步骤保持一致。节点列表和设置面板按需打开，关闭后画板恢复全宽。每个出口至多一条线，同一入口可以汇入多条线。编辑时独立节点也可主动连线，连线只能从输出端口拖向其他节点的输入端口。拖动开始时点亮所有可用入口，在 18 px 屏幕距离内吸附到入口圆心，松手时重新检测端口。改接只替换同一出口的目标，取消时保留原线，双击线段删除。编辑态预览和成线按输出端口使用同色，悬停或选中线段只高亮端口。未连接端口显示黄色，连接后两端缩小，悬停时放大并保持空心。卡片按节点或触发器 schema 的 required 列表即时提示缺失字段；右侧属性面板只放标题和字段表单，长说明统一收进标题旁的 `?` 弹出层（触发器、内建节点、第三方节点同一套样式与交互）；未知/对象/数组和并集字段既接受 JSON 也接受整串 `{{node.path}}` 模板（`flow.loop.count` 因此既能填数字也能填变量）；保存时 `PUT /api/workflows/:id/graph`（服务端校验并写入画布文件、登记版本、重排定时器），执行历史面板通过 `POST /api/runs`、`GET /api/runs` 和 SSE 刷新，手动运行跳过触发器。实时运行和执行历史复用同一画布，通过 `GET /api/runs/:runId` 取 `{ run, events, workflow }`，其中 `workflow` 按 run 固定 revision 取快照；按 `step/*` 事件（含可选的 `graph.nodeId` / `graph.loops`）还原节点状态、实际输入输出、循环轮次和上一步上下文。打开已结束的记录时默认显示全览，底部播放条按 journal 顺序播放 / 暂停 / 上一步 / 下一步 / 调速；回放或选中步骤时，用图拓扑、目标步骤的循环帧和已记录的 `flow.if` 结果重建相邻步骤实际经过的边（例如循环体 `hello → repeat → hello`），叠加流动虚线、高亮路径和移动光点；若缺少画布快照或节点定位信息，时间线仍展示步骤详情，不猜测画布映射。
 5. UI shell（首方 view plugin）定义布局、左侧导航与 slots（`main` 工作流页、`plugins` 插件页，其它 slot 可按需扩展），其它 view plugin 把视图放进 slot；`ui-shell` 提供 `shell` 客户端服务（`activeView()`、`navigate(id)`、`registerPage({ id, label, icon, order }, view)`）。`registerPage` 为调用方插件定义并注册一个归它所有的 `page:<id>` slot、添加导航项；插件卸载时一起移除（调用方需 `inject: ['slots', 'shell']`）。`ui-plugins` 注入 `shell` 后再注册 `plugins` slot，避免依赖插件加载顺序。`ui-plugins` 从 `GET /api/plugins` 展示系统 / 外部 / 数据目录插件和状态（运行中 / 待重启 / 未启用，以及「热重载」或「需重启」），通过 `POST /api/plugins/install/local`（目录选择上传或 host 路径）和 `POST /api/plugins/install/git` 安装；仅含 client 入口且启用的插件会立即热加载，其余显示 `<dataDir>/plugins` 位置与待重启提示。没有 view plugin → 空壳；没有任何视图写死在宿主里。
 6. `ui-shell` 把左侧可折叠的子导航容器作为 `main` 视图的 `navigation` 属性传入。`ui-workbench` 在这里列出画布工作流。点击「添加工作流」直接保存并打开带默认名称的工作流，自动选中顶栏名称。切换或新建工作流会立即提交待保存的画布改动，无需确认。顶栏支持就地改名，回车或失焦提交，Esc 取消。编辑页右上角提供执行历史、自动触发开关和手动运行。工作流 API 返回当前开关状态 `triggersEnabled` 和 `hasExternalTrigger`，后者根据触发器注册表中指向该工作流的 start 入口判定。存在非手动触发器或上述外部入口时显示开关。执行历史弹层列出运行记录，显示最新一次的日志和人工操作，点击记录进入回放。底部工具栏提供缩放、适应画布和添加节点。拖动空白处平移画板，拖动卡片移动节点。
 7. `PUT /api/workflows/:id/title` 接受非空 `title`，在 SQLite 的 `workflow_titles` 按工作流 ID 保存显示名称。当前定义查询优先显示该名称，指定 revision 的查询保留历史标题。改名不会改写画布文件或重排定时器。下一次保存画布时，文件写入新名称并清除覆盖记录。
@@ -419,11 +421,33 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 7. 客户端插件只管展示和把用户操作转成 host API 调用；权限和数据都在 host 的 HTTP 层。没有第二套桌面客户端代码。
 8. 客户端热重载：`flowx-client-modules` 把每个 `client` 入口及其子模块的内容 hash 作为 revision，轮询到变化或热安装 `upsert` 时通过 SSE `modules` 推送完整清单。client kernel 比较 revision，只卸载并重新 import/apply 变化的插件及依赖它的插件（它 `inject` 的服务由 affected 插件提供，或它的视图注册在 affected 插件定义的 slot 中）；无关插件保持运行。旧 context 的 effect 清理会撤销服务、slot、视图、监听和定时器；新的 import URL 带 `flowxReload` 参数避免模块缓存。替换会重置该插件的 React 状态；加载/启动失败在页面右下角显示错误条。任何有 `client` 入口的插件（包括混合插件）都会热重载其浏览器侧；`hotReloadable` / 热安装只对仅含 `client` 入口的插件为 true，host 侧插件不热重载，插件页对含 host 入口的插件显示「需重启」，安装接口返回 `restartRequired:true`。外部示例 `examples/external-plugins/flowx-nav-test` 使用 `registerPage` 和共享 React，验证导航页注册与热重载。
 
+#### 工作流列表操作
+
+工作流行右侧的「…」针对该行的 ID，打开菜单或复制 ID 时保持当前选择。无法写入剪贴板时提供手动复制窗口。克隆前等待改名和源工作流的画布保存完成，保存失败则保留草稿并提示。成功后打开副本，选中名称供改名。删除前展示名称、ID 和删除范围，确认并收到成功响应后清除对应的本页草稿。删除当前工作流会退出回放并选中相邻项，删完最后一项后显示空画布。
+
 #### 画布自动保存
 
 [工作台自动保存](../plugins/ui-workbench/client.modules/actions/autosave.js) 在节点增删、拖动结束或连线变化后立即提交图。连续输入停顿 400 ms 或字段编辑结束时合并提交。每个工作流同时最多有一个图保存请求。请求期间的改动在下一次提交中使用最新草稿，响应只更新对应工作流的定义信息，保留当前输入焦点、改名和触发开关。手动运行等待最新图保存成功。
 
-校验失败或请求失败时，顶栏显示提示，服务端继续使用上次保存成功的定义。工作台按工作流保留草稿，并用当前标签页的 `sessionStorage` 暂存失败或页面离开时未完成的编辑。重新加载时仅恢复与服务端 revision 一致的草稿。修改草稿后自动重新提交，网络恢复时重试临时请求错误。保存成功后清除暂存。
+自动保存请求带 `If-Match: *`。若其他标签页已删除该工作流，服务端返回 412，防止迟到的请求重新创建工作流。主动新建工作流时不带这个请求头。
+
+空画布、缺少唯一入口、存在不可达步骤或循环缺少 `body` 时，仍写入画布文件并登记版本。加载时由 SDK 推导 `incompleteReason`，该字段不写入文件。运行时在创建 journal 记录前拒绝启动这类版本（`INVALID_GRAPH`），定时插件跳过这些版本。补齐连线后按原设置恢复定时任务，编辑期间保留在途运行的防重入记录。已有运行继续使用固定版本。
+
+只有保存请求失败时顶栏才提示失败。工作台用 `sessionStorage` 暂存请求失败或离开页面时尚未提交完成的编辑，保存成功后清除。重新加载时只恢复与服务端 revision 一致的内容，旧版因 `INVALID_GRAPH` 暂存的画布会重新提交。网络恢复时重试临时请求错误。
+
+#### 执行历史查询
+
+编辑页的「执行历史 → 查看全部」与运行画布顶栏的「切换运行」共用[历史查询弹窗](../plugins/ui-workbench/client.modules/views/history/run-picker.js)。每页 10 条，状态、触发方式和运行 ID 片段可以组合筛选。改变筛选条件会回到首页。弹窗只采用最后一次查询的响应，实时刷新和回放不会重建弹窗。选中记录后保留查询条件和页码，返回编辑时清除。
+
+`GET /api/runs` 未传分页参数时保留完整的运行快照。传入 `page` 或 `pageSize` 时，服务端按 `definitionId`、`status`、`trigger` 和 `q`（运行 ID 子串，忽略大小写）筛选，按更新时间降序、运行 ID 升序分页，返回 `{ runs, total, page, pageSize }`。页码从 1 开始，每页默认 10 条，允许 1 到 100 条。运行摘要省略输入、输出、错误和等待详情。runtime 从 journal 折叠得到摘要，仅复用终态记录的摘要。
+
+工作台轮询用 `overview=1&page=1&pageSize=5` 获取最近更新的 5 条记录，并通过 `activeRuns` 取得当前工作流所有运行中、等待中的记录。在途记录即使排在后续页面，也能继续跟踪和取消。最新运行的日志和选中运行的详情由 `GET /api/runs/:runId` 获取。
+
+#### 实时运行画布
+
+手动运行拿到 `POST /api/runs` 返回的 `runId` 后直接跟踪该次执行。进入工作流或收到更新时，编辑页优先打开最近更新的 `running` 记录，其次是 `waiting`。输入、拖动或选择步骤期间暂缓自动切换。已打开的执行按 ID 跟踪，其他运行的更新不会切换当前视图。
+
+实时视图使用运行版本的只读图和步骤时间线。全览高亮最新步骤及其流向，选中具体步骤后仍展示新产生的节点状态。实时画布按最新调用的 `callIndex` 跟随 `graph.nodeId`。节点挂载并完成初始适配后，按屏幕坐标检查卡片与画布、缩放工具栏的相对位置。仅在卡片被裁切或遮挡时平移，保留缩放和侧栏选择。顶栏取消调用 `POST /api/runs/:runId/cancel`，概览里的应答调用 `POST /api/waits/:waitId/resume`。实时画布收到当前运行的 `completed`、`failed` 或 `cancelled` 详情时自动返回编辑并提示结果，首次请求就已结束的短任务也遵循此规则。主动打开已结束的记录时保留回放画布。返回编辑时恢复视口并记住当时在途的运行，避免轮询打断编辑。切换工作流时清除此记录。
 
 #### 工作台视图分层
 

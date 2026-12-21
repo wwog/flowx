@@ -1,9 +1,15 @@
-import { renderTriggerSwitch } from '../views/topbar.js'
+import { activeRun, isLiveRun, RECENT_RUNS } from '../model/history.js'
+import { openHistory, refreshHistoryDetail } from './history.js'
+import { renderTriggerSwitch, updateActiveRun } from '../views/topbar.js'
 import { updateWorkflowStatuses } from '../views/workflow-tree.js'
-import { refreshHistoryDetail } from './history-data.js'
 import { apiRequest } from '../api.js'
-import { renderEditor, replaceRunPanel } from '../views/editor.js'
+import { replaceRunPanel } from '../views/editor.js'
 import { refreshEditorNodeContext } from '../views/run-context.js'
+
+function runChanged(run, previous) {
+  return run?.runId !== previous?.runId || run?.status !== previous?.status ||
+    run?.updatedAt !== previous?.updatedAt || run?.callCount !== previous?.callCount
+}
 
 export async function refreshRuns(app, options = {}) {
   const { state } = app
@@ -16,8 +22,8 @@ export async function refreshRuns(app, options = {}) {
   if (!workflowId) return
   app.refreshRunsInFlight = true
   try {
-    const body = await apiRequest(`/runs?definitionId=${encodeURIComponent(workflowId)}&overview=1`)
-    if (state.selectedWorkflowId !== workflowId) return
+    const body = await apiRequest(`/runs?definitionId=${encodeURIComponent(workflowId)}&overview=1&page=1&pageSize=${RECENT_RUNS}`)
+    if (!app.rootEl || state.selectedWorkflowId !== workflowId) return
     if (body.overview) {
       state.overview = new Map(body.overview.map((item) => [item.id, item]))
       for (const item of state.workflows) {
@@ -33,30 +39,53 @@ export async function refreshRuns(app, options = {}) {
       }
       updateWorkflowStatuses(app)
     }
-    const runs = (body.runs || []).slice().sort((left, right) => {
-      const l = String(left.updatedAt || left.createdAt || '')
-      const r = String(right.updatedAt || right.createdAt || '')
-      if (l !== r) return r.localeCompare(l)
-      return String(left.runId).localeCompare(String(right.runId))
-    })
-    const previousRunListSignature = state.runs
-      .map((item) => `${item.runId}:${item.status}:${item.updatedAt || ''}`)
-      .join('|')
+    const runs = body.runs || []
+    const recent = new Set(runs.map((run) => run.runId))
+    for (const run of body.activeRuns || []) {
+      if (!recent.has(run.runId)) runs.push(run)
+    }
+    const runListChanged = runs.length !== state.runs.length ||
+      runs.some((run, index) => runChanged(run, state.runs[index]))
     state.runs = runs
-    const runListChanged =
-      runs
-        .map((item) => `${item.runId}:${item.status}:${item.updatedAt || ''}`)
-        .join('|') !== previousRunListSignature
     const latest = runs[0] || null
-    const previousSignature = state.latestRun
-      ? `${state.latestRun.runId}:${state.latestRun.status}:${state.latestRun.updatedAt || ''}`
-      : ''
-    const nextSignature = latest ? `${latest.runId}:${latest.status}:${latest.updatedAt || ''}` : ''
-    state.latestRun = latest
+    const latestChanged = runChanged(latest, state.latestRun)
+    if (latestChanged) state.latestRun = latest
+    // Keep an explicitly selected run pinned, including when a different
+    // run of this workflow is updated more recently.
+    const hist = state.history
+    let viewedDetail
+    if (!hist.open) {
+      const active = activeRun(runs.filter((run) => !state.dismissedRunIds.has(run.runId)))
+      if (active && !state.busy && !app.dragState && !app.connectState &&
+          !app.rootEl.querySelector('dialog[open], input:focus, textarea:focus, select:focus, [data-sidebar] .invalid')) {
+        viewedDetail = await openHistory(app, active.runId, { live: true })
+      } else if (runListChanged) {
+        updateActiveRun(app)
+      }
+    } else {
+      const listed = runs.find((item) => item.runId === hist.runId)
+      const current = hist.run
+      const changed = listed
+        ? runChanged(listed, current)
+        : isLiveRun(current) || current?.status === 'interrupted'
+      if (!hist.loading && (changed || options.forceDetail)) {
+        viewedDetail = await refreshHistoryDetail(app)
+      }
+    }
+    if (!app.rootEl || state.selectedWorkflowId !== workflowId) return
+    // Closing a finished live view already refreshed the editor with this response.
+    if (!hist.open && latest && viewedDetail?.run.runId === latest.runId) return
+    if (latest && hist.run?.runId === latest.runId) {
+      state.latestRun = hist.run
+      state.latestEvents = hist.events
+      state.latestEventsRunId = hist.runId
+      return
+    }
     if (latest) {
-      if (previousSignature !== nextSignature || state.latestEventsRunId !== latest.runId || options.forceDetail) {
+      if (latestChanged || state.latestEventsRunId !== latest.runId || options.forceDetail) {
         const detail = await apiRequest(`/runs/${encodeURIComponent(latest.runId)}`)
-        if (state.selectedWorkflowId !== workflowId) return
+        if (!app.rootEl || state.selectedWorkflowId !== workflowId) return
+        state.latestRun = detail.run
         state.latestEvents = detail.events || []
         state.latestEventsRunId = latest.runId
       }
@@ -70,17 +99,7 @@ export async function refreshRuns(app, options = {}) {
     if (!options.silent) replaceRunPanel(app)
     else if (options.preservePanel !== false && (runListChanged || signature !== state.lastRunPanelSignature)) replaceRunPanel(app)
     state.lastRunPanelSignature = signature
-    if (state.history.open && state.history.runId) {
-      const listed = runs.find((item) => item.runId === state.history.runId)
-      const current = state.history.run
-      if (listed && (!current || listed.status !== current.status || listed.updatedAt !== current.updatedAt)) {
-        void refreshHistoryDetail(app)
-      } else if (runListChanged) {
-        renderEditor(app)
-      }
-    } else if (!state.history.open) {
-      refreshEditorNodeContext(app)
-    }
+    if (!state.history.open) refreshEditorNodeContext(app)
   } catch {
     // A transient polling failure should not disturb editing; the next tick
     // or SSE event retries. Initial load errors are handled by loadAll(app).

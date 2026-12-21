@@ -52,7 +52,7 @@ export function historyClearSelection(app) {
   stopHistoryPlayback(app)
   state.history.selectedNodeId = null
   state.history.currentStepIndex = null
-  state.history.flow = null
+  syncHistoryFlow(state)
   renderEditor(app)
 }
 

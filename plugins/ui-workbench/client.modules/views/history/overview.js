@@ -3,6 +3,7 @@ import {
   historyLoopLabel,
   historyStepOutcomeText,
   historyStepRevealed,
+  isLiveRun,
   stepNodeTitle,
 } from '../../model/history.js'
 import {
@@ -14,6 +15,7 @@ import {
   shortRev,
   triggerLabel,
 } from '../../shared/format.js'
+import { renderRunWait } from '../run-panel.js'
 import { h } from '../../ui/dom.js'
 
 export function renderHistoryStepRow(state, step) {
@@ -117,23 +119,7 @@ export function renderHistoryOverviewSidebar(state) {
   children.push(historyValueBlock('输入', run.input))
   if (run.error) children.push(historyValueBlock('错误', run.error, 'fx-history-error-block'))
   if (run.output !== undefined) children.push(historyValueBlock('最终输出', run.output))
-  if (run.wait) {
-    children.push(
-      h(
-        'div',
-        { class: 'fx-run-wait' },
-        h('div', {
-          class: 'fx-run-head-title',
-          text: `等待人工应答 · ${run.wait.node || 'wait'} · call #${run.wait.callIndex ?? ''}`,
-        }),
-        h('pre', { class: 'fx-run-output', text: pretty(run.wait.payload) }),
-        h('div', {
-          class: 'fx-history-note',
-          text: '这是等待中的 payload。提交应答可回到编辑画布打开「执行历史」，或调用 /api/waits/:id/resume。',
-        }),
-      ),
-    )
-  }
+  if (run.wait) children.push(renderRunWait(state, run.wait))
   if (hist.error) children.push(h('div', { class: 'fx-history-note fx-danger-text', text: hist.error }))
   children.push(
     h(
@@ -159,7 +145,7 @@ export function renderHistoryOverviewSidebar(state) {
     )
   }
   children.push(renderHistoryTimeline(state))
-  children.push(
+  if (!isLiveRun(run)) children.push(
     h('div', {
       class: 'fx-history-legend',
       text: '点击画布节点或任意步骤查看详情；「播放」会从第 1 步开始，按 journal 顺序在画布上重演这次运行。',
@@ -177,7 +163,9 @@ export function renderHistoryOverviewSidebar(state) {
       ),
       h('div', {
         class: 'fx-side-hint',
-        text: '在画布上复用工作流视图回看这次运行：每个节点显示实际输入/输出，选中节点可查看步骤详情和上一步上下文。',
+        text: isLiveRun(run)
+          ? '画布和时间线随运行进度更新。点击节点或步骤查看输入、输出和上一步上下文。'
+          : '点击节点或步骤查看实际输入、输出和上一步上下文。',
       }),
     ),
     h('div', { class: 'fx-side-scroll fx-history-scroll' }, children),

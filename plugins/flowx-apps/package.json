@@ -1,0 +1,9 @@
+{
+  "name": "@flowx/plugin-apps",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@flowx/apps": "workspace:*"
+  }
+}

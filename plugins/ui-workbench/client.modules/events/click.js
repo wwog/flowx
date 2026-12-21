@@ -1,6 +1,5 @@
 import { addNode, deleteEdge, deleteSelectedNode, openNextStep } from '../actions/graph.js'
-import { closeHistory, openHistory } from '../actions/history.js'
-import { refreshHistoryDetail } from '../actions/history-data.js'
+import { closeHistory, openHistory, refreshHistoryDetail } from '../actions/history.js'
 import {
   historyClearSelection,
   historyNext,
@@ -13,10 +12,13 @@ import {
 import { refreshRuns } from '../actions/runs.js'
 import { clearSelection } from '../actions/selection.js'
 import {
-  cancelLatestRun,
+  cancelRun,
+  cloneWorkflow,
+  copyWorkflowId,
   createNewWorkflow,
+  deleteWorkflow,
   loadAll,
-  resumeLatestWait,
+  resumeWait,
   retryLatestRun,
   runWorkflow,
   selectWorkflow,
@@ -26,7 +28,9 @@ import { edgePortAnchor, updateSelectionClasses } from '../canvas/edges.js'
 import { fitView, worldEl, zoomBy } from '../canvas/viewport.js'
 import { effectiveEdgePort, selectedEdge } from '../model/graph.js'
 import { replaceRunPanel } from '../views/editor.js'
+import { showRunPicker } from '../views/history/run-picker.js'
 import { renderSidebarOnly } from '../views/inspector.js'
+import { closeWorkflowMenu, toggleWorkflowMenu } from '../views/workflow-tree.js'
 
 export async function onClick(app, event) {
   const { state } = app
@@ -35,8 +39,21 @@ export async function onClick(app, event) {
   const actionEl = target.closest('[data-action]')
   if (!(actionEl instanceof HTMLElement)) return
   const action = actionEl.dataset.action
-  if (action === 'open-history') {
-    void openHistory(app, actionEl.dataset.runId || null)
+  if (action === 'workflow-menu') {
+    event.stopPropagation() // Keep the compact navigation open until an action is chosen.
+    return toggleWorkflowMenu(app, actionEl)
+  }
+  if (actionEl.closest('.fx-workflow-menu')) closeWorkflowMenu(app, true)
+  if (action === 'browse-runs') {
+    if (state.runPanelOpen) {
+      state.runPanelOpen = false
+      replaceRunPanel(app)
+    }
+    showRunPicker(app, (runId) => {
+      if (runId !== state.history.runId) void openHistory(app, runId)
+    })
+  } else if (action === 'open-history') {
+    void openHistory(app, actionEl.dataset.runId || null, { live: !!actionEl.closest('[data-active-run]') })
   } else if (action === 'close-history') {
     closeHistory(app)
   } else if (action === 'refresh-history') {
@@ -63,6 +80,12 @@ export async function onClick(app, event) {
     await selectWorkflow(app, actionEl.dataset.workflowId)
   } else if (action === 'new-workflow') {
     void createNewWorkflow(app)
+  } else if (action === 'copy-workflow-id') {
+    await copyWorkflowId(app, actionEl.dataset.id)
+  } else if (action === 'clone-workflow') {
+    await cloneWorkflow(app, actionEl.dataset.id)
+  } else if (action === 'delete-workflow') {
+    await deleteWorkflow(app, actionEl.dataset.id)
   } else if (action === 'next-step') {
     const card = actionEl.closest('.fx-node')
     if (!(card instanceof HTMLElement)) return
@@ -113,11 +136,11 @@ export async function onClick(app, event) {
   } else if (action === 'refresh-runs') {
     await refreshRuns(app, { forceDetail: true })
   } else if (action === 'cancel-run') {
-    await cancelLatestRun(app)
+    await cancelRun(app, actionEl.dataset.runId)
   } else if (action === 'retry-run') {
     await retryLatestRun(app)
   } else if (action === 'resume-wait') {
-    await resumeLatestWait(app)
+    await resumeWait(app, actionEl.dataset.waitId)
   } else if (action === 'delete-node') {
     deleteSelectedNode(app)
   } else if (action === 'delete-edge') {

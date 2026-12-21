@@ -1,4 +1,5 @@
 import { activeGraph } from '../model/graph.js'
+import { isLiveRun } from '../model/history.js'
 
 export function canvasEl(app) {
   return app.rootEl ? app.rootEl.querySelector('[data-canvas]') : null
@@ -8,10 +9,12 @@ export function worldEl(app) {
   return app.rootEl ? app.rootEl.querySelector('[data-world]') : null
 }
 
-export function applyTransform(app) {
+export function applyTransform(app, animate = false) {
   const { state } = app
   const world = worldEl(app)
   if (world) {
+    world.style.transition = animate && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      ? 'transform 220ms ease-out' : ''
     world.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`
     world.style.setProperty('--port-scale', String(clamp(1 / state.zoom, 1, 2)))
   }
@@ -54,6 +57,39 @@ export function revealSelectedNode(app) {
     state.panX -= right - canvas.clientWidth
     applyTransform(app)
   }
+}
+
+export function followLiveStep(app) {
+  const { state } = app
+  const hist = state.history
+  if (!hist.open || !isLiveRun(hist.run) || app.dragState) return
+  // The inspector can point to a previous step. Follow the actual call,
+  // including another iteration of the same node, only once per call.
+  const step = hist.steps.at(-1)
+  if (!step?.graphNodeId || hist.followedCallIndex === step.callIndex) return
+  const canvas = canvasEl(app)
+  if (!canvas) return
+  const card = [...canvas.querySelectorAll('[data-history-node]')]
+    .find((node) => node.dataset.nodeId === step.graphNodeId)
+  if (!card) return
+
+  const view = canvas.getBoundingClientRect()
+  const rect = card.getBoundingClientRect()
+  if (!view.width || !view.height || !rect.width || !rect.height) return
+  const animate = hist.followedCallIndex !== null
+  hist.followedCallIndex = step.callIndex
+  const toolbar = app.rootEl.querySelector('.fx-zoom-bar')?.getBoundingClientRect()
+  const covered = toolbar && rect.left < toolbar.right && rect.right > toolbar.left &&
+    rect.bottom > toolbar.top && rect.top < toolbar.bottom
+  if (!covered && rect.left >= view.left && rect.right <= view.right &&
+      rect.top >= view.top && rect.bottom <= view.bottom) return
+
+  // Both rectangles already include zoom. Pan in screen pixels and keep
+  // the destination above the floating toolbar.
+  const bottom = toolbar?.height ? toolbar.top : view.bottom
+  state.panX += view.left + (view.width - rect.width) / 2 - rect.left
+  state.panY += (view.top + bottom - rect.height) / 2 - rect.top
+  applyTransform(app, animate)
 }
 
 export function fitView(app) {

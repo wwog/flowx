@@ -1,0 +1,6 @@
+{
+  "name": "flowx-app-jira",
+  "version": "0.1.0",
+  "description": "Jira Cloud 授权连接",
+  "entry": "./src/index.ts"
+}

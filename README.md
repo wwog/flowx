@@ -8,22 +8,36 @@ flowx 是一个可插拔的画布工作流平台。用户在画布上连接节�
 
 ![flowx 深色节点画布工作台：成都天气播报工作流，节点面板默认收起](docs/screenshots/flow-editor.png)
 
-手动运行后（输出、步骤日志和定时/手动触发器来源）：[flow-editor-run.png](docs/screenshots/flow-editor-run.png)。
+执行历史面板（输出、步骤日志和定时/手动触发器来源）：[flow-editor-run.png](docs/screenshots/flow-editor-run.png)。
 
-系统内置 `bash` / `flow.if` / `flow.loop` 节点示例（**Bash · 条件 · 循环**）：[flow-editor-official.png](docs/screenshots/flow-editor-official.png)，手动运行后：[flow-editor-official-run.png](docs/screenshots/flow-editor-official-run.png)。
+系统内置 `bash` / `flow.if` / `flow.loop` 节点示例（**Bash · 条件 · 循环**）：[flow-editor-official.png](docs/screenshots/flow-editor-official.png)，执行记录见 [flow-editor-official-run.png](docs/screenshots/flow-editor-official-run.png)。
 节点属性面板的说明统一收在标题旁的 `?` 弹出层：[flow-editor-help.png](docs/screenshots/flow-editor-help.png)。
 
 点击左侧 **添加工作流** 直接创建并打开一个可运行的画布工作流，默认选中顶栏名称。点击任意工作流的顶栏名称也能改名。回车或移开焦点保存，Esc 取消。改名保留工作流 ID 和历史记录。
 
 左侧 **工作流** 可以展开或收起。每一项显示手动、已启用或已停用，以及当前的运行中或等待中状态。已启用的定时任务显示下一次预计运行时间，按浏览器本地时间展示。
 
+点击工作流名称右侧的 **…** 可以直接操作这一项。
+
+- **复制工作流 ID** 将稳定 ID 写入剪贴板，方便填写 `workflow.call` 的 `definitionId`。浏览器无法写入剪贴板时，可在弹窗中手动复制。
+- **克隆工作流** 等待该工作流保存成功，复制说明、节点配置、位置和连线，用新 ID 创建并打开副本。副本可以立即改名，执行历史独立。含自动触发节点的副本默认关闭自动触发，确认配置后可在右上角开启。
+- **删除工作流** 经确认后删除画布文件并清除未提交的改动，停止后续定时触发。已启动的运行仍按原版本执行，历史可通过运行 API 查询。引用该 ID 的其他工作流和 Webhook 配置需要另行调整。
+
 拖动画布空白处可平移画布，拖动卡片可移动节点。底部工具栏提供缩放、适应画布和添加节点。
 
-画布会**自动保存**。增删节点、拖动节点松手、连线或改接后立即保存，连续输入会在停顿或结束编辑时一起保存。切换或新建工作流无需确认。连线尚未完成或保存失败时，顶栏会提示，草稿保留在当前标签页。修正后会自动保存。手动运行会等待保存成功，自动触发使用服务端最近一次保存成功的版本。
+画布会**实时保存到工作流文件**。增删节点、拖动节点松手、连接、改接或删除连线后立即保存，连续输入在停顿或结束编辑时一起保存。空画布、独立节点和还没接上循环体的循环也能保存，换标签页打开或重启后都能继续编辑。
 
-有非手动触发器的工作流在右上角显示自动触发开关，默认开启。关闭后，定时任务和 Webhook 等自动入口不再启动新运行。手动运行、子流程调用和已启动的任务不受影响。开关即时生效，重启后保留。
+手动运行会等待保存完成。画布缺少步骤、无法确定入口、有不可达步骤或缺少循环体时，不能启动新运行，定时触发暂停。补齐后按原开关设置恢复，已启动的运行继续使用原版本。
 
-右上角的 **执行历史** 列出当前工作流的运行记录，并显示最新一次的输出、日志和可用操作。点击记录进入只读画布，默认显示全览。节点上标出状态、执行次数、实际输入/输出和循环轮次，右侧是这次运行的步骤时间线；选中节点或步骤可以查看模板解析后的输入、输出 / 错误 / 等待 payload、尝试记录和上一步上下文。底部播放条支持从第 1 步开始按 journal 顺序播放、暂停、上一步 / 下一步、调速和回到全览；回放或选中步骤时，会沿该步骤实际经过的边（包括循环体回到循环节点的回边）播放数据流动画——高亮路线、流动虚线和移动光点；画布显示的是该 run 固定 revision 的图快照，不是当前编辑中的图。
+有非手动触发器的工作流在右上角显示自动触发开关。除上述克隆副本外，默认开启。关闭后，定时任务和 Webhook 等自动入口不再启动新运行。手动运行、子流程调用和已启动的任务不受影响。开关即时生效，重启后保留。
+
+点击 **手动运行** 会直接打开本次运行的画布。选择正在运行或等待应答的工作流，或当前工作流被自动触发时，也会进入 **实时运行**。画布会高亮当前步骤，右侧时间线随执行更新。新步骤的节点超出视野或被缩放工具栏挡住时，画布会自动平移到该节点，保持当前缩放比例。顶栏的 **取消运行** 只停止当前查看的这次执行。等待人工确认时，可在运行概览里直接提交应答。
+
+运行完成、失败或取消后，工作台会自动返回编辑画布，恢复原来的缩放和位置，并短暂提示结果。要查看输出或回放步骤，可打开 **执行历史**。运行期间也可以点 **返回编辑** 继续修改工作流，任务会在后台继续执行。编辑页顶栏可再次 **查看运行** 或 **取消运行**。
+
+右上角的 **执行历史** 列出当前工作流最近更新的 5 条记录，并显示最新一次的输出、日志和可用操作。点击 **查看全部**，或在实时运行和回放页点击 **切换运行**，可打开历史查询弹窗。每页显示 10 条，支持翻页和输入页码跳转。可以组合筛选运行状态、触发方式，也可以输入运行 ID 的一部分搜索。点击一条记录即可查看，按 Esc 关闭弹窗会保留当前运行。
+
+点击记录进入只读画布，默认显示全览。节点上标出状态、执行次数、实际输入/输出和循环轮次，右侧是这次运行的步骤时间线。选中节点或步骤可以查看模板解析后的输入、输出 / 错误 / 等待 payload、尝试记录和上一步上下文。底部播放条支持从第 1 步开始按 journal 顺序播放、暂停、上一步 / 下一步、调速和回到全览。回放或选中步骤时，会沿该步骤实际经过的边（包括循环体回到循环节点的回边）播放数据流动画。画布显示该次运行固定版本的图快照。
 
 运行历史全览：[flow-editor-history.png](docs/screenshots/flow-editor-history.png)；选中步骤后的上下文详情：[flow-editor-history-step.png](docs/screenshots/flow-editor-history-step.png)。
 
@@ -50,9 +64,9 @@ http://127.0.0.1:8787/?flowx_token=...
 
 1. `pnpm install && pnpm flowx`，打开终端打印的带 `flowx_token` 的 URL（默认 `http://127.0.0.1:8787/?flowx_token=...`）。
 2. 在左侧工作流列表选择 **成都天气播报**。画布上的定时触发器连接到获取成都天气的步骤，途中可以插入延迟节点；右侧面板默认收起。点击「添加节点」打开列表，点击节点打开设置，点画板空白处或按 Esc 收起。空闲出口旁的 **＋** 用于追加步骤。悬停连线或对应出口时，**＋** 显示在连线中点，点击可在两节点间插入一步并自动接回原下游。从出口拖到空白处松手也可追加或插入。即使节点尚未接入流程，也可以从右侧出口拖线。可用入口圆点会亮起，靠近后吸附，松手完成连接。拖动已连接的出口可改接，双击线段删除连线。空闲端口为黄色，连接后两端圆点缩小，悬停时放大。未填的必填项会在节点卡片上标红。详见[画板连线规则](docs/canvas-connections.md)。落在卡片主体或其他出口上不会连线。普通节点最多一条出边；条件判断有「是/否」两个输出端口，迭代和循环有「循环体/完成」两个输出端口；多条线可以汇合到同一个节点。所有步骤都必须能从入口到达，否则保存返回 `INVALID_GRAPH`。节点面板、画布节点卡片和属性面板都会标出 `[built-in]`（或第三方节点的 `[plugin]`）以及提供节点的插件名，例如天气工作流里的 `bash` 节点来自 `flowx-node-bash`。节点说明不堆在属性面板里，点标题旁的 `?` 查看。
-3. 点 **手动运行**：系统节点 `bash` 会执行 `curl` 请求 `wttr.in`；执行历史面板显示 bash 结果 `{ command, exitCode, signal, stdout, stderr, ok, durationMs }`，`stdout` 是一行天气文本（例如 `Chengdu: 🌦️  +5°C`）。手动运行记录的 `trigger.type` 是 `manual`，**跳过 `trigger.schedule` 节点**。
+3. 点 **手动运行**：系统节点 `bash` 会执行 `curl` 请求 `wttr.in`；运行结束后，从 **执行历史** 查看 bash 结果 `{ command, exitCode, signal, stdout, stderr, ok, durationMs }`，`stdout` 是一行天气文本（例如 `Chengdu: 🌦️  +5°C`）。手动运行记录的 `trigger.type` 是 `manual`，**跳过 `trigger.schedule` 节点**。
 4. 点击 **定时触发**，默认打开「面板选择」。成都天气按 Asia/Shanghai 时区每分钟执行一次。可以改为固定间隔、每天、工作日（周一至周五）、每周多选或每月指定日期（含最后一天）。选择每月 29 至 31 日时，没有该日期的月份会跳过。切换到「Cron 表达式」可直接编辑 5 段或 6 段规则，例如 `* * * * * *` 表示每秒触发。改动自动保存，单独切换标签不会改写表达式。
-5. 在左侧工作流列表选择 **Bash · 条件 · 循环**（`official-demo`）：画布上是 `手动触发 → 循环 3 次`，循环体的 `打印轮次` 会连回循环节点；循环完成后走 **检查循环次数**（`flow.if` 的「是」分支到「循环完成」，「否」分支到「次数异常」）。点手动运行，执行历史面板输出 `echo "循环完成，共 3 轮"` 的 bash 结果；步骤日志里能看到 3 次 bash、一次 flow.if 和最后的 bash。这就是系统节点 `bash` / `flow.if` / `flow.loop` 的端到端示例。运行完成后在 **执行历史** 中点击这条记录。全览里 `打印轮次` 显示 3 次执行和 3/3 轮，`次数异常` 保持“未执行”；播放时只按 journal 的顺序逐步点亮节点，选中步骤可看实际 command、输出和上一步（例如第 2 次执行的上一步是第 1 次执行）。
+5. 在左侧工作流列表选择 **Bash · 条件 · 循环**（`official-demo`）：画布上是 `手动触发 → 循环 3 次`，循环体的 `打印轮次` 会连回循环节点；循环完成后走 **检查循环次数**（`flow.if` 的「是」分支到「循环完成」，「否」分支到「次数异常」）。点手动运行，结束后打开 **执行历史** 并选择本次记录。运行概览显示 `echo "循环完成，共 3 轮"` 的 bash 结果；步骤时间线里能看到 3 次 bash、一次 flow.if 和最后的 bash。这就是系统节点 `bash` / `flow.if` / `flow.loop` 的端到端示例。运行完成后的全览里 `打印轮次` 显示 3 次执行和 3/3 轮，`次数异常` 保持“未执行”；播放时只按 journal 的顺序逐步点亮节点，选中步骤可看实际 command、输出和上一步（例如第 2 次执行的上一步是第 1 次执行）。
 6. 左侧导航点 **插件**：可以看到系统插件（`pluginDirs`）、外部插件（`externalPluginDirs`，来源标为「外部」）和数据目录插件（`<dataDir>/plugins`，来源标为「数据目录」）及其运行中 / 待重启 / 未启用状态，以及每个插件是「热重载」还是「需重启」。可以从 **本地文件夹**（浏览器目录选择，或 host 本机路径）或 **Git 仓库** 安装：安装会校验 `plugin.json` 及入口文件，复制到数据目录下的 `plugins/<name>`。只有 `client` 入口的视图插件在当前启用名单允许时会立即热加载（返回 `hotReloaded: true`、`restartRequired: false`），无需重启；含 host 入口或不在启用名单里的插件提示重启 `flowx` 后生效（配置了 `enabledPlugins` 时还要把插件名加入名单）。安装不会运行 `npm install` 或构建脚本。
 
    在插件卡片上点击 **停用** 或 **启用**，选择会保留到下次启动。纯客户端插件支持即时切换，含 host 入口的插件需重启 flowx。系统插件只读，未列入 `enabledPlugins` 的插件需先加入名单并重启。确认 **删除** 会永久删除数据目录里的安装副本。对 `externalPluginDirs` 中的插件，**移除** 只会从列表和加载名单中移除，保留源文件。如需恢复，停止 flowx 后从 `<dataDir>/plugin-state.json` 的 `removed` 数组移除对应名称，再启动 flowx。
@@ -111,7 +125,7 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 - 定义 revision 固定；改源文件只影响新 run；旧 revision 仍可按 id+revision 取到。
 - `flowx-definitions` 校验画布并将图数据的规范 JSON 存为不可变快照。相同内容的格式调整不改变版本。
 - **大 payload**：启用 `flowx-blobs` 时，事件的顶层字段（`input` / `output` / `payload` 等）JSON 超过 `blobThreshold` 会被存进内容寻址 blob 文件，journal 里只留 `{ "$flowxBlob": "<sha256>", "$flowxBlobBytes": <n> }` 引用。`get` / `list` / `listWaits` / `getEvents` / HTTP API 都返回还原后的值，重放同样透明；关闭该插件后没有 blob 引用写入。该 marker 形状是保留的。
-- **SSE**：`GET /api/events` 先用 `event: hello` 握手，之后每个 `flowx/run-event` 发一条精简的 `event: run-event`（runId、seq、type、ts、callIndex、node）；连接有 15s 心跳，不保存 Last-Event-ID 回放，重连后客户端自己拉快照。工作台已用 EventSource，并保留 1.5s 轮询兜底。
+- **SSE**：`GET /api/events` 先用 `event: hello` 握手，之后每个 `flowx/run-event` 发一条精简的 `event: run-event`（runId、seq、type、ts、callIndex、node）；连接有 15s 心跳，不保存 Last-Event-ID 回放，重连后客户端自己拉快照。工作台已用 EventSource，并保留 2s 轮询兜底。
 - **触发器**：`flowx-triggers` 提供描述注册表；`trigger-webhook` 按配置注册可选的 public webhook 路由（`secret` / `secretEnv` 校验，`x-flowx-secret` 请求头或 `flowx_secret` 查询参数），只调用 `ctx.workflows.start` / `resume`，不实现外部事件去重。
 - **图形工作流与触发器语义**：`defineGraphWorkflow` 校验图并提取触发器；`trigger.*` 节点只声明入口，不进入步骤链。`flow.if` 按配置的 `left/operator/right` 计算 `{ result: boolean }` 并走 `true`/`false` 边；`flow.loop` 只负责**按次数循环**：`count` 可填数字或 `{{node.path}}` 变量模板（解析后为非负整数，默认 1），重复 `body` 边后再走 `done`；`flow.foreach` 只负责**数组迭代**：`items` 可填 JSON 数组或 `{{node.path}}` 模板，对每个元素执行一次 `body` 边，再走 `done`。两者的 body 路径最后都要连回本节点，body 内可用 `{{loop.index}}` / `{{loop.results}}`（迭代另有 `{{loop.item}}`），完成后可用 `{{循环节点id.count}}`、`{{循环节点id.results}}`。`flowx-schedule` 按 `trigger.schedule.config.cron` 定时 `start`；手动 `POST /api/runs` 记录 `trigger.type = "manual"`、`workflow.call` 子流程记录 `trigger.type = "workflow"`，两者都不经过触发器。运行事件里带 `trigger`，`RunView` 也暴露 `trigger`。`workflow.call` 用父 run 的稳定 `idempotencyKey` 派生确定性子 run id，并在崩溃恢复时重新接上同一个子 run；父 run 取消会取消等待中的子 run。图形解释器给每次节点调用附带 `{ graph: { nodeId, loops } }` 元数据（不参与 inputHash 与重放比较），写入该调用的所有 `step/*` 事件；`loops` 是外层到内层的 `{ nodeId, kind, index, total }` 帧，供运行历史把 step 映射回画布节点和循环轮次。
 - **插件安装、热加载与热重载**：系统插件来自配置的 `pluginDirs`；外部插件来自 `externalPluginDirs`，原地加载、不复制，`source` 为 `external`（插件页显示「外部」）；`<dataDir>/plugins` 是安装目录，`source` 为 `installed`（插件页显示「数据目录」）。宿主启动时自动扫描这几类目录（`discoverPlugins`）。`flowx-plugins` 提供 `GET /api/plugins`、`POST /api/plugins/install/local` 和 `POST /api/plugins/install/git`：安装先复制/上传/克隆到临时目录，校验 `plugin.json` 的名称格式、入口文件位于插件目录内且存在，并拒绝覆盖同名系统或外部插件；通过后替换到 `<dataDir>/plugins/<name>`。安装不执行 `npm install` / 构建脚本，Git 仓库根目录或唯一一级子目录必须有 `plugin.json`，浏览器文件夹上传上限 16 MB。`PluginInfo.hotReloadable` 标记只有 `client` 入口的插件；这类插件若当前启用且 `flowx-client-modules` 可用，安装后会立即 `upsert` 到客户端清单并热加载到已打开的页面（返回 `restartRequired: false`、`hotReloaded: true`、`plugin.active: true`）。含 host 入口、未启用或缺少客户端模块服务的插件返回 `restartRequired: true`，重启 host 后生效；配置了 `enabledPlugins` 时还需把插件名加入该名单。已经启用的客户端入口和子模块（包括混合插件的 client 入口）由 `flowx-client-modules` 轮询内容 hash；变化时通过 `GET /flowx/client-events` 推送新 revision，浏览器内核只替换变化的插件和依赖它的插件（`inject` 的服务提供方或 slot 定义方），无关插件保持运行；替换会重置该插件的 React 状态。host 插件本身不热重载，混合插件的 host 部分仍需重启。
@@ -131,14 +145,17 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 | GET | `/api/definitions` | 当前定义列表（id、revision、title…） |
 | GET | `/api/workflows` | 画布列表，每项包含 `id/title/description/revision/triggers/triggersEnabled/hasExternalTrigger/graph` |
 | GET | `/api/workflows/:id` | 单个 workflow（含 graph/triggers） |
+| POST | `/api/workflows/:id/clone` | 无需请求体。克隆当前已保存的工作流，返回 `{ ok, workflow }`，含副本的新 ID |
+| DELETE | `/api/workflows/:id` | 删除画布文件和当前登记，保留版本快照与运行记录，返回 `{ ok: true }`。文件已被外部修改时返回 409 |
 | PUT | `/api/workflows/:id/title` | 用 `{ title: string }` 更新工作流显示名称，返回 `{ ok, title }` |
 | PUT | `/api/workflows/:id/triggers` | 用 `{ enabled: boolean }` 切换当前工作流的自动触发，返回 `{ ok, enabled }` |
-| PUT | `/api/workflows/:id/graph` | 接收 `{ title?, description?, nodes, edges }`，校验后写入画布文件并返回 `{ ok, workflow }`。非法拓扑返回 400 `INVALID_GRAPH` |
+| PUT | `/api/workflows/:id/graph` | 接收 `{ title?, description?, nodes, edges }`，校验后写入画布文件并返回 `{ ok, workflow }`。允许连线未完成。重复 ID、无效端口或非法连线返回 400 `INVALID_GRAPH`。带 `If-Match: *` 时仅更新已有工作流，目标不存在返回 412 |
 | GET | `/api/nodes` | 节点面板元数据：已注册节点的 `name/title/description/effect/builtin/plugin/inputSchema`，以及 `trigger.schedule`/`trigger.manual` 的配置 schema（同样带 `builtin/plugin`） |
 | GET | `/api/triggers` | 触发器描述列表（没有 triggers 服务时为空数组） |
 | GET | `/api/events` | SSE 流：`hello`、`run-event`；15s 注释心跳 |
 | POST | `/api/runs` | body `{ definitionId, input? }` → `{ runId }`；手动执行，跳过触发器 |
 | GET | `/api/runs?status=&definitionId=` | run 快照列表。指定 `definitionId` 且不按状态筛选时，加 `overview=1` 可同时获取所有工作流的启用状态、在途状态和下次定时时间 |
+| GET | `/api/runs?definitionId=demo&page=1&pageSize=10` | 提供任一分页参数即返回运行摘要和 `total`、`page`、`pageSize`。页码从 1 开始，每页默认 10 条，最多 100 条。可选 `status`、`trigger`（如 `manual`、`schedule`、`workflow`、`webhook`）和 `q`（运行 ID 片段，忽略大小写）。分页时 `overview=1` 还返回当前工作流的在途运行 `activeRuns` |
 | GET | `/api/runs/:runId` | 返回 `{ run, events, workflow }`，其中 `workflow` 包含运行固定版本的 `id/title/description/revision/triggers/graph`，快照缺失时为 `null` |
 | GET | `/api/plugins` | `{ plugins, installedDir }`；每项含 `name/version/description/source(system/installed)/dir/active/enabled/hasHostEntry/hasClient/hotReloadable` |
 | POST | `/api/plugins/enabled` | body `{ name, enabled: boolean }`，返回插件状态、`restartRequired` 和 `hotReloaded` |
@@ -228,7 +245,7 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 - SSE 没有事件回放；`flowx-auth` 的会话在内存中，重启后需要重新登录。
 - 画布登记时校验图结构。每次执行节点时，Zod 校验节点输入和输出。
 - 画布图形工作流支持分支（`flow.if` 的 true/false）、按次数循环（`flow.loop` 的 count）、数组迭代（`flow.foreach` 的 items）、合并和普通回边；**不支持并行分支**（只有一个执行游标），也还没有任意表达式/变量赋值语法（复杂条件可用 `bash`  或独立节点插件）。`flow.loop` / `flow.foreach` 是解释器控制节点，本身不写 step 事件；body 内的步骤照常进 journal。嵌套循环共用 `loop` 变量（内层覆盖外层），目前不能从内层直接读外层的 `loop.index`。
-- 运行历史的步骤时间线来自 `step/*` journal 事件。`flow.loop` / `flow.foreach` 本身不写 step 事件，画布上的循环轮次由循环体步骤的 `graph.loops` 元数据还原（0 轮的循环不会出现在循环体元数据里）；旧版本运行（没有 `graph` 元数据）或缺少图快照的运行仍可查看步骤时间线和详情，但不会猜测映射到当前画布节点。历史页只读展示等待 payload；提交应答仍在编辑画布的「最近运行」面板或 `/api/waits/:waitId/resume`。
+- 运行历史的步骤时间线来自 `step/*` journal 事件。`flow.loop` / `flow.foreach` 本身不写 step 事件，画布上的循环轮次由循环体步骤的 `graph.loops` 元数据还原（0 轮的循环不会出现在循环体元数据里）；旧版本运行（没有 `graph` 元数据）或缺少图快照的运行仍可查看步骤时间线和详情，但不会猜测映射到当前画布节点。等待中的运行可通过运行概览、执行历史面板或 `/api/waits/:waitId/resume` 提交应答。
 - 视图插件的浏览器侧支持热重载（修改 `client` 入口或热安装仅含 client 入口的插件）；含 host 入口的插件、host 插件代码/配置变更不热重载，需重启 host，插件页会显示「需重启」。插件安装只复制文件，不执行依赖安装或构建脚本。Git 仓库要求根目录或唯一一级子目录有 `plugin.json`，浏览器文件夹上传上限 16 MB。
 - `bash` 节点**没有沙箱**，以 host 进程权限执行任意 shell 命令；只适合可信工作流。没有内建 HTTP / 日志节点：天气这类 HTTP 场景由 `bash` + `curl` 完成；需要结构化 HTTP、JSON 变换/数据映射时写独立节点插件。`human.confirm` 是系统节点，基于已有的 `suspend/resume`；`demo.*` 等示例节点已全部删除。
 - 图形中的 `flow.if` 只支持有限的比较运算（truthy/falsy/eq/ne/gt/gte/lt/lte/contains）；`flow.loop` / `flow.foreach` 没有 `while` 配置，需要条件回边时可用 `flow.if` 往回连（有步数预算），也可通过 `workflow.call` 递归。

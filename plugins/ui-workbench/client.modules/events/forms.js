@@ -1,5 +1,4 @@
 import { flushAutosave, scheduleAutosave } from '../actions/autosave.js'
-import { switchHistoryRun } from '../actions/history.js'
 import { historySelectStep, scheduleHistoryTick } from '../actions/playback.js'
 import { selectedNode } from '../model/graph.js'
 import { parseSmartValue } from '../model/values.js'
@@ -62,6 +61,7 @@ export function onInput(app, event) {
     return
   }
   if (target.matches('[data-resume-input]')) {
+    state.resumeWaitId = target.dataset.resumeInput
     state.resumeText = target.value
     return
   }
@@ -106,10 +106,6 @@ export function onChange(app, event) {
   const { state } = app
   const target = event.target
   if (!(target instanceof Element) || !('value' in target) || typeof target.value !== 'string') return
-  if (target.matches('[data-history-run-select]')) {
-    void switchHistoryRun(app, target.value)
-    return
-  }
   if (target.matches('[data-history-occurrence]')) {
     historySelectStep(app, Number(target.value))
     return

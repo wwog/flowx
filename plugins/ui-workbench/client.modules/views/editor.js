@@ -1,6 +1,6 @@
 import { renderWorkflowTree } from './workflow-tree.js'
 import { clearConnection, drawEdges } from '../canvas/edges.js'
-import { applyTransform, fitView, revealSelectedNode } from '../canvas/viewport.js'
+import { applyTransform, fitView, followLiveStep, revealSelectedNode } from '../canvas/viewport.js'
 import { h, setChildren } from '../ui/dom.js'
 import { renderCanvasArea } from './canvas.js'
 import { renderHistoryPage } from './history/page.js'
@@ -23,7 +23,15 @@ export function renderEditor(app) {
   if (!state.history.open) renderWorkflowTree(app)
   const scrollTop = rootEl.querySelector('[data-sidebar]')?.scrollTop || 0
   const page = state.history.open ? renderHistoryPage(state) : renderWorkflowPage(state)
-  rootEl.replaceChildren(...page)
+  // Live updates and playback replace the canvas. Leave the modal mounted so
+  // its focus, filters and in-flight page request survive those updates.
+  const picker = rootEl.querySelector('.fx-run-picker')
+  if (picker && picker.dataset.definitionId === state.selectedWorkflowId) {
+    for (const child of [...rootEl.children]) if (child !== picker) child.remove()
+    rootEl.prepend(...page)
+  } else {
+    rootEl.replaceChildren(...page)
+  }
   applyTransform(app)
   const sidebar = rootEl.querySelector('[data-sidebar]')
   if (sidebar) sidebar.scrollTop = scrollTop
@@ -35,7 +43,8 @@ export function renderEditor(app) {
       fitView(app)
       state.fitPending = false
     }
-    if (!state.history.open) revealSelectedNode(app)
+    if (state.history.open) followLiveStep(app)
+    else revealSelectedNode(app)
     drawEdges(app)
   })
 }

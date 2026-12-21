@@ -96,6 +96,12 @@ test('trigger.schedule starts graph runs with schedule metadata; manual runs ski
     return body.overview.find((item) => item.id === 'tick-graph')!
   }
   await waitFor(async () => (await overview()).nextRunAt || false)
+  const definitions = th.host.ctx.definitions
+  definitions.saveGraph({ id: 'tick-graph', ...graph, nodes: [...graph.nodes, { id: 'extra', type: 'delay' }] })
+  assert.equal((await overview()).nextRunAt, null)
+  assert.equal(definitions.triggersEnabled('tick-graph'), true)
+  definitions.saveGraph({ id: 'tick-graph', ...graph })
+  assert.ok((await overview()).nextRunAt)
   assert.equal((await toggle(false)).status, 200)
   assert.equal((await overview()).nextRunAt, null)
   const count = async () => (await th.host.ctx.workflows.list({ definitionId: 'tick-graph' })).length
@@ -196,6 +202,20 @@ test('a schedule trigger does not stack runs while its previous run is running o
   const { overview } = await response.json() as { overview: unknown[] }
   assert.deepEqual(overview, [{ id: 'overlap-graph', status: 'waiting', triggersEnabled: true, nextRunAt: null }])
   assert.equal((await scheduleRuns()).length, 1)
+
+  // Adding and removing a copy rebuilds timers, preserving the original run's guard.
+  const copy = th.host.ctx.definitions.cloneGraph('overlap-graph')
+  const schedule = th.host.ctx.get<{ nextRuns(): Map<string, string> }>('schedule')!
+  assert.ok(schedule.nextRuns().has(copy.id))
+  assert.equal(schedule.nextRuns().has('overlap-graph'), false)
+  th.host.ctx.definitions.deleteGraph(copy.id)
+  assert.equal(schedule.nextRuns().size, 0)
+
+  const definitions = th.host.ctx.definitions
+  const graph = definitions.load(definitions.get('overlap-graph')!).graph
+  definitions.saveGraph({ id: 'overlap-graph', ...graph, nodes: [...graph.nodes, { id: 'extra', type: 'delay' }] })
+  definitions.saveGraph({ id: 'overlap-graph', ...graph })
+  assert.equal(schedule.nextRuns().size, 0)
 
   // Several one-second ticks pass while the first run is waiting; none may
   // start another scheduled run.

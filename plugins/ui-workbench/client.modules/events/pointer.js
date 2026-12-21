@@ -2,7 +2,7 @@ import { beginConnect, endConnect, updateTempEdge } from './connection.js'
 import { deleteEdge } from '../actions/graph.js'
 import { clearActiveSelection, selectEdge, selectNode } from '../actions/selection.js'
 import { drawEdges } from '../canvas/edges.js'
-import { applyTransform, canvasEl, clamp, revealSelectedNode, setZoom } from '../canvas/viewport.js'
+import { applyTransform, canvasEl, clamp, followLiveStep, revealSelectedNode, setZoom } from '../canvas/viewport.js'
 import { activeGraph, nodeById } from '../model/graph.js'
 import { scheduleAutosave } from '../actions/autosave.js'
 
@@ -155,6 +155,7 @@ export function onPointerUp(app, event) {
   } else if (current.kind === 'pan') {
     current.canvas.classList.remove('panning')
     if (!current.moved) clearActiveSelection(app)
+    else followLiveStep(app)
   }
 }
 

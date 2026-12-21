@@ -33,6 +33,7 @@ import type {
   NewJournalEvent,
   RunStatus,
   RunStore,
+  RunSummary,
   RunView,
   StartOptions,
   WaitView,
@@ -133,6 +134,7 @@ export class RuntimeService implements WorkflowsService {
   private readonly requestedDrives = new Set<string>()
   private readonly idleWaiters: Array<() => void> = []
   private readonly abortControllers = new Map<string, AbortController>()
+  private readonly terminalSummaries = new Map<string, RunSummary>()
   private readonly blobThreshold: number
   private shuttingDown = false
 
@@ -158,7 +160,8 @@ export class RuntimeService implements WorkflowsService {
     if (trigger != null && type !== 'manual' && type !== 'workflow' && !this.definitions.triggersEnabled(definitionId)) {
       throw new FlowxError('INVALID_STATE', `automatic triggers for "${definitionId}" are disabled`)
     }
-    this.loadDefinition(record)
+    const definition = this.loadDefinition(record)
+    if (definition.incompleteReason) throw new FlowxError('INVALID_GRAPH', definition.incompleteReason)
     const parsedInput = input === undefined ? null : input
     try {
       canonicalJson(parsedInput)
@@ -315,6 +318,42 @@ export class RuntimeService implements WorkflowsService {
     return views
   }
 
+  // Terminal journals never change. Keep only immutable list metadata, including
+  // the fields that identify the trigger, never the full plugin payload.
+  private readSummary(runId: string): RunSummary | undefined {
+    const cached = this.terminalSummaries.get(runId)
+    if (cached) return cached
+    const fold = this.readFold(runId)
+    if (!fold) return undefined
+    const { definitionId, revision, status, createdAt, updatedAt } = fold
+    let trigger
+    if (fold.trigger && typeof fold.trigger === 'object') {
+      const source = fold.trigger as Record<string, unknown>
+      const fields: Record<string, string> = {}
+      for (const key of ['type', 'plugin', 'triggerId', 'parentRunId', 'hook']) {
+        if (typeof source[key] === 'string') fields[key] = source[key]
+      }
+      trigger = Object.freeze(fields)
+    }
+    const summary = Object.freeze({
+      runId, definitionId, revision, status, createdAt, updatedAt, trigger, callCount: fold.calls.size,
+    })
+    if (TERMINAL.has(status)) this.terminalSummaries.set(runId, summary)
+    return summary
+  }
+
+  async listSummaries(filter?: ListRunsFilter): Promise<RunSummary[]> {
+    const summaries: RunSummary[] = []
+    for (const runId of this.store.listRunIds()) {
+      const summary = this.readSummary(runId)
+      if (!summary) continue
+      if (filter?.definitionId !== undefined && summary.definitionId !== filter.definitionId) continue
+      if (filter?.status !== undefined && summary.status !== filter.status) continue
+      summaries.push(summary)
+    }
+    return summaries.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '') || a.runId.localeCompare(b.runId))
+  }
+
   async listWaits(filter?: ListWaitsFilter): Promise<WaitView[]> {
     const waits: WaitView[] = []
     for (const runId of this.store.listRunIds()) {
@@ -348,8 +387,7 @@ export class RuntimeService implements WorkflowsService {
   /** Schedule every run that can make progress after a host restart. */
   recover(): void {
     for (const runId of this.store.listRunIds()) {
-      const fold = this.readFold(runId)
-      if (fold?.status === 'running') this.requestDrive(runId)
+      if (this.readSummary(runId)?.status === 'running') this.requestDrive(runId)
     }
   }
 

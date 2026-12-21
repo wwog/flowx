@@ -1,4 +1,5 @@
 import type { Context } from '@flowx/kernel'
+import type { RunStatus, RunSummary } from '@flowx/runtime'
 import { FlowxError, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
 import { HttpError, openSse, type FlowxRequest, type ServerService, type SseStream } from '@flowx/server'
 
@@ -11,6 +12,22 @@ function fail(error: unknown): never {
     throw new HttpError(status, error.code, error.message)
   }
   throw error
+}
+
+function pageNumber(query: URLSearchParams, name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
+  const raw = query.get(name)
+  if (raw === null) return fallback
+  if (!/^[1-9]\d*$/.test(raw) || Number(raw) > max) {
+    throw new HttpError(400, 'BAD_REQUEST', `${name} must be an integer between 1 and ${max}`)
+  }
+  return Number(raw)
+}
+
+function triggerKind({ trigger }: RunSummary): string {
+  if (!trigger || typeof trigger !== 'object') return 'manual'
+  if ('plugin' in trigger && trigger.plugin === 'trigger-webhook') return 'webhook'
+  if ('type' in trigger && typeof trigger.type === 'string') return trigger.type
+  return 'other'
 }
 
 function objectBody(request: FlowxRequest, required = true): Record<string, unknown> {
@@ -83,6 +100,16 @@ export function apply(ctx: Context): void {
     return { workflow: editorView(record) }
   })
 
+  add('POST', '/api/workflows/:id/clone', (request) => {
+    const copy = definitions.cloneGraph(request.params.id ?? '')
+    return { ok: true, workflow: editorView(copy) }
+  })
+
+  add('DELETE', '/api/workflows/:id', (request) => {
+    definitions.deleteGraph(request.params.id ?? '')
+    return { ok: true }
+  })
+
   add('PUT', '/api/workflows/:id/title', (request) => {
     const { title } = objectBody(request)
     if (typeof title !== 'string' || !title.trim()) throw new HttpError(400, 'BAD_REQUEST', 'title is required')
@@ -101,6 +128,10 @@ export function apply(ctx: Context): void {
   add('PUT', '/api/workflows/:id/graph', (request) => {
     const id = request.params.id ?? ''
     const body = objectBody(request)
+    // A delayed autosave from another tab must not recreate a deleted workflow.
+    if (request.headers['if-match'] === '*' && !definitions.get(id)) {
+      throw new HttpError(412, 'DEFINITION_NOT_FOUND', `workflow "${id}" no longer exists`)
+    }
     if (body.id !== undefined && body.id !== id) {
       throw new HttpError(400, 'BAD_REQUEST', 'body id does not match the URL id')
     }
@@ -240,35 +271,46 @@ export function apply(ctx: Context): void {
     })
   })
 
-  add('GET', '/api/runs', async (request) => {
-    const status = request.query.get('status') ?? undefined
-    const definitionId = request.query.get('definitionId') ?? undefined
-    // Share the existing journal scan across the tree and the selected
-    // workflow. Only the selected workflow sends full run data to the client.
-    if (request.query.get('overview') === '1' && definitionId && !status) {
-      const all = await workflows.list()
-      const active = new Map<string, string>()
-      for (const run of all) {
-        if (run.status === 'running' || (run.status === 'waiting' && !active.has(run.definitionId))) {
-          active.set(run.definitionId, run.status)
-        }
+  add('GET', '/api/runs', async ({ query }) => {
+    const status = query.get('status') as RunStatus | null
+    const definitionId = query.get('definitionId') ?? undefined
+    const trigger = query.get('trigger')
+    const search = query.get('q')?.trim().toLowerCase()
+    const paged = query.has('page') || query.has('pageSize')
+    const page = pageNumber(query, 'page', 1)
+    const pageSize = pageNumber(query, 'pageSize', 10, 100)
+    const withOverview = query.get('overview') === '1' && definitionId && !status
+    const filter = withOverview ? undefined : { definitionId, status: status ?? undefined }
+    const all = paged ? await workflows.listSummaries(filter) : await workflows.list(filter)
+    const matches = all.filter((run) =>
+      (definitionId === undefined || run.definitionId === definitionId) &&
+      (!trigger || triggerKind(run) === trigger) &&
+      (!search || run.runId.toLowerCase().includes(search)))
+    const offset = (page - 1) * pageSize
+    const result = paged
+      ? { runs: matches.slice(offset, offset + pageSize), total: matches.length, page, pageSize }
+      : { runs: matches }
+    if (!withOverview) return result
+
+    // Keep live runs visible even when newer, completed runs fill the first page.
+    const active = new Map<string, string>()
+    const activeRuns: RunSummary[] = []
+    for (const run of all) {
+      if (run.status !== 'running' && run.status !== 'waiting') continue
+      if (run.definitionId === definitionId) activeRuns.push(run)
+      if (run.status === 'running' || !active.has(run.definitionId)) {
+        active.set(run.definitionId, run.status)
       }
-      const times = ctx.get<{ nextRuns(): Map<string, string> }>('schedule')?.nextRuns()
-      const overview = definitions.list().map(({ id }) => {
-        const triggersEnabled = definitions.triggersEnabled(id)
-        return {
-          id, triggersEnabled, status: active.get(id) ?? null,
-          nextRunAt: triggersEnabled ? times?.get(id) ?? null : null,
-        }
-      })
-      return { runs: all.filter((run) => run.definitionId === definitionId), overview }
     }
-    return {
-      runs: await workflows.list({
-        status: status as never,
-        definitionId,
-      }),
-    }
+    const times = ctx.get<{ nextRuns(): Map<string, string> }>('schedule')?.nextRuns()
+    const overview = definitions.list().map(({ id }) => {
+      const triggersEnabled = definitions.triggersEnabled(id)
+      return {
+        id, triggersEnabled, status: active.get(id) ?? null,
+        nextRunAt: triggersEnabled ? times?.get(id) ?? null : null,
+      }
+    })
+    return paged ? { ...result, overview, activeRuns } : { ...result, overview }
   })
 
   add('GET', '/api/runs/:runId', async (request) => {

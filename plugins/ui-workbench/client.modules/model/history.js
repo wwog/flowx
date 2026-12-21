@@ -1,6 +1,21 @@
 import { isLoopNodeType, nodeDisplayTitle } from './graph.js'
 import { truncate } from '../shared/format.js'
 
+export const RECENT_RUNS = 5
+
+export function isLiveRun(run) {
+  return run?.status === 'running' || run?.status === 'waiting'
+}
+
+export function activeRun(runs) {
+  return runs.find((run) => run.status === 'running') || runs.find((run) => run.status === 'waiting')
+}
+
+function currentHistoryStep(hist) {
+  if (hist.currentStepIndex !== null) return hist.steps[hist.currentStepIndex]
+  return isLiveRun(hist.run) ? hist.steps.at(-1) : null
+}
+
 export function historyGraphNodes(state) {
   return state.history.workflow?.graph?.nodes || []
 }
@@ -108,7 +123,7 @@ export function historyNodeInfo(state, node) {
         iterations,
         total,
         kind: frames[frames.length - 1]?.kind === 'foreach' ? 'foreach' : 'loop',
-        active: hiddenFrames.length > 0,
+        active: hiddenFrames.length > 0 || (isLiveRun(hist.run) && loopSteps.at(-1) === hist.steps.at(-1)),
       }
       stateKey = loop.active ? 'running' : 'completed'
     } else if (hiddenFrames.length > 0) {
@@ -127,12 +142,11 @@ export function historyNodeInfo(state, node) {
   ) {
     stateKey = 'unmapped'
   }
-  const currentStep =
-    hist.currentStepIndex !== null ? hist.steps[hist.currentStepIndex] : null
+  const currentStep = currentHistoryStep(hist)
   const markerStep = currentStep || (revealed > 0 ? hist.steps[revealed - 1] : null)
   const current = isLoop
     ? Boolean(markerStep?.loops?.some((frame) => frame.nodeId === node.id)) &&
-      hist.revealedCount < hist.steps.length
+      loop?.active === true
     : Boolean(currentStep && currentStep.graphNodeId === node.id)
   return {
     node,
@@ -182,18 +196,6 @@ export function historyActiveEdgeIds(state) {
     active.add(edge.id)
   }
   return active
-}
-
-export function historyRunOptions(state) {
-  const runs = state.runs.slice()
-  const current = state.history.run
-  if (current && !runs.some((item) => item.runId === current.runId)) runs.unshift(current)
-  return runs.sort((left, right) => {
-    const l = String(left.updatedAt || left.createdAt || '')
-    const r = String(right.updatedAt || right.createdAt || '')
-    if (l !== r) return r.localeCompare(l)
-    return String(left.runId).localeCompare(String(right.runId))
-  })
 }
 
 export function historyStepRevealed(state, index) {
@@ -290,7 +292,6 @@ export function historyFlowEdgesForStep(state, step) {
 
 export function syncHistoryFlow(state) {
   const hist = state.history
-  const step =
-    hist.currentStepIndex !== null ? hist.steps[hist.currentStepIndex] : null
+  const step = currentHistoryStep(hist)
   hist.flow = step ? historyFlowEdgesForStep(state, step) : null
 }

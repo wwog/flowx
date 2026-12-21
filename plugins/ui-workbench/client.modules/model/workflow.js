@@ -19,20 +19,24 @@ export function viewWorkflow(workflow) {
   }
 }
 
-export function applyWorkflow(state, workflow) {
+export function applyWorkflow(state, workflow = null) {
+  state.selectedWorkflowId = workflow?.id ?? null
   state.workflow = workflow
-  state.draft = workflow.edit?.draft ?? clone(workflow.graph)
+  state.draft = workflow ? workflow.edit?.draft ?? clone(workflow.graph) : null
+  state.paletteQuery = ''
   state.fitOnPanelClose = false
   state.paletteOpen = false
   state.selectedNodeId = null
   state.selectedEdgeId = null
   state.helpNodeId = null
   state.runs = []
+  state.dismissedRunIds.clear()
   state.latestRun = null
   state.latestEvents = []
   state.latestEventsRunId = null
   state.lastRunPanelSignature = null
   state.runPanelOpen = false
+  state.resumeWaitId = null
   state.resumeText = 'true'
   state.fitPending = true
 }

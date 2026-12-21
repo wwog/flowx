@@ -175,6 +175,8 @@ export interface GraphWorkflowSpec {
 }
 
 export interface WorkflowDefinition extends GraphWorkflowSpec {
+  /** Derived on load for editable canvases that cannot start a run yet. */
+  incompleteReason?: string
   triggers: WorkflowTriggerSpec[]
 }
 
@@ -237,6 +239,14 @@ export interface GraphAnalysis {
  *   step nodes, and trigger nodes cannot have incoming edges.
  */
 export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
+  const entry = inspectGraphEntry(graph)
+  if ('issue' in entry) throw new FlowxError('INVALID_GRAPH', entry.issue)
+  return { startId: entry.startId, triggers: collectGraphTriggers(graph) }
+}
+
+// Malformed nodes and illegal edges always throw. Only after checking every
+// edge can we distinguish an unfinished canvas from an executable graph.
+function inspectGraphEntry(graph: WorkflowGraph): { startId: string } | { issue: string } {
   const invalid = (message: string): never => {
     throw new FlowxError('INVALID_GRAPH', message)
   }
@@ -341,33 +351,28 @@ export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
     incoming.set(to!.id, (incoming.get(to!.id) ?? 0) + 1)
   }
 
+  const distinct = [...new Set(triggerTargets)]
+  if (distinct.length > 1) {
+    invalid(`all trigger edges must point to the same first step node; found ${distinct.map((id) => `"${id}"`).join(', ')}`)
+  }
+
   const steps = graph.nodes.filter((node) => !isTriggerNodeType(node.type))
-  if (steps.length === 0) invalid('graph has no step node')
+  if (steps.length === 0) return { issue: 'graph has no step node' }
   for (const step of steps) {
     if (step.type === LOOP_NODE_TYPE || step.type === FOREACH_NODE_TYPE) {
       const hasBody = (outgoing.get(step.id) ?? []).some((edge) => edge.fromPort === 'body')
       const label = step.type === FOREACH_NODE_TYPE ? 'iteration' : 'loop'
-      if (!hasBody) invalid(`${label} node "${step.id}" needs a "body" edge`)
+      if (!hasBody) return { issue: `${label} node "${step.id}" needs a "body" edge` }
     }
   }
 
   let startId: string
-  if (triggerTargets.length > 0) {
-    const distinct = [...new Set(triggerTargets)]
-    if (distinct.length > 1) {
-      invalid(
-        `all trigger edges must point to the same first step node; found ${distinct
-          .map((id) => `"${id}"`)
-          .join(', ')}`,
-      )
-    }
+  if (distinct.length > 0) {
     startId = distinct[0]!
   } else {
     const starts = steps.filter((step) => (incoming.get(step.id) ?? 0) === 0)
     if (starts.length !== 1) {
-      invalid(
-        `graph needs exactly one starting step node; found ${starts.length} (connect a trigger node to set the entry)`,
-      )
+      return { issue: `graph needs exactly one starting step node; found ${starts.length} (connect a trigger node to set the entry)` }
     }
     startId = starts[0]!.id
   }
@@ -387,10 +392,10 @@ export function analyzeWorkflowGraph(graph: WorkflowGraph): GraphAnalysis {
   }
   for (const step of steps) {
     if (!reachable.has(step.id)) {
-      invalid(`graph contains disconnected or unreachable node "${step.id}"`)
+      return { issue: `graph contains disconnected or unreachable node "${step.id}"` }
     }
   }
-  return { startId, triggers: collectGraphTriggers(graph) }
+  return { startId }
 }
 
 function templatePath(scope: Record<string, unknown>, expression: string): unknown {
@@ -685,6 +690,13 @@ export async function runWorkflowGraph(
 }
 
 export function defineGraphWorkflow(spec: GraphWorkflowSpec): WorkflowDefinition {
+  const definition = parseWorkflowCanvas(spec)
+  if (definition.incompleteReason) throw new FlowxError('INVALID_GRAPH', definition.incompleteReason)
+  return definition
+}
+
+/** Validate stored canvas data, including intermediate states between edits. */
+export function parseWorkflowCanvas(spec: GraphWorkflowSpec): WorkflowDefinition {
   if (
     !spec || typeof spec !== 'object' || Array.isArray(spec) ||
     Object.keys(spec).some((key) => !['id', 'title', 'description', 'graph'].includes(key))
@@ -695,12 +707,13 @@ export function defineGraphWorkflow(spec: GraphWorkflowSpec): WorkflowDefinition
   if (typeof id !== 'string' || !id.trim()) throw new FlowxError('INVALID_GRAPH', 'workflow id is required')
   if (title !== undefined && typeof title !== 'string') throw new FlowxError('INVALID_GRAPH', 'workflow title must be a string')
   if (description !== undefined && typeof description !== 'string') throw new FlowxError('INVALID_GRAPH', 'workflow description must be a string')
-  const { triggers } = analyzeWorkflowGraph(graph)
+  const entry = inspectGraphEntry(graph)
   return {
     id,
     ...(title === undefined ? {} : { title }),
     ...(description === undefined ? {} : { description }),
     graph,
-    triggers,
+    triggers: collectGraphTriggers(graph),
+    ...('issue' in entry ? { incompleteReason: entry.issue } : {}),
   }
 }

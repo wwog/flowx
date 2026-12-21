@@ -1,15 +1,14 @@
 import { hasAutomaticTrigger } from '../model/workflow.js'
 import { icon } from '../ui/icons.js'
-import { renderRunPanel } from './run-panel.js'
+import { activeRun } from '../model/history.js'
+import { renderCancelRun, renderRunPanel } from './run-panel.js'
 import { h } from '../ui/dom.js'
 
 function setSaveStatus(status, edit) {
   const error = edit?.error
   status.classList.toggle('error', Boolean(error))
   status.title = error?.message || ''
-  status.textContent = error
-    ? (error.code === 'INVALID_GRAPH' ? '请检查连线，草稿仅在本标签页保留' : '自动保存失败，草稿仅在本标签页保留')
-    : edit ? '正在保存…' : ''
+  status.textContent = error ? '自动保存失败' : edit ? '正在保存…' : ''
 }
 
 export function updateSaveStatus(app) {
@@ -30,6 +29,21 @@ export function renderTriggerSwitch(state) {
     'aria-checked': String(enabled), 'aria-label': '自动触发', disabled: state.busy !== null,
     title: enabled ? '关闭自动触发' : '开启自动触发',
   }, h('span', { class: 'fx-switch-track' }), enabled ? '已开启' : '已关闭')
+}
+
+function renderActiveRun(state) {
+  const run = activeRun(state.runs)
+  return h('div', { class: 'fx-active-run', 'data-active-run': '' }, run && [
+    h('button', {
+      class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'open-history',
+      'data-run-id': run.runId, text: '查看运行',
+    }),
+    renderCancelRun(run),
+  ])
+}
+
+export function updateActiveRun(app) {
+  app.rootEl.querySelector('[data-active-run]')?.replaceWith(renderActiveRun(app.state))
 }
 
 export function renderTopbar(state) {
@@ -57,6 +71,7 @@ export function renderTopbar(state) {
       }, icon('history'), '执行历史'),
       h('div', { 'data-run-slot': '' }, renderRunPanel(state)),
       renderTriggerSwitch(state),
+      renderActiveRun(state),
       h('button', {
         class: 'fx-btn fx-btn-primary', 'data-action': 'run',
         disabled: !state.workflow || state.busy !== null,

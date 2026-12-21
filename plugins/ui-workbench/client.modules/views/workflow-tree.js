@@ -36,6 +36,37 @@ export function updateWorkflowStatuses(app) {
   }
 }
 
+export function closeWorkflowMenu(app, restoreFocus = false) {
+  const menu = app.tree?.querySelector('.fx-workflow-menu')
+  if (!menu) return false
+  const button = menu.previousElementSibling
+  menu.remove()
+  button.setAttribute('aria-expanded', 'false')
+  if (restoreFocus) button.focus({ preventScroll: true })
+  return true
+}
+
+export function toggleWorkflowMenu(app, button) {
+  const open = button.getAttribute('aria-expanded') === 'true'
+  closeWorkflowMenu(app)
+  if (open || app.state.busy) return
+  const action = (name, glyph, label) => h('button', {
+    'data-action': name, 'data-id': button.dataset.id,
+  }, icon(glyph), label)
+  const menu = h('div', { class: 'fx-workflow-menu', role: 'group', 'aria-label': '工作流操作' },
+    action('copy-workflow-id', 'copy', '复制工作流 ID'),
+    action('clone-workflow', 'clone', '克隆工作流'),
+    action('delete-workflow', 'trash', '删除工作流'))
+  button.setAttribute('aria-expanded', 'true')
+  button.after(menu)
+  // Keep the menu outside the scrolling list's clipping area.
+  const rect = button.getBoundingClientRect()
+  const top = rect.bottom + 4
+  menu.style.left = `${Math.max(8, rect.right - menu.offsetWidth)}px`
+  menu.style.top = `${top + menu.offsetHeight < window.innerHeight - 8 ? top : Math.max(8, rect.top - menu.offsetHeight - 4)}px`
+  menu.firstElementChild.focus({ preventScroll: true })
+}
+
 export function renderWorkflowTree(app) {
   const { state, tree } = app
   if (!tree) return
@@ -50,7 +81,12 @@ export function renderWorkflowTree(app) {
     h('span', { class: 'fx-workflow-name', text: title }),
     h('span', { class: 'fx-workflow-status' }))
     updateStatus(row, item, state.overview.get(item.id))
-    return row
+    const more = h('button', {
+      class: 'fx-workflow-more', 'data-action': 'workflow-menu', 'data-id': item.id,
+      'aria-label': `工作流操作 · ${item.id}`, 'aria-expanded': 'false', title: '工作流操作',
+      disabled: state.busy !== null,
+    }, icon('more', 20))
+    return h('div', { class: 'fx-workflow-item' }, row, more)
   })
   const scroll = tree.scrollTop
   tree.replaceChildren(

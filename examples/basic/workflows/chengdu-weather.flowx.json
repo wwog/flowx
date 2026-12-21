@@ -5,56 +5,56 @@
   "graph": {
     "nodes": [
       {
-        "id": "schedule",
-        "type": "trigger.schedule",
-        "title": "定时触发",
-        "description": "按 cron 自动启动；手动执行会跳过此节点",
         "config": {
-          "cron": "* * * * *",
+          "cron": "*/30 * * * *",
           "timezone": "Asia/Shanghai"
         },
+        "description": "按 cron 自动启动；手动执行会跳过此节点",
+        "id": "schedule",
         "position": {
           "x": 80,
           "y": 240
-        }
+        },
+        "title": "定时触发",
+        "type": "trigger.schedule"
       },
       {
-        "id": "weather",
-        "type": "bash",
-        "title": "获取成都天气",
-        "description": "用 bash + curl 请求 wttr.in 返回一行天气文本",
         "config": {
           "command": "curl -fsS --max-time 15 -A \"flowx-weather-demo/0.1\" \"https://wttr.in/Chengdu?format=3&lang=zh\"",
           "timeoutMs": 20000
         },
+        "description": "用 bash + curl 请求 wttr.in 返回一行天气文本",
+        "id": "weather",
         "position": {
-          "x": 685,
-          "y": 236
-        }
+          "x": 661,
+          "y": 237
+        },
+        "title": "获取成都天气",
+        "type": "bash"
       },
       {
-        "id": "delay",
-        "type": "delay",
-        "title": "延迟",
-        "description": "等待指定毫秒数后继续。",
         "config": {
           "durationMs": 10000
         },
+        "description": "等待指定毫秒数后继续。",
+        "id": "delay",
         "position": {
           "x": 353,
           "y": 248
-        }
+        },
+        "title": "延迟",
+        "type": "delay"
       }
     ],
     "edges": [
       {
-        "id": "edge-1",
         "from": "schedule",
+        "id": "edge-1",
         "to": "delay"
       },
       {
-        "id": "edge-2",
         "from": "delay",
+        "id": "edge-2",
         "to": "weather"
       }
     ]

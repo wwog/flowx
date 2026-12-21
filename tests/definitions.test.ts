@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { SqliteDefinitions } from '../packages/runtime/src/index.ts'
 import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
@@ -9,6 +9,42 @@ import { makeTempDir } from './helpers.ts'
 function source(id: string, message = 'hi'): string {
   return JSON.stringify({ id, graph: { nodes: [{ id: 'step', type: 'echo', config: { message } }], edges: [] } })
 }
+
+test('deleting refuses replaced files and only clears current settings on success', (t) => {
+  const dir = makeTempDir('defs-delete-')
+  const db = openFlowxDatabase(dir)
+  t.after(() => closeFlowxDatabase(dir))
+  const deleted: string[] = []
+  const definitions = new SqliteDefinitions(db, { workflowDir: dir, onGraphDeleted: (id) => deleted.push(id) })
+  const file = join(dir, 'a.flowx.json')
+  writeFileSync(file, source('alpha'))
+  definitions.registerDirectory(dir)
+  definitions.setDisplayTitle('alpha', 'Renamed')
+  definitions.setTriggersEnabled('alpha', false)
+  const current = definitions.get('alpha')!
+  writeFileSync(file, source('other'))
+  assert.throws(() => definitions.deleteGraph('alpha'), { code: 'INVALID_STATE' })
+  assert.equal(readFileSync(file, 'utf8'), source('other'))
+
+  writeFileSync(file, source('alpha'))
+  db.exec(`CREATE TRIGGER fail_delete BEFORE DELETE ON workflow_titles
+    BEGIN SELECT RAISE(ABORT, 'delete failed'); END`)
+  assert.throws(() => definitions.deleteGraph('alpha'), /delete failed/)
+  assert.deepEqual(deleted, [])
+  assert.deepEqual(definitions.get('alpha'), current)
+  assert.equal(definitions.triggersEnabled('alpha'), false)
+  assert.equal(readFileSync(file, 'utf8'), source('alpha'))
+  db.exec('DROP TRIGGER fail_delete')
+  definitions.deleteGraph('alpha')
+  assert.deepEqual(deleted, ['alpha'])
+  assert.equal(existsSync(file), false)
+  assert.deepEqual(definitions.list(), [])
+  assert.equal(definitions.get('alpha', current.revision)?.artifact, current.artifact)
+  writeFileSync(file, source('alpha', 'again'))
+  definitions.registerDirectory(dir)
+  assert.equal(definitions.get('alpha')?.title, undefined)
+  assert.equal(definitions.triggersEnabled('alpha'), true)
+})
 
 test('definitions: identical content keeps revision, edits create a new current revision and keep the old one', (t) => {
   const dir = makeTempDir('defs-revisions-')

@@ -18,16 +18,16 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     throw new Error('flowx-definitions requires config.workflowDir')
   }
   const db = openFlowxDatabase(config.dataDir)
+  const notify = () => ctx.emit('flowx/definitions-changed')
   const definitions = new SqliteDefinitions(db, {
     workflowDir: config.workflowDir,
-    onGraphSaved: () => {
-      ctx.emit('flowx/definitions-changed')
-    },
+    onGraphSaved: notify,
+    onGraphDeleted: notify,
   })
   ctx.provide('definitions', definitions)
   const errors = definitions.registerDirectory(config.workflowDir)
   for (const failure of errors) {
     console.error(`[flowx] failed to register workflow ${failure.file}: ${failure.error}`)
   }
-  ctx.emit('flowx/definitions-changed')
+  notify()
 }

@@ -1,0 +1,6 @@
+{
+  "name": "flowx-app-tapd",
+  "version": "0.1.0",
+  "description": "TAPD 用户授权连接",
+  "entry": "./src/index.ts"
+}

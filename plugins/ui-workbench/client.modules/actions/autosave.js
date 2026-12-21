@@ -4,8 +4,7 @@ import { updateWorkflowStatuses } from '../views/workflow-tree.js'
 
 const INPUT_DELAY = 400
 
-// An unfinished graph cannot replace the runnable definition. Keep it in this
-// tab across reloads, but never restore it over a different server revision.
+// Keep a recovery copy only until the server acknowledges the edit.
 function rememberDraft(workflow) {
   const key = `flowx.draft:${workflow.id}`
   try {
@@ -28,11 +27,18 @@ export function restoreDraft(workflow) {
       window.sessionStorage.removeItem(key)
       return
     }
-    const error = saved.error?.retryable ? null : saved.error
+    // Retry unfinished canvases cached by clients that required a runnable graph.
+    const error = saved.error?.retryable || saved.error?.code === 'INVALID_GRAPH' ? null : saved.error
     workflow.edit = { draft: saved.draft, error, pending: !error }
   } catch {
     // An unavailable or unreadable cache must not prevent loading the editor.
   }
+}
+
+export function discardDraft(workflow) {
+  window.clearTimeout(workflow.edit?.timer)
+  workflow.edit = null
+  rememberDraft(workflow)
 }
 
 export function scheduleAutosave(app, { defer = false } = {}) {
@@ -65,7 +71,7 @@ async function writeGraph(app, workflow, edit) {
     edit.pending = false
     try {
       const { workflow: saved } = await apiRequest(`/workflows/${encodeURIComponent(workflow.id)}/graph`, {
-        method: 'PUT', body: edit.draft,
+        method: 'PUT', headers: { 'If-Match': '*' }, body: edit.draft,
       })
       // Title and trigger enablement have their own endpoints and may have
       // changed since this request started. Leave the live editor untouched.
@@ -78,6 +84,7 @@ async function writeGraph(app, workflow, edit) {
         edit.error = { code: error.code, message: error.message, retryable: !error.status || error.status >= 500 }
       }
     }
+    if (workflow.edit !== edit) return // Deleted while this save was in flight.
   } while (edit.pending && !edit.timer)
   edit.saving = null
   if (!edit.pending && !edit.error) workflow.edit = null

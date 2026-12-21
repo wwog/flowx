@@ -232,6 +232,36 @@ importers:
         specifier: workspace:*
         version: link:../server
 
+  packages/app-jira:
+    dependencies:
+      '@flowx/apps':
+        specifier: workspace:*
+        version: link:../apps
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
+  packages/app-tapd:
+    dependencies:
+      '@flowx/apps':
+        specifier: workspace:*
+        version: link:../apps
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
+  packages/apps:
+    dependencies:
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/server':
+        specifier: workspace:*
+        version: link:../server
+      '@flowx/sqlite':
+        specifier: workspace:*
+        version: link:../sqlite
+
   packages/auth:
     dependencies:
       '@flowx/kernel':
@@ -399,6 +429,24 @@ importers:
       '@flowx/api':
         specifier: workspace:*
         version: link:../../packages/api
+
+  plugins/flowx-app-jira:
+    dependencies:
+      '@flowx/app-jira':
+        specifier: workspace:*
+        version: link:../../packages/app-jira
+
+  plugins/flowx-app-tapd:
+    dependencies:
+      '@flowx/app-tapd':
+        specifier: workspace:*
+        version: link:../../packages/app-tapd
+
+  plugins/flowx-apps:
+    dependencies:
+      '@flowx/apps':
+        specifier: workspace:*
+        version: link:../../packages/apps
 
   plugins/flowx-auth:
     dependencies:

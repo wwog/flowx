@@ -1,5 +1,5 @@
 export const EFFECT_LABELS = { pure: '纯函数', idempotent: '幂等', external: '外部 / 人工' }
-const TRIGGER_LABELS = { manual: '手动运行', schedule: '定时触发', workflow: '工作流调用' }
+export const TRIGGER_LABELS = { manual: '手动运行', schedule: '定时触发', workflow: '工作流调用', webhook: 'Webhook' }
 export const STATUS_LABELS = {
   running: '运行中',
   waiting: '等待中',
@@ -63,11 +63,12 @@ export function summarizeEvent(event) {
   return ''
 }
 
-export function formatDateTime(value) {
+export function formatDateTime(value, withYear = false) {
   if (!value) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return String(value)
   return date.toLocaleString('zh-CN', {
+    year: withYear ? 'numeric' : undefined,
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -99,16 +100,4 @@ export function historyStateLabel(info) {
   if (info.state === 'unexecuted') return '未执行'
   if (info.state === 'completed' && info.count > 1) return `已完成 ×${info.count}`
   return STATUS_LABELS[info.state] || info.state
-}
-
-export function historyRunLabel(run) {
-  if (!run) return ''
-  return [
-    formatDateTime(run.createdAt || run.updatedAt),
-    STATUS_LABELS[run.status] || run.status,
-    triggerLabel(run),
-    shortRev(run.runId),
-  ]
-    .filter(Boolean)
-    .join(' · ')
 }

@@ -54,7 +54,6 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       }
     }
     jobs.clear()
-    inFlight.clear()
   }
 
   const watchRun = async (key: string, runId: string): Promise<void> => {
@@ -159,6 +158,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
         const record = ctx.definitions.get(summary.id)
         if (!record) continue
         const definition = ctx.definitions.load(record)
+        if (definition.incompleteReason) continue
         const rawTriggers: unknown = definition.triggers
         const triggers = Array.isArray(rawTriggers) ? rawTriggers : []
         triggers.forEach((entry, index) => {
@@ -181,6 +181,8 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
         console.error(`[flowx] schedule: cannot load workflow "${summary.id}": ${errorText(error)}`)
       }
     }
+    // Only watchRun releases a running job. Its timer can temporarily
+    // disappear while a connection is being edited.
   }
 
   ctx.provide('schedule', {
@@ -201,5 +203,6 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     disposed = true
     off()
     stopAll()
+    inFlight.clear()
   })
 }

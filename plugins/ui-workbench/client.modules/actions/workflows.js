@@ -1,6 +1,6 @@
-import { flushAutosave, restoreDraft, scheduleAutosave } from './autosave.js'
+import { discardDraft, flushAutosave, restoreDraft } from './autosave.js'
 import { renderWorkflowTree } from '../views/workflow-tree.js'
-import { closeHistory } from './history.js'
+import { closeHistory, openHistory } from './history.js'
 import { refreshRuns } from './runs.js'
 import { apiRequest } from '../api.js'
 import { triggerMetaFor, uniqueNodeId } from '../model/graph.js'
@@ -30,18 +30,13 @@ export async function loadAll(app) {
       state.workflows.find((item) => item.id === state.selectedWorkflowId) ||
       state.workflows.find((item) => item.id === 'chengdu-weather') ||
       state.workflows[0]
-    if (preferred) {
-      state.selectedWorkflowId = preferred.id
-      applyWorkflow(state, preferred)
-      await refreshRuns(app, { silent: true, preservePanel: false })
-    } else {
-      state.workflow = null
-      state.draft = null
-    }
+    applyWorkflow(state, preferred)
+    if (preferred) await refreshRuns(app, { silent: true, preservePanel: false })
   } catch (error) {
     state.error = error instanceof Error ? error.message : String(error)
   } finally {
     state.loading = false
+    if (state.history.open) renderWorkflowTree(app)
     renderEditor(app)
   }
 }
@@ -54,9 +49,7 @@ export async function selectWorkflow(app, id) {
   closeHistory(app)
   const workflow = state.workflows.find((item) => item.id === id)
   if (!workflow) return
-  state.selectedWorkflowId = id
   state.error = null
-  state.paletteQuery = ''
   applyWorkflow(state, workflow)
   renderEditor(app)
   await refreshRuns(app, { silent: true })
@@ -83,22 +76,29 @@ export async function toggleTriggers(app) {
   }
 }
 
-export async function runWorkflow(app) {
-  const { state } = app
-  if (!state.workflow || state.busy) return
-  const invalid = app.rootEl.querySelector('[data-sidebar] .invalid')
+async function ensureSaved(app, workflow, action) {
+  const invalid = workflow === app.state.workflow && app.rootEl.querySelector('[data-sidebar] .invalid')
   if (invalid) {
     invalid.focus()
     showToast(app, '请先修正节点配置中的格式错误', 'error')
-    return
+    return false
   }
+  if (workflow.edit?.error?.retryable) workflow.edit.error = null
+  while (workflow.edit && !workflow.edit.error) await flushAutosave(app, workflow)
+  if (workflow.edit?.error) {
+    showToast(app, `无法${action}，当前改动未保存：${workflow.edit.error.message}`, 'error')
+    return false
+  }
+  return true
+}
+
+export async function runWorkflow(app) {
+  const { state } = app
+  if (!state.workflow || state.busy) return
   state.busy = 'run'
   try {
-    if (state.workflow.edit?.error?.retryable) scheduleAutosave(app)
-    while (state.workflow.edit && !state.workflow.edit.error) await flushAutosave(app)
-    if (state.workflow.edit?.error) {
+    if (!await ensureSaved(app, state.workflow, '运行')) {
       state.busy = null
-      showToast(app, `无法运行，当前改动未保存：${state.workflow.edit.error.message}`, 'error')
       return
     }
     renderEditor(app)
@@ -116,34 +116,23 @@ export async function runWorkflow(app) {
       body: { definitionId: state.selectedWorkflowId, input },
     })
     state.busy = null
-    state.runPanelOpen = true
-    state.overview.set(state.selectedWorkflowId, {
-      ...state.overview.get(state.selectedWorkflowId), status: 'running',
-    })
-    state.latestRun = {
-      runId: result.runId,
-      definitionId: state.selectedWorkflowId,
-      status: 'running',
-      trigger: { type: 'manual', source: 'http' },
-      createdAt: new Date().toISOString(),
-    }
-    state.latestEvents = []
-    state.latestEventsRunId = result.runId
-    renderEditor(app)
-    await refreshRuns(app, { forceDetail: true })
+    renderWorkflowTree(app)
+    await openHistory(app, result.runId, { live: true })
+    await refreshRuns(app, { silent: true })
   } catch (error) {
     state.busy = null
     renderEditor(app)
-    showToast(app, `运行失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+    const message = error.code === 'INVALID_GRAPH'
+      ? '画布已保存，请补齐步骤和连线后再运行'
+      : `运行失败：${error instanceof Error ? error.message : String(error)}`
+    showToast(app, message, 'error')
   }
 }
 
-export async function cancelLatestRun(app) {
-  const { state } = app
-  const run = state.latestRun
-  if (!run) return
+export async function cancelRun(app, runId) {
+  if (!runId) return
   try {
-    await apiRequest(`/runs/${encodeURIComponent(run.runId)}/cancel`, { method: 'POST', body: { reason: 'cancelled from canvas' } })
+    await apiRequest(`/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST', body: { reason: 'cancelled from canvas' } })
     await refreshRuns(app, { forceDetail: true })
   } catch (error) {
     showToast(app, `取消失败：${error instanceof Error ? error.message : String(error)}`, 'error')
@@ -162,25 +151,101 @@ export async function retryLatestRun(app) {
   }
 }
 
-export async function resumeLatestWait(app) {
+export async function resumeWait(app, waitId) {
   const { state } = app
-  const run = state.latestRun
-  const wait = run?.wait
-  if (!wait) return
+  if (!waitId) return
   let payload
   try {
-    payload = JSON.parse(state.resumeText || 'null')
+    payload = JSON.parse(state.resumeWaitId === waitId ? state.resumeText || 'null' : 'true')
   } catch {
     showToast(app, '应答内容不是有效 JSON', 'error')
     return
   }
   try {
-    await apiRequest(`/waits/${encodeURIComponent(wait.waitId)}/resume`, { method: 'POST', body: { payload } })
-    state.resumeText = 'true'
+    await apiRequest(`/waits/${encodeURIComponent(waitId)}/resume`, { method: 'POST', body: { payload } })
+    if (state.resumeWaitId === waitId) state.resumeWaitId = null
     await refreshRuns(app, { forceDetail: true })
   } catch (error) {
     showToast(app, `提交失败：${error instanceof Error ? error.message : String(error)}`, 'error')
   }
+}
+
+function openNewWorkflow(app, saved) {
+  const { state } = app
+  closeHistory(app)
+  const workflow = viewWorkflow(saved)
+  state.workflows.unshift(workflow)
+  state.busy = null
+  state.error = null
+  applyWorkflow(state, workflow)
+  renderEditor(app)
+  app.tree.scrollTop = 0
+  app.rootEl.querySelector('[data-workflow-title]')?.focus()
+}
+
+export async function copyWorkflowId(app, id) {
+  try {
+    await window.navigator.clipboard.writeText(id)
+    showToast(app, '已复制工作流 ID', 'success')
+  } catch {
+    window.prompt('无法访问剪贴板，请手动复制工作流 ID', id)
+  }
+}
+
+export async function cloneWorkflow(app, id) {
+  const { state } = app
+  const source = state.workflows.find((item) => item.id === id)
+  if (!source || state.busy || state.loading) return
+  state.busy = 'clone'
+  renderWorkflowTree(app)
+  try {
+    if (source !== state.workflow) void flushAutosave(app)
+    await app.titleSave
+    if (!await ensureSaved(app, source, '克隆')) return
+    const { workflow } = await apiRequest(`/workflows/${encodeURIComponent(id)}/clone`, { method: 'POST' })
+    if (!app.rootEl) return
+    openNewWorkflow(app, workflow)
+    showToast(app, workflow.triggersEnabled ? '已克隆工作流' : '已克隆工作流，副本的自动触发已关闭', 'success')
+  } catch (error) {
+    showToast(app, `克隆失败：${error.message}`, 'error')
+  } finally {
+    if (state.busy === 'clone') {
+      state.busy = null
+      renderWorkflowTree(app)
+    }
+  }
+}
+
+export async function deleteWorkflow(app, id) {
+  const { state } = app
+  const index = state.workflows.findIndex((item) => item.id === id)
+  if (index < 0 || state.busy || state.loading) return
+  const workflow = state.workflows[index]
+  if (!window.confirm(`确定删除工作流「${workflow.title}」？\nID：${id}\n\n将永久删除画布文件。执行历史会保留，已启动的运行将继续。`)) return
+  const active = workflow === state.workflow
+  state.busy = 'delete'
+  if (active) app.rootEl.inert = true
+  renderWorkflowTree(app)
+  try {
+    await apiRequest(`/workflows/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    discardDraft(workflow)
+    state.workflows.splice(index, 1)
+    state.overview.delete(id)
+  } catch (error) {
+    showToast(app, `删除失败：${error.message}`, 'error')
+    return
+  } finally {
+    state.busy = null
+    if (active && app.rootEl) app.rootEl.inert = false
+    renderWorkflowTree(app)
+  }
+  if (active) {
+    closeHistory(app)
+    applyWorkflow(state, state.workflows[index] ?? state.workflows.at(-1))
+    renderEditor(app)
+    void refreshRuns(app, { silent: true })
+  }
+  showToast(app, '已删除工作流', 'success')
 }
 
 export async function createNewWorkflow(app) {
@@ -232,15 +297,7 @@ export async function createNewWorkflow(app) {
       method: 'PUT',
       body: { title, description: '通过画布新建', nodes, edges },
     })
-    closeHistory(app)
-    const workflow = viewWorkflow(body.workflow)
-    state.workflows.unshift(workflow)
-    state.selectedWorkflowId = id
-    applyWorkflow(state, workflow)
-    state.busy = null
-    renderEditor(app)
-    app.tree.scrollTop = 0
-    app.rootEl.querySelector('[data-workflow-title]')?.focus()
+    if (app.rootEl) openNewWorkflow(app, body.workflow)
   } catch (error) {
     state.busy = null
     renderEditor(app)

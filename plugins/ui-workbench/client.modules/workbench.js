@@ -17,13 +17,14 @@ import {
 import { createState } from './model/state.js'
 import { h } from './ui/dom.js'
 import { replaceRunPanel } from './views/editor.js'
+import { closeWorkflowMenu } from './views/workflow-tree.js'
 
 const POLL_MS = 2000
 
 function onEditorKeyDown(app, event) {
   const { state } = app
-  if (event.key !== 'Escape' || event.isComposing || state.history.open ||
-    !app.rootEl?.isConnected || app.rootEl.querySelector('dialog[open]')) return
+  if (event.key !== 'Escape' || event.isComposing || !app.rootEl?.isConnected) return
+  if (closeWorkflowMenu(app, true) || state.history.open || app.rootEl.querySelector('dialog[open]')) return
   if (state.runPanelOpen) {
     state.runPanelOpen = false
     replaceRunPanel(app)
@@ -62,12 +63,19 @@ export function createWorkbench() {
     if (!app.tree) {
       app.tree = h('div', { class: 'fx-workflow-tree', role: 'group', 'aria-label': '所有工作流' })
       listen(app.tree, 'click', onClick)
+      listen(app.tree, 'scroll', () => closeWorkflowMenu(app))
+      listen(window, 'resize', () => closeWorkflowMenu(app))
     }
     navigation?.appendChild(app.tree)
     if (app.rootEl) return app.rootEl
     const root = h('div', { class: 'fx-editor' })
     app.rootEl = root
+    const dismissMenu = (app, event) => {
+      if (!event.target.closest?.('.fx-workflow-menu, .fx-workflow-more')) closeWorkflowMenu(app)
+    }
+    listen(document, 'focusin', dismissMenu)
     listen(document, 'pointerdown', (app, event) => {
+      dismissMenu(app, event)
       const focused = document.activeElement
       if (focused?.matches('[data-workflow-title]') && !event.target.closest?.('.fx-workflow-title')) focused.blur()
       if (!app.state.runPanelOpen || event.target.closest?.('[data-run-panel], [data-action="toggle-runpanel"]')) return

@@ -61,6 +61,10 @@ export interface RunView {
   trigger?: unknown
 }
 
+export type RunSummary = Readonly<Pick<RunView,
+  'runId' | 'definitionId' | 'revision' | 'status' | 'createdAt' | 'updatedAt' | 'callCount' | 'trigger'
+>>
+
 export interface ListRunsFilter {
   definitionId?: string
   status?: RunStatus
@@ -89,6 +93,7 @@ export interface WorkflowsService {
   retry(runId: string): Promise<void>
   get(runId: string): Promise<RunView | undefined>
   list(filter?: ListRunsFilter): Promise<RunView[]>
+  listSummaries(filter?: ListRunsFilter): Promise<RunSummary[]>
   listWaits(filter?: ListWaitsFilter): Promise<WaitView[]>
   getWait(waitId: string): Promise<WaitView | undefined>
   getEvents(runId: string): Promise<JournalEvent[]>

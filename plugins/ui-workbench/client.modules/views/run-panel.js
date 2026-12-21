@@ -1,3 +1,4 @@
+import { isLiveRun, RECENT_RUNS } from '../model/history.js'
 import { icon } from '../ui/icons.js'
 import { STATUS_LABELS, formatDateTime, pretty, summarizeEvent, triggerLabel } from '../shared/format.js'
 import { h } from '../ui/dom.js'
@@ -21,6 +22,34 @@ function renderRunEvents(state) {
   return list
 }
 
+export function renderCancelRun(run) {
+  if (!isLiveRun(run) && run?.status !== 'interrupted') return null
+  return h('button', {
+    class: 'fx-btn fx-btn-danger fx-btn-sm', 'data-action': 'cancel-run',
+    'data-run-id': run.runId, text: '取消运行',
+  })
+}
+
+export function renderRunWait(state, wait) {
+  return h(
+    'div',
+    { class: 'fx-run-wait' },
+    h('div', { class: 'fx-run-head-title', text: `等待人工应答 · ${wait.node || 'wait'} · call #${wait.callIndex ?? ''}` }),
+    h('pre', { class: 'fx-run-output', text: pretty(wait.payload) }),
+    h('textarea', {
+      class: 'fx-run-input',
+      'data-resume-input': wait.waitId,
+      placeholder: '应答 JSON，例如 true',
+      text: state.resumeWaitId === wait.waitId ? state.resumeText : 'true',
+    }),
+    h('div', { class: 'fx-run-actions' }, h('button', {
+      class: 'fx-btn fx-btn-primary fx-btn-sm',
+      'data-action': 'resume-wait', 'data-wait-id': wait.waitId,
+      text: '提交应答',
+    })),
+  )
+}
+
 function renderLatestDetails(state, run) {
   const wait = run.wait
   const body = [h('div', { class: 'fx-run-head-title', text: '最新一次执行' })]
@@ -41,33 +70,11 @@ function renderLatestDetails(state, run) {
     body.push(h('div', { class: 'fx-run-head-title', text: '输出' }))
     body.push(h('pre', { class: 'fx-run-output', text: pretty(run.output) }))
   }
-  if (wait) {
-    body.push(
-      h(
-        'div',
-        { class: 'fx-run-wait' },
-        h('div', { class: 'fx-run-head-title', text: `等待人工应答 · ${wait.node || 'wait'} · call #${wait.callIndex ?? ''}` }),
-        h('pre', { class: 'fx-run-output', text: pretty(wait.payload) }),
-        h('textarea', {
-          class: 'fx-run-input',
-          'data-resume-input': '',
-          placeholder: '应答 JSON，例如 true',
-          text: state.resumeText,
-        }),
-        h('div', { class: 'fx-run-actions' }, h('button', {
-          class: 'fx-btn fx-btn-primary fx-btn-sm',
-          'data-action': 'resume-wait',
-          text: '提交应答',
-        })),
-      ),
-    )
-  }
+  if (wait) body.push(renderRunWait(state, wait))
   body.push(h('div', { class: 'fx-run-head-title', text: '步骤 / 日志' }))
   body.push(renderRunEvents(state))
   const actions = [h('button', { class: 'fx-btn fx-btn-sm', 'data-action': 'refresh-runs', text: '刷新' })]
-  if (['running', 'waiting', 'interrupted'].includes(run.status)) {
-    actions.push(h('button', { class: 'fx-btn fx-btn-danger fx-btn-sm', 'data-action': 'cancel-run', text: '取消运行' }))
-  }
+  actions.push(renderCancelRun(run))
   if (run.status === 'interrupted') {
     actions.push(h('button', { class: 'fx-btn fx-btn-primary fx-btn-sm', 'data-action': 'retry-run', text: '人工重试' }))
   }
@@ -78,11 +85,14 @@ function renderLatestDetails(state, run) {
 export function renderRunPanel(state) {
   if (!state.runPanelOpen) return null
   const latest = state.latestRun
-  const runs = latest ? [latest, ...state.runs.filter((run) => run.runId !== latest.runId)] : []
+  const runs = latest ? [latest, ...state.runs.filter((run) => run.runId !== latest.runId)].slice(0, RECENT_RUNS) : []
   return h('section', { class: 'fx-runpanel', 'data-run-panel': '', 'aria-label': '执行历史' },
     h('div', { class: 'fx-run-head' },
       h('strong', { text: '执行历史' }),
       h('div', { class: 'fx-run-head-spacer' }),
+      h('button', {
+        class: 'fx-btn fx-btn-sm', 'data-action': 'browse-runs', 'aria-haspopup': 'dialog',
+      }, '查看全部', icon('next', 13)),
       h('button', {
         class: 'fx-icon-btn', 'data-action': 'toggle-runpanel', 'aria-label': '关闭执行历史',
       }, icon('close'))),

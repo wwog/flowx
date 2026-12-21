@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import {
   FlowxError,
-  defineGraphWorkflow,
+  parseWorkflowCanvas,
   type GraphWorkflowSpec,
   type WorkflowDefinition,
   type WorkflowGraphEdge,
@@ -38,6 +39,8 @@ export interface DefinitionsService {
   load(record: DefinitionRecord): WorkflowDefinition
   registerDirectory(directory: string): Array<{ file: string; error: string }>
   saveGraph(spec: SaveGraphSpec): DefinitionRecord
+  cloneGraph(id: string): DefinitionRecord
+  deleteGraph(id: string): void
 }
 
 export interface SaveGraphSpec {
@@ -53,6 +56,7 @@ export interface SqliteDefinitionsOptions {
   workflowDir?: string
   /** Called after a graph workflow is successfully saved. */
   onGraphSaved?: (record: DefinitionRecord) => void
+  onGraphDeleted?: (id: string) => void
 }
 
 function errorText(error: unknown): string {
@@ -60,7 +64,7 @@ function errorText(error: unknown): string {
 }
 
 function graphRecord(sourcePath: string, source: string, spec: GraphWorkflowSpec): DefinitionRecord {
-  defineGraphWorkflow(spec)
+  parseWorkflowCanvas(spec)
   const artifact = canonicalJson(spec)
   return {
     id: spec.id,
@@ -79,11 +83,13 @@ export class SqliteDefinitions implements DefinitionsService {
   private readonly cache = new Map<string, { revision: string; definition: WorkflowDefinition }>()
   private readonly workflowDir?: string
   private readonly onGraphSaved?: (record: DefinitionRecord) => void
+  private readonly onGraphDeleted?: (id: string) => void
 
   constructor(db: FlowxDatabase, options: SqliteDefinitionsOptions = {}) {
     this.db = db
     this.workflowDir = options.workflowDir === undefined ? undefined : resolve(options.workflowDir)
     this.onGraphSaved = options.onGraphSaved
+    this.onGraphDeleted = options.onGraphDeleted
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS definitions (
         id TEXT NOT NULL,
@@ -108,9 +114,15 @@ export class SqliteDefinitions implements DefinitionsService {
     this.db.exec('CREATE TABLE IF NOT EXISTS disabled_workflow_triggers (id TEXT PRIMARY KEY)')
   }
 
+  private requireCurrent(id: string): DefinitionRecord {
+    const record = this.get(id)
+    if (!record) throw new FlowxError('DEFINITION_NOT_FOUND', `workflow "${id}" was not found`)
+    return record
+  }
+
   // Renaming leaves the graph and historical titles intact.
   setDisplayTitle(id: string, title: string): void {
-    if (!this.get(id)) throw new FlowxError('DEFINITION_NOT_FOUND', `workflow "${id}" was not found`)
+    this.requireCurrent(id)
     this.db.prepare('INSERT OR REPLACE INTO workflow_titles (id, title) VALUES (?, ?)').run(id, title)
   }
 
@@ -119,7 +131,7 @@ export class SqliteDefinitions implements DefinitionsService {
   }
 
   setTriggersEnabled(id: string, enabled: boolean): void {
-    if (!this.get(id)) throw new FlowxError('DEFINITION_NOT_FOUND', `workflow "${id}" was not found`)
+    this.requireCurrent(id)
     const sql = enabled
       ? 'DELETE FROM disabled_workflow_triggers WHERE id = ?'
       : 'INSERT OR IGNORE INTO disabled_workflow_triggers (id) VALUES (?)'
@@ -193,13 +205,13 @@ export class SqliteDefinitions implements DefinitionsService {
   load(record: DefinitionRecord): WorkflowDefinition {
     const cached = this.cache.get(record.id)
     if (cached?.revision === record.revision) return cached.definition
-    const definition = defineGraphWorkflow(JSON.parse(record.artifact))
+    const definition = parseWorkflowCanvas(JSON.parse(record.artifact))
     if (definition.id !== record.id) throw new Error('graph id does not match its definition')
     this.cache.set(record.id, { revision: record.revision, definition })
     return definition
   }
 
-  private persist(record: DefinitionRecord, clearTitle = false): DefinitionRecord {
+  private persist(record: DefinitionRecord, options: { clearTitle?: boolean; disableTriggers?: boolean } = {}): DefinitionRecord {
     const { id, revision, sourcePath, sourceHash, artifact, title, description, createdAt } = record
     withTransaction(this.db, () => {
       this.db
@@ -220,7 +232,8 @@ export class SqliteDefinitions implements DefinitionsService {
            ON CONFLICT(id) DO UPDATE SET revision = excluded.revision`,
         )
         .run(id, revision)
-      if (clearTitle) this.db.prepare('DELETE FROM workflow_titles WHERE id = ?').run(id)
+      if (options.clearTitle) this.db.prepare('DELETE FROM workflow_titles WHERE id = ?').run(id)
+      if (options.disableTriggers) this.db.prepare('INSERT INTO disabled_workflow_triggers (id) VALUES (?)').run(id)
     })
     return this.get(id, revision)!
   }
@@ -259,7 +272,64 @@ export class SqliteDefinitions implements DefinitionsService {
     return errors
   }
 
+  cloneGraph(id: string): DefinitionRecord {
+    const current = this.requireCurrent(id)
+    const { graph, triggers } = this.load(current)
+    const name = current.title || id
+    const titles = new Set(this.list().map((item) => item.title || item.id))
+    let title = `${name}（副本）`
+    for (let index = 2; titles.has(title); index++) title = `${name}（副本 ${index}）`
+    return this.writeGraph({
+      id: `workflow-${randomUUID()}`, title, description: current.description,
+      nodes: graph.nodes, edges: graph.edges,
+    }, { disableTriggers: triggers.some((trigger) => trigger.type !== 'manual') })
+  }
+
+  deleteGraph(id: string): void {
+    const current = this.requireCurrent(id)
+    const file = current.sourcePath
+    if (this.workflowDir && dirname(file) !== this.workflowDir) {
+      throw new FlowxError('INVALID_STATE', 'workflow file is outside the configured workflow directory')
+    }
+    let previous: string | undefined
+    try {
+      previous = readFileSync(file, 'utf8')
+    } catch (error) {
+      // An already missing file can be unregistered. Other errors abort deletion.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    if (previous !== undefined && sha256(previous) !== current.sourceHash) {
+      throw new FlowxError('INVALID_STATE', 'workflow file has changed on disk, reload definitions before deleting')
+    }
+    // Runs still need their pinned revisions, including after a restart.
+    let removed = false
+    try {
+      withTransaction(this.db, () => {
+        this.db.prepare('DELETE FROM definition_current WHERE id = ?').run(id)
+        this.db.prepare('DELETE FROM workflow_titles WHERE id = ?').run(id)
+        this.db.prepare('DELETE FROM disabled_workflow_triggers WHERE id = ?').run(id)
+        if (previous !== undefined) {
+          unlinkSync(file)
+          removed = true
+        }
+      })
+    } catch (error) {
+      if (removed && previous !== undefined) writeFileSync(file, previous, { flag: 'wx' })
+      throw error
+    }
+    this.cache.delete(id)
+    try {
+      this.onGraphDeleted?.(id)
+    } catch {
+      // The deletion has already committed.
+    }
+  }
+
   saveGraph(spec: SaveGraphSpec): DefinitionRecord {
+    return this.writeGraph(spec)
+  }
+
+  private writeGraph(spec: SaveGraphSpec, options: { disableTriggers?: boolean } = {}): DefinitionRecord {
     if (typeof spec.id !== 'string' || !spec.id.trim()) {
       throw new FlowxError('INVALID_GRAPH', 'invalid workflow id')
     }
@@ -289,7 +359,7 @@ export class SqliteDefinitions implements DefinitionsService {
     let record: DefinitionRecord
     try {
       writeFileSync(file, source)
-      record = this.persist(next, true)
+      record = this.persist(next, { clearTitle: true, disableTriggers: options.disableTriggers })
     } catch (error) {
       if (previous === undefined) {
         if (existsSync(file)) unlinkSync(file)
