@@ -20,6 +20,8 @@ const CSS = `
 .fx-apps-state { color: var(--fx-amber); font-size: 12px; margin-top: 4px; }
 .fx-apps-state.connected { color: var(--fx-green); }
 .fx-apps-message { margin-top: 18px; color: var(--fx-green); }
+.fx-apps-message:has(button) { color: var(--fx-muted); }
+.fx-apps-message button { margin-left: 10px; }
 .fx-apps-message:empty { display: none; }
 .fx-apps-message.error { color: var(--fx-red); }
 .fx-apps-filter span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -120,6 +122,11 @@ function page({ sidebar, closeSidebar }) {
     message.classList.toggle('error', error)
   }
 
+  function authorize(app) {
+    if (app.oauth && !app.token) return change(app, 'connect')
+    if (app.token) showDialog(app, 'bind')
+  }
+
   function showDialog(app, mode) {
     const title = el('h2', '', mode === 'disconnect' ? '断开 ' + app.name + '？' : app.name)
     title.id = 'fx-apps-dialog-title'
@@ -130,15 +137,18 @@ function page({ sidebar, closeSidebar }) {
     const close = () => dialog.close()
     dialog.replaceChildren(title, form)
     if (mode === 'disconnect') {
-      form.append(el('p', '', '这会删除本机保存的连接。若要撤销令牌，请前往应用的账户设置。'))
+      form.append(el('p', '', '这会删除本机保存的连接。若要撤销授权，请前往应用的账户设置。'))
       actions.append(button('取消', '', close), button('确认断开', 'fx-btn-danger', () => change(app, 'disconnect')))
     } else if (mode === 'manage') {
       form.append(el('p', '', app.label || '请重新验证连接。'))
-      if (app.method === 'token') {
+      if (app.method === 'token' && app.token) {
         form.append(button('重新检测', 'fx-apps-wide', () => change(app, 'probe')))
       }
       actions.append(button('断开连接', 'fx-btn-danger', () => showDialog(app, 'disconnect')),
-        button('关闭', '', close), button('重新绑定', 'fx-apps-connect fx-btn-primary', () => showDialog(app, 'bind')))
+        button('关闭', '', close))
+      if (app.oauth || app.token) {
+        actions.append(button(app.token ? '重新绑定' : '重新授权', 'fx-apps-connect fx-btn-primary', () => authorize(app)))
+      } else form.append(el('p', '', '当前 Apps 插件暂不支持重新授权，请联系发布方。'))
     } else {
       actions.append(button('取消', '', close))
       if (app.token) {
@@ -176,8 +186,6 @@ function page({ sidebar, closeSidebar }) {
       }
       if (app.oauth) {
         form.append(button('使用 OAuth 网页授权', 'fx-apps-wide', () => change(app, 'connect')))
-      } else if (!app.token) {
-        form.append(el('p', '', '此应用尚未配置连接方式。'))
       }
     }
     form.append(feedback, actions)
@@ -272,11 +280,16 @@ function page({ sidebar, closeSidebar }) {
       }[app.status]
       if (status) info.append(el('div', 'fx-apps-state ' + app.status, status))
       const fresh = app.status === 'disconnected'
-      const action = button(fresh ? '＋ 连接' : '管理', fresh ? 'fx-apps-connect fx-btn-primary' : '',
-        () => showDialog(app, fresh ? 'bind' : 'manage'))
-      action.disabled = busy
-      action.setAttribute('aria-label', action.textContent + ' ' + app.name)
-      row.append(icon(app.icon), info, action)
+      row.append(icon(app.icon), info)
+      if (fresh && !app.oauth && !app.token) {
+        row.append(el('span', 'fx-apps-state', '暂不可用'))
+      } else {
+        const action = button(fresh ? '＋ 连接' : '管理', fresh ? 'fx-apps-connect fx-btn-primary' : '',
+          () => fresh ? authorize(app) : showDialog(app, 'manage'))
+        action.disabled = busy
+        action.setAttribute('aria-label', action.textContent + ' ' + app.name)
+        row.append(action)
+      }
       groups.get(app.category).append(row)
     }
     if (!groups.size) {
@@ -304,37 +317,79 @@ function page({ sidebar, closeSidebar }) {
     }
   }
 
+  async function post(app, action, data) {
+    const response = await fetch('/api/apps/' + app.id + '/' + action, {
+      method: 'POST', headers: { 'x-flowx-apps': '1', 'content-type': 'application/json' },
+      body: JSON.stringify(data),
+    })
+    const result = await response.json()
+    return { ok: response.ok, result }
+  }
+
+  async function waitForAuthorization(app, ticket) {
+    let cancelled = false
+    notice('请在弹出的 ' + app.name + ' 窗口中完成授权。')
+    message.append(button('取消授权', '', () => { cancelled = true }))
+    // Some providers isolate their window, so popup.closed is not a reliable result.
+    while (!disposed) {
+      const { ok, result } = await post(app, 'authorization', { ticket, cancel: cancelled })
+      if (!ok) throw new Error()
+      if (result.status !== 'pending') {
+        notice(results.get(result.status) || results.get('invalid'), !['connected', 'cancelled'].includes(result.status))
+        await load()
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000))
+    }
+  }
+
   async function change(app, action, data) {
     if (busy) return
     busy = true
-    const feedback = dialog.querySelector('.fx-apps-feedback')
+    let feedback = dialog.open ? dialog.querySelector('.fx-apps-feedback') : message
+    if (!dialog.open) notice('')
+    list.querySelectorAll('.fx-apps-row button').forEach(control => { control.disabled = true })
     const controls = dialog.querySelectorAll('input, button')
     controls.forEach(control => { control.disabled = true })
-    feedback.textContent = { connect: '正在前往授权…', bind: '正在验证…', probe: '正在检测…', disconnect: '正在断开…' }[action]
+    feedback.textContent = {
+      connect: '正在打开授权页面…', bind: '正在验证…', probe: '正在检测…', disconnect: '正在断开…',
+    }[action]
+    let popup
     try {
-      const response = await fetch('/api/apps/' + app.id + '/' + action, {
-        method: 'POST', headers: { 'x-flowx-apps': '1', 'content-type': 'application/json' },
-        body: JSON.stringify(data),
-      })
-      const result = await response.json()
+      if (action === 'connect') {
+        // Open synchronously while the click still carries user activation.
+        popup = window.open('about:blank', '_blank', 'popup,width=560,height=720')
+        if (popup) {
+          popup.opener = null
+          data = { popup: true }
+        }
+      }
+      const { ok, result } = await post(app, action, data)
       if (disposed) return
-      if (!response.ok) {
+      if (!ok) {
         if (action === 'probe') await load()
+        if (feedback === message) message.classList.add('error')
         feedback.textContent = result.error?.message || '操作失败，请重试。'
         return
       }
-      if (action === 'connect') {
+      if (dialog.open) {
+        dialog.replaceChildren()
         dialog.close()
-        window.location.assign(result.url)
+      }
+      if (action === 'connect') {
+        if (!popup) return window.location.assign(result.url)
+        feedback = message
+        popup.location.replace(result.url)
+        await waitForAuthorization(app, result.ticket)
         return
       }
-      dialog.replaceChildren()
-      dialog.close()
       notice(app.name + { bind: ' 已连接。', probe: ' 连接正常。', disconnect: ' 已断开。' }[action])
       await load()
     } catch {
+      if (feedback === message) message.classList.add('error')
       feedback.textContent = '操作失败，请检查网络后重试。'
     } finally {
+      popup?.close()
       busy = false
       controls.forEach(control => { control.disabled = false })
       list.querySelectorAll('.fx-apps-row button').forEach(control => { control.disabled = false })

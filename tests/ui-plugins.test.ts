@@ -59,6 +59,84 @@ function jsonResponse(body: unknown) {
   return { ok: true, status: 200, text: async () => JSON.stringify(body) }
 }
 
+test('theme waves originate at the icon, honor reduced motion, and cannot undo newer choices', async t => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const root = document.documentElement
+  window.localStorage.setItem('flowx.theme', 'dark')
+  const kernel = await boot({
+    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
+  })
+  const shell = kernel.plugins.get('ui-shell').context
+  t.after(() => { shell.dispose(); restoreDom() })
+  const button = document.querySelector<HTMLButtonElement>('button.fx-theme-picker')!
+  assert.equal(button.value, 'dark')
+  t.mock.method(button, 'getBoundingClientRect', () => new window.DOMRect(60, 10, 30, 30))
+  const waves: Array<{ update(): void; end(): void; skipped: boolean }> = []
+  let reduced = false
+  const frames = new Map<number, () => void>()
+  let id = 0
+  function paint() {
+    for (const start of frames.values()) start()
+    frames.clear()
+  }
+  Object.defineProperty(window, 'CSS', { value: { registerProperty() {} }, configurable: true })
+  Object.assign(window, {
+    matchMedia: () => ({ matches: reduced }),
+    requestAnimationFrame(start: () => void) { frames.set(++id, start); return id },
+    cancelAnimationFrame(frame: number) { frames.delete(frame) },
+  })
+  Object.assign(document, {
+    startViewTransition(update: () => void) {
+      let end!: () => void
+      const finished = new Promise<void>(resolve => { end = resolve })
+      const wave = { update, end, skipped: false }
+      waves.push(wave)
+      return { ready: Promise.resolve(), finished, skipTransition() { wave.skipped = true; end() } }
+    },
+  })
+  button.click()
+  paint()
+  button.click()
+  paint()
+  assert.equal(waves[0].skipped, true)
+  waves[1].update()
+  waves[0].update()
+  await Promise.resolve()
+  assert.equal(root.style.colorScheme, 'light')
+  assert.equal(root.style.getPropertyValue('--fx-wave-origin'), '75px 25px')
+  const reach = Math.ceil(Math.hypot(window.innerWidth - 75, window.innerHeight - 25))
+  assert.equal(root.style.getPropertyValue('--fx-wave-reach'), reach + 'px')
+  waves[1].end()
+  await Promise.resolve()
+  assert.ok(!root.classList.contains('fx-theme-wave'))
+  assert.equal(root.style.getPropertyValue('--fx-wave-origin'), '')
+
+  reduced = true
+  button.click()
+  assert.equal(waves.length, 2)
+  assert.equal(root.style.colorScheme, 'dark')
+  reduced = false
+  button.click()
+  paint()
+  window.dispatchEvent(new window.StorageEvent('storage', { key: 'flowx.theme', newValue: 'light' }))
+  assert.equal(waves[2].skipped, true)
+  waves[2].update()
+  assert.equal(button.value, 'light')
+  assert.equal(root.style.colorScheme, 'light')
+  window.dispatchEvent(new window.StorageEvent('storage', { key: 'flowx.theme', newValue: null }))
+  assert.equal(button.value, 'system')
+  assert.equal(root.style.colorScheme, 'light dark')
+  button.click()
+  button.click()
+  paint()
+  assert.equal(waves.length, 4)
+  waves[3].update()
+  assert.equal(root.style.colorScheme, 'dark')
+  shell.dispose()
+  assert.equal(waves[3].skipped, true)
+  assert.ok(!root.classList.contains('fx-theme-wave'))
+})
+
 test('ui shell adds a left navigation bar and the plugins page lists and installs plugins', async (t) => {
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const originalFetch = globalThis.fetch
@@ -152,6 +230,8 @@ export function apply(ctx) {
 `,
   )
 
+  const compact = Object.assign(new window.EventTarget(), { matches: false })
+  Object.assign(window, { matchMedia: () => compact })
   await boot({
     title: 'plugins test',
     kernel: '/flowx/client-kernel.js',
@@ -164,18 +244,26 @@ export function apply(ctx) {
 
   const brand = document.querySelector('.fx-nav-brand')!
   assert.equal(brand.textContent, 'Flowx')
-  const nav = brand.parentElement!.nextElementSibling!
-  assert.ok(nav.matches('.fx-nav-list'))
+  const nav = document.querySelector<HTMLElement>('.fx-nav-list')!
+  assert.equal(brand.parentElement!.nextElementSibling, nav)
   assert.equal(nav.children.length, 2)
-  const theme = document.querySelector<HTMLSelectElement>('.fx-theme-picker select')!
+  const theme = document.querySelector<HTMLButtonElement>('button.fx-theme-picker')!
   assert.equal(theme.value, 'system')
-  function setTheme(value: string) {
-    theme.value = value
-    theme.dispatchEvent(new window.Event('change', { bubbles: true }))
+  assert.equal(theme.textContent, '')
+  assert.equal(theme.children.length, 1)
+  assert.match(theme.title, /跟随系统.*浅色/)
+  const icon = () => theme.querySelector('svg path')!.getAttribute('d')
+  const icons = new Set([icon()])
+  function cycleTheme(value: string) {
+    theme.click()
+    assert.equal(theme.value, value)
+    icons.add(icon())
     assert.equal(window.localStorage.getItem('flowx.theme'), value)
     assert.equal(document.documentElement.style.colorScheme, value === 'system' ? 'light dark' : value)
   }
-  setTheme('dark')
+  cycleTheme('light')
+  cycleTheme('dark')
+  assert.equal(icons.size, 3)
   const mainNav = document.querySelector<HTMLButtonElement>('[data-nav="main"]')!
   const tree = document.querySelector<HTMLElement>('.fx-nav-children')!
   assert.equal(tree.textContent, 'workflows')
@@ -186,6 +274,24 @@ export function apply(ctx) {
   assert.ok(document.querySelector('[data-nav="plugins"]'))
   assert.ok(document.querySelector('#stub-main'))
   assert.equal(document.querySelector('.fx-plugins-page'), null)
+
+  const main = document.querySelector<HTMLElement>('.fx-shell-main')!
+  const toggle = document.querySelector<HTMLButtonElement>('.fx-nav-toggle')!
+  compact.matches = true
+  compact.dispatchEvent(new window.Event('change'))
+  assert.equal(main.nextElementSibling, nav)
+  assert.equal(brand.closest('.fx-shell-nav'), toggle.parentElement)
+  assert.equal(nav.querySelector('[aria-current="page"]'), mainNav)
+  toggle.click()
+  assert.equal(main.inert, true)
+  assert.equal(nav.inert, true)
+  compact.matches = false
+  compact.dispatchEvent(new window.Event('change'))
+  assert.equal(brand.parentElement!.nextElementSibling, nav)
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(main.inert, false)
+  assert.equal(nav.inert, false)
+  assert.equal(tree.isConnected, true)
 
   ;(document.querySelector('[data-nav="plugins"]') as HTMLElement).click()
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
@@ -204,9 +310,10 @@ export function apply(ctx) {
   await waitFor(() => page.textContent?.includes('每日播报'), 'direct workflow reference')
   assert.equal(theme.value, 'dark')
   const detail = find('.fx-plugin-details')
-  setTheme('light')
+  cycleTheme('system')
   assert.equal(find('.fx-plugin-details'), detail)
-  setTheme('system')
+  cycleTheme('light')
+  assert.equal(find('.fx-plugin-details'), detail)
   assert.match(page.textContent!, /手动触发/)
   assert.match(page.textContent!, /引用工作流（1）.*每日播报 · 1 个节点/)
   assert.doesNotMatch(page.textContent!, /延迟测试/)

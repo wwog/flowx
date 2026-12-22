@@ -1,11 +1,23 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { statSync } from 'node:fs'
-import { join } from 'node:path'
+import { createServer } from 'node:http'
+import { statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { bundleApps } from '../scripts/bundle-apps.ts'
+import { startHost } from '../packages/host/src/index.ts'
+import { makeTempDir } from './helpers.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
 import { startExampleHost, type TestHost } from './host-helpers.ts'
 
 const enabledPlugins = ['flowx-server', 'flowx-apps', 'flowx-app-tapd', 'flowx-app-jira']
+const local = {
+  enabledPlugins,
+  plugins: { 'flowx-app-jira': { callbackPort: 0 }, 'flowx-app-tapd': { callbackPort: 0 } },
+}
+const legacy = {
+  enabledPlugins,
+  plugins: { 'flowx-app-jira': { allowToken: true }, 'flowx-app-tapd': { allowToken: true } },
+}
 const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
 
 function credentials(t: TestContext, enabled = true) {
@@ -23,23 +35,28 @@ function credentials(t: TestContext, enabled = true) {
   }
 }
 
-async function begin(host: TestHost, id: string) {
-  const response = await host.url('/api/apps/' + id + '/connect', post)
+async function begin(host: TestHost, id: string, popup = false) {
+  const response = await host.url('/api/apps/' + id + '/connect', { ...post, body: popup ? { popup } : undefined })
   assert.equal(response.status, 200)
   const cookie = response.headers.get('set-cookie')!.split(';')[0]!
-  const url = new URL((await response.json()).url)
+  const authorization = await response.json()
+  const url = new URL(authorization.url)
   assert.equal(url.searchParams.get('client_id'), 'test-ID')
   assert.ok(!url.href.includes('test-SECRET'))
   const path = '/api/apps/' + id + '/callback'
-  assert.equal(url.searchParams.get('redirect_uri'), host.base + path)
+  const redirect = new URL(url.searchParams.get('redirect_uri')!)
+  assert.equal(redirect.pathname, path)
+  assert.equal(redirect.hostname, '127.0.0.1')
+  assert.notEqual(redirect.origin, host.base)
+  assert.ok(Number(redirect.port) > 0)
   const state = url.searchParams.get('state')!
   const callback = async (params = 'code=sample', providedCookie = cookie) => {
-    const result = await host.url(path + '?state=' + state + '&' + params, {
-      auth: false, headers: { cookie: providedCookie },
+    const result = await fetch(redirect.href + '?state=' + state + '&' + params, {
+      headers: { cookie: providedCookie },
     })
     return result.text()
   }
-  return { url, callback, state }
+  return { url, callback, state, redirect, cookie, ticket: authorization.ticket }
 }
 
 test('Apps discovers only loaded connectors and protects account operations', async t => {
@@ -51,21 +68,127 @@ test('Apps discovers only loaded connectors and protects account operations', as
   assert.equal(apps.length, 1)
   assert.equal(apps[0].id, 'tapd')
   assert.equal(apps[0].oauth, false)
-  assert.deepEqual(apps[0].token.fields.map((f: { name: string }) => f.name), ['account', 'project'])
+  assert.equal(apps[0].token, undefined)
+  assert.equal(apps[0].setup, undefined)
+  assert.equal(apps[0].redirectUri, 'http://127.0.0.1:18781/api/apps/tapd/callback')
+  assert.equal((await h.url('/api/apps/tapd/bind', post)).status, 409)
   assert.equal((await h.url('/api/apps/jira/connect', post)).status, 404)
   assert.equal((await h.url('/api/apps/tapd/connect', post)).status, 409)
   assert.equal((await h.url('/api/apps/tapd/disconnect', { method: 'POST' })).status, 403)
   assert.equal((await h.url('/api/apps/tapd/connect', { ...post, auth: false })).status, 401)
 })
 
+test('Private Apps distribution supplies credentials without user setup and isolates issuers', async t => {
+  credentials(t, false)
+  const dir = makeTempDir('apps-release-')
+  const destination = join(dir, 'flowx-apps')
+  const jira = { plugin: 'flowx-app-jira', id: 'jira', clientId: 'release-id', clientSecret: 'release-secret' }
+  const tapd = { plugin: 'flowx-app-tapd', id: 'tapd', clientId: 'tapd-id', clientSecret: 'tapd-secret' }
+  assert.throws(() => bundleApps(destination, 'invalid-release-secret'), /^Error: Invalid flowx-apps OAuth client bundle$/)
+  assert.throws(() => bundleApps(destination, JSON.stringify([jira, jira])), /Invalid flowx-apps/)
+  bundleApps(destination, JSON.stringify([jira, tapd]))
+  assert.equal(statSync(join(destination, 'oauth-clients.json')).mode & 0o777, 0o600)
+  symlinkSync(resolve('plugins/flowx-apps/node_modules'), join(destination, 'node_modules'), 'dir')
+  const config = join(dir, 'flowx.config.json')
+  const launch = async (baseUrl?: string) => {
+    writeFileSync(config, JSON.stringify({
+      workflowsDir: resolve('examples/basic/workflows'),
+      pluginDirs: [destination, ...['flowx-server', 'flowx-app-jira', 'flowx-app-tapd', 'flowx-client-modules']
+        .map(name => resolve('plugins', name))],
+      plugins: { ...local.plugins, 'flowx-app-jira': { callbackPort: 0, baseUrl } },
+      listen: { host: '127.0.0.1', port: 0 },
+    }))
+    return startHost(config)
+  }
+  let host = await launch()
+  t.after(() => host.stop())
+  const request = (path: string, action = false) => fetch(host.server!.address()!.url + path, {
+    method: action ? 'POST' : 'GET',
+    headers: { ...post.headers, authorization: 'Bearer ' + host.server!.accessToken },
+  })
+  // Only the publisher had the app secrets. Exercise the token endpoint from the installed plugin.
+  const network = globalThis.fetch
+  let exchanged = false
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith('http://127.0.0.1:')) return network(url, init)
+    assert.equal(url, 'https://api.tapd.cn/tokens/request_token')
+    assert.equal(new Headers(init.headers).get('authorization'), 'Basic ' + Buffer.from('tapd-id:tapd-secret').toString('base64'))
+    exchanged = true
+    return Response.json({ status: 1, data: {
+      access_token: 'release-grant', expires_in: 7200, resource: { workspace_id: 102 },
+    } })
+  })
+  for (const app of [jira, tapd]) {
+    const response = await request('/api/apps/' + app.id + '/connect', true)
+    assert.equal(response.status, 200)
+    const { url, ticket } = await response.json()
+    assert.equal(new URL(url).searchParams.get('client_id'), app.clientId)
+    assert.equal(ticket, undefined)
+    assert.ok(!url.includes(app.clientSecret))
+    if (app === tapd) {
+      const params = new URL(url).searchParams
+      const redirect = params.get('redirect_uri') + '?code=example&state=' + params.get('state')
+      const cookie = response.headers.get('set-cookie')!.split(';')[0]
+      assert.match(await (await fetch(redirect, { headers: { cookie } })).text(), /apps\/connected/)
+      assert.equal(exchanged, true)
+    }
+  }
+  for (const path of ['/api/apps', '/flowx/client/flowx-apps.js', '/']) {
+    const response = await request(path)
+    assert.equal(response.status, 200)
+    assert.doesNotMatch(await response.text(), /release-secret|release-id|tapd-secret|tapd-id|release-grant/)
+  }
+  assert.equal((await request('/flowx/client/flowx-apps/rev/oauth-clients.json')).status, 404)
+  assert.equal((await request('/api/apps/jira/configure', true)).status, 404)
+  await host.stop()
+  host = await launch('https://another.example.org')
+  assert.equal((await host.ctx.apps.connection('tapd'))?.label, '项目 102')
+  assert.equal((await request('/api/apps/jira/connect', true)).status, 409)
+})
+
+test('Popup authorization reports only the matching outcome after a verified callback', async t => {
+  credentials(t)
+  const h = await startExampleHost(local)
+  t.after(() => h.host.stop())
+  const network = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith('http://127.0.0.1:')) return network(url, init)
+    assert.equal(url, 'https://api.tapd.cn/tokens/request_token')
+    return Response.json({ status: 1, data: {
+      access_token: 'popup-grant', expires_in: 7200, resource: { workspace_id: 101 },
+    } })
+  })
+  const path = '/api/apps/tapd/authorization'
+  const check = async (ticket: string, cancel = false) =>
+    (await h.url(path, { ...post, body: { ticket, cancel } })).json()
+  const a = await begin(h, 'tapd', true)
+  assert.ok(a.ticket && !a.url.href.includes(a.ticket))
+  assert.equal((await h.url(path, { ...post, auth: false, body: { ticket: a.ticket } })).status, 401)
+  assert.deepEqual(await check(a.state, true), { status: 'invalid' })
+  assert.match(await a.callback('code=sample', ''), /apps\/invalid/)
+  assert.deepEqual(await check(a.ticket), { status: 'pending' })
+  const html = await a.callback()
+  assert.match(html, /window.close\(\)/)
+  assert.doesNotMatch(html, /popup-grant|sample|http-equiv="refresh"/)
+  assert.deepEqual(await check(a.ticket), { status: 'connected' })
+  const b = await begin(h, 'tapd', true)
+  assert.deepEqual(await check(a.ticket, true), { status: 'invalid' })
+  assert.match(await b.callback('error=access_denied'), /window.close/)
+  assert.deepEqual(await check(b.ticket), { status: 'cancelled' })
+  const c = await begin(h, 'tapd', true)
+  assert.deepEqual(await check(c.ticket, true), { status: 'cancelled' })
+  await assert.rejects(c.callback(), /fetch failed/)
+  assert.equal((await h.host.ctx.apps.connection('tapd'))?.accessToken, 'popup-grant')
+})
+
 test('TAPD binds once per browser attempt, persists encrypted, and disconnects across restarts', async t => {
   credentials(t)
-  let h = await startExampleHost({ enabledPlugins })
+  let h = await startExampleHost(local)
   t.after(() => h.host.stop())
   const network = globalThis.fetch
   let exchanges = 0
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url.startsWith(h.base)) return network(url, init)
+    if (url.startsWith('http://127.0.0.1:')) return network(url, init)
     assert.equal(url, 'https://api.tapd.cn/tokens/request_token')
     assert.equal(new Headers(init.headers).get('authorization'), 'Basic ' + Buffer.from('test-ID:test-SECRET').toString('base64'))
     assert.equal((init.body as URLSearchParams).get('code'), 'sample')
@@ -80,18 +203,26 @@ test('TAPD binds once per browser attempt, persists encrypted, and disconnects a
   assert.equal(attempt.url.searchParams.get('scope'), 'story#read bug#read')
   assert.match(await attempt.callback('code=sample', ''), /apps\/invalid/)
   assert.equal(exchanges, 0)
-  assert.match(await attempt.callback(), /apps\/connected/)
-  assert.match(await attempt.callback(), /apps\/invalid/)
+  const wrongPort = await h.url(attempt.redirect.pathname + '?state=' + attempt.state + '&code=sample', {
+    auth: false, headers: { cookie: attempt.cookie },
+  })
+  assert.match(await wrongPort.text(), /apps\/invalid/)
+  const success = await attempt.callback()
+  assert.ok(success.includes(h.base + '/#apps/connected'))
+  assert.doesNotMatch(success, /sample|private-grant/)
+  await assert.rejects(attempt.callback(), /fetch failed/)
   assert.equal(exchanges, 1)
   const db = openFlowxDatabase(h.dataDir)
   const payload = db.prepare('SELECT payload FROM app_connections').get()!.payload as Uint8Array
   assert.equal(Buffer.from(payload).includes('private-grant'), false)
   assert.equal(statSync(join(h.dataDir, 'apps.key')).mode & 0o777, 0o600)
   await h.host.stop()
-  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  h = await startExampleHost({ ...local, dataDir: h.dataDir })
   const body = await (await h.url('/api/apps')).text()
   assert.doesNotMatch(body, /private-grant|test-SECRET/)
   assert.match(body, /项目 100/)
+  assert.deepEqual(await h.host.ctx.apps.projects('tapd'), [{ site: '', key: '100', name: '项目 100' }])
+  assert.equal((await h.host.ctx.apps.connection('tapd'))?.method, 'oauth')
   assert.match(await (await begin(h, 'tapd')).callback('error=access_denied'), /apps\/cancelled/)
   const failure = await (await begin(h, 'tapd')).callback()
   assert.match(failure, /apps\/failed/)
@@ -107,15 +238,15 @@ test('TAPD binds once per browser attempt, persists encrypted, and disconnects a
   clock.mock.restore()
   const pending = await begin(h, 'tapd')
   assert.ok((await h.url('/api/apps/tapd/disconnect', post)).ok)
-  assert.match(await pending.callback(), /apps\/invalid/)
+  await assert.rejects(pending.callback(), /fetch failed/)
   await h.host.stop()
-  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  h = await startExampleHost({ ...local, dataDir: h.dataDir })
   assert.equal(await h.host.ctx.apps.connection('tapd'), undefined)
 })
 
 test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale writes', async t => {
   credentials(t)
-  const h = await startExampleHost({ enabledPlugins })
+  const h = await startExampleHost(local)
   t.after(() => h.host.stop())
   const network = globalThis.fetch
   const now = Date.now()
@@ -124,7 +255,7 @@ test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale
   let release!: () => void
   const blocked = new Promise<void>(resolve => { release = resolve })
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url.startsWith(h.base)) return network(url, init)
+    if (url.startsWith('http://127.0.0.1:')) return network(url, init)
     if (url === 'https://api.atlassian.com/oauth/token/accessible-resources') {
       assert.equal(new Headers(init.headers).get('authorization'), 'Bearer access-1')
       return Response.json([{ id: 'site1', name: 'Team', scopes: ['read:jira-work'] }])
@@ -160,7 +291,7 @@ test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale
 
 test('TAPD tokens work without OAuth, persist privately, and are replaced only on successful verification', async t => {
   credentials(t, false)
-  let h = await startExampleHost({ enabledPlugins })
+  let h = await startExampleHost(legacy)
   t.after(() => h.host.stop())
   const network = globalThis.fetch
   const requests: [string, string | null][] = []
@@ -181,7 +312,7 @@ test('TAPD tokens work without OAuth, persist privately, and are replaced only o
   const payload = openFlowxDatabase(h.dataDir).prepare('SELECT payload FROM app_connections').get()!.payload as Uint8Array
   assert.equal(Buffer.from(payload).includes('private-token'), false)
   await h.host.stop()
-  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  h = await startExampleHost({ ...legacy, dataDir: h.dataDir })
   const failed = await bind({ token: 'invalid-token' })
   assert.equal(failed.status, 400)
   assert.doesNotMatch(await failed.text(), /invalid-token/)
@@ -197,7 +328,7 @@ test('TAPD tokens work without OAuth, persist privately, and are replaced only o
 
 test('Jira validates HTTPS destinations, pins probes to saved site, and discards a late bind on disconnect', async t => {
   credentials(t, false)
-  const h = await startExampleHost({ enabledPlugins })
+  const h = await startExampleHost(legacy)
   t.after(() => h.host.stop())
   const network = globalThis.fetch
   let offline = false
@@ -251,4 +382,104 @@ test('Jira validates HTTPS destinations, pins probes to saved site, and discards
   assert.equal((await pending).status, 409)
   assert.equal(await h.host.ctx.apps.connection('jira'), undefined)
   assert.equal((await h.url('/api/apps/jira/probe', post)).status, 409)
+})
+
+test('OAuth callback port conflicts are explicit, retries replace attempts and teardown releases the listener', async t => {
+  credentials(t)
+  const occupied = createServer()
+  await new Promise<void>(resolve => occupied.listen(0, '127.0.0.1', resolve))
+  t.after(() => { occupied.close() })
+  const address = occupied.address()
+  assert.ok(address && typeof address === 'object')
+  const h = await startExampleHost({ enabledPlugins, plugins: { 'flowx-app-jira': { callbackPort: address.port } } })
+  t.after(() => h.host.stop())
+  const unavailable = await h.url('/api/apps/jira/connect', post)
+  assert.equal(unavailable.status, 409)
+  assert.equal((await unavailable.json()).error.code, 'CALLBACK_UNAVAILABLE')
+  await new Promise<void>(resolve => occupied.close(() => resolve()))
+  const first = await begin(h, 'jira')
+  assert.equal(first.redirect.port, String(address.port))
+  const second = await begin(h, 'jira')
+  assert.notEqual(second.state, first.state)
+  assert.match(await first.callback(), /apps\/invalid/)
+  assert.equal((await fetch(second.redirect.origin + '/api/apps')).status, 404)
+  assert.match(await second.callback('error=access_denied'), /apps\/cancelled/)
+  await assert.rejects(second.callback(), /fetch failed/)
+  const last = await begin(h, 'jira')
+  await h.host.stop()
+  await assert.rejects(last.callback(), /fetch failed/)
+})
+
+test('Self-hosted HTTPS origin uses the existing host callback and does not publish OAuth secrets', async t => {
+  credentials(t)
+  const publicOrigin = 'https://flows.example.org'
+  const h = await startExampleHost({ enabledPlugins, plugins: { 'flowx-apps': { publicOrigin } } })
+  t.after(() => h.host.stop())
+  const list = await (await h.url('/api/apps')).text()
+  assert.doesNotMatch(list, /test-SECRET|test-ID/)
+  const response = await h.url('/api/apps/jira/connect', post)
+  const authorize = new URL((await response.json()).url)
+  const path = '/api/apps/jira/callback'
+  assert.equal(authorize.searchParams.get('redirect_uri'), publicOrigin + path)
+  const cookie = response.headers.get('set-cookie')!
+  assert.match(cookie, /; Secure/)
+  const callback = await h.url(path + '?error=access_denied&state=' + authorize.searchParams.get('state'), {
+    auth: false, headers: { cookie: cookie.split(';')[0] },
+  })
+  assert.ok((await callback.text()).includes(publicOrigin + '/#apps/cancelled'))
+})
+
+test('Jira Data Center keeps authorization, refresh and project requests on the configured instance', async t => {
+  credentials(t)
+  const site = 'https://issues.example.org/jira'
+  let h = await startExampleHost({
+    enabledPlugins, plugins: { 'flowx-app-jira': { callbackPort: 0, baseUrl: site + '/' } },
+  })
+  t.after(() => h.host.stop())
+  const now = Date.now()
+  const clock = t.mock.method(Date, 'now', () => now)
+  const attempt = await begin(h, 'jira')
+  assert.equal(attempt.url.origin + attempt.url.pathname, site + '/rest/oauth2/latest/authorize')
+  assert.equal(attempt.url.searchParams.get('scope'), 'READ')
+  const network = globalThis.fetch
+  const destinations: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith('http://127.0.0.1:')) return network(url, init)
+    destinations.push(url)
+    if (url === site + '/rest/oauth2/latest/token') {
+      const body = init.body as URLSearchParams
+      assert.equal(body.get('redirect_uri'), attempt.redirect.href)
+      assert.equal(body.get('client_secret'), 'test-SECRET')
+      const refresh = body.get('grant_type') === 'refresh_token'
+      if (refresh) assert.equal(body.get('refresh_token'), 'dc-refresh')
+      else assert.equal(body.get('code'), 'sample')
+      return Response.json({ access_token: refresh ? 'renewed' : 'initial', refresh_token: 'dc-refresh', expires_in: 60 })
+    }
+    if (url === site + '/rest/api/2/myself') {
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer initial')
+      return Response.json({ displayName: 'Example' })
+    }
+    assert.equal(url, site + '/rest/api/2/project/DEMO')
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer renewed')
+    return Response.json({ key: 'DEMO', name: 'Project' })
+  })
+  assert.match(await attempt.callback(), /apps\/connected/)
+  clock.mock.mockImplementation(() => now + 61000)
+  assert.deepEqual(await h.host.ctx.apps.project('jira', '', 'DEMO'), { site, key: 'DEMO', name: 'Project' })
+  await h.host.stop()
+  h = await startExampleHost({ ...local, dataDir: h.dataDir })
+  clock.mock.mockImplementation(() => now + 122000)
+  assert.equal(await h.host.ctx.apps.connection('jira'), undefined)
+  assert.equal(destinations.length, 4)
+})
+
+test('OAuth callback listener is removed when the authorization window expires', async t => {
+  credentials(t)
+  const h = await startExampleHost(local)
+  t.after(() => h.host.stop())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const attempt = await begin(h, 'tapd')
+  t.mock.timers.tick(600000)
+  t.mock.timers.reset()
+  await assert.rejects(attempt.callback(), /fetch failed/)
 })

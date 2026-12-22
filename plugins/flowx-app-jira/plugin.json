@@ -1,6 +1,6 @@
 {
   "name": "flowx-app-jira",
   "version": "0.1.0",
-  "description": "Jira 令牌连接与 Cloud 授权",
+  "description": "Jira Cloud / Data Center OAuth 连接",
   "entry": "./src/index.ts"
 }

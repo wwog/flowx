@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto'
 import type { Context, Disposer } from '@flowx/kernel'
 import { HttpError, HttpResult, isLoopbackHost, type FlowxRequest } from '@flowx/server'
+import { listenCallback } from './callback.ts'
 import { connectionStore } from './store.ts'
+import { readClients, type OAuthClient } from './clients.ts'
 import { parseBinding, verifyBinding, type TokenMethod } from './token.ts'
 
 export { fetchProfile, invalidBinding, type TokenMethod } from './token.ts'
@@ -15,6 +17,9 @@ interface Grant {
 
 interface OAuthGrant extends Grant {
   method?: 'oauth' // Existing OAuth grants predate the method field.
+  issuer?: string
+  clientId?: string
+  redirectUri?: string
   refreshToken?: string
   expiresAt: number
 }
@@ -53,9 +58,13 @@ export interface ProjectConnector {
   issue(grant: Connection, project: AppProject, id: string): Promise<AppIssue>
 }
 
-interface OAuthMethod {
-  clientIdEnv: string
-  clientSecretEnv: string
+export interface OAuthMethod {
+  /** Pin a configurable authorization server to the grant that it issued. */
+  issuer?: string
+  /** Dedicated loopback port. Omit to use the host HTTP route. */
+  callbackPort?: number
+  clientIdEnv?: string
+  clientSecretEnv?: string
   authorize(input: { clientId: string; redirectUri: string; state: string }): URL
   exchange(input: { clientId: string; clientSecret: string; redirectUri: string; code: string }): Promise<OAuthGrant>
   refresh?(input: { clientId: string; clientSecret: string; connection: OAuthGrant }): Promise<OAuthGrant>
@@ -80,11 +89,33 @@ declare module '@flowx/kernel' {
 interface Registration {
   connector: Connector
   owner: string
-  credentials?: { clientId: string; clientSecret: string }
+  credentials?: OAuthClient
+  receipt?: { ticket: string; status: Outcome }
   probeFailed?: boolean
   verifying?: symbol
-  pending?: { state: string; nonce: string; until: number; redirectUri: string }
+  pending?: Attempt
   refreshing?: Promise<Connection | undefined>
+}
+
+type Outcome = 'connected' | 'cancelled' | 'failed' | 'invalid'
+
+interface Attempt {
+  ticket?: string
+  state: string
+  nonce: string
+  until: number
+  redirectUri: string
+  close?: () => void
+  timer?: NodeJS.Timeout
+}
+
+function finish(app: Registration, status: Outcome = 'invalid') {
+  const pending = app.pending
+  if (!pending) return
+  if (pending.ticket) app.receipt = { ticket: pending.ticket, status }
+  app.pending = undefined
+  clearTimeout(pending.timer)
+  pending.close?.()
 }
 
 export const inject = ['server']
@@ -100,21 +131,24 @@ function cookie(id: string, value: string, secure: boolean) {
 
 // A document on our origin starts the next navigation so Strict login cookies
 // work even when the provider redirected here from another site.
-function landing(result: 'connected' | 'cancelled' | 'failed' | 'invalid', clearCookie?: string) {
-  const target = '/#apps/' + result
-  return HttpResult.html(`<!doctype html><html lang="zh"><meta charset="utf-8">
-    <meta http-equiv="refresh" content="0;url=${target}"><title>Apps</title>
-    <a href="${target}">返回 flowx Apps</a></html>`, {
+function landing(origin: string, result: Outcome, clearCookie?: string, popup = false) {
+  const nonce = random()
+  const target = origin + '/#apps/' + result
+  const body = popup
+    ? `<p>请关闭此窗口，返回 flowx 查看授权结果。</p><script nonce="${nonce}">window.close()</script>`
+    : `<meta http-equiv="refresh" content="0;url=${target}"><a href="${target}">返回 flowx Apps</a>`
+  return HttpResult.html(`<!doctype html><html lang="zh"><meta charset="utf-8"><title>Apps</title>${body}</html>`, {
     headers: {
       'cache-control': 'no-store',
       'referrer-policy': 'no-referrer',
-      'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
+      'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'none'`,
       ...(clearCookie ? { 'set-cookie': clearCookie } : {}),
     },
   })
 }
 
-export function apply(ctx: Context, raw: unknown) {
+export function apply(ctx: Context, raw: unknown, bundle?: URL) {
+  const clients = bundle ? readClients(bundle) : []
   const { dataDir, publicOrigin } = raw as { dataDir: string; publicOrigin?: string }
   const store = connectionStore(dataDir)
   const apps = new Map<string, Registration>()
@@ -124,6 +158,13 @@ export function apply(ctx: Context, raw: unknown) {
       throw new HttpError(400, 'INVALID_ORIGIN', '请为 Apps 配置 HTTPS publicOrigin')
     }
     return url.origin
+  }
+
+  function callbackUri(app: Registration) {
+    const uri = new URL(callbackPath(app.connector.id), origin())
+    const port = app.connector.oauth?.callbackPort
+    if (!publicOrigin && port !== undefined && uri.protocol === 'http:') uri.port = String(port)
+    return uri
   }
 
   function resolveApp(req: FlowxRequest) {
@@ -139,9 +180,12 @@ export function apply(ctx: Context, raw: unknown) {
     const app = apps.get(id)
     if (!app) return
     const value = store.read(app.owner)
-    if (!value || value.method === 'token' || value.expiresAt > Date.now()) return value
+    if (!value || value.method === 'token') return value
     const { credentials, connector: { oauth } } = app
+    if (value.issuer !== oauth?.issuer) return
+    if (value.expiresAt > Date.now()) return value
     if (!credentials || !value.refreshToken || !oauth?.refresh) return
+    if (value.clientId && value.clientId !== credentials.clientId) return
     // Rotating refresh tokens may only be redeemed once. A disconnect or
     // replacement invalidates the in-flight write as well as the cached grant.
     if (!app.refreshing) {
@@ -187,16 +231,22 @@ export function apply(ctx: Context, raw: unknown) {
       const { id, oauth, token } = connector
       if (!oauth && !token) throw new Error('app needs a connection method')
       if (!/^[a-z][a-z0-9_-]*$/.test(id) || apps.has(id)) throw new Error('invalid or duplicate app id: ' + id)
-      const clientId = oauth && process.env[oauth.clientIdEnv]?.trim()
-      const clientSecret = oauth && process.env[oauth.clientSecretEnv]?.trim()
-      const app: Registration = {
-        connector, owner: caller.name + ':' + id,
-        credentials: clientId && clientSecret ? { clientId, clientSecret } : undefined,
+      const port = oauth?.callbackPort
+      if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
+        throw new Error('Invalid OAuth callbackPort for ' + id)
+      }
+      const app: Registration = { connector, owner: caller.name + ':' + id }
+      if (oauth) {
+        const client = clients.find(item => item.plugin === caller.name && item.id === id && item.issuer === oauth.issuer)
+        const clientId = client?.clientId ?? (oauth.clientIdEnv && process.env[oauth.clientIdEnv]?.trim())
+        const clientSecret = client?.clientSecret ?? (oauth.clientSecretEnv && process.env[oauth.clientSecretEnv]?.trim())
+        if (clientId && clientSecret) app.credentials = { clientId, clientSecret }
       }
       return caller.ctx.effect(() => {
         apps.set(id, app)
         return () => {
-          app.verifying = app.pending = app.refreshing = undefined
+          finish(app)
+          app.verifying = app.refreshing = undefined
           apps.delete(id)
         }
       })
@@ -209,6 +259,7 @@ export function apply(ctx: Context, raw: unknown) {
       const { id, name, description, category, icon, token } = app.connector
       const meta = {
         id, name, description, category, icon, oauth: !!app.credentials,
+        redirectUri: app.connector.oauth && callbackUri(app).href,
         token: token && { fields: token.fields, hint: token.hint, help: token.help },
       }
       try {
@@ -238,7 +289,7 @@ export function apply(ctx: Context, raw: unknown) {
       : parseBinding(method, req.body)
     const attempt = Symbol()
     app.verifying = attempt
-    if (!probe) app.pending = undefined
+    if (!probe) finish(app)
     try {
       const grant = await verifyBinding(method, token, fields)
       if (app.verifying !== attempt) throw new HttpError(409, 'SUPERSEDED', '连接已变更，请刷新后重试')
@@ -257,53 +308,109 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('POST', '/api/apps/:id/bind', req => verify(req, false))
   ctx.server.route('POST', '/api/apps/:id/probe', req => verify(req, true))
 
-  ctx.server.route('POST', '/api/apps/:id/connect', req => {
-    const app = resolveApp(req)
-    if (!app.credentials || !app.connector.oauth) throw new HttpError(409, 'NOT_CONFIGURED', '请先由部署方配置 OAuth 应用')
-    const { id } = app.connector
-    const redirectUri = origin() + callbackPath(id)
-    const state = random()
-    const nonce = random()
-    const url = app.connector.oauth.authorize({ clientId: app.credentials.clientId, state, redirectUri })
-    if (url.protocol !== 'https:') throw new HttpError(400, 'INVALID_URL', '授权地址必须使用 HTTPS')
-    app.verifying = undefined
-    app.pending = { state, nonce, until: Date.now() + ttl * 1000, redirectUri }
-    req.response.setHeader('set-cookie', cookie(id, nonce, redirectUri.startsWith('https:')))
-    return { url: url.href }
-  })
-
-  ctx.server.route('GET', '/api/apps/:id/callback', async req => {
-    const { id } = req.params
-    const app = apps.get(id)
-    const pending = app?.pending
-    const cookies = req.headers.cookie?.split(/;\s*/)
-    if (!app?.credentials || !app.connector.oauth || !pending || pending.until <= Date.now() ||
-      pending.state !== req.query.get('state') || !cookies?.includes('flowx_app_' + id + '=' + pending.nonce)) {
-      return landing('invalid')
+  async function complete(app: Registration, pending: Attempt, query: URLSearchParams, header?: string) {
+    const { id, oauth } = app.connector
+    const cookies = header?.split(/;\s*/)
+    if (!app.credentials || !oauth || app.pending !== pending || pending.until <= Date.now() ||
+      pending.state !== query.get('state') || !cookies?.includes('flowx_app_' + id + '=' + pending.nonce)) {
+      return landing(origin(), 'invalid')
     }
-    // Consume before network I/O. Keep the attempt identity for conditional writes.
-    pending.state = ''
+    // Consume before network I/O. Release the port while the accepted
+    // connection stays open to return the result of the exchange.
     pending.until = 0
+    pending.close?.()
+    pending.close = undefined
     const clear = cookie(id, '', pending.redirectUri.startsWith('https:'))
-    const code = req.query.get('code')
+    const code = query.get('code')
+    const respond = (status: Outcome) => {
+      if (app.pending !== pending) return landing(origin(), 'invalid', undefined, !!pending.ticket)
+      finish(app, status)
+      return landing(origin(), status, clear, !!pending.ticket)
+    }
     try {
-      if (req.query.has('error') || !code) return landing('cancelled', clear)
-      const grant = await app.connector.oauth.exchange({ ...app.credentials, redirectUri: pending.redirectUri, code })
-      if (app.pending !== pending) return landing('invalid')
-      store.save(app.owner, grant)
+      if (query.has('error') || !code) {
+        const result = query.get('error') === 'access_denied' ? 'cancelled' : 'failed'
+        return respond(result)
+      }
+      const grant = await oauth.exchange({ ...app.credentials, redirectUri: pending.redirectUri, code })
+      if (app.pending !== pending) return respond('invalid')
+      store.save(app.owner, {
+        ...grant, method: 'oauth', clientId: app.credentials.clientId,
+        issuer: oauth.issuer, redirectUri: pending.redirectUri,
+      })
       app.verifying = app.refreshing = undefined
       app.probeFailed = false
-      return landing('connected', clear)
+      return respond('connected')
     } catch {
-      return app.pending === pending ? landing('failed', clear) : landing('invalid')
-    } finally {
-      if (app.pending === pending) app.pending = undefined
+      return respond('failed')
     }
+  }
+
+  ctx.server.route('POST', '/api/apps/:id/connect', async req => {
+    const app = resolveApp(req)
+    const { id, oauth } = app.connector
+    if (!app.credentials || !oauth) throw new HttpError(409, 'NOT_CONFIGURED', '当前 Apps 插件未提供此应用的授权，请联系发布方')
+    const uri = callbackUri(app)
+    const pending: Attempt = {
+      ticket: (req.body as { popup?: boolean })?.popup === true ? random() : undefined,
+      state: random(), nonce: random(), until: Date.now() + ttl * 1000, redirectUri: '',
+    }
+    finish(app)
+    app.receipt = undefined
+    app.verifying = undefined
+    app.pending = pending
+    try {
+      if (uri.origin !== origin()) {
+        const close = await listenCallback(uri, (query, header) => complete(app, pending, query, header))
+        if (app.pending !== pending) {
+          close()
+          throw new HttpError(409, 'SUPERSEDED', '连接已变更，请重试')
+        }
+        pending.close = close
+      }
+      pending.redirectUri = uri.href
+      pending.timer = setTimeout(() => {
+        if (app.pending === pending) finish(app)
+      }, ttl * 1000).unref()
+      const url = oauth.authorize({
+        clientId: app.credentials.clientId, state: pending.state, redirectUri: pending.redirectUri,
+      })
+      if (url.protocol !== 'https:') throw new HttpError(400, 'INVALID_URL', '授权地址必须使用 HTTPS')
+      req.response.setHeader('set-cookie', cookie(id, pending.nonce, uri.protocol === 'https:'))
+      return { url: url.href, ticket: pending.ticket }
+    } catch (error) {
+      if (app.pending === pending) finish(app)
+      throw error
+    }
+  })
+
+  // Only the initiating page knows the ticket. It never enters the provider URL.
+  ctx.server.route('POST', '/api/apps/:id/authorization', req => {
+    const app = resolveApp(req)
+    const body = req.body as { ticket?: string; cancel?: boolean }
+    const ticket = body?.ticket
+    if (ticket && app.pending?.ticket === ticket) {
+      if (body.cancel !== true) return { status: 'pending' }
+      finish(app, 'cancelled')
+    }
+    return { status: ticket && app.receipt?.ticket === ticket ? app.receipt.status : 'invalid' }
+  })
+
+  // Explicit publicOrigin deployments and connectors without a dedicated
+  // callback port receive the redirect on the authenticated UI's origin.
+  ctx.server.route('GET', '/api/apps/:id/callback', req => {
+    const app = apps.get(req.params.id)
+    const pending = app?.pending
+    if (!app || !pending || pending.redirectUri !== origin() + callbackPath(req.params.id)) {
+      return landing(origin(), 'invalid')
+    }
+    return complete(app, pending, req.query, req.headers.cookie)
   }, { public: true })
 
   ctx.server.route('POST', '/api/apps/:id/disconnect', req => {
     const app = resolveApp(req)
-    app.verifying = app.pending = app.refreshing = undefined
+    finish(app)
+    app.verifying = app.refreshing = undefined
     store.remove(app.owner)
     app.probeFailed = false
     return { ok: true }

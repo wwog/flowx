@@ -4,7 +4,7 @@ const CSS = `
 :root {
   color-scheme: light dark;
   --fx-bg: light-dark(#fff, #0e0f12);
-  --fx-paper: light-dark(#f9f7f5, #141519);
+  --fx-paper: light-dark(#fdfcfb, #141519);
   --fx-canvas: light-dark(#f8f8f9, #101012);
   --fx-grid: light-dark(#dcdde1, #323237);
   --fx-panel: light-dark(#fff, #15161b);
@@ -72,14 +72,58 @@ button { cursor: pointer; }
 }
 .fx-brand-row { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 4px; }
 .fx-theme-picker {
-  display: flex; position: relative; align-items: center; gap: 5px; padding: 4px 6px;
-  color: var(--fx-muted); font-size: 12px; line-height: 16px; border-radius: 7px;
+  display: grid; place-items: center; width: 30px; height: 30px; padding: 0; margin: -3px -4px -3px 0;
+  background: transparent; color: var(--fx-muted); border: 0; border-radius: 50%;
 }
-.fx-theme-icon { display: flex; }
 .fx-theme-picker:hover { background: var(--fx-hover); color: var(--fx-ink); }
-.fx-theme-picker:focus-within { outline: 2px solid var(--fx-blue); }
-.fx-theme-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.fx-theme-picker > svg { width: 13px; height: 13px; }
+.fx-theme-picker:focus-visible { outline: 2px solid var(--fx-blue); outline-offset: 1px; }
+.fx-theme-picker svg { width: 17px; height: 17px; pointer-events: none; }
+@property --fx-wave-radius { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@keyframes fx-wave {
+  from { --fx-wave-radius: -90px; }
+  to { --fx-wave-radius: calc(var(--fx-wave-reach) + 185px); }
+}
+@keyframes fx-theme-turn {
+  from { transform: scale(.58) rotate(-38deg); opacity: .35; }
+  65% { transform: scale(1.12) rotate(5deg); }
+  to { transform: scale(1) rotate(0); opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fx-theme-picker:active { transform: scale(.9); }
+  .fx-theme-wave .fx-theme-picker svg { animation: fx-theme-turn .36s ease-out; }
+  /* Only the outgoing snapshot is animated. Keep the live page interactive underneath. */
+  :root.fx-theme-wave { view-transition-name: none; }
+  .fx-theme-wave::view-transition,
+  .fx-theme-wave::view-transition-group(root),
+  .fx-theme-wave::view-transition-image-pair(root) { pointer-events: none; animation: none; }
+  .fx-theme-wave::view-transition-old(root) {
+    pointer-events: none;
+    mix-blend-mode: normal;
+    animation: fx-wave var(--fx-wave-timing) both;
+    mask-image: radial-gradient(circle at var(--fx-wave-origin),
+      transparent calc(var(--fx-wave-radius) - 112px),
+      #0001 calc(var(--fx-wave-radius) - 68px),
+      transparent calc(var(--fx-wave-radius) - 52px),
+      #0005 calc(var(--fx-wave-radius) - 14px),
+      #000c calc(var(--fx-wave-radius) + 22px),
+      #000e calc(var(--fx-wave-radius) + 48px),
+      #000 calc(var(--fx-wave-radius) + 90px));
+  }
+  /* A translucent crest and a softer trailing ring move across the live view. */
+  .fx-theme-wave .fx-shell::after {
+    content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 1000;
+    animation: fx-wave var(--fx-wave-timing) both;
+    background: radial-gradient(circle at var(--fx-wave-origin),
+      transparent calc(var(--fx-wave-radius) - 174px),
+      light-dark(#9181e51a, #a59aff17) calc(var(--fx-wave-radius) - 127px),
+      light-dark(#ffffff9e, #cce5ff24) calc(var(--fx-wave-radius) - 117px),
+      transparent calc(var(--fx-wave-radius) - 102px),
+      light-dark(#77b1e91f, #7ca1ef20) calc(var(--fx-wave-radius) - 62px),
+      light-dark(#ffffffb3, #ddf3ff4d) calc(var(--fx-wave-radius) - 46px),
+      light-dark(#91cff442, #86dfff30) calc(var(--fx-wave-radius) - 37px),
+      transparent calc(var(--fx-wave-radius) + 14px));
+  }
+}
 .fx-nav-brand { font-size: 18px; font-weight: 650; letter-spacing: -.5px; line-height: 24px; }
 .fx-nav-list {
   display: flex; flex: none; overflow-x: auto; gap: 2px; padding-bottom: 8px;
@@ -754,16 +798,20 @@ select:is(.fx-input, .fx-play-speed) {
   .fx-playbar-info { display: none; }
 }
 @media (max-width: 760px) {
+  #flowx-root { height: 100dvh; }
   .fx-shell { flex-direction: column; }
   .fx-shell-nav {
-    position: relative; flex-flow: row; flex: none; align-items: center; width: 100%;
+    position: relative; flex-flow: row; flex: none; align-items: center; justify-content: space-between; width: 100%;
     padding: 6px 8px; border: 0; border-bottom: 1px solid var(--fx-border);
   }
   .fx-brand-row { padding: 0; gap: 3px; }
   .fx-nav-brand { font-size: 15px; }
-  .fx-theme-label, .fx-theme-picker > svg { display: none; }
-  .fx-theme-picker { padding: 8px; }
-  .fx-nav-list { flex: 1; padding: 0; border: 0; }
+  .fx-theme-picker { width: 34px; height: 34px; margin: 0; }
+  .fx-nav-list {
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    border: 0; border-top: 1px solid var(--fx-border);
+    background: var(--fx-paper); color: var(--fx-label);
+  }
   .fx-nav-item { padding-block: 4px; flex-basis: 44px; }
   .fx-nav-toggle { display: flex; flex: 0 0 34px; height: 34px; }
   .fx-shell-nav:not(:has(.fx-page-sidebar:not(:empty))) .fx-nav-toggle,
@@ -773,10 +821,6 @@ select:is(.fx-input, .fx-play-speed) {
     position: fixed; inset: 0 auto 0 0; z-index: 81; width: min(265px, 84vw);
     background: var(--fx-paper); padding: 12px 8px 0; box-shadow: 4px 0 18px var(--fx-shadow);
   }
-}
-@media (max-width: 365px) {
-  .fx-nav-brand { display: none; }
-  .fx-shell-nav { gap: 3px; }
 }
 @media (max-width: 850px) {
   .fx-history-topbar { height: auto; flex-basis: auto; flex-wrap: wrap; padding-block: 8px; }
@@ -823,41 +867,98 @@ const themes = {
   dark: ['深色', 'M21 14a9 9 0 1 1-11-11 9 9 0 0 0 11 11Z'],
 }
 
+const themeOrder = Object.keys(themes)
+const nextTheme = value => themeOrder[(themeOrder.indexOf(value) + 1) % themeOrder.length]
+
 function themePicker() {
-  const label = el('label', 'fx-theme-picker')
-  const select = el('select')
-  select.setAttribute('aria-label', '外观主题')
-  for (const [value, [name]] of Object.entries(themes)) {
-    const option = el('option', '', name)
-    option.value = value
-    select.append(option)
+  const button = el('button', 'fx-theme-picker')
+  button.type = 'button'
+  const root = document.documentElement
+  let wave
+
+  function render() {
+    const [name, path] = themes[button.value]
+    button.title = '外观主题 · ' + name + '，点击切换到' + themes[nextTheme(button.value)][0]
+    button.setAttribute('aria-label', button.title)
+    button.replaceChildren(navIcon(path))
+    // Native color-scheme also follows live OS changes in system mode.
+    root.style.colorScheme = button.value === 'system' ? 'light dark' : button.value
   }
-  const glyph = el('span', 'fx-theme-icon')
-  const text = el('span', 'fx-theme-label')
-  label.append(glyph, text, navIcon('M7 10l5 5 5-5'), select)
+
+  function clearWave(cancel = true) {
+    if (!wave) return
+    if (wave.frame !== undefined) window.cancelAnimationFrame(wave.frame)
+    if (cancel) wave.transition?.skipTransition()
+    clearTimeout(wave.timer)
+    wave = undefined
+    root.classList.remove('fx-theme-wave')
+    root.style.removeProperty('--fx-wave-origin')
+    root.style.removeProperty('--fx-wave-reach')
+    root.style.removeProperty('--fx-wave-timing')
+  }
+
+  function cycle() {
+    clearWave()
+    button.value = nextTheme(button.value)
+    try { window.localStorage.setItem(THEME_KEY, button.value) } catch { /* Keep the in-memory choice. */ }
+    if (!window.requestAnimationFrame || !window.CSS?.registerProperty ||
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return render()
+    }
+
+    const rect = button.getBoundingClientRect()
+    const x = rect.left + rect.width / 2
+    const y = rect.top + rect.height / 2
+    const reach = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y))
+    const duration = Math.round(Math.min(980, 590 + reach * .2))
+    const current = {}
+    wave = current
+    function update() {
+      if (wave !== current) return
+      root.style.setProperty('--fx-wave-origin', x + 'px ' + y + 'px')
+      root.style.setProperty('--fx-wave-reach', Math.ceil(reach) + 'px')
+      root.style.setProperty('--fx-wave-timing', duration + 'ms cubic-bezier(.3,.37,.38,.98)')
+      root.classList.add('fx-theme-wave')
+      render()
+    }
+    function start() {
+      const finish = () => { if (wave === current) clearWave(false) }
+      if (document.startViewTransition) {
+        try {
+          current.transition = document.startViewTransition(update)
+          current.transition.ready.catch(() => {}) // A rapid second click may skip the snapshot.
+          current.transition.finished.then(finish, finish)
+          return
+        } catch { /* Fall back to the live ripple when a snapshot cannot start. */ }
+      }
+      update()
+      current.timer = setTimeout(finish, duration)
+    }
+    // Count every click, but only snapshot the final choice within one frame.
+    current.frame = window.requestAnimationFrame(start)
+  }
 
   function apply(value) {
-    const preference = Object.hasOwn(themes, value) ? value : 'system'
-    const [name, path] = themes[preference]
-    select.value = preference
-    label.title = '外观主题 · ' + name
-    text.textContent = name
-    glyph.replaceChildren(navIcon(path))
-    // Native color-scheme also follows live OS changes in system mode.
-    document.documentElement.style.colorScheme = preference === 'system' ? 'light dark' : preference
+    clearWave()
+    button.value = Object.hasOwn(themes, value) ? value : 'system'
+    render()
   }
   let saved
   try { saved = window.localStorage.getItem(THEME_KEY) } catch { /* Storage may be unavailable. */ }
   apply(saved)
-  select.onchange = () => {
-    apply(select.value)
-    try { window.localStorage.setItem(THEME_KEY, select.value) } catch { /* Keep the in-memory choice. */ }
-  }
+  button.onclick = cycle
   const sync = event => {
     if (event.key === THEME_KEY || event.key === null) apply(event.newValue)
   }
   window.addEventListener('storage', sync)
-  return { label, dispose: () => window.removeEventListener('storage', sync) }
+  return {
+    button,
+    dispose() {
+      clearWave()
+      button.onclick = null
+      window.removeEventListener('storage', sync)
+    },
+  }
 }
 
 let activeView = 'main'
@@ -874,19 +975,19 @@ export function apply(ctx) {
   ctx.effect(() => {
     root.replaceChildren()
     const shell = el('div', 'fx-shell')
-    const nav = el('nav', 'fx-shell-nav')
+    const nav = el('div', 'fx-shell-nav')
     const brand = el('div', 'fx-brand-row')
     const theme = themePicker()
-    brand.append(el('div', 'fx-nav-brand', 'Flowx'), theme.label)
+    brand.append(el('div', 'fx-nav-brand', 'Flowx'), theme.button)
     nav.append(brand)
 
-    const navList = el('div', 'fx-nav-list')
+    const navList = el('nav', 'fx-nav-list')
     const toggle = el('button', 'fx-nav-toggle')
     toggle.type = 'button'
     toggle.append(navIcon('M3 5h18v14H3zM10 5v14'))
     toggle.setAttribute('aria-expanded', 'false')
     const scrim = el('div', 'fx-nav-scrim')
-    nav.append(navList, toggle, scrim)
+    nav.append(toggle, scrim)
     const main = el('main', 'fx-shell-main')
     shell.append(nav, main)
     root.appendChild(shell)
@@ -910,7 +1011,13 @@ export function apply(ctx) {
       toggle.focus()
     })
     const compact = window.matchMedia?.('(max-width: 760px)')
-    compact?.addEventListener('change', closeSidebar)
+    const layoutNav = () => {
+      closeSidebar()
+      if (compact?.matches) shell.append(navList)
+      else nav.insertBefore(navList, toggle)
+    }
+    layoutNav()
+    compact?.addEventListener('change', layoutNav)
 
     ctx.slots.define('main')
     ctx.slots.define('plugins')
@@ -1036,7 +1143,7 @@ export function apply(ctx) {
     return () => {
       destroyed = true
       theme.dispose()
-      compact?.removeEventListener('change', closeSidebar)
+      compact?.removeEventListener('change', layoutNav)
       off()
       root.replaceChildren()
     }

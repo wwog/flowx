@@ -9,6 +9,7 @@
   },
   "scripts": {
     "flowx": "node packages/host/src/cli.ts",
+    "bundle:apps": "node scripts/bundle-apps.ts",
     "build:react-vendor": "node scripts/build-react-vendor.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test --test-concurrency=1 tests/*.test.ts"

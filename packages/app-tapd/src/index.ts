@@ -4,7 +4,7 @@ import { fetchProfile, invalidBinding, type Connector } from '@flowx/apps'
 
 export const inject = ['apps']
 
-const tapd: Connector = {
+const tapd = {
   projects,
   id: 'tapd',
   name: 'TAPD',
@@ -75,8 +75,13 @@ const tapd: Connector = {
       }
     },
   },
-}
+} satisfies Connector
 
-export function apply(ctx: Context) {
-  ctx.apps.register(tapd)
+export function apply(ctx: Context, raw?: unknown) {
+  const config = (raw ?? {}) as { callbackPort?: number; allowToken?: boolean }
+  ctx.apps.register({
+    ...tapd,
+    token: config.allowToken === true ? tapd.token : undefined,
+    oauth: { ...tapd.oauth, callbackPort: config.callbackPort ?? 18781 },
+  })
 }

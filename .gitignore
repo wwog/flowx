@@ -5,3 +5,7 @@ node_modules/
 .tmp/
 *.log
 .DS_Store
+
+# Private OAuth release artifacts
+/dist/plugins/flowx-apps/
+/plugins/flowx-apps/oauth-clients.json

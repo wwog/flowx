@@ -117,7 +117,9 @@ test('Agent interrupts only the matching turn and handles disconnects, unsafe re
 test('TAPD and Jira projects are verified, tied to their grant and issue, and shared with chat without credentials', async t => {
   const config = options()
   config.enabledPlugins.push('flowx-apps', 'flowx-app-jira', 'flowx-app-tapd')
-  const host = await startExampleHost(config)
+  const host = await startExampleHost({
+    ...config, plugins: { ...config.plugins, 'flowx-app-jira': { allowToken: true }, 'flowx-app-tapd': { allowToken: true } },
+  })
   t.after(() => host.host.stop())
   const project = (await json(host)).projects[0].id
   const path = '/projects/' + project

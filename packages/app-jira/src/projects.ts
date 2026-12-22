@@ -6,7 +6,8 @@ type Issue = { key: string; fields: { project: Project; summary: string; descrip
 function read<T>(grant: Connection, site: string, route: string) {
   // Resolve the destination exclusively from the stored grant, never from user input.
   if (!grant.resourceIds.includes(site)) invalidBinding('请重新选择已授权的 Jira 站点')
-  const base = grant.method === 'token' ? grant.fields.url : 'https://api.atlassian.com/ex/jira/' + encodeURIComponent(site)
+  const base = grant.method === 'token' ? grant.fields.url
+    : grant.issuer ?? 'https://api.atlassian.com/ex/jira/' + encodeURIComponent(site)
   return fetchProfile(base + '/rest/api/2/' + route, grant.accessToken,
     grant.method === 'token' ? grant.fields.account : undefined) as Promise<T>
 }
@@ -19,7 +20,7 @@ export const projects: ProjectConnector = {
       while (start < 5000) {
         const data = await read<{ values: Project[]; isLast: boolean; total: number }>(grant, site,
           'project/search?maxResults=100&startAt=' + start).catch(error => {
-          if (start || grant.method !== 'token') throw error
+          if (start || (grant.method !== 'token' && !grant.issuer)) throw error
           return read<Project[]>(grant, site, 'project').then(values => ({ values, isLast: true, total: values.length }))
         })
         for (const { key, name } of data.values) items.push({ site, key, name })

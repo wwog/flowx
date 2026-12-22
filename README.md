@@ -15,9 +15,9 @@ flowx 是一个可插拔的画布工作流平台。用户在画布上连接节�
 
 点击左侧 **添加工作流** 直接创建并打开一个可运行的画布工作流，默认选中顶栏名称。点击任意工作流的顶栏名称也能改名。回车或移开焦点保存，Esc 取消。改名保留工作流 ID 和历史记录。
 
-在 Flowx 标题旁的 **外观主题** 菜单中选择 **跟随系统**、**浅色** 或 **深色**。默认跟随系统，选择保存在当前浏览器，同一站点的标签页同步切换。切换外观会保留正在编辑的内容。
+点击 Flowx 标题旁的图标，依次切换 **跟随系统 → 浅色 → 深色 → 跟随系统**。显示器、太阳和月亮分别表示当前模式。切换时涟漪从图标向整个页面扩散，系统开启“减少动态效果”时直接切换。默认跟随系统，选择保存在当前浏览器，同一站点的标签页同步切换。切换外观会保留正在编辑的内容。
 
-左栏顶部固定显示 **工作流、Agent、Apps、插件** 等导航项。下方只显示当前页面的内容。工作流列表独立滚动，切回工作流时保留选中的工作流。窄屏下点顶部的侧栏按钮打开列表。
+**工作流、Agent、Apps、插件** 等导航项在宽屏下位于左栏顶部，下方显示当前页面的列表。窗口宽度不超过 760px 时，导航移到屏幕底部，点右上角的侧栏按钮打开列表。工作流列表独立滚动，切回工作流时保留选中的工作流。
 
 每一项显示手动、已启用或已停用，以及当前的运行中或等待中状态。已启用的定时任务显示下一次预计运行时间，按浏览器本地时间展示。
 
@@ -170,25 +170,46 @@ Agent 只展示由此 flowx 数据目录创建的聊天。对话正文、附件�
 
 ## Apps 应用连接
 
-打开 **Apps**，左侧可按连接状态或应用分类筛选，右侧可搜索名称、说明、分类和账户。授权过期或验证失败的应用会出现在 **需要处理** 中。找到 TAPD 或 Jira 后点 **连接**。默认使用令牌，直接由本机 host 向服务商验证，不需要安装 CLI、注册 OAuth 应用或部署中转服务。弹窗提供获取令牌的链接。填好后点 **验证并绑定**，验证通过才会保存。
+打开 **Apps**，左侧可按连接状态或应用分类筛选，右侧可搜索名称、说明、分类和账户。授权过期或验证失败的应用会出现在 **需要处理** 中。
 
-- **TAPD** 可填写[个人访问令牌](https://www.tapd.cn/personal_settings/index?tab=personal_token)。默认验证当前账户，若账户接口不可用，可填写有缺陷读取权限的项目 ID 改用项目验证。使用 API 用户名时需要同时填写项目 ID。
-- **Jira** 需要填写可信的 HTTPS 服务地址。Jira Cloud 使用邮箱和 [API Token](https://id.atlassian.com/manage-profile/security/api-tokens)。自建 Jira 支持带路径的服务地址，使用个人访问令牌时将账号留空。
+使用带授权凭据的 Apps 插件时，点 TAPD 或 Jira 旁的 **连接**，在弹窗中登录并确认授权即可。flowx 自动保存连接、关闭弹窗并刷新项目或站点信息。浏览器拦截弹窗时会在当前页完成授权并返回 Apps。用户无需填写应用凭据、粘贴个人令牌、安装 CLI 或部署授权中转服务。
 
-两个插件在账号为空时使用 Bearer，填写账号时使用 Basic。点 **管理 → 重新检测** 可验证已保存的令牌。**重新绑定** 需重新输入令牌，失败会保留原连接。**断开连接** 经确认后删除本地凭据，若要撤销令牌请前往服务商的账户设置。
+### 私有发行包中的 OAuth 应用
 
-### 可选的 OAuth 网页授权
+`flowx-apps` 负责分发应用凭据。发布方在平台登记应用、完整回调地址和下表权限，将签发的凭据交给私有发布流水线。以下步骤只在发布时执行。
 
-配置了 OAuth 应用时，连接弹窗还提供 **使用 OAuth 网页授权**。将完整回调地址登记到相应平台，给 host 进程设置以下环境变量并重启。
+1. 流水线从密钥存储读取 `FLOWX_APPS_OAUTH_CLIENTS`，内容是 JSON 数组。每条记录包含 `plugin`（例如 `flowx-app-tapd` 或 `flowx-app-jira`）、`id`（`tapd` 或 `jira`）、`clientId` 和 `clientSecret`。自建 Jira 还要提供与 `baseUrl` 一致且末尾不带斜杠的 `issuer`。
+2. 在干净的发布目录执行 `pnpm bundle:apps`。用生成的 `dist/plugins/flowx-apps` 替换发行版中的 `plugins/flowx-apps`，再按正常流程安装工作区依赖。使用插件白名单时加入 `flowx-apps` 和需要的连接插件，页面依赖 `ui-shell`。
 
-| 应用 | 环境变量 | 默认回调地址 | 申请权限 |
+**只向可信的自托管环境分发**。插件目录中的 `oauth-clients.json` 仅供 host 读取，持有发行包或能读取主机文件的人可以取得应用密钥。不要提交到 Git 或公开发布。源码仓库不含真实密钥。插件没有匹配凭据时兼容下表的 host 环境变量，两者都缺失时页面显示「暂不可用」。
+
+| 连接插件 | 兼容的 host 环境变量 | 默认本机回调地址 | 权限 |
 |---|---|---|---|
-| [TAPD 用户态](https://open.tapd.cn/document/api-doc/API文档/授权凭证/用户态.html) | `FLOWX_TAPD_CLIENT_ID`、`FLOWX_TAPD_CLIENT_SECRET` | `http://127.0.0.1:8787/api/apps/tapd/callback` | `story#read bug#read` |
-| [Jira Cloud 3LO](https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/) | `FLOWX_JIRA_CLIENT_ID`、`FLOWX_JIRA_CLIENT_SECRET` | `http://127.0.0.1:8787/api/apps/jira/callback` | `read:jira-work offline_access` |
+| [flowx-app-tapd](https://open.tapd.cn/document/api-doc/API文档/授权凭证/用户态.html) | `FLOWX_TAPD_CLIENT_ID`、`FLOWX_TAPD_CLIENT_SECRET` | `http://127.0.0.1:18781/api/apps/tapd/callback` | `story#read bug#read` |
+| [flowx-app-jira](https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/) | `FLOWX_JIRA_CLIENT_ID`、`FLOWX_JIRA_CLIENT_SECRET` | `http://127.0.0.1:18782/api/apps/jira/callback` | Cloud 使用 `read:jira-work offline_access`，Data Center 使用 `READ` |
 
-使用反向代理时，在 `flowx.config.json` 的 `plugins.flowx-apps.publicOrigin` 设置浏览器访问的 HTTPS 源，例如 `https://flowx.example.com`。请从同一源发起授权，并在服务商处更新回调地址。使用插件白名单时加入 `flowx-apps`、`flowx-app-tapd`、`flowx-app-jira`，页面依赖 `ui-shell`。
+**本机运行** 时浏览器和 host 在同一台电脑上。请使用启动时打印的地址，保持主机名一致。两个插件的回调端口独立于主界面端口，仅在授权期间监听本机。端口被占用时可在 `flowx.config.json` 的 `plugins.flowx-app-tapd.callbackPort` 或 `plugins.flowx-app-jira.callbackPort` 中改为其他固定端口，同时更新服务商登记的地址。
 
-每个数据目录为每个应用保留一份绑定。只有 OAuth 连接支持到期处理，Jira Cloud 按需刷新，TAPD 到期后从 **管理** 重新授权。个人令牌失效后需重新绑定。请妥善保管 SQLite 数据库和 `<dataDir>/apps.key`，恢复备份需要两者。只允许可信用户使用 host，工作流中的 Bash 可访问宿主环境变量和文件。连接插件负责授权和项目读取，不添加工作流节点。
+**内网部署** 时，如果浏览器和 host 不在同一台机器，或服务商要求 HTTPS，请用自己的 HTTPS 反向代理访问 flowx，并将 `plugins.flowx-apps.publicOrigin` 设为浏览器访问的源。此时回调使用这个源和原路径，不另开回调端口。例如以下配置对应 `https://flowx.example.org/api/apps/jira/callback`。
+
+```json
+{
+  "plugins": {
+    "flowx-apps": { "publicOrigin": "https://flowx.example.org" },
+    "flowx-app-jira": { "baseUrl": "https://jira.example.org/jira" }
+  }
+}
+```
+
+**自建 Jira** 请填写可信的 `baseUrl`，在 [Jira Data Center](https://confluence.atlassian.com/adminjiraserver101/jira-oauth-2-0-provider-api-1455427907.html) 创建入站 OAuth 应用。生产环境使用 HTTPS 回调。省略 `baseUrl` 时连接 Jira Cloud。切换 Jira 实例后需要重新授权。
+
+### 管理连接
+
+每个数据目录为每个应用保留一份绑定。Jira 按需刷新授权，TAPD 到期后点 **管理 → 重新授权**。授权失败或取消会保留原绑定。**断开连接** 删除本地用户授权并保留插件分发的应用凭据，若要撤销平台授权请前往服务商的账户设置。
+
+已有个人令牌绑定仍可使用，重新授权成功后会替换为 OAuth。需要保留手动令牌表单和重新检测时，在对应连接插件配置中设置 `"allowToken": true`。
+
+请妥善保管 SQLite 数据库和 `<dataDir>/apps.key`，恢复备份需要两者。只允许可信用户使用 host，工作流中的 Bash 可访问宿主环境变量和文件。连接插件负责授权和项目读取，不添加工作流节点。
 
 ## HTTP API（第一版）
 
@@ -202,11 +223,12 @@ Agent 只展示由此 flowx 数据目录创建的聊天。对话正文、附件�
 | POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |
 | GET | `/api/agent/archive` | 已归档对话 |
 | POST | `/api/agent/turns`、`/api/agent/chats/:id/{interrupt,reply,edit,restore}` | 发消息、停止指定轮次、回复审批或提问、改名、归档或恢复 |
-| GET | `/api/apps` | 应用、可用连接方式、表单说明及绑定状态，不返回令牌 |
-| POST | `/api/apps/:id/bind` | JSON 提交 `token` 和插件声明的表单字段，验证后绑定，需 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/probe` | 使用原地址和原凭据重新检测，无请求体，需 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/connect` | 返回授权 URL，需 `X-Flowx-Apps: 1` |
-| GET | `/api/apps/:id/callback` | 服务商回调，校验一次性 state 和浏览器 cookie 后返回 Apps |
+| GET | `/api/apps` | 应用、可用连接方式、回调地址及绑定状态，不返回凭据 |
+| POST | `/api/apps/:id/bind` | 启用令牌方式后，JSON 提交 `token` 和插件声明的表单字段，验证后绑定，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/probe` | 启用令牌方式后，使用原地址和原凭据重新检测，无请求体，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/connect` | 返回授权 URL，传入 `{"popup":true}` 时另返回查询用的 `ticket`，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/authorization` | 传入 `ticket` 获取授权进度，附加 `cancel: true` 可取消，需 `X-Flowx-Apps: 1` |
+| GET | `/api/apps/:id/callback` | 服务商回调，校验一次性 state 和浏览器 cookie 后关闭弹窗或返回 Apps |
 | POST | `/api/apps/:id/disconnect` | 删除绑定并使未完成的授权失效，需 `X-Flowx-Apps: 1` |
 | GET | `/api/definitions` | 当前定义列表（id、revision、title…） |
 | GET | `/api/workflows` | 画布列表，每项包含 `id/title/description/revision/triggers/triggersEnabled/hasExternalTrigger/graph` |

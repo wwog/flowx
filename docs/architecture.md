@@ -210,11 +210,17 @@ my-plugin/
 
 新增连接插件只需提供标准插件文件夹，声明 `inject = ['apps']`，在 `apply` 中调用 `ctx.apps.register(connector)`。按 [Connector 接口](../packages/apps/src/index.ts) 提供唯一 ID、展示信息以及 `token` 和 `oauth` 中至少一种连接方式。注册跟随调用方 fiber，卸载时移除列表项，保留已有绑定。两个首方实现见 [TAPD](../packages/app-tapd/src/index.ts) 和 [Jira](../packages/app-jira/src/index.ts)。
 
-**令牌连接** 是两个首方插件的默认方式。插件通过 [TokenMethod](../packages/apps/src/token.ts) 声明附加字段、提示、获取令牌的链接和 `verify`。Apps 渲染通用表单，添加只写的令牌输入框。客户端 POST 到 `/api/apps/:id/bind`，host 只读取声明的字段，验证成功后才覆盖绑定。账号留空时用 Bearer，否则用 Basic。TAPD 检查当前账户或指定项目的缺陷访问权限。Jira 向用户指定的 HTTPS 服务请求 `/rest/api/2/myself`。验证请求禁止跟随重定向，错误信息不转发上游响应。
+**OAuth 网页授权** 是 TAPD 和 Jira 的默认连接方式。连接插件声明 `oauth.callbackPort`（TAPD 为 18781，Jira 为 18782）、`authorize`、`exchange` 和可选的 `refresh`。连接插件配置可以覆盖端口。用户点击连接直接打开服务商授权弹窗。
+
+- 发布方通过 [bundle:apps](../scripts/bundle-apps.ts) 将 OAuth 应用凭据放入私有 `flowx-apps` 插件目录。host 入口相对自身读取 `oauth-clients.json`。Apps 按注册方插件名、应用 ID 和可选的签发实例精确匹配，匹配失败时兼容连接插件声明的环境变量对。新增应用沿用同一分发结构。用户界面没有应用密钥的读写入口，客户端模块只发布浏览器入口和其专用模块目录。分发文件包含明文密钥，发行包和宿主机均须可信。未分发有效凭据且没有其他连接方式时显示「暂不可用」。
+- `POST /api/apps/:id/connect` 通过访问检查后，Apps 在回环地址启动[临时 HTTP 监听器](../packages/apps/src/callback.ts)，只接受目标端口和路径上的 GET 请求。监听成功后才生成授权地址。端口冲突返回 409，不自动改用其他端口。插件未声明独立端口、端口与主服务相同或显式配置 `publicOrigin` 时，通过主服务接收回调。代理部署使用固定 HTTPS 源，不从请求头推断跳转目标。
+- 每个应用只保留最新的一次尝试，有效期 10 分钟。`GET /api/apps/:id/callback` 检查一次性 state 和仅限回调路径的 HttpOnly、SameSite=Lax 随机 cookie。收到有效回调后立即停止监听，再用原回调地址交换授权码。成功后才替换旧绑定。超时、取消、解绑、重新发起、插件卸载均释放端口并阻止旧请求写回。
+- 页面在点击时同步打开空白窗口并断开 `opener`。弹窗模式下，host 生成与 OAuth state 独立的随机 `ticket`，只返回给发起页。主页面凭该值轮询受保护的 `POST /api/apps/:id/authorization`，可取消匹配的尝试。host 仅在内存保存每个应用最近一次结果。有效回调页自动关闭，主页面按 host 的结果刷新连接列表。浏览器拦截弹窗时走当前页跳转，回调页带结果标志返回 Apps。
+- Jira 未设置 `baseUrl` 时使用 Atlassian Cloud 的 3LO 和站点列表。配置了可信 HTTPS `baseUrl` 时，Data Center 插件逻辑在该实例上完成授权、凭据刷新和项目读取。持久化的授权记录包含签发实例与原回调地址，切换实例后旧授权不会发往新实例。Jira 刷新请求按应用合并，TAPD 到期需重新授权。
+
+**兼容令牌连接** 仅在首方连接插件配置 `allowToken: true` 后提供新增绑定和检测，已保存的令牌可继续读取。插件通过 [TokenMethod](../packages/apps/src/token.ts) 声明附加字段、提示、获取令牌的链接和 `verify`。Apps 渲染通用表单，添加只写的令牌输入框。客户端 POST 到 `/api/apps/:id/bind`，host 只读取声明的字段，验证成功后才覆盖绑定。账号留空时用 Bearer，否则用 Basic。TAPD 检查当前账户或指定项目的缺陷访问权限。Jira 向用户指定的 HTTPS 服务请求 `/rest/api/2/myself`。验证请求禁止跟随重定向，错误信息不转发上游响应。
 
 `POST /api/apps/:id/probe` 只使用保存的令牌和原目标地址，不接受地址覆盖。失败时保留原绑定，当前 host 在列表中标记 `unverified`，重新检测成功后清除。列表读取不触发令牌检测，连接状态表示最近的验证结果。
-
-**可选的 OAuth** 由插件声明凭据环境变量名、`authorize`、`exchange` 和可选的 `refresh`。配置齐全才在页面显示。客户端 POST 到 `/api/apps/:id/connect`，由 host 按固定的 `publicOrigin` 或本机监听地址生成回调 URL。每个应用只保留最新的一次授权尝试，有效期 10 分钟。`GET /api/apps/:id/callback` 允许跨站导航，独立检查一次性 state 和仅限回调路径的 HttpOnly、SameSite=Lax 随机 cookie。先消费请求再交换凭据，成功后才替换旧绑定。返回同源页面重新进入 Apps，保留原来的 Strict 登录 cookie 策略。Jira Cloud 刷新请求按应用合并，TAPD 到期需重新授权。
 
 **持久化** 使用 `app_connections` 表，按插件名和应用 ID 保留一份绑定。凭据和连接参数使用 AES-256-GCM 加密，首次保存时创建权限为 0600 的 `<dataDir>/apps.key`。加密仅保护单独泄露的数据库。列表只返回展示信息，凭据不进 journal。可信 host 插件通过 `await ctx.apps.connection(id)` 读取连接。令牌绑定包含 `method: 'token'`、`accessToken` 与 `fields`。断开本地连接会删除记录并作废在途验证、回调与刷新写入。
 
@@ -471,7 +477,11 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 
 #### 全局外观
 
-页面在加载视图前读取本地 `flowx.theme` 偏好，`ui-shell` 用根元素的 `color-scheme` 控制浅色、深色或跟随系统（默认）。无法使用本地存储时仍可切换当前页。切换时不重新挂载 slot。工作台、运行历史、Agent、Apps、插件及外部导航示例共享 `--fx-*` 颜色变量。新视图应使用 `--fx-bg`、`--fx-card`、`--fx-ink`、`--fx-muted` 和 `--fx-border` 等变量，画布连线、端口和拖动预览共用同一组配色。
+页面在加载视图前读取本地 `flowx.theme` 偏好。`ui-shell` 用单个图标按钮循环切换跟随系统（默认）、浅色和深色，通过根元素的 `color-scheme` 应用主题。偏好由 `storage` 事件同步，无法使用本地存储时仍可切换当前页。切换时不重新挂载 slot。
+
+手动切换时，浏览器通过 View Transitions 保留旧页面快照，用从图标中心扩散至最远视口角落的径向渐变蒙版显出新主题，实时页面叠加两道柔光波纹。连续点击会取消前一次过渡。跨标签页同步、初次加载和减少动态效果模式均直接应用主题。缺少 View Transitions 时只播放实时波纹，不支持 CSS 自定义属性动画时直接切换。
+
+工作台、运行历史、Agent、Apps、插件及外部导航示例共享 `--fx-*` 颜色变量。新视图应使用 `--fx-bg`、`--fx-card`、`--fx-ink`、`--fx-muted` 和 `--fx-border` 等变量，画布连线、端口和拖动预览共用同一组配色。
 
 #### 插件目录与详情
 
@@ -481,7 +491,9 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 
 #### 工作流列表操作
 
-左栏顶部由 `ui-shell` 统一渲染横向导航。下方仅挂载当前页面的侧栏，工作流树随工作台一起移出 DOM，返回时重新挂载原有树和编辑器。列表可在剩余高度内独立滚动。宽度不超过 760px 时，横向导航移到窗口顶部，当前页的列表通过统一抽屉打开。
+`ui-shell` 在宽屏左栏顶部统一渲染横向导航，下方仅挂载当前页面的侧栏。工作流树随工作台一起移出 DOM，返回时重新挂载原有树和编辑器。列表可在剩余高度内独立滚动。
+
+窗口宽度不超过 760px 时，导航在主内容下方独占一行，底部预留设备安全区。品牌、主题按钮和侧栏按钮保留在顶部，当前页的列表通过抽屉打开。跨过断点时关闭抽屉并移动同一组导航按钮，保留当前视图和选中状态。
 
 工作流行右侧的「…」针对该行的 ID，打开菜单或复制 ID 时保持当前选择。无法写入剪贴板时提供手动复制窗口。克隆前等待改名和源工作流的画布保存完成，保存失败则保留草稿并提示。成功后打开副本，选中名称供改名。删除前展示名称、ID 和删除范围，确认并收到成功响应后清除对应的本页草稿。删除当前工作流会退出回放并选中相邻项，删完最后一项后显示空画布。
 
