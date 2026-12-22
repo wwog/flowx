@@ -1,14 +1,39 @@
 import { activeRun, isLiveRun, RECENT_RUNS } from '../model/history.js'
+import { applyWorkflow, viewWorkflow } from '../model/workflow.js'
 import { openHistory, refreshHistoryDetail } from './history.js'
 import { renderTriggerSwitch, updateActiveRun } from '../views/topbar.js'
-import { updateWorkflowStatuses } from '../views/workflow-tree.js'
+import { renderWorkflowTree, updateWorkflowStatuses } from '../views/workflow-tree.js'
 import { apiRequest } from '../api.js'
-import { replaceRunPanel } from '../views/editor.js'
+import { renderEditor, replaceRunPanel } from '../views/editor.js'
 import { refreshEditorNodeContext } from '../views/run-context.js'
 
 function runChanged(run, previous) {
   return run?.runId !== previous?.runId || run?.status !== previous?.status ||
     run?.updatedAt !== previous?.updatedAt || run?.callCount !== previous?.callCount
+}
+
+// The workbench stays mounted while Agent or another tab creates workflows.
+// Keep existing objects intact: they own the editor draft and pending saves.
+async function discoverWorkflows(app, overview) {
+  const { state } = app
+  if (state.loading || state.busy || state.error) return
+  const known = new Set(state.workflows.map(item => item.id))
+  if (overview && !overview.some(item => !known.has(item.id))) return
+  // A failed list request should not suppress run updates. Retry on the next poll.
+  const result = await apiRequest('/workflows').catch(() => null)
+  if (!result || !app.rootEl || state.loading || state.busy) return
+  // A local create or delete may have completed during the request.
+  for (const item of state.workflows) known.add(item.id)
+  const added = result.workflows.filter(item => item.graph && !known.has(item.id)).map(viewWorkflow)
+  if (!added.length) return
+  state.workflows.unshift(...added)
+  if (state.workflow) {
+    renderWorkflowTree(app)
+  } else {
+    applyWorkflow(state, added[0])
+    renderEditor(app)
+    app.refreshRunsQueued = true
+  }
 }
 
 export async function refreshRuns(app, options = {}) {
@@ -19,9 +44,12 @@ export async function refreshRuns(app, options = {}) {
   }
   const workflowId = state.selectedWorkflowId
   const enabledBeforeRefresh = state.workflow?.triggersEnabled
-  if (!workflowId) return
   app.refreshRunsInFlight = true
   try {
+    if (!workflowId) {
+      await discoverWorkflows(app)
+      return
+    }
     const body = await apiRequest(`/runs?definitionId=${encodeURIComponent(workflowId)}&overview=1&page=1&pageSize=${RECENT_RUNS}`)
     if (!app.rootEl || state.selectedWorkflowId !== workflowId) return
     if (body.overview) {
@@ -38,6 +66,8 @@ export async function refreshRuns(app, options = {}) {
         }
       }
       updateWorkflowStatuses(app)
+      await discoverWorkflows(app, body.overview)
+      if (!app.rootEl || state.selectedWorkflowId !== workflowId) return
     }
     const runs = body.runs || []
     const recent = new Set(runs.map((run) => run.runId))

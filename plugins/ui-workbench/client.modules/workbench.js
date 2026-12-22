@@ -68,7 +68,10 @@ export function createWorkbench() {
       listen(window, 'resize', () => closeWorkflowMenu(app))
     }
     navigation?.appendChild(app.tree)
-    if (app.rootEl) return app.rootEl
+    if (app.rootEl) {
+      void refreshRuns(app, { silent: true })
+      return app.rootEl
+    }
     const root = h('div', { class: 'fx-editor' })
     app.rootEl = root
     const dismissMenu = (app, event) => {
