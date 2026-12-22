@@ -1,23 +1,62 @@
 import { fetchProfile, invalidBinding, type AppProject, type Connection, type ProjectConnector } from '@flowx/apps'
 
 type Project = { key: string; name: string }
-type Issue = { key: string; fields: { project: Project; summary: string; description?: string } }
+type Issue = {
+  key: string
+  fields: {
+    project: Project
+    summary: string
+    description?: string
+    status?: { name: string }
+    assignee?: { displayName: string; accountId?: string; name?: string }
+    updated?: string
+    issuetype?: { name: string }
+  }
+}
 
-function read<T>(grant: Connection, site: string, route: string) {
-  // Resolve the destination exclusively from the stored grant, never from user input.
+export function jiraApi(grant: Connection, site: string) {
+  // The selected site is a lookup key, never a client-supplied destination.
   if (!grant.resourceIds.includes(site)) invalidBinding('请重新选择已授权的 Jira 站点')
   const base = grant.method === 'token' ? grant.fields.url
     : grant.issuer ?? 'https://api.atlassian.com/ex/jira/' + encodeURIComponent(site)
-  return fetchProfile(base + '/rest/api/2/' + route, grant.accessToken,
+  return base + '/rest/api/2/'
+}
+
+export function read<T>(grant: Connection, site: string, route: string) {
+  return fetchProfile(jiraApi(grant, site) + route, grant.accessToken,
     grant.method === 'token' ? grant.fields.account : undefined) as Promise<T>
 }
 
-export const projects: ProjectConnector = {
-  async list(grant) {
+function summary(issue: Issue, project: string) {
+  const { key, fields } = issue
+  if (fields.project.key !== project || !key.startsWith(project + '-')) invalidBinding('Jira 事项与项目不匹配')
+  return {
+    id: key, title: fields.summary, status: fields.status?.name ?? '',
+    assignee: fields.assignee?.displayName ?? '', updated: fields.updated ?? '', type: fields.issuetype?.name ?? '',
+  }
+}
+
+const columns = 'project,summary,status,assignee,updated,issuetype'
+
+export async function getIssue(grant: Connection, site: string, id: string) {
+  id = id.toUpperCase()
+  if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(id)) invalidBinding('请填写 Jira 事项键，如 APP-123')
+  const issue = await read<Issue>(grant, site, 'issue/' + id + '?fields=' + columns + ',description')
+  if (issue.key !== id) invalidBinding('Jira 事项键已变化，请重新确认')
+  return {
+    ...summary(issue, id.split('-')[0]),
+    description: String(issue.fields.description ?? '').slice(0, 32000),
+    assigneeId: issue.fields.assignee?.accountId ?? issue.fields.assignee?.name ?? '',
+  }
+}
+
+export const projects = {
+  async list(grant, selected) {
     const items: AppProject[] = []
-    for (const site of grant.resourceIds) {
+    for (const site of selected ? [selected] : grant.resourceIds) {
       let start = 0
-      while (start < 5000) {
+      while (true) {
+        if (start >= 200_000) throw new Error('Jira project pagination did not finish')
         const data = await read<{ values: Project[]; isLast: boolean; total: number }>(grant, site,
           'project/search?maxResults=100&startAt=' + start).catch(error => {
           if (start || (grant.method !== 'token' && !grant.issuer)) throw error
@@ -37,11 +76,26 @@ export const projects: ProjectConnector = {
     if (project.key !== key.toUpperCase() || !project.name) invalidBinding('Jira 项目不匹配')
     return { site, key: project.key, name: project.name }
   },
-  async issue(grant, project, id) {
-    id = id.toUpperCase()
-    if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(id) || !id.startsWith(project.key + '-')) invalidBinding('请输入当前项目的 Jira 工作项键')
-    const issue = await read<Issue>(grant, project.site, 'issue/' + id + '?fields=project,summary,description')
-    if (issue.key !== id || issue.fields.project.key !== project.key) invalidBinding('Jira 工作项与项目不匹配')
-    return { id, title: issue.fields.summary, description: String(issue.fields.description ?? '').slice(0, 32000) }
+  async issues(grant, project, cursor = '', _kind = '', limit = 30) {
+    const { site, key } = project
+    if (!/^[A-Z][A-Z0-9_]*$/.test(key)) invalidBinding('请填写 Jira 项目键')
+    const cloud = grant.method === 'token' ? new URL(site).hostname.endsWith('.atlassian.net') : !grant.issuer
+    const query = new URLSearchParams({ jql: 'project = "' + key + '" ORDER BY updated DESC, key DESC',
+      fields: columns, maxResults: String(limit) })
+    if (cloud && cursor) query.set('nextPageToken', cursor)
+    if (!cloud) {
+      if (cursor && !/^\d{1,9}$/.test(cursor)) invalidBinding('无效的分页位置')
+      query.set('startAt', cursor || '0')
+    }
+    const page = await read<{ issues: Issue[]; total: number; nextPageToken?: string; isLast?: boolean }>(
+      grant, site, (cloud ? 'search/jql?' : 'search?') + query)
+    const items = page.issues.map(issue => summary(issue, key))
+    const offset = Number(cursor) + items.length
+    const next = cloud ? (!page.isLast && page.nextPageToken) : (items.length && offset < page.total && String(offset))
+    return next ? { items, next } : { items }
   },
-}
+  async issue(grant, project, id) {
+    if (!id.toUpperCase().startsWith(project.key + '-')) invalidBinding('请输入当前项目的 Jira 工作项键')
+    return getIssue(grant, project.site, id)
+  },
+} satisfies ProjectConnector

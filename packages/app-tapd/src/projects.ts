@@ -1,58 +1,107 @@
-import { fetchProfile, invalidBinding, type AppProject, type Connection, type ProjectConnector } from '@flowx/apps'
+import { fetchProfile, invalidBinding, type AppIssueSummary, type Connection, type ProjectConnector } from '@flowx/apps'
+import { discover, type Workspace } from './discovery.ts'
 
-type Workspace = { id: string | number; name: string; company_id?: string | number }
-type Bug = { id: string; workspace_id: string; title: string; description?: string }
+const sources = {
+  story: { route: 'stories', model: 'Story', label: '需求', fields: 'name,owner,workitem_type_id' },
+  task: { route: 'tasks', model: 'Task', label: '任务', fields: 'name,owner' },
+  bug: { route: 'bugs', model: 'Bug', label: '缺陷', fields: 'title,current_owner' },
+}
+type Kind = keyof typeof sources
+type Item = {
+  id: string; workspace_id: string; title?: string; name?: string; description?: string
+  status?: string; current_owner?: string; owner?: string; modified?: string; workitem_type_id?: string
+}
+type Row = Record<string, Item>
 
 async function read<T>(grant: Connection, key: string, route: string, fields = {}) {
-  if (!/^\d+$/.test(key)) invalidBinding('请填写数字格式的 TAPD 项目 ID')
+  if (!/^\d+$/.test(key)) invalidBinding('无效的 TAPD 项目编号')
+  if (grant.method !== 'token' && !grant.resourceIds.includes(key)) invalidBinding('该项目不在 TAPD 授权范围内')
   const query = new URLSearchParams({ workspace_id: key, ...fields })
   const result = await fetchProfile('https://api.tapd.cn/' + route + '?' + query,
     grant.accessToken, grant.method === 'token' ? grant.fields.account : undefined) as { status: number; data: T }
-  if (String(result.status) !== '1') invalidBinding('TAPD 无法读取项目，请检查项目 ID 和权限')
+  if (String(result.status) !== '1') invalidBinding('无法读取 TAPD 数据，请检查项目权限')
   return result.data
 }
 
-function check(grant: Connection, key: string) {
-  if (grant.method !== 'token' && !grant.resourceIds.includes(key)) invalidBinding('该项目不在 TAPD 授权范围内')
+function source(name: string): Kind {
+  if (!Object.hasOwn(sources, name)) invalidBinding('未知 TAPD 事项类型')
+  return name as Kind
+}
+
+// A sync shares one grant object across pages, including its per-workflow labels.
+const statusMaps = new WeakMap<Connection, Map<string, Promise<Record<string, string>>>>()
+const taskStates = new Map([['open', '未开始'], ['progressing', '进行中'], ['done', '已完成']])
+
+async function summaries(grant: Connection, key: string, kind: Kind, rows: Row[]) {
+  const { model, label } = sources[kind]
+  const maps = statusMaps.get(grant) ?? new Map<string, Promise<Record<string, string>>>()
+  statusMaps.set(grant, maps)
+  return Promise.all(rows.map(async row => {
+    const item = row[model]
+    if (!item || String(item.workspace_id) !== key || !/^\d+$/.test(String(item.id))) {
+      invalidBinding('TAPD 事项与项目不匹配')
+    }
+    const statusKey = item.status || ''
+    let status = kind === 'task' ? taskStates.get(statusKey) || statusKey : statusKey
+    if (statusKey && kind !== 'task') {
+      const type = kind === 'story' ? item.workitem_type_id || '' : ''
+      const mapKey = [key, kind, type].join('/')
+      if (!maps.has(mapKey)) {
+        maps.set(mapKey, read<Record<string, string>>(grant, key, 'workflows/status_map', {
+          system: kind, ...(type ? { workitem_type_id: type } : {}),
+        }).catch(() => ({})))
+      }
+      const names = await maps.get(mapKey)
+      if (names && Object.hasOwn(names, statusKey)) status = names[statusKey]
+    }
+    return {
+      id: String(item.id), title: item.title || item.name || '', type: label, kind,
+      status, statusKey, assignee: (item.current_owner || item.owner || '').split(';').filter(Boolean).join('、'),
+      updated: item.modified || '',
+    } satisfies AppIssueSummary
+  }))
 }
 
 export const projects: ProjectConnector = {
+  streams: { story: '需求', task: '任务', bug: '缺陷' },
   async list(grant) {
-    const key = grant.resourceIds[0]
-    if (!key) return [] // A personal token need not have a seed workspace.
-    const items = new Map<string, AppProject>()
-    items.set(key, { site: '', key, name: '项目 ' + key })
-    if (grant.method !== 'token') return [...items.values()]
-    // Bug-only credentials can still bind the seed or a manually entered ID.
-    const info = await read<{ Workspace: Workspace }>(grant, key, 'workspaces/get_workspace_info').catch(() => null)
-    const ws = info?.Workspace
-    if (ws?.name) items.set(key, { site: '', key, name: ws.name })
-    if (ws?.company_id) {
-      for (let page = 1; page <= 25; page++) {
-        const rows = await read<{ Workspace: Workspace }[]>(grant, String(ws.company_id), 'workspaces/sub_workspaces',
-          { limit: '200', page: String(page) }).catch(() => [])
-        const before = items.size
-        for (const { Workspace: w } of rows) {
-          if (w?.name && /^\d+$/.test(String(w.id))) items.set(String(w.id), { site: '', key: String(w.id), name: w.name })
-        }
-        if (rows.length < 200 || before === items.size) break
-      }
+    try {
+      return await discover(grant)
+    } catch (error) {
+      // Legacy grants could be scoped to a single workspace with no profile access.
+      if (grant.method !== 'token' || !grant.fields.account || !grant.resourceIds.length) throw error
+      return Promise.all(grant.resourceIds.map(key => projects.resolve(grant, '', key)))
     }
-    return [...items.values()]
   },
   async resolve(grant, site, key) {
-    check(grant, key)
-    const bugs = await read<unknown[]>(grant, key, 'bugs', { limit: '1', fields: 'id' })
-    if (!Array.isArray(bugs)) invalidBinding('无法读取 TAPD 项目')
-    const info = await read<{ Workspace: Workspace }>(grant, key, 'workspaces/get_workspace_info').catch(() => null)
-    return { site: '', key, name: info?.Workspace?.name || '项目 ' + key }
+    if (site) invalidBinding('未知 TAPD 站点')
+    const info = await read<{ Workspace: Workspace }>(grant, key, 'workspaces/get_workspace_info').catch(async error => {
+      if (!grant.resourceIds.includes(key)) throw error
+      const bugs = await read<unknown[]>(grant, key, 'bugs', { limit: '1', fields: 'id' })
+      if (!Array.isArray(bugs)) throw error
+      return { Workspace: { id: key, name: '项目 ' + key } }
+    })
+    if (String(info?.Workspace?.id) !== key || !info.Workspace.name) invalidBinding('TAPD 项目不匹配')
+    return { site: '', key, name: info.Workspace.name }
   },
-  async issue(grant, project, id) {
-    check(grant, project.key)
-    if (!/^\d+$/.test(id)) invalidBinding('请输入 TAPD 缺陷 ID')
-    const rows = await read<{ Bug: Bug }[]>(grant, project.key, 'bugs', { id, limit: '1' })
-    const bug = rows?.[0]?.Bug
-    if (!bug || String(bug.id) !== id || String(bug.workspace_id) !== project.key) invalidBinding('此项目下未找到该缺陷')
-    return { id, title: bug.title, description: String(bug.description ?? '').slice(0, 32000) }
+  async issues(grant, project, cursor = '', stream = 'bug', limit = 30) {
+    const kind = source(stream)
+    const page = cursor || '1'
+    if (!/^[1-9]\d{0,7}$/.test(page)) invalidBinding('无效的分页位置')
+    const rows = await read<Row[]>(grant, project.key, sources[kind].route, {
+      page, limit: String(limit), order: 'modified desc',
+      fields: 'id,workspace_id,status,modified,' + sources[kind].fields,
+    })
+    const items = await summaries(grant, project.key, kind, rows)
+    return items.length === limit ? { items, next: String(Number(page) + 1) } : { items }
+  },
+  async issue(grant, project, id, stream = 'bug') {
+    const kind = source(stream)
+    if (!/^\d+$/.test(id)) invalidBinding('请输入 TAPD 事项编号')
+    const rows = await read<Row[]>(grant, project.key, sources[kind].route, { id, limit: '1' })
+    const item = rows?.[0]?.[sources[kind].model]
+    if (!item || String(item.id) !== id) invalidBinding('此项目下未找到该事项')
+    const [summary] = await summaries(grant, project.key, kind, rows)
+    return { ...summary, description: String(item.description ?? '').slice(0, 32000) }
   },
 }

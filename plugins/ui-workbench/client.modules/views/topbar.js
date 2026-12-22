@@ -26,7 +26,7 @@ export function renderTriggerSwitch(state) {
   const enabled = state.workflow.triggersEnabled
   return h('button', {
     class: 'fx-trigger-switch', 'data-action': 'toggle-triggers', role: 'switch',
-    'aria-checked': String(enabled), 'aria-label': '自动触发', disabled: state.busy !== null,
+    'aria-checked': String(enabled), 'aria-label': '自动触发', disabled: state.busy !== null || Boolean(state.workflow.edit?.confirmStop),
     title: enabled ? '关闭自动触发' : '开启自动触发',
   }, h('span', { class: 'fx-switch-track' }), enabled ? '已开启' : '已关闭')
 }

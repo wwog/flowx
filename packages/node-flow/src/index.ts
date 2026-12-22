@@ -139,7 +139,7 @@ export function apply(ctx: Context): void {
           .describe('比较运算'),
         right: z.unknown().optional().describe('右值（支持模板或字面量）'),
       }),
-      output: z.object({ result: z.boolean() }),
+      output: z.object({ result: z.boolean().describe('条件是否成立') }),
       execute(input) {
         return { result: evaluate(input) }
       },
@@ -167,7 +167,7 @@ export function apply(ctx: Context): void {
           .optional()
           .describe('安全上限，默认 1000'),
       }),
-      output: z.object({ results: z.array(z.unknown()), count: z.number() }),
+      output: z.object({ results: z.array(z.unknown()).describe('各轮结果'), count: z.number().describe('完成轮数') }),
       execute() {
         throw new FlowxError(
           'GRAPH_ONLY_NODE',
@@ -197,7 +197,7 @@ export function apply(ctx: Context): void {
           .optional()
           .describe('安全上限，默认 1000'),
       }),
-      output: z.object({ results: z.array(z.unknown()), count: z.number() }),
+      output: z.object({ results: z.array(z.unknown()).describe('各轮结果'), count: z.number().describe('完成轮数') }),
       execute() {
         throw new FlowxError(
           'GRAPH_ONLY_NODE',

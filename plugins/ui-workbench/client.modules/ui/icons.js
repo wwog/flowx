@@ -37,6 +37,11 @@ const NODE_ICONS = {
     line: 'M3 12v-1a5 5 0 0 1 5-5h12m-3.5-3.5L20 6l-3.5 3.5M21 12v1a5 5 0 0 1-5 5H4m3.5 3.5L4 18l3.5-3.5',
     accent: 'M12 14a2 2 0 1 1 0-4 2 2 0 0 1 0 4',
   },
+  js: {
+    color: 'var(--fx-amber)',
+    line: 'M7 6l-5 6 5 6M17 6l5 6-5 6',
+    accent: 'M13.3 3h2.1l-4.7 18H8.6Z',
+  },
   bash: {
     color: 'light-dark(#41751f, #a9dc84)',
     line: 'M5.5 4h13a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-13a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3ZM7 9l3 3-3 3',

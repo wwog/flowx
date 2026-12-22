@@ -118,7 +118,7 @@ test('TAPD and Jira projects are verified, tied to their grant and issue, and sh
   const config = options()
   config.enabledPlugins.push('flowx-apps', 'flowx-app-jira', 'flowx-app-tapd')
   const host = await startExampleHost({
-    ...config, plugins: { ...config.plugins, 'flowx-app-jira': { allowToken: true }, 'flowx-app-tapd': { allowToken: true } },
+    ...config, plugins: { ...config.plugins, 'flowx-app-jira': { allowToken: true } },
   })
   t.after(() => host.host.stop())
   const project = (await json(host)).projects[0].id
@@ -134,6 +134,10 @@ test('TAPD and Jira projects are verified, tied to their grant and issue, and sh
     if (url.startsWith(site + '/rest/api/2/project/search?')) return Response.json({ values: [jira], isLast: true })
     if (url === site + '/rest/api/2/project/APP') return Response.json(jira)
     if (url.startsWith(site + '/rest/api/2/issue/APP-1?')) return Response.json({ key: 'APP-1', fields: { project: jira, summary: 'Task' } })
+    if (url === 'https://api.tapd.cn/users/info') return Response.json({ status: 1, data: { nick: 'Alice' } })
+    if (url === 'https://api.tapd.cn/workspaces/user_participant_projects?nick=Alice') {
+      return Response.json({ status: 1, data: [{ Workspace: { id: '42', name: 'Mobile' } }] })
+    }
     if (url.startsWith('https://api.tapd.cn/bugs?workspace_id=42&')) {
       return Response.json({ status: 1, data: [{ Bug: { id: '9', workspace_id: '42', title: 'Bug' } }] })
     }
@@ -145,7 +149,7 @@ test('TAPD and Jira projects are verified, tied to their grant and issue, and sh
   const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
   assert.equal((await api(host, '/sources/jira')).status, 409)
   assert.ok((await host.url('/api/apps/jira/bind', { ...post, body: { url: site, token } })).ok)
-  assert.ok((await host.url('/api/apps/tapd/bind', { ...post, body: { project: '42', token } })).ok)
+  assert.ok((await host.url('/api/apps/tapd/bind', { ...post, body: { token } })).ok)
   const binding = path + '/binding'
   assert.equal((await api(host, binding, { app: 'jira', site: 'https://wrong.example', key: 'APP' })).status, 400)
   assert.equal((await api(host, binding, { app: 'tapd', key: 'invalid' })).status, 400)

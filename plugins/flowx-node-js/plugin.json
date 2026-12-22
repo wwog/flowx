@@ -1,0 +1,6 @@
+{
+  "name": "flowx-node-js",
+  "version": "0.1.0",
+  "description": "JavaScript 脚本与上下文变量",
+  "entry": "./src/index.ts"
+}

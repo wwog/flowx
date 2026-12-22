@@ -14,6 +14,12 @@ import { apply as applyWorkbench } from '../plugins/ui-workbench/client.js'
 import { createState } from '../plugins/ui-workbench/client.modules/model/state.js'
 // @ts-expect-error -- plain browser JS
 import { renderEditor } from '../plugins/ui-workbench/client.modules/views/editor.js'
+// @ts-expect-error -- plain browser JS
+import { renderEditorPanel } from '../plugins/ui-workbench/client.modules/views/inspector.js'
+// @ts-expect-error -- plain browser JS
+import { refreshRuns } from '../plugins/ui-workbench/client.modules/actions/runs.js'
+// @ts-expect-error -- plain browser JS
+import { onInput, onChange } from '../plugins/ui-workbench/client.modules/events/forms.js'
 
 const DOM_GLOBALS = [
   'window',
@@ -451,6 +457,84 @@ test('live canvas follows the selected run and cancels it from the topbar', asyn
   await waitFor(() => root.querySelector('.fx-editor-actions'), 'return to editor after cancelling scheduled run')
   assert.equal(cancel(), null)
   assert.equal((await workflows.get(approval.runId))?.status, 'cancelled')
+})
+
+test('node edits ask once, keep layout changes live and leave automatic starts off until re-enabled', async t => {
+  const workflowDir = makeTempDir('ui-edit-live-')
+  writeSteps(workflowDir, 'auto', ['trigger.schedule', { cron: '0 8 * * *' }], ['delay', { durationMs: 30000 }])
+  const host = await startExampleHost({ workflowDir })
+  t.after(() => host.host.stop())
+  const { workflows, definitions } = host.host.ctx
+  const run = await workflows.start('auto')
+  const { domWindow, root, row } = mountWorkbench(t, host)
+  const find = (selector: string) => root.querySelector<HTMLElement>(selector)!
+  const saved = () => !find('.fx-save-status')?.textContent
+  const graph = () => definitions.load(definitions.get('auto')!).graph
+  const prompts: string[] = []
+  let accept = false
+  domWindow.confirm = message => { prompts.push(message!); return accept }
+  await waitFor(() => find('.fx-history-node.current.fx-hstate-running'), 'live delay')
+  find('[data-action="close-history"]').click()
+  const pointer = (type: string, clientX = 0) => find('[data-node-id="step2"]')
+    .dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true, clientX }))
+  pointer('pointerdown')
+  pointer('pointermove', 50)
+  pointer('pointerup', 50)
+  await waitFor(saved, 'new position saved')
+  assert.ok(graph().nodes[1]!.position)
+  const before = definitions.get('auto')!.revision
+  pointer('pointerdown')
+  pointer('pointerup')
+  const duration = () => find('[data-config-key="durationMs"]') as HTMLInputElement
+  const change = (value: string) => {
+    duration().value = value
+    duration().dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+  }
+  change('30000')
+  assert.equal(prompts.length, 0)
+  // Chrome dispatches change when removing the focused inspector after cancellation.
+  const field = duration()
+  const panel = find('.fx-editor-panel')
+  const remove = panel.remove.bind(panel)
+  panel.remove = () => {
+    field.dispatchEvent(new domWindow.Event('change', { bubbles: true }))
+    remove()
+  }
+  change('100')
+  assert.equal(prompts.length, 1)
+  assert.equal(duration().value, '30000')
+  assert.match(prompts[0]!, /关闭自动触发.*停止.*手动重新开启/)
+  const insert = () => {
+    find('[data-insert-edge="edge0"]').click()
+    find('[data-next-type="bash"]').click()
+  }
+  insert()
+  assert.equal(prompts.length, 2)
+  assert.equal(root.querySelectorAll('.fx-node').length, 2)
+  assert.equal(definitions.get('auto')!.revision, before)
+  assert.equal(definitions.triggersEnabled('auto'), true)
+  assert.equal((await workflows.get(run.runId))?.status, 'running')
+
+  accept = true
+  change('200')
+  change('250')
+  await waitFor(() => saved() && !find('[data-action="cancel-run"]'), 'run stopped and edits saved')
+  assert.equal(prompts.length, 3)
+  assert.equal(graph().nodes[1]!.config?.durationMs, 250)
+  assert.equal((await workflows.get(run.runId))?.status, 'cancelled')
+  assert.equal(find('[role="switch"]').getAttribute('aria-checked'), 'false')
+  assert.match(row('auto').textContent!, /已停用/)
+  insert()
+  await waitFor(saved, 'insert while off')
+  assert.equal(prompts.length, 3)
+  assert.equal(definitions.triggersEnabled('auto'), false)
+  find('[role="switch"]').click()
+  await waitFor(() => find('[role="switch"]')?.getAttribute('aria-checked') === 'true', 'explicit re-enable')
+  find('[data-action="add-node-focus"]').click()
+  find('[data-action="add-node"][data-type="delay"]').click()
+  await waitFor(saved, 'insert while enabled with no current run')
+  assert.equal(prompts.length, 4)
+  assert.equal(definitions.triggersEnabled('auto'), false)
 })
 
 test('run history reuses the canvas, shows step details, and plays steps one at a time', async (t) => {
@@ -936,7 +1020,8 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
       .some((edge) => edge.from === 'repeat-2' && edge.fromPort === 'body' && edge.to === 'delay'))
   })
 
-  await t.test('autosaving branch insertions preserves the target, sibling and loop back-edge', async () => {
+  await t.test('autosaving branch insertions preserves the target, sibling and loop back-edge', async (t) => {
+    const confirm = t.mock.method(domWindow, 'confirm', () => true)
     const get = (selector: string) => root.querySelector<HTMLElement>(selector)!
     row('branch-test').click()
     await waitFor(() => get('[data-edge-line="edge-check-true"]'), 'fresh workflow')
@@ -1001,6 +1086,8 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     question.value = '继续？'
     question.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
     await waitFor(() => !get('.fx-save-status').textContent, 'autosave shared entry')
+    assert.equal(confirm.mock.callCount(), 1)
+    assert.equal(definitions.triggersEnabled('branch-test'), false)
     const updated = await (await host.url('/api/workflows/branch-test')).json() as typeof body
     const updatedTarget = (from: string) => updated.workflow.graph.edges.find((e) => e.from === from)?.to
     assert.equal(updatedTarget('manual'), 'confirm')
@@ -1277,4 +1364,87 @@ test('reopening an unfinished canvas cached by the previous editor saves it to t
   assert.ok(root.querySelector('[data-node-id="second"]'))
   assert.equal(root.querySelector('.fx-save-status')!.textContent, '')
   assert.deepEqual(definitions.load(definitions.get('editing')!).graph, { nodes, edges: [] })
+})
+
+test('node inspector preserves scrolled input and output across polls until the step changes', async t => {
+  t.after(installDom('<!doctype html><main></main>'))
+  const rootEl = document.querySelector('main')!
+  const state = createState()
+  const node = { id: 'task', type: 'bash', config: { command: 'echo 11' } }
+  Object.assign(state, {
+    loading: false, workflow: { id: 'example' }, selectedWorkflowId: 'example', selectedNodeId: node.id,
+    draft: { nodes: [node], edges: [] }, dismissedRunIds: new Set(['first']),
+  })
+  const app = { state, rootEl }
+  rootEl.append(renderEditorPanel(state))
+  assert.equal(rootEl.querySelector('.fx-inspector-actions')?.textContent, '删除节点')
+  assert.ok(rootEl.querySelector('[data-action="back"]'))
+  let run = { runId: 'first', status: 'running' }
+  const data = { graph: { nodeId: node.id }, callIndex: 1, node: node.type }
+  const events = [
+    { type: 'step/started', data: { ...data, input: node.config } },
+    { type: 'step/completed', data: { ...data, output: { stdout: 'line\n'.repeat(30) } } },
+  ]
+  t.mock.method(globalThis, 'fetch', async (url: string) =>
+    Response.json(url.startsWith('/api/runs?') ? { runs: [run] } : { run, events }))
+  const poll = (forceDetail = false) => refreshRuns(app, { silent: true, preservePanel: false, forceDetail })
+  const pre = (section: string) => rootEl.querySelector<HTMLElement>('pre[data-section="' + section + '"]')!
+  await poll()
+  const output = pre('output')
+  output.scrollTop = 100
+  output.scrollLeft = 15
+  pre('input').scrollTop = 10
+  await poll()
+  await poll(true)
+  assert.equal(pre('output'), output)
+  run.status = 'completed'
+  await poll()
+  assert.ok(rootEl.querySelector('.fx-node-run-context-head .completed'))
+  assert.equal(pre('input').scrollTop, 10)
+  assert.equal(pre('output').scrollTop, 100)
+  assert.equal(pre('output').scrollLeft, 15)
+  run = { ...run, runId: 'second' }
+  await poll()
+  assert.equal(pre('output').scrollTop, 0)
+})
+
+test('continuous node edits have a maximum save delay, debounce pauses and flush on change', async t => {
+  t.after(installDom('<!doctype html><input data-node-title>'))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const state = createState()
+  const node = { id: 'step', type: 'js', title: 'start' }
+  const draft = { nodes: [node], edges: [] }
+  const workflow = { id: 'edit', graph: draft }
+  Object.assign(state, { draft, workflow, selectedNodeId: node.id })
+  const app = { state }
+  const input = document.querySelector('input')!
+  input.addEventListener('input', event => onInput(app, event))
+  input.addEventListener('change', event => onChange(app, event))
+  const writes: string[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    writes.push(JSON.parse(String(init.body)).nodes[0].title)
+    return Response.json({ workflow })
+  })
+  const type = (text: string) => {
+    input.value = text
+    input.dispatchEvent(new window.Event('input'))
+  }
+  for (let i = 0; i < 10; i++) {
+    type('typing-' + i)
+    assert.equal(writes.length, 0)
+    t.mock.timers.tick(200)
+  }
+  await state.workflow.edit?.saving
+  assert.deepEqual(writes, ['typing-9'])
+  type('pause')
+  t.mock.timers.tick(399)
+  assert.equal(writes.length, 1)
+  t.mock.timers.tick(1)
+  await state.workflow.edit?.saving
+  assert.deepEqual(writes, ['typing-9', 'pause'])
+  type('finish')
+  input.dispatchEvent(new window.Event('change'))
+  await state.workflow.edit?.saving
+  t.mock.timers.tick(2500)
+  assert.deepEqual(writes, ['typing-9', 'pause', 'finish'])
 })

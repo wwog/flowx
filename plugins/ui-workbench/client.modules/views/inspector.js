@@ -28,7 +28,7 @@ function renderNodeInspector(state, node) {
   const helpText = trigger?.help || meta?.help || ''
   const fields = []
   for (const [key, property] of Object.entries(properties || {})) {
-    fields.push(fieldElement(node, key, property || {}, required.has(key), node.config ? node.config[key] : undefined))
+    fields.push(fieldElement(node, key, property || {}, required.has(key), node.config ? node.config[key] : undefined, state))
   }
   if (!properties) {
     fields.push(
@@ -112,7 +112,6 @@ function renderNodeInspector(state, node) {
           'data-node': node.id,
           text: '删除节点',
         }),
-        h('button', { class: 'fx-btn', 'data-action': 'back', text: '完成' }),
       ),
     ),
   )

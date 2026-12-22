@@ -5,7 +5,7 @@ export interface TokenMethod {
   fields: Array<{ name: string; label: string; placeholder: string; required?: boolean; type?: 'url' }>
   hint: string
   help?: { label: string; url: string }
-  verify(token: string, fields: Record<string, string>): Promise<{ label: string; resourceIds: string[] }>
+  verify(token: string, fields: Record<string, string>): Promise<{ label: string; resourceIds: string[]; accountName?: string }>
 }
 
 export function invalidBinding(message: string): never {
@@ -34,9 +34,9 @@ export function parseBinding(method: TokenMethod, body: unknown) {
 
 export async function verifyBinding(method: TokenMethod, token: string, fields: Record<string, string>) {
   try {
-    const { label, resourceIds } = await method.verify(token, fields)
-    if (!label || label.includes(token)) invalidBinding('无法确认账户信息')
-    return { method: 'token' as const, accessToken: token, fields, label, resourceIds }
+    const { label, resourceIds, accountName } = await method.verify(token, fields)
+    if (!label || label.includes(token) || accountName?.includes(token)) invalidBinding('无法确认账户信息')
+    return { method: 'token' as const, accessToken: token, fields, label, resourceIds, accountName }
   } catch (error) {
     // Only explicit validation messages may reach the client. Never relay
     // upstream response bodies, request headers, or fetch exceptions.
@@ -53,7 +53,10 @@ export async function fetchProfile(url: string, token: string, account?: string)
     headers: { authorization, accept: 'application/json' },
     redirect: 'error', signal: AbortSignal.timeout(12000),
   })
-  if (response.status === 401 || response.status === 403) invalidBinding('验证失败，请检查账号、令牌和访问权限')
+  if (response.status === 401 || response.status === 403 ||
+      (response.status === 422 && (await response.json().catch(() => null))?.info === 'no permission')) {
+    throw new HttpError(400, 'APP_ACCESS_DENIED', '验证失败，请检查账号、令牌和访问权限')
+  }
   if (!response.ok) throw new Error('Profile unavailable')
   return response.json()
 }

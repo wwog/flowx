@@ -560,6 +560,19 @@ button { cursor: pointer; }
 .fx-fields { display: flex; flex-direction: column; gap: 12px; }
 .fx-field { display: flex; flex-direction: column; gap: 5px; }
 .fx-field-label { display: flex; align-items: baseline; gap: 6px; font-size: 11.5px; color: var(--fx-label); font-weight: 550; }
+.fx-field-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.fx-field-row > .fx-input { flex: 1; min-width: 0; }
+.fx-field-row > .fx-choice { cursor: pointer; text-align: left; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.fx-output-rows, .fx-picker { display: grid; gap: 6px; min-width: 0; }
+.fx-mini { cursor: pointer; border: 0; background: transparent; color: var(--fx-label); font-size: 11px; padding: 3px; white-space: nowrap; }
+.fx-add-variable { margin-left: auto; color: var(--fx-blue); }
+.fx-mini:hover, .fx-mini[aria-expanded=true] { text-decoration: underline; }
+.fx-picker { background: var(--fx-card); border: 1px solid var(--fx-border); border-radius: 10px; padding: 8px; }
+.fx-options { max-height: 210px; overflow: auto; overscroll-behavior: contain; }
+.fx-option { width: 100%; display: grid; gap: 3px; text-align: left; border: 0; background: transparent; padding: 7px; cursor: pointer; color: var(--fx-ink); font-size: 12px; border-radius: 6px; overflow-wrap: anywhere; }
+.fx-option:hover, .fx-option:focus-visible { background: var(--fx-panel-2); }
+.fx-option small, .fx-picker-note { font-size: 11px; color: var(--fx-muted); line-height: 1.5; }
+.fx-picker-note { padding: 6px; }
 .fx-field-req { color: var(--fx-amber); }
 .fx-field-desc { font-size: 10.5px; line-height: 1.5; color: var(--fx-faint); }
 .fx-input, .fx-textarea {
@@ -598,6 +611,7 @@ select:is(.fx-input, .fx-play-speed) {
 .fx-schedule-panel .fx-input { min-width: 0; min-height: 36px; }
 .fx-check { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--fx-label); }
 .fx-check input { accent-color: var(--fx-amber); }
+.fx-inspector-actions > [data-action="delete-node"] { width: 100%; }
 .fx-inspector-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .fx-kv { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 6px 9px; font-size: 11.5px; }
 .fx-kv dt { color: var(--fx-faint); }

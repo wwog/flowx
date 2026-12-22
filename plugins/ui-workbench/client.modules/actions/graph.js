@@ -1,4 +1,4 @@
-import { scheduleAutosave } from './autosave.js'
+import { allowNodeEdit, scheduleAutosave } from './autosave.js'
 import { defaultPosition, insertionPosition } from '../canvas/layout.js'
 import {
   connectOutput,
@@ -18,6 +18,7 @@ export function addNode(app, type, next) {
   if (!state.draft) return
   const node = createNode(state, type)
   if (!node) return showToast(app, `未知节点类型：${type}`, 'error')
+  if (!allowNodeEdit(app, type)) return
   const result = insertNode(state, node, next, (downstream) =>
     downstream && next.anchor
       ? insertionPosition(app, next.fromId, downstream, next.anchor)

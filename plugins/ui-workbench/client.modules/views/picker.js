@@ -1,0 +1,144 @@
+import { apiRequest } from '../api.js'
+import { variableOptions, variableText } from '../model/variables.js'
+import { h } from '../ui/dom.js'
+
+export function changed(control) {
+  const Event = control.ownerDocument.defaultView.Event
+  control.dispatchEvent(new Event('input', { bubbles: true }))
+  control.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+// One inline picker at a time. Closing also invalidates any in-flight response.
+function picker(field, button, placeholder, load, choose, remote = false) {
+  const parent = field.closest('.fx-fields') || field
+  const previous = parent.querySelector('.fx-picker')
+  const toggle = previous?.parentElement === field && button.getAttribute('aria-expanded') === 'true'
+  previous?.querySelector('[data-close-picker]').click()
+  if (toggle) return
+  let items = []
+  let next
+  let revision = 0
+  let timer
+  const search = h('input', { class: 'fx-input', type: 'search', placeholder, 'aria-label': placeholder })
+  const list = h('div', { class: 'fx-options', 'aria-live': 'polite' })
+  function close() {
+    revision++
+    clearTimeout(timer)
+    panel.remove()
+    button.setAttribute('aria-expanded', 'false')
+  }
+  const panel = h('div', { class: 'fx-picker', onkeydown(event) {
+    if (event.key === 'Escape') {
+      event.stopPropagation()
+      close()
+      button.focus()
+    }
+  } }, h('div', { class: 'fx-field-row' }, search,
+    h('button', { type: 'button', class: 'fx-mini', 'data-close-picker': '', 'aria-label': '收起选项', text: '关闭', onclick: close })), list)
+  field.append(panel)
+  button.setAttribute('aria-expanded', 'true')
+  search.focus()
+  const note = text => h('div', { class: 'fx-picker-note', text })
+  function render() {
+    const query = search.value.trim().toLowerCase()
+    const matches = items.filter(item => remote || [item.label, item.description, item.group, item.value]
+      .join(' ').toLowerCase().includes(query))
+    list.replaceChildren(...matches.map(item => h('button', {
+      type: 'button', class: 'fx-option', 'data-option': item.value,
+      onclick() { close(); choose(item) },
+    }, h('span', { text: item.label }), h('small', { text: [item.group, item.description].filter(Boolean).join(' · ') }))))
+    if (!matches.length) list.append(note(query ? '没有匹配项' : '暂无可选项'))
+    if (next) list.append(h('button', { type: 'button', class: 'fx-mini', text: '加载更多', onclick: () => refresh(next) }))
+  }
+  async function refresh(cursor) {
+    const request = ++revision
+    list.replaceChildren(note('正在加载…'))
+    try {
+      const page = await load(search.value.trim(), cursor)
+      if (request !== revision) return
+      items = cursor ? [...items, ...page.items] : page.items
+      next = page.next
+      render()
+    } catch (error) {
+      if (request === revision) list.replaceChildren(note(error.message),
+        h('button', { type: 'button', class: 'fx-mini', text: '重试', onclick: () => refresh() }))
+    }
+  }
+  search.addEventListener('input', () => {
+    if (!remote) return render()
+    revision++
+    list.replaceChildren(note('正在搜索…'))
+    clearTimeout(timer)
+    timer = setTimeout(() => refresh(), 300)
+  })
+  void refresh()
+}
+
+export function variableButton(state, node, field, javascript, insert) {
+  const button = h('button', { type: 'button', class: 'fx-mini fx-add-variable', text: '＋ 添加变量',
+    'aria-expanded': 'false', onclick() {
+      picker(field, button, '搜索变量或说明', () => ({
+        items: variableOptions(state, node).map(({ path, description, group }) => ({
+          value: path, label: variableText(path, javascript), description, group,
+        })),
+      }), item => insert(item.label))
+    } })
+  return button
+}
+
+export function appField(node, key, property, input, field) {
+  const { app, depends, remoteSearch, catalog } = property.appOptions
+  const saved = node.fieldLabels?.[key]
+  const open = h('button', { type: 'button', class: 'fx-btn fx-btn-sm', text: '选择', 'aria-expanded': 'false',
+    'aria-label': '选择' + property.title, onclick() {
+      picker(field, open, '搜索' + property.title, (search, cursor) => {
+        const values = Object.fromEntries(depends.map(name => [name, node.config?.[name] || '']))
+        if (Object.values(values).some(value => String(value).includes('{{'))) {
+          throw new Error('上游字段使用了变量。请在此添加变量或直接输入运行时的值。')
+        }
+        if (catalog && key === 'app') {
+          return apiRequest('/apps').then(apps => ({ items: apps.filter(a => a.workspaces?.length)
+            .map(a => ({ value: a.id, label: a.name, description: a.label })) }))
+        }
+        const provider = catalog ? values.app : app
+        if (!provider) throw new Error('请先选择应用')
+        return apiRequest('/apps/' + encodeURIComponent(provider) + '/options', {
+          method: 'POST', headers: { 'x-flowx-apps': '1' },
+          body: { ...values, field: key, catalog, cursor, search: remoteSearch ? search : '' },
+        })
+      }, item => {
+        input.value = item.value
+        display(item)
+        changed(input)
+      }, remoteSearch)
+    } })
+  const selected = h('button', { type: 'button', class: 'fx-input fx-choice', onclick: () => open.click() })
+  const clear = h('button', { type: 'button', class: 'fx-mini', text: '清除', onclick() {
+    field.querySelector('[data-close-picker]')?.click()
+    input.value = ''
+    display(null)
+    changed(input)
+    input.focus()
+  } })
+  function display(item) {
+    selected.hidden = clear.hidden = !item
+    input.hidden = !!item
+    selected.textContent = selected.title = item?.label || ''
+    input.dataset.optionLabel = item?.label || ''
+    input.dataset.selectedValue = item?.value || ''
+    open.textContent = item ? '更换' : '选择'
+  }
+  display(saved && saved.value === input.value ? saved : null)
+  field.dataset.depends = depends.join(' ')
+  field.addEventListener('reset-option', () => {
+    field.querySelector('[data-close-picker]')?.click()
+    if (input.value.includes('{{')) return
+    input.value = ''
+    display(null)
+  })
+  input.addEventListener('input', () => {
+    if (!selected.hidden && input.dataset.selectedValue !== input.value) display(null)
+  })
+  const row = h('div', { class: 'fx-field-row' }, input, selected, open, clear)
+  return row
+}

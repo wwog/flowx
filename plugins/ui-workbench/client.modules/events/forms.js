@@ -1,52 +1,77 @@
-import { flushAutosave, scheduleAutosave } from '../actions/autosave.js'
+import { renderSidebarOnly } from '../views/inspector.js'
+import { allowNodeEdit, flushAutosave, scheduleAutosave } from '../actions/autosave.js'
 import { historySelectStep, scheduleHistoryTick } from '../actions/playback.js'
 import { selectedNode } from '../model/graph.js'
 import { parseSmartValue } from '../model/values.js'
 import { refreshNodeCard } from '../views/node-card.js'
 import { renderPaletteListOnly } from '../views/palette.js'
 
+function sameValue(a, b) {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameValue(a[key], b[key]))
+}
+
+function restoreConfig(app, target) {
+  // Removing a focused control can synchronously dispatch change with the rejected value.
+  target.removeAttribute('data-config-key')
+  target.removeAttribute('data-config-json')
+  renderSidebarOnly(app)
+}
+
 function parseConfigInput(app, target, node) {
   const key = target.dataset.configKey
   const kind = target.dataset.configKind
   if (!key || !node) return
-  if (!node.config || typeof node.config !== 'object') node.config = {}
-  const config = node.config
-  const previous = config[key]
+  const previous = node.config?.[key]
+  let value = target.value
   if (kind === 'boolean') {
-    config[key] = Boolean(target.checked)
+    value = Boolean(target.checked)
     const label = target.closest('.fx-check')?.querySelector('[data-check-label]')
     if (label) label.textContent = target.checked ? '是' : '否'
   } else if (kind === 'number') {
-    if (target.value === '') delete config[key]
-    else {
-      const value = Number(target.value)
-      if (Number.isFinite(value)) config[key] = value
-    }
+    value = target.value === '' ? undefined : Number(target.value)
+    if (value !== undefined && !Number.isFinite(value)) return
   } else if (kind === 'enum') {
-    if (target.value === '') delete config[key]
-    else config[key] = target.value
+    value = target.value || undefined
   } else if (kind === 'json' || kind === 'smart') {
     const errorLabel = target.parentElement?.querySelector('[data-field-error]')
     const parsed = parseSmartValue(target.value)
-    if (parsed.remove) {
-      delete config[key]
-      target.classList.remove('invalid')
-      if (errorLabel) errorLabel.textContent = ''
-    } else if ('error' in parsed) {
+    if ('error' in parsed) {
       target.classList.add('invalid')
       if (errorLabel) {
         errorLabel.textContent = `请输入 {{node.path}} 模板或有效 JSON：${parsed.error instanceof Error ? parsed.error.message : String(parsed.error)}`
       }
       return
-    } else {
-      config[key] = parsed.value
-      target.classList.remove('invalid')
-      if (errorLabel) errorLabel.textContent = ''
     }
-  } else {
-    config[key] = target.value
+    value = parsed.value
+    target.classList.remove('invalid')
+    if (errorLabel) errorLabel.textContent = ''
   }
-  if (previous === config[key] || (kind === 'smart' && JSON.stringify(previous) === JSON.stringify(config[key]))) return
+  const label = target.dataset.optionLabel
+  const renamed = label && node.fieldLabels?.[key]?.label !== label
+  const changed = !sameValue(previous, value)
+  if (!changed && !renamed) return
+  if (changed && !allowNodeEdit(app)) return restoreConfig(app, target)
+  const config = node.config ??= {}
+  if (value === undefined) delete config[key]
+  else config[key] = value
+  if (label) {
+    node.fieldLabels ??= {}
+    node.fieldLabels[key] = { value: config[key], label }
+  } else if (node.fieldLabels) delete node.fieldLabels[key]
+  if (changed && label !== undefined) {
+    // Clear dependent selections atomically in the same draft update. Preserve expressions.
+    for (const field of target.closest('.fx-fields')?.querySelectorAll('[data-depends]') || []) {
+      if (!field.dataset.depends.split(' ').includes(key)) continue
+      field.dispatchEvent(new target.ownerDocument.defaultView.Event('reset-option'))
+      const dependent = field.querySelector('[data-config-key]').dataset.configKey
+      if (String(config[dependent]).includes('{{')) continue
+      delete config[dependent]
+      if (node.fieldLabels) delete node.fieldLabels[dependent]
+    }
+  }
   refreshNodeCard(app, node.id)
   scheduleAutosave(app, { defer: kind !== 'boolean' && kind !== 'enum' })
 }
@@ -91,7 +116,8 @@ export function onInput(app, event) {
       }
       target.classList.remove('invalid')
       if (errorLabel) errorLabel.textContent = ''
-      if (JSON.stringify(node.config) === JSON.stringify(parsed)) return
+      if (sameValue(node.config ?? {}, parsed)) return
+      if (!allowNodeEdit(app)) return restoreConfig(app, target)
       node.config = parsed
       refreshNodeCard(app, node.id)
       scheduleAutosave(app, { defer: true })

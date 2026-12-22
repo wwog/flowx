@@ -12,7 +12,7 @@ import { startExampleHost, type TestHost } from './host-helpers.ts'
 const enabledPlugins = ['flowx-server', 'flowx-apps', 'flowx-app-tapd', 'flowx-app-jira']
 const local = {
   enabledPlugins,
-  plugins: { 'flowx-app-jira': { callbackPort: 0 }, 'flowx-app-tapd': { callbackPort: 0 } },
+  plugins: { 'flowx-app-jira': { callbackPort: 0 }, 'flowx-app-tapd': { allowOAuth: true, callbackPort: 0 } },
 }
 const legacy = {
   enabledPlugins,
@@ -68,10 +68,11 @@ test('Apps discovers only loaded connectors and protects account operations', as
   assert.equal(apps.length, 1)
   assert.equal(apps[0].id, 'tapd')
   assert.equal(apps[0].oauth, false)
-  assert.equal(apps[0].token, undefined)
-  assert.equal(apps[0].setup, undefined)
-  assert.equal(apps[0].redirectUri, 'http://127.0.0.1:18781/api/apps/tapd/callback')
-  assert.equal((await h.url('/api/apps/tapd/bind', post)).status, 409)
+  assert.match(apps[0].token.help.url, /personal_token/)
+  assert.deepEqual(apps[0].token.fields, [])
+  assert.doesNotMatch(apps[0].token.hint, /项目 ID/)
+  assert.equal(apps[0].redirectUri, undefined)
+  assert.equal((await h.url('/api/apps/tapd/bind', post)).status, 400)
   assert.equal((await h.url('/api/apps/jira/connect', post)).status, 404)
   assert.equal((await h.url('/api/apps/tapd/connect', post)).status, 409)
   assert.equal((await h.url('/api/apps/tapd/disconnect', { method: 'POST' })).status, 403)
@@ -90,12 +91,14 @@ test('Private Apps distribution supplies credentials without user setup and isol
   assert.equal(statSync(join(destination, 'oauth-clients.json')).mode & 0o777, 0o600)
   symlinkSync(resolve('plugins/flowx-apps/node_modules'), join(destination, 'node_modules'), 'dir')
   const config = join(dir, 'flowx.config.json')
-  const launch = async (baseUrl?: string) => {
+  const launch = async (baseUrl?: string, useBundledClients = true) => {
     writeFileSync(config, JSON.stringify({
       workflowsDir: resolve('examples/basic/workflows'),
       pluginDirs: [destination, ...['flowx-server', 'flowx-app-jira', 'flowx-app-tapd', 'flowx-client-modules']
         .map(name => resolve('plugins', name))],
-      plugins: { ...local.plugins, 'flowx-app-jira': { callbackPort: 0, baseUrl } },
+      plugins: {
+        ...local.plugins, 'flowx-apps': { useBundledClients }, 'flowx-app-jira': { callbackPort: 0, baseUrl },
+      },
       listen: { host: '127.0.0.1', port: 0 },
     }))
     return startHost(config)
@@ -143,6 +146,9 @@ test('Private Apps distribution supplies credentials without user setup and isol
   await host.stop()
   host = await launch('https://another.example.org')
   assert.equal((await host.ctx.apps.connection('tapd'))?.label, '项目 102')
+  assert.equal((await request('/api/apps/jira/connect', true)).status, 409)
+  await host.stop()
+  host = await launch(undefined, false)
   assert.equal((await request('/api/apps/jira/connect', true)).status, 409)
 })
 
@@ -256,9 +262,13 @@ test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale
   const blocked = new Promise<void>(resolve => { release = resolve })
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url.startsWith('http://127.0.0.1:')) return network(url, init)
+    if (url === 'https://api.atlassian.com/ex/jira/site1/rest/api/2/myself') {
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer access-1')
+      return Response.json({ displayName: 'Alex', accountId: 'private-user-id' })
+    }
     if (url === 'https://api.atlassian.com/oauth/token/accessible-resources') {
       assert.equal(new Headers(init.headers).get('authorization'), 'Bearer access-1')
-      return Response.json([{ id: 'site1', name: 'Team', scopes: ['read:jira-work'] }])
+      return Response.json([{ id: 'site1', name: 'Team', scopes: ['read:jira-work', 'read:jira-user', 'write:jira-work'] }])
     }
     assert.equal(url, 'https://auth.atlassian.com/oauth/token')
     const params = JSON.parse(String(init.body))
@@ -271,7 +281,7 @@ test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale
   })
   const attempt = await begin(h, 'jira')
   assert.equal(attempt.url.origin, 'https://auth.atlassian.com')
-  assert.match(attempt.url.searchParams.get('scope')!, /offline_access/)
+  assert.equal(attempt.url.searchParams.get('scope'), 'read:jira-work read:jira-user write:jira-work offline_access')
   assert.match(await attempt.callback(), /apps\/connected/)
   clock.mock.mockImplementation(() => now + 61000)
   const service = h.host.ctx.apps
@@ -280,7 +290,9 @@ test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale
   assert.equal(values[0]?.accessToken, 'access-2')
   assert.equal(values[1]?.label, 'Team')
   const list = await (await h.url('/api/apps')).text()
-  assert.doesNotMatch(list, /access-2|rotation-2|test-SECRET/)
+  assert.doesNotMatch(list, /access-2|rotation-2|test-SECRET|private-user-id/)
+  assert.deepEqual(JSON.parse(list).find((a: { id: string }) => a.id === 'jira').workspaces,
+    [{ site: 'site1', name: 'Team', account: 'Alex', reauthorize: false }])
   clock.mock.mockImplementation(() => now + 122000)
   const pending = service.connection('jira')
   assert.ok((await h.url('/api/apps/jira/disconnect', post)).ok)
@@ -291,7 +303,7 @@ test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale
 
 test('TAPD tokens work without OAuth, persist privately, and are replaced only on successful verification', async t => {
   credentials(t, false)
-  let h = await startExampleHost(legacy)
+  let h = await startExampleHost({ enabledPlugins })
   t.after(() => h.host.stop())
   const network = globalThis.fetch
   const requests: [string, string | null][] = []
@@ -305,10 +317,11 @@ test('TAPD tokens work without OAuth, persist privately, and are replaced only o
   })
   const bind = (body: unknown) => h.url('/api/apps/tapd/bind', { ...post, body })
   assert.equal((await bind({ token: '  ' })).status, 400)
-  assert.equal((await bind({ token: 'private-token', project: '1&limit=9' })).status, 400)
   assert.equal(requests.length, 0)
-  assert.ok((await bind({ token: ' private-token ' })).ok)
+  assert.ok((await bind({ token: ' private-token ', project: 'ignored-old-field' })).ok)
   assert.deepEqual(requests[0], ['https://api.tapd.cn/users/info', 'Bearer private-token'])
+  assert.ok((await h.url('/api/apps/tapd/probe', post)).ok)
+  assert.deepEqual(requests[1], requests[0])
   const payload = openFlowxDatabase(h.dataDir).prepare('SELECT payload FROM app_connections').get()!.payload as Uint8Array
   assert.equal(Buffer.from(payload).includes('private-token'), false)
   await h.host.stop()
@@ -320,8 +333,8 @@ test('TAPD tokens work without OAuth, persist privately, and are replaced only o
   assert.match(list, /Dev/)
   assert.doesNotMatch(list, /private-token|invalid-token/)
   assert.equal((await h.host.ctx.apps.connection('tapd'))?.accessToken, 'private-token')
-  assert.ok((await bind({ account: 'api-user', token: 'other-token', project: '42' })).ok)
-  assert.deepEqual(requests.at(-1), ['https://api.tapd.cn/bugs?workspace_id=42&limit=1&fields=id',
+  assert.ok((await bind({ account: 'api-user', token: 'other-token' })).ok)
+  assert.deepEqual(requests.at(-1), ['https://api.tapd.cn/users/info',
     'Basic ' + Buffer.from('api-user:other-token').toString('base64')])
   assert.doesNotMatch(await (await h.url('/api/apps')).text(), /api-user|other-token/)
 })
@@ -440,7 +453,7 @@ test('Jira Data Center keeps authorization, refresh and project requests on the 
   const clock = t.mock.method(Date, 'now', () => now)
   const attempt = await begin(h, 'jira')
   assert.equal(attempt.url.origin + attempt.url.pathname, site + '/rest/oauth2/latest/authorize')
-  assert.equal(attempt.url.searchParams.get('scope'), 'READ')
+  assert.equal(attempt.url.searchParams.get('scope'), 'WRITE')
   const network = globalThis.fetch
   const destinations: string[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {

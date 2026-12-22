@@ -332,6 +332,18 @@ importers:
 
   packages/kernel: {}
 
+  packages/node-apps:
+    dependencies:
+      '@flowx/apps':
+        specifier: workspace:*
+        version: link:../apps
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
   packages/node-bash:
     dependencies:
       '@flowx/kernel':
@@ -360,6 +372,27 @@ importers:
         version: link:../sdk
 
   packages/node-human:
+    dependencies:
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
+  packages/node-jira:
+    dependencies:
+      '@flowx/app-jira':
+        specifier: workspace:*
+        version: link:../app-jira
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
+  packages/node-js:
     dependencies:
       '@flowx/kernel':
         specifier: workspace:*
@@ -517,6 +550,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sqlite
 
+  plugins/flowx-node-apps:
+    dependencies:
+      '@flowx/node-apps':
+        specifier: workspace:*
+        version: link:../../packages/node-apps
+
   plugins/flowx-node-bash:
     dependencies:
       '@flowx/node-bash':
@@ -540,6 +579,18 @@ importers:
       '@flowx/node-human':
         specifier: workspace:*
         version: link:../../packages/node-human
+
+  plugins/flowx-node-jira:
+    dependencies:
+      '@flowx/node-jira':
+        specifier: workspace:*
+        version: link:../../packages/node-jira
+
+  plugins/flowx-node-js:
+    dependencies:
+      '@flowx/node-js':
+        specifier: workspace:*
+        version: link:../../packages/node-js
 
   plugins/flowx-nodes:
     dependencies:

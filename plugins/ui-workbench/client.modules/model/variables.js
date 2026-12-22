@@ -1,0 +1,105 @@
+import { isLoopNodeType, nodeDisplayTitle, nodeMetaFor } from './graph.js'
+import { normalizeHistorySteps } from './trace.js'
+
+// Stop at the edited node on the forward pass so back edges cannot introduce
+// steps reachable only after this node. Walk the remaining ancestors nearest first.
+function ancestors(graph, current) {
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]))
+  const incoming = new Map()
+  const outgoing = new Map()
+  for (const edge of graph.edges) {
+    if (!incoming.has(edge.to)) incoming.set(edge.to, [])
+    if (!outgoing.has(edge.from)) outgoing.set(edge.from, [])
+    incoming.get(edge.to).push(edge)
+    outgoing.get(edge.from).push(edge)
+  }
+  const reachable = new Set(graph.nodes.filter(n => !incoming.has(n.id)).map(n => n.id))
+  for (const id of reachable) {
+    if (id !== current.id) for (const edge of outgoing.get(id) || []) reachable.add(edge.to)
+  }
+  const seen = new Set([current.id])
+  const result = []
+  for (const id of seen) {
+    for (const edge of incoming.get(id) || []) {
+      const node = nodes.get(edge.from)
+      if (!node || seen.has(node.id) || !reachable.has(node.id) || node.type.startsWith('trigger.')) continue
+      seen.add(node.id)
+      result.push({ node, port: edge.fromPort })
+    }
+  }
+  return result
+}
+
+export function variableOptions(state, current) {
+  const options = new Map()
+  const steps = normalizeHistorySteps(state.latestEvents, state.latestRun?.status)
+  const samples = new Map(steps.filter(s => s.output !== undefined).map(s => [s.graphNodeId, s.output]))
+  const upstream = ancestors(state.draft, current)
+  function add(path, description, group) {
+    if (!options.has(path)) options.set(path, { path, description, group })
+  }
+  function visit(path, schema, sample, group, depth = 0) {
+    if (depth >= 6 || options.size > 1500) return
+    const array = schema?.items || Array.isArray(sample)
+    const keys = array ? ['0'] : new Set([...Object.keys(schema?.properties || {}),
+      ...Object.keys(sample && typeof sample === 'object' ? sample : {})])
+    for (const key of keys) {
+      if (!key || /[.{}]/.test(key) || options.size > 1500) continue
+      const child = array ? schema?.items : schema?.properties?.[key]
+      const field = path + '.' + key
+      add(field, child?.description || child?.title || (array ? '数组第一项' : child?.type || '最近运行的字段'), group)
+      visit(field, child, sample?.[key], group, depth + 1)
+    }
+  }
+
+  let input
+  try { input = JSON.parse(state.runInputText || '{}') } catch { /* Incomplete manual input. */ }
+  add('input', '工作流启动时的输入', '上下文')
+  visit('input', null, input, '工作流输入')
+  visit('input', null, state.latestRun?.input, '工作流输入')
+  add('prev', '上一执行步骤的完整输出，首步为 null', '上下文')
+  const previous = state.draft.edges.filter(edge => edge.to === current.id)
+  const direct = previous.length === 1 && upstream.find(({ node }) => node.id === previous[0].from)
+  if (direct && direct.port !== 'body') {
+    const { node } = direct
+    visit('prev', nodeMetaFor(state, node.type)?.outputSchema, samples.get(node.id), '上一步')
+  }
+  const active = upstream.find(({ node, port }) => isLoopNodeType(node.type) && port === 'body')
+  if (active) {
+    add('loop.index', '当前轮次，从 0 开始', '循环')
+    add('loop.results', '本次循环已完成各轮的结果', '循环')
+    if (active.node.type === 'flow.foreach') {
+      add('loop.item', '当前迭代的元素', '循环')
+      const source = /^\{\{\s*([^{}\s]+)\s*\}\}$/.exec(active.node.config?.items)?.[1]
+      const [id, ...keys] = source?.split('.') || []
+      const from = upstream.find(item => item.node.id === id)?.node
+      let schema = from && nodeMetaFor(state, from.type)?.outputSchema
+      let value = id === 'input' ? input : samples.get(id)
+      for (const key of keys) {
+        schema = schema?.properties?.[key]
+        value = value?.[key]
+      }
+      visit('loop.item', schema?.items, (source ? value : active.node.config?.items)?.[0], '循环')
+    }
+  }
+  for (const { node, port } of upstream) {
+    if (isLoopNodeType(node.type) && port === 'body') continue
+    const meta = nodeMetaFor(state, node.type)
+    const group = nodeDisplayTitle(state, node)
+    add(node.id, meta?.outputSchema?.description || meta?.description || '完整输出', group)
+    for (const [key, property] of Object.entries(meta?.inputSchema?.properties || {})) {
+      if (property.editor !== 'outputs') continue
+      for (const [name, description] of Object.entries(node.config?.[key] || {})) {
+        add(node.id + '.' + name, description || '脚本输出变量', group)
+      }
+    }
+    visit(node.id, meta?.outputSchema, samples.get(node.id), group)
+  }
+  return [...options.values()]
+}
+
+export function variableText(path, javascript) {
+  if (!javascript) return '{{' + path + '}}'
+  return 'ctx' + path.split('.').map(key => /^[a-zA-Z_$][\w$]*$/.test(key)
+    ? '.' + key : '[' + JSON.stringify(key) + ']').join('')
+}

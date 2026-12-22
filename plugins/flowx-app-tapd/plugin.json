@@ -1,6 +1,6 @@
 {
   "name": "flowx-app-tapd",
   "version": "0.1.0",
-  "description": "TAPD OAuth 连接",
+  "description": "TAPD 个人令牌连接",
   "entry": "./src/index.ts"
 }

@@ -1,0 +1,6 @@
+{
+  "name": "flowx-node-jira",
+  "version": "0.1.0",
+  "description": "Jira 事项读取、状态流转、评论和指派",
+  "entry": "./src/index.ts"
+}

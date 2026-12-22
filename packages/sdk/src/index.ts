@@ -53,6 +53,8 @@ export function deserializeError(serialized: SerializedError): Error {
 export type NodeEffect = 'pure' | 'idempotent' | 'external'
 
 export interface NodeExecutionContext {
+  /** Snapshot of the current template scope for nodes opting into literal config. */
+  readonly graphContext?: Readonly<Record<string, unknown>>
   readonly runId: string
   readonly callIndex: number
   readonly attempt: number
@@ -75,6 +77,8 @@ export interface NodeDefinition<Input = unknown, Output = unknown> {
   effect: NodeEffect
   /** True for nodes shipped as part of the flowx distribution. */
   builtin?: boolean
+  /** Receive literal config and a separate graphContext instead of interpolated config. */
+  graphContext?: boolean
   input: z.ZodType<Input>
   output: z.ZodType<Output>
   /**
@@ -117,7 +121,8 @@ export interface GraphCallInfo {
 
 export interface GraphExecutionContext {
   readonly input: unknown
-  call(name: string, input: unknown, graph: GraphCallInfo): Promise<unknown>
+  usesGraphContext?(name: string): boolean
+  call(name: string, input: unknown, graph: GraphCallInfo, context?: Record<string, unknown>): Promise<unknown>
 }
 
 export interface WorkflowTriggerSpec {
@@ -134,6 +139,8 @@ export interface WorkflowGraphNode {
   title?: string
   description?: string
   config?: Record<string, unknown>
+  /** Display-only labels of selected options. Never interpolated or passed to nodes. */
+  fieldLabels?: Record<string, { value: string; label: string }>
   position?: { x: number; y: number }
 }
 
@@ -660,8 +667,11 @@ export async function runWorkflowGraph(
       continue
     }
 
-    const input = resolveGraphTemplate(node.config ?? {}, scope)
-    const result = await ctx.call(node.type, input, graphCallInfo(node.id))
+    const config = node.config ?? {}
+    const info = graphCallInfo(node.id)
+    const result = ctx.usesGraphContext?.(node.type)
+      ? await ctx.call(node.type, config, info, structuredClone(scope))
+      : await ctx.call(node.type, resolveGraphTemplate(config, scope), info)
     scope[node.id] = result
     scope.prev = result
 

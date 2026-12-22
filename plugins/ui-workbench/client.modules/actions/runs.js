@@ -96,10 +96,11 @@ export async function refreshRuns(app, options = {}) {
     const signature = latest
       ? `${latest.runId}:${latest.status}:${latest.updatedAt || ''}:${state.latestEvents.length}`
       : 'none'
+    const contextChanged = signature !== state.lastRunPanelSignature || options.forceDetail
     if (!options.silent) replaceRunPanel(app)
     else if (options.preservePanel !== false && (runListChanged || signature !== state.lastRunPanelSignature)) replaceRunPanel(app)
     state.lastRunPanelSignature = signature
-    if (!state.history.open) refreshEditorNodeContext(app)
+    if (!state.history.open && contextChanged) refreshEditorNodeContext(app)
   } catch {
     // A transient polling failure should not disturb editing; the next tick
     // or SSE event retries. Initial load errors are handled by loadAll(app).

@@ -1,6 +1,6 @@
 import type { Context } from '@flowx/kernel'
-import type { RunStatus, RunSummary } from '@flowx/runtime'
-import { FlowxError, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
+import { canonicalJson, type RunStatus, type RunSummary } from '@flowx/runtime'
+import { FlowxError, parseWorkflowCanvas, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
 import { HttpError, openSse, type FlowxRequest, type ServerService, type SseStream } from '@flowx/server'
 
 function fail(error: unknown): never {
@@ -37,6 +37,14 @@ function objectBody(request: FlowxRequest, required = true): Record<string, unkn
     throw new HttpError(400, 'BAD_REQUEST', 'request body must be a JSON object')
   }
   return body as Record<string, unknown>
+}
+
+function hasNodeEdits(previous: WorkflowGraphNode[], nodes: WorkflowGraphNode[]): boolean {
+  const byId = new Map(previous.map(node => [node.id, node]))
+  return nodes.some(node => {
+    const old = byId.get(node.id)
+    return !old || old.type !== node.type || canonicalJson(old.config ?? {}) !== canonicalJson(node.config ?? {})
+  })
 }
 
 export function apply(ctx: Context): void {
@@ -125,11 +133,12 @@ export function apply(ctx: Context): void {
   })
 
   // Save the canvas and register its immutable graph revision.
-  add('PUT', '/api/workflows/:id/graph', (request) => {
+  add('PUT', '/api/workflows/:id/graph', async (request) => {
     const id = request.params.id ?? ''
     const body = objectBody(request)
     // A delayed autosave from another tab must not recreate a deleted workflow.
-    if (request.headers['if-match'] === '*' && !definitions.get(id)) {
+    const current = definitions.get(id)
+    if (request.headers['if-match'] === '*' && !current) {
       throw new HttpError(412, 'DEFINITION_NOT_FOUND', `workflow "${id}" no longer exists`)
     }
     if (body.id !== undefined && body.id !== id) {
@@ -144,13 +153,36 @@ export function apply(ctx: Context): void {
     if (body.description !== undefined && typeof body.description !== 'string') {
       throw new HttpError(400, 'BAD_REQUEST', 'description must be a string')
     }
-    const record = definitions.saveGraph({
+    const spec = {
       id,
       title: body.title as string | undefined,
       description: body.description as string | undefined,
       nodes: body.nodes as WorkflowGraphNode[],
       edges: body.edges as WorkflowGraphEdge[],
-    })
+    }
+    let disableTriggers = false
+    let active: RunSummary[] = []
+    if (current) {
+      const previous = editorView(current)
+      // Validate before asking for confirmation or changing any live state.
+      const next = parseWorkflowCanvas({ id, graph: { nodes: spec.nodes, edges: spec.edges } })
+      if (hasNodeEdits(previous.graph.nodes, spec.nodes)) {
+        const runs = await workflows.listSummaries({ definitionId: id })
+        active = runs.filter(run => run.status === 'running' || run.status === 'waiting')
+        // A live manual run can also be edited to add its first timer.
+        const automatic = previous.hasExternalTrigger || previous.triggers.some(trigger => trigger.type !== 'manual') ||
+          (active.length > 0 && next.triggers.some(trigger => trigger.type !== 'manual'))
+        disableTriggers = automatic && previous.triggersEnabled
+        if ((disableTriggers || active.length) && body.confirmStop !== true) {
+          throw new HttpError(409, disableTriggers ? 'TRIGGERS_ENABLED' : 'RUN_ACTIVE',
+            'Saving these node edits requires confirmation to stop the workflow')
+        }
+      }
+    }
+    // Switch off automatic starts in the revision transaction. A rejected
+    // graph or failed file write must leave existing executions alone.
+    const record = definitions.saveGraph(spec, { disableTriggers })
+    await Promise.all(active.map(run => workflows.cancel(run.runId, 'workflow edited')))
     return { ok: true, workflow: editorView(record) }
   })
 

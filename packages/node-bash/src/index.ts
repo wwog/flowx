@@ -66,13 +66,13 @@ export function apply(ctx: Context): void {
         timeoutMs: z.number().int().positive().optional().describe('超时毫秒，默认 60000'),
       }),
       output: z.object({
-        command: z.string(),
-        exitCode: z.number().int().nullable(),
-        signal: z.string().nullable(),
-        stdout: z.string(),
-        stderr: z.string(),
-        ok: z.boolean(),
-        durationMs: z.number(),
+        command: z.string().describe('实际执行的命令'),
+        exitCode: z.number().int().nullable().describe('退出码'),
+        signal: z.string().nullable().describe('终止信号'),
+        stdout: z.string().describe('标准输出'),
+        stderr: z.string().describe('标准错误输出'),
+        ok: z.boolean().describe('命令是否成功'),
+        durationMs: z.number().describe('耗时毫秒'),
       }),
       execute(input, exec) {
         if (exec.signal.aborted) {

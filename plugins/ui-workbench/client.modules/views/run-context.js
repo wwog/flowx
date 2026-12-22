@@ -2,7 +2,7 @@ import { selectedNode } from '../model/graph.js'
 import { historyLoopLabel, historyStepOutcomeText, stepNodeTitle } from '../model/history.js'
 import { normalizeHistorySteps } from '../model/trace.js'
 import { STATUS_LABELS, formatDuration, pretty } from '../shared/format.js'
-import { h, setChildren } from '../ui/dom.js'
+import { h } from '../ui/dom.js'
 
 // The editor node inspector shows the selected node's latest run context, so
 // the previous-step context is visible without opening the history canvas.
@@ -79,7 +79,7 @@ export function renderLatestRunContext(state, node) {
         'div',
         { class: 'fx-node-run-context-block' },
         h('div', { class: 'fx-node-run-context-label', text: '输入' }),
-        h('pre', { class: 'fx-run-output fx-node-run-context-pre', text: pretty(step.input) }),
+        h('pre', { class: 'fx-run-output fx-node-run-context-pre', 'data-section': 'input', text: pretty(step.input) }),
       ),
     )
   }
@@ -91,6 +91,7 @@ export function renderLatestRunContext(state, node) {
         h('div', { class: 'fx-node-run-context-label', text: '输出' }),
         h('pre', {
           class: 'fx-run-output fx-node-run-context-pre',
+          'data-section': 'output',
           text: step.output === undefined ? '—' : pretty(step.output),
         }),
       ),
@@ -103,6 +104,7 @@ export function renderLatestRunContext(state, node) {
         h('div', { class: 'fx-node-run-context-label fx-danger-text', text: '错误' }),
         h('pre', {
           class: 'fx-run-output fx-node-run-context-pre',
+          'data-section': 'error',
           text: pretty(step.error || {}),
         }),
       ),
@@ -133,7 +135,10 @@ export function renderLatestRunContext(state, node) {
       ),
     )
   }
-  return h('div', { class: 'fx-node-run-context', 'data-node-run-context': '' }, children)
+  return h('div', {
+    class: 'fx-node-run-context', 'data-node-run-context': '',
+    'data-step-key': JSON.stringify([run.runId, node.id, step.callIndex, step.attempt]),
+  }, children)
 }
 
 export function refreshEditorNodeContext(app) {
@@ -144,6 +149,20 @@ export function refreshEditorNodeContext(app) {
   const slot = app.rootEl.querySelector('[data-node-run-context-slot]')
   if (!slot) return
   const content = renderLatestRunContext(state, node)
-  if (content) setChildren(slot, content)
-  else slot.replaceChildren()
+  const current = slot.firstElementChild
+  if (current?.isEqualNode(content)) return
+  if (!content) return slot.replaceChildren()
+
+  // Another step may change the run badge while this step is still on screen.
+  const positions = new Map()
+  if (current?.dataset.stepKey && current.dataset.stepKey === content.dataset.stepKey) {
+    for (const pre of current.querySelectorAll('pre[data-section]')) {
+      positions.set(pre.dataset.section, [pre.scrollTop, pre.scrollLeft])
+    }
+  }
+  slot.replaceChildren(content)
+  for (const pre of content.querySelectorAll('pre[data-section]')) {
+    const position = positions.get(pre.dataset.section)
+    if (position) [pre.scrollTop, pre.scrollLeft] = position
+  }
 }

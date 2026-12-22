@@ -1,4 +1,5 @@
 import { projects } from './projects.ts'
+import { jiraService, options, workspaces } from './service.ts'
 import type { Context } from '@flowx/kernel'
 import { fetchProfile, invalidBinding, type Connector, type OAuthMethod } from '@flowx/apps'
 
@@ -19,7 +20,7 @@ async function identify(site: string, token: string, account?: string) {
   if (typeof profile.displayName !== 'string' || !profile.displayName.trim() || profile.active === false) {
     invalidBinding('无法确认 Jira 账户，请检查服务地址和授权')
   }
-  return { label: profile.displayName + ' · ' + new URL(site).host, resourceIds: [site] }
+  return { accountName: profile.displayName, label: profile.displayName + ' · ' + new URL(site).host, resourceIds: [site] }
 }
 
 async function requestToken(params: Record<string, string>, site?: string) {
@@ -40,10 +41,11 @@ async function requestToken(params: Record<string, string>, site?: string) {
 }
 
 const jira = {
-  projects,
+  projects: { ...projects, options },
   id: 'jira',
   name: 'Jira',
-  description: '查看 Jira 项目和工作项',
+  description: '浏览项目和事项，在工作流中更新 Jira',
+  workspaces,
   category: '项目管理',
   icon: { color: '#1769ec', path: 'M2 11h8a3 3 0 0 1 3 3v8a4 4 0 0 1-4-4v-3H6a4 4 0 0 1-4-4M6 6h9a3 3 0 0 1 3 3v9a4 4 0 0 1-4-4v-4h-4a4 4 0 0 1-4-4M11 1h9a3 3 0 0 1 3 3v9a4 4 0 0 1-4-4V5h-4a4 4 0 0 1-4-4' },
   token: {
@@ -65,7 +67,7 @@ const jira = {
       const url = new URL('https://auth.atlassian.com/authorize')
       url.search = new URLSearchParams({
         audience: 'api.atlassian.com', client_id: clientId, redirect_uri: redirectUri,
-        response_type: 'code', scope: 'read:jira-work offline_access', prompt: 'consent', state,
+        response_type: 'code', scope: 'read:jira-work read:jira-user write:jira-work offline_access', prompt: 'consent', state,
       }).toString()
       return url
     },
@@ -82,7 +84,16 @@ const jira = {
       const sites = await response.json() as { id: string; name: string; scopes: string[] }[]
       const allowed = sites.filter(site => site.id && site.name && site.scopes.includes('read:jira-work'))
       if (!allowed.length) throw new Error('No Jira site authorized')
-      return { ...token, label: allowed.map(site => site.name).join('、'), resourceIds: allowed.map(site => site.id) }
+      const writable = allowed.filter(site => site.scopes.includes('write:jira-work') && site.scopes.includes('read:jira-user'))
+      if (!writable.length) throw new Error('Missing Jira permissions')
+      const profile = await fetchProfile('https://api.atlassian.com/ex/jira/' + encodeURIComponent(writable[0].id)
+        + '/rest/api/2/myself', token.accessToken) as { displayName?: string; active?: boolean }
+      if (!profile.displayName?.trim() || profile.active === false) throw new Error('Invalid Jira account')
+      return {
+        ...token, label: allowed.map(site => site.name).join('、'), accountName: profile.displayName,
+        resourceIds: allowed.map(site => site.id), writableResourceIds: writable.map(site => site.id),
+        resourceNames: Object.fromEntries(allowed.map(site => [site.id, site.name])),
+      }
     },
     async refresh({ clientId, clientSecret, connection }) {
       const token = await requestToken({
@@ -102,7 +113,7 @@ function dataCenter(site: string): OAuthMethod {
     authorize({ clientId, redirectUri, state }) {
       const url = new URL(site + '/rest/oauth2/latest/authorize')
       url.search = new URLSearchParams({
-        client_id: clientId, redirect_uri: redirectUri, response_type: 'code', scope: 'READ', state,
+        client_id: clientId, redirect_uri: redirectUri, response_type: 'code', scope: 'WRITE', state,
       }).toString()
       return url
     },
@@ -111,7 +122,7 @@ function dataCenter(site: string): OAuthMethod {
         grant_type: 'authorization_code', client_id: clientId, client_secret: clientSecret,
         code, redirect_uri: redirectUri,
       }, site)
-      return { ...token, ...await identify(site, token.accessToken) }
+      return { ...token, ...await identify(site, token.accessToken), writableResourceIds: [site] }
     },
     async refresh({ clientId, clientSecret, connection }) {
       const token = await requestToken({
@@ -126,6 +137,7 @@ function dataCenter(site: string): OAuthMethod {
 export function apply(ctx: Context, raw?: unknown) {
   const config = (raw ?? {}) as { callbackPort?: number; allowToken?: boolean; baseUrl?: string }
   const oauth = config.baseUrl === undefined ? jira.oauth : dataCenter(validateSite(config.baseUrl))
+  ctx.provide('jira', jiraService(ctx))
   ctx.apps.register({
     ...jira,
     token: config.allowToken === true ? jira.token : undefined,

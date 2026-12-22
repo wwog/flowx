@@ -656,6 +656,7 @@ export class RuntimeService implements WorkflowsService {
       inputHash: string,
       attempt: number,
       graph: GraphCallInfo,
+      context?: Record<string, unknown>,
     ): Promise<unknown> => {
       const node = this.nodes.get(name)
       if (!node) {
@@ -743,6 +744,7 @@ export class RuntimeService implements WorkflowsService {
             callIndex: index,
             node: name,
             effect: node.effect,
+            ...(context ? { graphContext: true } : {}),
             input: parsedInput.data,
             inputHash,
             attempt,
@@ -761,6 +763,7 @@ export class RuntimeService implements WorkflowsService {
       let suspendPayload: JsonValue | undefined
 
       const exec: NodeExecutionContext = {
+        graphContext: context,
         runId,
         callIndex: index,
         attempt,
@@ -945,6 +948,7 @@ export class RuntimeService implements WorkflowsService {
       name: string,
       rawInput: unknown,
       graph: GraphCallInfo,
+      context?: Record<string, unknown>,
     ): Promise<unknown> => {
       const events = this.readEvents(runId)
       const fold = foldRun(runId, events)
@@ -955,7 +959,7 @@ export class RuntimeService implements WorkflowsService {
 
       let inputHash: string
       try {
-        inputHash = sha256(canonicalJson(rawInput))
+        inputHash = sha256(canonicalJson(context ? { input: rawInput, context } : rawInput))
       } catch (error) {
         const invalid = new FlowxError(
           'SCHEMA_VALIDATION',
@@ -1036,7 +1040,7 @@ export class RuntimeService implements WorkflowsService {
               `node type "${name}" is not installed`,
             ))
           }
-          return executeNode(index, name, rawInput, inputHash, attempt + 1, graph)
+          return executeNode(index, name, rawInput, inputHash, attempt + 1, graph, context)
         }
         const corruption = new FlowxError(
           'INVALID_STATE',
@@ -1046,10 +1050,10 @@ export class RuntimeService implements WorkflowsService {
         throw corruption
       }
 
-      return executeNode(index, name, rawInput, inputHash, 1, graph)
+      return executeNode(index, name, rawInput, inputHash, 1, graph, context)
     }
 
-    const call = async (name: string, input: unknown, graph: GraphCallInfo): Promise<unknown> => {
+    const call = async (name: string, input: unknown, graph: GraphCallInfo, context?: Record<string, unknown>): Promise<unknown> => {
       if (state.fatalError) throw state.fatalError
       if (state.stopReason) throw new StopDrive()
       if (state.inFlight) throw new FlowxError('CONCURRENT_CALL', 'ctx.call is already in flight')
@@ -1057,7 +1061,7 @@ export class RuntimeService implements WorkflowsService {
       state.visited.add(index)
       state.inFlight = true
       try {
-        return await executeCall(index, name, input, graph)
+        return await executeCall(index, name, input, graph, context)
       } finally {
         state.inFlight = false
       }
@@ -1066,7 +1070,16 @@ export class RuntimeService implements WorkflowsService {
     let output: unknown
     let failure: unknown
     try {
-      output = await runWorkflowGraph({ input: initialFold.input, call }, workflow.graph)
+      output = await runWorkflowGraph({
+        input: initialFold.input, call,
+        usesGraphContext: name => {
+          // Completed steps can replay even after their plugin has been removed.
+          const installed = this.nodes.get(name)
+          if (installed) return installed.graphContext === true
+          const call = initialFold.calls.get(state.callIndex + 1)
+          return call?.history.some(event => event.data.graphContext === true) ?? false
+        },
+      }, workflow.graph)
     } catch (error) {
       failure = error ?? new Error('graph execution failed')
     }

@@ -1,6 +1,9 @@
+import { explorer } from './client.modules/explorer.js'
+
 export const inject = ['slots', 'shell']
 
 const CSS = `
+.fx-apps [hidden] { display: none !important; }
 .fx-apps-search {
   display: flex; align-items: center; gap: 10px; padding: 0 13px; margin-top: 24px;
   background: var(--fx-input); border: 1px solid var(--fx-border); border-radius: 12px; color: var(--fx-muted);
@@ -26,6 +29,37 @@ const CSS = `
 .fx-apps-message.error { color: var(--fx-red); }
 .fx-apps-filter span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-apps-filter[data-filter="attention"] svg { color: var(--fx-amber); }
+.fx-apps-filter.fx-apps-account { padding-left: 24px; }
+.fx-apps-filter .fx-apps-icon { width: 18px; height: 18px; padding: 3px; border-radius: 5px; }
+.fx-explorer-head, .fx-explorer-crumb, .fx-explorer-auth { display: flex; align-items: center; gap: 12px; }
+.fx-explorer-head { justify-content: space-between; }
+.fx-explorer-head p { margin: 2px 0 0; }
+.fx-explorer-crumb { margin-top: 28px; color: var(--fx-muted); overflow-wrap: anywhere; }
+.fx-explorer-crumb strong { color: var(--fx-ink); }
+.fx-explorer-auth { margin-top: 22px; border-radius: 12px; padding: 12px 16px; font-size: 13px;
+  background: var(--fx-tint); justify-content: space-between; line-height: 1.6; }
+.fx-explorer .fx-btn { flex-shrink: 0; }
+.fx-explorer .fx-apps-search { margin-top: 14px; padding-right: 6px; }
+.fx-explorer-type { max-width: 36%; border: 0; color: var(--fx-label); background: var(--fx-input); padding: 6px; font-size: 13px; }
+.fx-explorer-sync { color: var(--fx-muted); font-size: 12px; margin: 12px 0; line-height: 1.6; }
+.fx-explorer-list { margin-top: 12px; }
+.fx-explorer-list .fx-apps-group { overflow: hidden; padding: 0; margin: 0; }
+.fx-explorer-row { display: flex; align-items: center; gap: 14px; padding: 16px; width: 100%; border: 0;
+  color: inherit; text-align: left; background: var(--fx-card); }
+.fx-explorer-row:hover { background: var(--fx-hover); }
+.fx-explorer-row + .fx-explorer-row { border-top: 1px solid var(--fx-border); }
+.fx-explorer-row strong { font-size: 14px; font-weight: 550; }
+.fx-explorer-row small { display: block; margin-top: 5px; font-size: 12px; color: var(--fx-muted); }
+.fx-explorer-key { color: var(--fx-blue); font: 600 12px var(--fx-mono); min-width: 76px; max-width: 30%; overflow-wrap: anywhere; user-select: text; }
+.fx-explorer-status { background: var(--fx-tint); border-radius: 6px; padding: 4px 8px; font-size: 12px; max-width: 30%; overflow-wrap: anywhere; }
+.fx-explorer-arrow { font-size: 20px; color: var(--fx-muted); }
+.fx-explorer-more { margin: 14px auto; }
+.fx-explorer-pages { display: flex; align-items: center; justify-content: center; gap: 14px;
+  margin: 16px 0; font-size: 12px; color: var(--fx-muted); }
+.fx-explorer .fx-explorer-detail { width: min(640px, 92vw); max-height: 82vh; overflow: auto; overflow-wrap: anywhere; }
+.fx-explorer-detail .fx-explorer-head { margin-bottom: 16px; }
+.fx-explorer-description { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--fx-border);
+  white-space: pre-wrap; line-height: 1.7; }
 .fx-apps dialog {
   width: min(430px, 92vw); padding: 24px; color: inherit; background: var(--fx-card);
   border: 1px solid var(--fx-border); border-radius: 18px; box-shadow: 0 12px 44px var(--fx-shadow-deep);
@@ -48,6 +82,10 @@ const CSS = `
 .fx-apps dialog .fx-apps-wide { width: 100%; margin-top: 14px; }
 .fx-apps-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: end; margin-top: 20px; }
 @container (max-width: 440px) {
+  .fx-explorer-row { gap: 8px; padding: 12px 10px; }
+  .fx-explorer-key { min-width: 0; }
+  .fx-explorer-arrow { display: none; }
+  .fx-explorer .fx-apps-group { padding: 0; }
   .fx-apps-group { padding: 0 12px; }
   .fx-apps-row { gap: 10px; flex-wrap: wrap; padding: 15px 0; }
   .fx-apps-info { flex-basis: 130px; }
@@ -108,8 +146,9 @@ function page({ sidebar, closeSidebar }) {
   const dialog = el('dialog')
   dialog.setAttribute('aria-labelledby', 'fx-apps-dialog-title')
   const title = el('h1', '', '全部应用')
-  inner.append(title, el('p', '', '管理保存在本机的应用连接。'),
-    search, message, list, dialog)
+  const intro = el('p', '', '管理保存在本机的应用连接。')
+  inner.append(title, intro, search, message, list, dialog)
+  let view
   root.append(el('style', '', CSS), inner)
   let apps = []
   input.disabled = true
@@ -214,10 +253,19 @@ function page({ sidebar, closeSidebar }) {
     }
     if ((filter === 'attention' && !counts.attention) ||
         (filter.startsWith('category:') && !categories.has(filter.slice(9)))) filter = 'all'
+    const spaces = new Map()
+    for (const app of apps) {
+      if (app.status !== 'connected') continue
+      for (const space of app.workspaces ?? []) {
+        spaces.set('workspace:' + JSON.stringify([app.id, space.site]), { app, space })
+      }
+    }
+    if (filter.startsWith('workspace:') && !spaces.has(filter)) filter = 'all'
     function option(key, label, count, path = paths[key]) {
       const row = el('button', 'fx-side-row fx-apps-filter')
       row.onclick = () => {
         filter = key
+        if (!busy) notice('')
         input.value = ''
         render()
         closeSidebar()
@@ -232,7 +280,12 @@ function page({ sidebar, closeSidebar }) {
       glyph.setAttribute('stroke-width', '1.7')
       glyph.setAttribute('stroke-linejoin', 'round')
       glyph.setAttribute('stroke-linecap', 'round')
-      row.append(glyph, el('span', '', label), el('span', 'fx-side-count', String(count)))
+      const entry = spaces.get(key)
+      row.append(entry ? icon(entry.app.icon) : glyph, el('span', '', label))
+      if (entry) {
+        row.classList.add('fx-apps-account')
+        row.title = label
+      } else row.append(el('span', 'fx-side-count', String(count)))
       if (filter === key) {
         row.setAttribute('aria-current', 'page')
         title.textContent = label
@@ -245,8 +298,16 @@ function page({ sidebar, closeSidebar }) {
       option('disconnected', '未连接', counts.disconnected))
     if (counts.attention) sidebar.append(option('attention', '需要处理', counts.attention))
     if (categories.size) sidebar.append(el('div', 'fx-side-heading', '应用分类'))
-    for (const [name, count] of categories) sidebar.append(option('category:' + name, name, count, paths.category))
+    for (const [name, count] of categories) {
+      sidebar.append(option('category:' + name, name, count, paths.category))
+      for (const [key, { app, space }] of spaces) {
+        if (app.category !== name) continue
+        const label = app.name + ' - ' + [space.name, space.account].filter(Boolean).join(' · ')
+        sidebar.append(option(key, label, undefined, paths.category))
+      }
+    }
     if (focused) sidebar.querySelector('[aria-current]')?.focus({ preventScroll: true })
+    return spaces.get(filter)
   }
 
   function statusOf(app) {
@@ -254,8 +315,14 @@ function page({ sidebar, closeSidebar }) {
   }
 
   function render() {
-    renderFilters()
-    renderList()
+    const entry = renderFilters()
+    view?.dispose()
+    view = undefined
+    for (const item of [title, intro, search, list]) item.hidden = !!entry
+    if (entry) {
+      view = explorer({ ...entry, el, button, icon, post, authorize: app => change(app, 'connect') })
+      inner.append(view.node)
+    } else renderList()
   }
 
   function renderList() {
@@ -413,6 +480,7 @@ function page({ sidebar, closeSidebar }) {
   load()
   return { node: root, dispose() {
     disposed = true
+    view?.dispose()
     clearTimeout(expiryTimer)
     window.removeEventListener('pageshow', onReturn)
   } }

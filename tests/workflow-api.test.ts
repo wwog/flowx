@@ -377,3 +377,43 @@ test('automatic trigger switches survive host restarts without changing the work
   assert.equal(workflow.triggersEnabled, false)
   assert.equal(workflow.revision, revision)
 })
+
+test('editing nodes requires confirmation and stops only live runs of the edited workflow', async t => {
+  const workflowDir = makeTempDir('edit-running-')
+  writeConfirmation(workflowDir)
+  const host = await startExampleHost({ workflowDir })
+  t.after(() => host.host.stop())
+  const { definitions, workflows } = host.host.ctx
+  const other = await workflows.start('confirmation', { question: 'continue?' })
+  const timer = { id: 'timer', type: 'trigger.schedule', config: { timezone: 'UTC', cron: '0 9 * * *' } }
+  const ask = { id: 'ask', type: 'human.confirm', config: { question: 'OK?' } }
+  const graph = { nodes: [timer, ask], edges: [{ id: 'e', from: 'timer', to: 'ask' }] }
+  const record = definitions.saveGraph({ id: 'daily', ...graph })
+  const first = await workflows.start('daily')
+  const second = await workflows.start('daily')
+  await workflows.waitForIdle()
+  const save = (body: unknown) => host.url('/api/workflows/daily/graph', { method: 'PUT', body })
+  const moved = { ...ask, position: { x: 120, y: 23 }, title: 'New title' }
+  const reordered = { ...timer, config: { cron: '0 9 * * *', timezone: 'UTC' } }
+  assert.equal((await save({ ...graph, nodes: [reordered, moved], confirmStop: true })).status, 200)
+  const revision = definitions.get('daily')!.revision
+  assert.notEqual(revision, record.revision)
+  const edit = { ...graph, nodes: [timer, { ...moved, config: { question: 'New?' } }] }
+  assert.equal((await save(edit)).status, 409)
+  assert.equal((await save({ ...edit, nodes: [...edit.nodes, ask], confirmStop: true })).status, 400)
+  assert.equal(definitions.get('daily')!.revision, revision)
+  assert.equal(definitions.triggersEnabled('daily'), true)
+  assert.equal((await workflows.get(first.runId))?.status, 'waiting')
+  assert.equal((await save({ ...edit, confirmStop: true })).status, 200)
+  assert.equal(definitions.triggersEnabled('daily'), false)
+  await assert.rejects(workflows.start('daily', {}, { trigger: { type: 'schedule' } }), { code: 'INVALID_STATE' })
+  for (const run of [first, second]) assert.equal((await workflows.get(run.runId))?.status, 'cancelled')
+  assert.equal((await workflows.get(other.runId))?.status, 'waiting')
+  const manual = { nodes: [{ ...ask, id: 'step1' }], edges: [] }
+  const path = '/api/workflows/confirmation/graph'
+  const response = await host.url(path, { method: 'PUT', body: manual })
+  assert.equal(response.status, 409)
+  assert.equal((await response.json() as { error: { code: string } }).error.code, 'RUN_ACTIVE')
+  assert.equal((await host.url(path, { method: 'PUT', body: { ...manual, confirmStop: true } })).status, 200)
+  assert.equal((await workflows.get(other.runId))?.status, 'cancelled')
+})

@@ -135,6 +135,7 @@ test('trigger.schedule starts graph runs with schedule metadata; manual runs ski
     body: {
       title: 'Tick graph',
       description: 'manual only now',
+      confirmStop: true,
       nodes: [{ id: 'echo', type: 'bash', config: { command: 'echo "manual only"' }, position: { x: 300, y: 40 } }],
       edges: [],
     },

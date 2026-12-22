@@ -1,0 +1,14 @@
+{
+  "name": "@flowx/node-jira",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@flowx/kernel": "workspace:*",
+    "@flowx/sdk": "workspace:*",
+    "@flowx/app-jira": "workspace:*"
+  }
+}

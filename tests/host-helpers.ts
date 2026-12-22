@@ -69,7 +69,11 @@ export async function startExampleHost(options: ExampleHostOptions = {}): Promis
     workflowsDir: options.workflowDir ?? join(repo, 'examples/basic/workflows'),
     pluginDirs: [join(repo, 'plugins'), ...(options.pluginDirs ?? [])],
     externalPluginDirs: options.externalPluginDirs ?? [],
-    plugins: options.plugins ?? {},
+    // Keep example hosts independent of private credentials in the developer's plugin folder.
+    plugins: {
+      ...options.plugins,
+      'flowx-apps': { useBundledClients: false, ...options.plugins?.['flowx-apps'] as object },
+    },
     listen: { host: '127.0.0.1', port: 0 },
   }
   if (options.enabledPlugins !== null) {

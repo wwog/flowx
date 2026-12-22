@@ -13,7 +13,7 @@
 
 ### 1.2 需求
 
-- **R1 可插拔平台，无内置业务能力。** 内核只提供插件机制；节点、触发器、存储、HTTP 入口、前端视图都由插件提供。**内核不含任何节点类型**；系统内置节点（`bash`、`flow.if`、`flow.loop`、`flow.foreach`、`delay`、`human.confirm`、`workflow.call`）由随发行版提供的独立插件文件夹（`plugins/flowx-node-*` / `plugins/flowx-workflow-call`）注册，并标记 `builtin: true`；它们和第三方节点走同一注册入口。没有任何节点插件时，系统照常启动，只是 `ctx.call('x')` 会明确报未知节点。发行版不包含示例节点插件，也不包含 HTTP / 日志节点。
+- **R1 可插拔平台，无内置业务能力。** 内核只提供插件机制；节点、触发器、存储、HTTP 入口、前端视图都由插件提供。**内核不含任何节点类型**；系统内置节点（`bash`、`flow.if`、`flow.loop`、`flow.foreach`、`delay`、`human.confirm`、`workflow.call`、`jira.*`）由随发行版提供的独立插件文件夹（`plugins/flowx-node-*` / `plugins/flowx-workflow-call`）注册，并标记 `builtin: true`；它们和第三方节点走同一注册入口。没有任何节点插件时，系统照常启动，只是 `ctx.call('x')` 会明确报未知节点。发行版不包含示例节点插件，也不包含 HTTP / 日志节点。
 - **R2 在画布上定义工作流。** 每个工作流对应一个 `*.flowx.json` 文件，保存固定结构的节点和连线。支持条件分支、按次数循环、数组迭代、汇合和回边。执行器按一个游标逐步推进，有执行步数上限。模板只读取输入、节点输出和循环数据。复杂逻辑交给节点插件。
 - **R3 持久执行与人工确认。** 流程可以停在“等人工确认”，进程重启后仍然在等；外部提交确认后从停下的地方继续。崩溃可恢复；有取消与人工重试；能记录每一步的输入输出和错误。运行历史直接读同一份 journal，并复用画布视图回放一次 run（默认全览，可按步骤播放）。
 - **R4 可插拔前端，不做 SSR，视图插件可热重载。** 宿主只发 HTML 壳和启动清单；浏览器加载客户端插件。界面的每一块都来自 view plugin，第一方节点画布工作台（ui-workbench）也是插件；视图通过 slot 注册，视图插件可用 `ctx.shell.registerPage` 往左侧导航注册页面。仅含 `client` 入口的视图插件在文件变化或热安装时无需重启即可替换；含 host 入口的插件会明确提示需要重启 flowx 生效。客户端插件可使用宿主共享的 React 运行时（也可自己打包框架）。左侧导航切换工作流、插件与视图插件页面，插件页面可查看系统 / 外部 / 数据目录插件并从本地文件夹或 Git 仓库安装插件到数据目录。
@@ -78,6 +78,7 @@
      │    flowx-auth              单用户密码认证（可选）               │
      │    flowx-schedule          trigger.schedule 定时调度            │
      │    flowx-workflow-call     workflow.call 子流程节点             │
+     │    flowx-node-js           JavaScript 节点（external）          │
      │    flowx-node-bash         bash 节点（external）                │
      │    flowx-node-flow         flow.if / flow.loop / flow.foreach     │
      │    flowx-node-delay        delay 延迟节点                        │
@@ -109,7 +110,7 @@ flowx/
     triggers/           触发器描述注册表
     auth/               单用户密码认证插件
     apps/               应用注册、令牌验证、OAuth 回调和连接存储
-    app-tapd/           TAPD 用户态连接
+    app-tapd/           TAPD 个人令牌和可选用户态连接
     app-jira/           Jira 连接
     agent/              Agent 提供者注册、项目关联、聊天、指令、只读摘要和 SSE
     agent-codex/        Codex app-server 的 stdio 适配器
@@ -118,6 +119,9 @@ flowx/
     node-bash/          bash 节点实现（flowx-node-bash）
     node-flow/          flow.if / flow.loop / flow.foreach 实现（flowx-node-flow）
     node-delay/         delay 实现（flowx-node-delay）
+    node-js/            JavaScript 脚本节点（flowx-node-js）
+    node-apps/          Apps 同步和查询节点（flowx-node-apps）
+    node-jira/          Jira 事项读写节点（flowx-node-jira）
     node-human/         human.confirm 实现（flowx-node-human）
     client-kernel/      浏览器插件内核 + slots
     server/             HTTP seam + client-modules
@@ -125,7 +129,7 @@ flowx/
     run-store-sqlite/   SQLite run journal 存储
     ...
   plugins/              首方功能插件（每个是一个标准插件文件夹）
-    flowx-schedule/ flowx-workflow-call/ flowx-node-bash/ flowx-node-flow/ flowx-node-delay/ flowx-node-human/ trigger-webhook/ ui-shell/ ui-workbench/
+    flowx-schedule/ flowx-workflow-call/ flowx-node-bash/ flowx-node-js/ flowx-node-flow/ flowx-node-delay/ flowx-node-human/ flowx-node-apps/ flowx-node-jira/ trigger-webhook/ ui-shell/ ui-workbench/
   examples/basic/
     workflows/          画布文件（*.flowx.json）
 ```
@@ -188,6 +192,7 @@ my-plugin/
 | `ctx.runStore` | journal：条件追加、读、列出 | `flowx-run-store-sqlite`（第一版唯一首方实现） |
 | `ctx.server` | HTTP seam：其它 host 插件注册 JSON/SSE 路由和静态前缀；业务路由前的访问检查钩子 | `flowx-server` |
 | `ctx.apps`（可选） | 注册应用连接插件，向可信 host 插件提供有效授权 | `flowx-apps` |
+| `ctx.jira`（可选） | 使用 Apps 中的 Jira 授权执行站点内的事项查询、读取及修改 | `flowx-app-jira` |
 | `ctx.agents`（可选） | 注册聊天提供者，统一管理本地项目、对话与在途请求 | `flowx-agent` |
 | `ctx.clientModules` | 收集客户端入口，生成带 revision 的启动清单，提供 bundle / vendor 路由、`/flowx/client-events` SSE、动态 `upsert/remove/refresh` | `flowx-client-modules` |
 | `ctx.blobs`（可选） | 大 payload 的外部存储引用 | 数据目录 |
@@ -210,15 +215,38 @@ my-plugin/
 
 新增连接插件只需提供标准插件文件夹，声明 `inject = ['apps']`，在 `apply` 中调用 `ctx.apps.register(connector)`。按 [Connector 接口](../packages/apps/src/index.ts) 提供唯一 ID、展示信息以及 `token` 和 `oauth` 中至少一种连接方式。注册跟随调用方 fiber，卸载时移除列表项，保留已有绑定。两个首方实现见 [TAPD](../packages/app-tapd/src/index.ts) 和 [Jira](../packages/app-jira/src/index.ts)。
 
-**OAuth 网页授权** 是 TAPD 和 Jira 的默认连接方式。连接插件声明 `oauth.callbackPort`（TAPD 为 18781，Jira 为 18782）、`authorize`、`exchange` 和可选的 `refresh`。连接插件配置可以覆盖端口。用户点击连接直接打开服务商授权弹窗。
+**站点与项目浏览** 由连接插件的 `workspaces(grant)` 和 `ProjectConnector.issues` 提供。Apps 在分类下为每个已连接站点渲染一行，站点 ID 与应用 ID 共同识别该入口。Jira 通过 accessible-resources 读取站点名，通过该站点的 myself 接口获取显示名。浏览器仅拿到站点和账户展示信息，未取得新权限的旧连接可继续浏览并提示重新授权。
 
-- 发布方通过 [bundle:apps](../scripts/bundle-apps.ts) 将 OAuth 应用凭据放入私有 `flowx-apps` 插件目录。host 入口相对自身读取 `oauth-clients.json`。Apps 按注册方插件名、应用 ID 和可选的签发实例精确匹配，匹配失败时兼容连接插件声明的环境变量对。新增应用沿用同一分发结构。用户界面没有应用密钥的读写入口，客户端模块只发布浏览器入口和其专用模块目录。分发文件包含明文密钥，发行包和宿主机均须可信。未分发有效凭据且没有其他连接方式时显示「暂不可用」。
+- 节点输入 schema 用 `appOptions` 声明连接插件、依赖字段和远端搜索能力。工作台按需请求 `POST /api/apps/:id/options`，由 Apps 复用连接检查并调用 `ProjectConnector.options`。连接插件返回 `{ items: [{ value, label, description? }], next? }`。Jira 按站点列出项目，按项目分页读取事项，核实事项后查询流转和可指派用户。切换上级字段会丢弃旧请求结果，清除依赖的静态选项，保留变量。执行值存入 config，显示名称存入节点的 `fieldLabels`，后者不参与模板解析和节点调用。
+- 浏览器经 `POST /api/apps/:id/catalog` 从本机读取项目或事项，`mode` 支持 `local`（默认，仅查询）、`sync`（主动同步）和 `full`（完整核对）。请求返回分页摘要、筛选后的总数、类型、同步时间、进行中标志和分项警告。搜索、筛选和翻页都在 SQLite 执行。打开页面、翻页和搜索不触发同步。只有同步进行中才轮询本地进度，结束后停止。同一连接、站点、项目的并发同步共享任务，增量同步期间请求完整同步会提示稍后重试。
+- `/api/apps/:id/projects`、`/issues` 和 `/issue` 仍可在线查询。各端点要求 host 认证、来源校验和 `X-Flowx-Apps`。host 核对站点、项目和事项的归属，异步读取后再次检查连接。查看详情时刷新已有摘要。Agent 引用和 Jira 工作流仍走实时接口，流转前核实可用动作。写入操作不隐式触发列表同步。
+
+**项目和事项归一化** 由连接插件实现。Apps 按 `ProjectConnector.streams` 分别调用 `issues`，没有声明时按单一来源同步。各来源须按最后修改时间降序分页。保留各项目的状态名称，工作流按源系统的规则判断合法流转。
+
+| 展示字段 | Jira | TAPD |
+| --- | --- | --- |
+| 站点和项目 | 授权站点、项目键和名称 | 个人令牌用当前昵称查询[参与项目](https://open.tapd.cn/document/api-doc/API文档/api_reference/workspace/user_participant_projects.html)，OAuth 限授权工作区 |
+| 编号和类型 | 事项键、issuetype.name | [需求](https://open.tapd.cn/document/api-doc/API文档/api_reference/story/get_stories.html)、[任务](https://open.tapd.cn/document/api-doc/API文档/api_reference/task/get_tasks.html)、[缺陷](https://open.tapd.cn/document/api-doc/API文档/api_reference/bug/get_bugs.html) 分别用 story、task、bug 和原始 ID 区分 |
+| 标题和处理人 | summary、assignee.displayName | 需求和任务用 name、owner，缺陷用 title、current_owner |
+| 状态 | status.name | 需求和缺陷按[工作流映射](https://open.tapd.cn/document/api-doc/API文档/api_reference/workflow/get_workflow_status_map.html)解析，任务按内置状态解析，未知值保留原文 |
+| 最后修改 | updated | modified |
+
+**本地同步** 使用同一数据目录的 `flowx.db`。表 `app_catalog` 按连接所有者、站点、项目、来源和原始编号保存明文摘要和搜索文本。描述和凭据不进入此表。`app_catalog_sync` 分来源记录检查、成功同步、完整核对时间、最后修改时间和警告。替换或断开连接在同一事务内清空对应缓存，取消旧任务的写入资格。卸载连接插件时停止同步并保留缓存。
+
+- 项目清单每次重新枚举，仅写入差异并清理移除项目的事项。用户手动或通过工作流首次同步项目事项时遍历全部记录，每页请求 100 条，逐页提交。[Jira Cloud](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/) 使用固定项目的 JQL 和 nextPageToken，Data Center 使用 startAt。TAPD 使用项目编号和页号。
+- 后续从最新一页开始，读到比上次成功同步的最新修改时间早 5 分钟的记录后停止。重叠窗口用于处理同一时间戳和[搜索索引延迟](https://developer.atlassian.com/cloud/jira/platform/search-and-reconcile/)。没有可用时间戳时重新全量读取。首次同步后，只有显式请求完整同步且完整遍历成功才清理未再出现的事项。Apps 没有定时核对任务。
+- 网络失败保留已有数据和原同步进度。上游明确拒绝读取时清除对应范围的缓存，TAPD 单一类型受限不影响其他类型。列表只反映最近一次同步的状态。
+
+**OAuth 网页授权** 是 Jira 的默认连接方式。TAPD 默认使用个人令牌，`allowOAuth: true` 可额外开启 OAuth，`allowToken: false` 可切换为仅 OAuth。连接插件声明 `oauth.callbackPort`（TAPD 为 18781，Jira 为 18782）、`authorize`、`exchange` 和可选的 `refresh`。连接插件配置可以覆盖端口。用户点击连接直接打开服务商授权弹窗。
+
+- 发布方通过 [bundle:apps](../scripts/bundle-apps.ts) 将 OAuth 应用凭据放入私有 `flowx-apps` 插件目录。host 入口相对自身读取 `oauth-clients.json`。设置 `useBundledClients: false` 后跳过该文件，测试 host 默认使用此选项。Apps 按注册方插件名、应用 ID 和可选的签发实例精确匹配，匹配失败时兼容连接插件声明的环境变量对。新增应用沿用同一分发结构。用户界面没有应用密钥的读写入口，客户端模块只发布浏览器入口和其专用模块目录。分发文件包含明文密钥，发行包和宿主机均须可信。未分发有效凭据且没有其他连接方式时显示「暂不可用」。
 - `POST /api/apps/:id/connect` 通过访问检查后，Apps 在回环地址启动[临时 HTTP 监听器](../packages/apps/src/callback.ts)，只接受目标端口和路径上的 GET 请求。监听成功后才生成授权地址。端口冲突返回 409，不自动改用其他端口。插件未声明独立端口、端口与主服务相同或显式配置 `publicOrigin` 时，通过主服务接收回调。代理部署使用固定 HTTPS 源，不从请求头推断跳转目标。
 - 每个应用只保留最新的一次尝试，有效期 10 分钟。`GET /api/apps/:id/callback` 检查一次性 state 和仅限回调路径的 HttpOnly、SameSite=Lax 随机 cookie。收到有效回调后立即停止监听，再用原回调地址交换授权码。成功后才替换旧绑定。超时、取消、解绑、重新发起、插件卸载均释放端口并阻止旧请求写回。
 - 页面在点击时同步打开空白窗口并断开 `opener`。弹窗模式下，host 生成与 OAuth state 独立的随机 `ticket`，只返回给发起页。主页面凭该值轮询受保护的 `POST /api/apps/:id/authorization`，可取消匹配的尝试。host 仅在内存保存每个应用最近一次结果。有效回调页自动关闭，主页面按 host 的结果刷新连接列表。浏览器拦截弹窗时走当前页跳转，回调页带结果标志返回 Apps。
-- Jira 未设置 `baseUrl` 时使用 Atlassian Cloud 的 3LO 和站点列表。配置了可信 HTTPS `baseUrl` 时，Data Center 插件逻辑在该实例上完成授权、凭据刷新和项目读取。持久化的授权记录包含签发实例与原回调地址，切换实例后旧授权不会发往新实例。Jira 刷新请求按应用合并，TAPD 到期需重新授权。
+- Jira Cloud 申请 `read:jira-work`、`read:jira-user`、`write:jira-work` 和 `offline_access`，Data Center 申请 `WRITE`。可写站点随授权加密持久化。旧 OAuth 授权缺少可写站点记录时拒绝写入。
+- Jira 未设置 `baseUrl` 时使用 Atlassian Cloud 的 3LO 和站点列表。配置了可信 HTTPS `baseUrl` 时，Data Center 插件逻辑在该实例上完成授权、凭据刷新和项目读取。持久化的授权记录包含签发实例与原回调地址，切换实例后旧授权不会发往新实例。Jira 刷新请求按应用合并，TAPD OAuth 到期需重新授权。
 
-**兼容令牌连接** 仅在首方连接插件配置 `allowToken: true` 后提供新增绑定和检测，已保存的令牌可继续读取。插件通过 [TokenMethod](../packages/apps/src/token.ts) 声明附加字段、提示、获取令牌的链接和 `verify`。Apps 渲染通用表单，添加只写的令牌输入框。客户端 POST 到 `/api/apps/:id/bind`，host 只读取声明的字段，验证成功后才覆盖绑定。账号留空时用 Bearer，否则用 Basic。TAPD 检查当前账户或指定项目的缺陷访问权限。Jira 向用户指定的 HTTPS 服务请求 `/rest/api/2/myself`。验证请求禁止跟随重定向，错误信息不转发上游响应。
+**令牌连接** 在 TAPD 默认开启，个人令牌为默认表单的唯一字段。`allowToken: true` 在 TAPD 额外显示兼容的 API 用户名字段，在 Jira 启用令牌绑定和检测。已保存的令牌可继续读取。插件通过 [TokenMethod](../packages/apps/src/token.ts) 声明附加字段、提示、获取令牌的链接和 `verify`。Apps 渲染通用表单，添加只写的令牌输入框。客户端 POST 到 `/api/apps/:id/bind`，host 只读取声明的字段，验证成功后才覆盖绑定。账号留空时用 Bearer，否则用 Basic。TAPD 检查当前账户，兼容旧 API 用户已绑定项目的验证。Jira 向用户指定的 HTTPS 服务请求 `/rest/api/2/myself`。验证请求禁止跟随重定向，错误信息不转发上游响应。
 
 `POST /api/apps/:id/probe` 只使用保存的令牌和原目标地址，不接受地址覆盖。失败时保留原绑定，当前 host 在列表中标记 `unverified`，重新检测成功后清除。列表读取不触发令牌检测，连接状态表示最近的验证结果。
 
@@ -312,6 +340,8 @@ export function apply(ctx) {
 - `id` 唯一且稳定，`title` 和 `description` 为可选文本。`graph` 只描述画布节点和连线。触发器从入口节点提取，文件不含执行函数、独立触发器列表或工作流脚本。
 - `runWorkflowGraph` 接收运行输入和 runtime 提供的节点调用函数。每次等待上一步的结果写入 journal 后再推进。流程以最后一个结果作为输出。节点输入和输出遵守各自的 schema，工作流输入和输出必须是 JSON。
 - 手动执行、定时执行和子流程调用从同一个入口步骤开始，跳过 `trigger.*` 节点。外部操作仅在节点中完成。重放时从固定版本的入口出发，已完成调用直接复用日志结果。
+- 工作台从连线反查上游步骤，结合输出 JSON Schema 的 description、最近运行的字段和脚本声明的输出说明生成变量选择列表。以首元素展示数组路径，迭代体可选当前元素。选择器只提供编辑提示。分支是否执行和变量是否存在由实际路径决定。
+- 节点声明 `graphContext: true` 时，解释器保留字面配置，并通过第四个调用参数传入独立的作用域快照。runtime 将快照放在 `exec.graphContext`，按 `canonicalJson({ input: rawInput, context })` 计算 inputHash。`step/started` 记录 `graphContext: true` 和步骤配置，重放时从已记录的步骤结果重建上下文，避免重复保存整份快照。普通节点的模板与哈希规则保持不变。
 - 模板提供受限的 `{{path}}` 占位符插值（只读 `input`、`prev`、已完成节点 id 的输出，以及循环内的 `loop.index` / `loop.item` / `loop.results`），不支持函数调用、运算或任意表达式；整串占位符保留原类型，嵌在字符串里则转成字符串/JSON。模板只读取对象自有属性（`hasOwnProperty`），`{{constructor}}` / `{{__proto__.x}}` 等原型链路径按缺失路径报 `GRAPH_TEMPLATE_ERROR`；节点 id 不允许 `input` / `prev` / `loop` 或 `Object.prototype` 上的名字。
 - **图形工作流**：`parseWorkflowCanvas`、`defineGraphWorkflow` 和 `analyzeWorkflowGraph` 共用图校验。保存时拒绝非法节点、端口及连线。后两者还要求图可运行，否则抛出 `INVALID_GRAPH`；`triggers` 从 `trigger.*` 节点的 `id/type/config` 派生（`type` 去掉 `trigger.` 前缀）。运行时有 trigger 出边时，所有 trigger 边必须指向同一个第一个步骤节点；没有 trigger 出边时，唯一没有步骤入边的节点是入口。`flow.if` 的 `fromPort` 只能是 `true`/`false`（省略按 `true`），`flow.loop` / `flow.foreach` 必须有一条 `body` 边、`done` 边至多一条，普通节点最多一条出边；允许多入边汇合与回边，但每个步骤节点都必须从入口可达。运行时解释器维护一个当前节点游标：普通节点解析 `node.config` 的模板后 `ctx.call(node.type, resolvedInput, graph)`；`flow.if` 是普通步骤（插件返回 `{ result: boolean }`），解释器按结果选 `true`/`false` 出边；`flow.loop` 由解释器特殊处理：首次进入时解析 `count`（数字或 `{{...}}` 变量，解析后必须是非负整数，默认 1），重复 `body` 路径 count 次；`flow.foreach` 解析 `items`（JSON 数组或 `{{...}}` 变量）后对每个元素执行一次 `body` 路径。每次 body 路径回到本节点算一轮，结束时把 `{ results, count }` 写到节点 id 和 `prev`，再走 `done` 边；`flow.loop` / `flow.foreach` 本身不写 step 事件。`flow.loop` 不再接受 `items`、`flow.foreach` 不再接受 `count`（分别报 `GRAPH_CONFIG_ERROR`，提示改用另一个节点）。没有对应分支边时工作流以当前结果结束。模板路径缺失 → run 失败 `GRAPH_TEMPLATE_ERROR`（不写 step 事件）；`maxIterations` 超限 → `GRAPH_CONFIG_ERROR`；不含 `flow.loop` / `flow.foreach` 的普通回边由 `GRAPH_STEP_LIMIT`（100000 次节点执行）兜底。图中挂起/恢复、blob、journal 重放全部复用正常 runtime 语义。
 - `revision` 为整个画布文件内容经过 `canonicalJson` 规范化后的 SHA-256。SQLite 以 `artifact` 字段保存这份 JSON，读取时用相同的图规则校验。节点插件按宿主配置加载，不打包到快照中。
@@ -322,11 +352,16 @@ export function apply(ctx) {
 
 | 节点 | 插件 | 语义与边界 |
 |---|---|---|
+| `js` | `flowx-node-js` | 独立 Worker 执行异步 JavaScript 函数体。通过 `ctx` 读取上下文，返回 JSON 对象，下游按节点 ID 读取字段。可选 `outputs` 记录返回路径的说明。超时或取消会终止 Worker。无沙箱，使用 host 权限，effect=`external`。 |
 | `bash` | `flowx-node-bash` | 以 `bash -lc <command>` 启动子进程（`cwd`/`env`/`timeoutMs` 可配），返回 `{ command, exitCode, signal, stdout, stderr, ok, durationMs }`。非零退出是数据、不抛错；超时 `BASH_TIMEOUT`、中止 `ABORTED`、输出超 2MB `BASH_OUTPUT_LIMIT`。effect=`external`（有任意副作用，崩溃后人工 retry）。**无沙箱**，以 host 权限运行。 |
 | `flow.if` | `flowx-node-flow` | 普通步骤节点，输入 `{ left?, operator?, right? }`，输出 `{ result: boolean }`。operator 支持 `truthy/falsy/eq/ne/gt/gte/lt/lte/contains`；数值字符串会按数值比较，对象按递归结构比较；没有任意表达式，复杂判断用 `bash` 或节点插件。 |
 | `flow.loop` | `flowx-node-flow` | **按次数循环**的图形解释器控制节点（不写 step 事件）。只接受 `count`：可填数字或 `{{node.path}}` 变量模板（解析后为非负整数，默认 1）；`body` 路径回到本节点算一轮，`done` 走结束；body 内可用 `loop.index` / `loop.results`，结束后 `{{loopId.count}}` / `{{loopId.results}}` 可用。`maxIterations` 默认 1000（上限 100000），超限报 `GRAPH_CONFIG_ERROR`。不接受 `items`（会提示改用 `flow.foreach`）。 |
 | `flow.foreach` | `flowx-node-flow` | **按数组迭代**的图形解释器控制节点（不写 step 事件）。只接受 `items`：可填 JSON 数组或 `{{node.path}}` 变量模板；对数组每个元素执行一次 `body` 路径，最后走 `done`。body 内可用 `loop.index` / `loop.item` / `loop.results`，结束后 `{{loopId.count}}` / `{{loopId.results}}` 可用；`maxIterations` 默认 1000（上限 100000）。不接受 `count`。 |
 | `delay` | `flowx-node-delay` | 输入与输出均为 `{ durationMs }`，取值为 0 到 2147483647 的整数。effect=`idempotent`。运行保持 `running`，异步定时器响应 `exec.signal`。恢复时按当前 callIndex 的首次 `step/started` 时间戳扣除已过时间，到期立即继续。已完成的调用重放时复用输出。 |
+| `apps.syncProjects`、`apps.syncIssues` | `flowx-node-apps` | 依赖 `nodes` 和 `apps`。调用 `ctx.apps.sync` 等待项目或事项同步完毕。返回分项警告，全部失败则节点失败。effect=`idempotent`。 |
+| `apps.projects`、`apps.issues`、`apps.get` | `flowx-node-apps` | `ctx.apps.catalog` 分页查询本地清单，`ctx.apps.detail` 在线获取详情。选项声明 `appOptions.catalog`，按已连接应用、站点、项目和类别联动查询。effect=`idempotent`。 |
+| `jira.list`、`jira.get` | `flowx-node-jira` | 依赖 `nodes` 和 `jira`。分页读取事项或获取单项详情及可用流转。effect=`idempotent`。 |
+| `jira.transition`、`jira.comment`、`jira.assign` | `flowx-node-jira` | 通过 `ctx.jira` 写入，effect=`external`。写入前核对事项键和连接，流转匹配当前允许的唯一操作。中断后只可人工重试。应用凭据不进入节点输入、输出或 journal。 |
 | `human.confirm` | `flowx-node-human` | 输入 `{ question }`，调用 `exec.suspend({ question })` 挂起并等待外部 resume 提交 boolean，输出 boolean；effect=`external`。用于人工审批/确认后续流程。 |
 | `workflow.call` | `flowx-workflow-call` | 见 §4.7：同步调用子工作流、确定性子 run id、崩溃重挂、父取消传播、跳过子流程触发器。 |
 
@@ -360,7 +395,7 @@ export function apply(ctx) {
 | type | 关键字段 |
 |---|---|
 | `run/created` | definitionId, revision, input, trigger? |
-| `step/started` | callIndex, node, effect, input, inputHash, attempt, graph? |
+| `step/started` | callIndex, node, effect, input, inputHash, attempt, graph?, graphContext? |
 | `step/completed` | callIndex, node, attempt, inputHash, output, graph? |
 | `step/failed` | callIndex, node, attempt, inputHash, error, graph? |
 | `step/waiting` | callIndex, node, attempt, inputHash, waitId, payload, responseSchema, graph? |
@@ -499,13 +534,19 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 
 工作流行右侧的「…」针对该行的 ID，打开菜单或复制 ID 时保持当前选择。无法写入剪贴板时提供手动复制窗口。克隆前等待改名和源工作流的画布保存完成，保存失败则保留草稿并提示。成功后打开副本，选中名称供改名。删除前展示名称、ID 和删除范围，确认并收到成功响应后清除对应的本页草稿。删除当前工作流会退出回放并选中相邻项，删完最后一项后显示空画布。
 
+节点面板在最近运行记录没有变化时保留原有内容。同一次节点调用的状态刷新会保留输入、输出和错误框各自的滚动位置。新运行、新轮次或重试从顶部开始显示。
+
 #### 画布自动保存
 
-[工作台自动保存](../plugins/ui-workbench/client.modules/actions/autosave.js) 在节点增删、拖动结束或连线变化后立即提交图。连续输入停顿 400 ms 或字段编辑结束时合并提交。每个工作流同时最多有一个图保存请求。请求期间的改动在下一次提交中使用最新草稿，响应只更新对应工作流的定义信息，保留当前输入焦点、改名和触发开关。手动运行等待最新图保存成功。
+[工作台自动保存](../plugins/ui-workbench/client.modules/actions/autosave.js) 在节点增删、拖动结束或连线变化后立即提交图。输入停顿 400 ms 或字段编辑结束时合并提交，持续输入时每 2 秒触发一次保存。每个工作流同时最多有一个图保存请求。请求期间的改动在下一次提交中使用最新草稿，响应只更新对应工作流的定义信息，保留当前输入焦点和改名。普通保存不覆盖独立操作的触发开关。手动运行等待最新图保存成功。
+
+工作流开启自动触发（含外部 start 入口）或存在运行中、等待应答的任务时，工作台在添加节点或更改节点配置前要求确认。取消不改变草稿。确认后的首次修改立即提交，后续输入沿用合并保存。移动节点、改名和仅更改连线不触发确认。
+
+`PUT /api/workflows/:id/graph` 按节点 ID 与当前版本比较，新增节点、类型改变或 `config` 的规范化 JSON 改变才检查启停状态。首次创建不检查。服务端检查该工作流的全部运行摘要，避免遗漏最近一页以外或两次轮询之间启动的任务。需要确认且请求缺少 `confirmStop: true` 时返回 409（`TRIGGERS_ENABLED` 或 `RUN_ACTIVE`），不改动文件、开关或运行。工作台可在收到 409 后提示并重提。确认后，关闭自动触发与登记新版本在同一 SQLite 事务完成，保存成功后调用 `workflows.cancel` 取消该工作流所有 `running` 和 `waiting` 任务。关闭状态跨重启保留，须手动重新开启。单独切换开关仍不取消在途运行。
 
 自动保存请求带 `If-Match: *`。若其他标签页已删除该工作流，服务端返回 412，防止迟到的请求重新创建工作流。主动新建工作流时不带这个请求头。
 
-空画布、缺少唯一入口、存在不可达步骤或循环缺少 `body` 时，仍写入画布文件并登记版本。加载时由 SDK 推导 `incompleteReason`，该字段不写入文件。运行时在创建 journal 记录前拒绝启动这类版本（`INVALID_GRAPH`），定时插件跳过这些版本。补齐连线后按原设置恢复定时任务，编辑期间保留在途运行的防重入记录。已有运行继续使用固定版本。
+空画布、缺少唯一入口、存在不可达步骤或循环缺少 `body` 时，仍写入画布文件并登记版本。加载时由 SDK 推导 `incompleteReason`，该字段不写入文件。运行时在创建 journal 记录前拒绝启动这类版本（`INVALID_GRAPH`），定时插件跳过这些版本。补齐连线后仅在开关仍开启时恢复定时任务。未取消的运行继续使用固定版本。
 
 只有保存请求失败时顶栏才提示失败。工作台用 `sessionStorage` 暂存请求失败或离开页面时尚未提交完成的编辑，保存成功后清除。重新加载时只恢复与服务端 revision 一致的内容，旧版因 `INVALID_GRAPH` 暂存的画布会重新提交。网络恢复时重试临时请求错误。
 

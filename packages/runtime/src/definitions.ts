@@ -43,7 +43,7 @@ export interface DefinitionsService {
   get(definitionId: string, revision?: string): DefinitionRecord | undefined
   load(record: DefinitionRecord): WorkflowDefinition
   registerDirectory(directory: string): Array<{ file: string; error: string }>
-  saveGraph(spec: SaveGraphSpec): DefinitionRecord
+  saveGraph(spec: SaveGraphSpec, options?: { disableTriggers?: boolean }): DefinitionRecord
   cloneGraph(id: string): DefinitionRecord
   deleteGraph(id: string): void
 }
@@ -256,7 +256,7 @@ export class SqliteDefinitions implements DefinitionsService {
         )
         .run(id, revision)
       if (options.clearTitle) this.db.prepare('DELETE FROM workflow_titles WHERE id = ?').run(id)
-      if (options.disableTriggers) this.db.prepare('INSERT INTO disabled_workflow_triggers (id) VALUES (?)').run(id)
+      if (options.disableTriggers) this.db.prepare('INSERT OR IGNORE INTO disabled_workflow_triggers (id) VALUES (?)').run(id)
     })
     return this.get(id, revision)!
   }
@@ -348,8 +348,8 @@ export class SqliteDefinitions implements DefinitionsService {
     }
   }
 
-  saveGraph(spec: SaveGraphSpec): DefinitionRecord {
-    return this.writeGraph(spec)
+  saveGraph(spec: SaveGraphSpec, options?: { disableTriggers?: boolean }): DefinitionRecord {
+    return this.writeGraph(spec, options)
   }
 
   private writeGraph(spec: SaveGraphSpec, options: { disableTriggers?: boolean } = {}): DefinitionRecord {

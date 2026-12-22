@@ -38,18 +38,35 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
   let configured = true
   let expired = false
   let connected = true
+  const modes: string[] = []
   let bound = false
   let checked = false
   const icon = { path: 'M0 0h1v1Z', color: '#888' }
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/apps') return Response.json([
       { id: 'one', name: 'Alpha', category: '项目管理', icon, status: expired ? 'expired' : connected ? 'connected' : 'disconnected', label: 'Team', oauth: configured,
+        workspaces: [{ name: 'Space', site: 'one', account: 'Alex' }, { name: 'Other', site: 'two', account: 'Alex' }],
         redirectUri: 'http://127.0.0.1:18781/api/apps/one/callback' },
       { id: 'two', name: 'Beta', category: '其他', icon, status: bound ? 'connected' : 'disconnected', token: {
         fields: [{ name: 'url', type: 'url', label: '服务地址', required: true }], hint: '验证账户',
       }, method: bound ? 'token' : undefined, label: 'Beta account' },
     ])
     assert.equal(init.method, 'POST')
+    if (url === '/api/apps/one/catalog') {
+      const body = JSON.parse(String(init.body))
+      modes.push(body.mode)
+      assert.equal(body.site, 'one')
+      const meta = { syncedAt: Date.now(), syncing: false, warnings: [] }
+      if (!body.project) return Response.json({ ...meta, total: 1, items: [{ site: 'one', key: 'APP', name: 'Application' }] })
+      assert.equal(body.project, 'APP')
+      const items = body.offset === 30 ? [{ id: 'APP-31', title: 'Second', status: 'Done', assignee: 'Sam' }]
+        : [{ id: 'APP-1', title: 'First', status: 'In progress', assignee: 'Alex' }]
+      return Response.json({ ...meta, types: ['Bug'], items, total: 31, warnings: ['任务无读取权限'] })
+    }
+    if (url === '/api/apps/one/issue') {
+      assert.deepEqual(JSON.parse(String(init.body)), { site: 'one', project: 'APP', id: 'APP-1' })
+      return Response.json({ title: 'First', description: '<img src=x>' })
+    }
     if (url === '/api/apps/two/bind') {
       const data = JSON.parse(String(init.body))
       assert.equal(data.url, 'https://site.example.com')
@@ -96,7 +113,37 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
   assert.match(find('.fx-apps-row').textContent, /Team/)
   assert.equal(document.querySelectorAll('.fx-apps-group').length, 2)
   assert.equal(find('.fx-page-sidebar [data-filter="connected"] .fx-side-count').textContent, '1')
+  const workspace = find('.fx-apps-account')
+  assert.equal(workspace.textContent, 'Alpha - Space · Alex')
+  assert.equal(document.querySelectorAll('.fx-apps-account').length, 2)
+  workspace.click()
+  await flush()
+  assert.equal(find('.fx-explorer h1').textContent, 'Space')
+  assert.match(find('.fx-explorer-row').textContent, /Application/)
+  find('.fx-explorer-row').click()
+  await flush()
+  assert.match(find('.fx-explorer-row').textContent, /In progress/)
+  assert.match(find('.fx-explorer-sync').textContent, /本地 31 条事项.*最近同步.*任务无读取权限/)
+  assert.match(find('.fx-explorer-type').textContent, /Bug/)
+  assert.deepEqual(modes, ['local', 'local'])
+  const buttons = document.querySelectorAll<HTMLButtonElement>('.fx-explorer-head button')
+  buttons[0].click()
+  await flush()
+  buttons[1].click()
+  await flush()
+  assert.deepEqual(modes, ['local', 'local', 'sync', 'full'])
+  find('.fx-explorer-pages button').click()
+  await flush()
+  assert.match(find('.fx-explorer-row').textContent, /APP-31/)
+  find('.fx-explorer-pages button').click()
+  await flush()
+  find('.fx-explorer-row').click()
+  await flush()
+  assert.equal(find('.fx-explorer-description').textContent, '<img src=x>')
+  assert.equal(document.querySelector('.fx-explorer img'), null)
+  find('.fx-explorer-detail button').click()
   find('[data-filter="connected"]').click()
+  assert.equal(document.querySelector('.fx-explorer'), null)
   assert.equal(document.querySelectorAll('.fx-apps-row').length, 1)
   assert.match(find('.fx-apps-row').textContent!, /Alpha/)
   find('[data-filter="disconnected"]').click()
@@ -138,6 +185,7 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
   find('dialog .fx-btn-danger').click()
   await flush()
   assert.equal(connected, false)
+  assert.equal(document.querySelector('.fx-apps-account'), null)
   assert.equal(find('[data-filter="disconnected"] .fx-side-count').textContent, '1')
   find('.fx-apps-row button').click()
   await flush()
