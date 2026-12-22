@@ -1,26 +1,31 @@
+import { join } from 'node:path'
 import type { Context } from '@flowx/kernel'
 import type { DefinitionsService, RecentRun, RunStore } from '@flowx/runtime'
 import { HttpError } from '@flowx/server'
 import type { AgentTool } from './mcp.ts'
+import { pluginSourceDir } from './store.ts'
 
-const pluginGuide = [
-  '本轮任务是创建 flowx 插件。按用户要求在当前项目中实现。没有需求时，先询问功能和使用场景。',
-  '遵守项目约定，只按需查阅相关接口和一个同类示例。不要枚举全部文件、读取凭据或复制整份文档。',
+const pluginGuide = (dataDir: string) => [
+  '本轮任务是创建独立的 flowx 外部插件。没有需求时，先询问功能和使用场景。',
+  `默认在 ${JSON.stringify(pluginSourceDir(dataDir))} 下按插件名创建源码目录。遵守当前项目权限，目录不可写时先告知用户。`,
+  `${JSON.stringify(join(dataDir, 'plugins'))} 是已安装插件目录。需要安装时通过插件页从源码目录安装，不直接写入安装目录。`,
+  'CLI 和桌面发行版可能没有 flowx 源码。只按需查阅可用的接口和同类示例，不要扫描数据目录、读取凭据或复制整份文档。',
   '交付独立插件目录。plugin.json 至少含唯一 name、semver version 和相对入口 entry（host）或 client（浏览器），可同时提供。',
   '例如 {"name":"my-plugin","version":"0.1.0","entry":"./index.mjs"}。导出 inject 服务名数组和同步 apply(ctx, config)。用 ctx.provide(name, service) 提供服务，ctx.effect(() => { /* 初始化 */ return () => { /* 清理 */ } }) 管理资源。',
-  '节点插件注入 nodes，从 @flowx/sdk 导入 defineNode 和 z，在 apply 里 ctx.nodes.register(defineNode({...}))。提供 name、title、简短 description、可选 help、input/output schema、effect 和 execute(input, exec)。外部插件不设 builtin。',
+  '节点插件注入 nodes，在 apply 里调用 ctx.nodes.register({...})，提供 name、title、简短 description、可选 help、Zod 4 的 input/output schema、effect 和 execute(input, exec)。外部插件不设 builtin。',
+  '可自带 Zod 4 并直接注册定义对象。已有 @flowx/sdk 时也可用它导出的 defineNode 和 z，不要假定宿主提供该包。',
   'effect 选 pure、idempotent 或 external。外部副作用默认 external。只返回 JSON，尊重 exec.signal。exec.suspend(payload) 不返回，恢复不会重入节点。基础服务插件不注册节点。',
   '页面插件用 client.js，导出 inject=["slots","shell"] 和 apply(ctx)，调用 ctx.shell.registerPage({id,label,icon,order}, view)。view 返回 DOM 或 {node,dispose}。可使用共享 React，子模块放 client.modules/。',
-  '首方实现放 packages/，plugins/flowx-* 是标准包装。外部插件自带可运行入口和依赖，安装时不会自动安装依赖或构建。',
+  '插件须自带可运行入口和所需依赖（包括用到的 @flowx/sdk），不可依赖宿主源码或工作区链接。安装时不会自动安装依赖或构建。',
   '验证清单、入口和关键行为，交代安装方法和启用名单。纯 client 插件可热安装，host 变更需重启。未经要求不安装、不修改运行中的 host。只读模式下给出方案和文件内容。',
 ].join('\n')
 
 const create = { name: '/创建插件', hint: '按 flowx 插件规范实现需求' }
 export const commands = [create]
 
-export function expandCommand(text: string) {
+export function expandCommand(text: string, dataDir: string) {
   if (text.split(/\s+/, 1)[0] !== create.name) return text
-  return pluginGuide + '\n\n用户需求\n' + (text.slice(create.name.length).trim() || '请先询问我的需求。')
+  return pluginGuide(dataDir) + '\n\n用户需求\n' + (text.slice(create.name.length).trim() || '请先询问我的需求。')
 }
 
 function invalid(message: string): never {

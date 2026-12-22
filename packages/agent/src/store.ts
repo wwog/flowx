@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { basename, isAbsolute } from 'node:path'
-import { realpathSync, statSync } from 'node:fs'
+import { basename, isAbsolute, join } from 'node:path'
+import { mkdirSync, realpathSync, statSync } from 'node:fs'
 import { toUSVString } from 'node:util'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
@@ -43,7 +43,11 @@ export function directory(path: string) {
   throw new HttpError(400, 'BAD_DIRECTORY', '请填写 host 上存在的项目目录绝对路径')
 }
 
-export function agentStore(dataDir: string, configDir: string) {
+export function pluginSourceDir(dataDir: string) {
+  return join(dataDir, 'plugin-dev')
+}
+
+export function agentStore(dataDir: string, defaultProjectDir?: string) {
   const db = openFlowxDatabase(dataDir)
   db.exec(`
     CREATE TABLE IF NOT EXISTS agent_projects (
@@ -71,7 +75,11 @@ export function agentStore(dataDir: string, configDir: string) {
       ON CONFLICT(cwd) DO UPDATE SET hidden=0 RETURNING id`).get(randomUUID(), cwd, basename(cwd) || cwd)!
     return row.id as string
   }
-  if (!db.prepare('SELECT 1 FROM agent_projects LIMIT 1').get()) add(configDir)
+  if (!db.prepare('SELECT 1 FROM agent_projects LIMIT 1').get()) {
+    const initial = defaultProjectDir ?? pluginSourceDir(dataDir)
+    if (!defaultProjectDir) mkdirSync(initial, { recursive: true })
+    add(initial)
+  }
   const completed = `EXISTS (SELECT 1 FROM agent_turns WHERE chat=agent_chats.id AND status='completed') AS completed`
   return {
     add,

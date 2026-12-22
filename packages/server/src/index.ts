@@ -301,7 +301,12 @@ export class FlowxHttpServer implements ServerService {
     this.ctx = ctx
     this.host = config.host ?? '127.0.0.1'
     this.port = config.port ?? 8787
-    if (config.publicOrigin) this.publicOrigin = new URL(config.publicOrigin)
+    if (config.publicOrigin) {
+      this.publicOrigin = new URL(config.publicOrigin)
+      if (this.publicOrigin.protocol !== 'http:' && this.publicOrigin.protocol !== 'https:') {
+        throw new Error('flowx-server: publicOrigin must be an HTTP or HTTPS origin')
+      }
+    }
     this.ready = new Promise((resolve, reject) => {
       this.readyResolve = resolve
       this.readyReject = reject
@@ -471,15 +476,15 @@ export class FlowxHttpServer implements ServerService {
     // A local workflow can run commands. Only serve the loopback UI under
     // local names or the explicitly configured reverse proxy's host.
     const host = headers.host?.toLowerCase() ?? ''
-    if (isLoopbackHost(this.host) && host !== this.publicOrigin?.host &&
-        !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(host)) {
+    const local = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(host)
+    if (isLoopbackHost(this.host) && !local && host !== this.publicOrigin?.host) {
       throw new HttpError(403, 'INVALID_HOST', 'unexpected host for local server')
     }
     if (method === 'GET' || method === 'HEAD') return
     const { origin } = headers
     const site = headers['sec-fetch-site']
-    if (site === 'cross-site' || site === 'same-site' ||
-        (origin !== undefined && origin !== `http://${host}` && origin !== this.publicOrigin?.origin)) {
+    const foreignOrigin = origin !== undefined && origin !== `http://${host}` && origin !== this.publicOrigin?.origin
+    if (site === 'cross-site' || site === 'same-site' || foreignOrigin) {
       throw new HttpError(403, 'INVALID_ORIGIN', 'cross-origin write denied')
     }
   }
@@ -534,13 +539,11 @@ export class FlowxHttpServer implements ServerService {
       }
       if (matched) flowxRequest.params = matched.params
 
-      const isPublic = matched?.route.public === true
-      if (!isPublic) this.checkBrowserRequest(flowxRequest)
-      if (!isPublic && !(await this.isAuthorized(flowxRequest))) {
-        this.sendJson(response, 401, {
-          error: { code: 'UNAUTHORIZED', message: 'access denied by server plugin' },
-        })
-        return
+      if (!matched?.route.public) {
+        this.checkBrowserRequest(flowxRequest)
+        if (!(await this.isAuthorized(flowxRequest))) {
+          throw new HttpError(401, 'UNAUTHORIZED', 'access denied by server plugin')
+        }
       }
       if (!matched) {
         this.sendJson(response, 404, {

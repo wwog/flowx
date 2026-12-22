@@ -1,6 +1,6 @@
 {
   "title": "flowx",
-  "dataDir": ".flowx/data",
+  "dataDir": "data",
   "workflowsDir": "examples/basic/workflows",
   "pluginDirs": ["plugins"],
   "listen": {

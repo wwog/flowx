@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 
 export interface HostConfigFile {
   dataDir?: string
@@ -20,6 +20,7 @@ export interface HostConfigFile {
 export interface ResolvedHostConfig {
   configPath: string
   configDir: string
+  appDataDir?: string
   dataDir: string
   workflowsDir: string
   pluginDirs: string[]
@@ -35,6 +36,17 @@ function expandPath(baseDir: string, value: string): string {
   if (result === '~') result = homedir()
   else if (result.startsWith('~/')) result = join(homedir(), result.slice(2))
   return isAbsolute(result) ? result : resolve(baseDir, result)
+}
+
+function resolveDataDir(configDir: string, appDataDir: string | undefined, value = 'data'): string {
+  if (appDataDir === undefined) return expandPath(configDir, value)
+  if (!isAbsolute(appDataDir)) throw new Error('flowx: appDataDir must be an absolute path')
+  const path = normalize(value)
+  if (isAbsolute(path) || path === '..' || path.startsWith('..' + sep) ||
+      value === '~' || value.startsWith('~/')) {
+    throw new Error('flowx config: dataDir must be a relative path within appDataDir')
+  }
+  return join(appDataDir, path)
 }
 
 function readJsonFile(path: string): unknown {
@@ -59,11 +71,8 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string')
 }
 
-/**
- * Load and resolve a flowx host config.  Every filesystem path in the config
- * is relative to the config file, not to the process working directory.
- */
-export function loadHostConfig(configPath?: string): ResolvedHostConfig {
+/** A distribution can supply a writable base for dataDir independently of bundled resources. */
+export function loadHostConfig(configPath?: string, appDataDir?: string): ResolvedHostConfig {
   const resolvedPath = resolve(configPath ?? join(process.cwd(), 'flowx.config.json'))
   const raw = readJsonFile(resolvedPath)
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -108,7 +117,7 @@ export function loadHostConfig(configPath?: string): ResolvedHostConfig {
     throw new Error('flowx config: listen.port must be an integer between 0 and 65535')
   }
 
-  const dataDir = expandPath(configDir, file.dataDir ?? '.flowx')
+  const dataDir = resolveDataDir(configDir, appDataDir, file.dataDir)
   const workflowsDir = expandPath(configDir, file.workflowsDir ?? 'workflows')
   const pluginDirs = (file.pluginDirs ?? ['plugins']).map((dir) =>
     expandPath(configDir, dir),
@@ -122,6 +131,7 @@ export function loadHostConfig(configPath?: string): ResolvedHostConfig {
   return {
     configPath: resolvedPath,
     configDir,
+    appDataDir,
     dataDir,
     workflowsDir,
     pluginDirs,

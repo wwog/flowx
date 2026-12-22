@@ -75,7 +75,6 @@
      │    flowx-api               HTTP JSON/SSE API、画布 graph API    │
      │    flowx-blobs             内容寻址 blob 存储（可选）           │
      │    flowx-triggers          触发器描述注册表                     │
-     │    flowx-auth              单用户密码认证（可选）               │
      │    flowx-schedule          trigger.schedule 定时调度            │
      │    flowx-workflow-call     workflow.call 子流程节点             │
      │    flowx-node-js           JavaScript 节点（external）          │
@@ -108,7 +107,6 @@ flowx/
     runtime/            definitions、nodes、workflows、journal
     blobs/              内容寻址本地 blob 存储 + flowx-blobs 插件实现
     triggers/           触发器描述注册表
-    auth/               单用户密码认证插件
     apps/               应用注册、本机检测、令牌验证、OAuth 回调和连接存储
     app-tapd/           TAPD 个人令牌和可选用户态连接
     app-jira/           Jira 连接
@@ -208,8 +206,8 @@ my-plugin/
 
 - **`ctx.blobs`（可选）**：`BlobStore` 有 `put(data) -> { id, size }`（sha256 内容寻址、相同内容只写一次）、`get(id)`、`getText(id)`、`has(id)`。`flowx-blobs` 把文件放在 `<dataDir>/blobs`。runtime 在有 `ctx.blobs` 时把事件 data 里每个**顶层** payload 字段（序列化后大于 `blobThreshold`，默认 32 KiB）写成 blob，事件里留 `{ "$flowxBlob": id, "$flowxBlobBytes": n }`；read/fold/API 返回前还原。这个对象形状是保留 marker。没有 blobs 服务时不做外置；有 marker 但服务不可用时明确报 `BLOB_STORE_UNAVAILABLE` / `BLOB_UNAVAILABLE`。
 - **`ctx.triggers`**：`TriggerDescriptor` 的注册表（`register` 是 effect、`get` / `list`），只保存 name / title / description / 所属插件 / 非敏感配置描述。简单触发器不必用它：`trigger-webhook` 直接 inject `server` + `workflows`，为配置里的每个 hook 注册一条 public POST 路由（可带 `secret` / `secretEnv`），调用 `workflows.start` 或 `resume`，并在 triggers 服务存在时登记描述。
-- **`ctx.server` 的路由面**：`route(method, path, handler, options?)`，`path` 支持 `:param` 与尾部 `*`；`static(prefix, directory)` 按 GET 前缀提供文件（带 MIME、拒绝越出根目录的路径、支持 `index.html`）。`RouteOptions.public` 跳过访问令牌与 access check，只给自己做认证的端点用（登录、webhook）。每个请求带 `response`、`signal`（`AbortSignal`）和 SSE 助手 `openSse(request)`。`tokenRequired: false`（或 `trustProxy: true`）关闭内置 token 门，此时只有 access check 通过才放行；没有注册 access check 时等价于信任前置代理。
-- **`flowx-auth`**：通过 `server.addAccessCheck` 接管的单用户密码认证。`POST /auth/login`（public，body `{ password }`）成功后发 `flowx_auth` HttpOnly + SameSite=Strict 会话 cookie；`POST /auth/logout` 作废会话；`GET /auth/session` 查状态。会话保存在进程内存，重启失效。未配置 `password` / `passwordEnv` 时插件不启用并打印警告。
+- **`ctx.server` 路由**通过 `route(method, path, handler, options?)` 注册，支持 `:param` 与尾部 `*`。`static(prefix, directory)` 按 GET 前缀提供静态文件，设置 MIME 类型，支持 `index.html`，拒绝越出根目录的路径。每个请求带 `response` 和 `signal`（`AbortSignal`），可用 `openSse(request)` 建立事件流。
+- **插件访问检查**通过 `ctx.server.addAccessCheck` 注册，随插件卸载撤销。默认没有检查，页面、API、静态资源和 SSE 均可直接访问。有检查时，普通路由至少要通过一项检查。`RouteOptions.public` 供自行校验请求的 Webhook 和 OAuth 回调使用。
 
 `ctx.workflows` 里所有会推进状态的方法只做三件事：在 per-run 串行区里校验状态、追加事件、唤醒该 run 的 driver，然后立即返回。**它们不等待 run 到终态**；要观察结果就用 `get`、`flowx/run-event` 或 HTTP 查询。
 
@@ -227,7 +225,7 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 
 - 节点输入 schema 用 `appOptions` 声明连接插件、依赖字段和远端搜索能力。工作台按需请求 `POST /api/apps/:id/options`，由对应的连接插件检查授权并调用 `ProjectConnector.options`。连接插件返回 `{ items: [{ value, label, description? }], next? }`。Jira 按站点列出项目，按项目分页读取事项，核实事项后查询流转和可指派用户。切换上级字段会丢弃旧请求结果，清除依赖的静态选项，保留变量。执行值存入 config，显示名称存入节点的 `fieldLabels`，后者不参与模板解析和节点调用。
 - 浏览器经 `POST /api/apps/:id/catalog` 从本机读取项目或事项，`mode` 支持 `local`（默认，仅查询）、`sync`（主动同步）和 `full`（完整核对）。请求返回分页摘要、筛选后的总数、类型、同步时间、进行中标志和分项警告。搜索、筛选和翻页都在 SQLite 执行。打开页面、翻页和搜索不触发同步。只有同步进行中才轮询本地进度，结束后停止。同一连接、站点、项目的并发同步共享任务，增量同步期间请求完整同步会提示稍后重试。
-- `/api/apps/:id/projects`、`/issues` 和 `/issue` 仍可在线查询。各端点要求 host 认证、来源校验和 `X-Flowx-Apps`。host 核对站点、项目和事项的归属，异步读取后再次检查连接。查看详情时刷新已有摘要。Agent 引用和 Jira 工作流仍走实时接口，流转前核实可用动作。写入操作不隐式触发列表同步。
+- `/api/apps/:id/projects`、`/issues` 和 `/issue` 仍可在线查询。各端点校验来源和 `X-Flowx-Apps`。host 核对站点、项目和事项的归属，异步读取后再次检查连接。查看详情时刷新已有摘要。Agent 引用和 Jira 工作流仍走实时接口，流转前核实可用动作。写入操作不隐式触发列表同步。
 
 **项目和事项归一化** 由连接插件实现。项目目录按 `ProjectConnector.streams` 分别调用 `issues`，没有声明时按单一来源同步。各来源须按最后修改时间降序分页。保留各项目的状态名称，工作流按源系统的规则判断合法流转。
 
@@ -249,14 +247,14 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 
 `flowx-apps` 通过 `@flowx/sqlite` 管理 `app_local_connections`，按注册插件名和应用 ID 只保存启用或主动断开的标记。主动断开后阻止新的调用，直到用户重新连接成功。断开不会退出本机应用。最近一次检测失败的状态 `unverified` 只在当前 host 内保留。本机连接不创建密钥文件，`ctx.apps.connection(id)` 不返回本机登录信息。
 
-连接器声明 `view` 和 `localDetails()` 后，已连接的本机应用在分类下显示独立入口，也可以从列表点击「详情」。客户端通过 `apps.view.<view>` 注册渲染器。列表只提供入口元数据。打开或刷新详情时，`POST /api/apps/:id/details` 校验 host 认证、来源和 `X-Flowx-Apps`，仅为已连接的应用调用该方法。断开、重新连接、验证失败或卸载后丢弃在途结果。响应禁止缓存，详情不进入 Apps 连接表或工作流 journal。
+连接器声明 `view` 和 `localDetails()` 后，已连接的本机应用在分类下显示独立入口，也可以从列表点击「详情」。客户端通过 `apps.view.<view>` 注册渲染器。列表只提供入口元数据。打开或刷新详情时，`POST /api/apps/:id/details` 校验来源和 `X-Flowx-Apps`，仅为已连接的应用调用该方法。断开、重新连接、验证失败或卸载后丢弃在途结果。响应禁止缓存，详情不进入 Apps 连接表或工作流 journal。
 
 **OAuth 网页授权** 是 Jira 的默认连接方式。TAPD 默认使用个人令牌，`allowOAuth: true` 可额外开启 OAuth，`allowToken: false` 可切换为仅 OAuth。连接插件声明 `oauth.callbackPort`（TAPD 为 18781，Jira 为 18782）、`authorize`、`exchange` 和可选的 `refresh`。连接插件配置可以覆盖端口。用户点击连接直接打开服务商授权弹窗。
 
 - 发布方通过 [bundle:apps](../scripts/bundle-apps.ts) 将 OAuth 应用凭据放入私有 `flowx-apps` 插件目录。host 入口相对自身读取 `oauth-clients.json`。设置 `useBundledClients: false` 后跳过该文件，测试 host 默认使用此选项。Apps 按注册方插件名、应用 ID 和可选的签发实例精确匹配，匹配失败时兼容连接插件声明的环境变量对。新增应用沿用同一分发结构。用户界面没有应用密钥的读写入口，客户端模块只发布浏览器入口和其专用模块目录。分发文件包含明文密钥，发行包和宿主机均须可信。未分发有效凭据且没有其他连接方式时显示「暂不可用」。
 - `POST /api/apps/:id/connect` 通过访问检查后，Apps 在回环地址启动[临时 HTTP 监听器](../packages/apps/src/callback.ts)，只接受目标端口和路径上的 GET 请求。监听成功后才生成授权地址。端口冲突返回 409，不自动改用其他端口。插件未声明独立端口、端口与主服务相同或显式配置 `publicOrigin` 时，通过主服务接收回调。代理部署使用固定 HTTPS 源，不从请求头推断跳转目标。
 - 每个应用只保留最新的一次尝试，有效期 10 分钟。`GET /api/apps/:id/callback` 检查一次性 state 和仅限回调路径的 HttpOnly、SameSite=Lax 随机 cookie。收到有效回调后立即停止监听，再用原回调地址交换授权码。成功后才替换旧绑定。超时、取消、解绑、重新发起、插件卸载均释放端口并阻止旧请求写回。
-- 页面在点击时同步打开空白窗口并断开 `opener`。弹窗模式下，host 生成与 OAuth state 独立的随机 `ticket`，只返回给发起页。主页面凭该值轮询受保护的 `POST /api/apps/:id/authorization`，可取消匹配的尝试。host 仅在内存保存每个应用最近一次结果。有效回调页自动关闭，主页面按 host 的结果刷新连接列表。浏览器拦截弹窗时走当前页跳转，回调页带结果标志返回 Apps。
+- 页面在点击时同步打开空白窗口并断开 `opener`。弹窗模式下，host 生成与 OAuth state 独立的随机 `ticket`，只返回给发起页。主页面凭该值轮询 `POST /api/apps/:id/authorization`，可取消匹配的尝试。host 仅在内存保存每个应用最近一次结果。有效回调页自动关闭，主页面按 host 的结果刷新连接列表。浏览器拦截弹窗时走当前页跳转，回调页带结果标志返回 Apps。
 - Jira Cloud 申请 `read:jira-work`、`read:jira-user`、`write:jira-work` 和 `offline_access`，Data Center 申请 `WRITE`。可写站点随授权加密持久化。旧 OAuth 授权缺少可写站点记录时拒绝写入。
 - Jira 未设置 `baseUrl` 时使用 Atlassian Cloud 的 3LO 和站点列表。配置了可信 HTTPS `baseUrl` 时，Data Center 插件逻辑在该实例上完成授权、凭据刷新和项目读取。持久化的授权记录包含签发实例与原回调地址，切换实例后旧授权不会发往新实例。Jira 刷新请求按应用合并，TAPD OAuth 到期需重新授权。
 
@@ -268,7 +266,7 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 
 #### Agent 聊天与项目绑定
 
-[`flowx-agent`](../packages/agent/src/index.ts) 注入 `server`，提供 `ctx.agents` 和受 host 鉴权保护的 `/api/agent` 路由。写请求还需 `X-Flowx-Agent: 1`。页面通过 `shell.registerPage` 注册，使用共享 React 渲染。页面可声明 `iconPath` 指定导航图标的 SVG 路径，声明 `sidebar: true` 时视图会收到 `{ sidebar, closeSidebar }`。Agent 将项目和最近聊天挂到此容器，离开时卸载。
+[`flowx-agent`](../packages/agent/src/index.ts) 注入 `server`，提供 `ctx.agents` 和 `/api/agent` 路由。写请求需要 `X-Flowx-Agent: 1`。页面通过 `shell.registerPage` 注册，使用共享 React 渲染。页面可声明 `iconPath` 指定导航图标的 SVG 路径，声明 `sidebar: true` 时视图会收到 `{ sidebar, closeSidebar }`。Agent 将项目和最近聊天挂到此容器，离开时卸载。
 
 聊天提供者是独立的 host 插件。声明 `inject = ['agents']`，在 `apply` 中调用 `ctx.agents.register(provider)`。实现 [AgentProvider](../packages/agent/src/provider.ts) 的模式列表、`models()` 和 `run(input, sink)`。适配器负责自身协议、进程、模型选项和权限策略，可通过 `sink.session` 记录提供者自己的续聊标识，也可声明 `history: 'messages'` 从 Flowx 恢复消息。用 `sink.item` 按 ID 更新消息或工具详情，`sink.ask` 等待确认，监听 `sink.signal` 响应取消。注册随提供者的 fiber 撤销。Agent 服务本身不注册节点。手动聊天与工作流共享会话和审批生命周期。
 
@@ -286,6 +284,12 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 
 项目、会话、轮次分别存入同一数据目录的 `agent_projects`、`agent_chats`、`agent_turns` 表。项目用规范化目录去重，会话固定所属项目、提供者 ID 和注册插件名。每个会话只允许一个在途轮次，按消息 ID 合并增量后落库。浏览器通过 `GET /api/agent/events` 接收 `turn` 和 `refresh`，重连时重新读元数据和对话快照。每个审批请求只接受一次回复。重启后将遗留的运行轮次标记为已中断，等待用户主动续聊。归档保留历史，移除目录只隐藏该项目。
 
+**消息流**。Codex 适配器把 `commandActions` 中的读取、列目录和搜索转换为 `Item.action`，保留原始命令、退出码和最近 32,000 个代码单元的输出。完成事件缺少汇总输出时沿用流式增量。页面只在展示命令活动时简化 shell 包装，审批卡展示原始请求。助手消息携带可选的 `phase`，最终回复前的工具和过程消息可以折叠回看。
+
+**审批范围**。提供者通过 `Approval.session` 给出匹配键和范围说明。浏览器只收到 `sessionHint` 和请求内容，向 `/api/agent/chats/:id/reply` 发送请求 ID、`accept` 和可选的 `scope`。省略范围按 `once` 处理。服务拒绝未提供的范围，提问不能申请会话授权。Codex 命令按 `availableDecisions` 限制选项，命令和文件编辑分别用 `accept` 或 `acceptForSession`，额外权限用 `turn` 或 `session`，拒绝时不授予权限。适配器不提交持久化的命令或网络策略修订。
+
+临时线程只存活一轮。host 在内存中按 Flowx 对话保存用户明确批准的会话匹配键，后续请求仍须支持会话授权并匹配请求类型、环境、工作目录、授权根目录、网络目标、原始命令和权限内容。文件编辑授权覆盖相同授权范围内的后续文件。模式变更、归档、移除项目、提供者卸载和 host 重启会清除授权。匹配键不写入 SQLite，也不注入历史消息。
+
 [工作流 Agent 节点](../packages/node-agent/src/index.ts) 通过 `ctx.agents.call` 和 `ctx.agents.sessions` 接入。节点选择器通过 Agent API 获取本地项目、可用提供者、模型和权限，以及当前项目中可续聊的空闲会话。工作流指定 Flowx 会话 ID 时再次检查项目、提供者和注册插件身份，拒绝无可用上下文的会话和需额外确认的权限模式。轮次有审批请求时运行保持 running，在 Agent 页应答。工作流取消或关闭会触发该轮次的 AbortSignal。调用为 external，完成后重放复用 journal 输出，未完成即崩溃只能人工重试。
 
 任务键是工作流自定义的关联标识。每个工作流轮次在创建会话和轮次的同一事务内写入 `agent_workflow_turns`，保存轮次 ID、run ID、callIndex 和可选任务键。没有独立的任务状态机，也不依赖任何事项服务。一个键可关联多个会话，一个会话可在不同轮次关联多个键。按本地项目、提供者、插件和任务键筛选，排除归档及未建立上下文就结束的会话，按该键最近使用顺序去重。手动聊天不改变关联顺序。按键复用在单 host 内同步完成查找和占用，已占用就报错。显式新建始终创建新会话。
@@ -294,9 +298,9 @@ Agent 枚举当前内核的 `projects:<id>` 服务，按需调用 [ProjectServic
 
 ##### 按需提供插件指引和运行摘要
 
-[`flowx-agent` 的上下文模块](../packages/agent/src/context.ts) 在调用提供者之前解析消息开头的完整指令。浏览器从 `GET /api/agent` 的 `commands` 获取名称和提示。`/创建插件` 只给本轮附上插件清单、接口、生命周期和验证指引，沿用所选项目和审批模式。flowx 聊天表的用户消息保留原始指令。提供者自己的线程可能保留展开后的内容。
+[`flowx-agent` 的上下文模块](../packages/agent/src/context.ts) 在调用提供者之前解析消息开头的完整指令。浏览器从 `GET /api/agent` 的 `commands` 获取名称和提示。`/创建插件` 只给本轮附上插件清单、接口、生命周期和验证指引，沿用所选项目和审批模式。宿主根据实际 `dataDir` 提供外部插件源码目录 `<dataDir>/plugin-dev/<name>` 和安装目录 `<dataDir>/plugins/<name>`。前者默认不参与插件发现，创建指令不自动安装，也不依赖仓库源码。指定应用数据目录时，Agent 首次初始化以 `<dataDir>/plugin-dev` 为项目目录，避免在分发包中写入。已有项目保持不变。flowx 聊天表的用户消息保留原始指令。提供者自己的线程可能保留展开后的内容。
 
-运行摘要由 [flowx 运行时 MCP 服务](../packages/agent/src/mcp.ts) 按需提供。适配器通过 `supportsMcp: true` 声明支持 Streamable HTTP。只要有可用的查询工具，host 就会在当前轮次启动仅监听 `127.0.0.1` 临时端口的服务，通过 `Prompt.mcp` 提供名称、URL、认证头和展示名。每轮使用独立的随机凭据，校验 Host 并拒绝浏览器跨域请求。取消、结束、适配器报错和插件卸载都会关闭监听及连接。服务不使用 flowx API 的访问令牌。
+运行摘要由 [flowx 运行时 MCP 服务](../packages/agent/src/mcp.ts) 按需提供。适配器通过 `supportsMcp: true` 声明支持 Streamable HTTP。只要有可用的查询工具，host 就会在当前轮次启动仅监听 `127.0.0.1` 临时端口的服务，通过 `Prompt.mcp` 提供名称、URL、认证头和展示名。每轮使用独立的随机凭据，校验 Host 并拒绝浏览器跨域请求。取消、结束、适配器报错和插件卸载都会关闭监听及连接。
 
 Codex 适配器在 `thread/start` 的 `config` 中传入 `mcp_servers.flowx_runtime`，不写入用户配置。模型可以通过 MCP 的 `tools/list` 发现工具并按需发起 `tools/call`。浏览器通过工具活动看到查询名称。其他提供者也可复用这个 MCP 接口。当前首方适配器为 Codex，ACP 尚未接入。
 
@@ -405,7 +409,9 @@ export function apply(ctx) {
 
 ### 4.1 启动与装配
 
-1. 宿主读配置：数据目录、监听地址、插件目录、启用的插件名字、每插件 config、workflow 目录、访问控制配置等；确保 `<dataDir>/plugins` 存在并把它加入插件发现目录。
+`loadHostConfig(configPath, appDataDir?)` 从配置文件所在目录解析相对路径，`dataDir` 默认为 `data`。分发启动器可传入绝对路径 `appDataDir`，CLI 从 `FLOWX_APP_DATA_DIR` 读取该参数。指定后，只有 `dataDir` 改为相对该目录解析，拒绝绝对路径、家目录展开和向上越界。系统插件、外部插件和工作流目录仍相对配置文件解析。所有持久化服务共用解析后的 `dataDir`。
+
+1. 宿主读配置：数据目录、监听地址、插件目录、启用的插件名字、每插件 config、workflow 目录等；确保 `<dataDir>/plugins` 存在并把它加入插件发现目录。
 2. 扫描插件文件夹的 `plugin.json`，校验 `name` / `version` / `entry` 或 `client`；对启用的宿主插件动态 import 入口，拿到 `apply(ctx, config)` 与 `inject`。`flowx-plugins` 的 config 会带上系统插件目录、外部插件目录、数据目录插件目录、启用名单和本次实际加载的插件名单。
 3. 自写 kernel 依次加载：解析 `inject`；Provider 注册服务，Consumer 的服务就绪后执行 `apply`。系统插件（definitions、nodes、runtime、runStore、server、clientModules 等）与功能插件（节点、触发器、UI）走的是同一套加载过程。
 4. 服务就绪后，`flowx-definitions` 读取工作流目录下的画布文件，校验后登记进 DB，然后发出 `flowx/definitions-changed`；`flowx-client-modules` 扫出各插件的客户端入口，生成浏览器启动清单；需要 definition 的插件（如 `flowx-schedule`）在 apply 时扫描当前定义并订阅 `flowx/definitions-changed`。**所有插件 apply 完成后**，host 才调用 `ctx.workflows.recover()` 扫描非终态 run 并按 §4.6 恢复（节点插件可能排在 `flowx-runtime` 之后，提前恢复会把还打开的步骤误判为 `NODE_NOT_FOUND`）。
@@ -542,7 +548,7 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 
 6. 实时更新用 SSE（`GET /api/events`：`hello` 后每个 run 事件发 `run-event` 摘要；无 Last-Event-ID 回放，重连后拉快照），UI 保留约 2 秒轮询作兜底。刷新页面后重新从 host 读取 workflow/run 快照。
 7. 客户端插件只管展示和把用户操作转成 host API 调用；权限和数据都在 host 的 HTTP 层。没有第二套桌面客户端代码。
-8. 客户端热重载：`flowx-client-modules` 把每个 `client` 入口及其子模块的内容 hash 作为 revision，轮询到变化或热安装 `upsert` 时通过 SSE `modules` 推送完整清单。client kernel 比较 revision，只卸载并重新 import/apply 变化的插件及依赖它的插件（它 `inject` 的服务由 affected 插件提供，或它的视图注册在 affected 插件定义的 slot 中）；无关插件保持运行。旧 context 的 effect 清理会撤销服务、slot、视图、监听和定时器；新的 import URL 带 `flowxReload` 参数避免模块缓存。替换会重置该插件的 React 状态；加载/启动失败在页面右下角显示错误条。任何有 `client` 入口的插件（包括混合插件）都会热重载其浏览器侧；`hotReloadable` / 热安装只对仅含 `client` 入口的插件为 true，host 侧插件不热重载，插件页对含 host 入口的插件显示「需重启」，安装接口返回 `restartRequired:true`。外部示例 `examples/external-plugins/flowx-nav-test` 使用 `registerPage` 和共享 React，验证导航页注册与热重载。
+8. 客户端热重载：`flowx-client-modules` 把每个 `client` 入口及其子模块的内容 hash 作为 revision，轮询到变化或热安装 `upsert` 时通过 SSE `modules` 推送完整清单。client kernel 比较 revision，只卸载并重新 import/apply 变化的插件及依赖它的插件（它 `inject` 的服务由 affected 插件提供，或它的视图注册在 affected 插件定义的 slot 中）；无关插件保持运行。旧 context 的 effect 清理会撤销服务、slot、视图、监听和定时器；新的 import URL 带 `flowxReload` 参数避免模块缓存。替换会重置该插件的 React 状态；加载/启动失败在页面右下角显示错误条。任何有 `client` 入口的插件（包括混合插件）都会热重载其浏览器侧；`hotReloadable` / 热安装只对仅含 `client` 入口的插件为 true，host 侧插件不热重载，插件页对含 host 入口的插件显示「需重启」，安装接口返回 `restartRequired:true`。测试插件 `tests/fixtures/flowx-nav-test` 使用 `registerPage` 和共享 React，验证导航页注册与热重载。
 
 #### 全局外观
 
@@ -561,6 +567,8 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 #### 工作流列表操作
 
 `ui-shell` 在宽屏左栏顶部统一渲染横向导航，下方仅挂载当前页面的侧栏。工作流树随工作台一起移出 DOM，返回时重新挂载原有树和编辑器。列表可在剩余高度内独立滚动。
+
+左栏宽度按标签基准宽度、间距、左右内边距和右边框计算。默认可显示 5 个半标签，最窄可显示 5 个，最大宽度为窗口的一半。拖动右侧分隔线或聚焦后按左右方向键可调整宽度，双击恢复默认值。切换页面时保留宽度，刷新后重置。窄屏下隐藏分隔线。
 
 切换页面时，同一块选中背景移到目标按钮，动画从屏幕上的当前位置开始。View Transitions 只对主内容和当前页侧栏做交叉淡化，导航按钮保持可交互。连续切换时跳过旧过渡，过期回调不会重新挂载页面。不支持 View Transitions 时仅淡入新主内容，开启减少动态效果时直接切换。
 
@@ -628,19 +636,20 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 **桌面：Tauri 壳**
 
 - Tauri 应用把 host 作为 sidecar 一起打包：Node runtime 与 flowx 代码随 App 分发，不要求用户另装 Node。用 Node SEA 或其它编译打包方式属于实现选择。
-- 启动时：选好平台应用数据目录作为 flowx 数据目录 → 在 `127.0.0.1` 的临时端口启动 host → 等 health 就绪 → WebView 打开这个地址。启动令牌的处理见 §5.3。退出 App 时停掉 host。
+- 启动时：选好平台应用数据目录作为 flowx 数据目录 → 在 `127.0.0.1` 的临时端口启动 host → 等 health 就绪 → WebView 打开这个地址。退出 App 时停掉 host。
 - Tauri 只提供窗口和可选的原生能力（托盘、通知）。界面全部是同一份客户端插件；业务全部走同一个 HTTP API/SSE。**没有桌面专用后端或 UI。**
 
 **服务器：网页**
 
-- 用同一个 host 可执行文件作为服务运行，配置数据目录、监听地址（例如 `0.0.0.0:8787`）、插件与 workflow 目录、认证配置。用户用浏览器访问该地址得到网页。
+- 用同一个 host 可执行文件作为服务运行，配置数据目录、监听地址、插件与 workflow 目录。远程访问时，在 host 前部署带身份验证的反向代理，限制对后端端口的直接访问。
 - 不需要消息队列、Redis 或额外服务；单 host 进程 + 数据目录即可。TLS 交给反向代理或选配的 server 插件。同一时间只有一个 host 进程使用数据目录。
 - 没有“服务器版”构建；服务器部署只是启动参数和访问控制不同。
 
 ### 5.3 访问控制与信任边界
 
-- `flowx-server` 默认只监听 `127.0.0.1`，并默认要求访问令牌：host 每次启动生成令牌；用带令牌的地址首次打开后写入 HttpOnly、SameSite=Strict 的 cookie，脚本也可用 `Authorization: Bearer`。打印出来的 URL 里就带令牌。令牌可在 server 插件配置里固定（`token`）。`tokenRequired: false`（或 `trustProxy: true`）关闭内置 token 门：此时有 access check 插件就由它们鉴权，没有就等价于信任前置代理。`ctx.server.addAccessCheck` 是认证插件的挂载点；`flowx-auth` 用这个钩子实现单用户密码登录（§3.4）。`RouteOptions.public` 只给登录、webhook 这类自己校验凭据的端点。第一版只有一个用户身份，不做角色、权限模型或多租户。
-- **只授予可信用户访问权限。** 宿主插件在 host 进程中运行，工作流可以调用 `bash` 等具有本机执行权限的节点。能写数据目录、安装插件或修改工作流的人可以在这台机器上执行代码。API 认证不提供沙箱隔离。
+- `flowx-server` 默认只监听 `127.0.0.1`。`host.url` 和命令行直接返回监听地址。打开页面无需登录，服务不设置登录 cookie。脚本可直接调用 API。
+- 回环地址上的普通路由只接受本机名称或配置的代理主机名。浏览器写请求通过 `Origin` 和 `Sec-Fetch-Site` 检查来源。代理对外的源由 `plugins.flowx-server.publicOrigin` 指定，未配置时沿用 `plugins.flowx-apps.publicOrigin`。来源检查不验证用户身份，未携带这两个请求头的本机程序仍可直接访问。
+- **只授予可信用户访问权限。** 宿主插件在 host 进程中运行，工作流可以调用 `bash` 等具有本机执行权限的节点。能写数据目录、安装插件或修改工作流的人可以在这台机器上执行代码。不要向不可信网络开放 host 端口。
 - 凭据走环境变量或 secret/credential 插件，不写在插件 config 里。监听地址、存储路径、公开 URL、启用的插件清单是 host 配置。
 
 ### 5.4 版本与持久化

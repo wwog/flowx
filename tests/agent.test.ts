@@ -70,6 +70,8 @@ test('Agent routes check the write header, isolate approvals and restore history
   const two = await until(host, chat, s => s.requests[0]?.detail.includes('network'))
   await json(host, path + '/reply', { request: two.requests[0].id, accept: false })
   const three = await until(host, chat, s => s.requests[0]?.questions)
+  assert.equal((await api(host, path + '/reply', { request: three.requests[0].id, accept: true,
+    scope: 'session', answers: { q: 'yes' } })).status, 400)
   await json(host, path + '/reply', { request: three.requests[0].id, accept: true, answers: { q: 'yes' } })
   await until(host, chat, s => s.turns[0].status === 'completed')
   await host.host.stop()
@@ -89,6 +91,78 @@ test('Agent routes check the write header, isolate approvals and restore history
   assert.equal((await json(host, '/archive'))[0].id, chat)
   await json(host, path + '/restore', {})
   assert.equal((await json(host, path)).turns.length, 2)
+})
+
+test('Agent grants only matching approvals in one live chat, across ephemeral Codex threads', async t => {
+  const host = await startExampleHost(options())
+  t.after(() => host.host.stop())
+  const project = (await json(host)).projects[0].id
+  const start = async (text: string, chat?: string, mode = 'ask') =>
+    (await json(host, '/turns', { ...prompt, text, project, chat, mode })).chat
+  const chat = await start('session')
+  const path = '/chats/' + chat
+  const pending = async (id = chat) => (await until(host, id, s => s.requests.length)).requests[0]
+  const finished = () => until(host, chat, s => s.turns.at(-1).status === 'completed')
+  for (const kind of ['command', 'network', 'edit']) {
+    const request = await pending()
+    assert.equal(request.kind, kind)
+    assert.ok(request.sessionHint)
+    assert.equal(request.session, undefined)
+    if (kind === 'command') assert.equal(request.reason, 'Verify output')
+    if (kind === 'network') assert.equal(request.summary, '访问互联网')
+    if (kind === 'edit') assert.match(request.detail, /notes.md\n\+hello/)
+    const answer = { request: request.id, accept: true, scope: 'session' }
+    assert.equal((await api(host, path + '/reply', { ...answer, scope: 'always' })).status, 400)
+    await json(host, path + '/reply', answer)
+  }
+  await finished()
+  await start('session', chat)
+  assert.equal((await finished()).turns.length, 2)
+  for (let i = 0; i < 2; i++) {
+    await start('different', chat)
+    const request = await pending()
+    assert.match(request.detail, /echo different/)
+    await json(host, path + '/reply', { request: request.id, accept: true, scope: 'once' })
+    await finished()
+  }
+  // The same command now has a restricted decision list. The existing grant must not apply.
+  await start('once', chat)
+  const once = await pending()
+  assert.equal(once.sessionHint, undefined)
+  assert.equal((await api(host, path + '/reply', { request: once.id, accept: true, scope: 'session' })).status, 400)
+  await json(host, path + '/reply', { request: once.id, accept: false })
+  await finished()
+  const other = await start('session')
+  assert.equal((await pending(other)).kind, 'command')
+  await start('stream', chat, 'read-only')
+  await finished()
+  await start('session', chat)
+  for (const kind of ['command', 'network', 'edit']) {
+    const request = await pending()
+    assert.equal(request.kind, kind)
+    await json(host, path + '/reply', { request: request.id, accept: true, scope: 'session' })
+  }
+  await finished()
+  await json(host, path + '/edit', { archive: true })
+  await json(host, path + '/restore', {})
+  await start('session', chat)
+  assert.equal((await pending()).kind, 'command')
+})
+
+test('Agent merges command output, preserves parsed actions and separates final answers', async t => {
+  const host = await startExampleHost(options())
+  t.after(() => host.host.stop())
+  const project = (await json(host)).projects[0].id
+  const { chat } = await json(host, '/turns', { ...prompt, text: 'stream', project })
+  const { turns } = await until(host, chat, s => s.turns[0].status === 'completed')
+  const items = turns[0].items
+  assert.deepEqual(items.map((item: { id: string }) => item.id), ['a', 'cmd', 'search', 'final'])
+  assert.deepEqual(items[1].action, { type: 'read', target: 'package.json', path: '/repo/package.json' })
+  assert.equal(items[1].detail, 'first line')
+  assert.equal(items[1].status, 'completed')
+  assert.equal(items[1].exitCode, 0)
+  assert.deepEqual(items[2].action, { type: 'search', target: 'hello' })
+  assert.equal(items[3].phase, 'final_answer')
 })
 
 test('Agent interrupts only the matching turn and handles disconnects, unsafe replies and missing plugins', async t => {
@@ -319,6 +393,10 @@ test('Cross-provider plugin command and scoped MCP access expose only bounded me
   assert.equal(await send('介绍 /创建插件'), '介绍 /创建插件')
   assert.equal(await send('/tmp/foo'), '/tmp/foo')
   const guide = await send('/创建插件 新增导航页')
+  assert.ok(guide.includes(join(host.dataDir, 'plugin-dev')))
+  assert.ok(guide.includes(join(host.dataDir, 'plugins')))
+  assert.doesNotMatch(guide, /packages\/|plugins\/flowx-|\.flowx\//)
+  assert.match(guide, /ctx\.nodes\.register\(\{/)
   assert.match(guide, /plugin.json/)
   assert.match(guide, /shell.registerPage/)
   assert.match(guide, /新增导航页$/)

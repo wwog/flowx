@@ -466,7 +466,9 @@ test('Self-hosted HTTPS origin uses the existing host callback and does not publ
   t.after(() => h.host.stop())
   const list = await (await h.url('/api/apps')).text()
   assert.doesNotMatch(list, /test-SECRET|test-ID/)
-  const response = await h.url('/api/apps/jira/connect', post)
+  const response = await h.url('/api/apps/jira/connect', {
+    ...post, headers: { ...post.headers, origin: publicOrigin },
+  })
   const authorize = new URL((await response.json()).url)
   const path = '/api/apps/jira/callback'
   assert.equal(authorize.searchParams.get('redirect_uri'), publicOrigin + path)

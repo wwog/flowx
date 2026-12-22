@@ -187,6 +187,8 @@ export const css = `
 .ag-request header { display:flex; align-items:center; gap:6px; color:var(--fx-muted); font-size:13px }
 .ag-request strong { font-size:15px; font-weight:550 }
 .ag-reason { white-space:pre-wrap; color:var(--ag-label) }
+.ag-permissions { white-space:pre-wrap; color:var(--ag-label); font-size:13px }
+.ag-permissions button { color:var(--fx-muted); padding:2px 0; gap:2px }
 .ag-request pre { background:var(--fx-panel-2); border-radius:10px; font-size:13px; max-height:none; overflow-wrap:anywhere }
 .ag-request footer { margin:0; padding:8px 16px 16px }
 .ag-request footer > button,.ag-request .ag-primary { padding:6px 14px; border-radius:20px; font-weight:500 }

@@ -34,8 +34,8 @@ function body(req: FlowxRequest) {
 }
 
 export function apply(ctx: Context, raw: unknown) {
-  const { dataDir, configDir } = raw as { dataDir: string; configDir: string }
-  const store = agentStore(dataDir, configDir)
+  const { dataDir, defaultProjectDir } = raw as { dataDir: string; defaultProjectDir?: string }
+  const store = agentStore(dataDir, defaultProjectDir)
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
   const streams = new Set<SseStream>()
   const active = new Map<string, Active>()
@@ -334,7 +334,7 @@ export function apply(ctx: Context, raw: unknown) {
     }
     const execute = async () => {
       controller.signal.throwIfAborted()
-      const prompt = { ...input, text: bindings + expandCommand(input.text) }
+      const prompt = { ...input, text: bindings + expandCommand(input.text, dataDir) }
       const tools = agent.supportsMcp ? runtimeTools(ctx, () => turn.status === 'running' && !controller.signal.aborted) : []
       if (!tools.length) return agent.run(prompt, sink)
       return withRuntimeMcp(tools, controller.signal, mcp => agent.run({ ...prompt, mcp }, sink))

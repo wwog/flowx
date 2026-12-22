@@ -13,12 +13,14 @@ function displayCommand(text) {
   return body
 }
 
-function summary(item, active) {
+function summary(item, active, problem) {
   // Historical snapshots only have text, status and output.
   const { text, action } = item
   const type = action?.type ?? (shell.test(text) ? 'command' : undefined)
   const path = action?.path
   const target = action?.target
+  if (problem && ['read', 'list', 'search', 'command'].includes(type)) return ['terminal', '', displayCommand(text)]
+  if (problem && type === 'edit') return ['new', '编辑 ', text, true]
   switch (type) {
     case 'read': return ['book', active ? '正在读取 ' : '已读取 ', target || path, true]
     case 'list': return ['folder', (active ? '正在列出' : '已列出') + (path ? ' ' + path + ' 中的文件' : '文件')]
@@ -64,13 +66,13 @@ function Panel({ item, command, status }) {
 export function Activity({ item, running }) {
   const [open, toggle] = useState(false)
   const active = running && item.status === 'inProgress'
-  const [glyph, label, target, file] = summary(item, active)
-  const command = ['read', 'list', 'search', 'command'].includes(item.action?.type) || glyph === 'terminal'
-    ? displayCommand(item.text) : null
   const status = active ? '正在运行' : item.status === 'declined' ? '已拒绝'
     : ['stopped', 'interrupted', 'inProgress'].includes(item.status) ? '已停止'
     : item.exitCode ? '退出代码 ' + item.exitCode : item.status === 'failed' ? '失败' : '成功'
   const problem = !active && status !== '成功'
+  const [glyph, label, target, file] = summary(item, active, problem)
+  const command = ['read', 'list', 'search', 'command'].includes(item.action?.type) || glyph === 'terminal'
+    ? displayCommand(item.text) : null
   const detail = command || item.detail
   const row = [
     icon(glyph, 16),
@@ -80,7 +82,7 @@ export function Activity({ item, running }) {
   ]
   const className = 'ag-activity-row' + (active ? ' active' : '')
   return h('div', { className: 'ag-activity' },
-    detail ? button(label + (target || ''), () => toggle(!open), row,
+    detail ? button(label + (target || '') + (problem ? ' · ' + status : ''), () => toggle(!open), row,
       { className, 'aria-expanded': open, title: item.action?.path || command || item.text })
     : h('div', { className, title: item.text }, ...row),
     open && h(Panel, { item, command, status }))

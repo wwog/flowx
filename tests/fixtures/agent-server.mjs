@@ -128,6 +128,20 @@ for await (const line of createInterface({ input: process.stdin })) {
       complete('completed')
     } else if (text === 'approve') {
       send('item/commandExecution/requestApproval', { command: 'echo ok' }, 111)
+    } else if (text === 'session' || text === 'different' || text === 'once') {
+      send('item/commandExecution/requestApproval', {
+        command: text === 'different' ? 'echo different' : 'echo ok', cwd: config.cwd, reason: 'Verify output',
+        availableDecisions: text === 'once' ? ['accept', 'cancel'] : ['accept', 'acceptForSession', 'decline'],
+      }, text === 'session' ? 120 : text === 'different' ? 123 : 124)
+    } else if (text === 'stream') {
+      const cmd = { id: 'cmd', type: 'commandExecution', command: '/bin/zsh -lc "cat package.json"' }
+      send('item/started', { item: { ...cmd, commandActions: [{ type: 'read', name: 'package.json', path: '/repo/package.json' }] } })
+      send('item/commandExecution/outputDelta', { itemId: cmd.id, delta: 'first' })
+      send('item/commandExecution/outputDelta', { itemId: cmd.id, delta: ' line' })
+      send('item/completed', { item: { ...cmd, exitCode: 0, aggregatedOutput: null } })
+      send('item/completed', { item: { ...cmd, id: 'search', command: 'rg hello', commandActions: [{ type: 'search', query: 'hello' }] } })
+      send('item/completed', { item: { id: 'final', type: 'agentMessage', phase: 'final_answer', text: 'done' } })
+      complete('completed')
     } else if (text === 'wait') {
       send('item/started', { item: { id: 'cmd', type: 'commandExecution', command: 'echo' } })
     } else {
@@ -145,6 +159,20 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (id === 113) {
     assert.equal(result.answers.q.answers[0], 'yes')
+    complete('completed')
+  }
+  if (id === 120) {
+    assert.deepEqual(result, { decision: 'acceptForSession' })
+    send('item/permissions/requestApproval', { permissions: { network: { enabled: true } } }, 121)
+  }
+  if (id === 121) {
+    assert.deepEqual(result, { permissions: { network: { enabled: true } }, scope: 'session' })
+    send('item/started', { item: { type: 'fileChange', id: 'edit', changes: [] } })
+    send('item/fileChange/patchUpdated', { itemId: 'edit', changes: [{ path: 'notes.md', diff: '+hello' }] })
+    send('item/fileChange/requestApproval', { itemId: 'edit', grantRoot: config.cwd }, 122)
+  }
+  if (id === 122 || id === 123 || id === 124) {
+    assert.deepEqual(result, { decision: id === 122 ? 'acceptForSession' : id === 123 ? 'accept' : 'cancel' })
     complete('completed')
   }
   if (method === 'turn/interrupt') {

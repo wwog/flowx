@@ -13,7 +13,7 @@
 
 - Node.js ≥26、pnpm（见 `package.json` 的 `packageManager`）。源码直接由 Node 原生 TS 执行，没有编译步骤。
 - 安装依赖：`pnpm install`（`.npmrc` 把 store/cache 放在 `.cache/`）。
-- 运行：`pnpm flowx`（读取仓库根 `flowx.config.json`），打印带 token 的 URL。画布工作流可在 UI 里编辑保存；`flowx-schedule` 会在 definition 变化后重排定时器。
+- 运行：`pnpm flowx`（读取仓库根 `flowx.config.json`），打印可直接访问的 URL。画布工作流可在 UI 里编辑保存；`flowx-schedule` 会在 definition 变化后重排定时器。
 - 测试：`pnpm test`；类型检查：`pnpm typecheck`。改完代码至少跑这两条。
 - 测试用 `node:test`，文件在 `tests/*.test.ts`。运行时会开端口和写临时数据，用 `tests/helpers.ts` 的 `makeTempDir()`，不要留下固定端口占用。
 - 写进 journal 的数据必须是 JSON；`canonicalJson` 是 inputHash 的依据。

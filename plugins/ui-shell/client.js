@@ -1,5 +1,11 @@
 export const inject = ['slots']
 
+const TAB_WIDTH = 49
+const TAB_GAP = 2
+const NAV_PADDING = 8
+const MIN_NAV_WIDTH = 2 * NAV_PADDING + 1 + 5 * TAB_WIDTH + 4 * TAB_GAP
+const DEFAULT_NAV_WIDTH = MIN_NAV_WIDTH + TAB_GAP + TAB_WIDTH / 2
+
 const CSS = `
 :root {
   color-scheme: light dark;
@@ -67,8 +73,15 @@ button { cursor: pointer; }
 :is(.fx-shell-nav *, .fx-settings, .fx-settings *)::-webkit-scrollbar { width: 6px; height: 6px; }
 :is(.fx-shell-nav *, .fx-settings, .fx-settings *)::-webkit-scrollbar-thumb { background: var(--fx-scroll); border: 0; }
 .fx-shell-nav {
-  width: 249px; flex: 0 0 249px; min-height: 0; display: flex; flex-direction: column;
-  gap: 8px; padding: 16px 8px 0; background: var(--fx-paper); border-right: 1px solid var(--fx-border);
+  position: relative; width: var(--fx-nav-width); flex: none; min-height: 0; display: flex; flex-direction: column;
+  gap: 8px; padding: 16px ${NAV_PADDING}px 0; background: var(--fx-paper); border-right: 1px solid var(--fx-border);
+}
+.fx-nav-resizer {
+  position: absolute; inset: 0 -5px 0 auto; width: 9px; z-index: 40;
+  cursor: col-resize; touch-action: none; user-select: none;
+}
+.fx-nav-resizer:is(:hover, :focus-visible, .dragging)::after {
+  content: ''; position: absolute; inset: 0 3px; background: var(--fx-focus);
 }
 .fx-brand-row { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 4px; }
 .fx-theme-picker {
@@ -126,11 +139,11 @@ button { cursor: pointer; }
 }
 .fx-nav-brand { font-size: 18px; font-weight: 650; letter-spacing: -.5px; line-height: 24px; }
 .fx-nav-list {
-  display: flex; flex: none; overflow-x: auto; gap: 2px; padding-bottom: 8px; isolation: isolate;
+  display: flex; flex: none; overflow-x: auto; gap: ${TAB_GAP}px; padding-bottom: 8px; isolation: isolate;
   border-bottom: 1px solid var(--fx-border);
 }
 .fx-nav-item, .fx-nav-toggle {
-  display: flex; align-items: center; justify-content: center; flex: 1 0 49px;
+  display: flex; align-items: center; justify-content: center; flex: 1 0 ${TAB_WIDTH}px;
   flex-direction: column; gap: 2px; padding: 6px 3px; border: 0; border-radius: 9px;
   font-size: 11px; font-weight: 500; background: transparent;
 }
@@ -141,6 +154,8 @@ button { cursor: pointer; }
 }
 .fx-nav-item-icon { display: grid; place-items: center; height: 19px; font-size: 15px; }
 .fx-nav-item-label { white-space: nowrap; }
+.fx-shell-nav .fx-nav-item { min-width: 0; padding-inline: 2px; }
+.fx-shell-nav .fx-nav-item-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .fx-nav-item:is(.active, :hover) { color: var(--fx-ink); }
 .fx-nav-item:not(.active):hover { background: var(--fx-hover); }
 .fx-nav-toggle:is(:hover, [aria-expanded="true"]) {
@@ -847,8 +862,9 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
 @media (max-width: 760px) {
   #flowx-root { height: 100dvh; }
   .fx-shell { flex-direction: column; }
+  .fx-nav-resizer { display: none; }
   .fx-shell-nav {
-    position: relative; flex-flow: row; flex: none; align-items: center; justify-content: space-between; width: 100%;
+    flex-flow: row; align-items: center; justify-content: space-between; width: 100%;
     padding: 6px 8px; border: 0; border-bottom: 1px solid var(--fx-border);
   }
   .fx-brand-row { padding: 0; gap: 3px; }
@@ -1008,6 +1024,67 @@ function themePicker() {
   }
 }
 
+function installNavResizer(nav, compact) {
+  const handle = el('div', 'fx-nav-resizer')
+  handle.tabIndex = 0
+  handle.title = '拖动调整左栏宽度，双击恢复默认宽度'
+  handle.setAttribute('role', 'separator')
+  handle.setAttribute('aria-label', '左栏宽度')
+  handle.setAttribute('aria-orientation', 'vertical')
+  handle.setAttribute('aria-valuemin', MIN_NAV_WIDTH)
+  nav.append(handle)
+
+  let preferredWidth = DEFAULT_NAV_WIDTH
+  let drag
+  const maxWidth = () => Math.max(MIN_NAV_WIDTH, Math.floor(window.innerWidth / 2))
+  const width = () => Math.min(preferredWidth, maxWidth())
+  function render() {
+    nav.style.setProperty('--fx-nav-width', width() + 'px')
+    handle.setAttribute('aria-valuemax', maxWidth())
+    handle.setAttribute('aria-valuenow', width())
+  }
+  function resize(value) {
+    preferredWidth = Math.max(MIN_NAV_WIDTH, Math.min(value, maxWidth()))
+    render()
+  }
+  function stopDrag() {
+    if (!drag) return
+    if (handle.hasPointerCapture(drag.id)) handle.releasePointerCapture(drag.id)
+    drag = undefined
+    handle.classList.remove('dragging')
+  }
+  handle.onpointerdown = event => {
+    if (compact?.matches || event.button !== 0 || drag) return
+    event.preventDefault()
+    handle.setPointerCapture(event.pointerId)
+    drag = { id: event.pointerId, x: event.clientX, width: width() }
+    handle.classList.add('dragging')
+  }
+  handle.onpointermove = event => {
+    if (drag?.id === event.pointerId) resize(drag.width + event.clientX - drag.x)
+  }
+  handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = event => {
+    if (drag?.id === event.pointerId) stopDrag()
+  }
+  handle.ondblclick = () => resize(DEFAULT_NAV_WIDTH)
+  handle.onkeydown = event => {
+    if (event.key === 'ArrowLeft') resize(width() - 10)
+    else if (event.key === 'ArrowRight') resize(width() + 10)
+    else if (event.key === 'Home') resize(MIN_NAV_WIDTH)
+    else if (event.key === 'End') resize(maxWidth())
+    else return
+    event.preventDefault()
+  }
+  render()
+  window.addEventListener('resize', render)
+  compact?.addEventListener('change', stopDrag)
+  return () => {
+    stopDrag()
+    window.removeEventListener('resize', render)
+    compact?.removeEventListener('change', stopDrag)
+  }
+}
+
 let activeView = 'main'
 const PAGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
@@ -1074,6 +1151,7 @@ export function apply(ctx) {
       toggle.focus()
     })
     const compact = window.matchMedia?.('(max-width: 760px)')
+    const disposeResizer = installNavResizer(nav, compact)
     const layoutNav = () => {
       closeSidebar()
       if (compact?.matches) shell.append(navList)
@@ -1247,6 +1325,7 @@ export function apply(ctx) {
       stopPageTransition()
       slide?.cancel()
       theme.dispose()
+      disposeResizer()
       compact?.removeEventListener('change', layoutNav)
       off()
       root.replaceChildren()

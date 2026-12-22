@@ -63,6 +63,8 @@ export interface Approval {
   questions?: Question[]
   kind?: 'command' | 'network' | 'edit' | 'permissions'
   reason?: string
+  /** Readable representation of detail. The original remains available for inspection. */
+  summary?: string
   once?: boolean
   /** Only the hint is sent to clients. The provider defines the exact reusable grant. */
   session?: { key: string; hint: string }

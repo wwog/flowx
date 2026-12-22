@@ -116,6 +116,58 @@ test('navigation moves one highlight, skips stale page updates and respects redu
   main.click()
 })
 
+test('desktop navigation fits 5½ tabs by default and keeps at least five when resized', async t => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const compact = Object.assign(new window.EventTarget(), { matches: false })
+  Object.assign(window, { matchMedia: () => compact, innerWidth: 1200 })
+  const kernel = await boot({
+    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
+  })
+  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restoreDom() })
+  const nav = document.querySelector<HTMLElement>('.fx-shell-nav')!
+  const handle = nav.querySelector<HTMLElement>('[role="separator"]')!
+  const width = () => parseFloat(nav.style.getPropertyValue('--fx-nav-width'))
+  const tab = window.getComputedStyle(nav.querySelector('.fx-nav-item')!)
+  const gap = parseFloat(window.getComputedStyle(nav.querySelector('.fx-nav-list')!).gap)
+  const navStyle = window.getComputedStyle(nav)
+  const padding = parseFloat(navStyle.paddingLeft) + parseFloat(navStyle.paddingRight)
+  const five = padding + 1 + 5 * parseFloat(tab.flexBasis) + 4 * gap
+  const initial = five + gap + parseFloat(tab.flexBasis) / 2
+  assert.equal(width(), initial)
+  assert.equal(handle.getAttribute('aria-valuemin'), String(five))
+
+  let captured: number | undefined
+  handle.setPointerCapture = id => { captured = id }
+  handle.hasPointerCapture = id => captured === id
+  handle.releasePointerCapture = () => { captured = undefined }
+  const pointer = (type: string, clientX: number, pointerId = 1) =>
+    handle.dispatchEvent(new window.PointerEvent(type, { pointerId, clientX }))
+  pointer('pointerdown', 295)
+  pointer('pointermove', 345, 2)
+  assert.equal(width(), initial)
+  pointer('pointermove', 345)
+  assert.equal(width(), initial + 50)
+  pointer('pointermove', 10)
+  assert.equal(width(), five)
+  pointer('pointerup', 10)
+  pointer('pointermove', 500)
+  assert.equal(width(), five)
+  handle.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight' }))
+  assert.equal(width(), five + 10)
+  pointer('pointerdown', 280)
+  pointer('pointermove', 1100)
+  assert.equal(width(), 600)
+  compact.matches = true
+  compact.dispatchEvent(new window.Event('change'))
+  assert.equal(captured, undefined)
+  compact.matches = false
+  compact.dispatchEvent(new window.Event('change'))
+  pointer('pointermove', 300)
+  assert.equal(width(), 600)
+  handle.dispatchEvent(new window.MouseEvent('dblclick'))
+  assert.equal(width(), initial)
+})
+
 test('theme waves originate at the icon, honor reduced motion, and cannot undo newer choices', async t => {
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const root = document.documentElement

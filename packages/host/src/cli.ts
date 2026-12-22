@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { startHost } from './index.ts'
+import { loadHostConfig, startHost } from './index.ts'
 
 const USAGE = `flowx — workflows, nodes and a journal in one host
 
@@ -11,7 +11,8 @@ Options:
   -v, --version    show the version
 
 The config path defaults to ./flowx.config.json.  Paths inside the config are
-resolved relative to the config file.
+resolved relative to the config file. Set FLOWX_APP_DATA_DIR to an absolute
+application data directory to resolve dataDir (default: data) under it.
 `
 
 function fail(message: string): never {
@@ -33,7 +34,7 @@ if (args.length > 1) fail(USAGE)
 
 let host
 try {
-  host = await startHost(args[0])
+  host = await startHost(loadHostConfig(args[0], process.env.FLOWX_APP_DATA_DIR))
 } catch (error) {
   if (
     error instanceof Error &&
