@@ -1,0 +1,169 @@
+import { createElement as h, useEffect, useRef, useState } from 'react'
+import { api, button, icon } from './ui.js'
+
+export function Sidebar({ data, project, chatId, select, open, drawer, setDrawer }) {
+  const [search, filter] = useState(null)
+  const [fold, collapse] = useState({})
+  const [more, expand] = useState({})
+  const matches = text => !search || text.toLowerCase().includes(search.trim().toLowerCase())
+  const row = chat => h('div', { key: chat.id, className: 'ag-row ag-chat' + (chatId === chat.id ? ' selected' : '') },
+    button(chat.title, () => select(chat.project, chat), h('span', null, chat.title), { className: 'ag-label' }),
+    chat.running ? h('i', { className: chat.waiting ? 'ag-wait' : 'ag-spin', title: chat.waiting ? '等待确认' : '进行中' })
+      : button('管理对话', () => open({ type: 'chat', chat }), icon('more'), { className: 'ag-hover' }))
+  const recent = data.chats.filter(c => matches(c.title))
+  return h('aside', { className: 'ag-side' + (drawer ? ' visible' : '') },
+    h('div', { className: 'ag-tools' },
+      button('新聊天', () => project ? select(project.id) : open({ type: 'add' }), [icon('new'), '新聊天']),
+      button('搜索对话', () => filter(search === null ? '' : null), icon('search')),
+      drawer && button('关闭侧栏', () => setDrawer(false), icon('close'))),
+    search !== null && h('input', { autoFocus: true, type: 'search', value: search, placeholder: '搜索项目或聊天',
+      onChange: e => filter(e.target.value), onKeyDown: e => { if (e.key === 'Escape') filter(null) } }),
+    h('div', { className: 'ag-tree' },
+      h('div', { className: 'ag-section' }, '项目', button('添加项目', () => open({ type: 'add' }), icon('plus'))),
+      data.projects.map(p => {
+        const current = project?.id === p.id
+        const chats = data.chats.filter(c => c.project === p.id && (matches(p.name) || matches(c.title)))
+        if (!matches(p.name) && !chats.length) return null
+        const expanded = search || !(fold[p.id] ?? !current)
+        return h('div', { key: p.id, className: 'ag-group' },
+          h('div', { className: 'ag-row' + (current && !chatId ? ' selected' : '') },
+            button(p.cwd, () => {
+              collapse({ ...fold, [p.id]: current && !chatId ? expanded : false })
+              if (!current || chatId) select(p.id)
+            }, [icon(expanded ? 'open' : 'folder'), h('span', null, p.name)], { className: 'ag-label', 'aria-expanded': !!expanded }),
+            button('项目设置', () => open({ type: 'project', project: p }), icon('more'), { className: 'ag-hover' }),
+            button('在 ' + p.name + ' 新建聊天', () => { collapse({ ...fold, [p.id]: false }); select(p.id) },
+              icon('new', 15), { className: 'ag-hover' })),
+          expanded && h('div', { className: 'ag-nested' },
+            chats.slice(0, more[p.id] || search ? undefined : 5).map(row),
+            !search && chats.length > 5 && button(more[p.id] ? '收起' : '展开显示',
+              () => expand({ ...more, [p.id]: !more[p.id] }), undefined, { className: 'ag-more' })))
+      }),
+      !!recent.length && h('div', { className: 'ag-section' }, '最近'),
+      recent.slice(0, search ? undefined : 20).map(row),
+      search !== null && button('已归档对话', () => open({ type: 'archive' }))))
+}
+
+function Binding({ source, project, update, connect }) {
+  const [rows, setRows] = useState([])
+  const [loading, load] = useState(true)
+  const [error, fail] = useState('')
+  const [busy, wait] = useState(false)
+  const binding = project.bindings[source.id]
+  const [key, setKey] = useState(binding?.key || '')
+  const [site, setSite] = useState(binding?.site || '')
+  useEffect(() => {
+    let live = true
+    api('/sources/' + source.id).then(items => { if (live) setRows(items) })
+      .catch(e => { if (live) fail(e.message) }).finally(() => { if (live) load(false) })
+    return () => { live = false }
+  }, [source.id])
+  async function save(value) {
+    wait(true)
+    fail('')
+    try {
+      const result = await api('/projects/' + project.id + '/binding', { app: source.id, key: value, site })
+      update(result)
+      setKey(result.bindings[source.id]?.key ?? '')
+      setSite(result.bindings[source.id]?.site ?? '')
+    } catch (e) { fail(e.message) }
+    finally { wait(false) }
+  }
+  return h('form', { onSubmit: e => { e.preventDefault(); save(key) } },
+    h('div', { className: 'ag-line' }, h('strong', null, source.name),
+      binding && h('span', null, binding.name + ' · ' + binding.key),
+      binding && button('解除绑定', () => save(null), undefined, { disabled: busy })),
+    !!rows.length && h('select', { 'aria-label': source.name + ' 项目', value: rows.findIndex(x => x.key === key && x.site === site),
+      onChange: e => {
+        const item = rows[Number(e.target.value)]
+        setKey(item?.key ?? '')
+        setSite(item?.site ?? '')
+      } }, h('option', { value: -1 }, '选择项目或在下方填写'),
+      rows.map((r, i) => h('option', { key: i, value: i }, r.name + ' · ' + r.key + (r.site ? ' · ' + r.site : '')))),
+    h('div', { className: 'ag-line' },
+      h('input', { required: true, value: key, 'aria-label': source.name + ' 项目编号',
+        placeholder: loading ? '正在加载项目…' : source.id === 'tapd' ? 'TAPD 项目 ID' : '项目键，如 FLOW',
+        onChange: e => setKey(e.target.value) }),
+      h('button', { className: 'ag-primary', disabled: busy || !key.trim() }, busy ? '验证中…' : '验证并绑定')),
+    error && h('div', { className: 'ag-error' }, error, connect && button('前往 Apps', connect)))
+}
+
+export function Dialog({ dialog, close, data, update, select, shell, insert }) {
+  const ref = useRef(null)
+  const { type, chat } = dialog
+  const [project, setProject] = useState(dialog.project)
+  const [value, set] = useState(chat?.title ?? '')
+  const [error, fail] = useState('')
+  const [busy, wait] = useState(false)
+  const bindings = Object.keys(project?.bindings ?? {})
+  const [source, setSource] = useState(bindings[0])
+  const [archive, setArchive] = useState(null)
+  useEffect(() => {
+    if (type === 'archive') api('/archive').then(setArchive).catch(e => fail(e.message))
+  }, [type])
+  async function restore(entry) {
+    wait(true)
+    try {
+      await api('/chats/' + entry.id + '/restore', {})
+      await update()
+      select(entry.project, entry)
+      close()
+    } catch (e) { fail(e.message) }
+    finally { wait(false) }
+  }
+  useEffect(() => {
+    const el = ref.current
+    el.showModal()
+    return () => el.close()
+  }, [])
+  const labels = {
+    add: ['添加项目', '项目目录绝对路径', '添加'],
+    project: ['项目设置'], chat: ['管理对话', '对话标题', '保存'], archive: ['已归档对话'],
+    issue: ['引用工作项', source === 'tapd' ? '缺陷 ID' : '工作项键，如 FLOW-123', '插入输入框'],
+  }[type]
+  async function submit(remove) {
+    wait(true)
+    fail('')
+    try {
+      if (type === 'issue') {
+        const issue = await api('/projects/' + project.id + '/issue', { app: source, id: value })
+        insert('[' + source + ' ' + issue.id + '] ' + issue.title + '\n' + issue.description + '\n')
+      } else if (type === 'add') {
+        const { id } = await api('/projects', { cwd: value })
+        await update()
+        select(id)
+      } else if (type === 'chat') {
+        await api('/chats/' + chat.id + '/edit', { archive: remove, title: value })
+        await update()
+      } else {
+        await api('/projects/' + project.id + '/hide', {})
+        await update()
+      }
+      close()
+    } catch (e) { fail(e.message) }
+    finally { wait(false) }
+  }
+  return h('dialog', { className: 'ag-dialog', ref, onCancel: close },
+    h('header', null, labels[0], button('关闭', close, icon('close'))),
+    type === 'archive' ? h('div', null,
+      archive?.length === 0 && h('p', null, '暂无已归档对话'),
+      archive?.map(entry => h('div', { key: entry.id, className: 'ag-line' }, h('span', null, entry.title),
+        button('恢复', () => restore(entry), undefined, { disabled: busy }))))
+    : type === 'project' ? h('div', null, h('p', null, project.cwd),
+      data.sources.map(s => h(Binding, { key: s.id, source: s, project,
+        connect: shell.pages().includes('apps') ? () => shell.navigate('apps') : null,
+        update: p => { setProject(p); update() },
+      })),
+      !data.sources.length && h('p', null, '启用 Apps 和项目连接插件后即可绑定。'),
+      h('footer', null, button('从列表移除', () => submit(true), undefined, { className: 'ag-danger', disabled: busy }),
+        button('完成', close, undefined, { className: 'ag-primary' })))
+    : h('form', { onSubmit: e => { e.preventDefault(); submit(false) } },
+      type === 'issue' && h('select', { value: source, onChange: e => setSource(e.target.value) },
+        bindings.map(id => h('option', { key: id, value: id }, id + ' · ' + project.bindings[id].key))),
+      h('label', null, labels[1], h('input', { autoFocus: true, required: true, value, onChange: e => set(e.target.value),
+        placeholder: type === 'add' ? '/Users/me/projects/my-app' : labels[1] })),
+      type === 'add' && h('small', null, '使用运行 flowx 的计算机上的目录。Agent 将在这里工作。'),
+      h('footer', null, chat && button('归档对话', () => submit(true), undefined, { className: 'ag-danger', disabled: busy }),
+        h('button', { className: 'ag-primary', disabled: busy || !value.trim() }, busy ? '处理中…' : labels[2]))),
+    error && h('div', { className: 'ag-error' }, error))
+}

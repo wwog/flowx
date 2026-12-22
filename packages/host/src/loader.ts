@@ -184,6 +184,8 @@ export function resolvePluginConfig(
         workflowDir: resolve(host.configDir, workflowDir),
       }
     }
+    case 'flowx-agent':
+      return { ...base, dataDir: host.dataDir, configDir: host.configDir }
     case 'flowx-apps':
     case 'flowx-run-store-sqlite':
       return { ...base, dataDir: host.dataDir }

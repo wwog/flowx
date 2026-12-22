@@ -1,0 +1,137 @@
+import type { Context } from '@flowx/kernel'
+import type { Model, Prompt, TurnSink } from '@flowx/agent'
+import { connect, type Connection, type Event, type Payload } from './rpc.ts'
+import { reverse, transcript } from './events.ts'
+
+export const inject = ['agents']
+
+async function models(rpc: Connection) {
+  await rpc.ready
+  const [account, page] = await Promise.all([rpc.call('account/read'), rpc.call('model/list')])
+  if (account.requiresOpenaiAuth && !account.account) throw new Error('请在 host 上运行 codex login 后重试')
+  return page.data.filter((m: Payload) => !m.hidden).map((m: Payload): Model => ({
+    id: m.model, name: m.displayName || m.model, default: m.isDefault,
+    efforts: m.supportedReasoningEfforts.map((e: Payload) => e.reasoningEffort),
+    defaultEffort: m.defaultReasoningEffort, images: m.inputModalities?.includes('image') ?? true,
+  }))
+}
+
+async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
+  const { signal } = sink
+  const done = Promise.withResolvers<Payload>()
+  const approvals = new Map<string | number, AbortController>()
+  const record = transcript(sink)
+  let threadId: string | undefined
+  let turnId: string | undefined
+  let timeout: NodeJS.Timeout | undefined
+  function stop() {
+    clearTimeout(timeout)
+    if (!threadId) return rpc.close()
+    timeout = setTimeout(() => rpc.close(), 5000)
+    if (turnId) {
+      void rpc.call('turn/interrupt', { threadId, turnId }).catch(() => rpc.close())
+    }
+  }
+  const queued: Event[] = []
+  function receive(event: Event) {
+    const { id, method, params: p } = event
+    if (!threadId || p?.threadId !== threadId) {
+      if (id != null) rpc.unsupported(id)
+      return
+    }
+    if (!turnId) {
+      queued.push(event)
+      return
+    }
+    if (p.turnId != null && p.turnId !== turnId) {
+      if (id != null) rpc.unsupported(id)
+      return
+    }
+    if (id != null) {
+      const controller = new AbortController()
+      approvals.set(id, controller)
+      void reverse(event, sink, controller.signal).then(result => {
+        if (controller.signal.aborted) return
+        approvals.delete(id)
+        if (result) rpc.write({ id, result })
+        else rpc.unsupported(id)
+      }).catch(() => rpc.close(new Error('Codex 请求格式异常')))
+    } else if (method === 'serverRequest/resolved') {
+      approvals.get(p.requestId)?.abort()
+      approvals.delete(p.requestId)
+    } else if (method === 'turn/completed' && p.turn.id === turnId) {
+      done.resolve(p.turn)
+    } else record(event)
+  }
+  rpc.listen(receive)
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    await rpc.ready
+    signal.throwIfAborted()
+    const readOnly = input.mode === 'read-only'
+    const reviewer = input.mode === 'auto' ? 'auto_review' : 'user'
+    const config = {
+      cwd: input.cwd, model: input.model, approvalPolicy: 'on-request', approvalsReviewer: reviewer,
+      sandbox: readOnly ? 'read-only' : 'workspace-write',
+    }
+    const result = input.session
+      ? await rpc.call('thread/resume', { ...config, threadId: input.session, excludeTurns: true })
+      : await rpc.call('thread/start', { ...config, allowProviderModelFallback: false })
+    threadId = result.thread.id
+    if (!threadId || (input.session && input.session !== threadId) || result.cwd !== input.cwd ||
+        (input.model && result.model !== input.model) || result.approvalPolicy !== 'on-request' ||
+        result.sandbox?.type !== (readOnly ? 'readOnly' : 'workspaceWrite') ||
+        (result.approvalsReviewer ?? 'user') !== reviewer) {
+      throw new Error('Codex 返回的会话、工作目录、模型或权限不匹配，已停止发送')
+    }
+    signal.throwIfAborted()
+    const { turn } = await rpc.call('turn/start', {
+      threadId, model: input.model, effort: input.effort,
+      input: [{ type: 'text', text: input.text, text_elements: [] }, ...input.images.map(url => ({ type: 'image', url }))],
+    })
+    turnId = turn.id
+    if (!turnId) throw new Error('Codex 未返回轮次 ID')
+    sink.session(threadId)
+    if (signal.aborted) stop()
+    for (const event of queued) receive(event)
+    queued.length = 0
+    const end = await Promise.race([done.promise, rpc.ended])
+    if (end instanceof Error) throw end
+    for (const item of end.items ?? []) record({ method: 'item/completed', params: { item } })
+    if (end.status !== 'completed') throw new Error(String(end.error?.message || 'Codex 已中断').slice(0, 1600))
+  } finally {
+    clearTimeout(timeout)
+    for (const request of approvals.values()) request.abort()
+    signal.removeEventListener('abort', stop)
+  }
+}
+
+export function apply(ctx: Context, raw: unknown) {
+  const { binary } = raw as { binary?: string }
+  const open = new Set<Connection>()
+  function create() {
+    const rpc = connect(binary)
+    open.add(rpc)
+    void rpc.ended.then(() => open.delete(rpc))
+    return rpc
+  }
+  ctx.effect(() => () => { for (const rpc of open) rpc.close() })
+  ctx.agents.register({
+    id: 'codex', name: 'Codex',
+    modes: [
+      { id: 'ask', name: '由我批准' },
+      { id: 'auto', name: '帮我批准' },
+      { id: 'read-only', name: '只读' },
+    ],
+    async models() {
+      const rpc = create()
+      try { return await models(rpc) } finally { rpc.close() }
+    },
+    async run(input, sink) {
+      // One stdio peer per turn isolates cancellation and reverse requests.
+      // The durable Codex thread carries context across turns and host restarts.
+      const rpc = create()
+      try { await run(rpc, input, sink) } finally { rpc.close() }
+    },
+  })
+}

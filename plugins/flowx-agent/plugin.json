@@ -1,0 +1,7 @@
+{
+  "name": "flowx-agent",
+  "version": "0.1.0",
+  "description": "Agent 项目、对话和服务注册",
+  "entry": "./src/index.ts",
+  "client": "./client.js"
+}

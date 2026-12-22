@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { startExampleHost, type TestHost } from './host-helpers.ts'
 import { makeTempDir, sleep, writeConfirmation, writeSteps } from './helpers.ts'
+// @ts-expect-error -- plain browser JS
+import { boot } from '../packages/client-kernel/src/kernel.js'
 
 // The browser workbench is a plain JS module and intentionally has no d.ts.
 // @ts-expect-error -- JS client plugin without declarations
@@ -116,6 +118,39 @@ function mountWorkbench(t: TestContext, host: TestHost) {
   }
   return { domWindow, workbench, root, row, more, choose }
 }
+
+test('the workflow tree stays open and usable on other navigation pages', async (t) => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const workflows = ['first', 'second'].map(id => ({ id, graph: { nodes: [], edges: [] } }))
+  t.mock.method(globalThis, 'fetch', async (url: string) =>
+    Response.json(url === '/api/workflows' ? { workflows } : {}))
+  const plugins = ['ui-shell', 'ui-workbench'].map(name => ({
+    name, url: new URL(`../plugins/${name}/client.js`, import.meta.url).href,
+  }))
+  const kernel = await boot({ plugins })
+  t.after(() => {
+    for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
+    restoreDom()
+  })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const row = await waitFor(() => find('[data-workflow-id="second"]'), 'workflow tree')
+  const tree = find('.fx-workflow-tree')
+  assert.equal(window.getComputedStyle(tree).overflowY, 'auto')
+  assert.equal(window.getComputedStyle(tree.parentElement!).maxHeight, `${window.innerHeight / 2}px`)
+  find('[data-nav="plugins"]').click()
+  assert.ok(find('[data-nav="plugins"].active'))
+  assert.ok(row.isConnected)
+  assert.equal(tree.parentElement!.hidden, false)
+  assert.equal(find('[data-nav="main"]').getAttribute('aria-expanded'), 'true')
+  find('.fx-nav-chevron').click()
+  assert.equal(tree.parentElement!.hidden, true)
+  assert.ok(find('[data-nav="plugins"].active'))
+  find('.fx-nav-chevron').click()
+  row.click()
+  assert.ok(find('[data-nav="main"].active'))
+  assert.ok(find('.fx-shell-main .fx-editor'))
+  assert.ok(find('[data-workflow-id="second"][aria-current]'))
+})
 
 test('history dialog pages and filters the selected workflow independently of the recent list', async (t) => {
   const workflowDir = makeTempDir('ui-run-picker-')

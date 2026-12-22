@@ -217,6 +217,30 @@ importers:
         specifier: ^7.1.2
         version: 7.1.2
 
+  packages/agent:
+    dependencies:
+      '@flowx/apps':
+        specifier: workspace:*
+        version: link:../apps
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/server':
+        specifier: workspace:*
+        version: link:../server
+      '@flowx/sqlite':
+        specifier: workspace:*
+        version: link:../sqlite
+
+  packages/agent-codex:
+    dependencies:
+      '@flowx/agent':
+        specifier: workspace:*
+        version: link:../agent
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
   packages/api:
     dependencies:
       '@flowx/kernel':
@@ -423,6 +447,18 @@ importers:
       '@flowx/sdk':
         specifier: workspace:*
         version: link:../sdk
+
+  plugins/flowx-agent:
+    dependencies:
+      '@flowx/agent':
+        specifier: workspace:*
+        version: link:../../packages/agent
+
+  plugins/flowx-agent-codex:
+    dependencies:
+      '@flowx/agent-codex':
+        specifier: workspace:*
+        version: link:../../packages/agent-codex
 
   plugins/flowx-api:
     dependencies:

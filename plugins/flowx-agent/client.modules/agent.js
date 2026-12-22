@@ -1,0 +1,168 @@
+import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { api, button, icon, Menu } from './ui.js'
+import { Sidebar, Dialog } from './projects.js'
+import { Messages, Request } from './messages.js'
+import { Composer } from './composer.js'
+
+const empty = { projects: [], providers: [], chats: [], sources: [] }
+
+function merge(history, change) {
+  if (!change || history?.id !== change.turn.chat || !history.turns.some(t => t.id === change.turn.id)) return history
+  return { ...history, requests: change.requests,
+    turns: history.turns.map(t => t.id === change.turn.id ? { ...t, ...change.turn } : t) }
+}
+
+export function Agent({ sidebar, shell, state, css }) {
+  const [data, setData] = useState(empty)
+  const [selection, setSelection] = useState(state.selection || {})
+  const [models, setModels] = useState([])
+  const [modelError, setModelError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const [history, setHistory] = useState(null)
+  const [dialog, open] = useState(null)
+  const [drawer, setDrawer] = useState(false)
+  const [busy, wait] = useState(false)
+  const [error, fail] = useState('')
+  const [offline, disconnect] = useState(false)
+  const [, edit] = useState(0)
+  const input = useRef(null)
+  const version = useRef(0)
+  const chat = data.chats.find(c => c.id === selection.chat)
+  const project = data.projects.find(p => p.id === (chat?.project || selection.project)) ?? data.projects[0]
+  const provider = chat ? data.providers.find(p => p.id === chat.provider) :
+    data.providers.find(p => p.id === selection.provider) ?? data.providers[0]
+  const key = chat?.id || project?.id
+  const draft = state.drafts.get(key) ?? chat ?? {}
+  const turns = chat && history?.id === chat.id ? history.turns : []
+  const running = turns.at(-1)?.status === 'running'
+  const pending = running ? history.requests[0] : null
+
+  function change(fields) {
+    state.drafts.set(key, { ...(state.drafts.get(key) ?? chat), ...fields })
+    edit(n => n + 1)
+  }
+  function select(id, entry, agent = provider?.id) {
+    state.selection = { project: id, chat: entry?.id, provider: entry?.provider || agent }
+    setSelection(state.selection)
+    fail('')
+    setDrawer(false)
+    input.current?.focus()
+  }
+  async function refresh() {
+    const rev = ++version.current
+    try {
+      const result = await api()
+      if (rev === version.current) setData(result)
+    } catch (e) { fail(e.message) }
+  }
+
+  useEffect(() => {
+    let live = true
+    let generation = 0
+    let latest
+    const id = chat?.id
+    async function snapshot() {
+      if (!id) return
+      const rev = ++generation
+      try {
+        const result = await api('/chats/' + id)
+        if (live && rev === generation) setHistory(merge({ ...result, id }, latest))
+      } catch (e) { if (live) fail(e.message) }
+    }
+    function sync() {
+      latest = null
+      refresh()
+      snapshot()
+    }
+    sync()
+    let fallback
+    const events = window.EventSource ? new window.EventSource('/api/agent/events') : null
+    if (events) {
+      events.addEventListener('hello', () => {
+        clearInterval(fallback)
+        fallback = null
+        disconnect(false)
+        sync()
+      })
+      events.onerror = () => {
+        disconnect(true)
+        fallback ??= setInterval(sync, 2500)
+      }
+      events.addEventListener('refresh', e => {
+        refresh()
+        if (id && JSON.parse(e.data).started === id) {
+          latest = null
+          snapshot()
+        }
+      })
+      events.addEventListener('turn', e => {
+        const change = JSON.parse(e.data)
+        if (!live || id !== change.turn.chat) return
+        // A stream update may arrive while the initial history is still downloading.
+        latest = change
+        setHistory(old => merge(old, change))
+      })
+    } else fallback = setInterval(sync, 2500)
+    return () => {
+      live = false
+      clearInterval(fallback)
+      events?.close()
+    }
+  }, [chat?.id])
+  useEffect(() => {
+    let live = true
+    setModels([])
+    setModelError('')
+    if (provider) api('/models/' + provider.id).then(result => {
+      if (!live) return
+      setModels(result)
+      if (!result.length) setModelError('没有可用模型')
+    }).catch(e => { if (live) setModelError(e.message) })
+    return () => { live = false }
+  }, [provider?.id, retry])
+
+  async function submit(payload) {
+    const initial = state.selection
+    wait(true)
+    fail('')
+    try {
+      const result = await api('/turns', { ...payload, project: project.id, chat: chat?.id, provider: provider.id })
+      if (state.drafts.get(key) === draft) state.drafts.delete(key)
+      await refresh()
+      if (state.selection === initial) select(project.id, { id: result.chat, provider: provider.id })
+    } catch (e) { fail(e.message) }
+    finally { wait(false) }
+  }
+
+  const settings = () => open({ type: 'project', project })
+  const newChat = () => project ? select(project.id) : open({ type: 'add' })
+  const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
+  return h('div', { className: 'ag-main' },
+    h('style', null, css),
+    createPortal(h(Sidebar, { data, project, chatId: chat?.id, select, open, drawer, setDrawer }), sidebar),
+    drawer && h('div', { className: 'ag-backdrop', onClick: () => setDrawer(false) }),
+    h('header', { className: 'ag-head' },
+      button('打开侧栏', () => setDrawer(true), icon('menu'), { className: 'ag-mobile' }),
+      chat && h('span', null, chat.title),
+      chat && button(project.name, settings, [icon('folder', 15), project.name]),
+      h('div', { className: 'ag-spacer' }),
+      offline && h('small', null, '正在重新连接…'),
+      chat && button('新建聊天', newChat, icon('new'))),
+    chat ? h(Messages, { key: 'history-' + chat.id, turns }) :
+      h('div', { className: 'ag-empty' }, icon('agent', 51),
+        project ? h('h1', null, '你想让我们在 ',
+          h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },
+            data.projects.map(p => button(p.name, () => select(p.id), undefined, { key: p.id })),
+            button('添加项目', () => open({ type: 'add' }))), ' 中构建什么？')
+        : data !== empty && button('添加项目', newChat, undefined, { className: 'ag-primary' })),
+    (error || modelError) && h('div', { className: 'ag-error', role: 'alert' }, error || modelError,
+      error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', () => setRetry(retry + 1))),
+    data !== empty && !provider && h('div', { className: 'ag-error' }, '未找到可用的 Agent，请启用对应插件并重启 host。'),
+    pending && h(Request, { key: pending.id, request: pending, chat: chat.id, fail }),
+    project && h(Composer, { key, project, projects: data.projects, settings, select, open, draft, change, provider, models,
+      providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null }); select(project.id, null, id) },
+      busy: busy || chat?.running || (chat && history?.id !== chat.id), running, submit, stop, fail, chat, input }),
+    dialog && h(Dialog, { dialog, close: () => open(null), data, update: refresh, select, shell,
+      insert: text => change({ text: (draft.text ? draft.text + '\n' : '') + text }) }))
+}

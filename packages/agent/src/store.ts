@@ -1,0 +1,117 @@
+import { randomUUID } from 'node:crypto'
+import { basename, isAbsolute } from 'node:path'
+import { realpathSync, statSync } from 'node:fs'
+import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
+import { HttpError } from '@flowx/server'
+import type { AppProject } from '@flowx/apps'
+import type { Item } from './provider.ts'
+
+export interface Project {
+  id: string
+  cwd: string
+  name: string
+  bindings: Record<string, AppProject>
+}
+
+export interface Chat {
+  id: string
+  project: string
+  provider: string
+  owner: string
+  title: string
+  session?: string
+  model?: string
+  effort?: string
+  mode: string
+  updated: number
+}
+
+export interface Turn {
+  id: string
+  chat: string
+  status: 'running' | 'completed' | 'interrupted' | 'failed'
+  items: Item[]
+  error?: string
+}
+
+export function directory(path: string) {
+  try {
+    if (isAbsolute(path) && statSync(path).isDirectory()) return realpathSync(path)
+  } catch {}
+  throw new HttpError(400, 'BAD_DIRECTORY', '请填写 host 上存在的项目目录绝对路径')
+}
+
+export function agentStore(dataDir: string, configDir: string) {
+  const db = openFlowxDatabase(dataDir)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS agent_projects (
+      id TEXT PRIMARY KEY, cwd TEXT UNIQUE NOT NULL, name TEXT NOT NULL, bindings TEXT NOT NULL, hidden INTEGER DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS agent_chats (
+      id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES agent_projects(id), provider TEXT NOT NULL,
+      owner TEXT NOT NULL, session TEXT, title TEXT NOT NULL, model TEXT, effort TEXT, mode TEXT NOT NULL,
+      updated INTEGER NOT NULL, archived INTEGER DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS agent_turns (
+      id TEXT PRIMARY KEY, chat TEXT NOT NULL REFERENCES agent_chats(id), input TEXT NOT NULL,
+      status TEXT NOT NULL, items TEXT NOT NULL, error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS agent_turn_chat ON agent_turns(chat);
+    UPDATE agent_turns SET status='interrupted' WHERE status='running';
+  `)
+  function add(path: string) {
+    const cwd = directory(path)
+    const row = db.prepare(`INSERT INTO agent_projects(id,cwd,name,bindings) VALUES (?,?,?,'{}')
+      ON CONFLICT(cwd) DO UPDATE SET hidden=0 RETURNING id`).get(randomUUID(), cwd, basename(cwd) || cwd)!
+    return row.id as string
+  }
+  if (!db.prepare('SELECT 1 FROM agent_projects LIMIT 1').get()) add(configDir)
+  return {
+    add,
+    hide(id: string) {
+      db.prepare('UPDATE agent_projects SET hidden=1 WHERE id=?').run(id)
+    },
+    bind(project: Project) {
+      db.prepare('UPDATE agent_projects SET bindings=? WHERE id=?').run(JSON.stringify(project.bindings), project.id)
+    },
+    projects(): Project[] {
+      return db.prepare('SELECT id,cwd,name,bindings FROM agent_projects WHERE hidden=0 ORDER BY rowid').all()
+        .map(row => ({ ...row, bindings: JSON.parse(String(row.bindings)) }) as Project)
+    },
+    chats(archived = false) {
+      return db.prepare(`SELECT id,project,provider,title,model,effort,mode,updated FROM agent_chats
+        WHERE archived=? AND project IN (SELECT id FROM agent_projects WHERE hidden=0) ORDER BY updated DESC`).all(Number(archived))
+    },
+    restore(id: string) {
+      return db.prepare('UPDATE agent_chats SET archived=0 WHERE id=? AND archived=1').run(id).changes
+    },
+    chat(id: string) {
+      return db.prepare('SELECT * FROM agent_chats WHERE id=? AND archived=0').get(id) as unknown as Chat | undefined
+    },
+    edit(id: string, title: string, archive: boolean) {
+      db.prepare('UPDATE agent_chats SET title=?, archived=? WHERE id=?').run(title, Number(archive), id)
+    },
+    start(chat: Chat, turn: Turn, input: { text: string; images: string[] }) {
+      withTransaction(db, () => {
+        db.prepare(`INSERT INTO agent_chats (id,project,provider,owner,title,model,effort,mode,updated)
+          VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,
+          effort=excluded.effort,mode=excluded.mode,updated=excluded.updated`)
+          .run(chat.id, chat.project, chat.provider, chat.owner, chat.title, chat.model ?? null, chat.effort ?? null,
+            chat.mode, chat.updated)
+        db.prepare("INSERT INTO agent_turns(id,chat,input,status,items) VALUES (?,?,?,'running','[]')")
+          .run(turn.id, chat.id, JSON.stringify(input))
+      })
+    },
+    session(id: string, session: string) {
+      db.prepare('UPDATE agent_chats SET session=? WHERE id=?').run(session, id)
+    },
+    save(turn: Turn) {
+      db.prepare("UPDATE agent_turns SET status=?,items=?,error=? WHERE id=? AND status='running'")
+        .run(turn.status, JSON.stringify(turn.items), turn.error ?? null, turn.id)
+    },
+    history(id: string) {
+      return db.prepare('SELECT * FROM agent_turns WHERE chat=? ORDER BY rowid').all(id)
+        .map(row => ({ ...row, id: String(row.id), input: JSON.parse(String(row.input)), items: JSON.parse(String(row.items)) }))
+    },
+  }
+}

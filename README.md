@@ -15,7 +15,9 @@ flowx 是一个可插拔的画布工作流平台。用户在画布上连接节�
 
 点击左侧 **添加工作流** 直接创建并打开一个可运行的画布工作流，默认选中顶栏名称。点击任意工作流的顶栏名称也能改名。回车或移开焦点保存，Esc 取消。改名保留工作流 ID 和历史记录。
 
-左侧 **工作流** 可以展开或收起。每一项显示手动、已启用或已停用，以及当前的运行中或等待中状态。已启用的定时任务显示下一次预计运行时间，按浏览器本地时间展示。
+左侧 **工作流** 可通过箭头展开或收起。宽屏下切换到其他页面时，工作流树保持原来的展开或收起状态。树的高度最多占窗口的一半，超出后可在树内滚动。点击任意工作流即可返回编辑页。
+
+每一项显示手动、已启用或已停用，以及当前的运行中或等待中状态。已启用的定时任务显示下一次预计运行时间，按浏览器本地时间展示。
 
 点击工作流名称右侧的 **…** 可以直接操作这一项。
 
@@ -136,12 +138,59 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 - **优雅停机**：`ctx.workflows.recover()` 由 host 在**所有**插件 apply 完成后才触发（节点插件在字母序上可能晚于 `flowx-runtime`，不能提前恢复）；host 停止时对在途节点发 `shutdown` abort，不写取消/失败事件，journal 留待下次启动恢复；只有真正的用户取消才传播到 `workflow.call` 的子 run。
 - **认证**：`flowx-auth` 是可选的单用户密码插件；配上 `password` 或 `passwordEnv` 后提供 `POST /auth/login`、`POST /auth/logout`、`GET /auth/session`，会话是内存 Map + HttpOnly SameSite=Strict cookie。把 `flowx-server` 配成 `tokenRequired: false` 时由它的 access check（或其它插件）决定是否放行；没有 access check 时等价于信任前置代理。
 
+## Agent 对话
+
+启动 host 后，在左侧打开 **Agent**。首次使用会把配置文件所在目录加入项目。点「项目」右侧的 **＋** 可添加运行 host 的计算机上的其他目录，填写绝对路径。同一目录只登记一次。点项目名新建聊天，从项目下方或「最近」继续已有对话。项目从列表移除后可重新添加，文件和对话都会保留。
+
+1. 在 host 使用的系统账号下安装支持 [app-server](https://developers.openai.com/codex/app-server/) 的 Codex CLI 并执行 `codex login`。Agent 使用这份 CLI 的登录和配置。默认从 PATH 查找 `codex`，macOS 也会查找 ChatGPT 应用中的 CLI。需要指定路径时，设置 `plugins.flowx-agent-codex.binary` 为可执行文件绝对路径，重启 host。
+2. 在输入框右下角选模型和推理强度，按 Enter 发送，Shift+Enter 换行。可以粘贴、拖入图片或通过 **＋** 选择图片和文本文件。文本文件会展开到草稿中。语音输入需要浏览器提供听写功能并允许麦克风访问。
+3. 默认「由我批准」使用 Codex 工作区写入权限，遇到权限请求时在对话里处理。也可选择「只读」或把审批交给 Codex 的「帮我批准」。发送键在运行中变成停止键。切换页面不会取消正在执行的任务，重启 host 后未完成的轮次标记为已中断。
+4. 要引用项目工作项，先在 **Apps** 连接 TAPD 或 Jira。进入 **Agent → 项目旁的 … → 项目设置**，选择候选项目，或直接输入 TAPD 项目 ID、Jira 项目键，点 **验证并绑定**。一个目录可以同时绑定两个来源。Jira 授权多个站点时从列表选定站点和项目。TAPD 个人令牌没有初始项目时可手填 ID。
+5. 发送消息会带上已绑定的来源和项目编号。点输入框 **＋ → 引用工作项**，输入 TAPD 缺陷 ID 或 Jira 工作项键。核对插入草稿的标题和描述后再发送。断开 Apps 连接后无法继续查询，可在项目设置中解除关联。
+6. 点聊天旁的 **…** 改名或归档。点侧栏搜索图标，进入 **已归档对话** 可以恢复。
+
+Agent 只展示由此 flowx 数据目录创建的聊天。对话正文、附件、命令输出、项目路径和关联信息保存在本地 SQLite，Codex 也会保存自己的线程。请保护数据目录，只允许可信用户访问 host。启用插件白名单时加入 `flowx-agent`、`flowx-agent-codex`、`flowx-server`、`flowx-client-modules` 和 `ui-shell`，项目连接所需插件见下节。首方适配器目前提供 Codex。
+
+## Apps 应用连接
+
+在左侧 **Apps** 搜索 TAPD 或 Jira，点 **连接**。默认使用令牌，直接由本机 host 向服务商验证，不需要安装 CLI、注册 OAuth 应用或部署中转服务。弹窗提供获取令牌的链接。填好后点 **验证并绑定**，验证通过才会保存。
+
+- **TAPD** 可填写[个人访问令牌](https://www.tapd.cn/personal_settings/index?tab=personal_token)。默认验证当前账户，若账户接口不可用，可填写有缺陷读取权限的项目 ID 改用项目验证。使用 API 用户名时需要同时填写项目 ID。
+- **Jira** 需要填写可信的 HTTPS 服务地址。Jira Cloud 使用邮箱和 [API Token](https://id.atlassian.com/manage-profile/security/api-tokens)。自建 Jira 支持带路径的服务地址，使用个人访问令牌时将账号留空。
+
+两个插件在账号为空时使用 Bearer，填写账号时使用 Basic。点 **管理 → 重新检测** 可验证已保存的令牌。**重新绑定** 需重新输入令牌，失败会保留原连接。**断开连接** 经确认后删除本地凭据，若要撤销令牌请前往服务商的账户设置。
+
+### 可选的 OAuth 网页授权
+
+配置了 OAuth 应用时，连接弹窗还提供 **使用 OAuth 网页授权**。将完整回调地址登记到相应平台，给 host 进程设置以下环境变量并重启。
+
+| 应用 | 环境变量 | 默认回调地址 | 申请权限 |
+|---|---|---|---|
+| [TAPD 用户态](https://open.tapd.cn/document/api-doc/API文档/授权凭证/用户态.html) | `FLOWX_TAPD_CLIENT_ID`、`FLOWX_TAPD_CLIENT_SECRET` | `http://127.0.0.1:8787/api/apps/tapd/callback` | `story#read bug#read` |
+| [Jira Cloud 3LO](https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/) | `FLOWX_JIRA_CLIENT_ID`、`FLOWX_JIRA_CLIENT_SECRET` | `http://127.0.0.1:8787/api/apps/jira/callback` | `read:jira-work offline_access` |
+
+使用反向代理时，在 `flowx.config.json` 的 `plugins.flowx-apps.publicOrigin` 设置浏览器访问的 HTTPS 源，例如 `https://flowx.example.com`。请从同一源发起授权，并在服务商处更新回调地址。使用插件白名单时加入 `flowx-apps`、`flowx-app-tapd`、`flowx-app-jira`，页面依赖 `ui-shell`。
+
+每个数据目录为每个应用保留一份绑定。只有 OAuth 连接支持到期处理，Jira Cloud 按需刷新，TAPD 到期后从 **管理** 重新授权。个人令牌失效后需重新绑定。请妥善保管 SQLite 数据库和 `<dataDir>/apps.key`，恢复备份需要两者。只允许可信用户使用 host，工作流中的 Bash 可访问宿主环境变量和文件。连接插件负责授权和项目读取，不添加工作流节点。
+
 ## HTTP API（第一版）
 
-所有 `/api` 路由都要访问令牌（cookie 或 `Authorization: Bearer`）。`/healthz` 公开。
+默认使用访问令牌（cookie 或 `Authorization: Bearer`）。`/healthz` 公开，Apps 的 OAuth 回调单独校验授权请求。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| GET | `/api/agent`、`/api/agent/models/:provider` | 可用 Agent、项目和聊天摘要，以及指定提供者的可用模型 |
+| GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新 |
+| GET | `/api/agent/sources/:app` | 已连接应用的候选项目 |
+| POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |
+| GET | `/api/agent/archive` | 已归档对话 |
+| POST | `/api/agent/turns`、`/api/agent/chats/:id/{interrupt,reply,edit,restore}` | 发消息、停止指定轮次、回复审批或提问、改名、归档或恢复 |
+| GET | `/api/apps` | 应用、可用连接方式、表单说明及绑定状态，不返回令牌 |
+| POST | `/api/apps/:id/bind` | JSON 提交 `token` 和插件声明的表单字段，验证后绑定，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/probe` | 使用原地址和原凭据重新检测，无请求体，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/connect` | 返回授权 URL，需 `X-Flowx-Apps: 1` |
+| GET | `/api/apps/:id/callback` | 服务商回调，校验一次性 state 和浏览器 cookie 后返回 Apps |
+| POST | `/api/apps/:id/disconnect` | 删除绑定并使未完成的授权失效，需 `X-Flowx-Apps: 1` |
 | GET | `/api/definitions` | 当前定义列表（id、revision、title…） |
 | GET | `/api/workflows` | 画布列表，每项包含 `id/title/description/revision/triggers/triggersEnabled/hasExternalTrigger/graph` |
 | GET | `/api/workflows/:id` | 单个 workflow（含 graph/triggers） |

@@ -108,6 +108,11 @@ flowx/
     blobs/              内容寻址本地 blob 存储 + flowx-blobs 插件实现
     triggers/           触发器描述注册表
     auth/               单用户密码认证插件
+    apps/               应用注册、令牌验证、OAuth 回调和连接存储
+    app-tapd/           TAPD 用户态连接
+    app-jira/           Jira 连接
+    agent/              Agent 提供者注册、项目关联、聊天和 SSE
+    agent-codex/        Codex app-server 的 stdio 适配器
     schedule-trigger/   trigger.schedule 定时调度（flowx-schedule 实现）
     workflow-call/      workflow.call 子流程节点实现
     node-bash/          bash 节点实现（flowx-node-bash）
@@ -182,6 +187,8 @@ my-plugin/
 | `ctx.workflows` | 提供 `start(definitionId, input)`、`resume(waitId, payload)`、`cancel(runId, reason?)`、`retry(runId)`、`get`、`list`、`listSummaries`、`listWaits`、`getWait`，语义见 §4 | `flowx-runtime` |
 | `ctx.runStore` | journal：条件追加、读、列出 | `flowx-run-store-sqlite`（第一版唯一首方实现） |
 | `ctx.server` | HTTP seam：其它 host 插件注册 JSON/SSE 路由和静态前缀；业务路由前的访问检查钩子 | `flowx-server` |
+| `ctx.apps`（可选） | 注册应用连接插件，向可信 host 插件提供有效授权 | `flowx-apps` |
+| `ctx.agents`（可选） | 注册聊天提供者，统一管理本地项目、对话与在途请求 | `flowx-agent` |
 | `ctx.clientModules` | 收集客户端入口，生成带 revision 的启动清单，提供 bundle / vendor 路由、`/flowx/client-events` SSE、动态 `upsert/remove/refresh` | `flowx-client-modules` |
 | `ctx.blobs`（可选） | 大 payload 的外部存储引用 | 数据目录 |
 | `ctx.triggers`（可选） | 触发器描述、配置的注册表；简单 trigger 也可直接 inject `workflows` | `flowx-triggers` |
@@ -196,6 +203,32 @@ my-plugin/
 - **`flowx-auth`**：通过 `server.addAccessCheck` 接管的单用户密码认证。`POST /auth/login`（public，body `{ password }`）成功后发 `flowx_auth` HttpOnly + SameSite=Strict 会话 cookie；`POST /auth/logout` 作废会话；`GET /auth/session` 查状态。会话保存在进程内存，重启失效。未配置 `password` / `passwordEnv` 时插件不启用并打印警告。
 
 `ctx.workflows` 里所有会推进状态的方法只做三件事：在 per-run 串行区里校验状态、追加事件、唤醒该 run 的 driver，然后立即返回。**它们不等待 run 到终态**；要观察结果就用 `get`、`flowx/run-event` 或 HTTP 查询。
+
+#### Apps 应用连接
+
+`flowx-apps` 是独立的 host + client 插件。host 注入 `server`，提供 `ctx.apps` 和应用 API。浏览器入口通过 `shell.registerPage` 添加 Apps 导航，按 `GET /api/apps` 返回的元数据分组和搜索。应用名、图标、权限范围和服务商协议归各连接插件所有。
+
+新增连接插件只需提供标准插件文件夹，声明 `inject = ['apps']`，在 `apply` 中调用 `ctx.apps.register(connector)`。按 [Connector 接口](../packages/apps/src/index.ts) 提供唯一 ID、展示信息以及 `token` 和 `oauth` 中至少一种连接方式。注册跟随调用方 fiber，卸载时移除列表项，保留已有绑定。两个首方实现见 [TAPD](../packages/app-tapd/src/index.ts) 和 [Jira](../packages/app-jira/src/index.ts)。
+
+**令牌连接** 是两个首方插件的默认方式。插件通过 [TokenMethod](../packages/apps/src/token.ts) 声明附加字段、提示、获取令牌的链接和 `verify`。Apps 渲染通用表单，添加只写的令牌输入框。客户端 POST 到 `/api/apps/:id/bind`，host 只读取声明的字段，验证成功后才覆盖绑定。账号留空时用 Bearer，否则用 Basic。TAPD 检查当前账户或指定项目的缺陷访问权限。Jira 向用户指定的 HTTPS 服务请求 `/rest/api/2/myself`。验证请求禁止跟随重定向，错误信息不转发上游响应。
+
+`POST /api/apps/:id/probe` 只使用保存的令牌和原目标地址，不接受地址覆盖。失败时保留原绑定，当前 host 在列表中标记 `unverified`，重新检测成功后清除。列表读取不触发令牌检测，连接状态表示最近的验证结果。
+
+**可选的 OAuth** 由插件声明凭据环境变量名、`authorize`、`exchange` 和可选的 `refresh`。配置齐全才在页面显示。客户端 POST 到 `/api/apps/:id/connect`，由 host 按固定的 `publicOrigin` 或本机监听地址生成回调 URL。每个应用只保留最新的一次授权尝试，有效期 10 分钟。`GET /api/apps/:id/callback` 允许跨站导航，独立检查一次性 state 和仅限回调路径的 HttpOnly、SameSite=Lax 随机 cookie。先消费请求再交换凭据，成功后才替换旧绑定。返回同源页面重新进入 Apps，保留原来的 Strict 登录 cookie 策略。Jira Cloud 刷新请求按应用合并，TAPD 到期需重新授权。
+
+**持久化** 使用 `app_connections` 表，按插件名和应用 ID 保留一份绑定。凭据和连接参数使用 AES-256-GCM 加密，首次保存时创建权限为 0600 的 `<dataDir>/apps.key`。加密仅保护单独泄露的数据库。列表只返回展示信息，凭据不进 journal。可信 host 插件通过 `await ctx.apps.connection(id)` 读取连接。令牌绑定包含 `method: 'token'`、`accessToken` 与 `fields`。断开本地连接会删除记录并作废在途验证、回调与刷新写入。
+
+#### Agent 聊天与项目绑定
+
+[`flowx-agent`](../packages/agent/src/index.ts) 注入 `server`，提供 `ctx.agents` 和受 host 鉴权保护的 `/api/agent` 路由。写请求还需 `X-Flowx-Agent: 1`。页面通过 `shell.registerPage` 注册，使用共享 React 渲染。页面可声明 `iconPath` 指定导航图标的 SVG 路径，声明 `sidebar: true` 时视图会收到 `{ sidebar }` 容器，离开该页时移除。Agent 将项目和最近聊天挂到这个容器，暂时隐藏工作流树并保留其展开状态，窄屏使用抽屉。
+
+聊天提供者是独立的 host 插件。声明 `inject = ['agents']`，在 `apply` 中调用 `ctx.agents.register(provider)`。实现 [AgentProvider](../packages/agent/src/provider.ts) 的模式列表、`models()` 和 `run(input, sink)`。适配器负责自身协议、进程、模型选项和权限策略，通过 `sink.session` 记录续聊标识，`sink.item` 按 ID 更新消息或工具详情，`sink.ask` 等待确认，监听 `sink.signal` 响应取消。注册随提供者的 fiber 撤销。聊天不注册工作流节点，也不参与工作流重放。
+
+[`flowx-agent-codex`](../packages/agent-codex/src/index.ts) 按需启动 `codex app-server --stdio`，用逐行 JSON-RPC 完成 `initialize` 和 `initialized`。进入页面后通过 `account/read` 和 `model/list` 检查登录与模型。每轮使用独立进程，通过 `thread/start` 或 `thread/resume` 建立上下文，检查返回的目录、模型、权限和审批策略，再发 `turn/start`。浏览器只提交已登记的项目和 flowx 聊天 ID。原生线程 ID 由 host 保存。默认使用工作区写入、按需审批和用户审核，可切换为只读或 Codex 自动审核。适配器把命令、文件变更、权限请求和提问转换成页面交互，未知反向请求返回不支持。停止操作核对本轮 ID 后发送 `turn/interrupt`。轮次结束、连接断开或插件卸载时回收子进程。
+
+项目、会话、轮次分别存入同一数据目录的 `agent_projects`、`agent_chats`、`agent_turns` 表。项目用规范化目录去重，会话固定所属项目、提供者 ID 和注册插件名。每个会话只允许一个在途轮次，按消息 ID 合并增量后落库。浏览器通过 `GET /api/agent/events` 接收 `turn` 和 `refresh`，重连时重新读元数据和对话快照。每个审批请求只接受一次回复。重启后将遗留的运行轮次标记为已中断，等待用户主动续聊。归档保留历史，移除目录只隐藏该项目。
+
+Apps 是可选依赖。连接插件可以实现 [ProjectConnector](../packages/apps/src/index.ts) 的项目枚举、验证和单项读取。Agent 按需调用 `ctx.apps.projects`、`project`、`issue`，由 Apps 获取有效连接并校验异步读取期间连接仍然有效。每个本地项目按来源保存站点、项目键和名称。Jira 目的站点取自原授权，TAPD 用户态限制在授权的工作区。工作项须匹配请求的项目和编号。模型输入包含项目来源和键，引用的工作项先插入可编辑草稿。Apps 凭据不写入聊天表或传给适配器。
 
 ### 3.5 节点契约
 
@@ -422,6 +455,8 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 8. 客户端热重载：`flowx-client-modules` 把每个 `client` 入口及其子模块的内容 hash 作为 revision，轮询到变化或热安装 `upsert` 时通过 SSE `modules` 推送完整清单。client kernel 比较 revision，只卸载并重新 import/apply 变化的插件及依赖它的插件（它 `inject` 的服务由 affected 插件提供，或它的视图注册在 affected 插件定义的 slot 中）；无关插件保持运行。旧 context 的 effect 清理会撤销服务、slot、视图、监听和定时器；新的 import URL 带 `flowxReload` 参数避免模块缓存。替换会重置该插件的 React 状态；加载/启动失败在页面右下角显示错误条。任何有 `client` 入口的插件（包括混合插件）都会热重载其浏览器侧；`hotReloadable` / 热安装只对仅含 `client` 入口的插件为 true，host 侧插件不热重载，插件页对含 host 入口的插件显示「需重启」，安装接口返回 `restartRequired:true`。外部示例 `examples/external-plugins/flowx-nav-test` 使用 `registerPage` 和共享 React，验证导航页注册与热重载。
 
 #### 工作流列表操作
+
+宽度超过 700px 时，切换到其他导航页保留工作流树及其展开状态。树最多占用 50vh，列表独立滚动。点击箭头只切换展开状态，点击树内操作按钮会先切回工作台。窄屏仍使用浮层，切换页面时收起。
 
 工作流行右侧的「…」针对该行的 ID，打开菜单或复制 ID 时保持当前选择。无法写入剪贴板时提供手动复制窗口。克隆前等待改名和源工作流的画布保存完成，保存失败则保留草稿并提示。成功后打开副本，选中名称供改名。删除前展示名称、ID 和删除范围，确认并收到成功响应后清除对应的本页草稿。删除当前工作流会退出回放并选中相邻项，删完最后一项后显示空画布。
 

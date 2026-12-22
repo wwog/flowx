@@ -1,0 +1,59 @@
+import { HttpError } from '@flowx/server'
+
+export interface TokenMethod {
+  /** Non-secret inputs. A write-only token field is added by Apps. */
+  fields: Array<{ name: string; label: string; placeholder: string; required?: boolean; type?: 'url' }>
+  hint: string
+  help?: { label: string; url: string }
+  verify(token: string, fields: Record<string, string>): Promise<{ label: string; resourceIds: string[] }>
+}
+
+export function invalidBinding(message: string): never {
+  throw new HttpError(400, 'INVALID_BINDING', message)
+}
+
+export function parseBinding(method: TokenMethod, body: unknown) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) invalidBinding('请填写连接信息')
+  const input = body as Record<string, unknown>
+  function read(name: string) {
+    const value = input[name] ?? ''
+    if (typeof value !== 'string' || value.length > 8192 || /[\r\n\0]/.test(value)) {
+      invalidBinding('请检查连接信息的格式')
+    }
+    return value.trim()
+  }
+  const token = read('token')
+  if (!token) invalidBinding('请填写访问令牌')
+  const fields = Object.fromEntries(method.fields.map(field => {
+    const value = read(field.name)
+    if (field.required && !value) invalidBinding('请填写' + field.label)
+    return [field.name, value]
+  }))
+  return { token, fields }
+}
+
+export async function verifyBinding(method: TokenMethod, token: string, fields: Record<string, string>) {
+  try {
+    const { label, resourceIds } = await method.verify(token, fields)
+    if (!label || label.includes(token)) invalidBinding('无法确认账户信息')
+    return { method: 'token' as const, accessToken: token, fields, label, resourceIds }
+  } catch (error) {
+    // Only explicit validation messages may reach the client. Never relay
+    // upstream response bodies, request headers, or fetch exceptions.
+    if (error instanceof HttpError) throw error
+    throw new HttpError(502, 'VERIFY_FAILED', '无法验证连接，请检查网络、服务地址和访问权限')
+  }
+}
+
+export async function fetchProfile(url: string, token: string, account?: string): Promise<unknown> {
+  const authorization = account
+    ? 'Basic ' + Buffer.from(account + ':' + token).toString('base64')
+    : 'Bearer ' + token
+  const response = await fetch(url, {
+    headers: { authorization, accept: 'application/json' },
+    redirect: 'error', signal: AbortSignal.timeout(12000),
+  })
+  if (response.status === 401 || response.status === 403) invalidBinding('验证失败，请检查账号、令牌和访问权限')
+  if (!response.ok) throw new Error('Profile unavailable')
+  return response.json()
+}

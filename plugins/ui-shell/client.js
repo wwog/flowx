@@ -61,7 +61,7 @@ button { cursor: pointer; }
 .fx-nav-item-icon { display: grid; place-items: center; }
 .fx-nav-chevron { margin-left: auto; display: flex; }
 .fx-nav-item[aria-expanded="true"] .fx-nav-chevron { transform: rotate(90deg); }
-.fx-nav-children { min-height: 84px; display: flex; }
+.fx-nav-children { min-height: 84px; max-height: 50vh; display: flex; }
 .fx-nav-children[hidden] { display: none; }
 .fx-nav-children:empty { display: none; }
 .fx-workflow-tree { width: 100%; min-width: 0; overflow-y: auto; margin: 2px 0 6px 19px; padding-left: 8px; border-left: 1px solid #30323b; }
@@ -773,6 +773,7 @@ export function apply(ctx) {
     navigation.hidden = !!compact?.matches
     const navList = el('div', 'fx-nav-list')
     nav.appendChild(navList)
+    let sidebar
 
     const main = el('main', 'fx-shell-main')
     shell.appendChild(nav)
@@ -790,7 +791,7 @@ export function apply(ctx) {
 
     const expandTree = (expanded) => {
       navigation.hidden = !expanded
-      if (activeView === 'main') navList.querySelector('[data-nav="main"]')?.setAttribute('aria-expanded', String(expanded))
+      navList.querySelector('[data-nav="main"]')?.setAttribute('aria-expanded', String(expanded))
     }
     const onResize = () => expandTree(!compact.matches)
     compact?.addEventListener('change', onResize)
@@ -811,18 +812,22 @@ export function apply(ctx) {
         button.dataset.nav = page.id
         button.title = page.label
         const icon = el('span', 'fx-nav-item-icon')
-        icon.append(page.id === 'main' || page.id === 'plugins' ? navIcon(page.icon) : page.icon)
+        icon.append(page.iconPath ? navIcon(page.iconPath) :
+          page.id === 'main' || page.id === 'plugins' ? navIcon(page.icon) : page.icon)
         button.appendChild(icon)
         button.appendChild(el('span', 'fx-nav-item-label', page.label))
         button.classList.toggle('active', page.id === activeView)
         navList.appendChild(button)
-        if (page.id === 'main' && activeView === 'main') {
+        if (page.id === 'main') {
           const arrow = el('span', 'fx-nav-chevron')
           arrow.append(navIcon('M9 6l6 6-6 6'))
           button.append(arrow)
           navList.append(navigation)
           button.setAttribute('aria-expanded', String(!navigation.hidden))
-          button.addEventListener('click', () => expandTree(navigation.hidden))
+          button.addEventListener('click', (event) => {
+            if (activeView === 'main' || arrow.contains(event.target)) expandTree(navigation.hidden)
+            else navigate('main')
+          })
         } else {
           button.addEventListener('click', () => navigate(page.id))
         }
@@ -832,8 +837,15 @@ export function apply(ctx) {
       if (destroyed) return
       if (!pages.has(activeView)) activeView = 'main'
       const page = pages.get(activeView)
-      navigation.replaceChildren()
-      ctx.slots.renderInto(main, page ? page.slot : activeView, activeView === 'main' ? { navigation } : undefined)
+      if (activeView === 'main') navigation.replaceChildren()
+      sidebar?.remove()
+      sidebar = undefined
+      if (page?.sidebar) {
+        sidebar = el('div', 'fx-page-sidebar')
+        nav.appendChild(sidebar)
+      }
+      const props = activeView === 'main' ? { navigation } : page?.sidebar ? { sidebar } : undefined
+      ctx.slots.renderInto(main, page ? page.slot : activeView, props)
       if (main.childNodes.length === 0) {
         main.appendChild(
           el(
@@ -847,11 +859,17 @@ export function apply(ctx) {
     const navigate = (id) => {
       if (!pages.has(id)) throw new Error(`unknown shell page "${id}"`)
       if (activeView === id) return
-      if (id === 'main') navigation.hidden = false
+      if (id === 'main') expandTree(true)
       activeView = id
-      renderNav()
+      for (const button of navList.querySelectorAll('[data-nav]')) {
+        button.classList.toggle('active', button.dataset.nav === id)
+      }
       renderMain()
     }
+    // Mount the editor before a tree action needs it for focus, dialogs or feedback.
+    navigation.addEventListener('click', (event) => {
+      if (event.target.closest('button')) navigate('main')
+    }, { capture: true })
     const registerPage = (meta, view) => {
       if (!meta || typeof meta !== 'object') {
         throw new TypeError('shell.registerPage(meta, view) needs a page descriptor')
@@ -871,7 +889,8 @@ export function apply(ctx) {
       const caller = ctx.slots.caller()
       ctx.slots.define(slot)
       ctx.slots.register(slot, view)
-      pages.set(id, { id, label, icon, slot, order })
+      const iconPath = typeof meta.iconPath === 'string' ? meta.iconPath : undefined
+      pages.set(id, { id, label, icon, iconPath, slot, order, sidebar: meta.sidebar === true })
       caller.effect(() => () => {
         if (pages.get(id)?.slot === slot) pages.delete(id)
         if (activeView === id) activeView = 'main'
