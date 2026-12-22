@@ -1,0 +1,6 @@
+{
+  "name": "flowx-node-tmm",
+  "version": "0.1.0",
+  "description": "TMM 发送消息与等待回复",
+  "entry": "./src/index.ts"
+}

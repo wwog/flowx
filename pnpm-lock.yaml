@@ -289,6 +289,21 @@ importers:
         specifier: workspace:*
         version: link:../projects
 
+  packages/app-tmm:
+    dependencies:
+      '@flowx/apps':
+        specifier: workspace:*
+        version: link:../apps
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/server':
+        specifier: workspace:*
+        version: link:../server
+      qrcode-generator:
+        specifier: 2.0.4
+        version: 2.0.4
+
   packages/apps:
     dependencies:
       '@flowx/kernel':
@@ -428,6 +443,21 @@ importers:
         specifier: workspace:*
         version: link:../sdk
 
+  packages/node-tmm:
+    dependencies:
+      '@flowx/app-tmm':
+        specifier: workspace:*
+        version: link:../app-tmm
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
   packages/plugin-manager:
     dependencies:
       '@flowx/host':
@@ -559,6 +589,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/app-tapd
 
+  plugins/flowx-app-tmm:
+    dependencies:
+      '@flowx/app-tmm':
+        specifier: workspace:*
+        version: link:../../packages/app-tmm
+
   plugins/flowx-apps:
     dependencies:
       '@flowx/apps':
@@ -636,6 +672,12 @@ importers:
       '@flowx/node-tapd':
         specifier: workspace:*
         version: link:../../packages/node-tapd
+
+  plugins/flowx-node-tmm:
+    dependencies:
+      '@flowx/node-tmm':
+        specifier: workspace:*
+        version: link:../../packages/node-tmm
 
   plugins/flowx-nodes:
     dependencies:
@@ -1079,6 +1121,9 @@ packages:
     resolution: {integrity: sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg==}
     engines: {node: '>=6'}
 
+  qrcode-generator@2.0.4:
+    resolution: {integrity: sha512-mZSiP6RnbHl4xL2Ap5HfkjLnmxfKcPWpWe/c+5XxCuetEenqmNFf1FH/ftXPCtFG5/TDobjsjz6sSNL0Sr8Z9g==}
+
   react-dom@19.3.1:
     resolution: {integrity: sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ==}
     peerDependencies:
@@ -1410,6 +1455,8 @@ snapshots:
       entities: 9.0.0
 
   punycode@2.3.1: {}
+
+  qrcode-generator@2.0.4: {}
 
   react-dom@19.3.1(react@19.3.1):
     dependencies:

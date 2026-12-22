@@ -11,39 +11,48 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue }
 
+const ERROR_KINDS = ['transient', 'permanent', 'business', 'uncertain', 'internal', 'cancelled'] as const
+export type ErrorKind = (typeof ERROR_KINDS)[number]
+
 export interface SerializedError {
   name: string
   message: string
   code?: string
+  /** Absent on legacy journal entries. */
+  kind?: ErrorKind
+  retryAfterMs?: number
 }
 
 export class FlowxError extends Error {
   code: string
+  kind: ErrorKind
+  retryAfterMs?: number
 
-  constructor(code: string, message: string, options?: { name?: string }) {
+  constructor(code: string, message: string, options?: Partial<Pick<SerializedError, 'name' | 'kind' | 'retryAfterMs'>>) {
     super(message)
     this.name = options?.name ?? 'FlowxError'
     this.code = code
+    this.kind = options?.kind ?? 'permanent'
+    this.retryAfterMs = options?.retryAfterMs
   }
 }
 
 export function serializeError(error: unknown): SerializedError {
   if (error instanceof Error) {
-    const withCode = error as Error & { code?: unknown }
+    // Plugins can load their own SDK copy. Accept only known, JSON-safe fields.
+    const withCode = error as Error & Partial<SerializedError>
     const serialized: SerializedError = { name: error.name, message: error.message }
     if (typeof withCode.code === 'string') serialized.code = withCode.code
+    if (withCode.kind && ERROR_KINDS.includes(withCode.kind)) serialized.kind = withCode.kind
+    const delay = withCode.retryAfterMs
+    if (typeof delay === 'number' && Number.isSafeInteger(delay) && delay >= 0) serialized.retryAfterMs = delay
     return serialized
   }
   return { name: 'Error', message: typeof error === 'string' ? error : String(error) }
 }
 
 export function deserializeError(serialized: SerializedError): Error {
-  const error = new Error(serialized.message)
-  error.name = serialized.name
-  if (serialized.code !== undefined) {
-    ;(error as Error & { code?: string }).code = serialized.code
-  }
-  return error
+  return Object.assign(new Error(serialized.message), serialized)
 }
 
 // ---------------------------------------------------------------------------
@@ -77,6 +86,8 @@ export interface NodeDefinition<Input = unknown, Output = unknown> {
   effect: NodeEffect
   /** True for nodes shipped as part of the flowx distribution. */
   builtin?: boolean
+  /** Only the registering plugin can resolve waits with this in-process key. */
+  resumeKey?: symbol
   /** Receive literal config and a separate graphContext instead of interpolated config. */
   graphContext?: boolean
   input: z.ZodType<Input>
@@ -132,6 +143,13 @@ export interface WorkflowTriggerSpec {
   config?: unknown
 }
 
+export const retryPolicySchema = z.strictObject({
+  maxAttempts: z.number().int().min(1).max(20).default(3),
+  initialDelayMs: z.number().int().min(1).max(60000).default(1000),
+  backoff: z.number().min(1).max(10).default(2),
+})
+export type RetryPolicy = z.input<typeof retryPolicySchema>
+
 export interface WorkflowGraphNode {
   id: string
   /** A node type registered with ctx.nodes, or "trigger.<kind>". */
@@ -139,6 +157,8 @@ export interface WorkflowGraphNode {
   title?: string
   description?: string
   config?: Record<string, unknown>
+  /** Runtime metadata, separate from the node's business input. */
+  retry?: RetryPolicy
   /** Display-only labels of selected options. Never interpolated or passed to nodes. */
   fieldLabels?: Record<string, { value: string; label: string }>
   position?: { x: number; y: number }
@@ -278,6 +298,12 @@ function inspectGraphEntry(graph: WorkflowGraph): { startId: string } | { issue:
     if (node.config !== undefined && (typeof node.config !== 'object' || node.config === null || Array.isArray(node.config))) {
       invalid(`graph node "${node.id}" config must be an object`)
     }
+    if (node.retry !== undefined) {
+      if (isTriggerNodeType(node.type) || node.type === LOOP_NODE_TYPE || node.type === FOREACH_NODE_TYPE ||
+          !retryPolicySchema.safeParse(node.retry).success) {
+        invalid(`invalid retry policy for node "${node.id}"`)
+      }
+    }
     byId.set(node.id, node)
   }
   const edgeIds = new Set<string>()
@@ -402,7 +428,52 @@ function inspectGraphEntry(graph: WorkflowGraph): { startId: string } | { issue:
       return { issue: `graph contains disconnected or unreachable node "${step.id}"` }
     }
   }
-  return { startId }
+  const issue = loopIssue(startId, byId, outgoing)
+  return issue ? { issue } : { startId }
+}
+
+// A body is a region with one return target. Nested loops act as a single
+// step on their parent's path. Reverse reachability still allows ordinary
+// conditional back edges, but rejects a closed cycle with no way back.
+function loopIssue(start: string, nodes: Map<string, WorkflowGraphNode>, outgoing: Map<string, WorkflowGraphEdge[]>) {
+  const owners = new Map<string, string | undefined>()
+  const incoming = new Map<string, string[]>()
+  const returns: string[] = []
+  const pending: [string, string | undefined][] = [[start, undefined]]
+  while (pending.length) {
+    const [id, owner] = pending.pop()!
+    if (owners.has(id)) {
+      if (owners.get(id) !== owner) return `node "${id}" crosses loop body boundaries`
+      continue
+    }
+    owners.set(id, owner)
+    const edges = outgoing.get(id) ?? []
+    const exits = edges.filter(edge => edge.fromPort !== 'body')
+    if (owner && exits.length !== (nodes.get(id)!.type === CONDITION_NODE_TYPE ? 2 : 1)) {
+      return `every branch of "${id}" must return to loop "${owner}"`
+    }
+    for (const edge of edges) {
+      if (edge.fromPort === 'body') {
+        pending.push([edge.to, id])
+      } else if (edge.to === owner) {
+        returns.push(id)
+      } else {
+        pending.push([edge.to, owner])
+        if (!incoming.has(edge.to)) incoming.set(edge.to, [])
+        incoming.get(edge.to)!.push(id)
+      }
+    }
+  }
+  const reached = new Set<string>()
+  while (returns.length) {
+    const id = returns.pop()!
+    if (reached.has(id)) continue
+    reached.add(id)
+    for (const from of incoming.get(id) ?? []) returns.push(from)
+  }
+  for (const [id, owner] of owners) {
+    if (owner && !reached.has(id)) return `node "${id}" cannot return to loop "${owner}"`
+  }
 }
 
 function templatePath(scope: Record<string, unknown>, expression: string): unknown {
@@ -460,7 +531,7 @@ interface LoopFrame {
   total: number
   index: number
   results: unknown[]
-  maxIterations: number
+  entryPrev: unknown
 }
 
 const DEFAULT_LOOP_LIMIT = 1000
@@ -509,7 +580,7 @@ function parseLoopCount(value: unknown): number | undefined {
  * example a flow.if edge jumping back); a step budget protects against
  * runaway graphs.
  *
- * Missing branch edges end the workflow with the last step result as output.
+ * Outside a loop, missing branch edges end the workflow with the last result.
  */
 export async function runWorkflowGraph(
   ctx: GraphExecutionContext,
@@ -526,7 +597,17 @@ export async function runWorkflowGraph(
   const edgeForPort = (nodeId: string, port: string | undefined): WorkflowGraphEdge | undefined =>
     (outgoing.get(nodeId) ?? []).find((edge) => edge.fromPort === port)
   const loopFrames = new Map<string, LoopFrame>()
+  // Keep the last iteration visible on done, but never on the next entry.
+  const written = new Map<string, Set<string>>()
   const scope: Record<string, unknown> = { input: ctx.input, prev: null }
+  const publish = (id: string, result: unknown) => {
+    for (const owner of loopFrames.keys()) written.get(owner)!.add(id)
+    scope[id] = scope.prev = result
+  }
+  const finish = (result: unknown) => {
+    if (loopFrames.size) throw new FlowxError('INVALID_GRAPH', 'execution ended inside a loop body')
+    return result
+  }
   let pc: string | undefined = startId
   let steps = 0
 
@@ -570,6 +651,9 @@ export async function runWorkflowGraph(
     if (node.type === LOOP_NODE_TYPE || node.type === FOREACH_NODE_TYPE) {
       let frame = loopFrames.get(node.id)
       if (!frame) {
+        if (!written.has(node.id)) written.set(node.id, new Set())
+        for (const id of written.get(node.id)!) delete scope[id]
+        delete scope[node.id]
         const config = resolveGraphTemplate(node.config ?? {}, scope) as Record<string, unknown>
         const isForEach = node.type === FOREACH_NODE_TYPE
         const label = isForEach ? 'iteration' : 'loop'
@@ -609,7 +693,7 @@ export async function runWorkflowGraph(
             total: config.items.length,
             index: -1,
             results: [],
-            maxIterations,
+            entryPrev: scope.prev,
           }
         } else {
           if (config.items !== undefined) {
@@ -636,7 +720,7 @@ export async function runWorkflowGraph(
             total: count,
             index: -1,
             results: [],
-            maxIterations,
+            entryPrev: scope.prev,
           }
         }
         loopFrames.set(node.id, frame)
@@ -648,13 +732,16 @@ export async function runWorkflowGraph(
       if (frame.index >= frame.total) {
         loopFrames.delete(node.id)
         const loopResult = { results: frame.results, count: frame.results.length }
-        scope[node.id] = loopResult
-        scope.prev = loopResult
+        publish(node.id, loopResult)
         restoreOuterLoop()
         const doneEdge = edgeForPort(node.id, 'done')
-        if (!doneEdge) return loopResult
+        if (!doneEdge) return finish(loopResult)
         pc = doneEdge.to
         continue
+      }
+      if (frame.index > 0) {
+        for (const id of written.get(node.id)!) delete scope[id]
+        scope.prev = frame.entryPrev
       }
       scope.loop = loopVariables(frame)
       const bodyEdge = edgeForPort(node.id, 'body')
@@ -672,8 +759,7 @@ export async function runWorkflowGraph(
     const result = ctx.usesGraphContext?.(node.type)
       ? await ctx.call(node.type, config, info, structuredClone(scope))
       : await ctx.call(node.type, resolveGraphTemplate(config, scope), info)
-    scope[node.id] = result
-    scope.prev = result
+    publish(node.id, result)
 
     if (node.type === CONDITION_NODE_TYPE) {
       const conditionResult = (result as { result?: unknown } | null)?.result
@@ -687,13 +773,13 @@ export async function runWorkflowGraph(
       const edge = (outgoing.get(node.id) ?? []).find(
         (candidate) => (candidate.fromPort ?? 'true') === wantedPort,
       )
-      if (!edge) return result
+      if (!edge) return finish(result)
       pc = edge.to
       continue
     }
 
     const edge = (outgoing.get(node.id) ?? [])[0]
-    if (!edge) return result
+    if (!edge) return finish(result)
     pc = edge.to
   }
   return scope.prev

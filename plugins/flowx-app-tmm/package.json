@@ -1,0 +1,9 @@
+{
+  "name": "@flowx/plugin-app-tmm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@flowx/app-tmm": "workspace:*"
+  }
+}

@@ -46,7 +46,7 @@ function term(value: unknown, max: number) {
 }
 
 function summarize(rows: RecentRun[], limit: number, definitionId?: string) {
-  const counts = { running: 0, waiting: 0, completed: 0, failed: 0, cancelled: 0, interrupted: 0 }
+  const counts = { running: 0, waiting: 0, retry_wait: 0, completed: 0, failed: 0, cancelled: 0, interrupted: 0 }
   let completedMs = 0
   for (const row of rows) {
     counts[row.status]++

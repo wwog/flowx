@@ -74,7 +74,11 @@ export class Fiber {
   readonly plugin: PluginLike
   readonly inject: readonly string[]
   readonly config: unknown
-  readonly ctx: Context
+  private context: Context
+
+  get ctx(): Context {
+    return this.context
+  }
 
   state: FiberState = 'pending'
   error: unknown = undefined
@@ -90,24 +94,27 @@ export class Fiber {
     this.plugin = plugin
     this.inject = [...(plugin.inject ?? [])]
     this.config = config
-    this.ctx = new Context(kernel, this)
+    this.context = new Context(kernel, this)
   }
 
   get name(): string {
     return this.plugin.name ?? 'anonymous-plugin'
   }
 
-  addCleanup(cleanup: Disposer): void {
-    if (this.state === 'disposed' || this.state === 'failed') {
+  assertActive(owner: Context = this.ctx): void {
+    if (owner !== this.ctx || (this.state !== 'applying' && this.state !== 'active')) {
       throw new Error(`cannot add an effect to an inactive fiber (${this.id})`)
     }
+  }
+
+  addCleanup(cleanup: Disposer): void {
+    this.assertActive()
     this.cleanups.push(cleanup)
   }
 
   effect<T extends void | Disposer>(setup: () => T): Disposer {
-    if (this.state === 'disposed' || this.state === 'failed') {
-      throw new Error(`cannot add an effect to an inactive fiber (${this.id})`)
-    }
+    this.assertActive()
+    const owner = this.ctx
     let result: void | Disposer
     try {
       result = setup()
@@ -123,7 +130,9 @@ export class Fiber {
       done = true
       teardown()
     }
-    this.cleanups.push(disposer)
+    // Setup may synchronously cause its own scope to unload.
+    if (this.ctx !== owner || this.state !== 'active' && this.state !== 'applying') disposer()
+    else this.cleanups.push(disposer)
     return disposer
   }
 
@@ -132,6 +141,8 @@ export class Fiber {
     if (this.state !== 'active' && this.state !== 'applying') return
     this.state = 'pending'
     this.runCleanups()
+    // Old callbacks must not acquire resources in the next activation.
+    this.context = new Context(this.kernel, this)
     this.kernel.requestResolve()
   }
 
@@ -167,7 +178,7 @@ export class Fiber {
       if (isPromiseLike(result)) {
         throw new TypeError('plugin apply() must be synchronous; use ctx.effect for async resources')
       }
-      this.state = 'active'
+      if (this.state === 'applying') this.state = 'active'
     } catch (error) {
       this.state = 'failed'
       this.error = error
@@ -210,14 +221,17 @@ export class Context {
   }
 
   provide<T>(name: string, value: T): void {
+    this.fiber.assertActive(this)
     this.kernel.provide(this.fiber, name, value)
   }
 
   effect<T extends void | Disposer>(setup: () => T): Disposer {
+    this.fiber.assertActive(this)
     return this.fiber.effect(setup)
   }
 
   on(event: string, listener: Listener): Disposer {
+    this.fiber.assertActive(this)
     const off = this.kernel.on(event, listener)
     this.fiber.addCleanup(off)
     return off
@@ -228,11 +242,12 @@ export class Context {
   }
 
   plugin(plugin: PluginLike, config?: unknown): Fiber {
-    return this.kernel.createFiber(this.fiber, plugin, config)
+    this.fiber.assertActive(this)
+    return this.kernel.createFiber(this.fiber, plugin, config, this)
   }
 
   dispose(): void {
-    this.fiber.dispose()
+    if (this.fiber.ctx === this) this.fiber.dispose()
   }
 }
 
@@ -289,17 +304,17 @@ export class Kernel {
       throw new Error(`service "${name}" is already provided`)
     }
     const record: ServiceRecord = { name, value, fiber }
-    this.services.set(name, record)
     fiber.addCleanup(() => {
       if (this.services.get(name) === record) {
         this.services.delete(name)
         this.requestResolve()
       }
     })
+    this.services.set(name, record)
     this.requestResolve()
   }
 
-  createFiber(parent: Fiber | undefined, plugin: PluginLike, config: unknown): Fiber {
+  createFiber(parent: Fiber | undefined, plugin: PluginLike, config: unknown, owner = parent?.ctx): Fiber {
     const normalized = normalizePlugin(plugin)
     let parsedConfig = config
     if (normalized.Config && typeof normalized.Config.safeParse === 'function') {
@@ -312,6 +327,7 @@ export class Kernel {
       parsedConfig = result.data
     }
 
+    parent?.assertActive(owner)
     const fiber = new Fiber(this, parent, normalized, parsedConfig)
     this.fibers.add(fiber)
     if (parent) {

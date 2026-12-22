@@ -1,0 +1,15 @@
+{
+  "name": "@flowx/node-tmm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@flowx/kernel": "workspace:*",
+    "@flowx/sdk": "workspace:*",
+    "@flowx/app-tmm": "workspace:*",
+    "@flowx/runtime": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

@@ -33,7 +33,17 @@ export type Connection = OAuthGrant | (Grant & {
   fields: Record<string, string>
 })
 
+interface Scan {
+  image: string
+  expires: number
+  poll(signal: AbortSignal): Promise<0 | 1 | Extract<Connection, { method: 'token' }>>
+}
+
 export interface Connector {
+  qr?: {
+    start(dev: boolean): Promise<Scan>
+    probe(grant: Connection): Promise<void>
+  }
   id: string
   name: string
   description: string
@@ -93,6 +103,7 @@ interface Registration {
   probeFailed?: boolean
   localEpoch?: symbol
   verifying?: symbol
+  scan?: { ticket: string; controller: AbortController; code?: Scan; polling?: boolean }
   pending?: Attempt
   refreshing?: Promise<Connection | undefined>
 }
@@ -263,7 +274,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       const caller = ctx.kernel.currentFiber
       if (caller?.state !== 'applying') throw new Error('register apps during plugin apply()')
       const { id, oauth, token } = connector
-      if (!oauth && !token && !connector.local) throw new Error('app needs a connection method')
+      if (!oauth && !token && !connector.local && !connector.qr) throw new Error('app needs a connection method')
+      if (connector.qr && (connector.local || oauth || token)) throw new Error('QR apps require a dedicated connector')
       if (connector.local && (oauth || token)) throw new Error('local apps manage their own credentials')
       if (connector.localDetails && (!connector.local || !connector.view)) throw new Error('local details require a local app view')
       if (!/^[a-z][a-z0-9_-]*$/.test(id) || apps.has(id)) throw new Error('invalid or duplicate app id: ' + id)
@@ -281,6 +293,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       return caller.ctx.effect(() => {
         apps.set(id, app)
         return () => {
+          app.scan?.controller.abort()
           finish(app)
           app.verifying = app.refreshing = undefined
           apps.delete(id)
@@ -295,6 +308,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       const { id, name, description, category, icon, token } = app.connector
       const meta = {
         id, name, description, category, icon, oauth: !!app.credentials,
+        qr: app.connector.qr && true,
         redirectUri: app.connector.oauth && callbackUri(app).href,
         token: token && { fields: token.fields, hint: token.hint, help: token.help },
       }
@@ -335,9 +349,66 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     return result
   })
 
+  ctx.server.route('POST', '/api/apps/:id/scan', async req => {
+    const app = resolveApp(req)
+    const qr = app.connector.qr
+    if (!qr) throw new HttpError(409, 'NO_SCAN', '此应用不支持扫码')
+    req.response.setHeader('cache-control', 'no-store')
+    const body = req.body as { ticket?: string; cancel?: boolean; dev?: boolean }
+    const expired = () => new HttpError(409, 'SCAN_EXPIRED', '二维码已失效，请刷新')
+    try {
+      if (!body?.ticket) {
+        app.scan?.controller.abort()
+        const scan: NonNullable<Registration['scan']> = { ticket: random(), controller: new AbortController() }
+        app.scan = scan
+        scan.code = await qr.start(body?.dev === true)
+        if (scan.controller.signal.aborted) throw expired()
+        return { ticket: scan.ticket, image: scan.code.image, expires: scan.code.expires }
+      }
+      const scan = app.scan
+      if (!scan?.code || scan.ticket !== body.ticket || Date.now() >= scan.code.expires) throw expired()
+      if (body.cancel) {
+        scan.controller.abort()
+        app.scan = undefined
+        return { ok: true }
+      }
+      if (scan.polling) throw new HttpError(409, 'SCAN_BUSY', '正在检查扫码结果')
+      scan.polling = true
+      try {
+        const result = await scan.code.poll(scan.controller.signal)
+        if (scan.controller.signal.aborted || Date.now() >= scan.code.expires) throw expired()
+        if (typeof result === 'number') return { status: result }
+        app.scan = undefined
+        app.verifying = undefined
+        replace(app, result)
+        app.probeFailed = false
+        return { status: 2 }
+      } finally {
+        scan.polling = false
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error
+      throw new HttpError(502, 'SCAN_FAILED', '扫码连接失败，请检查网络并刷新二维码')
+    }
+  })
+
   async function verify(req: FlowxRequest, probe: boolean) {
     const app = resolveApp(req)
     if (probe && app.connector.local) return verifyLocal(app, false)
+    if (probe && app.connector.qr) {
+      const saved = store.read(app.owner)
+      if (!saved) throw new HttpError(409, 'NOT_BOUND', '请先扫码连接')
+      const attempt = app.verifying = Symbol()
+      try {
+        await app.connector.qr.probe(saved)
+        if (attempt !== app.verifying) throw new Error()
+        app.probeFailed = false
+        return { ok: true }
+      } catch {
+        if (attempt === app.verifying) app.probeFailed = true
+        throw new HttpError(502, 'VERIFY_FAILED', '无法验证连接，请重新扫码')
+      }
+    }
     const method = app.connector.token
     if (!method) throw new HttpError(409, 'NO_TOKEN_METHOD', '该应用不支持令牌绑定')
     const saved = probe ? store.read(app.owner) : undefined
@@ -470,6 +541,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   ctx.server.route('POST', '/api/apps/:id/disconnect', req => {
     const app = resolveApp(req)
+    app.scan?.controller.abort()
+    app.scan = undefined
     finish(app)
     app.verifying = app.refreshing = undefined
     if (app.connector.local) {

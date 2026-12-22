@@ -226,7 +226,7 @@ export class RuntimeService implements WorkflowsService {
     return { runId }
   }
 
-  async resume(waitId: string, payload: unknown): Promise<{ runId: string }> {
+  async resume(waitId: string, payload: unknown, key?: symbol): Promise<{ runId: string }> {
     this.requireReady()
     const located = this.locateWait(waitId)
     if (!located) throw new FlowxError('WAIT_NOT_FOUND', `wait "${waitId}" was not found`)
@@ -242,6 +242,9 @@ export class RuntimeService implements WorkflowsService {
       )
     }
 
+    if (wait.managed && (!key || this.nodes.get(wait.node)?.resumeKey !== key)) {
+      throw new FlowxError('INVALID_STATE', '此等待由节点插件自动处理')
+    }
     let parsedPayload: unknown = payload
     if (wait.responseSchema !== undefined && wait.responseSchema !== null) {
       try {
@@ -799,6 +802,7 @@ export class RuntimeService implements WorkflowsService {
               waitId,
               payload: normalized,
               responseSchema,
+              ...(node.resumeKey && { managed: true }),
               graph,
             },
           })

@@ -126,7 +126,74 @@ function page(ctx, { sidebar, closeSidebar }) {
     message.classList.toggle('error', error)
   }
 
+  let stopScan
+  function scanForm(app, form, actions) {
+    const env = el('select', 'fx-input')
+    env.setAttribute('aria-label', '环境')
+    for (const name of ['生产环境', '开发环境']) env.append(el('option', '', name))
+    const image = el('img')
+    image.alt = app.name + ' 登录二维码'
+    image.width = 220
+    image.style.cssText = 'display:block;margin:16px auto;max-width:100%'
+    const status = el('p')
+    status.setAttribute('role', 'status')
+    form.append(env, image, status)
+    async function refresh() {
+      stopScan?.()
+      let active = true, ticket, timer
+      const cancel = () => post(app, 'scan', { ticket, cancel: true }).catch(() => {})
+      stopScan = () => {
+        active = false
+        clearTimeout(timer)
+        if (ticket) cancel()
+        stopScan = undefined
+      }
+      image.hidden = true
+      image.removeAttribute('src')
+      status.textContent = '正在获取二维码…'
+      async function request(data) {
+        const { ok, result } = await post(app, 'scan', data)
+        if (!ok) throw Error(result.error?.message || '连接失败，请刷新二维码')
+        return result
+      }
+      function failed(error) {
+        if (!active) return
+        image.hidden = true
+        status.textContent = error.message
+      }
+      try {
+        const qr = await request({ dev: env.selectedIndex === 1 })
+        ticket = qr.ticket
+        if (!active) return cancel()
+        image.src = qr.image
+        image.hidden = false
+        status.textContent = '请使用 ' + app.name + ' 手机端扫码'
+        async function poll() {
+          try {
+            if (Date.now() >= qr.expires) throw Error('二维码已过期，请刷新')
+            const result = await request({ ticket })
+            if (!active) return
+            if (result.status === 2) {
+              ticket = undefined
+              dialog.close()
+              notice(app.name + ' 已连接。')
+              await load()
+              return
+            }
+            if (result.status === 1) status.textContent = '已扫码，请在手机上确认'
+            timer = setTimeout(poll, 2000)
+          } catch (error) { failed(error) }
+        }
+        timer = setTimeout(poll, 2000)
+      } catch (error) { failed(error) }
+    }
+    actions.append(button('刷新二维码', 'fx-btn-primary', refresh))
+    env.onchange = refresh
+    refresh()
+  }
+
   function authorize(app) {
+    if (app.qr) return showDialog(app, 'scan')
     if (app.method === 'local') return change(app, 'connect')
     if (app.oauth && !app.token) return change(app, 'connect')
     if (app.token) showDialog(app, 'bind')
@@ -147,16 +214,17 @@ function page(ctx, { sidebar, closeSidebar }) {
       actions.append(button('取消', '', close), button('确认断开', 'fx-btn-danger', () => change(app, 'disconnect')))
     } else if (mode === 'manage') {
       form.append(el('p', '', app.method === 'local' ? app.description : app.label || '请重新验证连接。'))
-      if (app.method === 'local' || (app.method === 'token' && app.token)) {
+      if (app.qr || app.method === 'local' || (app.method === 'token' && app.token)) {
         form.append(button('重新检测', 'fx-apps-wide', () => change(app, 'probe')))
       }
       actions.append(button('断开连接', 'fx-btn-danger', () => showDialog(app, 'disconnect')),
         button('关闭', '', close))
-      if (app.oauth || app.token) {
+      if (app.qr || app.oauth || app.token) {
         actions.append(button(app.token ? '重新绑定' : '重新授权', 'fx-apps-connect fx-btn-primary', () => authorize(app)))
       } else if (app.method !== 'local') form.append(el('p', '', '当前 Apps 插件暂不支持重新授权，请联系发布方。'))
     } else {
       actions.append(button('取消', '', close))
+      if (app.qr) scanForm(app, form, actions)
       if (app.token) {
         const { fields, hint, help } = app.token
         form.append(el('p', '', hint))
@@ -200,7 +268,7 @@ function page(ctx, { sidebar, closeSidebar }) {
   }
 
   dialog.oncancel = event => { if (busy) event.preventDefault() }
-  dialog.onclose = () => { if (!dialog.open) dialog.replaceChildren() }
+  dialog.onclose = () => { if (!dialog.open) { stopScan?.(); dialog.replaceChildren() } }
 
   // Counts describe the whole catalog. Search narrows the current view.
   let filter = 'all'
@@ -327,7 +395,7 @@ function page(ctx, { sidebar, closeSidebar }) {
         details.disabled = busy
         row.append(details)
       }
-      if (fresh && !app.oauth && !app.token && app.method !== 'local') {
+      if (fresh && !app.qr && !app.oauth && !app.token && app.method !== 'local') {
         row.append(el('span', 'fx-apps-state', '暂不可用'))
       } else {
         const action = button(fresh ? '＋ 连接' : '管理', fresh ? 'fx-apps-connect fx-btn-primary' : '',
@@ -459,6 +527,7 @@ function page(ctx, { sidebar, closeSidebar }) {
   load()
   return { node: root, dispose() {
     disposed = true
+    stopScan?.()
     view?.dispose()
     clearTimeout(expiryTimer)
     window.removeEventListener('pageshow', onReturn)

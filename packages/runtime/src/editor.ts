@@ -8,7 +8,8 @@ function hasNodeEdits(previous: WorkflowGraphNode[], nodes: WorkflowGraphNode[])
   const byId = new Map(previous.map(node => [node.id, node]))
   return nodes.some(node => {
     const old = byId.get(node.id)
-    return !old || old.type !== node.type || canonicalJson(old.config ?? {}) !== canonicalJson(node.config ?? {})
+    return !old || old.type !== node.type || canonicalJson(old.config ?? {}) !== canonicalJson(node.config ?? {}) ||
+      canonicalJson(old.retry ?? {}) !== canonicalJson(node.retry ?? {})
   })
 }
 
@@ -32,7 +33,7 @@ export async function planGraphSave(ctx: Context, spec: SaveGraphSpec) {
   const plan = { disableTriggers: false, stop: [] as string[] }
   if (previous && hasNodeEdits(previous.graph.nodes, nodes)) {
     const runs = await ctx.workflows.listSummaries({ definitionId: id })
-    plan.stop = runs.filter(run => run.status === 'running' || run.status === 'waiting').map(run => run.runId).sort()
+    plan.stop = runs.filter(run => ['running', 'waiting', 'retry_wait'].includes(run.status)).map(run => run.runId).sort()
     const automatic = hasExternalTrigger(ctx, id) || previous.triggers.some(t => t.type !== 'manual') ||
       (plan.stop.length > 0 && next.triggers.some(t => t.type !== 'manual'))
     plan.disableTriggers = automatic && ctx.definitions.triggersEnabled(id)

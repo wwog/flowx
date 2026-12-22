@@ -1,0 +1,15 @@
+{
+  "name": "@flowx/app-tmm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@flowx/kernel": "workspace:*",
+    "@flowx/apps": "workspace:*",
+    "@flowx/server": "workspace:*",
+    "qrcode-generator": "2.0.4"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

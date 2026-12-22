@@ -196,6 +196,8 @@ export function resolvePluginConfig(
     }
     case 'flowx-agent':
       return { ...base, dataDir: host.dataDir, defaultProjectDir: host.appDataDir ? undefined : host.configDir }
+    case 'flowx-app-tmm':
+      return { ...base, dataDir: host.dataDir, configDir: host.configDir }
     case 'flowx-apps':
     case 'flowx-app-jira':
     case 'flowx-app-tapd':

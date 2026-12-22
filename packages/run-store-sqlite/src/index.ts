@@ -33,7 +33,7 @@ export class SqliteRunStore implements RunStore {
   recentRuns(limit: number, definitionId?: string): RecentRun[] {
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new RangeError('Invalid run window')
     // A single driver only leaves a wait via wait/resolved or cancellation.
-    // Likewise an interruption can only be followed by retry or cancellation.
+    // A retry timer or interruption is also represented by the tail event.
     // The tail of a valid journal therefore determines its current status.
     const sql = `SELECT run_id, ts, CASE WHEN json_type(data,'$.definitionId')='text'
         THEN substr(json_extract(data,'$.definitionId'),1,128) END AS workflow
@@ -45,6 +45,7 @@ export class SqliteRunStore implements RunStore {
     const statuses: Record<string, RecentRun['status']> = {
       'run/completed': 'completed', 'run/failed': 'failed', 'run/cancelled': 'cancelled',
       'run/interrupted': 'interrupted', 'step/waiting': 'waiting',
+      'run/retry-scheduled': 'retry_wait',
     }
     return rows.map(row => {
       const last = tail.get(row.run_id)!

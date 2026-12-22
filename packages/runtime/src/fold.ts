@@ -23,6 +23,7 @@ export interface RunFold {
   trigger?: unknown
   output?: unknown
   error?: SerializedError
+  retryAt?: string
   cancellationReason?: string
   createdAt?: string
   updatedAt?: string
@@ -117,6 +118,7 @@ export function buildWaitViews(
       attempt: typeof event.data.attempt === 'number' ? event.data.attempt : 1,
       payload: event.data.payload,
       responseSchema: event.data.responseSchema,
+      ...(event.data.managed === true && { managed: true }),
       status: waitStatus,
       createdAt: event.ts,
     }
@@ -170,7 +172,9 @@ export function foldRun(runId: string, events: readonly JournalEvent[]): RunFold
         : terminalEvent.type === 'run/failed'
           ? 'failed'
           : 'cancelled'
-  } else if (lastRunEvent?.type === 'run/interrupted') {
+  } else if (events.at(-1)?.type === 'run/retry-scheduled') {
+    status = 'retry_wait'
+  } else if (events.at(-1)?.type === 'run/interrupted') {
     status = 'interrupted'
   } else {
     let lastStep: JournalEvent | undefined
@@ -204,8 +208,9 @@ export function foldRun(runId: string, events: readonly JournalEvent[]): RunFold
     fold.cancellationReason =
       typeof terminalEvent.data.reason === 'string' ? terminalEvent.data.reason : undefined
   }
-  if (status === 'interrupted' && lastRunEvent?.type === 'run/interrupted') {
-    fold.error = lastRunEvent.data.error as SerializedError | undefined
+  if (status === 'retry_wait') fold.retryAt = lastRunEvent?.data.retryAt as string
+  if (status === 'interrupted' || status === 'retry_wait') {
+    fold.error = lastRunEvent?.data.error as SerializedError | undefined
   }
   fold.openWait = waitViews.find((wait) => wait.status === 'open')
   fold.lastRunEvent = lastRunEvent
@@ -224,6 +229,7 @@ export function toRunView(fold: RunFold): RunView {
   }
   if (fold.output !== undefined) view.output = fold.output
   if (fold.error !== undefined) view.error = fold.error
+  if (fold.retryAt !== undefined) view.retryAt = fold.retryAt
   if (fold.createdAt !== undefined) view.createdAt = fold.createdAt
   if (fold.updatedAt !== undefined) view.updatedAt = fold.updatedAt
   if (fold.openWait) view.wait = fold.openWait

@@ -257,7 +257,7 @@ export function apply(ctx: Context): void {
     const active = new Map<string, string>()
     const activeRuns: RunSummary[] = []
     for (const run of all) {
-      if (run.status !== 'running' && run.status !== 'waiting') continue
+      if (run.status !== 'running' && run.status !== 'waiting' && run.status !== 'retry_wait') continue
       if (run.definitionId === definitionId) activeRuns.push(run)
       if (run.status === 'running' || !active.has(run.definitionId)) {
         active.set(run.definitionId, run.status)
@@ -303,6 +303,15 @@ export function apply(ctx: Context): void {
 
   add('POST', '/api/runs/:runId/retry', async (request) => {
     await workflows.retry(request.params.runId ?? '')
+    return { ok: true }
+  })
+
+  add('POST', '/api/runs/:runId/confirm', async (request) => {
+    const body = objectBody(request)
+    if (typeof body.callIndex !== 'number' || typeof body.attempt !== 'number' || !('output' in body)) {
+      throw new HttpError(400, 'BAD_REQUEST', 'callIndex, attempt and verified output are required')
+    }
+    await workflows.confirm(request.params.runId ?? '', body.callIndex, body.attempt, body.output)
     return { ok: true }
   })
 

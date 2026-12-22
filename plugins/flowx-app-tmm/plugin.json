@@ -1,0 +1,6 @@
+{
+  "name": "flowx-app-tmm",
+  "version": "0.1.0",
+  "description": "TMM 扫码连接与本机会话",
+  "entry": "./src/index.ts"
+}

@@ -31,6 +31,9 @@ export function renderCancelRun(run) {
 }
 
 export function renderRunWait(state, wait) {
+  if (wait.managed) return h('div', { class: 'fx-run-wait' },
+    h('div', { class: 'fx-run-head-title', text: '等待消息 · ' + wait.node }),
+    h('p', { text: '收到匹配的消息后自动继续。' }))
   return h(
     'div',
     { class: 'fx-run-wait' },

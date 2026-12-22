@@ -34,6 +34,7 @@ export interface RecentRun {
 
 export type RunStatus =
   | 'running'
+  | 'retry_wait'
   | 'waiting'
   | 'completed'
   | 'failed'
@@ -50,6 +51,7 @@ export interface WaitView {
   attempt: number
   payload: unknown
   responseSchema: unknown
+  managed?: boolean
   status: WaitStatus
   createdAt: string
   resolvedAt?: string
@@ -64,6 +66,7 @@ export interface RunView {
   input: unknown
   output?: unknown
   error?: SerializedError
+  retryAt?: string
   createdAt?: string
   updatedAt?: string
   callCount: number
@@ -97,10 +100,12 @@ export interface StartOptions {
 
 export interface WorkflowsService {
   start(definitionId: string, input?: unknown, options?: StartOptions): Promise<{ runId: string }>
-  resume(waitId: string, payload: unknown): Promise<{ runId: string }>
+  resume(waitId: string, payload: unknown, key?: symbol): Promise<{ runId: string }>
   cancel(runId: string, reason?: string): Promise<void>
   /** Only valid for a run in state `interrupted`. */
   retry(runId: string): Promise<void>
+  /** Supply a verified external result without re-executing the action. */
+  confirm(runId: string, callIndex: number, attempt: number, output: unknown): Promise<void>
   get(runId: string): Promise<RunView | undefined>
   list(filter?: ListRunsFilter): Promise<RunView[]>
   listSummaries(filter?: ListRunsFilter): Promise<RunSummary[]>
