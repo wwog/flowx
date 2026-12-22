@@ -12,31 +12,16 @@ export const receipt = z.object({
 })
 export type Receipt = z.infer<typeof receipt>
 
-export const replyTo = z.object({ message: receipt, action: id.optional() })
+export const plainReceipt = receipt.omit({ taskId: true, actions: true, expires: true })
+export const replyTo = z.object({
+  message: receipt.extend({ actions: actions.default([]), taskId: z.string().default(''), expires: z.number().default(0) }),
+  action: id.optional(),
+})
 export const waiting = z.object({
   account: z.string(), since: z.number(), chatId: z.string(), sender: z.string(),
   filter: z.string(), replyTo: replyTo.optional(),
 })
 type Waiting = z.infer<typeof waiting>
-
-function escape(value: string) {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;').replaceAll("'", '&#39;')
-}
-
-export function card(sent: Receipt, text: string) {
-  const buttons = sent.actions.map(({ id, label }, i) =>
-    '<button type="button" class="sw-btn-' + (i ? 'neutral' : 'primary') + '" data-sw-action="' + id + '">' +
-    escape(label) + '</button>').join('')
-  const raw = '<article class="sw-card sw-theme-light" data-sw-vendor="superworkflow" data-sw-card="1"' +
-    ' data-sw-interactive="true" data-sw-amid="' + sent.messageId + '" data-sw-chat="' + escape(sent.chatId) +
-    '" data-sw-expires="' + sent.expires + '" data-sw-allowed=""><h2 class="sw-title">Flowx</h2>' +
-    '<div class="sw-body">' + escape(text).replace(/\r?\n/g, '<br>') + '</div>' +
-    '<div class="sw-actions">' + buttons + '</div></article>'
-  const body = JSON.stringify({ kind: 'workflow-card', taskId: sent.taskId, raw })
-  if (Buffer.byteLength(body) > 24000) throw new Error('TMM 卡片内容过长')
-  return body
-}
 
 function parse(text?: string) {
   try { return JSON.parse(text || '') } catch { return null }

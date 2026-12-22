@@ -2,7 +2,7 @@ import { dropdown } from '@flowx/client-modules/dropdown'
 import { formatSmartValue } from '../model/values.js'
 import { h } from '../ui/dom.js'
 import { choiceField, changed, variableButton } from './picker.js'
-import { actionFields, replyField } from './tmm.js'
+import { actionFields, replyField, memberField } from './tmm.js'
 import { scheduleField } from './schedule.js'
 
 function outputFields(key, value) {
@@ -42,9 +42,13 @@ export function fieldElement(node, key, property, required, value, state) {
   const label = h('div', { class: 'fx-field-label' },
     h('span', { text: property.title || key }),
     required ? h('span', { class: 'fx-field-req', text: '*' }) : null,
-    property.title && property.title !== key ? h('span', { class: 'fx-small fx-muted', text: key }) : null)
+    !node.type.startsWith('tmm.') && property.title && property.title !== key ? h('span', { class: 'fx-small fx-muted', text: key }) : null)
   const field = h('div', { class: 'fx-field' }, label,
     property.description ? h('div', { class: 'fx-field-desc', text: property.description }) : null)
+  if (property.editor === 'tmm-members') {
+    field.append(...memberField(node, value, field))
+    return field
+  }
   if (property.editor === 'tmm-actions') {
     field.append(...actionFields(value))
     return field
@@ -114,6 +118,6 @@ export function fieldElement(node, key, property, required, value, state) {
     field.append(control, h('div', { class: 'fx-field-error', 'data-field-error': '' }))
     return field
   }
-  field.append(choice ? choiceField(node, key, property, control, field) : control)
+  field.append(choice ? choiceField(node, key, property, control, field, state) : control)
   return field
 }

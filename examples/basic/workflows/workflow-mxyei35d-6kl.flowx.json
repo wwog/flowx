@@ -1,6 +1,6 @@
 {
   "id": "workflow-mxyei35d-6kl",
-  "title": "未命名工作流",
+  "title": "同步TAPD",
   "description": "通过画布新建",
   "graph": {
     "nodes": [
@@ -16,21 +16,45 @@
         "type": "trigger.manual"
       },
       {
-        "id": "syncProjects",
-        "type": "tapd.syncProjects",
-        "title": "TAPD · 同步项目",
-        "description": "同步当前连接的项目清单。",
         "config": {},
+        "description": "同步当前连接的项目清单。",
+        "id": "syncProjects",
         "position": {
-          "x": 422,
-          "y": 242
-        }
+          "x": 407,
+          "y": 253
+        },
+        "title": "TAPD · 同步项目",
+        "type": "tapd.syncProjects"
+      },
+      {
+        "config": {
+          "actions": [
+            {
+              "id": "action1",
+              "label": "按钮 1"
+            },
+            {
+              "id": "action2",
+              "label": "按钮 2"
+            }
+          ],
+          "chatId": "",
+          "text": "测试"
+        },
+        "description": "发送文本，可添加操作按钮。",
+        "id": "send",
+        "position": {
+          "x": 795,
+          "y": 244
+        },
+        "title": "TMM · 发送消息",
+        "type": "tmm.send"
       }
     ],
     "edges": [
       {
-        "id": "edge-1",
         "from": "manual",
+        "id": "edge-1",
         "to": "syncProjects"
       }
     ]

@@ -1,3 +1,4 @@
+import { messageField } from '../model/values.js'
 import { drawEdges, edgeColor } from '../canvas/edges.js'
 import {
   activeGraph,
@@ -19,9 +20,13 @@ function updateRequiredFields(state, card, node) {
   const schema = triggerMetaFor(state, node.type)?.configSchema || nodeMetaFor(state, node.type)?.inputSchema
   const missing = []
   if (typeof node.title === 'string' && !node.title.trim()) missing.push('节点标题')
-  for (const key of schema?.required || []) {
+  const required = new Set(schema?.required || [])
+  for (const key of Object.keys(schema?.properties || {})) {
+    if (messageField(node, key) === 'required') required.add(key)
+  }
+  for (const key of required) {
     const value = node.config?.[key]
-    if (value == null || (typeof value === 'string' && !value.trim())) {
+    if (value == null || (Array.isArray(value) && !value.length && messageField(node, key) === 'required') || (typeof value === 'string' && !value.trim())) {
       missing.push(schema.properties?.[key]?.title || key)
     }
   }

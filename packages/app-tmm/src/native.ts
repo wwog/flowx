@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { HttpError } from '@flowx/server'
 import { platform, type Login } from './qr.ts'
 
@@ -18,8 +18,13 @@ export interface Message {
 }
 
 type Chat = { aChatId: string; uid: string; name: string; subName?: string; displayTime: number }
-type Send = (id: string, chat: string, body: string, quote: null,
-  callback: (error: Error | null, event: { code: number }) => void) => Promise<void>
+type Callback = (error: Error | null, event: { code: number }) => void
+type Send<T> = (id: string, chat: string, body: T, quote: null, callback: Callback) => Promise<void>
+type AtItem = { type: 't' | 'u'; value: string; value1?: string }
+export type Outgoing =
+  | { type: 'text' | 'card'; body: string }
+  | { type: 'at'; body: string; members: string[] }
+  | { type: 'image'; path: string }
 
 export interface SDK {
   setAuthCode(code: string): void
@@ -33,8 +38,12 @@ export interface SDK {
   getMessage(id: string): Promise<{ message?: Message }>
   getOlderMessages(chat: string, seq: number, id: number, count: number, include: boolean):
     Promise<{ messages: Message[]; quotedMessages: Record<string, Message> }>
-  sendCustomMsg: Send
-  sendTextMsg: Send
+  sendCustomMsg: Send<string>
+  sendTextMsg: Send<string>
+  sendAtMsg: Send<AtItem[]>
+  getImageDimensions(path: string): Promise<{ width: number; height: number } | null>
+  sendImageMsg(id: string, chat: string, path: string, width: number, height: number,
+    rotate: number, thumbnail: string, original: boolean, callback: Callback): Promise<void>
 }
 
 export interface Config { dataDir: string; configDir: string; modulePath?: string }
@@ -81,15 +90,29 @@ export async function open(config: Config, fields: Login, code?: string) {
   }
 }
 
-export async function send(sdk: SDK, id: string, chat: string, body: string, card: boolean, signal: AbortSignal) {
+export async function send(sdk: SDK, id: string, chat: string, message: Outgoing, signal: AbortSignal) {
+  let submit: (callback: Callback) => Promise<void>
+  if (message.type === 'image') {
+    const { path } = message
+    if (!isAbsolute(path) || !/\.(png|jpe?g)$/i.test(path)) throw new Error('请填写 PNG 或 JPEG 图片的绝对路径')
+    const size = await sdk.getImageDimensions(path).catch(() => null)
+    if (!size) throw new Error('无法读取图片')
+    submit = callback => sdk.sendImageMsg(id, chat, path, size.width, size.height, 0, '', true, callback)
+  } else if (message.type === 'at') {
+    const items: AtItem[] = message.members.map(value => ({ type: 'u', value, value1: value }))
+    if (message.body.trim()) items.push({ type: 't', value: ' ' + message.body })
+    submit = callback => sdk.sendAtMsg(id, chat, items, null, callback)
+  } else {
+    const method = message.type === 'card' ? 'sendCustomMsg' : 'sendTextMsg'
+    submit = callback => sdk[method](id, chat, message.body, null, callback)
+  }
   signal.throwIfAborted()
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(40000)])
   const receipt = Promise.withResolvers<void>()
   const fail = () => receipt.reject(Object.assign(new Error('未收到 TMM 发送成功回执，请检查会话'), { kind: 'uncertain' }))
   timeout.addEventListener('abort', fail, { once: true })
   try {
-    const method = card ? 'sendCustomMsg' : 'sendTextMsg'
-    void sdk[method](id, chat, body, null, (error, event) => {
+    void submit((error, event) => {
       if (error) fail()
       else if (event.code === 3) receipt.reject(new Error('TMM 消息发送失败'))
       else if (event.code === 2) receipt.resolve()

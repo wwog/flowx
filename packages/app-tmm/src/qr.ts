@@ -10,25 +10,28 @@ function required(value: unknown) {
   return value.trim()
 }
 
-export async function scan(dev: boolean, login: (fields: Login, code: string) => Promise<void>) {
+export async function request(dev: boolean, device: string, api: string, body: Record<string, unknown>, token?: string) {
+  const base = dev ? 'https://dev-im-api.tmmgn.com' : 'https://im.tmmtmm.com.tr'
+  const response = await fetch(base + '/' + api, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: {
+      'content-type': 'application/json', ak: 'TMMTMM', version: '3.1.20',
+      'device-id': device, tn: device, 'device-name': 'Flowx', os: platform,
+      over: platform === 'win' ? 'Windows' : 'macOS', lang: 'cn',
+      ...(token ? { token } : {}),
+    },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) throw new Error('TMM unavailable')
+  const { code, data } = await response.json() as { code: number; data: Record<string, unknown> }
+  if (![0, 200].includes(code) || !data || data.err_code) throw new Error('TMM request failed')
+  return data
+}
+
+export async function scan(dev: boolean, login: (fields: Login, code: string) => Promise<(connected: boolean) => void>) {
   const device = randomUUID()
-  async function post(api: string, body: Record<string, unknown> = {}) {
-    const base = dev ? 'https://dev-im-api.tmmgn.com' : 'https://im.tmmtmm.com.tr'
-    const response = await fetch(base + '/' + api, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
-      headers: {
-        'content-type': 'application/json', ak: 'TMMTMM', version: '3.1.20',
-        'device-id': device, tn: device, 'device-name': 'Flowx', os: platform,
-        over: platform === 'win' ? 'Windows' : 'macOS', lang: 'cn',
-        ...(body.token ? { token: required(body.token) } : {}),
-      },
-      body: JSON.stringify(body),
-    })
-    if (!response.ok) throw new Error('TMM unavailable')
-    const { code, data } = await response.json() as { code: number; data: Record<string, unknown> }
-    if (![0, 200].includes(code) || !data || data.err_code) throw new Error('TMM login failed')
-    return data
-  }
+  const post = (api: string, body: Record<string, unknown> = {}) =>
+    request(dev, device, api, body, body.token ? required(body.token) : undefined)
   const { value, expire, url_pre } = await post('generateLoginQrCodeV2')
   if (typeof expire !== 'number' || expire <= Date.now() || !Array.isArray(value) || !value.length) {
     throw new Error('Invalid QR code')
@@ -47,11 +50,12 @@ export async function scan(dev: boolean, login: (fields: Login, code: string) =>
       if (!/^[\w-]+$/.test(account)) throw new Error('Invalid account')
       const fields = { account, device, ak: required(auth.ak), env: dev ? 'Dev' : 'Prod' }
       signal.throwIfAborted()
-      await login(fields, required(auth.authcode))
-      return {
+      const finish = await login(fields, required(auth.authcode))
+      const grant = {
         method: 'token' as const, fields, accessToken: required(data.token),
         label: account + (dev ? ' · 开发环境' : ' · 生产环境'), resourceIds: [account],
       }
+      return { grant, finish }
     },
   }
 }

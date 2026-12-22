@@ -102,7 +102,7 @@ flowchart TB
 
 ## 浏览器如何同步
 
-[客户端模块服务](../packages/client-modules/src/index.ts)返回 HTML、模块清单和共享库映射。浏览器按依赖加载视图插件，`ui-shell` 提供导航，`ui-workbench` 实现画布。工作流的编辑、执行和历史查询都经过主机接口。
+[客户端模块服务](../packages/client-modules/src/index.ts)返回 HTML、模块清单和共享库映射。浏览器按依赖加载视图插件，`ui-shell` 提供导航，`ui-workbench` 实现画布。工作流的编辑、执行和历史查询都经过主机接口。左侧列表的右键菜单使用目标行的工作流 ID，打开菜单时保留当前画布和选择。
 
 | 事件流 | 用途 |
 | --- | --- |

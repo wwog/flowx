@@ -520,7 +520,7 @@ function templatePath(scope: Record<string, unknown>, expression: string): unkno
   return current
 }
 
-function resolveGraphTemplate(value: unknown, scope: Record<string, unknown>): unknown {
+export function resolveGraphTemplate(value: unknown, scope: Record<string, unknown>): unknown {
   if (typeof value === 'string') {
     const whole = /^\{\{\s*([^{}]+?)\s*\}\}$/.exec(value)
     if (whole) return templatePath(scope, whole[1]!)

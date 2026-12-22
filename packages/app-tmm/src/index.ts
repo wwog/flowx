@@ -2,9 +2,10 @@ import type { Context } from '@flowx/kernel'
 import type { Connection } from '@flowx/apps'
 import { HttpError } from '@flowx/server'
 import { native, open, type Config, type SDK } from './native.ts'
+import { options } from './options.ts'
 import { scan, type Login } from './qr.ts'
 
-export { send, type SDK, type Message } from './native.ts'
+export { send, type SDK, type Message, type Outgoing } from './native.ts'
 export const inject = ['apps', 'server']
 
 export interface Session {
@@ -32,13 +33,8 @@ export function apply(ctx: Context, raw: unknown) {
     active = undefined
   }
 
-  async function session(grant?: Connection): Promise<Session> {
-    const connection = grant ?? await ctx.apps.connection('tmm')
-    if (disposed || connection?.method !== 'token' || (!grant && !ctx.apps.isCurrent('tmm', connection))) {
-      throw new HttpError(409, 'TMM_DISCONNECTED', '请先在 Apps 中连接 TMM')
-    }
-    const fields = connection.fields as Login
-    const job = active ??= open(config, fields).then(async sdk => {
+  function activate(opening: Promise<SDK>) {
+    const job = active = opening.then(async sdk => {
       try {
         sdk.setEventBridge('messagesUpsert', () => {
           if (active === job) ctx.emit('tmm/messages')
@@ -49,6 +45,16 @@ export function apply(ctx: Context, raw: unknown) {
         throw new HttpError(503, 'TMM_EVENTS', 'TMM 原生模块无法接收消息，请检查 SDK 版本')
       }
     })
+    return job
+  }
+
+  async function session(grant?: Connection): Promise<Session> {
+    const connection = grant ?? await ctx.apps.connection('tmm')
+    if (disposed || connection?.method !== 'token' || (!grant && !ctx.apps.isCurrent('tmm', connection))) {
+      throw new HttpError(409, 'TMM_DISCONNECTED', '请先在 Apps 中连接 TMM')
+    }
+    const fields = connection.fields as Login
+    const job = active ?? activate(open(config, fields))
     try {
       const sdk = await job
       const current = () => active === job && !disposed
@@ -70,7 +76,14 @@ export function apply(ctx: Context, raw: unknown) {
         return scan(dev, async (fields, code) => {
           // Verify the new device before replacing the previous connection.
           const sdk = await open(config, fields, code)
-          await sdk.destroy()
+          return connected => {
+            if (!connected || disposed) void sdk.destroy().catch(() => {})
+            else {
+              const job = activate(Promise.resolve(sdk))
+              void job.catch(() => { if (job === active) active = undefined })
+              ctx.emit('tmm/messages')
+            }
+          }
         })
       },
       async probe(grant) {
@@ -85,12 +98,13 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('POST', '/api/apps/tmm/options', async req => {
     ctx.apps.checkRequest(req)
     const client = await session()
-    const chats = await client.sdk.getAllChatList().catch(() => {
-      throw new HttpError(503, 'TMM_CHATS', '无法读取 TMM 会话')
+    const grant = await ctx.apps.connection('tmm')
+    if (!client.current() || grant?.method !== 'token') throw new HttpError(409, 'TMM_CHANGED', 'TMM 连接已变更')
+    const page = await options(client, grant.fields as Login, grant.accessToken, req.body ?? {}).catch(error => {
+      if (error instanceof HttpError) throw error
+      throw new HttpError(503, 'TMM_CHATS', '无法读取 TMM 会话，请重试')
     })
     if (!client.current()) throw new HttpError(409, 'TMM_CHANGED', 'TMM 连接已变更')
-    return { items: chats.filter(c => c.aChatId).sort((a, b) => b.displayTime - a.displayTime).map(c => ({
-      value: c.aChatId, label: c.name || c.subName || c.aChatId, description: c.aChatId,
-    })) }
+    return page
   })
 }

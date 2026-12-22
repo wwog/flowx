@@ -457,6 +457,9 @@ importers:
       '@flowx/sdk':
         specifier: workspace:*
         version: link:../sdk
+      parse5:
+        specifier: 8.1.1
+        version: 8.1.1
 
   packages/plugin-manager:
     dependencies:

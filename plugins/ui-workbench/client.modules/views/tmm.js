@@ -2,7 +2,8 @@ import { dropdown } from '@flowx/client-modules/dropdown'
 import { nodeDisplayTitle } from '../model/graph.js'
 import { ancestors } from '../model/variables.js'
 import { h } from '../ui/dom.js'
-import { changed } from './picker.js'
+import { apiRequest } from '../api.js'
+import { changed, picker } from './picker.js'
 
 export function actionFields(value) {
   const data = h('input', { type: 'hidden', 'data-config-key': 'actions', 'data-config-kind': 'smart' })
@@ -50,14 +51,21 @@ export function actionFields(value) {
 
 export function replyField(state, current, value) {
   const options = [['', '不关联，等待新消息']]
-  for (const { node } of ancestors(state.draft, current)) {
-    if (node.type !== 'tmm.send') continue
-    const name = nodeDisplayTitle(state, node) + ' (' + node.id + ') · '
+  const upstream = ancestors(state.draft, current)
+  const names = new Map()
+  for (const { node } of upstream) {
+    if (!['tmm.send', 'tmm.card'].includes(node.type)) continue
+    const caption = node.type === 'tmm.card' ? node.config?.title : node.config?.text
+    const captionText = [nodeDisplayTitle(state, node), node.fieldLabels?.chatId?.label, caption?.slice?.(0, 24)]
+      .filter(Boolean).join(' · ')
+    const n = (names.get(captionText) || 0) + 1
+    names.set(captionText, n)
+    const name = captionText + (n > 1 ? ' (' + n + ')' : '') + ' · '
     const message = '{{' + node.id + '}}'
-    const actions = node.config?.actions
+    const actions = node.type === 'tmm.card' ? node.config?.actions : undefined
     options.push([JSON.stringify({ message }), name + (actions?.length ? '任意按钮' : '引用回复')])
     if (Array.isArray(actions)) for (const item of actions) {
-      if (item?.id) options.push([JSON.stringify({ message, action: item.id }), name + item.label + ' (' + item.id + ')'])
+      if (item?.id) options.push([JSON.stringify({ message, action: item.id }), name + item.label])
     }
   }
   const selected = value ? JSON.stringify({ message: value.message, action: value.action }) : ''
@@ -69,4 +77,35 @@ export function replyField(state, current, value) {
   control.dataset.configKey = 'replyTo'
   control.dataset.configKind = 'smart'
   return control
+}
+
+export function memberField(node, value, field) {
+  const selected = new Set(Array.isArray(value) ? value : [])
+  const labels = new Map()
+  const data = h('input', { type: 'hidden', 'data-config-key': 'members', 'data-config-kind': 'smart' })
+  const rows = h('div', { class: 'fx-output-rows' })
+  function save() {
+    data.value = selected.size ? JSON.stringify([...selected]) : ''
+    render()
+    changed(data)
+  }
+  function render() {
+    rows.replaceChildren(...Array.from(selected, id => h('div', { class: 'fx-field-row' },
+      h('span', { text: labels.get(id) || '已选择的成员' }),
+      h('button', { type: 'button', class: 'fx-mini', text: '移除', onclick() { selected.delete(id); save() } }))))
+  }
+  async function load() {
+    if (!node.config?.chatId) throw new Error('请先选择会话')
+    const page = await apiRequest('/apps/tmm/options', { method: 'POST', headers: { 'x-flowx-apps': '1' },
+      body: { field: 'members', chatId: node.config.chatId } })
+    for (const item of page.items) labels.set(item.value, item.label)
+    render()
+    return { items: page.items.filter(item => !selected.has(item.value)) }
+  }
+  const add = h('button', { type: 'button', class: 'fx-btn fx-btn-sm', text: '＋ 选择成员', onclick() {
+    picker(field, add, '搜索成员', load, item => { selected.add(item.value); save() }, false, true)
+  } })
+  render()
+  if (selected.size) void load().catch(() => {})
+  return [rows, data, add]
 }

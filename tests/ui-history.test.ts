@@ -115,12 +115,16 @@ function mountWorkbench(t: TestContext, host: TestHost) {
   })
 
   const row = (id: string) => workbench.navigation.querySelector<HTMLElement>(`[data-workflow-id="${id}"]`)!
-  const more = (id: string) => row(id).parentElement!.querySelector<HTMLButtonElement>('[data-action="workflow-menu"]')!
+  const rightClick = (id: string, clientX = 100, clientY = 150) => {
+    const event = new domWindow.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX, clientY })
+    row(id).querySelector('.fx-workflow-name')!.dispatchEvent(event)
+    assert.ok(event.defaultPrevented)
+  }
   const choose = (id: string, action: string) => {
-    more(id).click()
+    rightClick(id)
     workbench.navigation.querySelector<HTMLButtonElement>(`.fx-workflow-menu [data-action="${action}"]`)!.click()
   }
-  return { domWindow, workbench, root, row, more, choose }
+  return { domWindow, workbench, root, row, rightClick, choose }
 }
 
 test('returning to the workflow tab picks up Agent creations without replacing the selected editor', async (t) => {
@@ -1354,15 +1358,38 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
   const { definitions, workflows } = host.host.ctx
   await workflows.start('beta')
   await workflows.waitForIdle()
-  const { domWindow, workbench, root, row, more, choose } = mountWorkbench(t, host)
+  const { domWindow, workbench, root, row, rightClick, choose } = mountWorkbench(t, host)
   await waitFor(() => row('alpha')?.hasAttribute('aria-current'), 'workflow list')
+
+  await t.test('right-click targets the pointer row without selecting it and dismisses on outside press or scroll', () => {
+    const menu = () => workbench.navigation.querySelector<HTMLElement>('.fx-workflow-menu')
+    assert.equal(workbench.navigation.querySelector('[data-action="workflow-menu"]'), null)
+    rightClick('beta')
+    assert.equal(menu()!.style.left, '100px')
+    assert.equal(menu()!.style.top, '150px')
+    assert.equal(document.activeElement, menu()!.firstElementChild)
+    assert.equal(row('beta').getAttribute('aria-expanded'), 'true')
+    assert.ok(row('alpha').hasAttribute('aria-current'))
+    rightClick('alpha', domWindow.innerWidth - 1, domWindow.innerHeight - 1)
+    assert.equal(menu()!.style.transformOrigin, 'right bottom')
+    assert.equal(row('beta').getAttribute('aria-expanded'), 'false')
+    assert.equal(workbench.navigation.querySelectorAll('.fx-workflow-menu').length, 1)
+    root.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+    assert.equal(menu(), null)
+    rightClick('beta')
+    workbench.navigation.querySelector('.fx-workflow-tree')!.dispatchEvent(new domWindow.Event('scroll'))
+    assert.equal(menu(), null)
+  })
 
   await t.test('copy ID and dismiss the menu with the keyboard', async () => {
     const current = root.querySelector('[data-workflow-title]')
-    more('beta').click()
-    assert.equal(more('beta').getAttribute('aria-expanded'), 'true')
+    row('beta').focus()
+    row('beta').dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }))
+    assert.equal(row('beta').getAttribute('aria-expanded'), 'true')
+    document.activeElement!.dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    assert.equal(document.activeElement?.getAttribute('data-action'), 'delete-workflow')
     domWindow.dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Escape' }))
-    assert.equal(document.activeElement, more('beta'))
+    assert.equal(document.activeElement, row('beta'))
     assert.equal(workbench.navigation.querySelector('.fx-workflow-menu'), null)
     let copied = ''
     Object.defineProperty(domWindow.navigator, 'clipboard', {

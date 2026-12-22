@@ -1,3 +1,4 @@
+import { messageField } from '../model/values.js'
 import { fitView } from '../canvas/viewport.js'
 import {
   nodeDisplayDescription,
@@ -30,7 +31,9 @@ function renderNodeInspector(state, node) {
   const helpText = trigger?.help || meta?.help || ''
   const fields = []
   for (const [key, property] of Object.entries(properties || {})) {
-    fields.push(fieldElement(node, key, property || {}, required.has(key), node.config ? node.config[key] : undefined, state))
+    const mode = messageField(node, key)
+    if (mode === 'hidden') continue
+    fields.push(fieldElement(node, key, property || {}, mode === 'required' || required.has(key), node.config ? node.config[key] : undefined, state))
   }
   if (!properties) {
     fields.push(

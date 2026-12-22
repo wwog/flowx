@@ -85,10 +85,18 @@ function parseConfigInput(app, target, node) {
     node.fieldLabels ??= {}
     node.fieldLabels[key] = { value: config[key], label }
   } else if (node.fieldLabels) delete node.fieldLabels[key]
-  if (node.type === 'tmm.receive' && key === 'replyTo' && value && config.chatId !== undefined) {
-    // The linked receipt supplies the chat. An old template would still be evaluated while hidden.
-    delete config.chatId
-    if (node.fieldLabels) delete node.fieldLabels.chatId
+  function clear(name) {
+    delete config[name]
+    if (node.fieldLabels) delete node.fieldLabels[name]
+  }
+  if (node.type === 'tmm.receive' && key === 'replyTo') {
+    if (value) clear('chatId')
+    if (previous?.message !== value?.message) clear('sender')
+    renderSidebarOnly(app)
+  }
+  if (node.type === 'tmm.send' && (key === 'messageType' || key === 'chatId')) {
+    if (key === 'chatId' || value !== 'at') clear('members')
+    if (key === 'messageType') clear(value === 'image' ? 'text' : 'path')
     renderSidebarOnly(app)
   }
   if (changed && label !== undefined) {

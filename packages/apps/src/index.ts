@@ -36,7 +36,10 @@ export type Connection = OAuthGrant | (Grant & {
 interface Scan {
   image: string
   expires: number
-  poll(signal: AbortSignal): Promise<0 | 1 | Extract<Connection, { method: 'token' }>>
+  poll(signal: AbortSignal): Promise<0 | 1 | {
+    grant: Extract<Connection, { method: 'token' }>
+    finish(connected: boolean): void
+  }>
 }
 
 export interface Connector {
@@ -376,13 +379,19 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       scan.polling = true
       try {
         const result = await scan.code.poll(scan.controller.signal)
-        if (scan.controller.signal.aborted || Date.now() >= scan.code.expires) throw expired()
-        if (typeof result === 'number') return { status: result }
-        app.scan = undefined
-        app.verifying = undefined
-        replace(app, result)
-        app.probeFailed = false
-        return { status: 2 }
+        let connected = false
+        try {
+          if (scan.controller.signal.aborted || Date.now() >= scan.code.expires) throw expired()
+          if (typeof result === 'number') return { status: result }
+          app.scan = undefined
+          app.verifying = undefined
+          replace(app, result.grant)
+          app.probeFailed = false
+          connected = true
+          return { status: 2 }
+        } finally {
+          if (typeof result !== 'number') result.finish(connected)
+        }
       } finally {
         scan.polling = false
       }

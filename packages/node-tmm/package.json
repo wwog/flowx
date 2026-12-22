@@ -4,10 +4,11 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@flowx/kernel": "workspace:*",
-    "@flowx/sdk": "workspace:*",
     "@flowx/app-tmm": "workspace:*",
-    "@flowx/runtime": "workspace:*"
+    "@flowx/kernel": "workspace:*",
+    "@flowx/runtime": "workspace:*",
+    "@flowx/sdk": "workspace:*",
+    "parse5": "8.1.1"
   },
   "exports": {
     ".": "./src/index.ts"

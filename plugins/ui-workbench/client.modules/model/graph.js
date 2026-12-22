@@ -71,6 +71,12 @@ export function configSummary(node) {
   if (node.type === 'flow.loop') {
     return `循环 ${String(config.count ?? 1)} 次`
   }
+  if (node.type.startsWith('tmm.')) {
+    const chat = node.fieldLabels?.chatId?.label
+    const content = node.type === 'tmm.card' ? config.title : node.type === 'tmm.receive'
+      ? (config.replyTo ? '等待关联回复' : config.filter || '等待新消息') : config.messageType === 'image' ? '图片' : config.text
+    return truncate([chat, content].filter(Boolean).join(' · '), 50)
+  }
   if (node.type === 'bash') return `$ ${truncate(config.command || '(command 为空)', 50)}`
   if (typeof config.question === 'string') return config.question || '(question 为空)'
   if (typeof config.definitionId === 'string') return `→ ${config.definitionId || '(未选择工作流)'}`
