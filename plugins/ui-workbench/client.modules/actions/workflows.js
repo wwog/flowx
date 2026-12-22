@@ -16,6 +16,7 @@ export async function refreshNodes(app) {
   const catalog = await apiRequest('/nodes')
   if (!app.rootEl || app.nodeRequest !== request) return
   app.state.nodeMeta = catalog.nodes || []
+  app.state.retrySchema = catalog.retrySchema || null
   app.state.triggerMeta = catalog.triggers || []
   renderPaletteListOnly(app)
 }
@@ -148,15 +149,20 @@ export async function cancelRun(app, runId) {
   }
 }
 
-export async function retryLatestRun(app) {
-  const { state } = app
-  const run = state.latestRun
-  if (!run) return
+export async function recoverRun(app, target, confirmResult) {
+  const { runId, nodeName } = target
+  const body = { callIndex: Number(target.callIndex), attempt: Number(target.attempt) }
+  if (confirmResult) {
+    const raw = window.prompt(`仅在已核实 ${nodeName} 执行成功时，填写该步骤的 JSON 输出。提交后将直接继续下游步骤。`)
+    if (raw === null) return
+    try { body.output = JSON.parse(raw) }
+    catch { return showToast(app, '请填写有效的 JSON 输出', 'error') }
+  } else if (!window.confirm(`确定重新执行 ${nodeName}？请先核实上一次执行结果，避免重复写入。`)) return
   try {
-    await apiRequest(`/runs/${encodeURIComponent(run.runId)}/retry`, { method: 'POST', body: {} })
+    await apiRequest(`/runs/${encodeURIComponent(runId)}/${confirmResult ? 'confirm' : 'retry'}`, { method: 'POST', body })
     await refreshRuns(app, { forceDetail: true })
   } catch (error) {
-    showToast(app, `重试失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+    showToast(app, `恢复失败：${error instanceof Error ? error.message : String(error)}`, 'error')
   }
 }
 

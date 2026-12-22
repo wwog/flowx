@@ -1,5 +1,5 @@
 import type { Context } from '@flowx/kernel'
-import type { JournalEvent, NewJournalEvent, RecentRun, RunStore } from '@flowx/runtime'
+import type { JournalEvent, NewJournalEvent, RecentRun, RunStore, RunSummary } from '@flowx/runtime'
 import {
   nowIso,
   openFlowxDatabase,
@@ -7,8 +7,17 @@ import {
   type FlowxDatabase,
 } from '@flowx/sqlite'
 
+// For valid append-only journals the tail distinguishes all paused and
+// terminal states. A resolved wait or a confirmed result is running again.
+const statuses: Record<string, RecentRun['status']> = {
+  'run/completed': 'completed', 'run/failed': 'failed', 'run/cancelled': 'cancelled',
+  'run/interrupted': 'interrupted', 'step/waiting': 'waiting',
+  'run/retry-scheduled': 'retry_wait',
+}
+
 export class SqliteRunStore implements RunStore {
   private readonly db: FlowxDatabase
+  private readonly insertNext: ReturnType<FlowxDatabase['prepare']>
 
   constructor(db: FlowxDatabase) {
     this.db = db
@@ -27,7 +36,58 @@ export class SqliteRunStore implements RunStore {
       CREATE INDEX IF NOT EXISTS run_starts_by_time ON run_events(ts) WHERE type='run/created';
       CREATE INDEX IF NOT EXISTS run_starts_by_workflow ON run_events(json_extract(data,'$.definitionId'),ts)
         WHERE type='run/created';
+      CREATE INDEX IF NOT EXISTS run_wait_ids ON run_events(json_extract(data,'$.waitId'))
+        WHERE type='step/waiting';
     `)
+    this.insertNext = db.prepare(`
+      INSERT INTO run_events (run_id, seq, ts, type, data)
+      SELECT ?, ?, ?, ?, ?
+      WHERE (SELECT COALESCE(MAX(seq), 0) FROM run_events WHERE run_id = ?) = ?
+    `)
+  }
+
+  appendIfSeq(runId: string, expectedSeq: number, event: NewJournalEvent): JournalEvent | undefined {
+    const seq = expectedSeq + 1
+    const ts = nowIso()
+    const result = this.insertNext.run(runId, seq, ts, event.type, JSON.stringify(event.data), runId, expectedSeq)
+    if (!result.changes) return undefined
+    return { runId, seq, ts, type: event.type, data: event.data }
+  }
+
+  findWaitRun(waitId: string): string | undefined {
+    const row = this.db.prepare(`SELECT run_id FROM run_events
+      WHERE type='step/waiting' AND json_extract(data,'$.waitId')=? LIMIT 1`).get(waitId)
+    if (row) return String(row.run_id)
+  }
+
+  listSummaries(definitionId?: string): RunSummary[] {
+    // The single in-flight call advances callIndex without gaps. Seek the
+    // last step instead of counting attempts or loading the full journal.
+    const rows = this.db.prepare(`
+      SELECT first.run_id, first.ts AS created, last.ts AS updated, last.type,
+        json_extract(first.data, '$.definitionId') AS workflow,
+        json_extract(first.data, '$.revision') AS revision,
+        CASE WHEN json_type(first.data, '$.trigger') = 'object' THEN
+          coalesce(json_extract(first.data, '$.triggerSummary'), json_extract(first.data, '$.trigger'))
+        END AS source,
+        (SELECT json_extract(step.data, '$.callIndex') FROM run_events step
+          WHERE step.run_id=first.run_id AND step.type GLOB 'step/*'
+          ORDER BY step.seq DESC LIMIT 1) AS calls
+      FROM run_events first JOIN run_events last ON last.run_id=first.run_id
+        AND last.seq=(SELECT max(seq) FROM run_events WHERE run_id=first.run_id)
+      WHERE first.type='run/created'
+        ${definitionId === undefined ? '' : "AND json_extract(first.data,'$.definitionId')=?"}
+    `).all(...(definitionId === undefined ? [] : [definitionId]))
+    return rows.map(row => {
+      const source = row.source && JSON.parse(String(row.source))
+      const trigger = source ? Object.fromEntries(['type', 'plugin', 'triggerId', 'parentRunId', 'hook']
+        .filter(key => typeof source[key] === 'string').map(key => [key, source[key]])) : undefined
+      return {
+        runId: String(row.run_id), definitionId: String(row.workflow), revision: String(row.revision),
+        status: statuses[String(row.type)] ?? 'running', callCount: Number(row.calls ?? 0),
+        createdAt: String(row.created), updatedAt: String(row.updated), trigger,
+      }
+    })
   }
 
   recentRuns(limit: number, definitionId?: string): RecentRun[] {
@@ -42,11 +102,6 @@ export class SqliteRunStore implements RunStore {
       ORDER BY ts DESC, rowid DESC LIMIT ?`
     const rows = this.db.prepare(sql).all(...(definitionId === undefined ? [limit] : [definitionId, limit]))
     const tail = this.db.prepare('SELECT type, ts FROM run_events WHERE run_id=? ORDER BY seq DESC LIMIT 1')
-    const statuses: Record<string, RecentRun['status']> = {
-      'run/completed': 'completed', 'run/failed': 'failed', 'run/cancelled': 'cancelled',
-      'run/interrupted': 'interrupted', 'step/waiting': 'waiting',
-      'run/retry-scheduled': 'retry_wait',
-    }
     return rows.map(row => {
       const last = tail.get(row.run_id)!
       return {

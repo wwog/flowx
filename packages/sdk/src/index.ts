@@ -109,6 +109,23 @@ export function defineNode<Input = unknown, Output = unknown>(
 // Workflows
 // ---------------------------------------------------------------------------
 
+export const itemErrorPolicy = z.enum(['fail', 'skip', 'collect'])
+export type ItemErrorPolicy = z.infer<typeof itemErrorPolicy>
+
+/** Only the driver can produce this non-JSON result, after journaling a
+ * handled execution failure. Control signals and validation errors propagate. */
+export class HandledItemFailure {
+  readonly callIndex: number
+  readonly attempt: number
+  readonly error: SerializedError
+
+  constructor(callIndex: number, attempt: number, error: SerializedError) {
+    this.callIndex = callIndex
+    this.attempt = attempt
+    this.error = error
+  }
+}
+
 /** One enclosing graph loop / iteration frame at the moment of a node call. */
 export interface GraphLoopFrame {
   nodeId: string
@@ -116,13 +133,14 @@ export interface GraphLoopFrame {
   /** Zero-based iteration index. */
   index: number
   total: number
+  onError?: 'skip' | 'collect'
 }
 
 /**
  * Call-site metadata from the graph interpreter. The interpreter
  * passes this to `ctx.call` so the journal can relate each step back to the
  * graph node and loop iteration that produced it.  It is not part of the
- * input hash and has no effect on execution semantics.
+ * input hash. Only the innermost frame sets the item failure policy.
  */
 export interface GraphCallInfo {
   nodeId: string
@@ -297,6 +315,10 @@ function inspectGraphEntry(graph: WorkflowGraph): { startId: string } | { issue:
     }
     if (node.config !== undefined && (typeof node.config !== 'object' || node.config === null || Array.isArray(node.config))) {
       invalid(`graph node "${node.id}" config must be an object`)
+    }
+    if ((node.type === LOOP_NODE_TYPE || node.type === FOREACH_NODE_TYPE) &&
+        node.config?.onError !== undefined && !itemErrorPolicy.safeParse(node.config.onError).success) {
+      invalid(`invalid onError for loop "${node.id}": expected fail, skip or collect`)
     }
     if (node.retry !== undefined) {
       if (isTriggerNodeType(node.type) || node.type === LOOP_NODE_TYPE || node.type === FOREACH_NODE_TYPE ||
@@ -532,6 +554,10 @@ interface LoopFrame {
   index: number
   results: unknown[]
   entryPrev: unknown
+  onError: ItemErrorPolicy
+  failedCount: number
+  errors?: unknown[]
+  skipped?: boolean
 }
 
 const DEFAULT_LOOP_LIMIT = 1000
@@ -539,10 +565,28 @@ const MAX_LOOP_LIMIT = 100000
 const MAX_GRAPH_STEPS = 100000
 
 function loopVariables(frame: LoopFrame): Record<string, unknown> {
-  return {
+  // Most calls read only item/index. Copy the growing arrays only when a
+  // template or a graphContext snapshot actually reads them.
+  const length = frame.results.length
+  const failures = frame.failedCount
+  const variables: Record<string, unknown> = {
     index: frame.index,
     ...(frame.mode === 'items' ? { item: frame.items?.[frame.index] } : {}),
-    results: [...frame.results],
+    get results() { return frame.results.slice(0, length) },
+  }
+  if (frame.onError !== 'fail') variables.failedCount = failures
+  if (frame.errors) Object.defineProperty(variables, 'errors', {
+    enumerable: true, get: () => frame.errors!.slice(0, failures),
+  })
+  return variables
+}
+
+function loopOutput(frame: LoopFrame) {
+  return {
+    results: frame.results,
+    count: frame.total,
+    ...(frame.onError !== 'fail' && { failedCount: frame.failedCount }),
+    ...(frame.errors && { errors: frame.errors }),
   }
 }
 
@@ -620,6 +664,7 @@ export async function runWorkflowGraph(
         kind: frame.mode === 'items' ? 'foreach' : 'loop',
         index: frame.index,
         total: frame.total,
+        ...(frame.onError !== 'fail' && { onError: frame.onError }),
       })
     }
     return loops.length > 0 ? { nodeId, loops } : { nodeId }
@@ -655,6 +700,8 @@ export async function runWorkflowGraph(
         for (const id of written.get(node.id)!) delete scope[id]
         delete scope[node.id]
         const config = resolveGraphTemplate(node.config ?? {}, scope) as Record<string, unknown>
+        const onError = itemErrorPolicy.parse(config.onError ?? 'fail')
+        const policy = { onError, failedCount: 0, errors: onError === 'collect' ? [] : undefined }
         const isForEach = node.type === FOREACH_NODE_TYPE
         const label = isForEach ? 'iteration' : 'loop'
         const rawLimit = config.maxIterations
@@ -688,6 +735,7 @@ export async function runWorkflowGraph(
             )
           }
           frame = {
+            ...policy,
             mode: 'items',
             items: config.items as unknown[],
             total: config.items.length,
@@ -716,6 +764,7 @@ export async function runWorkflowGraph(
             )
           }
           frame = {
+            ...policy,
             mode: 'count',
             total: count,
             index: -1,
@@ -724,6 +773,10 @@ export async function runWorkflowGraph(
           }
         }
         loopFrames.set(node.id, frame)
+      } else if (frame.skipped) {
+        // A failed last item must not expose partial branch outputs on done.
+        for (const id of written.get(node.id)!) delete scope[id]
+        frame.skipped = false
       } else {
         // Arriving back at the loop node means the body iteration finished.
         frame.results.push(scope.prev)
@@ -731,7 +784,7 @@ export async function runWorkflowGraph(
       frame.index += 1
       if (frame.index >= frame.total) {
         loopFrames.delete(node.id)
-        const loopResult = { results: frame.results, count: frame.results.length }
+        const loopResult = loopOutput(frame)
         publish(node.id, loopResult)
         restoreOuterLoop()
         const doneEdge = edgeForPort(node.id, 'done')
@@ -759,6 +812,20 @@ export async function runWorkflowGraph(
     const result = ctx.usesGraphContext?.(node.type)
       ? await ctx.call(node.type, config, info, structuredClone(scope))
       : await ctx.call(node.type, resolveGraphTemplate(config, scope), info)
+    if (result instanceof HandledItemFailure) {
+      const owner = info.loops?.at(-1)
+      if (!owner?.onError) throw new FlowxError('INVALID_STATE', 'unexpected handled item failure', { kind: 'internal' })
+      const frame = loopFrames.get(owner.nodeId)!
+      frame.failedCount++
+      frame.skipped = true
+      frame.errors?.push({
+        index: frame.index,
+        ...(frame.items && { item: frame.items[frame.index] }),
+        nodeId: node.id, node: node.type, callIndex: result.callIndex, attempt: result.attempt, error: result.error,
+      })
+      pc = owner.nodeId
+      continue
+    }
     publish(node.id, result)
 
     if (node.type === CONDITION_NODE_TYPE) {

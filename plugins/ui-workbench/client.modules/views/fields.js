@@ -2,6 +2,7 @@ import { dropdown } from '@flowx/client-modules/dropdown'
 import { formatSmartValue } from '../model/values.js'
 import { h } from '../ui/dom.js'
 import { choiceField, changed, variableButton } from './picker.js'
+import { actionFields, replyField } from './tmm.js'
 import { scheduleField } from './schedule.js'
 
 function outputFields(key, value) {
@@ -44,6 +45,15 @@ export function fieldElement(node, key, property, required, value, state) {
     property.title && property.title !== key ? h('span', { class: 'fx-small fx-muted', text: key }) : null)
   const field = h('div', { class: 'fx-field' }, label,
     property.description ? h('div', { class: 'fx-field-desc', text: property.description }) : null)
+  if (property.editor === 'tmm-actions') {
+    field.append(...actionFields(value))
+    return field
+  }
+  if (property.editor === 'tmm-reply') {
+    field.append(replyField(state, node, value))
+    return field
+  }
+  if (node.type === 'tmm.receive' && key === 'chatId' && node.config?.replyTo) field.style.display = 'none'
   if (property.editor === 'outputs') {
     field.append(...outputFields(key, value))
     return field
@@ -78,8 +88,8 @@ export function fieldElement(node, key, property, required, value, state) {
       replace(property.default ?? property.enum?.[0] ?? (type === 'boolean' ? false : undefined)) }))
   } else if (Array.isArray(property.enum)) {
     const options = property.enum.map(option => [option, property.enumLabels?.[option] ?? String(option)])
-    if (!required) options.unshift(['', '（未设置）'])
-    control = dropdown({ label: property.title || key, options, value })
+    if (!required && property.default === undefined) options.unshift(['', '（未设置）'])
+    control = dropdown({ label: property.title || key, options, value: value ?? property.default })
     control.dataset.configKey = key
     control.dataset.configKind = 'enum'
   } else if (type === 'boolean') {

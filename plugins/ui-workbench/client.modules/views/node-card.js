@@ -120,7 +120,7 @@ export function renderNodeCard(state, node, options = {}) {
     )
     if (!historyInfo.isTrigger && !historyInfo.isLoop && historyInfo.latest) {
       const step = historyInfo.latest
-      const outcomeLabel = step.status === 'failed' ? '错误' : step.status === 'waiting' ? '等待' : '输出'
+      const outcomeLabel = { failed: '错误', interrupted: '中断', waiting: '等待', retry_wait: '重试' }[step.status] || '输出'
       const outcomeText = historyStepOutcomeText(step) || '—'
       card.appendChild(
         h(

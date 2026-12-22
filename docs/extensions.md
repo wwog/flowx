@@ -1,0 +1,142 @@
+# 插件开发与安装
+
+[系统架构](architecture.md) · [内核与生命周期](kernel.md) · [HTTP API](api.md) · [运行时](runtime.md)
+
+一个插件是一个带 `plugin.json` 的文件夹。主机入口 `entry` 在 Node.js 中运行，浏览器入口 `client` 在工作台中运行。两者至少提供一个。插件可以同时提供接口和页面，两个入口各自声明依赖，通过 HTTP 交换数据。
+
+## 选择扩展入口
+
+| 目标 | 依赖与注册方式 | 参考实现 |
+| --- | --- | --- |
+| 新增画布步骤 | 注入 `nodes`，在同步 `apply` 中调用 `ctx.nodes.register` | [人工确认](../packages/node-human/src/index.ts) |
+| 接收外部事件 | 注入 `server` 和 `workflows`，注册路由并调用 `start` 或 `resume` | [Webhook](../plugins/trigger-webhook/src/index.ts) |
+| 复用一个服务 | 提供方调用 `ctx.provide`，消费方用 `inject` 声明服务名 | [节点注册表](../plugins/flowx-nodes/src/index.ts) |
+| 添加导航页 | 客户端注入 `slots` 和 `shell`，用 `ctx.shell.registerPage` 挂载 | [外部天气插件](../examples/external-plugins/flowx-city-weather) |
+| 接入应用或 Agent | 注入 `apps` 或 `agents`，注册连接器或聊天提供者 | [应用连接](apps.md)和 [Agent 提供者](agent.md) |
+
+首方主机插件一般把实现放在 `packages/`，再从 `plugins/flowx-*/` 的入口导出。外部插件只需交付自己的完整目录。安装器不安装依赖，也不运行构建脚本。
+
+## 实作一个文本转大写节点
+
+以下示例借用仓库里的 SDK 和 esbuild 生成一个独立的插件目录。请先在仓库根目录执行 `pnpm install`。把下面两个文件保存在 `data/plugin-dev/my-upper/` 中。
+
+**plugin.json**
+
+```json
+{
+  "name": "my-upper",
+  "version": "0.1.0",
+  "description": "把输入文本转换成大写",
+  "entry": "./index.mjs",
+  "hotReload": true
+}
+```
+
+**source.ts**
+
+```ts
+import type { Context } from '@flowx/kernel'
+import { defineNode, z } from '@flowx/sdk'
+
+export const inject = ['nodes']
+
+export function apply(ctx: Context) {
+  ctx.nodes.register(defineNode({
+    name: 'my.upper',
+    title: '转成大写',
+    description: '将文本中的字母转成大写。',
+    effect: 'pure',
+    input: z.object({ text: z.string().describe('原文') }),
+    output: z.object({ text: z.string().describe('大写文本') }),
+    execute({ text }) {
+      return { text: text.toUpperCase() }
+    },
+  }))
+}
+```
+
+在仓库根目录打包并执行下面的验证。打包让复制到其他目录的插件仍能找到依赖。框架本身直接运行 TypeScript。
+
+```bash
+dir=data/plugin-dev/my-upper
+pnpm exec esbuild "$dir/source.ts" --bundle --platform=node --format=esm --outfile="$dir/index.mjs"
+pnpm flowx plugin check "$dir"
+pnpm flowx plugin test "$dir" --node my.upper --input '{"text":"hello"}'
+```
+
+成功时最后一条命令的 JSON 包含 `"ok":true` 和 `"output":{"text":"HELLO"}`。在「插件 → 安装插件」中从本机路径安装 `data/plugin-dev/my-upper`。安装生效后，在画布中搜索「转成大写」。假设该步骤的 ID 是 `upper`，下游用 `{{upper.text}}` 读取输出。
+
+### 节点契约
+
+- `name` 是全局唯一的节点类型。`title` 和 `description` 保持简短，详细用法放在 `help`，工作台用「?」展示。外部节点省略 `builtin`，界面显示 `[plugin]` 和注册插件名。随系统提供的节点使用 `builtin: true`，显示 `[built-in]`。
+- [SDK](../packages/sdk/src/index.ts) 的 `defineNode` 用 Zod 推导输入输出类型。独立插件也可自带 Zod 4 直接注册定义对象。运行时校验输入和输出，工作台从 JSON Schema 生成表单。输入、输出和挂起数据都必须能表示为 JSON。
+- `execute(input, exec)` 可以异步执行。`exec` 提供 `runId`、`callIndex`、`attempt`、`signal` 和 `idempotencyKey`。同一次调用的重试共享幂等键。将 `signal` 传给可取消的操作。
+- 等待回答时调用 `exec.suspend(payload)`，它不会返回。不要捕获该控制流信号。运行时保存输出 schema 快照，恢复时将应答作为这一次的输出，后续操作应放在下一个节点。
+- 调用失败时，用 `FlowxError` 的 `kind` 表达错误类型。例如服务限流可以抛出 `new FlowxError('RATE_LIMIT', '服务限流', { kind: 'transient', retryAfterMs: 5000 })`。结果未知时使用 `uncertain`。详见[重试与人工核实](runtime.md#错误分类退避与人工核实)。
+
+| `effect` | 如何选择 | 进程中断时有开始记录但无结果 |
+| --- | --- | --- |
+| `pure` | 纯计算，如文本转换 | 在次数上限内可自动重做 |
+| `idempotent` | 相同请求重复执行安全，如使用幂等键去重 | 在次数上限内可自动重做 |
+| `external` | 可能重复产生外部影响，如发布消息 | 转为中断，先人工核实 |
+
+自动恢复会同时检查历史记录和当前实现的 `effect`。缺少节点或任一方为 `external` 时暂停核实。不要仅为了开启重试就把写操作标为幂等。
+
+## 添加一个浏览器页面
+
+纯前端插件只需要下面两个文件。把它们放在同一文件夹中即可安装。
+
+**plugin.json**
+
+```json
+{ "name": "my-page", "version": "0.1.0", "client": "./client.js" }
+```
+
+**client.js**
+
+```js
+export const inject = ['slots', 'shell']
+
+export function apply(ctx) {
+  ctx.shell.registerPage({ id: 'my-page', label: '示例', icon: '✦', order: 20 }, () => {
+    const page = document.createElement('section')
+    page.textContent = '这是一个独立的视图插件。'
+    return page
+  })
+}
+```
+
+视图可返回 DOM、字符串、数组或 `{ node, dispose }`。有定时器、事件订阅或 React 根节点时，在 `dispose` 中清理。浏览器可以直接导入 `react`、`react-dom/client` 和 JSX runtime，主机提供共享模块。参见[React 页面示例](../tests/fixtures/flowx-nav-test/client.js)。升级共享 React 依赖后可用 `pnpm build:react-vendor` 更新产物。
+
+多文件入口 `client.js` 可以相对导入 `./client.modules/` 下的普通 `.js` 文件。宿主将文件路径和内容一起计算版本，忽略隐藏项、符号链接和 `node_modules`。其他依赖应打包进插件。客户端清单通过 `/flowx/client-events` 推送，刷新和回退规则见[浏览器内核](kernel.md#浏览器内核与热更新)。
+
+## 安装、停用与移除
+
+| 来源 | 配置或位置 | 行为 |
+| --- | --- | --- |
+| 系统 `system` | `pluginDirs` | 管理页面只读，由配置决定加载范围 |
+| 外部 `external` | `externalPluginDirs` | 原地开发。移除后保留源码，名称记录在 `plugin-state.json` 的 `removed` 中 |
+| 已安装 `installed` | `<dataDir>/plugins/<name>` | 从本机路径、浏览器选择的文件夹或 Git 仓库复制。删除会移除安装副本 |
+
+在工作台加载[天气示例](../examples/external-plugins/flowx-city-weather)时，可从路径安装 `examples/external-plugins/flowx-city-weather`。若要直接修改示例源码并观察更新，可改为在配置顶层加入 `"externalPluginDirs": ["examples/external-plugins"]` 后重启。两种方式只选一种，主机在筛选启用名单之前就会拒绝同名插件。
+
+`plugin.json` 必须有非空的 `name` 和 `version`。安装时名称以英文字母或数字开头，其余可用字母、数字、点、下划线和连字符。入口须位于插件目录内。插件配置放在主机配置文件的 `plugins.<插件名>` 中。普通主机插件可导出 `Config.safeParse` 校验配置。
+
+`enabledPlugins` 省略时默认选中所有发现的插件，再排除外部和安装来源中已停用或移除的项。插件详情中的 `allowed` 表示配置允许，`enabled` 表示下次启动时启用，`active` 表示当前加载状态。普通主机插件需要重启。纯客户端插件可即时更新。最终以安装接口的 `restartRequired` 和 `hotReloaded` 为准。
+
+## 主机热加载
+
+`plugin.json` 的可选布尔字段 `hotReload` 仅对 `external`、`installed` 的主机入口生效。系统插件不允许通过管理器替换。热加载插件的 [生命周期接口](../packages/host/src/hot-contract.ts) 只开放 `config`、同步 `effect`、`provide` 及按需注入的 `nodes.register`、`server.route`。资源归当前 Fiber。节点不能声明内置标记，服务不能覆盖核心服务，不能通过热切换触发其他插件的依赖装配。普通插件仍沿用完整 Context。
+
+1. [插件管理器](../packages/plugin-manager/src/index.ts) 串行处理安装、启停、移除、`POST /api/plugins/reload`。并发操作返回 409。新装、覆盖使用暂存文件，重新加载读取现有安装目录或外部目录。启用名单和停用记录仍有效。
+2. [版本控制器](../packages/host/src/hot-plugins.ts) 为每次加载创建独立的 `<dataDir>/.plugin-revision-*` 目录，入口和相对导入的子模块都获得新路径。先运行独立测试，再导入。等待期间旧版本继续服务。在最后一次异步操作之后重新检查取消、在途请求、服务依赖和运行状态。runtime 同步检查活动 driver 及全部 run 的状态，只有全部进入终态才允许切换。等待和中断均非终态。不改变 journal、重放或外部副作用的重试规则。
+3. 在同一次同步调用中，预读客户端快照，卸载原 Fiber，注册新版本并提交文件或启停状态。完成后才发布客户端清单。通过同一个路由组保留原插件的首次注册顺序，组内按当前版本的注册顺序匹配。新版本注册或提交失败且资源已清理时，尝试用原模块和配置重新注册。如果任一版本清理失败，报告 `PLUGIN_CLEANUP_FAILED`，撤下节点和客户端模块，避免重复初始化。恢复失败报告 `PLUGIN_ROLLBACK_FAILED`。两种情况都会记录 `loadError`，重启前阻止该插件继续热切换。安装替换中如进程在两次目录改名间退出，下次发现插件前从 `.plugin-replacing` 恢复缺失的旧目录。已发布新目录时保留新目录，旧目录移入 `.plugin-recovered-*`。
+4. 启动时先装配普通插件，再验证热加载插件。就绪前 `hostLifecycle.ready` 为假，HTTP 返回 503，runtime 拒绝启动、恢复等待和重试请求。待插件注册和 HTTP 监听成功后，宿主在同一同步调用中切换就绪状态、调用 `recover()`，再发送 `flowx/host-ready` 开启定时调度，无需等待全部运行完成。热加载插件的预检或加载失败时，若没有未结束的运行，跳过该插件，目录接口返回 `loadError`，允许修复后重新加载。若有未结束的运行或正式进程清理失败，停止启动。成功替换或停止后删除临时版本目录。Node 的 ESM 模块缓存仍在进程内，频繁重载会增加内存占用。
+
+## 测试与交付
+
+外部插件的专属测试随插件源码存放和运行，Agent 创建或更新插件时也遵守这个目录约定。仓库根目录的 `tests/` 使用测试夹具验证安装、加载和热更新等通用行为，不收录外部插件的业务测试。
+
+[独立测试](../packages/host/src/plugin-check.ts) 不启动第二个 host。`pnpm flowx plugin check <目录>` 校验清单和主机入口语法。安装和更新会检查待发布副本的客户端模块树。[客户端检查器](../packages/client-modules/src/check.ts) 在一次性子进程中使用 Node 的 `SourceTextModule` 解析和链接已发布的 JS 文件，与浏览器共用模块清单和共享库映射，确认入口导出 `apply`，不求值。动态导入及浏览器行为仍需在页面验证。`pnpm flowx plugin test <目录>` 还会在临时目录启动一次性 [测试内核](../packages/host/src/probe-child.ts)，提供真实节点注册表和模拟路由，检查导入、同步注册和清理。指定 `--node` 时使用 `--input` 的 JSON 执行一次，与 runtime 共用 `validateNodeValue` 和 `prepareSuspension`，校验转换后的输入和输出、挂起数据及响应 schema。子进程默认限时 10 秒，结果通过独立管道传递，最大 64 KiB。超时、取消、异常退出或缺少结果都视为失败。测试和预检不提供沙箱，不执行浏览器视图，不保证插件没有任意副作用。只有可信代码可以进入正式进程，文件、网络和其他外部副作用无法由 Fiber 回滚。
+
+独立测试进程只提供节点注册表和模拟路由。依赖 `apps`、`agents` 等服务的普通主机插件还需要在具备这些服务的测试环境里验证。可在[天气插件目录](../examples/external-plugins/flowx-city-weather)运行 `node --test tests/*.test.ts`。框架及首方插件在仓库根目录运行 `pnpm test` 和 `pnpm typecheck`。

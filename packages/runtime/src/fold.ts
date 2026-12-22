@@ -133,7 +133,7 @@ export function buildWaitViews(
 
 /**
  * Fold a journal.  This is the single source of truth for a run's state:
- *   terminal events win -> interrupted -> unresolved wait -> running.
+ *   terminal events win -> pending retry/interruption -> unresolved wait -> running.
  */
 export function foldRun(runId: string, events: readonly JournalEvent[]): RunFold {
   const calls = new Map<number, StepInfo>()
@@ -229,6 +229,9 @@ export function toRunView(fold: RunFold): RunView {
   }
   if (fold.output !== undefined) view.output = fold.output
   if (fold.error !== undefined) view.error = fold.error
+  if (fold.status === 'failed' && typeof fold.terminalEvent?.data.failedCallIndex === 'number') {
+    view.failedCallIndex = fold.terminalEvent.data.failedCallIndex
+  }
   if (fold.retryAt !== undefined) view.retryAt = fold.retryAt
   if (fold.createdAt !== undefined) view.createdAt = fold.createdAt
   if (fold.updatedAt !== undefined) view.updatedAt = fold.updatedAt

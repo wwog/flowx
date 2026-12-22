@@ -51,14 +51,15 @@ function envelope(message: Message) {
 }
 
 function match(wait: Waiting, msg: Message, quote?: Message) {
-  if (!msg.amid || !msg.sender || msg.sequence <= 0 || msg.sendTime < wait.since ||
+  if (msg.status !== 9 || !msg.amid || !msg.sender || msg.sequence <= 0 || msg.sendTime < wait.since ||
       (wait.sender && wait.sender !== msg.sender)) return
   const sent = wait.replyTo?.message
   const body = envelope(msg)
   const reply = body?.kind === 'workflow-response' ? body.json : undefined
   const extra = parse(msg.extra)
   if (sent) {
-    if (msg.amid === sent.messageId || msg.aChatId !== sent.chatId || extra?.act === 1) return
+    if (msg.amid === sent.messageId || msg.aChatId !== sent.chatId || extra?.act === 1 ||
+        (extra?.mids?.length && extra.mids[0] !== sent.messageId)) return
     const quoted = quote?.amid === sent.messageId && quote.aChatId === sent.chatId && quote.sequence < msg.sequence
     if (!sent.actions.length || extra?.act === 2 || quote) {
       if (!quoted) return
@@ -80,6 +81,19 @@ function match(wait: Waiting, msg: Message, quote?: Message) {
 export async function firstMatch(client: Session, wait: Waiting) {
   if (client.account !== wait.account) return
   const { sdk } = client
+  const sent = wait.replyTo?.message
+  const self = client.account.split('/')[1]
+  let after = 0
+  if (sent) {
+    const { message } = await sdk.getMessage(sent.messageId)
+    if (!message || message.sender !== self || message.aChatId !== wait.chatId ||
+        message.amid !== sent.messageId || message.status !== 9) return
+    if (sent.actions.length) {
+      const body = envelope(message)
+      if (body?.kind !== 'workflow-card' || body.taskId !== sent.taskId) return
+    }
+    after = message.sequence
+  }
   const chats = wait.chatId ? [wait.chatId] : (await sdk.getAllChatList())
     .filter(c => c.aChatId && c.displayTime >= wait.since).map(c => c.aChatId)
   let earliest: { time: number; output: NonNullable<ReturnType<typeof match>> } | undefined
@@ -88,13 +102,13 @@ export async function firstMatch(client: Session, wait: Waiting) {
     while (client.current()) {
       const page = await sdk.getOlderMessages(chat, seq, id, 100, false)
       for (const msg of page.messages) {
-        if (msg.aChatId !== chat || (earliest && msg.sendTime > earliest.time)) continue
-        if (!wait.replyTo && msg.sender === client.account.split('/')[1]) continue
+        if (msg.sequence <= after || msg.aChatId !== chat || (earliest && msg.sendTime > earliest.time)) continue
+        if (!sent && msg.sender === self) continue
         const output = match(wait, msg, page.quotedMessages[msg.amid])
         if (output) earliest = { time: msg.sendTime, output }
       }
       const last = page.messages.at(-1)
-      if (!last || page.messages.length < 100 || last.sendTime < wait.since ||
+      if (!last || page.messages.length < 100 || last.sequence <= after || last.sendTime < wait.since ||
           (seq === last.sequence && id === last.id)) break
       seq = last.sequence
       id = last.id

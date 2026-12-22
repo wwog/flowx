@@ -1050,7 +1050,15 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     }
     root.querySelector<HTMLElement>('[data-node-id="repeat-2"] [data-action="next-step"]')!.click()
     root.querySelector<HTMLElement>('[data-next-type="delay"]')!.click()
-    await waitFor(() => !root.querySelector('.fx-save-status')!.textContent, 'fixed loop autosaved')
+    await waitFor(() => !root.querySelector('.fx-save-status')!.textContent, 'unfinished body autosaved')
+    assert.match(definitions.load(definitions.get('loop-test')!).incompleteReason!, /return to loop/)
+    const input = root.querySelector<HTMLElement>('[data-node-id="repeat-2"] .fx-port.in')!
+    const output = root.querySelector<HTMLElement>('[data-node-id="delay"] .fx-port.out')!
+    document.elementFromPoint = () => input
+    input.getBoundingClientRect = () => new domWindow.DOMRect(294, 194, 12, 12)
+    output.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+    output.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true, clientX: 300, clientY: 200 }))
+    await waitFor(() => !root.querySelector('.fx-save-status')!.textContent, 'closed loop autosaved')
     assert.equal(definitions.load(definitions.get('loop-test')!).incompleteReason, undefined)
     assert.ok(definitions.load(definitions.get('loop-test')!).graph.edges
       .some((edge) => edge.from === 'repeat-2' && edge.fromPort === 'body' && edge.to === 'delay'))
@@ -1657,4 +1665,131 @@ test('node catalog events update an open palette without replacing the editor or
   assert.equal(root.querySelector('[data-palette-search]'), search)
   assert.equal(search.value, 'demo.live')
   assert.ok(editor.isConnected)
+})
+
+test('canvas edits retry metadata and loop item handling through the shared autosave guard', async t => {
+  const workflowDir = makeTempDir('policies-')
+  writeLoopWorkflow(workflowDir)
+  const host = await startExampleHost({ workflowDir })
+  t.after(() => host.host.stop())
+  const { root, domWindow } = mountWorkbench(t, host)
+  const { definitions } = host.host.ctx
+  const saved = (id: string) => definitions.load(definitions.get('loop-test')!).graph.nodes.find(n => n.id === id)!
+  const card = (id: string) => root.querySelector<HTMLElement>('[data-node-id="' + id + '"]')!
+  const select = (id: string) => {
+    for (const type of ['pointerdown', 'pointerup']) card(id).dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true }))
+  }
+  const field = (key: string) => root.querySelector<HTMLInputElement>('[data-retry-key="' + key + '"]')!
+  const edit = (key: string, value: string) => {
+    field(key).value = value
+    field(key).dispatchEvent(new domWindow.Event('change', { bubbles: true }))
+  }
+  await waitFor(() => card('check'), 'load loop')
+  select('repeat')
+  assert.equal(field('maxAttempts'), null)
+  const policy = root.querySelector<HTMLButtonElement>('[data-config-key="onError"]')!
+  assert.equal(policy.textContent, '停止工作流')
+  policy.click()
+  const collect = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(e => e.textContent === '收集失败项并继续')!
+  collect.click()
+  await waitFor(() => saved('repeat').config?.onError === 'collect', 'loop policy saved')
+  select('hello')
+  assert.equal(field('maxAttempts'), null)
+  assert.match(root.querySelector('.fx-inspector')!.textContent!, /外部操作不会自动重试/)
+  select('check')
+  assert.equal(field('maxAttempts').placeholder, '3')
+  edit('maxAttempts', '21')
+  assert.equal(field('maxAttempts').getAttribute('aria-invalid'), 'true')
+  assert.equal(saved('check').retry, undefined)
+  edit('maxAttempts', '4')
+  edit('initialDelayMs', '250')
+  edit('backoff', '1.5')
+  await waitFor(() => saved('check').retry?.backoff === 1.5, 'retry saved')
+  assert.deepEqual(saved('check').retry, { maxAttempts: 4, initialDelayMs: 250, backoff: 1.5 })
+  assert.equal(saved('check').config?.retry, undefined)
+  select('repeat')
+  select('check')
+  assert.equal(field('maxAttempts').value, '4')
+  edit('maxAttempts', '1')
+  assert.match(root.querySelector('[data-retry-policy] summary')!.textContent!, /不自动重试/)
+  await waitFor(() => saved('check').retry?.maxAttempts === 1, 'disable automatic retries')
+  root.querySelector<HTMLButtonElement>('[data-action="reset-retry"]')!.click()
+  await waitFor(() => !saved('check').retry, 'restore default policy')
+  assert.equal(saved('repeat').config?.onError, 'collect')
+})
+
+test('editing retry while a timer is armed asks first and cancels only on confirmation', async t => {
+  const workflowDir = makeTempDir('retry-guard-')
+  writeSteps(workflowDir, 'guard', ['limited'])
+  const host = await startExampleHost({ workflowDir })
+  t.after(() => host.host.stop())
+  const ctx = host.host.ctx
+  ctx.plugin({ inject: ['nodes'], apply(c) {
+    c.nodes.register({
+      name: 'limited', effect: 'idempotent', input: z.object({}), output: z.string(),
+      execute() { throw Object.assign(new Error('busy'), { kind: 'transient', retryAfterMs: 60000 }) },
+    })
+  } })
+  const { runId } = await ctx.workflows.start('guard')
+  await ctx.workflows.waitForIdle()
+  const path = '/api/workflows/guard/graph'
+  const submit = (maxAttempts: number) => host.url(path, { method: 'PUT',
+    body: { nodes: [{ id: 'step1', type: 'limited', retry: { maxAttempts } }], edges: [] } })
+  assert.equal((await submit(25)).status, 400)
+  assert.equal((await submit(5)).status, 409)
+  const { root, domWindow } = mountWorkbench(t, host)
+  await waitFor(() => root.querySelector('.fx-history-node.fx-hstate-retry_wait'), 'retrying step')
+  root.querySelector<HTMLButtonElement>('[data-action="close-history"]')!.click()
+  const card = root.querySelector<HTMLElement>('[data-node-id="step1"]')!
+  for (const type of ['pointerdown', 'pointerup']) card.dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true }))
+  const field = () => root.querySelector<HTMLInputElement>('[data-retry-key="maxAttempts"]')!
+  const change = () => {
+    field().value = '5'
+    field().dispatchEvent(new domWindow.Event('change', { bubbles: true }))
+  }
+  const confirm = t.mock.fn(() => false)
+  domWindow.confirm = confirm
+  change()
+  assert.equal(confirm.mock.callCount(), 1)
+  assert.equal(field().value, '')
+  assert.equal((await ctx.workflows.get(runId))?.status, 'retry_wait')
+  domWindow.confirm = () => true
+  change()
+  await waitFor(() => ctx.runStore.read(runId).at(-1)?.type === 'run/cancelled', 'stop on confirmed policy edit')
+  assert.equal(ctx.definitions.load(ctx.definitions.get('guard')!).graph.nodes[0]!.retry?.maxAttempts, 5)
+})
+
+test('interrupted external work can be verified once through the panel, without another execution', async t => {
+  const workflowDir = makeTempDir()
+  writeSteps(workflowDir, 'check', ['probe'])
+  const host = await startExampleHost({ workflowDir })
+  t.after(() => host.host.stop())
+  const ctx = host.host.ctx
+  let calls = 0
+  ctx.plugin({ inject: ['nodes'], apply(c) {
+    c.nodes.register({
+      name: 'probe', effect: 'external', input: z.object({}), output: z.string(),
+      execute() { calls++; throw Object.assign(new Error('result unknown'), { kind: 'uncertain' }) },
+    })
+  } })
+  const { runId } = await ctx.workflows.start('check')
+  await ctx.workflows.waitForIdle()
+  const path = '/api/runs/' + runId
+  assert.equal((await host.url(path + '/confirm', { method: 'POST',
+    body: { callIndex: 1, attempt: 1, output: 2 } })).status, 400)
+  assert.equal((await host.url(path + '/retry', { method: 'POST',
+    body: { callIndex: 1, attempt: 2 } })).status, 409)
+  const { root, domWindow } = mountWorkbench(t, host)
+  const button = (action: string) => root.querySelector<HTMLButtonElement>('[data-action="' + action + '"]:enabled')
+  ;(await waitFor(() => button('toggle-runpanel'), 'run panel')).click()
+  const submit = await waitFor(() => button('confirm-run'), 'confirm output')
+  domWindow.confirm = () => false
+  button('retry-run')!.click()
+  domWindow.prompt = () => JSON.stringify('confirmed')
+  submit.click()
+  await waitFor(() => ctx.runStore.read(runId).at(-1)?.type === 'run/completed', 'confirmed')
+  assert.equal((await ctx.workflows.get(runId))!.output, 'confirmed')
+  assert.equal((await host.url(path + '/confirm', { method: 'POST',
+    body: { callIndex: 1, attempt: 1, output: 'duplicate' } })).status, 409)
+  assert.equal(calls, 1)
 })

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@flowx/kernel'
 import {
   FlowxError,
+  HandledItemFailure,
+  retryPolicySchema,
   deserializeError,
   serializeError,
   runWorkflowGraph,
@@ -20,10 +22,10 @@ import {
   hasUnusedRetryAuthorization,
   latestStep,
   toRunView,
-  waitResolvedEvent,
 } from './fold.ts'
 import type { RunFold } from './fold.ts'
 import { canonicalJson, sha256 } from './json.ts'
+import { decideFailure } from './retry.ts'
 import type { DefinitionsService } from './definitions.ts'
 import type { AnyNodeDefinition, NodesService } from './nodes.ts'
 import type {
@@ -67,7 +69,7 @@ function isBlobRef(value: unknown): value is { [BLOB_REF_KEY]: string; [BLOB_SIZ
 interface DriveState {
   callIndex: number
   inFlight: boolean
-  stopReason: 'suspended' | 'cancelled' | 'interrupted' | null
+  stopReason: 'suspended' | 'cancelled' | 'interrupted' | 'retry_wait' | null
   fatalError: FlowxError | undefined
   visited: Set<number>
 }
@@ -158,6 +160,7 @@ export class RuntimeService implements WorkflowsService {
   private readonly requestedDrives = new Set<string>()
   private readonly idleWaiters: Array<() => void> = []
   private readonly abortControllers = new Map<string, AbortController>()
+  private readonly retryTimers = new Map<string, NodeJS.Timeout>()
   private readonly terminalSummaries = new Map<string, RunSummary>()
   private readonly blobThreshold: number
   private shuttingDown = false
@@ -286,22 +289,24 @@ export class RuntimeService implements WorkflowsService {
   }
 
   async cancel(runId: string, reason?: string): Promise<void> {
-    const fold = this.readFold(runId)
-    if (!fold) throw new FlowxError('RUN_NOT_FOUND', `run "${runId}" was not found`)
-    if (TERMINAL.has(fold.status)) return
     const data: Record<string, unknown> = {}
     if (reason !== undefined) data.reason = reason
     const appended = this.appendConditional(
       runId,
-      (current) => !TERMINAL.has(current.status),
+      (current, events) => {
+        if (!events.length) throw new FlowxError('RUN_NOT_FOUND', `run "${runId}" was not found`)
+        return !TERMINAL.has(current.status)
+      },
       { type: 'run/cancelled', data },
+      false,
     )
     if (appended) {
+      this.clearRetry(runId)
       this.abortControllers.get(runId)?.abort('cancelled')
     }
   }
 
-  async retry(runId: string): Promise<void> {
+  async retry(runId: string, expected?: { callIndex: number; attempt: number }): Promise<void> {
     this.requireReady()
     const events = this.readEvents(runId)
     if (events.length === 0) throw new FlowxError('RUN_NOT_FOUND', `run "${runId}" was not found`)
@@ -318,6 +323,10 @@ export class RuntimeService implements WorkflowsService {
       throw new FlowxError('INVALID_STATE', `run "${runId}" has no interrupted call to retry`)
     }
     const started = latestStep(events, callIndex)
+    if (started?.type !== 'step/started' ||
+        (expected && (expected.callIndex !== callIndex || expected.attempt !== started.data.attempt))) {
+      throw new FlowxError('INVALID_STATE', 'the interrupted attempt has changed')
+    }
     const nodeName = stringField(started?.data.node, '')
     if (!this.nodes.get(nodeName)) {
       throw new FlowxError(
@@ -336,19 +345,66 @@ export class RuntimeService implements WorkflowsService {
     this.requestDrive(runId)
   }
 
+  async confirm(runId: string, callIndex: number, attempt: number, output: unknown): Promise<void> {
+    this.requireReady()
+    const fold = this.readFold(runId)
+    if (!fold) throw new FlowxError('RUN_NOT_FOUND', `run "${runId}" was not found`)
+    const started = fold.calls.get(callIndex)?.latest
+    if (fold.status !== 'interrupted' || fold.lastRunEvent?.data.callIndex !== callIndex ||
+        started?.type !== 'step/started' || started.data.attempt !== attempt || started.data.effect !== 'external') {
+      throw new FlowxError('INVALID_STATE', 'expected the interrupted external call and attempt')
+    }
+    const node = this.nodes.get(String(started.data.node))
+    if (!node) throw new FlowxError('NODE_NOT_FOUND', 'install the node before confirming its result')
+    if (node.effect !== 'external' || node.resumeKey) {
+      throw new FlowxError('INVALID_STATE', 'this node cannot accept a manual result')
+    }
+    const parsed = validateNodeValue(node, 'output', output)
+    const { inputHash, graph } = started.data
+    // One atomic event both records the decision and closes the open call.
+    const appended = this.appendConditional(runId, current =>
+      current.status === 'interrupted' && current.lastRunEvent?.seq === fold.lastRunEvent?.seq, {
+      type: 'step/completed',
+      data: { callIndex, node: node.name, attempt, inputHash, ...(graph ? { graph } : {}), output: parsed, confirmed: true },
+    })
+    if (!appended) throw new FlowxError('INVALID_STATE', 'the interruption has changed')
+    this.requestDrive(runId)
+  }
+
+  private view(fold: RunFold): RunView {
+    const view = toRunView(fold)
+    const index = fold.lastRunEvent?.data.callIndex
+    if (fold.status === 'interrupted' && typeof index === 'number') {
+      const started = fold.calls.get(index)?.latest
+      if (started?.type === 'step/started') {
+        const name = String(started.data.node)
+        const node = this.nodes.get(name)
+        view.interruption = {
+          callIndex: index, attempt: numberField(started.data.attempt, 1), node: name,
+          canConfirm: started.data.effect === 'external' && node?.effect === 'external' && !node.resumeKey,
+        }
+      }
+    }
+    return view
+  }
+
   async get(runId: string): Promise<RunView | undefined> {
     const fold = this.readFold(runId)
-    return fold ? toRunView(fold) : undefined
+    return fold ? this.view(fold) : undefined
   }
 
   async list(filter?: ListRunsFilter): Promise<RunView[]> {
     const views: RunView[] = []
     for (const runId of this.store.listRunIds()) {
+      if (filter?.definitionId !== undefined || filter?.status !== undefined) {
+        const summary = this.readSummary(runId)
+        if (!summary) continue
+        if (filter.definitionId !== undefined && filter.definitionId !== summary.definitionId) continue
+        if (filter.status !== undefined && filter.status !== summary.status) continue
+      }
       const fold = this.readFold(runId)
       if (!fold) continue
-      if (filter?.definitionId !== undefined && fold.definitionId !== filter.definitionId) continue
-      if (filter?.status !== undefined && fold.status !== filter.status) continue
-      views.push(toRunView(fold))
+      views.push(this.view(fold))
     }
     views.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
     return views
@@ -359,12 +415,15 @@ export class RuntimeService implements WorkflowsService {
   private readSummary(runId: string): RunSummary | undefined {
     const cached = this.terminalSummaries.get(runId)
     if (cached) return cached
-    const fold = this.readFold(runId)
-    if (!fold) return undefined
+    // No input, output or wait payload is needed to decide whether to recover.
+    const events = this.store.read(runId)
+    if (!events.length) return undefined
+    const fold = foldRun(runId, events)
     const { definitionId, revision, status, createdAt, updatedAt } = fold
     let trigger
-    if (fold.trigger && typeof fold.trigger === 'object') {
-      const source = fold.trigger as Record<string, unknown>
+    const metadata = isBlobRef(fold.trigger) ? events[0]?.data.triggerSummary : fold.trigger
+    if (metadata && typeof metadata === 'object') {
+      const source = metadata as Record<string, unknown>
       const fields: Record<string, string> = {}
       for (const key of ['type', 'plugin', 'triggerId', 'parentRunId', 'hook']) {
         if (typeof source[key] === 'string') fields[key] = source[key]
@@ -378,22 +437,30 @@ export class RuntimeService implements WorkflowsService {
     return summary
   }
 
-  async listSummaries(filter?: ListRunsFilter): Promise<RunSummary[]> {
+  private summaries(definitionId?: string): RunSummary[] {
+    if (this.store.listSummaries) return this.store.listSummaries(definitionId)
     const summaries: RunSummary[] = []
     for (const runId of this.store.listRunIds()) {
       const summary = this.readSummary(runId)
       if (!summary) continue
-      if (filter?.definitionId !== undefined && summary.definitionId !== filter.definitionId) continue
-      if (filter?.status !== undefined && summary.status !== filter.status) continue
+      if (definitionId !== undefined && summary.definitionId !== definitionId) continue
       summaries.push(summary)
     }
+    return summaries
+  }
+
+  async listSummaries(filter?: ListRunsFilter): Promise<RunSummary[]> {
+    const summaries = this.summaries(filter?.definitionId)
+      .filter(run => filter?.status === undefined || filter.status === run.status)
     return summaries.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '') || a.runId.localeCompare(b.runId))
   }
 
   async listWaits(filter?: ListWaitsFilter): Promise<WaitView[]> {
     const waits: WaitView[] = []
-    for (const runId of this.store.listRunIds()) {
-      if (filter?.runId !== undefined && filter.runId !== runId) continue
+    const ids = filter?.runId !== undefined ? [filter.runId] : filter?.onlyOpen
+      ? this.summaries().filter(run => run.status === 'waiting').map(run => run.runId)
+      : this.store.listRunIds()
+    for (const runId of ids) {
       const fold = this.readFold(runId)
       if (!fold) continue
       for (const wait of fold.waitViews) {
@@ -417,10 +484,7 @@ export class RuntimeService implements WorkflowsService {
   // interrupted run may still dispatch a node from its pinned definition.
   canChangePlugins(): boolean {
     if (this.shuttingDown || this.activeDrives.size || this.requestedDrives.size) return false
-    return this.store.listRunIds().every(id => {
-      const summary = this.readSummary(id)
-      return summary && TERMINAL.has(summary.status)
-    })
+    return this.summaries().every(run => TERMINAL.has(run.status))
   }
 
   waitForIdle(): Promise<void> {
@@ -432,13 +496,43 @@ export class RuntimeService implements WorkflowsService {
 
   /** Schedule every run that can make progress after a host restart. */
   recover(): void {
-    for (const runId of this.store.listRunIds()) {
-      if (this.readSummary(runId)?.status === 'running') this.requestDrive(runId)
+    for (const { runId, status } of this.summaries()) {
+      if (status === 'running') this.requestDrive(runId)
+      if (status === 'retry_wait') this.armRetry(runId)
     }
+  }
+
+  private clearRetry(runId: string): void {
+    clearTimeout(this.retryTimers.get(runId))
+    this.retryTimers.delete(runId)
+  }
+
+  private armRetry(runId: string): void {
+    if (this.shuttingDown || this.retryTimers.has(runId)) return
+    const tail = this.store.read(runId).at(-1)
+    if (tail?.type !== 'run/retry-scheduled') return
+    const deadline = Date.parse(String(tail.data.retryAt))
+    if (!Number.isFinite(deadline)) throw new FlowxError('INVALID_STATE', 'invalid retry deadline')
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(runId)
+      if (this.shuttingDown) return
+      if (Date.now() < deadline) return this.armRetry(runId)
+      try {
+        const appended = this.appendConditional(runId,
+          fold => fold.status === 'retry_wait' && fold.lastRunEvent?.seq === tail.seq,
+          { type: 'run/retrying', data: { callIndex: tail.data.callIndex, attempt: tail.data.attempt } })
+        if (appended) this.requestDrive(runId)
+      } catch (error) {
+        this.errors.push({ runId, error })
+        console.error(`[flowx] retry failed for run ${runId}:`, error)
+      }
+    }, Math.min(2_147_483_647, Math.max(0, deadline - Date.now())))
+    this.retryTimers.set(runId, timer.unref())
   }
 
   shutdown(): void {
     this.shuttingDown = true
+    for (const id of this.retryTimers.keys()) this.clearRetry(id)
     for (const controller of this.abortControllers.values()) controller.abort('shutdown')
     this.abortControllers.clear()
     this.requestedDrives.clear()
@@ -454,6 +548,7 @@ export class RuntimeService implements WorkflowsService {
     if (!blobs || this.blobThreshold <= 0) return data
     let encoded: Record<string, unknown> | undefined
     for (const [key, value] of Object.entries(data)) {
+      if (!['input', 'output', 'payload', 'responseSchema', 'trigger', 'error'].includes(key)) continue
       if (value === undefined || isBlobRef(value)) continue
       let text: string
       try {
@@ -467,6 +562,10 @@ export class RuntimeService implements WorkflowsService {
       const record = blobs.put(text)
       if (!encoded) encoded = { ...data }
       encoded[key] = { [BLOB_REF_KEY]: record.id, [BLOB_SIZE_KEY]: record.size }
+      if (key === 'trigger' && value && typeof value === 'object') {
+        encoded.triggerSummary = Object.fromEntries(Object.entries(value)
+          .filter(([k, v]) => ['type', 'plugin', 'triggerId', 'parentRunId', 'hook'].includes(k) && typeof v === 'string'))
+      }
     }
     return encoded ?? data
   }
@@ -493,6 +592,7 @@ export class RuntimeService implements WorkflowsService {
       throw new FlowxError(
         'BLOB_STORE_UNAVAILABLE',
         `run "${runId}" references blobs, but no ctx.blobs service is enabled`,
+        { kind: 'internal' },
       )
     }
     return events.map((event) => ({
@@ -516,6 +616,7 @@ export class RuntimeService implements WorkflowsService {
         throw new FlowxError(
           'BLOB_UNAVAILABLE',
           `cannot read blob ${value[BLOB_REF_KEY]} for run "${runId}": ${errorMessage(error)}`,
+          { kind: 'internal' },
         )
       }
       if (!decoded) decoded = { ...data }
@@ -542,7 +643,10 @@ export class RuntimeService implements WorkflowsService {
   }
 
   private locateWait(waitId: string): { fold: RunFold; wait: WaitView } | undefined {
-    for (const runId of this.store.listRunIds()) {
+    const indexed = this.store.findWaitRun?.(waitId)
+    if (this.store.findWaitRun && indexed === undefined) return undefined
+    for (const runId of indexed ? [indexed] : this.store.listRunIds()) {
+      if (!indexed && !this.store.read(runId).some(e => e.type === 'step/waiting' && e.data.waitId === waitId)) continue
       const fold = this.readFold(runId)
       if (!fold) continue
       const wait = fold.waitViews.find((item) => item.waitId === waitId)
@@ -564,8 +668,9 @@ export class RuntimeService implements WorkflowsService {
     runId: string,
     predicate: (fold: RunFold, events: JournalEvent[]) => boolean,
     event: NewJournalEvent,
+    hydrate = true,
   ): JournalEvent | undefined {
-    const events = this.readEvents(runId)
+    const events = hydrate ? this.readEvents(runId) : this.store.read(runId)
     const fold = foldRun(runId, events)
     if (!predicate(fold, events)) return undefined
     return this.appendEvent(runId, event)
@@ -585,6 +690,7 @@ export class RuntimeService implements WorkflowsService {
         try {
           await this.driveOnce(runId)
         } catch (error) {
+          if (error instanceof StopDrive) continue
           this.errors.push({ runId, error })
           console.error(`[flowx] drive failed for run ${runId}:`, error)
           this.requestedDrives.delete(runId)
@@ -622,6 +728,7 @@ export class RuntimeService implements WorkflowsService {
             error: {
               name: 'FlowxError',
               code: 'DEFINITION_NOT_FOUND',
+              kind: 'internal',
               message: `definition ${initialFold.definitionId}@${initialFold.revision} was not found`,
             } satisfies SerializedError,
           },
@@ -652,6 +759,7 @@ export class RuntimeService implements WorkflowsService {
     }
 
     const initiallyRecorded = [...initialFold.calls.keys()]
+    const policies = new Map(workflow.graph.nodes.map(node => [node.id, node.retry]))
     const state: DriveState = {
       callIndex: 0,
       inFlight: false,
@@ -660,40 +768,30 @@ export class RuntimeService implements WorkflowsService {
       visited: new Set(),
     }
 
-    const failRun = (error: unknown): void => {
-      this.appendConditional(
-        runId,
-        (fold) => fold.status === 'running',
-        { type: 'run/failed', data: { error: serializeError(error) } },
-      )
+    // One fold per drive. Every write advances our private journal cursor.
+    // Any other writer (including a synchronous cancellation listener) makes
+    // that cursor stale, so the driver can no longer publish a result.
+    let seq = initialEvents.at(-1)!.seq
+    const resolved = new Map(initialFold.waitViews.map(wait => [wait.waitId, wait]))
+    const append = (event: NewJournalEvent): number => {
+      if (this.shuttingDown || state.stopReason) throw new StopDrive()
+      const data = this.encodeEventData(event.data)
+      const encoded = { type: event.type, data }
+      const written = this.store.appendIfSeq
+        ? this.store.appendIfSeq(runId, seq, encoded)
+        : this.store.read(runId).at(-1)?.seq === seq && this.store.append(runId, [encoded])[0]
+      if (!written) {
+        state.stopReason = 'cancelled'
+        throw new StopDrive()
+      }
+      seq = written.seq
+      this.ctx.emit('flowx/run-event', { runId, event: { ...written, data: event.data } })
+      return written.seq
     }
-
-    const stillSameStarted = (
-      events: JournalEvent[],
-      index: number,
-      name: string,
-      attempt: number,
-    ): boolean => {
-      const latest = latestStep(events, index)
-      return (
-        latest?.type === 'step/started' &&
-        latest.data.node === name &&
-        numberField(latest.data.attempt, 0) === attempt
-      )
+    let failedCallIndex: number | undefined
+    const failRun = (error: unknown, index?: number): void => {
+      append({ type: 'run/failed', data: { error: serializeError(error), ...(index && { failedCallIndex: index }) } })
     }
-
-    const appendIfRunningAndSameStarted = (
-      index: number,
-      name: string,
-      attempt: number,
-      event: NewJournalEvent,
-    ): JournalEvent | undefined =>
-      this.appendConditional(
-        runId,
-        (fold, events) =>
-          fold.status === 'running' && stillSameStarted(events, index, name, attempt),
-        event,
-      )
 
     const executeNode = async (
       index: number,
@@ -704,84 +802,25 @@ export class RuntimeService implements WorkflowsService {
       graph: GraphCallInfo,
       context?: Record<string, unknown>,
     ): Promise<unknown> => {
+      const meta = { callIndex: index, node: name, attempt, inputHash, graph }
       const node = this.nodes.get(name)
-      if (!node) {
-        const error = new FlowxError('NODE_NOT_FOUND', `node type "${name}" is not installed`)
-        const appended = this.appendConditional(
-          runId,
-          (fold) => fold.status === 'running',
-          {
-            type: 'step/failed',
-            data: {
-              callIndex: index,
-              node: name,
-              attempt,
-              inputHash,
-              error: serializeError(error),
-              graph,
-            },
-          },
-        )
-        if (!appended) {
-          state.stopReason = 'cancelled'
-          throw new StopDrive()
-        }
-        throw error
-      }
-
       let parsedInput: JsonValue
       try {
+        if (!node) throw new FlowxError('NODE_NOT_FOUND', `node type "${name}" is not installed`)
         parsedInput = validateNodeValue(node, 'input', rawInput)
       } catch (error) {
-        const appended = this.appendConditional(
-          runId,
-          (fold) => fold.status === 'running',
-          {
-            type: 'step/failed',
-            data: {
-              callIndex: index,
-              node: name,
-              attempt,
-              inputHash,
-              error: serializeError(error),
-              graph,
-            },
-          },
-        )
-        if (!appended) {
-          state.stopReason = 'cancelled'
-          throw new StopDrive()
-        }
+        append({ type: 'step/failed', data: { ...meta, error: serializeError(error) } })
         throw error
       }
 
-      const started = this.appendConditional(
-        runId,
-        (fold) => fold.status === 'running',
-        {
-          type: 'step/started',
-          data: {
-            callIndex: index,
-            node: name,
-            effect: node.effect,
-            ...(context ? { graphContext: true } : {}),
-            input: parsedInput,
-            inputHash,
-            attempt,
-            graph,
-          },
-        },
-      )
-      if (!started) {
-        state.stopReason = 'cancelled'
-        throw new StopDrive()
-      }
-
+      const effect = node.effect
       const controller = new AbortController()
-      this.abortControllers.set(runId, controller)
+      let startedSeq: number | undefined
       let suspended = false
-      let suspendPayload: JsonValue | undefined
-
+      const settle = (event: NewJournalEvent) => {
+        if (seq !== startedSeq || controller.signal.aborted) throw new StopDrive()
+        append(event)
+      }
       const exec: NodeExecutionContext = {
         graphContext: context,
         runId,
@@ -790,65 +829,64 @@ export class RuntimeService implements WorkflowsService {
         signal: controller.signal,
         idempotencyKey: `${runId}:${index}`,
         suspend: (payload: JsonValue): never => {
+          if (this.abortControllers.get(runId) !== controller) throw new StopDrive()
           const { payload: normalized, responseSchema } = prepareSuspension(node, payload)
-          const waitId = randomUUID()
-          const appended = appendIfRunningAndSameStarted(index, name, attempt, {
+          settle({
             type: 'step/waiting',
             data: {
-              callIndex: index,
-              node: name,
-              attempt,
-              inputHash,
-              waitId,
-              payload: normalized,
-              responseSchema,
+              ...meta, waitId: randomUUID(), payload: normalized, responseSchema,
               ...(node.resumeKey && { managed: true }),
-              graph,
             },
           })
-          if (!appended) {
-            state.stopReason = 'cancelled'
-            suspended = true
-            throw new StopDrive()
-          }
           suspended = true
-          suspendPayload = payload
           state.stopReason = 'suspended'
           throw new SuspendSignal()
         },
       }
 
       let result: unknown
+      // A synchronous step/started listener can cancel or stop the host.
+      this.abortControllers.set(runId, controller)
       try {
+        startedSeq = append({
+          type: 'step/started',
+          data: { ...meta, effect, ...(context ? { graphContext: true } : {}), input: parsedInput },
+        })
+        if (controller.signal.aborted || this.shuttingDown) throw new StopDrive()
         result = await node.execute(parsedInput, exec)
       } catch (error) {
-        if (suspended) {
-          void suspendPayload
-          throw new StopDrive()
-        }
-        if (error instanceof SuspendSignal) throw new StopDrive()
-        if (error instanceof StopDrive) throw error
-        if (this.shuttingDown) throw new StopDrive()
-        if (!this.isRunning(runId)) {
-          state.stopReason = 'cancelled'
+        if (!startedSeq || error instanceof StopDrive) throw error
+        if (suspended || error instanceof SuspendSignal || controller.signal.aborted || this.shuttingDown) {
           throw new StopDrive()
         }
         const serialized = serializeError(error)
-        const appended = appendIfRunningAndSameStarted(index, name, attempt, {
-          type: 'step/failed',
-          data: {
-            callIndex: index,
-            node: name,
-            attempt,
-            inputHash,
-            error: serialized,
-            graph,
-          },
-        })
-        if (!appended) {
+        serialized.kind ??= 'permanent'
+        const decision = decideFailure(serialized, effect, attempt, policies.get(graph.nodeId))
+        const data = { callIndex: index, attempt, node: name, error: serialized, graph }
+        if (decision.action === 'retry') {
+          settle({ type: 'run/retry-scheduled', data: { ...data, retryAt: decision.retryAt } })
+          state.stopReason = 'retry_wait'
+          this.armRetry(runId)
+          throw new StopDrive()
+        }
+        if (decision.action === 'interrupt') {
+          settle({ type: 'run/interrupted', data })
+          state.stopReason = 'interrupted'
+          throw new StopDrive()
+        }
+        if (decision.action === 'cancel') {
+          settle({ type: 'run/cancelled', data: { ...data, reason: serialized.message } })
           state.stopReason = 'cancelled'
           throw new StopDrive()
         }
+        // Only execution failures can be handled. A rejected input, invalid
+        // output, engine error or unconfirmed effect never reaches this path.
+        const itemFailure = serialized.kind !== 'internal' && serialized.code !== 'SCHEMA_VALIDATION'
+        const handled = itemFailure ? graph.loops?.at(-1)?.onError : undefined
+        settle({ type: 'step/failed', data: { ...meta, error: serialized,
+          ...(itemFailure && { itemFailure }), ...(handled && { handled }) } })
+        if (handled) return new HandledItemFailure(index, attempt, serialized)
+        if (itemFailure) failedCallIndex = index
         throw deserializeError(serialized)
       } finally {
         if (this.abortControllers.get(runId) === controller) {
@@ -856,75 +894,22 @@ export class RuntimeService implements WorkflowsService {
         }
       }
 
-      if (suspended) throw new StopDrive()
-      if (this.shuttingDown) throw new StopDrive()
-      if (state.stopReason) throw new StopDrive()
-      if (!this.isRunning(runId)) {
-        state.stopReason = 'cancelled'
-        throw new StopDrive()
-      }
-
+      if (suspended || controller.signal.aborted || this.shuttingDown || state.stopReason) throw new StopDrive()
       let parsedOutput: JsonValue
       try {
         parsedOutput = validateNodeValue(node, 'output', result)
       } catch (error) {
-        const appended = appendIfRunningAndSameStarted(index, name, attempt, {
-          type: 'step/failed',
-          data: {
-            callIndex: index,
-            node: name,
-            attempt,
-            inputHash,
-            error: serializeError(error),
-            graph,
-          },
-        })
-        if (!appended) {
-          state.stopReason = 'cancelled'
-          throw new StopDrive()
-        }
+        settle({ type: 'step/failed', data: { ...meta, error: serializeError(error) } })
         throw error
       }
 
-      const completed = appendIfRunningAndSameStarted(index, name, attempt, {
-        type: 'step/completed',
-        data: {
-          callIndex: index,
-          node: name,
-          attempt,
-          inputHash,
-          output: parsedOutput,
-          graph,
-        },
-      })
-      if (!completed) {
-        state.stopReason = 'cancelled'
-        throw new StopDrive()
-      }
+      settle({ type: 'step/completed', data: { ...meta, output: parsedOutput } })
       return parsedOutput
     }
 
-    const interruptOpenStep = (
-      index: number,
-      startedSeq: number,
-      error: FlowxError,
-    ): never => {
-      const appended = this.appendConditional(
-        runId,
-        (fold, events) => {
-          const latest = latestStep(events, index)
-          return (
-            fold.status === 'running' &&
-            latest?.type === 'step/started' &&
-            latest.seq === startedSeq
-          )
-        },
-        {
-          type: 'run/interrupted',
-          data: { callIndex: index, error: serializeError(error) },
-        },
-      )
-      state.stopReason = appended ? 'interrupted' : 'cancelled'
+    const interruptOpenStep = (index: number, error: FlowxError): never => {
+      append({ type: 'run/interrupted', data: { callIndex: index, error: serializeError(error) } })
+      state.stopReason = 'interrupted'
       throw new StopDrive()
     }
 
@@ -935,13 +920,7 @@ export class RuntimeService implements WorkflowsService {
       graph: GraphCallInfo,
       context?: Record<string, unknown>,
     ): Promise<unknown> => {
-      const events = this.readEvents(runId)
-      const fold = foldRun(runId, events)
-      if (fold.status !== 'running') {
-        state.stopReason = fold.status === 'waiting' ? 'suspended' : 'cancelled'
-        throw new StopDrive()
-      }
-
+      if (this.shuttingDown) throw new StopDrive()
       let inputHash: string
       try {
         inputHash = sha256(canonicalJson(context ? { input: rawInput, context } : rawInput))
@@ -954,12 +933,13 @@ export class RuntimeService implements WorkflowsService {
         throw invalid
       }
 
-      const record = latestStep(events, index)
+      const record = initialFold.calls.get(index)?.latest
       if (record) {
         if (record.data.node !== name || record.data.inputHash !== inputHash) {
           const violation = new FlowxError(
             'DETERMINISM_VIOLATION',
             `replay mismatch at callIndex ${index}: recorded node ${String(record.data.node)} differs from ${name} or its input changed`,
+            { kind: 'internal' },
           )
           state.fatalError = violation
           throw violation
@@ -967,45 +947,37 @@ export class RuntimeService implements WorkflowsService {
 
         if (record.type === 'step/completed') return record.data.output
         if (record.type === 'step/failed') {
-          throw deserializeError(record.data.error as SerializedError)
+          const error = record.data.error as SerializedError
+          if (!record.data.handled) {
+            if (record.data.itemFailure === true) failedCallIndex = index
+            throw deserializeError(error)
+          }
+          if (record.data.handled !== graph.loops?.at(-1)?.onError ||
+              canonicalJson(record.data.graph) !== canonicalJson(graph)) {
+            throw new FlowxError('DETERMINISM_VIOLATION', `item failure mismatch at callIndex ${index}`, { kind: 'internal' })
+          }
+          return new HandledItemFailure(index, numberField(record.data.attempt, 1), error)
         }
         if (record.type === 'step/waiting') {
-          const waitId = stringField(record.data.waitId, '')
-          const resolved = waitResolvedEvent(events, waitId)
-          if (!resolved) {
+          const wait = resolved.get(stringField(record.data.waitId, ''))
+          if (wait?.status !== 'resolved') {
             state.stopReason = 'suspended'
             throw new StopDrive()
           }
-          const appended = this.appendConditional(
-            runId,
-            (current, currentEvents) =>
-              current.status === 'running' &&
-              latestStep(currentEvents, index)?.seq === record.seq,
-            {
-              type: 'step/completed',
-              data: {
-                callIndex: index,
-                node: name,
-                attempt: record.data.attempt,
-                inputHash: record.data.inputHash,
-                output: resolved.data.payload,
-                graph: record.data.graph ?? graph,
-              },
-            },
-          )
-          if (!appended) {
-            state.stopReason = 'cancelled'
-            throw new StopDrive()
-          }
-          return resolved.data.payload
+          append({
+            type: 'step/completed',
+            data: { callIndex: index, node: name, attempt: record.data.attempt, inputHash,
+              output: wait.resolvedPayload, graph: record.data.graph ?? graph },
+          })
+          return wait.resolvedPayload
         }
         if (record.type === 'step/started') {
           const attempt = numberField(record.data.attempt, 1)
           const node = this.nodes.get(name)
-          const authorized = hasUnusedRetryAuthorization(events, index)
+          const authorized = hasUnusedRetryAuthorization(initialEvents, index)
           if (!authorized) {
             if (!node) {
-              interruptOpenStep(index, record.seq, new FlowxError(
+              interruptOpenStep(index, new FlowxError(
                 'NODE_NOT_FOUND',
                 `node type "${name}" is not installed`,
               ))
@@ -1014,13 +986,19 @@ export class RuntimeService implements WorkflowsService {
             const snapshotRetryable =
               recordedEffect === 'pure' || recordedEffect === 'idempotent'
             if (!snapshotRetryable || node!.effect === 'external') {
-              interruptOpenStep(index, record.seq, new FlowxError(
+              interruptOpenStep(index, new FlowxError(
                 'INTERRUPTED',
                 `run was interrupted while external node "${name}" was executing`,
+                { kind: 'uncertain' },
+              ))
+            }
+            if (attempt >= retryPolicySchema.parse(policies.get(graph.nodeId) ?? {}).maxAttempts) {
+              interruptOpenStep(index, new FlowxError(
+                'RETRY_LIMIT', `automatic attempt limit reached for "${name}"`, { kind: 'internal' },
               ))
             }
           } else if (!node) {
-            interruptOpenStep(index, record.seq, new FlowxError(
+            interruptOpenStep(index, new FlowxError(
               'NODE_NOT_FOUND',
               `node type "${name}" is not installed`,
             ))
@@ -1030,6 +1008,7 @@ export class RuntimeService implements WorkflowsService {
         const corruption = new FlowxError(
           'INVALID_STATE',
           `unknown step record type "${record.type}" at callIndex ${index}`,
+          { kind: 'internal' },
         )
         state.fatalError = corruption
         throw corruption
@@ -1041,7 +1020,7 @@ export class RuntimeService implements WorkflowsService {
     const call = async (name: string, input: unknown, graph: GraphCallInfo, context?: Record<string, unknown>): Promise<unknown> => {
       if (state.fatalError) throw state.fatalError
       if (state.stopReason) throw new StopDrive()
-      if (state.inFlight) throw new FlowxError('CONCURRENT_CALL', 'ctx.call is already in flight')
+      if (state.inFlight) throw new FlowxError('CONCURRENT_CALL', 'ctx.call is already in flight', { kind: 'internal' })
       const index = ++state.callIndex
       state.visited.add(index)
       state.inFlight = true
@@ -1058,11 +1037,14 @@ export class RuntimeService implements WorkflowsService {
       output = await runWorkflowGraph({
         input: initialFold.input, call,
         usesGraphContext: name => {
-          // Completed steps can replay even after their plugin has been removed.
-          const installed = this.nodes.get(name)
-          if (installed) return installed.graphContext === true
           const call = initialFold.calls.get(state.callIndex + 1)
-          return call?.history.some(event => event.data.graphContext === true) ?? false
+          // A finished call must use the input mode it was hashed with, even
+          // if the plugin was removed or has changed since it ran.
+          const installed = this.nodes.get(name)
+          if (call && (!installed || call.latest.type !== 'step/started')) {
+            return call.history.some(event => event.data.graphContext === true)
+          }
+          return installed?.graphContext === true
         },
       }, workflow.graph)
     } catch (error) {
@@ -1082,6 +1064,7 @@ export class RuntimeService implements WorkflowsService {
         new FlowxError(
           'CONCURRENT_CALL',
           'workflow finished before its last ctx.call settled',
+          { kind: 'internal' },
         ),
       )
       return
@@ -1092,6 +1075,7 @@ export class RuntimeService implements WorkflowsService {
           new FlowxError(
             'DETERMINISM_VIOLATION',
             `replay did not consume recorded callIndex ${index}; the graph took a different path`,
+            { kind: 'internal' },
           ),
         )
         return
@@ -1099,7 +1083,7 @@ export class RuntimeService implements WorkflowsService {
     }
     if (failure !== undefined) {
       if (failure instanceof StopDrive) return
-      failRun(failure)
+      failRun(failure, failedCallIndex)
       return
     }
     try {
@@ -1111,16 +1095,7 @@ export class RuntimeService implements WorkflowsService {
       return
     }
 
-    this.appendConditional(
-      runId,
-      (fold) => fold.status === 'running',
-      { type: 'run/completed', data: { output } },
-    )
-  }
-
-  private isRunning(runId: string): boolean {
-    const fold = this.readFold(runId)
-    return fold?.status === 'running'
+    append({ type: 'run/completed', data: { output } })
   }
 }
 

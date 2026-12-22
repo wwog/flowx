@@ -136,7 +136,8 @@ export const css = `
 .fx-agent pre { margin:0; max-height:280px; overflow:auto; padding:10px; white-space:pre-wrap; font:12px/1.55 var(--fx-mono) }
 .fx-agent .ag-latest { position:absolute; bottom:22px; left:50%; transform:translateX(-50%); border:1px solid var(--ag-line); border-radius:20px; background:var(--fx-card); color:var(--ag-label); box-shadow:0 2px 5px var(--fx-shadow); min-width:32px; height:32px; padding:0 9px }
 .fx-agent .ag-latest:not(:disabled):hover { background:var(--fx-panel-2) }
-.fx-agent .ag-steps { padding:0; color:var(--fx-muted); font-weight:500 }
+.fx-agent .ag-steps { padding:0; color:var(--fx-muted); font-weight:500; transition:color 150ms ease }
+.fx-agent button.ag-steps:not(:disabled):hover { color:light-dark(#000,var(--ag-ink)); background:none }
 .ag-process { margin:12px 0 20px; padding-left:16px; border-left:1px solid var(--ag-line) }
 .fx-agent .ag-group-toggle { max-width:100%; gap:8px; padding:0; font:inherit; color:var(--ag-subtle) }
 .fx-agent button.ag-group-toggle:not(:disabled):hover { color:var(--ag-label); background:none }

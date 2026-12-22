@@ -55,7 +55,7 @@ export function apply(ctx: Context) {
       if (sent && sent.account !== account) throw new Error('发送消息的 TMM 账号已变更')
       if (replyTo?.action && !sent?.actions.some(a => a.id === replyTo.action)) throw new Error('关联的按钮已不存在')
       exec.signal.throwIfAborted()
-      exec.suspend({ account, since: sent?.sentAt ?? since, chatId: sent?.chatId || input.chatId || '',
+      return exec.suspend({ account, since: sent?.sentAt ?? since, chatId: sent?.chatId || input.chatId || '',
         sender, filter, ...(replyTo && { replyTo }) })
     },
   }))
@@ -67,16 +67,25 @@ function listen(ctx: Context, key: symbol) {
   let stopped = false
   let timer: NodeJS.Timeout | undefined
   let checking = false
+  let pending = false
+
+  function wake() {
+    if (stopped || !open.size) return
+    if (checking) { pending = true; return }
+    clearTimeout(timer)
+    timer = setTimeout(check, 0).unref()
+  }
 
   function watch(waitId: string, runId: string, payload: unknown) {
     const parsed = waiting.safeParse(payload)
     if (stopped || !parsed.success) return
     open.set(waitId, { runId, wait: parsed.data })
-    if (!checking && !timer) timer = setTimeout(check, 0).unref()
+    wake()
   }
   async function check() {
     timer = undefined
     checking = true
+    pending = false
     for (const [id, { wait }] of [...open]) {
       if (stopped) return
       try {
@@ -88,9 +97,11 @@ function listen(ctx: Context, key: symbol) {
       }
     }
     checking = false
-    if (open.size && !stopped) timer = setTimeout(check, 1500).unref()
+    // Reconcile after missed native events, reconnects and SDK history sync.
+    if (open.size && !stopped) timer = setTimeout(check, pending ? 0 : 15000).unref()
   }
 
+  ctx.on('tmm/messages', wake)
   ctx.on('flowx/run-event', value => {
     const { runId, event } = value as { runId: string; event: JournalEvent }
     const { node, waitId, payload } = event.data

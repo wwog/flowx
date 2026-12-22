@@ -15,18 +15,10 @@ interface ScheduleConfig {
   input?: unknown
 }
 
-const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
-const IN_FLIGHT_POLL_MS = 150
+const TERMINAL = new Set(['completed', 'failed', 'cancelled'])
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-function pause(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
 }
 
 /**
@@ -34,16 +26,49 @@ function pause(ms: number): Promise<void> {
  * fires.  These are the only starts that carry a `schedule` trigger; manual
  * runs and calls from another workflow never go through this plugin.
  *
- * A trigger does not stack runs: while a run it started is still running or
- * waiting, later ticks for that same trigger are skipped.  Manual runs or
+ * A trigger does not stack runs: while its previous run is non-terminal, later ticks for that same trigger are skipped.  Manual runs or
  * subflow calls of the same workflow do not block the schedule.
  */
 export function apply(ctx: Context, rawConfig?: unknown): void {
   const config = (rawConfig ?? {}) as Config
   const jobs = new Map<string, { definitionId: string; job: Cron }>()
-  /** jobKey -> runId (or "starting" while start() is being called). */
-  const inFlight = new Map<string, string>()
+  const inFlight = new Map<string, Set<string>>()
+  const runKeys = new Map<string, string>()
+  const keyFor = (id: string, triggerId: string) => JSON.stringify([id, triggerId])
   let disposed = false
+  let restored = false
+
+  function track(runId: string, definitionId: string, trigger: unknown) {
+    const data = trigger as { type?: string; triggerId?: string } | undefined
+    if (data?.type !== 'schedule' || !data.triggerId) return
+    const key = keyFor(definitionId, data.triggerId)
+    if (!inFlight.has(key)) inFlight.set(key, new Set())
+    inFlight.get(key)!.add(runId)
+    runKeys.set(runId, key)
+  }
+
+  // Subscribe first. A run may finish between taking the snapshot and
+  // receiving it, including during synchronous startup recovery.
+  const finished = new Set<string>()
+  ctx.on('flowx/run-event', ({ runId, event }) => {
+    if (event.type === 'run/created') track(runId, event.data.definitionId, event.data.trigger)
+    if (!event.type.startsWith('run/') || !TERMINAL.has(event.type.slice(4))) return
+    if (!restored) finished.add(runId)
+    const key = runKeys.get(runId)
+    if (!key) return
+    const active = inFlight.get(key)!
+    active.delete(runId)
+    if (!active.size) inFlight.delete(key)
+    runKeys.delete(runId)
+  })
+  void ctx.workflows.listSummaries().then(runs => {
+    if (disposed) return
+    for (const run of runs) {
+      if (!TERMINAL.has(run.status) && !finished.has(run.runId)) track(run.runId, run.definitionId, run.trigger)
+    }
+    finished.clear()
+    restored = true
+  }).catch(error => console.error('[flowx] schedule: cannot restore active runs, scheduling paused', error))
 
   const stopAll = (): void => {
     for (const { job } of jobs.values()) {
@@ -54,45 +79,6 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       }
     }
     jobs.clear()
-  }
-
-  const watchRun = async (key: string, runId: string): Promise<void> => {
-    while (!disposed && inFlight.get(key) === runId) {
-      let view
-      try {
-        view = await ctx.workflows.get(runId)
-      } catch {
-        if (inFlight.get(key) === runId) inFlight.delete(key)
-        return
-      }
-      if (disposed || inFlight.get(key) !== runId) return
-      if (!view || TERMINAL_RUN_STATUSES.has(view.status)) {
-        inFlight.delete(key)
-        return
-      }
-      await pause(IN_FLIGHT_POLL_MS)
-    }
-  }
-
-  const startScheduledRun = async (
-    key: string,
-    definitionId: string,
-    triggerId: string,
-    input: unknown,
-  ): Promise<void> => {
-    try {
-      const { runId } = await ctx.workflows.start(definitionId, input, {
-        trigger: { type: 'schedule', definitionId, triggerId },
-      })
-      if (disposed || inFlight.get(key) !== 'starting') return
-      inFlight.set(key, runId)
-      void watchRun(key, runId)
-    } catch (error) {
-      if (inFlight.get(key) === 'starting') inFlight.delete(key)
-      console.error(
-        `[flowx] schedule: could not start workflow "${definitionId}" (trigger "${triggerId}"): ${errorText(error)}`,
-      )
-    }
   }
 
   const scheduleTrigger = (
@@ -117,7 +103,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       typeof triggerConfig.timezone === 'string' && triggerConfig.timezone.length > 0
         ? triggerConfig.timezone
         : config.defaultTimezone
-    const key = `${summaryId}:${triggerId}:${index}`
+    const key = keyFor(summaryId, triggerId)
     let job: Cron
     try {
       job = new Cron(
@@ -130,15 +116,13 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
           name: `${summaryId}:${triggerId}`,
         },
         () => {
-          // Keep the in-flight guard intact across disable / enable.
-          if (disposed || inFlight.has(key) || !ctx.definitions.triggersEnabled(summaryId)) return
-          inFlight.set(key, 'starting')
-          void startScheduledRun(
-            key,
-            summaryId,
-            triggerId,
-            triggerConfig.input === undefined ? null : triggerConfig.input,
-          )
+          if (!restored || disposed || inFlight.has(key) || !ctx.definitions.triggersEnabled(summaryId)) return
+          // start publishes run/created synchronously before dispatching a node.
+          void ctx.workflows.start(summaryId, triggerConfig.input ?? null, {
+            trigger: { type: 'schedule', definitionId: summaryId, triggerId },
+          }).catch(error => console.error(
+            `[flowx] schedule: could not start workflow "${summaryId}" (trigger "${triggerId}"): ${errorText(error)}`,
+          ))
         },
       )
     } catch (error) {
@@ -181,15 +165,13 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
         console.error(`[flowx] schedule: cannot load workflow "${summary.id}": ${errorText(error)}`)
       }
     }
-    // Only watchRun releases a running job. Its timer can temporarily
-    // disappear while a connection is being edited.
   }
 
   ctx.provide('schedule', {
     nextRuns(): Map<string, string> {
       const times = new Map<string, string>()
       for (const [key, { definitionId, job }] of jobs) {
-        if (inFlight.has(key)) continue
+        if (!restored || inFlight.has(key)) continue
         const time = job.nextRun()?.toISOString()
         const earliest = times.get(definitionId)
         if (time && (!earliest || time < earliest)) times.set(definitionId, time)
@@ -205,5 +187,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     off()
     stopAll()
     inFlight.clear()
+    runKeys.clear()
+    finished.clear()
   })
 }

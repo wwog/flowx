@@ -199,7 +199,7 @@ async function run(ctx: Context, action: string, args: Args, approve: Approve) {
   if (action === 'retry') {
     if (view.status !== 'interrupted') throw new Error('仅 interrupted 可重试。失败后请重新 start')
     await approve('重试中断的工作流', target + '\n可能重复外部副作用。')
-    await workflows.retry(runId)
+    await workflows.retry(runId, view.interruption)
   } else if (action === 'cancel') {
     await approve('取消运行', target)
     await workflows.cancel(runId, 'cancelled by agent')

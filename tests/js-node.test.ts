@@ -41,7 +41,10 @@ test('JS reads literal code and isolated graph context, outputs JSON, times out 
   assert.deepEqual(result.output, { original: ['A', 'B'], summary: [
     { text: 'A0', literal: '{{missing.key}}' }, { text: 'B1', literal: '{{missing.key}}' },
   ] })
-  assert.equal((await run('timeout')).error?.code, 'JS_TIMEOUT')
+  const timeout = await run('timeout')
+  assert.equal(timeout.status, 'interrupted')
+  assert.equal(timeout.error?.kind, 'uncertain')
+  assert.equal(timeout.error?.code, 'JS_TIMEOUT')
   assert.match((await run('invalid')).error!.message, /JSON/)
   const waiting = await run('replay')
   assert.equal(waiting.status, 'waiting')

@@ -4,6 +4,36 @@ import assert from 'node:assert/strict'
 import { createState } from '../plugins/ui-workbench/client.modules/model/state.js'
 // @ts-expect-error -- plain browser JS without declaration files
 import { createNode, insertNode } from '../plugins/ui-workbench/client.modules/model/nodes.js'
+// @ts-expect-error -- plain browser JS without declaration files
+import { historyNodeInfo } from '../plugins/ui-workbench/client.modules/model/history.js'
+// @ts-expect-error -- plain browser JS without declaration files
+import { normalizeHistorySteps } from '../plugins/ui-workbench/client.modules/model/trace.js'
+// @ts-expect-error -- plain browser JS without declaration files
+import { historyStateLabel } from '../plugins/ui-workbench/client.modules/shared/format.js'
+
+test('a loop reflects the status of a stopped branch and keeps attempt history on recovery', () => {
+  const node = { id: 'each', type: 'flow.foreach' }
+  const data = { node: 'query', callIndex: 3, attempt: 1,
+    graph: { nodeId: 'request', loops: [{ nodeId: 'each', kind: 'foreach', index: 1, total: 3 }] } }
+  const events = [
+    { type: 'step/started', data },
+    { type: 'run/retry-scheduled', data: { ...data, retryAt: '2030-06-01T00:00:00Z', error: { kind: 'transient' } } },
+  ]
+  function info(status: string, journal: unknown[]) {
+    const steps = normalizeHistorySteps(journal, status)
+    return historyNodeInfo({ history: { run: { status }, steps, revealedCount: steps.length } }, node)
+  }
+  assert.equal(historyStateLabel(info('retry_wait', events)), '迭代等待重试 · 2/3 轮')
+  assert.equal(info('cancelled', events).state, 'cancelled')
+  const next = { ...data, attempt: 2 }
+  for (const [status, type] of [['interrupted', 'run/interrupted'], ['failed', 'step/failed']] as const) {
+    const loop = info(status, [...events, { type: 'step/started', data: next }, { type, data: next }])
+    assert.equal(loop.state, status)
+    assert.doesNotMatch(historyStateLabel(loop), /已完成/)
+    assert.equal(loop.latest.attempts[0].error.kind, 'transient')
+    assert.equal(loop.latest.attempt, 2)
+  }
+})
 
 test('the graph model inserts a condition after shared triggers without moving loop back-edges', () => {
   const state = createState()

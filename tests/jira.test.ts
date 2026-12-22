@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { connectionStore } from '../packages/apps/src/store.ts'
 import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
-import { makeTempDir, writeSteps } from './helpers.ts'
+import { makeTempDir, sleep, writeGraph, writeSteps } from './helpers.ts'
 
 const enabledPlugins = [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira', 'flowx-node-jira', 'flowx-node-js']
 const owner = 'flowx-app-jira:jira'
@@ -15,6 +15,46 @@ const issue = { key: 'APP-1', fields: { project, summary: 'Task', description: '
   status: { name: 'Open' }, assignee: { displayName: 'Sam', accountId: 'abc' } } }
 const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
 const api = 'https://api.atlassian.com/ex/jira/cloud-1/rest/api/2/'
+
+test('Jira retries a rate-limited read but interrupts an unacknowledged comment', async t => {
+  const workflowDir = makeTempDir('jira-retry-')
+  writeGraph(workflowDir, { id: 'jira-retry', graph: {
+    nodes: [
+      { id: 'read', type: 'jira.get', config: { issue: 'APP-1' }, retry: { initialDelayMs: 5 } },
+      { id: 'write', type: 'jira.comment', config: { issue: '{{read.id}}', body: 'review' } },
+    ],
+    edges: [{ id: 'next', from: 'read', to: 'write' }],
+  } })
+  const h = await startExampleHost({ enabledPlugins, workflowDir })
+  t.after(() => h.host.stop())
+  connectionStore(h.dataDir).save(owner, grant)
+  let reads = 0
+  let writes = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.ok(url.startsWith(api))
+    if (init.method === 'POST') {
+      writes++
+      throw new Error('connection closed before acknowledgement')
+    }
+    if (++reads === 1) return new Response(null, { status: 429, headers: { 'retry-after': '0' } })
+    if (url.endsWith('/transitions')) return Response.json({ transitions: [] })
+    return Response.json(issue)
+  })
+  const { workflows } = h.host.ctx
+  const { runId } = await workflows.start('jira-retry')
+  await workflows.waitForIdle()
+  for (let i = 0; i < 100 && (await workflows.get(runId))?.status === 'retry_wait'; i++) {
+    await sleep(10)
+    await workflows.waitForIdle()
+  }
+  const run = (await workflows.get(runId))!
+  assert.equal(run.status, 'interrupted', run.error?.message)
+  assert.equal(run.error?.kind, 'uncertain')
+  assert.equal(run.interruption?.canConfirm, true)
+  assert.equal(writes, 1)
+  const events = await workflows.getEvents(runId)
+  assert.deepEqual(events.filter(e => e.type === 'run/retry-scheduled').map(e => e.data.node), ['jira.get'])
+})
 
 test('Apps restricts paginated Jira browsing to the bound site and selected project', async t => {
   const h = await startExampleHost({ enabledPlugins })

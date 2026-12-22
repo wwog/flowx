@@ -237,3 +237,39 @@ test('a schedule trigger does not stack runs while its previous run is running o
   assert.notEqual(second.runId, first.runId)
   assert.equal(second.status === 'waiting' || second.status === 'completed', true)
 })
+
+test('schedule restores waiting and interrupted jobs before ticking, and keeps guards across trigger reordering', async t => {
+  const dir = makeTempDir()
+  const start = (dataDir?: string) => startExampleHost({
+    workflowDir: dir, dataDir, enabledPlugins: [...BASE_ENABLED, 'flowx-schedule'],
+  })
+  const first = await start()
+  const nodes = [
+    { id: 'tick', type: 'trigger.schedule', config: { cron: '* * * * * *' } },
+    { id: 'manual', type: 'trigger.manual' },
+    { id: 'ask', type: 'human.confirm', config: { question: 'ok?' } },
+  ]
+  const definitions = first.host.ctx.definitions
+  for (const id of ['waiting', 'interrupted']) {
+    const record = definitions.saveGraph({ id, nodes, edges: [] })
+    const trigger = { type: 'schedule', definitionId: id, triggerId: 'tick' }
+    if (id === 'waiting') await first.host.ctx.workflows.start(id, null, { trigger })
+    else first.host.ctx.runStore.append('halted', [
+      { type: 'run/created', data: { definitionId: id, trigger, revision: record.revision, input: null } },
+      { type: 'run/interrupted', data: { callIndex: 1 } },
+    ])
+    definitions.saveGraph({ id, nodes: [nodes[1]!, nodes[0]!, nodes[2]!], edges: [] })
+  }
+  await first.host.ctx.workflows.waitForIdle()
+  await first.host.stop()
+  const second = await start(first.dataDir)
+  t.after(() => second.host.stop())
+  const ctx = second.host.ctx
+  const schedule = ctx.get<{ nextRuns(): Map<string, string> }>('schedule')!
+  assert.equal(schedule.nextRuns().size, 0)
+  await sleep(1200)
+  const runs = await ctx.workflows.list()
+  assert.equal(runs.length, 2)
+  for (const run of runs) await ctx.workflows.cancel(run.runId)
+  assert.equal(schedule.nextRuns().size, 2)
+})

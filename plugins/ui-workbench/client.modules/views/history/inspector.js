@@ -20,6 +20,8 @@ function historyConfigDetails(node) {
     { class: 'fx-history-config' },
     h('summary', { text: '节点配置（运行时快照）' }),
     h('pre', { class: 'fx-run-output', text: pretty(node.config || {}) }),
+    node.retry && h('div', { class: 'fx-history-block-title', text: '重试策略' }),
+    node.retry && h('pre', { class: 'fx-run-output', text: pretty(node.retry) }),
   )
 }
 

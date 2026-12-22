@@ -15,6 +15,7 @@ import { originBadge } from './origin.js'
 import { renderPaletteSidebar } from './palette.js'
 import { renderLatestRunContext } from './run-context.js'
 import { renderZoomBar } from './world.js'
+import { retryFields } from './retry.js'
 
 function renderNodeInspector(state, node) {
   const meta = nodeMetaFor(state, node.type)
@@ -102,6 +103,7 @@ function renderNodeInspector(state, node) {
           }),
         ),
         fields,
+        retryFields(state.retrySchema, node, meta),
       ),
       h('div', { 'data-node-run-context-slot': '' }, renderLatestRunContext(state, node)),
     ),

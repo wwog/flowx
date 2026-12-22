@@ -1,6 +1,6 @@
 import type { ProjectOptions } from '@flowx/projects'
 import type { Context } from '@flowx/kernel'
-import { invalidBinding, type Connection } from '@flowx/apps'
+import { AppRequestError, invalidBinding, type Connection } from '@flowx/apps'
 import { getIssue, jiraApi, projects, read } from './projects.ts'
 
 declare module '@flowx/kernel' {
@@ -152,9 +152,11 @@ export function jiraService(ctx: Context) {
         signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
         headers: { authorization, 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify(body),
-      }).catch(() => { throw new Error('未收到 Jira 确认，请先核实事项，避免重复写入') })
+      }).catch(() => { throw new AppRequestError('未收到 Jira 确认，请先核实事项，避免重复写入', 'uncertain') })
       if (response.status !== (route === 'comment' ? 201 : 204)) {
-        throw new Error('Jira 未确认写入（HTTP ' + response.status + '），请检查权限、流转条件和事项现状')
+        const rejected = response.status >= 400 && response.status < 500 && response.status !== 408
+        throw new AppRequestError('Jira 未确认写入（HTTP ' + response.status + '），请检查权限、流转条件和事项现状',
+          rejected ? 'business' : 'uncertain', response)
       }
       return { site, id: issue.id, action: change.action }
     },

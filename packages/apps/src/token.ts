@@ -45,6 +45,24 @@ export async function verifyBinding(method: TokenMethod, token: string, fields: 
   }
 }
 
+/** Connector failures carry safe metadata only, never upstream bodies or headers. */
+export class AppRequestError extends Error {
+  readonly code: string
+  readonly kind: 'transient' | 'uncertain' | 'business'
+  readonly retryAfterMs?: number
+
+  constructor(message: string, kind: AppRequestError['kind'], response?: Response) {
+    super(message)
+    this.kind = kind
+    this.code = response ? 'APP_HTTP_' + response.status : 'APP_NETWORK'
+    const hint = response?.headers.get('retry-after')
+    if (hint) {
+      const ms = /^\d+$/.test(hint) ? Number(hint) * 1000 : Date.parse(hint) - Date.now()
+      if (Number.isSafeInteger(ms) && ms >= 0) this.retryAfterMs = ms
+    }
+  }
+}
+
 export async function fetchProfile(url: string, token: string, account?: string): Promise<unknown> {
   const authorization = account
     ? 'Basic ' + Buffer.from(account + ':' + token).toString('base64')
@@ -52,7 +70,10 @@ export async function fetchProfile(url: string, token: string, account?: string)
   const response = await fetch(url, {
     headers: { authorization, accept: 'application/json' },
     redirect: 'error', signal: AbortSignal.timeout(12000),
-  })
+  }).catch(() => { throw new AppRequestError('读取服务暂时不可用', 'transient') })
+  if ([408, 429, 500, 502, 503, 504].includes(response.status)) {
+    throw new AppRequestError('读取服务暂时不可用', 'transient', response)
+  }
   if (response.status === 401 || response.status === 403 ||
       (response.status === 422 && (await response.json().catch(() => null))?.info === 'no permission')) {
     throw new HttpError(400, 'APP_ACCESS_DENIED', '验证失败，请检查账号、令牌和访问权限')

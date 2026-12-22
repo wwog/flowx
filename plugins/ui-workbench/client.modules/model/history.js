@@ -4,11 +4,11 @@ import { truncate } from '../shared/format.js'
 export const RECENT_RUNS = 5
 
 export function isLiveRun(run) {
-  return run?.status === 'running' || run?.status === 'waiting'
+  return run?.status === 'running' || run?.status === 'waiting' || run?.status === 'retry_wait'
 }
 
 export function activeRun(runs) {
-  return runs.find((run) => run.status === 'running') || runs.find((run) => run.status === 'waiting')
+  return runs.find((run) => run.status === 'running') || runs.find(isLiveRun)
 }
 
 function currentHistoryStep(hist) {
@@ -51,7 +51,8 @@ export function summarizeValue(value, max = 96) {
 export function historyStepOutcomeText(step) {
   if (!step) return ''
   if (step.status === 'failed') {
-    return `${step.error?.code || 'ERROR'} · ${step.error?.message || ''}`
+    const action = step.handled === 'collect' ? '已收集失败项 · ' : step.handled === 'skip' ? '已跳过 · ' : ''
+    return `${action}${step.error?.code || 'ERROR'} · ${step.error?.message || ''}`
   }
   if (step.status === 'waiting') {
     return step.waiting?.payload !== undefined
@@ -60,7 +61,8 @@ export function historyStepOutcomeText(step) {
   }
   if (step.status === 'completed') return summarizeValue(step.output, 110) || '（无输出）'
   if (step.status === 'running') return '执行中…'
-  if (step.status === 'interrupted') return '执行中断，等待人工重试'
+  if (step.status === 'retry_wait') return '等待自动重试 · ' + new Date(step.retryAt).toLocaleString()
+  if (step.status === 'interrupted') return '执行中断，等待人工处理'
   if (step.status === 'cancelled') return '已取消'
   return ''
 }
@@ -117,15 +119,22 @@ export function historyNodeInfo(state, node) {
       .slice(revealed)
       .flatMap((step) => step.loops.filter((frame) => frame.nodeId === node.id))
     if (frames.length > 0) {
-      const iterations = frames.reduce((max, frame) => Math.max(max, frame.index + 1), 0)
-      const total = frames[frames.length - 1]?.total ?? iterations
+      const frame = frames.at(-1)
+      const latest = loopSteps.at(-1)
+      const atTail = latest === hist.steps.at(-1)
       loop = {
-        iterations,
-        total,
-        kind: frames[frames.length - 1]?.kind === 'foreach' ? 'foreach' : 'loop',
-        active: hiddenFrames.length > 0 || (isLiveRun(hist.run) && loopSteps.at(-1) === hist.steps.at(-1)),
+        iterations: frame.index + 1,
+        total: frame.total,
+        kind: frame.kind,
+        active: hiddenFrames.length > 0 || (isLiveRun(hist.run) && atTail),
       }
       stateKey = loop.active ? 'running' : 'completed'
+      if (atTail && latest.status !== 'completed' && !latest.handled) {
+        stateKey = hist.run.status === 'cancelled' ? 'cancelled' : latest.status
+      } else if (atTail && loop.iterations < loop.total && ['failed', 'cancelled'].includes(hist.run.status)) {
+        // Graph/template errors can stop an iteration before its next step starts.
+        stateKey = hist.run.status
+      }
     } else if (hiddenFrames.length > 0) {
       stateKey = 'future'
     }

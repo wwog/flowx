@@ -21,14 +21,15 @@ import {
   importWorkflow,
   loadAll,
   resumeWait,
-  retryLatestRun,
+  recoverRun,
   runWorkflow,
   selectWorkflow,
   toggleTriggers,
 } from '../actions/workflows.js'
 import { edgePortAnchor, updateSelectionClasses } from '../canvas/edges.js'
 import { fitView, worldEl, zoomBy } from '../canvas/viewport.js'
-import { effectiveEdgePort, selectedEdge } from '../model/graph.js'
+import { effectiveEdgePort, selectedEdge, selectedNode } from '../model/graph.js'
+import { allowNodeEdit, scheduleAutosave } from '../actions/autosave.js'
 import { replaceRunPanel } from '../views/editor.js'
 import { showRunPicker } from '../views/history/run-picker.js'
 import { renderSidebarOnly } from '../views/inspector.js'
@@ -46,7 +47,13 @@ export async function onClick(app, event) {
     return toggleWorkflowMenu(app, actionEl)
   }
   if (actionEl.closest('.fx-workflow-menu')) closeWorkflowMenu(app, true)
-  if (action === 'browse-runs') {
+  if (action === 'reset-retry') {
+    const node = selectedNode(state)
+    if (!node?.retry || !allowNodeEdit(app)) return
+    delete node.retry
+    renderSidebarOnly(app)
+    scheduleAutosave(app)
+  } else if (action === 'browse-runs') {
     if (state.runPanelOpen) {
       state.runPanelOpen = false
       replaceRunPanel(app)
@@ -147,8 +154,8 @@ export async function onClick(app, event) {
     await refreshRuns(app, { forceDetail: true })
   } else if (action === 'cancel-run') {
     await cancelRun(app, actionEl.dataset.runId)
-  } else if (action === 'retry-run') {
-    await retryLatestRun(app)
+  } else if (action === 'retry-run' || action === 'confirm-run') {
+    await recoverRun(app, actionEl.dataset, action === 'confirm-run')
   } else if (action === 'resume-wait') {
     await resumeWait(app, actionEl.dataset.waitId)
   } else if (action === 'delete-node') {

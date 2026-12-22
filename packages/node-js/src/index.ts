@@ -12,7 +12,7 @@ async function script(code: string, timeoutMs: number, exec: NodeExecutionContex
   })
   const { promise, resolve, reject } = Promise.withResolvers<Record<string, unknown>>()
   const abort = () => reject(new FlowxError('ABORTED', '脚本已中止'))
-  const timer = setTimeout(() => reject(new FlowxError('JS_TIMEOUT', '脚本运行超时')), timeoutMs)
+  const timer = setTimeout(() => reject(new FlowxError('JS_TIMEOUT', '脚本运行超时', { kind: 'uncertain' })), timeoutMs)
   signal.addEventListener('abort', abort, { once: true })
   worker.once('message', resolve)
   worker.once('error', reject)

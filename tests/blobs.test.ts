@@ -147,3 +147,28 @@ test('runtime offloads large wait payloads and resume payloads and validates the
     .find((event) => event.type === 'wait/resolved')!
   assert.equal(typeof (rawResolved.data.payload as Record<string, unknown>)['$flowxBlob'], 'string')
 })
+
+test('missing terminal blobs do not block recovery, schedule metadata or unrelated waits', async t => {
+  const dir = makeTempDir()
+  writeSteps(dir, 'archived', ['large'])
+  writeSteps(dir, 'pending', ['ask'])
+  const first = createCoreHarness(dir, { workflowDir: dir, blobsDir: join(dir, 'old'), nodes: [{
+    name: 'large', effect: 'pure', input: z.object({}), output: z.string(), execute: () => 'x'.repeat(40000),
+  }] })
+  const { runId } = await first.workflows.start('archived', {}, { runId: '000-archive' })
+  await first.workflows.waitForIdle()
+  first.cleanup()
+  const h = createCoreHarness(dir, { workflowDir: dir, blobsDir: join(dir, 'empty'), nodes: [{
+    name: 'ask', effect: 'external', input: z.object({}), output: z.boolean(), execute(_, exec) { exec.suspend('ok?') },
+  }] })
+  t.after(() => h.cleanup())
+  assert.equal((await h.workflows.listSummaries())[0]!.status, 'completed')
+  await assert.rejects(h.workflows.get(runId), { code: 'BLOB_UNAVAILABLE' })
+  const next = await h.workflows.start('pending')
+  await h.workflows.waitForIdle()
+  const [wait] = await h.workflows.listWaits({ onlyOpen: true })
+  await h.workflows.resume(wait!.waitId, true)
+  await h.workflows.waitForIdle()
+  assert.equal((await h.workflows.list({ definitionId: 'pending' }))[0]?.runId, next.runId)
+  assert.equal(await h.workflows.canChangePlugins!(), true)
+})

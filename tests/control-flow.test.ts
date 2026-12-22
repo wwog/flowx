@@ -481,3 +481,86 @@ test('flow.if operators cover truthiness, equality, ordering and contains', asyn
   assert.equal(await evaluate({ left: ['a', 'b'], operator: 'contains', right: 'b' }), true)
   assert.equal(await evaluate({ left: ['a', 'b'], operator: 'contains', right: 'z' }), false)
 })
+
+test('every loop path must return, including unselected branches and nested done paths', async t => {
+  const dir = makeTempDir()
+  const graph: WorkflowGraph = {
+    nodes: [
+      { id: 'start', type: 'trigger.manual' },
+      { id: 'each', type: 'flow.foreach', config: { items: [true, false, true] } },
+      { id: 'if1', type: 'flow.if', config: { left: '{{loop.item}}' } },
+      { id: 'body', type: 'echo', config: { text: 'yes' } },
+    ],
+    edges: [
+      { id: 'a', from: 'start', to: 'each' }, { id: 'b', from: 'each', to: 'if1', fromPort: 'body' },
+      { id: 'c', from: 'if1', to: 'body', fromPort: 'true' }, { id: 'd', from: 'body', to: 'each' },
+    ],
+  }
+  writeGraph(dir, { id: 'short', graph })
+  const h = createCoreHarness(dir, { workflowDir: dir })
+  t.after(() => h.cleanup())
+  assert.match(h.definitions.load(h.definitions.get('short')!).incompleteReason!, /return to loop/)
+  await assert.rejects(h.workflows.start('short'), { code: 'INVALID_GRAPH' })
+  assert.deepEqual(h.store.listRunIds(), [])
+  const ctx = { input: null, async call() { assert.fail('must validate before dispatch') } }
+  const incomplete = () => assert.rejects(runWorkflowGraph(ctx, graph), { code: 'INVALID_GRAPH' })
+  graph.edges.push({ id: 'e', from: 'if1', to: 'end', fromPort: 'false' })
+  graph.nodes.push({ id: 'end', type: 'echo' })
+  await incomplete()
+  graph.nodes.push({ id: 'trap', type: 'echo' })
+  graph.edges.push({ id: 'f', from: 'end', to: 'trap' }, { id: 'g', from: 'trap', to: 'end' })
+  await incomplete()
+  graph.nodes.at(-2)!.type = 'flow.loop'
+  graph.edges.at(-2)!.fromPort = 'body'
+  await incomplete()
+  graph.edges.push({ id: 'h', from: 'end', fromPort: 'done', to: 'each' })
+  graph.edges.at(-2)!.to = 'each'
+  await incomplete()
+})
+
+test('a merge cannot consume another iteration’s output, even after a wait and replay', async t => {
+  const dir = makeTempDir()
+  const graph: WorkflowGraph = {
+    nodes: [
+      { id: 'start', type: 'trigger.manual' },
+      { id: 'each', type: 'flow.foreach', config: { items: ['A', 'B', 'C'] } },
+      { id: 'check', type: 'flow.if', config: { left: '{{loop.item}}', operator: 'eq', right: 'B' } },
+      { id: 'ok', type: 'echo', config: { text: '{{loop.item}}' } },
+      { id: 'ask', type: 'ask' },
+      { id: 'merge', type: 'echo', config: { text: '{{ok.text}}' } },
+    ],
+    edges: [
+      { id: 'a', from: 'start', to: 'each' }, { id: 'b', from: 'each', fromPort: 'body', to: 'check' },
+      { id: 'c', from: 'check', fromPort: 'false', to: 'ok' }, { id: 'd', from: 'check', fromPort: 'true', to: 'ask' },
+      { id: 'e', from: 'ok', to: 'merge' }, { id: 'f', from: 'ask', to: 'merge' },
+      { id: 'g', from: 'merge', to: 'each' },
+    ],
+  }
+  writeGraph(dir, { id: 'guard', graph })
+  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [echoNode, {
+    name: 'ask', effect: 'external', input: z.object({}), output: z.boolean(),
+    execute(_, exec) { exec.suspend('continue?') },
+  }] })
+  t.after(() => h.cleanup())
+  installFlowNodes(h)
+  const { runId } = await h.workflows.start('guard')
+  await h.workflows.waitForIdle()
+  await h.workflows.resume((await h.workflows.get(runId))!.wait!.waitId, true)
+  await h.workflows.waitForIdle()
+  assert.equal((await h.workflows.get(runId))?.error?.code, 'GRAPH_TEMPLATE_ERROR')
+  assert.equal(h.store.read(runId).filter(e => e.type === 'step/started' && e.data.node === 'echo').length, 2)
+  const scopes: any[] = []
+  const result = await runWorkflowGraph({
+    input: 'original',
+    usesGraphContext: name => name === 'echo',
+    async call(name, input, info, scope) {
+      if (name === 'flow.if') return { result: info.loops![0]!.index === 1 }
+      if (info.nodeId === 'merge') scopes.push(scope)
+      return info.nodeId
+    },
+  }, graph)
+  assert.deepEqual(result, { results: ['merge', 'merge', 'merge'], count: 3 })
+  assert.deepEqual(scopes.map(s => s.ok), ['ok', undefined, 'ok'])
+  assert.deepEqual(scopes[1].loop.results, ['merge'])
+  assert.equal(scopes[1].input, 'original')
+})

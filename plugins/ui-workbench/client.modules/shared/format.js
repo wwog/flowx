@@ -3,6 +3,7 @@ export const TRIGGER_LABELS = { manual: '手动运行', schedule: '定时触发'
 export const STATUS_LABELS = {
   running: '运行中',
   waiting: '等待中',
+  retry_wait: '等待重试',
   completed: '已完成',
   failed: '失败',
   cancelled: '已取消',
@@ -49,7 +50,10 @@ export function summarizeEvent(event) {
     const error = data.error || {}
     return node ? `${node}: ${error.code || 'ERROR'} ${error.message || ''}` : `${error.code || 'ERROR'} ${error.message || ''}`
   }
-  if (event.type === 'run/failed') {
+  if (event.type === 'run/retry-scheduled') {
+    return `${node} · ${data.error?.code || '临时错误'} · ${formatTime(data.retryAt)} 重试`
+  }
+  if (event.type === 'run/failed' || event.type === 'run/interrupted') {
     const error = data.error || {}
     return `${error.code || 'ERROR'} · ${error.message || ''}`
   }
@@ -92,7 +96,8 @@ export function historyStateLabel(info) {
   if (info.isLoop) {
     const kind = info.loop?.kind === 'foreach' ? '迭代' : '循环'
     if (info.loop && info.state !== 'unexecuted' && info.state !== 'future') {
-      return `${info.state === 'running' ? `${kind}中` : `${kind}已完成`} · ${info.loop.iterations}/${info.loop.total} 轮`
+      const status = info.state === 'running' ? '中' : STATUS_LABELS[info.state]
+      return `${kind}${status} · ${info.loop.iterations}/${info.loop.total} 轮`
     }
   }
   if (info.state === 'future') return '待播放'

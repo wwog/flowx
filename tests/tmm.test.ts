@@ -1,0 +1,246 @@
+/// <reference lib="dom" />
+import assert from 'node:assert/strict'
+import test, { type TestContext } from 'node:test'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createRequire } from 'node:module'
+import { JSDOM } from 'jsdom'
+import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
+import { makeTempDir, writeSteps } from './helpers.ts'
+import type { Message } from '../packages/app-tmm/src/index.ts'
+// @ts-expect-error browser JS
+import { fieldElement } from '../plugins/ui-workbench/client.modules/views/fields.js'
+
+const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
+const enabledPlugins = [...BASE_ENABLED, 'flowx-apps', 'flowx-app-tmm', 'flowx-node-tmm']
+const actions = [{ id: 'yes', label: '通过' }, { id: 'no', label: '拒绝' }]
+
+async function fixture(t: TestContext) {
+  const override = process.env.FLOWX_TMM_MODULE
+  delete process.env.FLOWX_TMM_MODULE
+  t.after(() => { if (override !== undefined) process.env.FLOWX_TMM_MODULE = override })
+  const workflowDir = makeTempDir()
+  const modulePath = join(workflowDir, 'sdk.cjs')
+  writeFileSync(modulePath, `
+    const sent = [], messages = [], quotedMessages = {}
+    module.exports = { sent, messages, quotedMessages, JsImSdk: { create(account, config) {
+      if (config.env !== 'Dev' || !config.cacheDir || account !== 'alice') throw Error()
+      function send(id, chat, body, quote, callback) {
+        sent.push({ id, chat, body })
+        callback(null, { code: 1 })
+        setImmediate(() => callback(null, { code: body === 'fail' ? 3 : 2 }))
+        return Promise.resolve()
+      }
+      return {
+        setEventBridge(name, callback) { module.exports[name] = callback },
+        async getMessage(id) {
+          const original = sent.find(s => s.id === id)
+          return { message: { amid: id, content: original.body, msgType: 22, status: 9,
+            sequence: 1, sender: 'alice', aChatId: original.chat } }
+        },
+        removeEventBridge(name) { delete module.exports[name] },
+        setAuthCode(code) { if (code !== 'once') throw Error() },
+        async initUser() {}, async tryInitUser() {}, async destroy() {},
+        async getChat(aChatId) { return { aChatId } },
+        async getAllChatList() { return [{ aChatId: 'team', name: '研发', displayTime: Date.now() + 500 }] },
+        sendCustomMsg: send, sendTextMsg: send,
+        async getOlderMessages() { return { messages: messages.slice().reverse(), quotedMessages } },
+      }
+    } } }
+  `)
+  const sdk = createRequire(import.meta.url)(modulePath) as {
+    messagesUpsert(): void; sent: Array<{ id: string; chat: string; body: string }>; messages: Message[]; quotedMessages: Record<string, Message>
+  }
+  const original = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', (url: string, init: RequestInit) => {
+    if (url.startsWith('http://127.0.0.1:')) return original(url, init)
+    assert.ok(url.startsWith('https://dev-im-api.tmmgn.com/'))
+    const data = url.endsWith('/generateLoginQrCodeV2')
+      ? { expire: Date.now() + 30000, value: [1, 2, 3], url_pre: 'tmm://login/' }
+      : url.endsWith('/getScanQrCodeResV2') ? { status: 2, token: 'secret-token' }
+      : { ak: 'TMMTMM', auid: 'alice', authcode: 'once' }
+    return Response.json({ code: 200, data })
+  })
+  const dataDir = makeTempDir()
+  const start = () => startExampleHost({ enabledPlugins, workflowDir, dataDir, plugins: { 'flowx-app-tmm': { modulePath } } })
+  writeSteps(workflowDir, 'card', ['tmm.send', { chatId: 'team', text: '{{input.text}}', actions }],
+    ['tmm.receive', { replyTo: { message: '{{step1}}', action: 'yes' }, sender: 'bob' }])
+  writeSteps(workflowDir, 'send', ['tmm.send', { chatId: 'team', text: '{{input.text}}' }])
+  writeSteps(workflowDir, 'all', ['tmm.receive'])
+  writeSteps(workflowDir, 'filter', ['tmm.receive', { chatId: 'team', filter: 'OK' }])
+  writeSteps(workflowDir, 'early', ['tmm.send', { chatId: 'team', text: '开始', actions }],
+    ['delay', { durationMs: 100 }], ['tmm.receive', { replyTo: { message: '{{step1}}' } }])
+  writeSteps(workflowDir, 'quote', ['tmm.send', { chatId: 'team', text: '开始' }],
+    ['tmm.receive', { replyTo: { message: '{{step1}}' } }])
+  const h = await start()
+  t.after(() => h.host.stop())
+  const scan = (body: unknown) => h.url('/api/apps/tmm/scan', { ...post, body })
+  assert.equal((await h.url('/api/apps/tmm/scan', { method: 'POST' })).status, 403)
+  const first = await (await scan({ dev: true })).json()
+  assert.match(first.image, /^data:image\/gif;base64,/)
+  const next = await (await scan({ dev: true })).json()
+  assert.equal((await scan({ ticket: first.ticket })).status, 409)
+  assert.deepEqual(await (await scan({ ticket: next.ticket })).json(), { status: 2 })
+  const apps = await (await h.url('/api/apps')).text()
+  assert.match(apps, /"connected"/)
+  assert.doesNotMatch(apps, /secret-token|once/)
+  return { ...sdk, notify: () => sdk.messagesUpsert(), h, start, workflows: h.host.ctx.workflows }
+}
+
+function message(amid: string, text: string, overrides: Partial<Message> = {}): Message {
+  return { amid, content: JSON.stringify({ text }), msgType: 1, sender: 'bob', aChatId: 'team',
+    status: 9, sequence: 3, id: 3, sendTime: Date.now() + 50, ...overrides }
+}
+
+async function completed(h: TestHost, runId: string) {
+  const workflows = h.host.ctx.workflows
+  for (let n = 0; n < 100; n++) {
+    const run = await workflows.get(runId)
+    if (run?.status === 'completed') return run.output as Record<string, unknown>
+    if (run?.status === 'failed') assert.fail(JSON.stringify(run.error))
+    await delay(40)
+  }
+  assert.fail('wait was not resolved')
+}
+
+test('TMM scan, session options, send receipt, failure, disconnect and UI fields', async t => {
+  const { h, sent, workflows } = await fixture(t)
+  assert.deepEqual(await (await h.url('/api/apps/tmm/options', post)).json(),
+    { items: [{ value: 'team', label: '研发', description: 'team' }] })
+  const run = await workflows.start('send', { text: 'hello' })
+  assert.equal((await completed(h, run.runId)).messageId, sent[0]!.id)
+  assert.equal(sent[0]!.body, 'hello')
+  const fail = await workflows.start('send', { text: 'fail' })
+  await workflows.waitForIdle()
+  assert.notEqual((await workflows.get(fail.runId))?.status, 'completed')
+  const meta = await (await h.url('/api/nodes')).json()
+  const props = (name: string) => meta.nodes.find((n: { name: string }) => n.name === name).inputSchema.properties
+  const { window } = new JSDOM()
+  const { document } = window
+  Object.assign(globalThis, { window, document, Node: window.Node })
+  t.after(() => {
+    window.close()
+    for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
+  })
+  const source = { id: 'notify', type: 'tmm.send', title: '评审', config: { actions } }
+  const target = { id: 'wait', type: 'tmm.receive' }
+  const state = { draft: { nodes: [source, target], edges: [{ from: 'notify', to: 'wait' }] } }
+  const field = fieldElement(source, 'actions', props('tmm.send').actions, false, [], state)
+  document.body.append(field)
+  field.querySelector('button').click()
+  const input = field.querySelector('[aria-label="按钮文字"]')
+  input.value = '发送'
+  input.dispatchEvent(new window.Event('input'))
+  assert.deepEqual(JSON.parse(field.querySelector('[data-config-key]').value), [{ id: 'action1', label: '发送' }])
+  field.querySelector('.fx-mini').click()
+  assert.equal(field.querySelector('[data-config-key]').value, '')
+  const linked = fieldElement(target, 'replyTo', props('tmm.receive').replyTo, false, undefined, state)
+  document.body.append(linked)
+  const select = linked.querySelector('[role="combobox"]')
+  select.click()
+  Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(el => el.textContent.includes('通过'))!.click()
+  assert.deepEqual(JSON.parse(select.value), { message: '{{notify}}', action: 'yes' })
+  await h.url('/api/apps/tmm/disconnect', post)
+  assert.equal((await h.url('/api/apps/tmm/options', post)).status, 409)
+})
+
+test('TMM card waits survive restart, reject manual resume and ignore other messages, actions and actors', async t => {
+  const { h, workflows, sent, messages, start } = await fixture(t)
+  const { runId } = await workflows.start('card', { text: '<hello> & hi' })
+  await workflows.waitForIdle()
+  const run = await workflows.get(runId)
+  assert.equal(run?.status, 'waiting', JSON.stringify(run?.error))
+  assert.ok(run.wait?.managed)
+  await assert.rejects(workflows.resume(run.wait.waitId, {}), /节点插件/)
+  const { id, body } = sent[0]!
+  const { taskId, raw } = JSON.parse(body)
+  assert.match(raw, /&lt;hello&gt; &amp; hi/)
+  assert.match(raw, /data-sw-action="yes"/)
+  await h.host.stop()
+  function response(amid: string, changes = {}, extra = {}) {
+    const json = { taskId, cardId: id, action: 'yes', label: '通过', ...changes }
+    const raw = Buffer.from(JSON.stringify({ kind: 'workflow-response', json })).toString('base64')
+    return message(amid, '', { msgType: 22, content: JSON.stringify({ raw }), ...extra })
+  }
+  messages.push(response('other', { cardId: 'other' }), response('task', { taskId: 'x' }),
+    response('action', { action: 'no', label: '拒绝' }), response('actor', {}, { sender: 'other' }),
+    response('chat', {}, { aChatId: 'other' }), response('bad-label', { label: '拒绝' }), response('deleted', {}, { status: -3 }), response('forwarded', {}, { extra: '{"act":1}' }), response('correct'))
+  const second = await start()
+  t.after(() => second.host.stop())
+  assert.deepEqual(await completed(second, runId), { messageId: 'correct', sender: 'bob', chatId: 'team',
+    action: 'yes', label: '通过', text: '通过', type: 22 })
+  assert.equal(sent.length, 1)
+  assert.doesNotMatch(JSON.stringify(await second.host.ctx.workflows.getEvents(runId)), /secret-token|once/)
+})
+
+test('TMM matches an early button reply without a second notification', async t => {
+  const { h, workflows, sent, messages } = await fixture(t)
+  const { runId } = await workflows.start('early')
+  for (let i = 0; !sent.length && i < 50; i++) await delay(1)
+  const { id, body } = sent[0]!
+  const json = { taskId: JSON.parse(body).taskId, cardId: id, action: 'no', label: '拒绝' }
+  messages.push(message('early', '', { msgType: 22, content: JSON.stringify({ kind: 'workflow-response', json }) }))
+  const output = await completed(h, runId)
+  assert.equal(output.messageId, 'early')
+  assert.equal(output.action, 'no')
+  assert.equal(sent.length, 1)
+})
+
+test('TMM receives new messages with optional filters, quoted replies and cancellation', async t => {
+  const { h, workflows, sent, messages, quotedMessages, notify } = await fixture(t)
+  messages.push(message('old', 'OK', { sendTime: Date.now() - 1000 }))
+  const runs = await Promise.all(['all', 'filter', 'quote', 'all'].map(name => workflows.start(name)))
+  await workflows.waitForIdle()
+  await workflows.cancel(runs[3]!.runId)
+  await delay(30)
+  assert.equal((await workflows.get(runs[1]!.runId))?.status, 'waiting')
+  messages.push(message('first', 'hello'), message('filtered', 'OK'), message('quoted', 'reply'))
+  quotedMessages.quoted = message(sent[0]!.id, '开始', { sequence: 1 })
+  notify()
+  for (const [i, expected] of ['first', 'filtered', 'quoted'].entries()) {
+    assert.equal((await completed(h, runs[i]!.runId)).messageId, expected)
+  }
+  assert.equal((await workflows.get(runs[3]!.runId))?.status, 'cancelled')
+})
+
+test('Apps QR dialog refreshes on environment change and cancels its ticket on close', async t => {
+  // @ts-expect-error browser JS
+  const { apply } = await import('../plugins/flowx-apps/client.js')
+  const { window } = new JSDOM('<body></body>', { url: 'http://localhost/' })
+  const { document } = window
+  Object.assign(globalThis, { window, document, Node: window.Node })
+  Object.assign(window.HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new window.Event('close')) },
+  })
+  const requests: unknown[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/apps') return Response.json([{ id: 'tmm', name: 'TMM', category: '即时通讯',
+      status: 'disconnected', qr: true, icon: { path: '', color: '#777' } }])
+    assert.equal(url, '/api/apps/tmm/scan')
+    requests.push(JSON.parse(String(init.body)))
+    return Response.json({ ticket: String(requests.length), image: 'data:image/gif;base64,AA==', expires: Date.now() + 30000 })
+  })
+  type Page = { node: HTMLElement; dispose(): void }
+  let page!: Page
+  apply({ shell: { registerPage(_: unknown, render: (props: { sidebar: HTMLElement }) => Page) {
+    page = render({ sidebar: document.createElement('div') })
+  } } })
+  t.after(() => {
+    page.dispose()
+    window.close()
+    for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
+  })
+  document.body.append(page.node)
+  await delay(0)
+  document.querySelector<HTMLButtonElement>('[aria-label="＋ 连接 TMM"]')!.click()
+  await delay(0)
+  assert.equal(document.querySelector<HTMLImageElement>('dialog img')!.hidden, false)
+  const env = document.querySelector('select')!
+  env.selectedIndex = 1
+  env.dispatchEvent(new window.Event('change'))
+  await delay(0)
+  document.querySelector('dialog')!.close()
+  assert.deepEqual(requests, [{ dev: false }, { ticket: '1', cancel: true }, { dev: true }, { ticket: '3', cancel: true }])
+})

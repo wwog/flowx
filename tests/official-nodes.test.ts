@@ -72,7 +72,7 @@ test('bash node returns stdout/stderr/exitCode as data (non-zero does not throw)
 
   await assert.rejects(
     runBash(node, { command: 'sleep 5', timeoutMs: 120 }),
-    (error: unknown) => error instanceof FlowxError && error.code === 'BASH_TIMEOUT',
+    (error: unknown) => error instanceof FlowxError && error.code === 'BASH_TIMEOUT' && error.kind === 'uncertain',
   )
 
   const controller = new AbortController()

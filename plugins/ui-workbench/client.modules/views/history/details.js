@@ -45,16 +45,18 @@ export function renderHistoryStepDetailSections(state, step, previous, nodes) {
       h(
         'div',
         { class: 'fx-history-block' },
-        h('div', { class: 'fx-history-block-title', text: '输出' }),
+        h('div', { class: 'fx-history-block-title', text: step.confirmed ? '人工核实的输出' : '输出' }),
         h('pre', { class: 'fx-run-output', text: step.output === undefined ? '—' : pretty(step.output) }),
       ),
     )
-  } else if (step.status === 'failed') {
+  } else if (step.status === 'failed' || step.status === 'retry_wait') {
     sections.push(
       h(
         'div',
         { class: 'fx-history-block fx-history-error-block' },
-        h('div', { class: 'fx-history-block-title', text: '错误' }),
+        h('div', { class: 'fx-history-block-title', text: step.status === 'retry_wait' ? historyStepOutcomeText(step) : '错误' }),
+        step.handled && h('div', { class: 'fx-history-note', text: step.handled === 'collect'
+          ? '本轮剩余步骤已跳过，失败项已收集到循环的 errors。' : '本轮剩余步骤已跳过，错误保留在执行历史中。' }),
         h('div', {
           class: 'fx-history-error-code',
           text: `${step.error?.code || step.error?.name || 'ERROR'} · ${step.error?.message || ''}`,
@@ -71,7 +73,7 @@ export function renderHistoryStepDetailSections(state, step, previous, nodes) {
         h('pre', { class: 'fx-run-output', text: pretty(step.waiting?.payload) }),
         h('div', {
           class: 'fx-history-note',
-          text: '节点已挂起。提交的应答（resume payload）会直接成为这一步的输出；不会重新执行节点。',
+          text: step.waiting?.managed ? '收到匹配的消息后自动继续。' : '节点已挂起。提交的应答（resume payload）会直接成为这一步的输出；不会重新执行节点。',
         }),
       ),
     )
@@ -86,11 +88,11 @@ export function renderHistoryStepDetailSections(state, step, previous, nodes) {
     sections.push(
       h('div', {
         class: 'fx-history-note fx-danger-text',
-        text: `这一步因外部/人工节点中断而停住${
+        text: `这一步已暂停${
           step.interruptedError
             ? `：${step.interruptedError.code || step.interruptedError.name || 'ERROR'} · ${step.interruptedError.message || ''}`
             : ''
-        }。可在编辑画布右上角的「执行历史」面板点击「人工重试」。`,
+        }。请先核实外部结果，确认可以再次执行后再选择「人工重试」。`,
       }),
     )
   } else if (step.status === 'cancelled') {

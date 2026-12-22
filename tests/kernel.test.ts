@@ -129,3 +129,35 @@ test('kernel: a throwing apply is reported and does not leave partial services b
   }
   kernel.shutdown()
 })
+
+test('a stopped, reactivated or disposed plugin cannot register resources from stale contexts', () => {
+  const kernel = createKernel()
+  const root = kernel.rootContext
+  const supply = () => root.plugin({ apply(ctx) { ctx.provide('dep', true) } })
+  const provider = supply()
+  const consumer = root.plugin({ inject: ['dep'], apply(ctx) { ctx.provide('live', true) } })
+  const old = consumer.ctx
+  let effects = 0
+  const leaked = () => { effects++ }
+  function check(ctx: typeof old) {
+    assert.throws(() => ctx.provide('leak', true), /inactive/)
+    assert.throws(() => ctx.on('leak', leaked), /inactive/)
+    assert.throws(() => ctx.effect(leaked), /inactive/)
+    assert.throws(() => ctx.plugin({ apply: leaked }), /inactive/)
+    root.emit('leak')
+    assert.equal(kernel.hasService('leak'), false)
+    assert.equal(effects, 0)
+  }
+  provider.dispose()
+  check(old)
+  supply()
+  check(old)
+  old.dispose()
+  assert.equal(kernel.hasService('live'), true)
+  const active = consumer.ctx
+  active.effect(() => { active.dispose(); return leaked })
+  assert.equal(effects, 1)
+  effects = 0
+  check(active)
+  kernel.shutdown()
+})

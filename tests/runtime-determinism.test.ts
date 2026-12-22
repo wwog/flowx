@@ -52,6 +52,7 @@ test('replay compares node name and inputHash and fails DETERMINISM_VIOLATION on
   const view = await worker.workflows.get(runId)
   assert.equal(view?.status, 'failed')
   assert.equal(view?.error?.code, 'DETERMINISM_VIOLATION')
+  assert.equal(view?.error?.kind, 'internal')
   assert.equal(calls, 0)
   const last = (await worker.workflows.getEvents(runId)).at(-1)!
   assert.equal(last.type, 'run/failed')
@@ -68,8 +69,16 @@ test('finishing without consuming every recorded callIndex is DETERMINISM_VIOLAT
   writeGraph(workflows, {
     id: 'noop',
     graph: {
-      nodes: [{ id: 'skip', type: 'flow.loop', config: { count: 0 } }, { id: 'body', type: 'stale' }],
-      edges: [{ id: 'e', from: 'skip', fromPort: 'body', to: 'body' }],
+      nodes: [
+        { id: 'manual', type: 'trigger.manual' },
+        { id: 'skip', type: 'flow.loop', config: { count: 0 } },
+        { id: 'body', type: 'stale' },
+      ],
+      edges: [
+        { id: 'start', from: 'manual', to: 'skip' },
+        { id: 'e', from: 'skip', fromPort: 'body', to: 'body' },
+        { id: 'back', from: 'body', to: 'skip' },
+      ],
     },
   })
   const setup = createCoreHarness(dir, { workflowDir: workflows })

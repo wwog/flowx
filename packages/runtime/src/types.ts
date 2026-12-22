@@ -16,10 +16,16 @@ export interface NewJournalEvent {
 export interface RunStore {
   /** Append events atomically and assign per-run monotonically increasing seq. */
   append(runId: string, events: NewJournalEvent[]): JournalEvent[]
+  /** Atomically append only if the current tail matches. Undefined means a stale writer. */
+  appendIfSeq?(runId: string, expectedSeq: number, event: NewJournalEvent): JournalEvent | undefined
   /** All events of one run, ordered by seq. */
   read(runId: string): JournalEvent[]
   /** Ids of every run that has at least one event. */
   listRunIds(): string[]
+  /** Optional index into the immutable step/waiting events. */
+  findWaitRun?(waitId: string): string | undefined
+  /** Optional lightweight projection for recovery and polling. */
+  listSummaries?(definitionId?: string): RunSummary[]
   /** Newest starts first. No journal bodies or hydrated payloads. */
   recentRuns?(limit: number, definitionId?: string): RecentRun[]
 }
@@ -66,7 +72,10 @@ export interface RunView {
   input: unknown
   output?: unknown
   error?: SerializedError
+  /** A definitive node execution failure, eligible for an enclosing item's policy. */
+  failedCallIndex?: number
   retryAt?: string
+  interruption?: { callIndex: number; attempt: number; node: string; canConfirm: boolean }
   createdAt?: string
   updatedAt?: string
   callCount: number
@@ -103,7 +112,7 @@ export interface WorkflowsService {
   resume(waitId: string, payload: unknown, key?: symbol): Promise<{ runId: string }>
   cancel(runId: string, reason?: string): Promise<void>
   /** Only valid for a run in state `interrupted`. */
-  retry(runId: string): Promise<void>
+  retry(runId: string, expected?: { callIndex: number; attempt: number }): Promise<void>
   /** Supply a verified external result without re-executing the action. */
   confirm(runId: string, callIndex: number, attempt: number, output: unknown): Promise<void>
   get(runId: string): Promise<RunView | undefined>

@@ -1,0 +1,39 @@
+{
+  "id": "release-approval",
+  "title": "版本发布审批",
+  "description": "根据人工确认结果生成发布决定，仅返回文字，不执行发布。",
+  "graph": {
+    "nodes": [
+      {
+        "id": "manual", "type": "trigger.manual", "title": "手动触发",
+        "config": {}, "position": { "x": 50, "y": 255 }
+      },
+      {
+        "id": "review", "type": "human.confirm", "title": "确认发布申请",
+        "config": { "question": "是否同意发布本次更新？" },
+        "position": { "x": 350, "y": 255 }
+      },
+      {
+        "id": "decision", "type": "flow.if", "title": "审批是否通过",
+        "config": { "left": "{{review}}", "operator": "truthy" },
+        "position": { "x": 650, "y": 255 }
+      },
+      {
+        "id": "approved", "type": "js", "title": "生成发布通知",
+        "config": { "code": "return { message: '审批通过，可以发布。' }" },
+        "position": { "x": 980, "y": 115 }
+      },
+      {
+        "id": "rejected", "type": "js", "title": "生成暂缓通知",
+        "config": { "code": "return { message: '暂缓发布，请修改后重新申请。' }" },
+        "position": { "x": 980, "y": 395 }
+      }
+    ],
+    "edges": [
+      { "id": "start", "from": "manual", "to": "review" },
+      { "id": "answer", "from": "review", "to": "decision" },
+      { "id": "yes", "from": "decision", "fromPort": "true", "to": "approved" },
+      { "id": "no", "from": "decision", "fromPort": "false", "to": "rejected" }
+    ]
+  }
+}

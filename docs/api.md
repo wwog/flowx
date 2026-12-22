@@ -1,0 +1,118 @@
+# HTTP API 与事件流
+
+[系统架构](architecture.md) · [运行与恢复](runtime.md) · [插件开发](extensions.md)
+
+默认地址为 `http://127.0.0.1:8787`。有请求体时使用 `Content-Type: application/json`。路径里的 `:id`、`:runId` 和 `:waitId` 需要换成实际值。下表按提供接口的插件分组，停用对应插件会影响接口可用性。
+
+默认可直接访问页面、API 和 SSE，无需提供登录凭据。浏览器对普通路由的写请求应从工作台同源发出。Apps 和 Agent 的特定请求头、OAuth 回调校验及 Webhook 密钥仍由各插件处理。
+
+## 跟踪一次人工确认
+
+1. 在工作台导入[审批示例](approval.flowx.json)。通过 `GET /api/workflows` 查找新分配的工作流 ID。
+2. 向 `POST /api/runs` 发送 `{"definitionId":"替换为工作流 ID","input":{}}`。返回 `runId` 代表请求已受理。
+3. 用 `GET /api/waits?onlyOpen=1&runId=替换为运行ID` 查询等待项。出现 `human.confirm` 后，取出其 `waitId`。
+4. 向 `POST /api/waits/:waitId/resume` 提交 `{"payload":true}`。这里是布尔值。再用 `GET /api/runs/:runId` 读取状态、实际输出和事件。
+
+## 画布与节点
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/definitions` | 当前定义列表（id、revision、title…） |
+| GET | `/api/workflows` | 画布列表，每项包含 `id/title/description/revision/triggers/triggersEnabled/hasExternalTrigger/graph` |
+| GET | `/api/workflows/:id` | 单个 workflow（含 graph/triggers） |
+| GET | `/api/workflows/:id/export` | 下载当前画布 JSON，字段为 `id`、可选的 `title` 和 `description`、`graph: { nodes, edges }` |
+| POST | `/api/workflows/import` | 请求体直接传导出的 JSON 对象，成功返回 `{ ok, workflow }`，包含新 ID |
+| POST | `/api/workflows/:id/clone` | 无需请求体。克隆当前已保存的工作流，返回 `{ ok, workflow }`，含副本的新 ID |
+| DELETE | `/api/workflows/:id` | 删除画布文件和当前登记，保留版本快照与运行记录，返回 `{ ok: true }`。文件已被外部修改时返回 409 |
+| PUT | `/api/workflows/:id/title` | 用 `{ title: string }` 更新工作流显示名称，返回 `{ ok, title }` |
+| PUT | `/api/workflows/:id/triggers` | 用 `{ enabled: boolean }` 切换当前工作流的自动触发，返回 `{ ok, enabled }` |
+| PUT | `/api/workflows/:id/graph` | 接收 `{ title?, description?, nodes, edges, confirmStop? }`。需要确认停止时返回 409（`TRIGGERS_ENABLED` 或 `RUN_ACTIVE`），用户同意后带 `confirmStop: true` 重提。校验后写入画布文件并返回 `{ ok, workflow }`。允许连线未完成。重复 ID、无效端口或非法连线返回 400 `INVALID_GRAPH`。带 `If-Match: *` 时仅更新已有工作流，目标不存在返回 412 |
+| GET | `/api/nodes` | 节点面板元数据：已注册节点的 `name/title/description/effect/builtin/plugin/help/inputSchema/outputSchema`、重试配置 `retrySchema`，以及 `trigger.schedule`/`trigger.manual` 的配置 schema（同样带 `builtin/plugin`） |
+| GET | `/api/triggers` | 触发器描述列表（没有 triggers 服务时为空数组） |
+
+## 运行与等待
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/events` | SSE 流：`hello`、`run-event`、`nodes-changed`。15s 注释心跳 |
+| POST | `/api/runs` | body `{ definitionId, input? }` → `{ runId }`。手动执行，跳过触发器 |
+| GET | `/api/runs?status=&definitionId=` | run 快照列表。指定 `definitionId` 且不按状态筛选时，加 `overview=1` 可同时获取所有工作流的启用状态、在途状态和下次定时时间 |
+| GET | `/api/runs?definitionId=demo&page=1&pageSize=10` | 提供任一分页参数即返回运行摘要和 `total`、`page`、`pageSize`。页码从 1 开始，每页默认 10 条，最多 100 条。可选 `status`、`trigger`（如 `manual`、`schedule`、`workflow`、`webhook`）和 `q`（运行 ID 片段，忽略大小写）。分页时 `overview=1` 还返回当前工作流的在途运行 `activeRuns` |
+| GET | `/api/runs/:runId` | 返回 `{ run, events, workflow }`，其中 `workflow` 包含运行固定版本的 `id/title/description/revision/triggers/graph`，快照缺失时为 `null` |
+| POST | `/api/runs/:runId/cancel` | body `{ reason? }` |
+| POST | `/api/runs/:runId/retry` | 仅 `interrupted` 可用。建议传 `{ callIndex, attempt }` 绑定当前尝试。 |
+| POST | `/api/runs/:runId/confirm` | `{ callIndex, attempt, output }`。用已核实的外部结果继续，参数取自运行详情中的 `interruption`，要求 `canConfirm` 为真。 |
+| GET | `/api/waits?onlyOpen=1&runId=` | wait 列表 |
+| GET | `/api/waits/:waitId` | 单个 wait |
+| POST | `/api/waits/:waitId/resume` | body `{ payload }`，插件托管的等待（`managed: true`）不接受手动应答 |
+
+`GET /api/nodes` 的顶层 `retrySchema` 提供重试参数的默认值和范围。保存画布时把 `retry` 放在步骤的 `config` 同级。循环节点使用 `config.onError`，取值 `fail`、`skip` 或 `collect`。无效策略返回 400。已处理的 `step/failed` 带 `handled`，运行仍可能完成。详见[单项失败处理](runtime.md#单项失败处理)。
+
+`/api/events` 只发送变化通知，不支持断线补发。连接或重连后应重新查询快照。普通等待用 `resume` 应答，外部结果未知的中断用 `confirm` 补录已核实的结果，或经人工判断后用 `retry` 重试。详见[运行时状态与事件](runtime.md)。
+
+## 插件管理
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/plugins` | `{ plugins, installedDir }`，含来源（system / external / installed）、版本、描述、目录、入口、修改时间、启用和加载状态。已加载的主机插件另有 `host`，含状态、提供与依赖的服务名、直接依赖方 |
+| POST | `/api/plugins/enabled` | body `{ name, enabled: boolean }`，返回插件状态、`restartRequired` 和 `hotReloaded` |
+| POST | `/api/plugins/reload` | body `{ name }`，从已启用的外部目录或安装副本重新加载主机插件。忙时返回 409，预检失败返回 400 |
+| POST | `/api/plugins/remove` | body `{ name }`，删除安装副本或移除外部引用，返回 `restartRequired` |
+| POST | `/api/plugins/install/local` | body `{ path }`（host 本机文件夹）或 `{ files: [{ path, contentBase64 }] }`（浏览器选择的文件夹）。复制到 `<dataDir>/plugins/<name>`。返回 `restartRequired` / `hotReloaded` |
+| POST | `/api/plugins/install/git` | body `{ url, ref? }`。`git clone --depth 1` 后校验并复制到 `<dataDir>/plugins/<name>`。返回 `restartRequired` / `hotReloaded` |
+
+## Agent
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/agent`、`/api/agent/models/:provider` | 可用 Agent、项目和聊天摘要，以及指定提供者的可用模型 |
+| GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新 |
+| GET | `/api/agent/sources/:app` | 已连接应用的候选项目 |
+| POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |
+| GET | `/api/agent/archive` | 已归档对话 |
+| POST | `/api/agent/turns`、`/api/agent/chats/:id/{interrupt,reply,edit,restore}` | 发消息、停止指定轮次、回复审批或提问、改名、归档或恢复 |
+
+## Apps 与应用插件
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/apps` | 应用、可用连接方式、回调地址及绑定状态，不返回凭据 |
+| POST | `/api/apps/:id/projects`、`/issues`、`/issue`（同一应用前缀） | 按 `site` 查询项目，传 `project` 和可选 `cursor` 分页读取事项，传 `project` 和 `id` 读取详情。需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/catalog` | Jira、TAPD 本地目录。`mode` 可选 `local`、`sync` 或 `full`，需要 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/options` | 读取 Jira、TAPD 节点字段候选项，需要 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/scan` | 传 `{ dev }` 获取二维码、过期时间和 ticket，传 `{ ticket }` 查询扫码状态，附加 `cancel: true` 取消。需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/tmm/options` | 从已连接账号读取会话选项，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/bind` | 启用令牌方式后，JSON 提交 `token` 和插件声明的表单字段，验证后绑定，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/details` | 按需读取已连接本机应用的详情，内容由插件提供，无请求体，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/probe` | 重新检测本机应用或使用原地址和原凭据重新检测令牌，无请求体，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/connect` | 本机应用检测成功返回 `{"ok":true}`。OAuth 返回授权 URL，传入 `{"popup":true}` 时另返回查询用的 `ticket`，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/authorization` | 传入 `ticket` 获取授权进度，附加 `cancel: true` 可取消，需 `X-Flowx-Apps: 1` |
+| GET | `/api/apps/:id/callback` | 服务商回调，校验一次性 state 和浏览器 cookie 后关闭弹窗或返回 Apps |
+| POST | `/api/apps/:id/disconnect` | 禁用本机应用连接或删除远端绑定，使未完成的连接尝试失效，需 `X-Flowx-Apps: 1` |
+
+## 客户端路由
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/flowx/client-events` | SSE：`hello` 和 `modules` 事件携带当前客户端插件清单 `{ plugins: [{ name, url, rev }] }` |
+| GET | `/flowx/client/:name.js?rev=...` | 按名称读取当前入口，多文件插件以 307 重定向到带版本的路径 |
+| GET | `/flowx/client/:name/:rev/*` | 当前版本的入口及子模块，旧版本或未发布的文件返回 404 |
+| GET | `/flowx/vendor/dropdown.js` | 首方视图共用的单选下拉框模块 |
+| GET | `/flowx/vendor/react.js` | 共享 React 运行时（React + React DOM + JSX runtime，一个 ESM） |
+
+## Webhook
+
+[trigger-webhook](../plugins/trigger-webhook/src/index.ts) 按配置注册独立的 POST 路由。以下片段放在主机配置的 `plugins` 下。先为主机设置 `FLOWX_WEBHOOK_SECRET` 环境变量，并用目标工作流的实际 ID 替换示例值。
+
+```json
+{
+  "trigger-webhook": {
+    "hooks": [
+      { "id": "start", "path": "/hooks/start", "definitionId": "your-workflow-id", "secretEnv": "FLOWX_WEBHOOK_SECRET" },
+      { "id": "answer", "path": "/hooks/answer", "action": "resume", "secretEnv": "FLOWX_WEBHOOK_SECRET" }
+    ]
+  }
+}
+```
+
+这两条路由自行校验 `x-flowx-secret` 请求头。第一条以请求体为运行输入。如果固定 `input` 和请求体都是普通对象，会浅合并并优先使用请求体。第二条接收 `{ waitId, payload }`，仅适用于普通等待。省略密钥配置时插件不会校验密钥，请限制路由的访问范围。

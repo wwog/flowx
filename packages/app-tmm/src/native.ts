@@ -8,6 +8,7 @@ export interface Message {
   amid: string
   aChatId: string
   sender: string
+  status: number
   sequence: number
   id: number
   msgType: number
@@ -25,6 +26,8 @@ export interface SDK {
   initUser(): Promise<string>
   tryInitUser(): Promise<string>
   destroy(): Promise<void>
+  setEventBridge(name: string, callback: () => void): boolean
+  removeEventBridge(name: string): boolean
   getAllChatList(): Promise<Chat[]>
   getChat(id: string): Promise<Chat | null>
   getMessage(id: string): Promise<{ message?: Message }>
@@ -81,13 +84,18 @@ export async function open(config: Config, fields: Login, code?: string) {
 export async function send(sdk: SDK, id: string, chat: string, body: string, card: boolean, signal: AbortSignal) {
   signal.throwIfAborted()
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(40000)])
-  await new Promise<void>((resolve, reject) => {
-    const fail = () => reject(new Error('未收到 TMM 发送成功回执，请检查会话'))
-    timeout.addEventListener('abort', fail, { once: true })
+  const receipt = Promise.withResolvers<void>()
+  const fail = () => receipt.reject(Object.assign(new Error('未收到 TMM 发送成功回执，请检查会话'), { kind: 'uncertain' }))
+  timeout.addEventListener('abort', fail, { once: true })
+  try {
     const method = card ? 'sendCustomMsg' : 'sendTextMsg'
-    sdk[method](id, chat, body, null, (error, event) => {
-      if (error || event.code === 3) fail()
-      else if (event.code === 2) resolve()
+    void sdk[method](id, chat, body, null, (error, event) => {
+      if (error) fail()
+      else if (event.code === 3) receipt.reject(new Error('TMM 消息发送失败'))
+      else if (event.code === 2) receipt.resolve()
     }).catch(fail)
-  })
+    await receipt.promise
+  } finally {
+    timeout.removeEventListener('abort', fail)
+  }
 }

@@ -12,12 +12,42 @@ function subflowRunId(idempotencyKey: string): string {
   return `sub-${createHash('sha256').update(`flowx-subflow:${idempotencyKey}`).digest('hex').slice(0, 32)}`
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+const limits = z.object({
+  maxDepth: z.number().int().min(1).max(128).default(32),
+  maxCalls: z.number().int().min(1).max(100000).default(1000),
+})
+
+interface Lineage {
+  path: string[]
+  budget: { calls: number }
 }
 
-function isShutdownAbort(signal: AbortSignal): boolean {
-  return signal.aborted && signal.reason === 'shutdown'
+// On recovery only, reconstruct the current ancestry and the total number
+// of descendants, including completed children. New calls use run events.
+async function restoreLineage(ctx: Context, parent: string): Promise<Lineage> {
+  const runs = await ctx.workflows.listSummaries()
+  const byId = new Map(runs.map(run => [run.runId, run]))
+  const parents = new Map<string, string>()
+  const children = new Map<string, string[]>()
+  for (const run of runs) {
+    const trigger = run.trigger as { type?: string; parentRunId?: string } | undefined
+    if (trigger?.type !== 'workflow' || !trigger.parentRunId) continue
+    parents.set(run.runId, trigger.parentRunId)
+    if (!children.has(trigger.parentRunId)) children.set(trigger.parentRunId, [])
+    children.get(trigger.parentRunId)!.push(run.runId)
+  }
+  let root = parent
+  const path: string[] = []
+  for (;;) {
+    const run = byId.get(root)
+    if (!run || path.length > 128) throw new FlowxError('INVALID_STATE', 'invalid workflow ancestry')
+    path.push(run.definitionId)
+    if (!parents.has(root)) break
+    root = parents.get(root)!
+  }
+  const tree = new Set([root])
+  for (const id of tree) for (const child of children.get(id) ?? []) tree.add(child)
+  return { path: path.reverse(), budget: { calls: tree.size - 1 } }
 }
 
 /**
@@ -30,13 +60,32 @@ function isShutdownAbort(signal: AbortSignal): boolean {
  * crashed/recovered parent re-attaches to the same child instead of starting a
  * duplicate.  The node is therefore idempotent.
  */
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, rawConfig?: unknown): void {
+  const config = limits.parse(rawConfig ?? {})
+  const wake = new Map<string, () => void>()
+  const active = new Map<string, Lineage>()
+  ctx.on('flowx/run-event', ({ runId, event }) => {
+    if (event.type === 'run/created') {
+      const { definitionId, trigger } = event.data
+      if (trigger?.type !== 'workflow' || !trigger.parentRunId) {
+        active.set(runId, { path: [definitionId], budget: { calls: 0 } })
+      } else {
+        const parent = active.get(trigger.parentRunId)
+        if (!parent) return // A recovered run reconstructs its ancestry on demand.
+        parent.budget.calls++
+        active.set(runId, { path: [...parent.path, definitionId], budget: parent.budget })
+      }
+    } else if (['run/completed', 'run/failed', 'run/cancelled'].includes(event.type)) {
+      active.delete(runId)
+      wake.get(runId)?.()
+    }
+  })
   ctx.nodes.register(
     defineNode({
       name: 'workflow.call',
       title: '调用工作流',
       description: '调用另一个工作流并等待结果。',
-      help: '同步调用 definitionId 指定的工作流，子工作流不会执行自己的触发器；input 会传给子工作流。返回 { runId, status, output }。崩溃恢复会重接同一个子 run；父 run 取消会取消等待中的子 run。',
+      help: '同步调用 definitionId 指定的工作流，子工作流不会执行自己的触发器；input 会传给子工作流。返回 { runId, status, output }。恢复时重接同一子运行。子运行中断时请先核实并处理子运行，父运行会自动继续。取消父运行也会取消未完成的子运行。',
       effect: 'idempotent',
       builtin: true,
       input: z.object({
@@ -51,99 +100,74 @@ export function apply(ctx: Context): void {
       async execute(input, exec) {
         const childRunId = subflowRunId(exec.idempotencyKey)
 
-        const cancelChild = async (): Promise<void> => {
-          try {
-            await ctx.workflows.cancel(childRunId, 'parent workflow was cancelled')
-          } catch {
-            // The child may not exist yet or may already be terminal.
-          }
-        }
-
-        if (exec.signal.aborted) {
-          // A host shutdown must leave the child run in the journal so the
-          // restarted host can recover and re-attach to it.  A user
-          // cancellation, on the other hand, propagates to the child.
-          if (!isShutdownAbort(exec.signal)) await cancelChild()
-          throw new FlowxError(
-            'ABORTED',
-            isShutdownAbort(exec.signal)
-              ? 'host is shutting down; subflow left for recovery'
-              : 'workflow.call was aborted',
-          )
-        }
-
-        let existing = await ctx.workflows.get(childRunId)
-        if (!existing) {
-          try {
-            await ctx.workflows.start(input.definitionId, input.input, {
-              runId: childRunId,
-              trigger: {
-                type: 'workflow',
-                definitionId: input.definitionId,
-                parentRunId: exec.runId,
-                parentCallIndex: exec.callIndex,
-                node: 'workflow.call',
-              },
+        const { promise, resolve } = Promise.withResolvers<void>()
+        wake.set(childRunId, resolve)
+        const abort = () => {
+          if (exec.signal.reason !== 'shutdown') {
+            void ctx.workflows.cancel(childRunId, 'parent workflow was cancelled').catch(error => {
+              if (error?.code !== 'RUN_NOT_FOUND') console.error('[flowx] cannot cancel child', error)
             })
-          } catch (error) {
-            // A concurrent/recovered attempt may have created the child
-            // between our get() and start(); re-read it below.
-            if (!(error instanceof FlowxError && error.code === 'RUN_ALREADY_EXISTS')) {
-              throw error
-            }
           }
-          existing = await ctx.workflows.get(childRunId)
+          resolve()
         }
-
-        for (;;) {
-          if (exec.signal.aborted) {
-            if (!isShutdownAbort(exec.signal)) await cancelChild()
-            throw new FlowxError(
-              'ABORTED',
-              isShutdownAbort(exec.signal)
-                ? 'host is shutting down; subflow left for recovery'
-                : 'workflow.call was aborted',
-            )
-          }
-          const view = existing ?? (await ctx.workflows.get(childRunId))
+        exec.signal.addEventListener('abort', abort, { once: true })
+        try {
+          exec.signal.throwIfAborted()
+          let view = await ctx.workflows.get(childRunId)
           if (!view) {
-            // The start is synchronous in the current runtime, so this only
-            // happens if the store is temporarily inconsistent.
-            await delay(20)
-            existing = undefined
-            continue
-          }
-          if (view.status === 'completed') {
-            return {
-              runId: childRunId,
-              status: 'completed' as const,
-              output: view.output === undefined ? null : view.output,
+            const parent = active.get(exec.runId) ?? await restoreLineage(ctx, exec.runId)
+            exec.signal.throwIfAborted()
+            active.set(exec.runId, parent)
+            if (parent.path.includes(input.definitionId)) {
+              throw new FlowxError('WORKFLOW_RECURSION', `recursive workflow call to "${input.definitionId}"`)
             }
+            if (parent.path.length > config.maxDepth) throw new FlowxError('WORKFLOW_DEPTH_LIMIT', 'workflow call depth exceeded')
+            if (parent.budget.calls >= config.maxCalls) throw new FlowxError('WORKFLOW_CALL_LIMIT', 'root workflow call budget exhausted')
+            try {
+              await ctx.workflows.start(input.definitionId, input.input, {
+                runId: childRunId,
+                trigger: {
+                  type: 'workflow',
+                  definitionId: input.definitionId,
+                  parentRunId: exec.runId,
+                  parentCallIndex: exec.callIndex,
+                  node: 'workflow.call',
+                },
+              })
+            } catch (error) {
+              if (!(error instanceof FlowxError && error.code === 'RUN_ALREADY_EXISTS')) throw error
+            }
+            exec.signal.throwIfAborted()
+            view = await ctx.workflows.get(childRunId)
           }
-          if (view.status === 'failed') {
-            throw new FlowxError(
-              'SUBFLOW_FAILED',
-              `subflow "${input.definitionId}" (run ${childRunId}) failed: ${
-                view.error?.code ?? 'ERROR'
-              }: ${view.error?.message ?? 'unknown error'}`,
-            )
+
+          // Install the listener before reading the snapshot, so even an
+          // immediate completion cannot race the transition into waiting.
+          if (view && !['completed', 'cancelled', 'failed'].includes(view.status)) {
+            await promise
+            exec.signal.throwIfAborted()
+            view = await ctx.workflows.get(childRunId)
+          }
+          if (!view) throw new FlowxError('RUN_NOT_FOUND', 'child run missing')
+          if (view.status === 'completed') {
+            return { runId: childRunId, status: 'completed' as const, output: view.output ?? null }
           }
           if (view.status === 'cancelled') {
-            throw new FlowxError(
-              'SUBFLOW_CANCELLED',
-              `subflow "${input.definitionId}" (run ${childRunId}) was cancelled`,
-            )
+            throw new FlowxError('SUBFLOW_CANCELLED', `subflow "${input.definitionId}" (run ${childRunId}) was cancelled`)
           }
-          if (view.status === 'interrupted') {
-            throw new FlowxError(
-              'SUBFLOW_INTERRUPTED',
-              `subflow "${input.definitionId}" (run ${childRunId}) is interrupted; retry it first`,
-            )
-          }
-          // running or waiting: keep waiting.  A waiting child can be resumed
-          // through the normal wait API while the parent remains in-flight.
-          existing = undefined
-          await delay(20)
+          throw new FlowxError(
+            'SUBFLOW_FAILED',
+            `subflow "${input.definitionId}" (run ${childRunId}) failed: ${view.error?.code ?? 'ERROR'}: ${view.error?.message ?? 'unknown error'}`,
+            { kind: view.failedCallIndex !== undefined ? 'business' : 'internal' },
+          )
+        } catch (error) {
+          // Child cancellation, invalid definitions and recursion limits must
+          // never be interpreted as a bad item by the enclosing loop.
+          if (error instanceof FlowxError && error.code === 'SUBFLOW_FAILED') throw error
+          throw new FlowxError(error instanceof FlowxError ? error.code : 'SUBFLOW_ERROR', errorText(error), { kind: 'internal' })
+        } finally {
+          exec.signal.removeEventListener('abort', abort)
+          wake.delete(childRunId)
         }
       },
     }),

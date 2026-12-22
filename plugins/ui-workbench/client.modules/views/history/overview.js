@@ -15,7 +15,7 @@ import {
   shortRev,
   triggerLabel,
 } from '../../shared/format.js'
-import { renderRunWait } from '../run-panel.js'
+import { renderRecovery, renderRunWait } from '../run-panel.js'
 import { h } from '../../ui/dom.js'
 
 export function renderHistoryStepRow(state, step) {
@@ -117,9 +117,16 @@ export function renderHistoryOverviewSidebar(state) {
     )
   }
   children.push(historyValueBlock('输入', run.input))
+  const handled = hist.steps.filter(step => step.handled)
+  if (handled.length) {
+    const collected = handled.filter(step => step.handled === 'collect').length
+    children.push(h('div', { class: 'fx-history-snapshot-note',
+      text: `循环中有 ${handled.length} 项失败，已跳过 ${handled.length - collected} 项，已收集 ${collected} 项。可在时间线查看原因。` }))
+  }
   if (run.error) children.push(historyValueBlock('错误', run.error, 'fx-history-error-block'))
   if (run.output !== undefined) children.push(historyValueBlock('最终输出', run.output))
   if (run.wait) children.push(renderRunWait(state, run.wait))
+  if (run.interruption) children.push(renderRecovery(run))
   if (hist.error) children.push(h('div', { class: 'fx-history-note fx-danger-text', text: hist.error }))
   children.push(
     h(

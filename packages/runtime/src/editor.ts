@@ -1,5 +1,5 @@
 import type { Context } from '@flowx/kernel'
-import { parseWorkflowCanvas, type WorkflowGraphNode } from '@flowx/sdk'
+import { parseWorkflowCanvas, retryPolicySchema, type WorkflowGraphNode } from '@flowx/sdk'
 import type { SaveGraphSpec } from './definitions.ts'
 import { canonicalJson } from './json.ts'
 import type { NodesService } from './nodes.ts'
@@ -59,6 +59,7 @@ export function nodeCatalog(registry: NodesService) {
     }
   }
   return {
+    retrySchema: retryPolicySchema.toJSONSchema(),
     nodes: registry.entries().map(({ definition: node, plugin, builtin }) => ({
       name: node.name,
       title: node.title ?? node.name,

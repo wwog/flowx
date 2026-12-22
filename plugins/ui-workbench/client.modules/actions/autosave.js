@@ -55,8 +55,8 @@ export function discardDraft(workflow) {
 
 function confirmStop(workflow, automatic, pending = false) {
   const effect = automatic
-    ? '将关闭自动触发，并停止该工作流所有运行中和等待应答的任务。编辑完成后，请手动重新开启自动触发。'
-    : '将停止该工作流所有运行中和等待应答的任务。编辑完成后，可手动重新运行。'
+    ? '将关闭自动触发，并停止该工作流所有运行中、等待应答和等待重试的任务。编辑完成后，请手动重新开启自动触发。'
+    : '将停止该工作流所有运行中、等待应答和等待重试的任务。编辑完成后，可手动重新运行。'
   const cancel = pending ? '\n取消将放弃本次未保存的修改。' : ''
   return window.confirm(`确定修改「${workflow.title}」的节点吗？\n\n${effect}${cancel}`)
 }

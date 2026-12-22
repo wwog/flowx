@@ -5,6 +5,7 @@ import { selectedNode } from '../model/graph.js'
 import { parseSmartValue } from '../model/values.js'
 import { refreshNodeCard } from '../views/node-card.js'
 import { renderPaletteListOnly } from '../views/palette.js'
+import { updateRetrySummary } from '../views/retry.js'
 
 function sameValue(a, b) {
   if (a === b) return true
@@ -17,7 +18,30 @@ function restoreConfig(app, target) {
   // Removing a focused control can synchronously dispatch change with the rejected value.
   target.removeAttribute('data-config-key')
   target.removeAttribute('data-config-json')
+  target.removeAttribute('data-retry-key')
   renderSidebarOnly(app)
+}
+
+function editRetry(app, target, node) {
+  const key = target.dataset.retryKey
+  const schema = app.state.retrySchema
+  const spec = schema.properties[key]
+  const error = target.parentElement.querySelector('[data-field-error]')
+  const valid = target.validity.valid
+  target.classList.toggle('invalid', !valid)
+  target.setAttribute('aria-invalid', String(!valid))
+  error.textContent = valid ? '' : `请输入 ${spec.minimum} 到 ${spec.maximum} 的${spec.type === 'integer' ? '整数' : '数值'}`
+  if (!valid) return
+  const value = target.value === '' ? undefined : Number(target.value)
+  if (value === node.retry?.[key]) return
+  if (!allowNodeEdit(app)) return restoreConfig(app, target)
+  const retry = { ...node.retry }
+  if (value === undefined) delete retry[key]
+  else retry[key] = value
+  if (Object.keys(retry).length) node.retry = retry
+  else delete node.retry
+  updateRetrySummary(target.closest('[data-retry-policy]'), node, schema)
+  scheduleAutosave(app, { defer: true })
 }
 
 function parseConfigInput(app, target, node) {
@@ -61,6 +85,12 @@ function parseConfigInput(app, target, node) {
     node.fieldLabels ??= {}
     node.fieldLabels[key] = { value: config[key], label }
   } else if (node.fieldLabels) delete node.fieldLabels[key]
+  if (node.type === 'tmm.receive' && key === 'replyTo' && value && config.chatId !== undefined) {
+    // The linked receipt supplies the chat. An old template would still be evaluated while hidden.
+    delete config.chatId
+    if (node.fieldLabels) delete node.fieldLabels.chatId
+    renderSidebarOnly(app)
+  }
   if (changed && label !== undefined) {
     // Clear dependent selections atomically in the same draft update. Preserve expressions.
     for (const field of target.closest('.fx-fields')?.querySelectorAll('[data-depends]') || []) {
@@ -96,6 +126,7 @@ export function onInput(app, event) {
   }
   const node = selectedNode(state)
   if (!node || event.isComposing) return
+  if (target.matches('[data-retry-key]')) return editRetry(app, target, node)
   if (target.matches('[data-node-title]')) {
     if (node.title === target.value) return
     node.title = target.value
@@ -142,7 +173,7 @@ export function onChange(app, event) {
     if (state.history.playing) scheduleHistoryTick(app)
     return
   }
-  if (target.matches('[data-config-key], [data-config-json], [data-node-title]')) {
+  if (target.matches('[data-config-key], [data-config-json], [data-node-title], [data-retry-key]')) {
     onInput(app, event)
     void flushAutosave(app)
   }

@@ -25,7 +25,10 @@ export function apply(ctx: Context, raw: unknown) {
   let disposed = false
 
   function close() {
-    void active?.then(sdk => sdk.destroy()).catch(() => {})
+    void active?.then(async sdk => {
+      // Native callbacks retain the Node event loop even after SDK shutdown.
+      try { sdk.removeEventBridge('messagesUpsert') } finally { await sdk.destroy() }
+    }).catch(() => {})
     active = undefined
   }
 
@@ -35,7 +38,17 @@ export function apply(ctx: Context, raw: unknown) {
       throw new HttpError(409, 'TMM_DISCONNECTED', '请先在 Apps 中连接 TMM')
     }
     const fields = connection.fields as Login
-    const job = active ??= open(config, fields)
+    const job = active ??= open(config, fields).then(async sdk => {
+      try {
+        sdk.setEventBridge('messagesUpsert', () => {
+          if (active === job) ctx.emit('tmm/messages')
+        })
+        return sdk
+      } catch {
+        await sdk.destroy().catch(() => {})
+        throw new HttpError(503, 'TMM_EVENTS', 'TMM 原生模块无法接收消息，请检查 SDK 版本')
+      }
+    })
     try {
       const sdk = await job
       const current = () => active === job && !disposed

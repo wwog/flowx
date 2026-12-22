@@ -3,7 +3,7 @@ import { normalizeHistorySteps } from './trace.js'
 
 // Stop at the edited node on the forward pass so back edges cannot introduce
 // steps reachable only after this node. Walk the remaining ancestors nearest first.
-function ancestors(graph, current) {
+export function ancestors(graph, current) {
   const nodes = new Map(graph.nodes.map(node => [node.id, node]))
   const incoming = new Map()
   const outgoing = new Map()
@@ -35,6 +35,14 @@ export function variableOptions(state, current) {
   const steps = normalizeHistorySteps(state.latestEvents, state.latestRun?.status)
   const samples = new Map(steps.filter(s => s.output !== undefined).map(s => [s.graphNodeId, s.output]))
   const upstream = ancestors(state.draft, current)
+  function outputSchema(node) {
+    const schema = nodeMetaFor(state, node.type)?.outputSchema
+    if (!isLoopNodeType(node.type) || !schema?.properties) return schema
+    const properties = { ...schema.properties }
+    if (node.config?.onError !== 'collect') delete properties.errors
+    if (!['collect', 'skip'].includes(node.config?.onError)) delete properties.failedCount
+    return { ...schema, properties }
+  }
   function add(path, description, group) {
     if (!options.has(path)) options.set(path, { path, description, group })
   }
@@ -62,12 +70,14 @@ export function variableOptions(state, current) {
   const direct = previous.length === 1 && upstream.find(({ node }) => node.id === previous[0].from)
   if (direct && direct.port !== 'body') {
     const { node } = direct
-    visit('prev', nodeMetaFor(state, node.type)?.outputSchema, samples.get(node.id), '上一步')
+    visit('prev', outputSchema(node), samples.get(node.id), '上一步')
   }
   const active = upstream.find(({ node, port }) => isLoopNodeType(node.type) && port === 'body')
   if (active) {
     add('loop.index', '当前轮次，从 0 开始', '循环')
-    add('loop.results', '本次循环已完成各轮的结果', '循环')
+    add('loop.results', '本次循环已成功各轮的结果', '循环')
+    if (['skip', 'collect'].includes(active.node.config?.onError)) add('loop.failedCount', '此前失败的轮数', '循环')
+    if (active.node.config?.onError === 'collect') add('loop.errors', '此前收集的失败项', '循环')
     if (active.node.type === 'flow.foreach') {
       add('loop.item', '当前迭代的元素', '循环')
       const source = /^\{\{\s*([^{}\s]+)\s*\}\}$/.exec(active.node.config?.items)?.[1]
@@ -93,7 +103,7 @@ export function variableOptions(state, current) {
         add(node.id + '.' + name, description || '脚本输出变量', group)
       }
     }
-    visit(node.id, meta?.outputSchema, samples.get(node.id), group)
+    visit(node.id, outputSchema(node), samples.get(node.id), group)
   }
   return [...options.values()]
 }

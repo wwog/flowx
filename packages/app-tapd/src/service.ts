@@ -1,5 +1,5 @@
 import type { Context } from '@flowx/kernel'
-import { invalidBinding, type Connection } from '@flowx/apps'
+import { AppRequestError, invalidBinding, type Connection } from '@flowx/apps'
 import type { ProjectOptions, ProjectService } from '@flowx/projects'
 import { profile } from './discovery.ts'
 import { getIssue, projects, read, source, sources, taskStates, type Kind } from './projects.ts'
@@ -125,10 +125,13 @@ export function tapdService(ctx: Context, directory: ProjectService) {
       const response = await fetch('https://api.tapd.cn/' + route, {
         method: 'POST', redirect: 'error', body, headers: { authorization, accept: 'application/json' },
         signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-      }).catch(() => { throw new Error('未收到 TAPD 确认，请先核实结果，避免重复写入') })
+      }).catch(() => { throw new AppRequestError('未收到 TAPD 确认，请先核实结果，避免重复写入', 'uncertain') })
       const result = await response.json().catch(() => null)
       if (!response.ok || String(result?.status) !== '1') {
-        throw new Error('TAPD 未确认写入，请核实事项、操作权限和流转必填字段')
+        const rejected = response.ok && result?.status != null ||
+          response.status >= 400 && response.status < 500 && response.status !== 408
+        throw new AppRequestError('TAPD 未确认写入，请核实事项、操作权限和流转必填字段',
+          rejected ? 'business' : 'uncertain', response)
       }
       return { project: project.key, kind, id: issue.id, action: change.action }
     },

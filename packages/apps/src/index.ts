@@ -7,7 +7,7 @@ import { connectionStore } from './store.ts'
 import { readClients, type OAuthClient } from './clients.ts'
 import { parseBinding, verifyBinding, type TokenMethod } from './token.ts'
 
-export { fetchProfile, invalidBinding, type TokenMethod } from './token.ts'
+export { AppRequestError, fetchProfile, invalidBinding, type TokenMethod } from './token.ts'
 
 interface Grant {
   accessToken: string

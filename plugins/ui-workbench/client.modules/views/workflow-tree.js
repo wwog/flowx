@@ -13,7 +13,7 @@ function updateStatus(row, item, info) {
   const automatic = hasAutomaticTrigger(item)
   const enabled = item.triggersEnabled !== false
   const mode = !automatic ? '手动' : enabled ? '已启用' : '已停用'
-  const active = info?.status === 'running' ? '运行中' : info?.status === 'waiting' ? '等待中' : ''
+  const active = { running: '运行中', waiting: '等待中', retry_wait: '等待重试' }[info?.status] || ''
   const next = automatic && enabled && info?.nextRunAt ? nextRunText(info.nextRunAt) : ''
   const signature = [mode, active, next].join('|')
   if (row.dataset.status === signature) return

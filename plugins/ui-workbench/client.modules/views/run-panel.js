@@ -30,6 +30,18 @@ export function renderCancelRun(run) {
   })
 }
 
+export function renderRecovery(run) {
+  if (run?.status !== 'interrupted' || !run.interruption) return null
+  const { callIndex, attempt, node, canConfirm } = run.interruption
+  const attrs = { 'data-run-id': run.runId, 'data-call-index': callIndex, 'data-attempt': attempt, 'data-node-name': node }
+  return h('div', { class: 'fx-run-wait' },
+    h('div', { class: 'fx-run-head-title', text: `${node} · 第 ${attempt} 次尝试中断` }),
+    h('p', { text: canConfirm ? '请先核实外部结果。已成功可补录输出，确认未执行再重试。' : '请先确认可以安全地重新执行此步骤。' }),
+    h('div', { class: 'fx-run-actions' },
+      canConfirm && h('button', { ...attrs, class: 'fx-btn fx-btn-sm', 'data-action': 'confirm-run', text: '补录已核实的结果' }),
+      h('button', { ...attrs, class: 'fx-btn fx-btn-primary fx-btn-sm', 'data-action': 'retry-run', text: '人工重试' })))
+}
+
 export function renderRunWait(state, wait) {
   if (wait.managed) return h('div', { class: 'fx-run-wait' },
     h('div', { class: 'fx-run-head-title', text: '等待消息 · ' + wait.node }),
@@ -74,13 +86,11 @@ function renderLatestDetails(state, run) {
     body.push(h('pre', { class: 'fx-run-output', text: pretty(run.output) }))
   }
   if (wait) body.push(renderRunWait(state, wait))
+  body.push(renderRecovery(run))
   body.push(h('div', { class: 'fx-run-head-title', text: '步骤 / 日志' }))
   body.push(renderRunEvents(state))
   const actions = [h('button', { class: 'fx-btn fx-btn-sm', 'data-action': 'refresh-runs', text: '刷新' })]
   actions.push(renderCancelRun(run))
-  if (run.status === 'interrupted') {
-    actions.push(h('button', { class: 'fx-btn fx-btn-primary fx-btn-sm', 'data-action': 'retry-run', text: '人工重试' }))
-  }
   body.push(h('div', { class: 'fx-run-actions' }, actions))
   return body
 }

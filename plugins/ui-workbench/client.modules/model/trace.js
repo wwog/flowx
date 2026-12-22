@@ -44,9 +44,19 @@ export function normalizeHistorySteps(events, runStatus) {
   for (const event of events) {
     if (!event || typeof event.type !== 'string') continue
     if (!event.type.startsWith('step/')) {
+      if (event.type === 'run/retry-scheduled') {
+        const step = byCall.get(event.data.callIndex)
+        if (step) {
+          step.status = 'retry_wait'
+          step.retryAt = event.data.retryAt
+          step.error = event.data.error
+          const attempt = step.attempts.at(-1)
+          if (attempt) Object.assign(attempt, { status: 'failed', error: step.error, finishedAt: event.ts })
+        }
+      }
       if (event.type === 'run/interrupted' && typeof event.data?.callIndex === 'number') {
         const interrupted = byCall.get(event.data.callIndex)
-        if (interrupted && interrupted.status === 'running') {
+        if (interrupted && ['running', 'retry_wait'].includes(interrupted.status)) {
           interrupted.status = 'interrupted'
           interrupted.interruptedError = event.data.error
           const attempt = interrupted.attempts[interrupted.attempts.length - 1]
@@ -87,6 +97,7 @@ export function normalizeHistorySteps(events, runStatus) {
     if (event.type === 'step/started') {
       step.nodeType = String(event.data?.node ?? step.nodeType)
       step.status = 'running'
+      step.retryAt = undefined
       step.startedAt = event.ts
       step.finishedAt = undefined
       step.input = event.data?.input
@@ -102,6 +113,7 @@ export function normalizeHistorySteps(events, runStatus) {
       attempt.waiting = undefined
     } else if (event.type === 'step/completed') {
       step.status = 'completed'
+      step.confirmed = event.data?.confirmed === true
       step.finishedAt = event.ts
       step.output = event.data?.output
       step.error = undefined
@@ -112,6 +124,7 @@ export function normalizeHistorySteps(events, runStatus) {
       attempt.error = undefined
     } else if (event.type === 'step/failed') {
       step.status = 'failed'
+      step.handled = event.data.handled
       step.finishedAt = event.ts
       step.error = event.data?.error
       step.output = undefined
@@ -140,7 +153,7 @@ export function normalizeHistorySteps(events, runStatus) {
     if (step.status === 'running' && runStatus === 'interrupted' && interruptedCallIndex === step.callIndex) {
       step.status = 'interrupted'
     }
-    if (runStatus === 'cancelled' && ['running', 'waiting'].includes(step.status)) {
+    if (runStatus === 'cancelled' && ['running', 'waiting', 'retry_wait'].includes(step.status)) {
       step.status = 'cancelled'
       const attempt = step.attempts[step.attempts.length - 1]
       if (attempt && ['running', 'waiting'].includes(attempt.status)) attempt.status = 'cancelled'

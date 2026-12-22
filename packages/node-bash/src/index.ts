@@ -183,6 +183,7 @@ export function apply(ctx: Context): void {
                 new FlowxError(
                   'BASH_TIMEOUT',
                   `bash command timed out after ${timeoutMs}ms: ${input.command}`,
+                  { kind: 'uncertain' },
                 ),
               )
             } else if (outputLimitExceeded) {
@@ -190,6 +191,7 @@ export function apply(ctx: Context): void {
                 new FlowxError(
                   'BASH_OUTPUT_LIMIT',
                   `bash output exceeded ${MAX_OUTPUT_BYTES} bytes`,
+                  { kind: 'uncertain' },
                 ),
               )
             } else {
