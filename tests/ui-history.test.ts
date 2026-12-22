@@ -1,11 +1,9 @@
 /// <reference lib="dom" />
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync } from 'node:fs'
-import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { startExampleHost, type TestHost } from './host-helpers.ts'
-import { makeTempDir, sleep, writeConfirmation, writeSteps } from './helpers.ts'
+import { makeTempDir, sleep, writeConfirmation, writeLoopWorkflow, writeSteps } from './helpers.ts'
 // @ts-expect-error -- plain browser JS
 import { boot } from '../packages/client-kernel/src/kernel.js'
 
@@ -261,6 +259,32 @@ test('history queries can retry and a slow response cannot overwrite a newer fil
   assert.ok(button('[data-action="toggle-runpanel"]'))
 })
 
+test('live runs open at 100% even for wide graphs, while replay fits the whole graph', async t => {
+  t.after(installDom('<!doctype html><main></main>'))
+  const rootEl = document.querySelector('main')!
+  const state = createState()
+  const nodes = [0, 1600].map(x => ({ id: String(x), type: 'delay', position: { x, y: 100 }, config: {} }))
+  Object.assign(state.history, { open: true, workflow: { graph: { nodes, edges: [] } } })
+  async function render(status: string, firstLoad: boolean) {
+    state.history.run = { status }
+    state.fitPending = firstLoad
+    renderEditor({ state, rootEl })
+    Object.defineProperties(rootEl.querySelector('[data-canvas]')!, {
+      clientWidth: { value: 600 }, clientHeight: { value: 500 },
+    })
+    await new Promise(requestAnimationFrame)
+    return rootEl.querySelector('[data-zoom-value]')!.textContent
+  }
+  for (const status of ['running', 'waiting']) {
+    state.zoom = 0.7
+    assert.equal(await render(status, true), '100%')
+    assert.match(rootEl.querySelector<HTMLElement>('[data-world]')!.style.transform, /scale\(1\)$/)
+    state.zoom = 1.25
+    assert.equal(await render(status, false), '125%')
+  }
+  assert.equal(await render('completed', true), '35%')
+})
+
 test('live canvas pans only for a new obscured call and keeps the zoom and inspector selection', async (t) => {
   t.after(installDom('<!doctype html><main></main>'))
   const rootEl = document.querySelector('main')!
@@ -430,8 +454,9 @@ test('live canvas follows the selected run and cancels it from the topbar', asyn
 })
 
 test('run history reuses the canvas, shows step details, and plays steps one at a time', async (t) => {
-  const workflowDir = join(makeTempDir('ui-history-'), 'workflows')
-  cpSync(join(process.cwd(), 'examples/basic/workflows'), workflowDir, { recursive: true })
+  const workflowDir = makeTempDir('ui-history-')
+  writeSteps(workflowDir, 'auto', ['trigger.schedule', { cron: '0 8 * * *' }], ['delay', { durationMs: 1 }])
+  writeLoopWorkflow(workflowDir)
   writeConfirmation(workflowDir)
   const host = await startExampleHost({ workflowDir })
   t.after(async () => {
@@ -439,7 +464,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   })
 
   const { definitions } = host.host.ctx
-  const originalGraph = definitions.load(definitions.get('official-demo')!).graph
+  const originalGraph = definitions.load(definitions.get('loop-test')!).graph
   definitions.saveGraph({ id: 'branch-test', ...originalGraph })
 
   // A run recorded before graph trace metadata existed: its step timeline
@@ -448,13 +473,13 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   const workflowsBody = (await (await host.url('/api/workflows')).json()) as {
     workflows: Array<{ id: string; revision: string }>
   }
-  const official = workflowsBody.workflows.find((item) => item.id === 'official-demo')!
+  const loop = workflowsBody.workflows.find((item) => item.id === 'loop-test')!
   ;(host.host.ctx as any).runStore.append('legacy-run', [
     {
       type: 'run/created',
       data: {
-        definitionId: 'official-demo',
-        revision: official.revision,
+        definitionId: 'loop-test',
+        revision: loop.revision,
         input: {},
         trigger: { type: 'manual', source: 'legacy' },
       },
@@ -486,7 +511,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
 
   const runResponse = await host.url('/api/runs', {
     method: 'POST',
-    body: { definitionId: 'official-demo', input: {} },
+    body: { definitionId: 'loop-test', input: {} },
   })
   assert.equal(runResponse.status, 200, await runResponse.clone().text())
   const { runId } = (await runResponse.json()) as { runId: string }
@@ -495,10 +520,10 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   const background = await host.host.ctx.workflows.start('confirmation', { question: 'test' })
   await host.host.ctx.workflows.waitForIdle()
   const { domWindow, workbench, root, row, choose } = mountWorkbench(t, host)
-  await waitFor(() => row('official-demo') && root.querySelector('[role="switch"]'), 'workflow list loaded')
+  await waitFor(() => row('loop-test') && root.querySelector('[role="switch"]'), 'workflow list loaded')
   assert.equal(workbench.navigation.querySelectorAll('[data-workflow-id]').length, workflowsBody.workflows.length)
   assert.ok(workbench.navigation.querySelector('[data-action="new-workflow"]'))
-  assert.equal(row('chengdu-weather').getAttribute('aria-current'), 'page')
+  assert.equal(row('auto').getAttribute('aria-current'), 'page')
   assert.doesNotMatch(workbench.navigation.textContent!, /\bTS\b/)
   assert.match(row('confirmation').textContent!, /等待中/)
   await host.host.ctx.workflows.cancel(background.runId)
@@ -522,14 +547,14 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   assert.equal(toggle().getAttribute('aria-checked'), 'true')
   toggle().click()
   await waitFor(() => toggle().getAttribute('aria-checked') === 'false', 'disable automatic triggers')
-  assert.equal(host.host.ctx.definitions.triggersEnabled('chengdu-weather'), false)
-  assert.match(row('chengdu-weather').textContent!, /已停用/)
+  assert.equal(host.host.ctx.definitions.triggersEnabled('auto'), false)
+  assert.match(row('auto').textContent!, /已停用/)
   assert.match(row('confirmation').textContent!, /手动/)
   row('confirmation').click()
   assert.equal(toggle(), null)
-  row('chengdu-weather').click()
+  row('auto').click()
   assert.equal(toggle().getAttribute('aria-checked'), 'false')
-  row('official-demo').click()
+  row('loop-test').click()
   assert.equal(toggle(), null)
   const historyButton = () => root.querySelector<HTMLElement>('.fx-topbar [data-action="toggle-runpanel"]')!
   assert.equal(historyButton().textContent, '执行历史')
@@ -553,7 +578,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
       add.click()
       assert.ok(other.querySelector('.fx-sidebar'))
       assert.equal(root.querySelector('.fx-sidebar'), null)
-      assert.equal(row('official-demo').getAttribute('aria-current'), 'page')
+      assert.equal(row('loop-test').getAttribute('aria-current'), 'page')
     } finally {
       second.dispose()
       other.remove()
@@ -611,7 +636,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   await waitFor(() => root.querySelector('.fx-inspector-title')?.textContent === '打印轮次', 'node inspector')
   assert.equal(glyph('.fx-inspector-icon'), bashIcon)
   const sidebar = root.querySelector('.fx-sidebar')!
-  assert.match(sidebar.textContent ?? '', /第 1 轮：你好 flowx/)
+  assert.match(sidebar.textContent ?? '', /第 1 轮/)
   assert.match(sidebar.textContent ?? '', /上一步的上下文/)
   assert.match(sidebar.textContent ?? '', /打印轮次 · call #1/)
   assert.equal(root.querySelectorAll('.fx-node.current').length, 1)
@@ -876,14 +901,14 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
 
   await t.test('an unfinished loop autosaves, reopens without tab storage and only blocks running', async () => {
     await waitFor(() => !root.querySelector('.fx-save-status')!.textContent, 'incomplete loop saved')
-    assert.equal(domWindow.sessionStorage.getItem('flowx.draft:official-demo'), null)
-    const saved = definitions.load(definitions.get('official-demo')!).graph
+    assert.equal(domWindow.sessionStorage.getItem('flowx.draft:loop-test'), null)
+    const saved = definitions.load(definitions.get('loop-test')!).graph
     assert.ok(saved.nodes.some((node) => node.id === 'confirm'))
     assert.ok(saved.nodes.some((node) => node.id === 'repeat-2'))
-    row('chengdu-weather').click()
+    row('auto').click()
     assert.equal(root.querySelector('dialog'), null)
-    assert.ok(row('chengdu-weather').hasAttribute('aria-current'))
-    row('official-demo').click()
+    assert.ok(row('auto').hasAttribute('aria-current'))
+    row('loop-test').click()
     assert.ok(root.querySelector('[data-node-id="repeat-2"]'))
     assert.equal(root.querySelector('.fx-save-status')!.textContent, '')
     root.querySelector<HTMLElement>('[data-action="run"]')!.click()
@@ -895,7 +920,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     document.body.appendChild(editor)
     try {
       const workflowRow = await waitFor(() => reopened.navigation.querySelector<HTMLElement>(
-        '[data-workflow-id="official-demo"]'), 'reloaded workflows')
+        '[data-workflow-id="loop-test"]'), 'reloaded workflows')
       workflowRow.click()
       assert.ok(editor.querySelector('[data-node-id="repeat-2"]'))
       assert.equal(editor.querySelector('.fx-save-status')!.textContent, '')
@@ -906,8 +931,8 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     root.querySelector<HTMLElement>('[data-node-id="repeat-2"] [data-action="next-step"]')!.click()
     root.querySelector<HTMLElement>('[data-next-type="delay"]')!.click()
     await waitFor(() => !root.querySelector('.fx-save-status')!.textContent, 'fixed loop autosaved')
-    assert.equal(definitions.load(definitions.get('official-demo')!).incompleteReason, undefined)
-    assert.ok(definitions.load(definitions.get('official-demo')!).graph.edges
+    assert.equal(definitions.load(definitions.get('loop-test')!).incompleteReason, undefined)
+    assert.ok(definitions.load(definitions.get('loop-test')!).graph.edges
       .some((edge) => edge.from === 'repeat-2' && edge.fromPort === 'body' && edge.to === 'delay'))
   })
 

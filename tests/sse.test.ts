@@ -1,9 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { makeTempDir, writeSteps } from './helpers.ts'
 import { startExampleHost } from './host-helpers.ts'
 
 test('GET /api/events streams hello + run-event SSE notifications and requires the token', async (t) => {
-  const th = await startExampleHost()
+  const workflowDir = makeTempDir('sse-')
+  writeSteps(workflowDir, 'sse-test', ['delay', { durationMs: 1 }])
+  const th = await startExampleHost({ workflowDir })
   t.after(async () => {
     await th.host.stop()
   })
@@ -43,7 +46,7 @@ test('GET /api/events streams hello + run-event SSE notifications and requires t
 
   const started = await th.url('/api/runs', {
     method: 'POST',
-    body: { definitionId: 'official-demo', input: { name: 'sse' } },
+    body: { definitionId: 'sse-test', input: { name: 'sse' } },
   })
   assert.equal(started.status, 200)
   const { runId } = (await started.json()) as { runId: string }

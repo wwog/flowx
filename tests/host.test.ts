@@ -79,7 +79,7 @@ test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and
   assert.equal(definitions.status, 200)
   assert.deepEqual(
     definitions.json.definitions.map((item: any) => item.id),
-    ['chengdu-weather', 'confirmation', 'official-demo'],
+    ['chengdu-weather', 'confirmation'],
   )
 
   const html = await fetch(`${base}/`, { headers: { authorization: `Bearer ${token}` } })

@@ -59,6 +59,34 @@ export function writeConfirmation(directory: string): void {
   writeSteps(directory, 'confirmation', ['human.confirm', { question: '{{input.question}}' }])
 }
 
+export function writeLoopWorkflow(directory: string): void {
+  writeGraph(directory, {
+    id: 'loop-test',
+    graph: {
+      nodes: [
+        { id: 'manual', type: 'trigger.manual', position: { x: 60, y: 330 } },
+        { id: 'repeat', type: 'flow.loop', config: { count: 3 }, position: { x: 320, y: 320 } },
+        { id: 'hello', type: 'bash', title: '打印轮次', position: { x: 320, y: 40 },
+          config: { command: 'echo "第 {{loop.index}} 轮"' } },
+        { id: 'check', type: 'flow.if', title: '检查循环次数', position: { x: 600, y: 430 },
+          config: { left: '{{repeat.count}}', operator: 'eq', right: 3 } },
+        { id: 'summary', type: 'bash', title: '循环完成', position: { x: 900, y: 350 },
+          config: { command: 'echo "循环完成，共 {{repeat.count}} 轮"' } },
+        { id: 'fallback', type: 'bash', title: '次数异常', position: { x: 900, y: 540 },
+          config: { command: 'exit 1' } },
+      ],
+      edges: [
+        { id: 'edge-manual-repeat', from: 'manual', to: 'repeat' },
+        { id: 'edge-body-hello', from: 'repeat', fromPort: 'body', to: 'hello' },
+        { id: 'edge-hello-repeat', from: 'hello', to: 'repeat' },
+        { id: 'edge-done-check', from: 'repeat', fromPort: 'done', to: 'check' },
+        { id: 'edge-check-true', from: 'check', fromPort: 'true', to: 'summary' },
+        { id: 'edge-check-false', from: 'check', fromPort: 'false', to: 'fallback' },
+      ],
+    },
+  })
+}
+
 export interface CoreHarness {
   kernel: Kernel
   ctx: Kernel['rootContext']

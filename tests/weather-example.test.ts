@@ -60,7 +60,7 @@ test('chengdu-weather uses the system bash node: schedule trigger, curl command,
   assert.ok(record, 'the weather workflow must be registered')
   const definition = harness.definitions.load(record)
   assert.deepEqual(definition.triggers, [
-    { id: 'schedule', type: 'schedule', config: { cron: '* * * * *', timezone: 'Asia/Shanghai' } },
+    { id: 'schedule', type: 'schedule', config: { cron: '*/30 * * * *', timezone: 'Asia/Shanghai' } },
   ])
   // Graph saves can change source quoting and append an inserted node to
   // the nodes array. Verify the actual path and journal execution order.

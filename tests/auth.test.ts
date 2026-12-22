@@ -79,7 +79,7 @@ test('flowx-server: tokenRequired=false without access checks allows requests; a
   const response = await fetch(`${th.base}/api/definitions`)
   assert.equal(response.status, 200)
   const definitions = (await response.json()) as { definitions: Array<{ id: string }> }
-  assert.ok(definitions.definitions.some((item) => item.id === 'official-demo'))
+  assert.ok(definitions.definitions.some((item) => item.id === 'chengdu-weather'))
 })
 
 test('flowx-auth without any password configuration does not add an access check', async (t) => {

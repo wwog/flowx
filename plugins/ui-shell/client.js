@@ -126,7 +126,7 @@ button { cursor: pointer; }
 }
 .fx-nav-brand { font-size: 18px; font-weight: 650; letter-spacing: -.5px; line-height: 24px; }
 .fx-nav-list {
-  display: flex; flex: none; overflow-x: auto; gap: 2px; padding-bottom: 8px;
+  display: flex; flex: none; overflow-x: auto; gap: 2px; padding-bottom: 8px; isolation: isolate;
   border-bottom: 1px solid var(--fx-border);
 }
 .fx-nav-item, .fx-nav-toggle {
@@ -134,11 +134,25 @@ button { cursor: pointer; }
   flex-direction: column; gap: 2px; padding: 6px 3px; border: 0; border-radius: 9px;
   font-size: 11px; font-weight: 500; background: transparent;
 }
+.fx-nav-item { position: relative; }
+.fx-nav-highlight {
+  position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  border-radius: inherit; background: var(--fx-tint); transform-origin: left center;
+}
 .fx-nav-item-icon { display: grid; place-items: center; height: 19px; font-size: 15px; }
 .fx-nav-item-label { white-space: nowrap; }
-.fx-nav-item:is(.active, :hover), .fx-nav-toggle:is(:hover, [aria-expanded="true"]) {
+.fx-nav-item:is(.active, :hover) { color: var(--fx-ink); }
+.fx-nav-item:not(.active):hover { background: var(--fx-hover); }
+.fx-nav-toggle:is(:hover, [aria-expanded="true"]) {
   background: var(--fx-tint); color: var(--fx-ink);
 }
+/* Snapshot just the two content areas so the navigation stays live. */
+:root.fx-page-switch { view-transition-name: none; }
+.fx-page-switch .fx-shell-main { view-transition-name: fx-main; }
+.fx-page-switch .fx-page-sidebar { view-transition-name: fx-sidebar; }
+.fx-page-switch::view-transition { pointer-events: none; }
+.fx-page-switch::view-transition-group(fx-main),
+.fx-page-switch::view-transition-group(fx-sidebar) { animation-duration: 180ms; }
 .fx-page-sidebar { flex: 1; min-height: 0; min-width: 0; overflow: auto; }
 .fx-nav-toggle, .fx-nav-scrim, .fx-page-sidebar:empty { display: none; }
 .fx-side-row, .fx-side-heading {
@@ -982,6 +996,22 @@ export function apply(ctx) {
     nav.append(brand)
 
     const navList = el('nav', 'fx-nav-list')
+    const highlight = el('span', 'fx-nav-highlight')
+    highlight.setAttribute('aria-hidden', 'true')
+    let slide
+    function selectNav(button, animate) {
+      // Read the in-flight position before reparenting so rapid clicks retarget smoothly.
+      const from = animate && highlight.getBoundingClientRect()
+      slide?.cancel()
+      button.append(highlight)
+      if (!from?.width || !highlight.animate) return
+      const to = button.getBoundingClientRect()
+      if (!to.width) return
+      slide = highlight.animate([
+        { transform: `translateX(${from.left - to.left}px) scaleX(${from.width / to.width})` },
+        { transform: 'none' },
+      ], { duration: 230, easing: 'cubic-bezier(.22, 1, .36, 1)' })
+    }
     const toggle = el('button', 'fx-nav-toggle')
     toggle.type = 'button'
     toggle.append(navIcon('M3 5h18v14H3zM10 5v14'))
@@ -1048,7 +1078,10 @@ export function apply(ctx) {
         button.appendChild(el('span', 'fx-nav-item-label', page.label))
         button.classList.toggle('active', page.id === activeView)
         navList.appendChild(button)
-        if (page.id === activeView) button.setAttribute('aria-current', 'page')
+        if (page.id === activeView) {
+          button.setAttribute('aria-current', 'page')
+          selectNav(button, false)
+        }
         button.addEventListener('click', () => navigate(page.id))
       }
     }
@@ -1083,16 +1116,52 @@ export function apply(ctx) {
         )
       }
     }
+    let pageTransition
+    const stopPageTransition = () => {
+      if (!pageTransition) return
+      pageTransition.skipTransition()
+      pageTransition = undefined
+      document.documentElement.classList.remove('fx-page-switch')
+    }
     const navigate = (id) => {
       if (!pages.has(id)) throw new Error(`unknown shell page "${id}"`)
       if (activeView === id) return
+      stopPageTransition()
+      const animate = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
       activeView = id
       for (const button of navList.querySelectorAll('[data-nav]')) {
         button.classList.toggle('active', button.dataset.nav === id)
-        if (button.dataset.nav === id) button.setAttribute('aria-current', 'page')
-        else button.removeAttribute('aria-current')
+        if (button.dataset.nav === id) {
+          button.setAttribute('aria-current', 'page')
+          selectNav(button, animate)
+        } else button.removeAttribute('aria-current')
       }
-      renderMain()
+      const rootClasses = document.documentElement.classList
+      if (!animate || rootClasses.contains('fx-theme-wave')) return renderMain()
+      if (!document.startViewTransition) {
+        renderMain()
+        main.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' })
+        return
+      }
+      rootClasses.add('fx-page-switch')
+      let transition
+      try {
+        transition = document.startViewTransition(() => {
+          // Skipped transitions still invoke their update callback.
+          if (pageTransition === transition) renderMain()
+        })
+      } catch {
+        rootClasses.remove('fx-page-switch')
+        return renderMain()
+      }
+      pageTransition = transition
+      const finish = () => {
+        if (pageTransition !== transition) return
+        pageTransition = undefined
+        rootClasses.remove('fx-page-switch')
+      }
+      transition.ready.catch(() => {})
+      transition.finished.then(finish, finish)
     }
     const registerPage = (meta, view) => {
       if (!meta || typeof meta !== 'object') {
@@ -1142,6 +1211,8 @@ export function apply(ctx) {
     })
     return () => {
       destroyed = true
+      stopPageTransition()
+      slide?.cancel()
       theme.dispose()
       compact?.removeEventListener('change', layoutNav)
       off()

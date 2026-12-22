@@ -59,6 +59,63 @@ function jsonResponse(body: unknown) {
   return { ok: true, status: 200, text: async () => JSON.stringify(body) }
 }
 
+test('navigation moves one highlight, skips stale page updates and respects reduced motion', async t => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const kernel = await boot({
+    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
+  })
+  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restoreDom() })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const main = find('[data-nav="main"]')
+  const plugins = find('[data-nav="plugins"]')
+  main.click()
+  const highlight = find('.fx-nav-highlight')
+  let reduced = false
+  let left = 8
+  const slides: Keyframe[][] = []
+  Object.assign(window, { matchMedia: () => ({ matches: reduced }) })
+  Object.assign(highlight, {
+    getBoundingClientRect: () => new window.DOMRect(left, 0, 56, 50),
+    animate(frames: Keyframe[]) { slides.push(frames); return { cancel() {} } },
+  })
+  main.getBoundingClientRect = () => new window.DOMRect(8, 0, 56, 50)
+  plugins.getBoundingClientRect = () => new window.DOMRect(182, 0, 56, 50)
+  const updates: Array<() => void> = []
+  const finishes: Array<() => void> = []
+  Object.assign(document, {
+    startViewTransition(update: () => void) {
+      updates.push(update)
+      const finished = new Promise<void>(resolve => finishes.push(resolve))
+      return { ready: Promise.resolve(), finished, skipTransition: finishes.at(-1) }
+    },
+  })
+  plugins.click()
+  assert.equal(highlight.parentElement, plugins)
+  assert.equal(slides[0][0].transform, 'translateX(-174px) scaleX(1)')
+  left = 80
+  main.click()
+  main.click()
+  assert.equal(slides[1][0].transform, 'translateX(72px) scaleX(1)')
+  assert.equal(updates.length, 2)
+  updates[1]()
+  const sidebar = find('.fx-nav-children')
+  assert.ok(sidebar)
+  updates[0]()
+  await Promise.resolve()
+  assert.ok(sidebar.isConnected)
+  assert.ok(document.documentElement.classList.contains('fx-page-switch'))
+  finishes[1]()
+  await Promise.resolve()
+  assert.ok(!document.documentElement.classList.contains('fx-page-switch'))
+  reduced = true
+  plugins.click()
+  assert.equal(highlight.parentElement, plugins)
+  assert.equal(slides.length, 2)
+  assert.equal(updates.length, 2)
+  assert.ok(!sidebar.isConnected)
+  main.click()
+})
+
 test('theme waves originate at the icon, honor reduced motion, and cannot undo newer choices', async t => {
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const root = document.documentElement

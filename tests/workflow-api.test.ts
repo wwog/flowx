@@ -4,7 +4,7 @@ import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { startExampleHost } from './host-helpers.ts'
-import { makeTempDir } from './helpers.ts'
+import { makeTempDir, writeConfirmation } from './helpers.ts'
 
 test('cloning uses the current title and a new ID, deleting preserves the revision of a waiting run', async (t) => {
   const workflowDir = makeTempDir('workflow-management-')
@@ -167,8 +167,8 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   assert.deepEqual(weatherTypes, weatherTypes.includes('delay')
     ? ['bash', 'delay', 'trigger.schedule']
     : ['bash', 'trigger.schedule'])
-  assert.deepEqual(weather.triggers, [{ type: 'schedule', id: 'schedule', config: { cron: '* * * * *', timezone: 'Asia/Shanghai' } }])
-  assert.deepEqual(workflowsBody.workflows.map((item) => item.id), ['chengdu-weather', 'official-demo'])
+  assert.deepEqual(weather.triggers, [{ type: 'schedule', id: 'schedule', config: { cron: '*/30 * * * *', timezone: 'Asia/Shanghai' } }])
+  assert.deepEqual(workflowsBody.workflows.map((item) => item.id), ['chengdu-weather'])
   assert.ok(workflowsBody.workflows.every((item) => item.graph.nodes.length > 0))
 
   const nodesResponse = await th.url('/api/nodes')
@@ -351,6 +351,7 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
 test('automatic trigger switches survive host restarts without changing the workflow revision', async (t) => {
   const workflowDir = join(makeTempDir('workflow-switch-'), 'workflows')
   cpSync(join(process.cwd(), 'examples/basic/workflows'), workflowDir, { recursive: true })
+  writeConfirmation(workflowDir)
   const first = await startExampleHost({ workflowDir })
   const path = '/api/workflows/chengdu-weather/triggers'
   const revision = first.host.ctx.definitions.get('chengdu-weather')!.revision
@@ -358,12 +359,12 @@ test('automatic trigger switches survive host restarts without changing the work
     assert.equal((await first.url(path, { method: 'PUT', body: { enabled: 'false' } })).status, 400)
     assert.equal((await first.url('/api/workflows/unknown/triggers', { method: 'PUT', body: { enabled: false } })).status, 404)
     assert.equal((await first.url(path, { method: 'PUT', body: { enabled: false } })).status, 200)
-    assert.equal(first.host.ctx.definitions.triggersEnabled('official-demo'), true)
-    const source = readFileSync(join(workflowDir, 'official-demo.flowx.json'), 'utf8')
-    const rename = (title: string) => first.url('/api/workflows/official-demo/title', { method: 'PUT', body: { title } })
+    assert.equal(first.host.ctx.definitions.triggersEnabled('confirmation'), true)
+    const source = readFileSync(join(workflowDir, 'confirmation.flowx.json'), 'utf8')
+    const rename = (title: string) => first.url('/api/workflows/confirmation/title', { method: 'PUT', body: { title } })
     assert.equal((await rename('   ')).status, 400)
     assert.equal((await rename('新标题')).status, 200)
-    assert.equal(readFileSync(join(workflowDir, 'official-demo.flowx.json'), 'utf8'), source)
+    assert.equal(readFileSync(join(workflowDir, 'confirmation.flowx.json'), 'utf8'), source)
   } finally {
     await first.host.stop()
   }
@@ -372,7 +373,7 @@ test('automatic trigger switches survive host restarts without changing the work
   const { workflow } = await (await restarted.url('/api/workflows/chengdu-weather')).json() as {
     workflow: { triggersEnabled: boolean; revision: string }
   }
-  assert.equal(restarted.host.ctx.definitions.get('official-demo')?.title, '新标题')
+  assert.equal(restarted.host.ctx.definitions.get('confirmation')?.title, '新标题')
   assert.equal(workflow.triggersEnabled, false)
   assert.equal(workflow.revision, revision)
 })

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { FlowxError } from '../packages/sdk/src/index.ts'
 import { apply as applyNodeBash } from '../packages/node-bash/src/index.ts'
 import { apply as applyNodeFlow } from '../packages/node-flow/src/index.ts'
-import { createCoreHarness, makeTempDir } from './helpers.ts'
+import { createCoreHarness, makeTempDir, writeLoopWorkflow } from './helpers.ts'
 
 function installOfficialNodes(harness: ReturnType<typeof createCoreHarness>): void {
   harness.ctx.plugin({
@@ -91,21 +91,14 @@ test('bash node returns stdout/stderr/exitCode as data (non-zero does not throw)
   assert.equal(invalidCwd.code, 'BASH_SPAWN_FAILED')
 })
 
-test('official-demo example runs bash + flow.if + flow.loop end to end', async (t) => {
-  const harness = createCoreHarness(makeTempDir('official-demo-'), {
-    workflowDir: join(process.cwd(), 'examples/basic/workflows'),
-  })
+test('bash + flow.if + flow.loop execute a loop and take the matching branch', async (t) => {
+  const workflowDir = makeTempDir('loop-graph-')
+  writeLoopWorkflow(workflowDir)
+  const harness = createCoreHarness(makeTempDir('loop-data-'), { workflowDir })
   t.after(() => harness.cleanup())
   installOfficialNodes(harness)
 
-  const record = harness.definitions.get('official-demo')
-  assert.ok(record, 'official-demo example must be registered')
-  const definition = harness.definitions.load(record)
-  assert.equal(definition.graph.nodes.filter((node) => node.type === 'flow.loop').length, 1)
-  assert.equal(definition.graph.nodes.filter((node) => node.type === 'flow.if').length, 1)
-  assert.equal(definition.graph.nodes.filter((node) => node.type === 'bash').length, 3)
-
-  const { runId } = await harness.workflows.start('official-demo', {})
+  const { runId } = await harness.workflows.start('loop-test', {})
   await harness.workflows.waitForIdle()
   const view = await harness.workflows.get(runId)
   assert.equal(view?.status, 'completed')
@@ -124,9 +117,9 @@ test('official-demo example runs bash + flow.if + flow.loop end to end', async (
   assert.deepEqual(
     started.slice(0, 3).map((event) => (event.data.input as { command: string }).command),
     [
-      'echo "第 0 轮：你好 flowx"',
-      'echo "第 1 轮：你好 flowx"',
-      'echo "第 2 轮：你好 flowx"',
+      'echo "第 0 轮"',
+      'echo "第 1 轮"',
+      'echo "第 2 轮"',
     ],
   )
   const conditionEvent = started[3]!

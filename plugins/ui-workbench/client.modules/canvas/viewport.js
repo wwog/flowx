@@ -92,7 +92,7 @@ export function followLiveStep(app) {
   applyTransform(app, animate)
 }
 
-export function fitView(app) {
+export function fitView(app, fixedZoom) {
   const { state } = app
   const canvas = canvasEl(app)
   const graph = activeGraph(state)
@@ -121,7 +121,7 @@ export function fitView(app) {
   const bh = Math.max(60, maxY - minY)
   const paddingX = Math.max(36, Math.min(90, width * 0.055))
   const paddingY = Math.max(80, Math.min(150, height * 0.14))
-  const zoom = clamp(Math.min((width - paddingX * 2) / bw, (height - paddingY * 2) / bh), 0.35, 1.1)
+  const zoom = fixedZoom ?? clamp(Math.min((width - paddingX * 2) / bw, (height - paddingY * 2) / bh), 0.35, 1.1)
   state.zoom = zoom
   state.panX = (width - bw * zoom) / 2 - minX * zoom
   state.panY = (height - bh * zoom) / 2 - minY * zoom - 12

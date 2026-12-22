@@ -1,6 +1,7 @@
 import { renderWorkflowTree } from './workflow-tree.js'
 import { clearConnection, drawEdges } from '../canvas/edges.js'
 import { applyTransform, fitView, followLiveStep, revealSelectedNode } from '../canvas/viewport.js'
+import { isLiveRun } from '../model/history.js'
 import { h, setChildren } from '../ui/dom.js'
 import { renderCanvasArea } from './canvas.js'
 import { renderHistoryPage } from './history/page.js'
@@ -40,7 +41,7 @@ export function renderEditor(app) {
     // A newer render or plugin disposal may have replaced this page.
     if (rootEl.firstChild !== page[0]) return
     if (state.fitPending) {
-      fitView(app)
+      fitView(app, state.history.open && isLiveRun(state.history.run) ? 1 : undefined)
       state.fitPending = false
     }
     if (state.history.open) followLiveStep(app)
