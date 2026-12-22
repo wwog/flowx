@@ -27,13 +27,14 @@ test('Apps filters, validates token forms, probes, disconnects and supports opti
     dom.window.close()
     for (const name of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, name)
   })
+  let expired = false
   let connected = true
   let bound = false
   let checked = false
   const icon = { path: 'M0 0h1v1Z', color: '#888' }
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/apps') return Response.json([
-      { id: 'one', name: 'Alpha', category: '项目管理', icon, status: connected ? 'connected' : 'disconnected', label: 'Team', oauth: true },
+      { id: 'one', name: 'Alpha', category: '项目管理', icon, status: expired ? 'expired' : connected ? 'connected' : 'disconnected', label: 'Team', oauth: true },
       { id: 'two', name: 'Beta', category: '其他', icon, status: bound ? 'connected' : 'disconnected', token: {
         fields: [{ name: 'url', type: 'url', label: '服务地址', required: true }], hint: '验证账户',
       }, method: bound ? 'token' : undefined, label: 'Beta account' },
@@ -73,7 +74,17 @@ test('Apps filters, validates token forms, probes, disconnects and supports opti
   assert.match(find('.fx-apps-message').textContent, /已保存/)
   assert.match(find('.fx-apps-row').textContent, /Team/)
   assert.equal(document.querySelectorAll('.fx-apps-group').length, 2)
-  const input = find('input') as HTMLInputElement
+  assert.equal(find('.fx-page-sidebar [data-filter="connected"] .fx-side-count').textContent, '1')
+  find('[data-filter="connected"]').click()
+  assert.equal(document.querySelectorAll('.fx-apps-row').length, 1)
+  assert.match(find('.fx-apps-row').textContent!, /Alpha/)
+  find('[data-filter="disconnected"]').click()
+  assert.match(find('.fx-apps-row').textContent!, /Beta/)
+  find('[data-filter="category:其他"]').click()
+  assert.equal(find('h1').textContent, '其他')
+  assert.equal(document.querySelectorAll('.fx-apps-group').length, 1)
+  find('[data-filter="all"]').click()
+  const input = find('.fx-apps-search input') as HTMLInputElement
   input.value = 'BET'
   input.dispatchEvent(new dom.window.Event('input'))
   assert.equal(document.querySelectorAll('.fx-apps-row').length, 1)
@@ -91,6 +102,7 @@ test('Apps filters, validates token forms, probes, disconnects and supports opti
   find('dialog button[type=submit]').click()
   await flush()
   assert.equal(bound, true)
+  assert.equal(find('[data-filter="connected"] .fx-side-count').textContent, '2')
   assert.equal(document.querySelector('dialog input'), null)
   find('.fx-apps-row button').click()
   find('dialog .fx-apps-wide').click()
@@ -105,10 +117,18 @@ test('Apps filters, validates token forms, probes, disconnects and supports opti
   find('dialog .fx-btn-danger').click()
   await flush()
   assert.equal(connected, false)
+  assert.equal(find('[data-filter="disconnected"] .fx-side-count').textContent, '1')
   find('.fx-apps-row button').click()
   find('dialog .fx-apps-wide').click()
   await flush()
   assert.deepEqual(assigned, ['https://example.org/authorize'])
   find('[data-nav="plugins"]').click()
   assert.equal(document.querySelector('.fx-apps'), null)
+  assert.equal(document.querySelector('.fx-apps-filter'), null)
+  expired = true
+  find('[data-nav="apps"]').click()
+  await flush()
+  find('[data-filter="attention"]').click()
+  assert.equal(document.querySelectorAll('.fx-apps-row').length, 1)
+  assert.match(find('.fx-apps-row').textContent!, /授权已过期/)
 })

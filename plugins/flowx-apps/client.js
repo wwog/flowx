@@ -1,53 +1,45 @@
 export const inject = ['slots', 'shell']
 
 const CSS = `
-.fx-apps {
-  width: 100%; height: 100%; overflow: auto; padding: clamp(24px, 6vw, 72px) clamp(14px, 5vw, 60px);
-  background: radial-gradient(ellipse at 60% 0%, #2228456b, transparent 64%), var(--fx-bg);
-}
-.fx-apps-inner { max-width: 800px; margin: auto; container-type: inline-size; }
-.fx-apps h1 { font-size: 30px; line-height: 1.25; margin: 0; letter-spacing: -.03em; }
-.fx-apps p { color: #9da3b4; margin: 6px 0 0; line-height: 1.65; }
 .fx-apps-search {
-  display: flex; align-items: center; gap: 10px; padding: 0 16px; margin: 28px 0;
-  background: #171921; border: 1px solid #303442; border-radius: 24px; color: #9199ac;
+  display: flex; align-items: center; gap: 10px; padding: 0 13px; margin-top: 24px;
+  background: var(--fx-input); border: 1px solid var(--fx-border); border-radius: 12px; color: var(--fx-muted);
 }
-.fx-apps-search:focus-within { border-color: var(--fx-amber); }
+.fx-apps-search:focus-within { border-color: var(--fx-focus); background: var(--fx-card); }
 .fx-apps-search input {
-  min-width: 0; flex: 1; height: 44px; background: none; border: 0; outline: none; color: var(--fx-ink);
+  min-width: 0; flex: 1; height: 41px; background: none; border: 0; outline: none; color: var(--fx-ink);
 }
-.fx-apps-search input::placeholder { color: #9097a8; }
-.fx-apps h2 { margin: 26px 0 12px; font-size: 16px; font-weight: 600; }
-.fx-apps-group { padding: 0 20px; border: 1px solid #2a2d38; border-radius: 18px; background: #16181f; }
-.fx-apps-row { display: flex; align-items: center; gap: 15px; padding: 21px 0; }
-.fx-apps-row + .fx-apps-row { border-top: 1px solid #2a2d38; }
-.fx-apps-icon { flex: none; width: 44px; height: 44px; color: white; padding: 10px; border-radius: 13px; }
+.fx-apps-group { padding: 0 18px; border: 1px solid var(--fx-border); border-radius: 15px; }
+.fx-apps-group:first-child { margin-top: 22px; }
+.fx-apps-row { display: flex; align-items: center; gap: 14px; padding: 18px 0; }
+.fx-apps-row + .fx-apps-row { border-top: 1px solid var(--fx-border); }
+.fx-apps-icon { flex: none; width: 42px; height: 42px; color: white; padding: 9px; border-radius: 12px; }
 .fx-apps-info { min-width: 0; flex: 1; overflow-wrap: anywhere; }
-.fx-apps-info strong { font-size: 16px; font-weight: 600; }
-.fx-apps-info p { margin: 2px 0 0; }
+.fx-apps-info strong { font-size: 15px; font-weight: 600; }
+.fx-apps-info p { margin: 2px 0 0; font-size: 13px; }
 .fx-apps-state { color: var(--fx-amber); font-size: 12px; margin-top: 4px; }
 .fx-apps-state.connected { color: var(--fx-green); }
-.fx-apps .fx-apps-connect { background: #362b1c; color: #ffc569; border-color: #513e24; }
-.fx-apps .fx-apps-connect:hover { background: #49361c; border-color: #77582b; }
-.fx-apps-message { margin-top: 18px; color: #afc5fc; }
+.fx-apps-message { margin-top: 18px; color: var(--fx-green); }
 .fx-apps-message:empty { display: none; }
-.fx-apps-message.error { color: #ffa5a5; }
+.fx-apps-message.error { color: var(--fx-red); }
+.fx-apps-filter span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-apps-filter[data-filter="attention"] svg { color: var(--fx-amber); }
 .fx-apps dialog {
-  width: min(430px, 92vw); padding: 24px; color: inherit; background: var(--fx-panel-2);
-  border: 1px solid var(--fx-border-strong); border-radius: 18px;
+  width: min(430px, 92vw); padding: 24px; color: inherit; background: var(--fx-card);
+  border: 1px solid var(--fx-border); border-radius: 18px; box-shadow: 0 12px 44px var(--fx-shadow-deep);
 }
-.fx-apps dialog::backdrop { background: #030508a8; }
+.fx-apps dialog::backdrop { background: var(--fx-scrim); }
 .fx-apps dialog h2 { margin-top: 0; }
 .fx-apps dialog label { display: block; margin-top: 14px; }
 .fx-apps dialog label span { color: var(--fx-muted); margin-left: 6px; font-size: 12px; }
 .fx-apps dialog input {
   display: block; width: 100%; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--fx-border-strong);
-  border-radius: 9px; color: var(--fx-ink); background: #101116; outline: none;
+  border-radius: 9px; color: var(--fx-ink); background: var(--fx-input); outline: none;
 }
-.fx-apps dialog input:focus { border-color: var(--fx-amber); }
-.fx-apps dialog a { display: inline-block; margin-top: 10px; color: #95b7ff; text-underline-offset: 3px; }
+.fx-apps dialog input:focus { border-color: var(--fx-focus); }
+.fx-apps dialog a { display: inline-block; margin-top: 10px; color: var(--fx-blue); text-underline-offset: 3px; }
 .fx-apps dialog p { overflow-wrap: anywhere; }
-.fx-apps dialog .fx-apps-feedback { color: #ffc569; }
+.fx-apps dialog .fx-apps-feedback { color: var(--fx-amber); }
 .fx-apps dialog .fx-apps-feedback:empty { display: none; }
 .fx-apps dialog .fx-btn-danger { margin-right: auto; }
 .fx-apps dialog .fx-btn { justify-content: center; }
@@ -81,9 +73,11 @@ function icon({ path, color }) {
   const mark = document.createElementNS(svg.namespaceURI, 'path')
   svg.setAttribute('viewBox', '0 0 24 24')
   svg.setAttribute('aria-hidden', 'true')
-  svg.setAttribute('class', 'fx-apps-icon')
-  svg.style.backgroundColor = color
-  mark.setAttribute('fill', 'currentColor')
+  if (color) {
+    svg.setAttribute('class', 'fx-apps-icon')
+    svg.style.backgroundColor = color
+    mark.setAttribute('fill', 'currentColor')
+  }
   mark.setAttribute('d', path)
   svg.append(mark)
   return svg
@@ -96,9 +90,9 @@ const results = new Map([
   ['invalid', '授权请求已失效，请在当前浏览器重新连接。'],
 ])
 
-function page() {
-  const root = el('section', 'fx-apps')
-  const inner = el('div', 'fx-apps-inner')
+function page({ sidebar, closeSidebar }) {
+  const root = el('section', 'fx-apps fx-settings')
+  const inner = el('div', 'fx-settings-inner')
   const search = el('label', 'fx-apps-search')
   search.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>'
   const input = el('input')
@@ -111,10 +105,12 @@ function page() {
   const list = el('div', '', '正在加载应用…')
   const dialog = el('dialog')
   dialog.setAttribute('aria-labelledby', 'fx-apps-dialog-title')
-  inner.append(el('h1', '', 'Apps'), el('p', '', '管理本机保存的应用连接。'),
+  const title = el('h1', '', '全部应用')
+  inner.append(title, el('p', '', '管理保存在本机的应用连接。'),
     search, message, list, dialog)
   root.append(el('style', '', CSS), inner)
   let apps = []
+  input.disabled = true
   let disposed = false
   let busy = false
   let expiryTimer
@@ -142,7 +138,7 @@ function page() {
         form.append(button('重新检测', 'fx-apps-wide', () => change(app, 'probe')))
       }
       actions.append(button('断开连接', 'fx-btn-danger', () => showDialog(app, 'disconnect')),
-        button('关闭', '', close), button('重新绑定', 'fx-apps-connect', () => showDialog(app, 'bind')))
+        button('关闭', '', close), button('重新绑定', 'fx-apps-connect fx-btn-primary', () => showDialog(app, 'bind')))
     } else {
       actions.append(button('取消', '', close))
       if (app.token) {
@@ -169,7 +165,7 @@ function page() {
           form.append(link)
         }
         form.append(el('p', '', '验证通过后，凭据将加密保存在本机。'))
-        const submit = button('验证并绑定', 'fx-apps-connect')
+        const submit = button('验证并绑定', 'fx-apps-connect fx-btn-primary')
         submit.type = 'submit'
         actions.append(submit)
         form.onsubmit = event => {
@@ -192,33 +188,101 @@ function page() {
   dialog.oncancel = event => { if (busy) event.preventDefault() }
   dialog.onclose = () => { if (!dialog.open) dialog.replaceChildren() }
 
+  // Counts describe the whole catalog. Search narrows the current view.
+  let filter = 'all'
+  const paths = {
+    all: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+    connected: 'M9 15l6-6m-5 0 4-4a4 4 0 1 1 6 6l-4 4m-2 0-4 4a4 4 0 1 1-6-6l4-4',
+    disconnected: 'M4 4l16 16M12 6l2-2a4 4 0 1 1 6 6l-2 2M6 12l-2 2a4 4 0 1 0 6 6l2-2',
+    attention: 'M12 8v5m0 3v.1M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
+    category: 'M3 8V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  }
+  function renderFilters() {
+    const categories = new Map()
+    const counts = { all: apps.length, connected: 0, disconnected: 0, attention: 0 }
+    for (const app of apps) {
+      counts[statusOf(app)]++
+      categories.set(app.category, (categories.get(app.category) || 0) + 1)
+    }
+    if ((filter === 'attention' && !counts.attention) ||
+        (filter.startsWith('category:') && !categories.has(filter.slice(9)))) filter = 'all'
+    function option(key, label, count, path = paths[key]) {
+      const row = el('button', 'fx-side-row fx-apps-filter')
+      row.onclick = () => {
+        filter = key
+        input.value = ''
+        render()
+        closeSidebar()
+        root.scrollTop = 0
+      }
+      row.dataset.filter = key
+      const glyph = icon({ path })
+      glyph.setAttribute('width', '17')
+      glyph.setAttribute('height', '17')
+      glyph.setAttribute('fill', 'none')
+      glyph.setAttribute('stroke', 'currentColor')
+      glyph.setAttribute('stroke-width', '1.7')
+      glyph.setAttribute('stroke-linejoin', 'round')
+      glyph.setAttribute('stroke-linecap', 'round')
+      row.append(glyph, el('span', '', label), el('span', 'fx-side-count', String(count)))
+      if (filter === key) {
+        row.setAttribute('aria-current', 'page')
+        title.textContent = label
+      }
+      return row
+    }
+    const focused = sidebar.contains(document.activeElement)
+    sidebar.replaceChildren(option('all', '全部应用', counts.all),
+      option('connected', '已连接', counts.connected),
+      option('disconnected', '未连接', counts.disconnected))
+    if (counts.attention) sidebar.append(option('attention', '需要处理', counts.attention))
+    if (categories.size) sidebar.append(el('div', 'fx-side-heading', '应用分类'))
+    for (const [name, count] of categories) sidebar.append(option('category:' + name, name, count, paths.category))
+    if (focused) sidebar.querySelector('[aria-current]')?.focus({ preventScroll: true })
+  }
+
+  function statusOf(app) {
+    return ['disconnected', 'connected'].includes(app.status) ? app.status : 'attention'
+  }
+
   function render() {
+    renderFilters()
+    renderList()
+  }
+
+  function renderList() {
     const groups = new Map()
     list.replaceChildren()
+    const query = input.value.trim().toLowerCase()
     for (const app of apps) {
-      if (![app.name, app.description, app.category].join(' ').toLowerCase().includes(input.value.trim().toLowerCase())) continue
+      if (filter !== 'all' && filter !== statusOf(app) && filter !== 'category:' + app.category) continue
+      if (![app.name, app.description, app.category, app.label].join(' ').toLowerCase().includes(query)) continue
       if (!groups.has(app.category)) {
         const group = el('div', 'fx-apps-group')
-        list.append(el('h2', '', app.category), group)
+        if (!filter.startsWith('category:')) list.append(el('h2', '', app.category))
+        list.append(group)
         groups.set(app.category, group)
       }
       const row = el('div', 'fx-apps-row')
       const info = el('div', 'fx-apps-info')
       info.append(el('strong', '', app.name), el('p', '', app.description))
       const status = {
-        connected: '已连接 · ' + app.label, expired: '授权已过期，请重新授权',
+        connected: app.label ? '已连接 · ' + app.label : '已连接', expired: '授权已过期，请重新授权',
         unverified: '上次检测失败，请重新检测或绑定', error: '无法读取或刷新凭据，请重新绑定',
       }[app.status]
       if (status) info.append(el('div', 'fx-apps-state ' + app.status, status))
       const fresh = app.status === 'disconnected'
-      const action = button(fresh ? '＋ 连接' : '管理', fresh ? 'fx-apps-connect' : '',
+      const action = button(fresh ? '＋ 连接' : '管理', fresh ? 'fx-apps-connect fx-btn-primary' : '',
         () => showDialog(app, fresh ? 'bind' : 'manage'))
       action.disabled = busy
       action.setAttribute('aria-label', action.textContent + ' ' + app.name)
       row.append(icon(app.icon), info, action)
       groups.get(app.category).append(row)
     }
-    if (!groups.size) list.append(el('div', 'fx-empty', apps.length ? '没有匹配的应用' : '暂未安装连接插件'))
+    if (!groups.size) {
+      const empty = input.value.trim() ? '没有匹配的应用' : filter === 'connected' ? '还没有已连接的应用' : '所有应用都已添加'
+      list.append(el('div', 'fx-empty', apps.length ? empty : '暂未安装连接插件'))
+    }
   }
 
   async function load() {
@@ -228,10 +292,14 @@ function page() {
       if (!response.ok) throw new Error()
       apps = await response.json()
       if (disposed) return
+      input.disabled = false
       render()
       const next = Math.min(...apps.filter(a => a.status === 'connected' && a.expiresAt).map(a => a.expiresAt))
       if (Number.isFinite(next)) expiryTimer = setTimeout(load, Math.min(2147483647, Math.max(1000, next - Date.now())))
     } catch {
+      if (disposed) return
+      sidebar.replaceChildren()
+      input.disabled = true
       list.replaceChildren(el('p', '', '无法加载应用。'), button('重试', '', load))
     }
   }
@@ -278,7 +346,7 @@ function page() {
     notice(results.get(result), result === 'invalid' || result === 'failed')
     window.history.replaceState(null, '', window.location.pathname)
   }
-  input.oninput = render
+  input.oninput = renderList
   function onReturn(event) {
     if (event.persisted) {
       busy = false
@@ -296,6 +364,9 @@ function page() {
 }
 
 export function apply(ctx) {
-  ctx.shell.registerPage({ id: 'apps', label: 'Apps', icon: '▦', order: 5 }, page)
+  ctx.shell.registerPage({
+    id: 'apps', label: 'Apps', order: 5, sidebar: true,
+    iconPath: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  }, page)
   if (window.location.hash.startsWith('#apps/')) ctx.shell.navigate('apps')
 }

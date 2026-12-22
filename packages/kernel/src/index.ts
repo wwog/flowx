@@ -270,6 +270,17 @@ export class Kernel {
     return [...this.services.keys()]
   }
 
+  /** Metadata only. Do not expose plugin configuration or live service values. */
+  pluginServices() {
+    const services = [...this.services.values()]
+    return [...this.fibers].map(fiber => ({
+      name: fiber.name,
+      state: fiber.state,
+      requires: [...fiber.inject],
+      provides: services.filter(service => service.fiber === fiber).map(service => service.name),
+    }))
+  }
+
   provide<T>(fiber: Fiber, name: string, value: T): void {
     if (this.services.has(name)) {
       throw new Error(`service "${name}" is already provided`)

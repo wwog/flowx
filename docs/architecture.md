@@ -16,7 +16,7 @@
 - **R1 可插拔平台，无内置业务能力。** 内核只提供插件机制；节点、触发器、存储、HTTP 入口、前端视图都由插件提供。**内核不含任何节点类型**；系统内置节点（`bash`、`flow.if`、`flow.loop`、`flow.foreach`、`delay`、`human.confirm`、`workflow.call`）由随发行版提供的独立插件文件夹（`plugins/flowx-node-*` / `plugins/flowx-workflow-call`）注册，并标记 `builtin: true`；它们和第三方节点走同一注册入口。没有任何节点插件时，系统照常启动，只是 `ctx.call('x')` 会明确报未知节点。发行版不包含示例节点插件，也不包含 HTTP / 日志节点。
 - **R2 在画布上定义工作流。** 每个工作流对应一个 `*.flowx.json` 文件，保存固定结构的节点和连线。支持条件分支、按次数循环、数组迭代、汇合和回边。执行器按一个游标逐步推进，有执行步数上限。模板只读取输入、节点输出和循环数据。复杂逻辑交给节点插件。
 - **R3 持久执行与人工确认。** 流程可以停在“等人工确认”，进程重启后仍然在等；外部提交确认后从停下的地方继续。崩溃可恢复；有取消与人工重试；能记录每一步的输入输出和错误。运行历史直接读同一份 journal，并复用画布视图回放一次 run（默认全览，可按步骤播放）。
-- **R4 可插拔前端，不做 SSR，视图插件可热重载。** 宿主只发 HTML 壳和启动清单；浏览器加载客户端插件。界面的每一块都来自 view plugin，第一方深色节点画布工作台（ui-workbench）也是插件；视图通过 slot 注册，视图插件可用 `ctx.shell.registerPage` 往左侧导航注册页面。仅含 `client` 入口的视图插件在文件变化或热安装时无需重启即可替换；含 host 入口的插件会明确提示需要重启 flowx 生效。客户端插件可使用宿主共享的 React 运行时（也可自己打包框架）。左侧导航切换工作流、插件与视图插件页面，插件页面可查看系统 / 外部 / 数据目录插件并从本地文件夹或 Git 仓库安装插件到数据目录。
+- **R4 可插拔前端，不做 SSR，视图插件可热重载。** 宿主只发 HTML 壳和启动清单；浏览器加载客户端插件。界面的每一块都来自 view plugin，第一方节点画布工作台（ui-workbench）也是插件；视图通过 slot 注册，视图插件可用 `ctx.shell.registerPage` 往左侧导航注册页面。仅含 `client` 入口的视图插件在文件变化或热安装时无需重启即可替换；含 host 入口的插件会明确提示需要重启 flowx 生效。客户端插件可使用宿主共享的 React 运行时（也可自己打包框架）。左侧导航切换工作流、插件与视图插件页面，插件页面可查看系统 / 外部 / 数据目录插件并从本地文件夹或 Git 仓库安装插件到数据目录。
 - **R5 部署不改变架构。** 一个 host 进程 + 一个数据目录就是一套完整部署。放在本机可以套 Tauri 壳作为桌面应用，放在服务器就是通过浏览器访问的网页。两种都是同一个 host、同一套宿主插件、同一份客户端产物；没有单独的服务器版代码，也没有多实例同步。
 - **R6 自写内核，整体一个 monorepo。** 学 DSH / Cordis 的 Context、Service、inject、effect/fiber、事件与客户端插件视图等思想，但**不用它们的代码，也不是 DSH bundle**；不采用 DSH 的 profile、preset、client-modules 或其它产品层协议，不做 agent loop / tool / session 那套通用能力。内核、SDK、运行时、客户端内核和首方插件都在同一个 monorepo 中，内核自己写。
 
@@ -111,7 +111,7 @@ flowx/
     apps/               应用注册、令牌验证、OAuth 回调和连接存储
     app-tapd/           TAPD 用户态连接
     app-jira/           Jira 连接
-    agent/              Agent 提供者注册、项目关联、聊天和 SSE
+    agent/              Agent 提供者注册、项目关联、聊天、指令、只读摘要和 SSE
     agent-codex/        Codex app-server 的 stdio 适配器
     schedule-trigger/   trigger.schedule 定时调度（flowx-schedule 实现）
     workflow-call/      workflow.call 子流程节点实现
@@ -193,7 +193,7 @@ my-plugin/
 | `ctx.blobs`（可选） | 大 payload 的外部存储引用 | 数据目录 |
 | `ctx.triggers`（可选） | 触发器描述、配置的注册表；简单 trigger 也可直接 inject `workflows` | `flowx-triggers` |
 | 客户端 `ctx.slots` | 视图注册到 UI 扩展位 | client-kernel |
-| 客户端 `ctx.shell` | UI shell 导航与页面注册：`activeView()`、`navigate(id)`、`registerPage({ id, label, icon, order }, view)` | `ui-shell` |
+| 客户端 `ctx.shell` | UI shell 导航与页面注册：`activeView()`、`navigate(id)`、`registerPage({ id, label, icon, order, sidebar }, view)` | `ui-shell` |
 
 原则：seam 只给“需要可替换或需要多方扩展”的边界；节点插件可以直接 inject 自己的依赖（如 `im`、`http`），不必把一切抽象成服务。不是每个 seam 都需要第二个实现。
 
@@ -206,7 +206,7 @@ my-plugin/
 
 #### Apps 应用连接
 
-`flowx-apps` 是独立的 host + client 插件。host 注入 `server`，提供 `ctx.apps` 和应用 API。浏览器入口通过 `shell.registerPage` 添加 Apps 导航，按 `GET /api/apps` 返回的元数据分组和搜索。应用名、图标、权限范围和服务商协议归各连接插件所有。
+`flowx-apps` 是独立的 host + client 插件。host 注入 `server`，提供 `ctx.apps` 和应用 API。浏览器入口通过 `shell.registerPage` 添加 Apps 导航，左栏使用 `GET /api/apps` 元数据按已连接、未连接、需要处理和分类显示数量，右侧搜索当前范围内的应用。过期、未通过检测或读取失败的连接归入需要处理。应用名、图标、权限范围和服务商协议归各连接插件所有。
 
 新增连接插件只需提供标准插件文件夹，声明 `inject = ['apps']`，在 `apply` 中调用 `ctx.apps.register(connector)`。按 [Connector 接口](../packages/apps/src/index.ts) 提供唯一 ID、展示信息以及 `token` 和 `oauth` 中至少一种连接方式。注册跟随调用方 fiber，卸载时移除列表项，保留已有绑定。两个首方实现见 [TAPD](../packages/app-tapd/src/index.ts) 和 [Jira](../packages/app-jira/src/index.ts)。
 
@@ -220,15 +220,30 @@ my-plugin/
 
 #### Agent 聊天与项目绑定
 
-[`flowx-agent`](../packages/agent/src/index.ts) 注入 `server`，提供 `ctx.agents` 和受 host 鉴权保护的 `/api/agent` 路由。写请求还需 `X-Flowx-Agent: 1`。页面通过 `shell.registerPage` 注册，使用共享 React 渲染。页面可声明 `iconPath` 指定导航图标的 SVG 路径，声明 `sidebar: true` 时视图会收到 `{ sidebar }` 容器，离开该页时移除。Agent 将项目和最近聊天挂到这个容器，暂时隐藏工作流树并保留其展开状态，窄屏使用抽屉。
+[`flowx-agent`](../packages/agent/src/index.ts) 注入 `server`，提供 `ctx.agents` 和受 host 鉴权保护的 `/api/agent` 路由。写请求还需 `X-Flowx-Agent: 1`。页面通过 `shell.registerPage` 注册，使用共享 React 渲染。页面可声明 `iconPath` 指定导航图标的 SVG 路径，声明 `sidebar: true` 时视图会收到 `{ sidebar, closeSidebar }`。Agent 将项目和最近聊天挂到此容器，离开时卸载。
 
 聊天提供者是独立的 host 插件。声明 `inject = ['agents']`，在 `apply` 中调用 `ctx.agents.register(provider)`。实现 [AgentProvider](../packages/agent/src/provider.ts) 的模式列表、`models()` 和 `run(input, sink)`。适配器负责自身协议、进程、模型选项和权限策略，通过 `sink.session` 记录续聊标识，`sink.item` 按 ID 更新消息或工具详情，`sink.ask` 等待确认，监听 `sink.signal` 响应取消。注册随提供者的 fiber 撤销。聊天不注册工作流节点，也不参与工作流重放。
 
-[`flowx-agent-codex`](../packages/agent-codex/src/index.ts) 按需启动 `codex app-server --stdio`，用逐行 JSON-RPC 完成 `initialize` 和 `initialized`。进入页面后通过 `account/read` 和 `model/list` 检查登录与模型。每轮使用独立进程，通过 `thread/start` 或 `thread/resume` 建立上下文，检查返回的目录、模型、权限和审批策略，再发 `turn/start`。浏览器只提交已登记的项目和 flowx 聊天 ID。原生线程 ID 由 host 保存。默认使用工作区写入、按需审批和用户审核，可切换为只读或 Codex 自动审核。适配器把命令、文件变更、权限请求和提问转换成页面交互，未知反向请求返回不支持。停止操作核对本轮 ID 后发送 `turn/interrupt`。轮次结束、连接断开或插件卸载时回收子进程。
+[`flowx-agent-codex`](../packages/agent-codex/src/index.ts) 按需启动 `codex app-server --stdio`，用逐行 JSON-RPC 完成 `initialize` 和 `initialized`。进入页面后通过 `account/read` 和 `model/list` 检查登录与模型。每轮使用独立进程，通过 `thread/start` 或 `thread/resume` 建立上下文，检查返回的目录、模型、权限和审批策略，再发 `turn/start`。浏览器只提交已登记的项目和 flowx 聊天 ID。原生线程 ID 由 host 保存。默认使用工作区写入、按需审批和用户审核，可切换为只读或 Codex 自动审核。页面确认「完全访问」后，适配器使用 `danger-full-access` 与 `never`，并核对返回的权限和审批策略。权限模式、模型和推理强度随消息保存在当前对话中。模型面板按 `model/list` 返回的可用档位解释滑杆位置。连续位置只在拖动时保留，发送给适配器的 `effort` 始终取模型支持的档位。适配器把命令、文件变更、权限请求和提问转换成页面交互，未知反向请求返回不支持。停止操作核对本轮 ID 后发送 `turn/interrupt`。轮次结束、连接断开或插件卸载时回收子进程。
 
 项目、会话、轮次分别存入同一数据目录的 `agent_projects`、`agent_chats`、`agent_turns` 表。项目用规范化目录去重，会话固定所属项目、提供者 ID 和注册插件名。每个会话只允许一个在途轮次，按消息 ID 合并增量后落库。浏览器通过 `GET /api/agent/events` 接收 `turn` 和 `refresh`，重连时重新读元数据和对话快照。每个审批请求只接受一次回复。重启后将遗留的运行轮次标记为已中断，等待用户主动续聊。归档保留历史，移除目录只隐藏该项目。
 
 Apps 是可选依赖。连接插件可以实现 [ProjectConnector](../packages/apps/src/index.ts) 的项目枚举、验证和单项读取。Agent 按需调用 `ctx.apps.projects`、`project`、`issue`，由 Apps 获取有效连接并校验异步读取期间连接仍然有效。每个本地项目按来源保存站点、项目键和名称。Jira 目的站点取自原授权，TAPD 用户态限制在授权的工作区。工作项须匹配请求的项目和编号。模型输入包含项目来源和键，引用的工作项先插入可编辑草稿。Apps 凭据不写入聊天表或传给适配器。
+
+##### 按需提供插件指引和运行摘要
+
+[`flowx-agent` 的上下文模块](../packages/agent/src/context.ts) 在调用提供者之前解析消息开头的完整指令。浏览器从 `GET /api/agent` 的 `commands` 获取名称和提示。`/创建插件` 只给本轮附上插件清单、接口、生命周期和验证指引，沿用所选项目和审批模式。flowx 聊天表的用户消息保留原始指令。提供者自己的线程可能保留展开后的内容。
+
+运行摘要由 [flowx 运行时 MCP 服务](../packages/agent/src/mcp.ts) 按需提供。适配器通过 `supportsMcp: true` 声明支持 Streamable HTTP。只要有可用的查询工具，host 就会在当前轮次启动仅监听 `127.0.0.1` 临时端口的服务，通过 `Prompt.mcp` 提供名称、URL、认证头和展示名。每轮使用独立的随机凭据，校验 Host 并拒绝浏览器跨域请求。取消、结束、适配器报错和插件卸载都会关闭监听及连接。服务不使用 flowx API 的访问令牌。
+
+Codex 适配器在 `thread/start` 和 `thread/resume` 的 `config` 中传入 `mcp_servers.flowx_runtime`，不写入用户配置。模型可以通过 MCP 的 `tools/list` 发现工具并按需发起 `tools/call`。浏览器通过工具活动看到查询名称。其他提供者也可复用这个 MCP 接口。当前首方适配器为 Codex，ACP 尚未接入。
+
+| 只读 MCP 工具 | 数据来源与范围 |
+| --- | --- |
+| `flowx_workflows` | `definitions.catalog` 对当前版本计数。默认只返回总数，传入 `query` 可按 ID 或展示标题搜索。`limit` 控制附带的 ID、标题和自动触发开关，最多 5 条。 |
+| `flowx_run_history` | `runStore.recentRuns` 使用 SQLite 启动时间和工作流索引，可按 `definitionId` 过滤，按创建时间倒序取最近 1 到 50 次，默认 20 次。单 driver 和终态不可变保证可用每次执行的末事件类型判断状态。host 计算状态分布、时间窗口和成功平均耗时，只附上最近 3 条的工作流 ID、状态和时间。 |
+
+两项服务都可选。缺少对应接口时省略该工具。查询覆盖当前 host，每轮最多尝试 4 次，单次摘要最多 4 KiB，累计最多 8 KiB。查询路径不调用全量列表，不读取完整 journal 或还原 blob。未查询时不向模型提供运行数据。MCP 限额不改变提供者已有的工作区权限。
 
 ### 3.5 节点契约
 
@@ -445,8 +460,8 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 2. `GET /` 返回**固定 HTML 壳**（挂载点 + script 标签 + import map + `window.__FLOWX_BOOT__ = {...清单...}`），不渲染任何业务内容——没有 SSR，也没有 hydration。import map 把 `react` / `react-dom` / `react-dom/client` / JSX runtime 映射到 `/flowx/vendor/react.js`（同一份 React 实例）。
 3. 浏览器（或 Tauri 的 WebView，加载同一地址）加载 client kernel（插件加载、service/inject、effect、slots、事件、按 revision 热重载），再加载清单里的客户端插件 module，随后订阅 `/flowx/client-events`。
 4. 各客户端插件 `apply(clientCtx)`：向 slots 注册视图；需要数据时 fetch host 的 JSON API（runtime 等 host 插件提供 run 快照、waits、resume 等接口）。`ctx.slots.register(slot, view)` 是 effect：注册归属当前插件 fiber，卸载时撤销；slot 名和 props 契约由定义它的 UI shell 拥有，注册不存在的 slot 会报错。视图函数可返回 DOM Node、字符串、数组或 `{ node, dispose }`，切换页面或插件卸载时会调用 `dispose`（React root 用它在卸载时 `unmount()`）。第一方 `ui-workbench` 是深色节点画布编辑器：从 `GET /api/workflows` 读 `graph`，从 `GET /api/nodes` 读节点/触发器元数据（含 `builtin`、`plugin` 来源，`description`、`help`）和配置 schema；节点面板、节点卡片、属性面板都显示 `[built-in]`/`[plugin]` 与插件名；节点卡片按输出端口渲染（普通节点一个，`flow.if` 是/否，`flow.loop` / `flow.foreach` 循环体/完成），支持拖动节点和合并连线。所有交互遵守[画板连线规则](canvas-connections.md)。空闲出口旁常显「＋」。悬停连线或其出口时，「＋」显示在曲线中点，随节点位置和画板变换同步更新。点击「＋」和从出口拖到空白处松手共用步骤选择器。空闲出口追加步骤，已连接出口插入步骤并接回原下游，取消不改草稿。插入条件时两路均接回原下游，循环和迭代通过完成出口接回，循环体仍需配置。多个触发器的共同首步骤保持一致。节点列表和设置面板按需打开，关闭后画板恢复全宽。每个出口至多一条线，同一入口可以汇入多条线。编辑时独立节点也可主动连线，连线只能从输出端口拖向其他节点的输入端口。拖动开始时点亮所有可用入口，在 18 px 屏幕距离内吸附到入口圆心，松手时重新检测端口。改接只替换同一出口的目标，取消时保留原线，双击线段删除。编辑态预览和成线按输出端口使用同色，悬停或选中线段只高亮端口。未连接端口显示黄色，连接后两端缩小，悬停时放大并保持空心。卡片按节点或触发器 schema 的 required 列表即时提示缺失字段；右侧属性面板只放标题和字段表单，长说明统一收进标题旁的 `?` 弹出层（触发器、内建节点、第三方节点同一套样式与交互）；未知/对象/数组和并集字段既接受 JSON 也接受整串 `{{node.path}}` 模板（`flow.loop.count` 因此既能填数字也能填变量）；保存时 `PUT /api/workflows/:id/graph`（服务端校验并写入画布文件、登记版本、重排定时器），执行历史面板通过 `POST /api/runs`、`GET /api/runs` 和 SSE 刷新，手动运行跳过触发器。实时运行和执行历史复用同一画布，通过 `GET /api/runs/:runId` 取 `{ run, events, workflow }`，其中 `workflow` 按 run 固定 revision 取快照；按 `step/*` 事件（含可选的 `graph.nodeId` / `graph.loops`）还原节点状态、实际输入输出、循环轮次和上一步上下文。打开已结束的记录时默认显示全览，底部播放条按 journal 顺序播放 / 暂停 / 上一步 / 下一步 / 调速；回放或选中步骤时，用图拓扑、目标步骤的循环帧和已记录的 `flow.if` 结果重建相邻步骤实际经过的边（例如循环体 `hello → repeat → hello`），叠加流动虚线、高亮路径和移动光点；若缺少画布快照或节点定位信息，时间线仍展示步骤详情，不猜测画布映射。
-5. UI shell（首方 view plugin）定义布局、左侧导航与 slots（`main` 工作流页、`plugins` 插件页，其它 slot 可按需扩展），其它 view plugin 把视图放进 slot；`ui-shell` 提供 `shell` 客户端服务（`activeView()`、`navigate(id)`、`registerPage({ id, label, icon, order }, view)`）。`registerPage` 为调用方插件定义并注册一个归它所有的 `page:<id>` slot、添加导航项；插件卸载时一起移除（调用方需 `inject: ['slots', 'shell']`）。`ui-plugins` 注入 `shell` 后再注册 `plugins` slot，避免依赖插件加载顺序。`ui-plugins` 从 `GET /api/plugins` 展示系统 / 外部 / 数据目录插件和状态（运行中 / 待重启 / 未启用，以及「热重载」或「需重启」），通过 `POST /api/plugins/install/local`（目录选择上传或 host 路径）和 `POST /api/plugins/install/git` 安装；仅含 client 入口且启用的插件会立即热加载，其余显示 `<dataDir>/plugins` 位置与待重启提示。没有 view plugin → 空壳；没有任何视图写死在宿主里。
-6. `ui-shell` 把左侧可折叠的子导航容器作为 `main` 视图的 `navigation` 属性传入。`ui-workbench` 在这里列出画布工作流。点击「添加工作流」直接保存并打开带默认名称的工作流，自动选中顶栏名称。切换或新建工作流会立即提交待保存的画布改动，无需确认。顶栏支持就地改名，回车或失焦提交，Esc 取消。编辑页右上角提供执行历史、自动触发开关和手动运行。工作流 API 返回当前开关状态 `triggersEnabled` 和 `hasExternalTrigger`，后者根据触发器注册表中指向该工作流的 start 入口判定。存在非手动触发器或上述外部入口时显示开关。执行历史弹层列出运行记录，显示最新一次的日志和人工操作，点击记录进入回放。底部工具栏提供缩放、适应画布和添加节点。拖动空白处平移画板，拖动卡片移动节点。
+5. UI shell（首方 view plugin）定义布局、左侧导航与 slots（`main` 工作流页、`plugins` 插件页，其它 slot 可按需扩展），其它 view plugin 把视图放进 slot；`ui-shell` 提供 `shell` 客户端服务（`activeView()`、`navigate(id)`、`registerPage({ id, label, icon, order, sidebar }, view)`）。`registerPage` 为调用方插件定义并注册一个归它所有的 `page:<id>` slot、添加导航项；插件卸载时一起移除（调用方需 `inject: ['slots', 'shell']`）。`ui-plugins` 注入 `shell` 后再注册 `plugins` slot，避免依赖插件加载顺序。`ui-plugins` 从 `GET /api/plugins` 展示系统 / 外部 / 数据目录插件和状态（运行中 / 待重启 / 未启用，以及「热重载」或「需重启」），通过 `POST /api/plugins/install/local`（目录选择上传或 host 路径）和 `POST /api/plugins/install/git` 安装；仅含 client 入口且启用的插件会立即热加载，其余显示 `<dataDir>/plugins` 位置与待重启提示。没有 view plugin → 空壳；没有任何视图写死在宿主里。
+6. `ui-shell` 把导航下方的工作流列表容器作为 `main` 视图的 `navigation` 属性传入。`ui-workbench` 在这里列出画布工作流。点击「添加工作流」直接保存并打开带默认名称的工作流，自动选中顶栏名称。切换或新建工作流会立即提交待保存的画布改动，无需确认。顶栏支持就地改名，回车或失焦提交，Esc 取消。编辑页右上角提供执行历史、自动触发开关和手动运行。工作流 API 返回当前开关状态 `triggersEnabled` 和 `hasExternalTrigger`，后者根据触发器注册表中指向该工作流的 start 入口判定。存在非手动触发器或上述外部入口时显示开关。执行历史弹层列出运行记录，显示最新一次的日志和人工操作，点击记录进入回放。底部工具栏提供缩放、适应画布和添加节点。拖动空白处平移画板，拖动卡片移动节点。
 7. `PUT /api/workflows/:id/title` 接受非空 `title`，在 SQLite 的 `workflow_titles` 按工作流 ID 保存显示名称。当前定义查询优先显示该名称，指定 revision 的查询保留历史标题。改名不会改写画布文件或重排定时器。下一次保存画布时，文件写入新名称并清除覆盖记录。
 8. `GET /api/runs?definitionId=<id>&overview=1` 一次读取运行列表，返回当前工作流的 `runs` 以及所有工作流的 `overview`。每项包含 `id`、`triggersEnabled`、`status` 和 `nextRunAt`。同一工作流有多个在途运行时，运行中优先于等待中，无在途运行时状态为 null。可选的 `flowx-schedule` 服务通过 Croner 的 `nextRun()` 取得各定时器的计划时间，排除在途的定时器后取最早时间。关闭自动触发或没有可用时间时返回 null。工作台通过 SSE 事件和两秒轮询同步列表，局部更新状态行，时间按浏览器本地时区展示。
 
@@ -454,9 +469,19 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 7. 客户端插件只管展示和把用户操作转成 host API 调用；权限和数据都在 host 的 HTTP 层。没有第二套桌面客户端代码。
 8. 客户端热重载：`flowx-client-modules` 把每个 `client` 入口及其子模块的内容 hash 作为 revision，轮询到变化或热安装 `upsert` 时通过 SSE `modules` 推送完整清单。client kernel 比较 revision，只卸载并重新 import/apply 变化的插件及依赖它的插件（它 `inject` 的服务由 affected 插件提供，或它的视图注册在 affected 插件定义的 slot 中）；无关插件保持运行。旧 context 的 effect 清理会撤销服务、slot、视图、监听和定时器；新的 import URL 带 `flowxReload` 参数避免模块缓存。替换会重置该插件的 React 状态；加载/启动失败在页面右下角显示错误条。任何有 `client` 入口的插件（包括混合插件）都会热重载其浏览器侧；`hotReloadable` / 热安装只对仅含 `client` 入口的插件为 true，host 侧插件不热重载，插件页对含 host 入口的插件显示「需重启」，安装接口返回 `restartRequired:true`。外部示例 `examples/external-plugins/flowx-nav-test` 使用 `registerPage` 和共享 React，验证导航页注册与热重载。
 
+#### 全局外观
+
+页面在加载视图前读取本地 `flowx.theme` 偏好，`ui-shell` 用根元素的 `color-scheme` 控制浅色、深色或跟随系统（默认）。无法使用本地存储时仍可切换当前页。切换时不重新挂载 slot。工作台、运行历史、Agent、Apps、插件及外部导航示例共享 `--fx-*` 颜色变量。新视图应使用 `--fx-bg`、`--fx-card`、`--fx-ink`、`--fx-muted` 和 `--fx-border` 等变量，画布连线、端口和拖动预览共用同一组配色。
+
+#### 插件目录与详情
+
+`plugins` 视图默认显示安装表单。左侧按名称和描述搜索，先列出外部插件（`external` 和 `installed`），再列出只读的系统插件。选中一项后显示该插件的功能、影响和安装信息。移除或刷新后选中项不存在时回到安装页。
+
+`GET /api/plugins` 在清单中附带相对入口路径。主机的 `kernel.pluginServices()` 仅提供服务名、插件名、状态与声明的依赖，插件管理器据此计算直接依赖方。浏览器通过 `ctx.slots.describePlugin(name)` 读取当前注册的视图、插槽、服务和直接依赖方。两者都不返回配置或服务对象。详情按需将 `/api/nodes` 中归属该插件的节点与触发器类型和 `/api/workflows` 的当前图匹配，仅统计直接引用。未加载的插件不执行代码来推测功能，读取失败时标明统计不可用。
+
 #### 工作流列表操作
 
-宽度超过 700px 时，切换到其他导航页保留工作流树及其展开状态。树最多占用 50vh，列表独立滚动。点击箭头只切换展开状态，点击树内操作按钮会先切回工作台。窄屏仍使用浮层，切换页面时收起。
+左栏顶部由 `ui-shell` 统一渲染横向导航。下方仅挂载当前页面的侧栏，工作流树随工作台一起移出 DOM，返回时重新挂载原有树和编辑器。列表可在剩余高度内独立滚动。宽度不超过 760px 时，横向导航移到窗口顶部，当前页的列表通过统一抽屉打开。
 
 工作流行右侧的「…」针对该行的 ID，打开菜单或复制 ID 时保持当前选择。无法写入剪贴板时提供手动复制窗口。克隆前等待改名和源工作流的画布保存完成，保存失败则保留草稿并提示。成功后打开副本，选中名称供改名。删除前展示名称、ID 和删除范围，确认并收到成功响应后清除对应的本页草稿。删除当前工作流会退出回放并选中相邻项，删完最后一项后显示空画布。
 

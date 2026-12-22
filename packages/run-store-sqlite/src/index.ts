@@ -1,5 +1,5 @@
 import type { Context } from '@flowx/kernel'
-import type { JournalEvent, NewJournalEvent, RunStore } from '@flowx/runtime'
+import type { JournalEvent, NewJournalEvent, RecentRun, RunStore } from '@flowx/runtime'
 import {
   nowIso,
   openFlowxDatabase,
@@ -23,6 +23,37 @@ export class SqliteRunStore implements RunStore {
       )
     `)
     this.db.exec('CREATE INDEX IF NOT EXISTS run_events_type ON run_events (run_id, type)')
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS run_starts_by_time ON run_events(ts) WHERE type='run/created';
+      CREATE INDEX IF NOT EXISTS run_starts_by_workflow ON run_events(json_extract(data,'$.definitionId'),ts)
+        WHERE type='run/created';
+    `)
+  }
+
+  recentRuns(limit: number, definitionId?: string): RecentRun[] {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new RangeError('Invalid run window')
+    // A single driver only leaves a wait via wait/resolved or cancellation.
+    // Likewise an interruption can only be followed by retry or cancellation.
+    // The tail of a valid journal therefore determines its current status.
+    const sql = `SELECT run_id, ts, CASE WHEN json_type(data,'$.definitionId')='text'
+        THEN substr(json_extract(data,'$.definitionId'),1,128) END AS workflow
+      FROM run_events WHERE type='run/created'
+      ${definitionId === undefined ? '' : "AND json_extract(data,'$.definitionId')=?"}
+      ORDER BY ts DESC, rowid DESC LIMIT ?`
+    const rows = this.db.prepare(sql).all(...(definitionId === undefined ? [limit] : [definitionId, limit]))
+    const tail = this.db.prepare('SELECT type, ts FROM run_events WHERE run_id=? ORDER BY seq DESC LIMIT 1')
+    const statuses: Record<string, RecentRun['status']> = {
+      'run/completed': 'completed', 'run/failed': 'failed', 'run/cancelled': 'cancelled',
+      'run/interrupted': 'interrupted', 'step/waiting': 'waiting',
+    }
+    return rows.map(row => {
+      const last = tail.get(row.run_id)!
+      return {
+        definitionId: row.workflow === null ? null : String(row.workflow),
+        status: statuses[String(last.type)] ?? 'running',
+        createdAt: String(row.ts), updatedAt: String(last.ts),
+      }
+    })
   }
 
   append(runId: string, events: NewJournalEvent[]): JournalEvent[] {

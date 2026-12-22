@@ -4,9 +4,9 @@ import { historyActiveEdgeIds } from '../model/history.js'
 import { escapeAttr } from '../ui/dom.js'
 
 export function edgeColor(port) {
-  if (port === 'true' || port === 'body') return '#65dfbb'
-  if (port === 'false' || port === 'done') return '#9999a5'
-  return '#aa97ff'
+  if (port === 'true' || port === 'body') return 'var(--fx-edge-positive)'
+  if (port === 'false' || port === 'done') return 'var(--fx-edge-alternate)'
+  return 'var(--fx-edge)'
 }
 
 export function connectionPath({ x: sx, y: sy }, { x: tx, y: ty }) {

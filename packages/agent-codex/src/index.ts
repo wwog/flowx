@@ -20,7 +20,7 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
   const { signal } = sink
   const done = Promise.withResolvers<Payload>()
   const approvals = new Map<string | number, AbortController>()
-  const record = transcript(sink)
+  const record = transcript(sink, input.mcp)
   let threadId: string | undefined
   let turnId: string | undefined
   let timeout: NodeJS.Timeout | undefined
@@ -68,19 +68,27 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
   try {
     await rpc.ready
     signal.throwIfAborted()
+    const full = input.mode === 'full-access'
     const readOnly = input.mode === 'read-only'
     const reviewer = input.mode === 'auto' ? 'auto_review' : 'user'
+    const sandbox = full ? 'danger-full-access' : readOnly ? 'read-only' : 'workspace-write'
+    const expected = full ? 'dangerFullAccess' : readOnly ? 'readOnly' : 'workspaceWrite'
+    const policy = full ? 'never' : 'on-request'
+    const mcp = input.mcp
     const config = {
-      cwd: input.cwd, model: input.model, approvalPolicy: 'on-request', approvalsReviewer: reviewer,
-      sandbox: readOnly ? 'read-only' : 'workspace-write',
+      cwd: input.cwd, model: input.model,
+      approvalPolicy: policy, approvalsReviewer: reviewer, sandbox,
+      config: mcp ? { ['mcp_servers.' + mcp.name]: {
+        url: mcp.url, http_headers: mcp.headers, required: true, startup_timeout_sec: 10,
+      } } : undefined,
     }
     const result = input.session
       ? await rpc.call('thread/resume', { ...config, threadId: input.session, excludeTurns: true })
       : await rpc.call('thread/start', { ...config, allowProviderModelFallback: false })
     threadId = result.thread.id
     if (!threadId || (input.session && input.session !== threadId) || result.cwd !== input.cwd ||
-        (input.model && result.model !== input.model) || result.approvalPolicy !== 'on-request' ||
-        result.sandbox?.type !== (readOnly ? 'readOnly' : 'workspaceWrite') ||
+        (input.model && result.model !== input.model) || result.approvalPolicy !== policy ||
+        result.sandbox?.type !== expected ||
         (result.approvalsReviewer ?? 'user') !== reviewer) {
       throw new Error('Codex 返回的会话、工作目录、模型或权限不匹配，已停止发送')
     }
@@ -117,11 +125,13 @@ export function apply(ctx: Context, raw: unknown) {
   }
   ctx.effect(() => () => { for (const rpc of open) rpc.close() })
   ctx.agents.register({
-    id: 'codex', name: 'Codex',
+    id: 'codex', name: 'Codex', supportsMcp: true,
     modes: [
-      { id: 'ask', name: '由我批准' },
-      { id: 'auto', name: '帮我批准' },
-      { id: 'read-only', name: '只读' },
+      { id: 'ask', name: '由我批准', hint: '需要额外权限时询问我' },
+      { id: 'auto', name: '帮我批准', hint: '由 Codex 审核额外权限请求' },
+      { id: 'read-only', name: '只读', hint: '允许读取文件，修改前需批准' },
+      { id: 'full-access', name: '完全访问', hint: '不受工作区限制，无需批准',
+        confirmation: 'Codex 可以在这台计算机上读写工作区以外的文件、运行命令和访问网络，无需逐次批准。此设置会在当前对话中保留，直到你切换权限。' },
     ],
     async models() {
       const rpc = create()

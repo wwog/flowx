@@ -175,7 +175,16 @@ function shellHtml(manifest: ClientModulesService): string {
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // Honor an explicit choice before the browser fetches the view plugins.
+      try {
+        const theme = localStorage.getItem('flowx.theme')
+        if (theme === 'light' || theme === 'dark') document.documentElement.style.colorScheme = theme
+      } catch {}
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23f6b951'/%3E%3Cpath fill='none' stroke='%23191a1d' stroke-width='2' stroke-linejoin='round' d='M4 4h6v5H4zM14 15h6v5h-6zM7 9v5a3.5 3.5 0 0 0 3.5 3.5H14'/%3E%3C/svg%3E" />
     <title>${escapeHtml(manifest.bootManifest().title)}</title>
     <script type="importmap">${importMap()}</script>
   </head>

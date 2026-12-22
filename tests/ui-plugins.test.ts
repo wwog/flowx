@@ -69,6 +69,8 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
     description: '工作流 HTTP JSON API',
     source: 'system',
     dir: '/repo/plugins/flowx-api',
+    hostEntry: 'src/index.ts',
+    host: { state: 'active', requires: ['server'], provides: ['exampleService'], dependents: ['test-consumer'] },
     active: true,
     enabled: true,
     hasHostEntry: true,
@@ -91,6 +93,14 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = String(input)
     requests.push(`${init?.method || 'GET'} ${url}`)
+    if (url === '/api/nodes') return jsonResponse({
+      nodes: [{ name: 'bash', plugin: 'flowx-node-bash' }],
+      triggers: [{ type: 'trigger.manual', title: '手动触发', plugin: 'flowx-api' }],
+    })
+    if (url === '/api/workflows') return jsonResponse({ workflows: [
+      { id: 'used', title: '每日播报', graph: { nodes: [{ type: 'trigger.manual' }, { type: 'bash' }] } },
+      { id: 'unused', title: '延迟测试', graph: { nodes: [{ type: 'bash' }] } },
+    ] })
     if (url === '/api/plugins' && (!init?.method || init.method === 'GET')) {
       return jsonResponse({
         plugins: installed ? [systemPlugin, installedPlugin] : [systemPlugin],
@@ -154,49 +164,74 @@ export function apply(ctx) {
 
   const brand = document.querySelector('.fx-nav-brand')!
   assert.equal(brand.textContent, 'Flowx')
-  assert.ok(brand.nextElementSibling?.matches('.fx-nav-list:last-child'))
-  assert.equal(document.querySelectorAll('.fx-nav-item').length, 2)
+  const nav = brand.parentElement!.nextElementSibling!
+  assert.ok(nav.matches('.fx-nav-list'))
+  assert.equal(nav.children.length, 2)
+  const theme = document.querySelector<HTMLSelectElement>('.fx-theme-picker select')!
+  assert.equal(theme.value, 'system')
+  function setTheme(value: string) {
+    theme.value = value
+    theme.dispatchEvent(new window.Event('change', { bubbles: true }))
+    assert.equal(window.localStorage.getItem('flowx.theme'), value)
+    assert.equal(document.documentElement.style.colorScheme, value === 'system' ? 'light dark' : value)
+  }
+  setTheme('dark')
   const mainNav = document.querySelector<HTMLButtonElement>('[data-nav="main"]')!
   const tree = document.querySelector<HTMLElement>('.fx-nav-children')!
   assert.equal(tree.textContent, 'workflows')
+  assert.equal(nav.contains(tree), false)
   mainNav.click()
-  assert.equal(tree.hidden, true)
-  assert.equal(mainNav.getAttribute('aria-expanded'), 'false')
-  mainNav.click()
-  assert.equal(tree.hidden, false)
+  assert.equal(tree.isConnected, true)
+  assert.equal(mainNav.getAttribute('aria-current'), 'page')
   assert.ok(document.querySelector('[data-nav="plugins"]'))
   assert.ok(document.querySelector('#stub-main'))
   assert.equal(document.querySelector('.fx-plugins-page'), null)
 
   ;(document.querySelector('[data-nav="plugins"]') as HTMLElement).click()
-  await waitFor(
-    () => document.querySelector('.fx-plugins-page') && document.querySelectorAll('.fx-plugin-card').length === 1,
-    'plugins page',
-  )
-  const page = document.querySelector('.fx-plugins-page')!
-  assert.match(page.textContent ?? '', /系统插件/)
-  assert.match(page.textContent ?? '', /flowx-api/)
-  assert.equal(
-    page.querySelector('[data-plugin-name="flowx-api"] [data-plugin-hot]')?.textContent,
-    '需重启',
-  )
-  assert.match(page.textContent ?? '', /数据目录插件/)
-  assert.match(page.textContent ?? '', /\/tmp\/flowx-data\/plugins/)
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  await waitFor(() => find('.fx-plugin-row'), 'plugins sidebar')
+  const page = find('.fx-plugins-page')
+  assert.ok(!tree.isConnected)
+  assert.equal(brand.parentElement!.nextElementSibling, nav)
+  assert.equal(find('[data-action="show-install"]').getAttribute('aria-current'), 'page')
+  assert.equal(page.querySelector('h1')?.textContent, '安装插件')
+  assert.match(find('.fx-page-sidebar').textContent!, /外部插件.*系统插件/)
+  assert.ok(!page.querySelector('.fx-plugin-details'))
+  assert.match(page.textContent!, /\/tmp\/flowx-data\/plugins/)
   assert.ok(page.querySelector('[data-plugin-folder]'))
   assert.ok(page.querySelector('[data-plugin-git-url]'))
-
+  find('.fx-plugin-row[data-plugin-name="flowx-api"]').click()
+  await waitFor(() => page.textContent?.includes('每日播报'), 'direct workflow reference')
+  assert.equal(theme.value, 'dark')
+  const detail = find('.fx-plugin-details')
+  setTheme('light')
+  assert.equal(find('.fx-plugin-details'), detail)
+  setTheme('system')
+  assert.match(page.textContent!, /手动触发/)
+  assert.match(page.textContent!, /引用工作流（1）.*每日播报 · 1 个节点/)
+  assert.doesNotMatch(page.textContent!, /延迟测试/)
+  assert.match(page.textContent!, /test-consumer/)
+  assert.match(page.textContent!, /exampleService/)
+  assert.match(page.textContent!, /src\/index.ts/)
+  assert.equal(find('[data-plugin-hot]').textContent, '需重启')
+  assert.equal(page.querySelector('[data-action="toggle-plugin"]'), null)
+  assert.equal(page.querySelector('[data-plugin-folder]'), null)
+  find('[data-action="show-install"]').click()
   const pathInput = page.querySelector('[data-plugin-path]') as HTMLInputElement
   pathInput.value = '/tmp/demo-installed'
   pathInput.dispatchEvent(new (window as any).Event('input', { bubbles: true }))
   ;(page.querySelector('[data-action="install-local-path"]') as HTMLElement).click()
   await waitFor(
-    () => document.querySelectorAll('.fx-plugin-card').length === 2,
-    'installed plugin card',
+    () => document.querySelectorAll('.fx-plugin-row').length === 2,
+    'installed plugin row',
   )
   assert.match(document.querySelector('.fx-plugin-notice')?.textContent ?? '', /已安装 demo-installed/)
   assert.match(document.querySelector('.fx-plugin-notice')?.textContent ?? '', /重启 flowx/)
   assert.match(document.body.textContent ?? '', /待重启生效/)
   assert.ok(requests.includes('POST /api/plugins/install/local'))
+  assert.equal(find('.fx-plugin-row').dataset.pluginName, 'demo-installed')
+  assert.equal(find('.fx-plugin-row[aria-current]').dataset.pluginName, 'demo-installed')
+  assert.match(page.textContent!, /永久清除安装副本/)
 
   const action = (id: string) => document.querySelector<HTMLButtonElement>(`[data-action="${id}"]`)!
   assert.equal(document.querySelectorAll('[data-action="toggle-plugin"]').length, 1)
@@ -210,6 +245,8 @@ export function apply(ctx) {
   window.confirm = () => true
   action('remove-plugin').click()
   await waitFor(() => !action('remove-plugin'), 'plugin deleted')
+  assert.ok(page.querySelector('[data-plugin-folder]'))
+  assert.equal(find('.fx-plugin-row').dataset.pluginName, 'flowx-api')
 
   ;(document.querySelector('[data-nav="main"]') as HTMLElement).click()
   await waitFor(() => document.querySelector('#stub-main'), 'main view restored')
@@ -281,27 +318,22 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
     ],
   })
   ;(document.querySelector('[data-nav="plugins"]') as HTMLElement).click()
-  await waitFor(
-    () => document.querySelector('[data-plugin-name="demo-hot"] [data-plugin-hot]'),
-    'plugins page card',
-  )
-  assert.equal(
-    document.querySelector('[data-plugin-name="demo-hot"] [data-plugin-hot]')?.textContent,
-    '热重载',
-  )
-  assert.equal(
-    document
-      .querySelector('[data-plugin-name="demo-hot"] [data-plugin-hot]')
-      ?.getAttribute('data-plugin-hot'),
-    'true',
-  )
-  assert.equal(
-    document.querySelector('[data-plugin-name="external-demo"] [data-plugin-source]')?.textContent,
-    '外部',
-  )
-  assert.ok(document.querySelector('[data-plugin-name="external-demo"] .fx-plugin-source.external'))
-  assert.match(document.querySelector('.fx-plugin-count')?.textContent ?? '', /外部 1/)
-
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  await waitFor(() => find('.fx-plugin-row[data-plugin-name="demo-hot"]'), 'plugins sidebar')
+  assert.equal(document.querySelectorAll('[data-plugin-group="external"] .fx-plugin-row').length, 2)
+  assert.equal(document.querySelectorAll('[data-plugin-group="system"] .fx-plugin-row').length, 0)
+  find('.fx-plugin-row[data-plugin-name="demo-hot"]').click()
+  assert.equal(find('[data-plugin-hot]').dataset.pluginHot, 'true')
+  assert.equal(find('[data-plugin-hot]').textContent, '热重载')
+  const search = find('.fx-plugin-search input') as HTMLInputElement
+  search.value = 'EXTERNAL'
+  search.dispatchEvent(new window.Event('input'))
+  assert.equal(document.querySelectorAll('.fx-plugin-row').length, 1)
+  find('.fx-plugin-row').click()
+  assert.equal(find('[data-plugin-source]').textContent, '外部')
+  assert.match(find('.fx-plugin-details').textContent!, /保留原目录/)
+  assert.equal(find('[data-action="remove-plugin"]').textContent, '移除')
+  find('[data-action="show-install"]').click()
   const page = document.querySelector('.fx-plugins-page')!
   const pathInput = page.querySelector('[data-plugin-path]') as HTMLInputElement
   pathInput.value = '/tmp/demo-hot'

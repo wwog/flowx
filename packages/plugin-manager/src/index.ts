@@ -37,6 +37,8 @@ export interface PluginInfo {
   allowed: boolean
   hasHostEntry: boolean
   hasClient: boolean
+  hostEntry?: string
+  clientEntry?: string
   /** A client-only plugin can be activated/reloaded without a host restart. */
   hotReloadable: boolean
   updatedAt?: string
@@ -284,6 +286,8 @@ export class PluginManager {
       hasClient: manifest.client !== undefined,
       hotReloadable: manifest.client !== undefined && manifest.entry === undefined,
     }
+    if (manifest.entry) info.hostEntry = relative(manifest.dir, manifest.entry)
+    if (manifest.client) info.clientEntry = relative(manifest.dir, manifest.client)
     try {
       info.updatedAt = statSync(manifest.dir).mtime.toISOString()
     } catch {
@@ -563,7 +567,18 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     const unloaded = unloadClient(plugin)
     return { ok: true, restartRequired: plugin.active && (plugin.hasHostEntry || !unloaded) }
   })
-  ctx.server.route('GET', '/api/plugins', () => manager.list())
+  ctx.server.route('GET', '/api/plugins', () => {
+    const catalog = manager.list()
+    const services = ctx.kernel.pluginServices()
+    const plugins = catalog.plugins.map(plugin => {
+      const host = services.find(item => item.name === plugin.name)
+      if (!host) return plugin
+      const dependents = services.filter(item => item !== host &&
+        item.requires.some(name => host.provides.includes(name))).map(item => item.name)
+      return { ...plugin, host: { ...host, dependents } }
+    })
+    return { ...catalog, plugins }
+  })
   ctx.server.route('POST', '/api/plugins/install/local', (request) =>
     hotActivate(manager.installLocal(request.body)),
   )

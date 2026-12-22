@@ -20,6 +20,15 @@ export interface RunStore {
   read(runId: string): JournalEvent[]
   /** Ids of every run that has at least one event. */
   listRunIds(): string[]
+  /** Newest starts first. No journal bodies or hydrated payloads. */
+  recentRuns?(limit: number, definitionId?: string): RecentRun[]
+}
+
+export interface RecentRun {
+  definitionId: string | null
+  status: RunStatus
+  createdAt: string
+  updatedAt: string
 }
 
 export type RunStatus =

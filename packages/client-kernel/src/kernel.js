@@ -122,6 +122,23 @@ class SlotRegistry {
     return result
   }
 
+  /** Current browser registrations and direct dependents, without live objects. */
+  describePlugin(name) {
+    const { plugins, serviceOwners } = this.kernel
+    const plugin = plugins.get(name)
+    if (!plugin) return undefined
+    const owners = new Set([name])
+    const records = [...this.records.values()]
+    return {
+      requires: [...plugin.inject],
+      provides: [...serviceOwners].filter(([, owner]) => owner === name).map(([key]) => key),
+      views: records.filter(slot => slot.views.some(view => view.owner === name)).map(slot => slot.name),
+      slots: records.filter(slot => slot.owner === name).map(slot => slot.name),
+      dependents: [...plugins].filter(([id, entry]) => id !== name && this.kernel.dependsOn(entry, owners))
+        .map(([id]) => id),
+    }
+  }
+
   /** Replace `container` with the views registered for `name`. */
   renderInto(container, name, props) {
     const previous = this.rendered.get(container)
@@ -465,10 +482,10 @@ class ClientKernel {
         'z-index:2147483647',
         'max-width:520px',
         'padding:12px 14px',
-        'border:1px solid #6a3636',
+        'border:1px solid var(--fx-red-line, #6a3636)',
         'border-radius:10px',
-        'background:#251618',
-        'color:#ffc0c0',
+        'background:var(--fx-red-bg, #251618)',
+        'color:var(--fx-red, #ffc0c0)',
         'font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace',
         'white-space:pre-wrap',
         'box-shadow:0 12px 32px rgba(0,0,0,.35)',

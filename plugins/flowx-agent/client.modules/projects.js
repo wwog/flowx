@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { api, button, icon } from './ui.js'
 
-export function Sidebar({ data, project, chatId, select, open, drawer, setDrawer }) {
+export function Sidebar({ data, project, chatId, select, open }) {
   const [search, filter] = useState(null)
   const [fold, collapse] = useState({})
   const [more, expand] = useState({})
@@ -11,11 +11,10 @@ export function Sidebar({ data, project, chatId, select, open, drawer, setDrawer
     chat.running ? h('i', { className: chat.waiting ? 'ag-wait' : 'ag-spin', title: chat.waiting ? '等待确认' : '进行中' })
       : button('管理对话', () => open({ type: 'chat', chat }), icon('more'), { className: 'ag-hover' }))
   const recent = data.chats.filter(c => matches(c.title))
-  return h('aside', { className: 'ag-side' + (drawer ? ' visible' : '') },
+  return h('aside', { className: 'ag-side' },
     h('div', { className: 'ag-tools' },
       button('新聊天', () => project ? select(project.id) : open({ type: 'add' }), [icon('new'), '新聊天']),
-      button('搜索对话', () => filter(search === null ? '' : null), icon('search')),
-      drawer && button('关闭侧栏', () => setDrawer(false), icon('close'))),
+      button('搜索对话', () => filter(search === null ? '' : null), icon('search'))),
     search !== null && h('input', { autoFocus: true, type: 'search', value: search, placeholder: '搜索项目或聊天',
       onChange: e => filter(e.target.value), onKeyDown: e => { if (e.key === 'Escape') filter(null) } }),
     h('div', { className: 'ag-tree' },

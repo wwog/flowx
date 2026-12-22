@@ -9,6 +9,7 @@
   "dependencies": {
     "@flowx/apps": "workspace:*",
     "@flowx/kernel": "workspace:*",
+    "@flowx/runtime": "workspace:*",
     "@flowx/server": "workspace:*",
     "@flowx/sqlite": "workspace:*"
   }

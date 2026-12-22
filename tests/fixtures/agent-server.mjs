@@ -9,6 +9,36 @@ const send = (method, params, id) => write({ id, method, params: { ...session, .
 const complete = status => send('turn/completed', { turn: { status, id: session.turnId } })
 let initialized = false
 let resumed = false
+let config
+async function queryTools(mcp) {
+  assert.match(mcp.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
+  const call = async (method, params = {}, id = 1) => {
+    const res = await fetch(mcp.url, { method: 'POST',
+      headers: { ...mcp.http_headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', method, params, id: id || undefined }) })
+    if (!id) return assert.equal(res.status, 202)
+    assert.equal(res.status, 200)
+    const data = await res.json()
+    assert.equal(data.id, id)
+    return data
+  }
+  const init = await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } })
+  assert.equal(init.result.protocolVersion, '2025-06-18')
+  await call('notifications/initialized', {}, 0)
+  const { result: { tools } } = await call('tools/list')
+  assert.deepEqual(tools.map(t => t.name), ['flowx_workflows', 'flowx_run_history'])
+  assert.ok(tools.every(t => t.annotations.readOnlyHint && !t.execute && !t.inputSchema.additionalProperties))
+  const invoke = async (name, args = {}) => (await call('tools/call', { name, arguments: args })).result
+  const data = await invoke('flowx_workflows')
+  assert.deepEqual(JSON.parse(data.content[0].text), { total: 8, workflows: [] })
+  const recent = await invoke('flowx_run_history', { definitionId: 'f1', limit: 4 })
+  const { sampled, counts } = JSON.parse(recent.content[0].text)
+  assert.equal(sampled, 4)
+  assert.equal(counts.failed, 2)
+  assert.equal((await invoke('flowx_run_history', { limit: 5000 })).isError, true)
+  assert.equal((await call('tools/call', { name: 'other' })).error.code, -32602)
+  assert.equal((await call('other')).error.code, -32601)
+}
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params: p, result } = JSON.parse(line)
   const reply = result => write({ id, result })
@@ -24,25 +54,39 @@ for await (const line of createInterface({ input: process.stdin })) {
   assert.ok(initialized)
   if (method === 'account/read') reply({ account: { type: 'chatgpt' } })
   if (method === 'model/list') reply({ data: [{ model: 'test', displayName: 'Test', isDefault: true,
-    supportedReasoningEfforts: [{ reasoningEffort: 'high' }], defaultReasoningEffort: 'high' }] })
+    serviceTiers: [{ id: 'priority' }], supportedReasoningEfforts: [{ reasoningEffort: 'high' }], defaultReasoningEffort: 'high' }] })
   if (method === 'thread/start' || method === 'thread/resume') {
     resumed = method === 'thread/resume'
+    assert.equal(p.dynamicTools, undefined)
+    assert.equal('serviceTier' in p, false)
+    config = p
     if (resumed) assert.equal(p.threadId, session.threadId)
-    assert.equal(p.approvalPolicy, 'on-request')
-    assert.equal(p.sandbox, 'workspace-write')
+    const full = p.sandbox === 'danger-full-access'
+    assert.equal(p.approvalPolicy, full ? 'never' : 'on-request')
+    const type = full ? 'dangerFullAccess' : p.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite'
     reply({ thread: { id: session.threadId }, cwd: p.cwd, model: p.model, approvalPolicy: p.approvalPolicy,
-      approvalsReviewer: p.approvalsReviewer, sandbox: { type: p.model === 'bad' ? 'dangerFullAccess' : 'workspaceWrite' } })
+      approvalsReviewer: p.approvalsReviewer,
+      sandbox: { type: p.model === 'bad' ? 'dangerFullAccess' : p.model === 'restricted' ? 'workspaceWrite' : type } })
   }
   if (method === 'turn/start') {
     assert.equal(p.threadId, session.threadId)
     assert.equal(p.effort, 'high')
+    assert.equal('serviceTier' in p, false)
     const text = p.input[0].text
     if (text === 'disconnect') process.exit(1)
     send('item/agentMessage/delta', { itemId: 'a', delta: 'other', threadId: 'wrong' })
     send('item/agentMessage/delta', { itemId: 'a', delta: 'hello' })
     reply({ turn: { id: session.turnId } })
     send('item/agentMessage/delta', { itemId: 'a', delta: ' world' })
-    if (text === 'approve') {
+    if (text === 'query tools') {
+      await queryTools(config.config['mcp_servers.flowx_runtime'])
+      send('item/completed', { item: { id: 'query', type: 'mcpToolCall', server: 'flowx_runtime', tool: 'flowx_workflows' } })
+      complete('completed')
+    } else if (text === 'full' || text === 'restricted again') {
+      const full = text === 'full'
+      assert.equal(config.sandbox, full ? 'danger-full-access' : 'workspace-write')
+      complete('completed')
+    } else if (text === 'approve') {
       send('item/commandExecution/requestApproval', { command: 'echo ok' }, 111)
     } else if (text === 'wait') {
       send('item/started', { item: { id: 'cmd', type: 'commandExecution', command: 'echo' } })

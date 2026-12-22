@@ -10,6 +10,9 @@ export async function api(path = '', data) {
 }
 
 const paths = {
+  reset: 'M3 4v6h6M3.8 9A9 9 0 1 1 4 16',
+  right: 'm9 5 7 7-7 7', left: 'm15 5-7 7 7 7',
+  shield: 'M12 2c3 2 5 3 9 4v6c0 4-4 8-9 10-5-2-9-6-9-10V6c4-1 6-2 9-4Zm0 6v5m0 3v.1',
   agent: 'M6.7 6.3a5.2 5.2 0 0 1 8.6-3.1 5 5 0 0 1 6 5.8 5.4 5.4 0 0 1-1.9 9.3 5.2 5.2 0 0 1-8.6 2.8 5.2 5.2 0 0 1-6.6-5.9 5.4 5.4 0 0 1 2.5-8.9ZM7.7 9l1.7 3-1.7 3m5.6 0h4',
   folder: 'M3 18V5a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm0-8h18',
   open: 'M3 17V6a2 2 0 0 1 2-2h4l3 3h6a2 2 0 0 1 2 2v1M3 18l3-7h16l-3 7a3 3 0 0 1-3 2H5a2 2 0 0 1-2-2Z',
@@ -35,7 +38,7 @@ export function button(title, onClick, content, props = {}) {
   return h('button', { type: 'button', title, 'aria-label': title, onClick, ...props }, ...(Array.isArray(content) ? content : [content ?? title]))
 }
 
-export function Menu({ title, trigger, children, className = '' }) {
+export function Menu({ title, trigger, children, className = '', closeOnSelect = true }) {
   const [open, toggle] = useState(false)
   const ref = useRef(null)
   useEffect(() => {
@@ -52,7 +55,7 @@ export function Menu({ title, trigger, children, className = '' }) {
   }, [open])
   return h('div', { className: 'ag-menu ' + className, ref },
     button(title, () => toggle(!open), trigger, { 'aria-expanded': open }),
-    open && h('div', { className: 'ag-popup', onClick: e => { if (e.target.closest('button')) toggle(false) } }, children))
+    open && h('div', { className: 'ag-popup', onClick: e => { if (closeOnSelect && e.target.closest('button')) toggle(false) } }, children))
 }
 
 export function Copy({ text }) {

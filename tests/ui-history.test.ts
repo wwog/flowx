@@ -119,7 +119,7 @@ function mountWorkbench(t: TestContext, host: TestHost) {
   return { domWindow, workbench, root, row, more, choose }
 }
 
-test('the workflow tree stays open and usable on other navigation pages', async (t) => {
+test('the workflow tree belongs to the workflow tab and keeps its selection when returning', async (t) => {
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const workflows = ['first', 'second'].map(id => ({ id, graph: { nodes: [], edges: [] } }))
   t.mock.method(globalThis, 'fetch', async (url: string) =>
@@ -136,17 +136,16 @@ test('the workflow tree stays open and usable on other navigation pages', async 
   const row = await waitFor(() => find('[data-workflow-id="second"]'), 'workflow tree')
   const tree = find('.fx-workflow-tree')
   assert.equal(window.getComputedStyle(tree).overflowY, 'auto')
-  assert.equal(window.getComputedStyle(tree.parentElement!).maxHeight, `${window.innerHeight / 2}px`)
+  assert.equal(find('.fx-nav-list').contains(tree), false)
+  row.click()
+  await waitFor(() => find('[data-workflow-id="second"][aria-current]'), 'selected workflow')
   find('[data-nav="plugins"]').click()
   assert.ok(find('[data-nav="plugins"].active'))
-  assert.ok(row.isConnected)
-  assert.equal(tree.parentElement!.hidden, false)
-  assert.equal(find('[data-nav="main"]').getAttribute('aria-expanded'), 'true')
-  find('.fx-nav-chevron').click()
-  assert.equal(tree.parentElement!.hidden, true)
-  assert.ok(find('[data-nav="plugins"].active'))
-  find('.fx-nav-chevron').click()
-  row.click()
+  assert.equal(tree.isConnected, false)
+  assert.equal(find('.fx-workflow-tree'), null)
+  assert.equal(find('.fx-shell-main .fx-editor'), null)
+  find('[data-nav="main"]').click()
+  assert.equal(find('.fx-workflow-tree'), tree)
   assert.ok(find('[data-nav="main"].active'))
   assert.ok(find('.fx-shell-main .fx-editor'))
   assert.ok(find('[data-workflow-id="second"][aria-current]'))

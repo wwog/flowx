@@ -131,7 +131,7 @@ function renderEdgeInspector(state, edge) {
       h(
         'div',
         { class: 'fx-inspector-head' },
-        h('div', { class: 'fx-inspector-icon', text: '⇢', style: { color: '#f3bd61', background: 'rgba(245,166,35,.14)' } }),
+        h('div', { class: 'fx-inspector-icon', text: '⇢', style: { color: 'var(--fx-amber)', background: 'rgba(245,166,35,.14)' } }),
         h(
           'div',
           {},

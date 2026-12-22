@@ -18,15 +18,15 @@ const pageStyle = {
 const cardStyle = {
   maxWidth: '680px',
   padding: '26px 28px',
-  border: '1px solid #2b2e3a',
+  border: '1px solid var(--fx-border)',
   borderRadius: '16px',
-  background: 'linear-gradient(180deg, #171920 0%, #12141a 100%)',
-  boxShadow: '0 18px 42px rgba(0, 0, 0, 0.24)',
+  background: 'var(--fx-card)',
+  boxShadow: '0 18px 42px var(--fx-shadow)',
 }
 
 const eyebrowStyle = {
   marginBottom: '8px',
-  color: '#a58bff',
+  color: 'var(--fx-purple)',
   fontFamily: 'var(--fx-mono, monospace)',
   fontSize: '10px',
   letterSpacing: '0.18em',
@@ -35,10 +35,10 @@ const eyebrowStyle = {
 const buttonStyle = {
   marginTop: '18px',
   padding: '8px 13px',
-  border: '1px solid #4b4f62',
+  border: '1px solid var(--fx-border-strong)',
   borderRadius: '9px',
-  background: '#222533',
-  color: '#f0f2f8',
+  background: 'var(--fx-panel-2)',
+  color: 'var(--fx-ink)',
   fontSize: '12px',
   cursor: 'pointer',
 }
@@ -52,15 +52,15 @@ function NavTestPage() {
       'div',
       { style: cardStyle, 'data-nav-test-page': '' },
       h('div', { style: eyebrowStyle }, 'EXTERNAL VIEW PLUGIN'),
-      h('h1', { style: { margin: 0, fontSize: '25px', color: '#f2f4f9' } }, '导航测试页'),
+      h('h1', { style: { margin: 0, fontSize: '25px', color: 'var(--fx-ink)' } }, '导航测试页'),
       h(
         'p',
-        { style: { margin: '12px 0 0', color: '#9aa1b3', fontSize: '12.5px', lineHeight: 1.75 } },
+        { style: { margin: '12px 0 0', color: 'var(--fx-label)', fontSize: '12.5px', lineHeight: 1.75 } },
         '这个页面由外部视图插件 flowx-nav-test 通过 ctx.shell.registerPage 注册，使用宿主提供的共享 React 运行时渲染。',
       ),
       h(
         'p',
-        { style: { margin: '6px 0 0', color: '#747b8d', fontSize: '11px', lineHeight: 1.7 } },
+        { style: { margin: '6px 0 0', color: 'var(--fx-muted)', fontSize: '11px', lineHeight: 1.7 } },
         '修改 examples/external-plugins/flowx-nav-test/client.js 保存后，页面会通过客户端热重载自动替换本插件，不需要刷新或重启 host。',
       ),
       h(
@@ -75,6 +75,7 @@ function NavTestPage() {
 function createView() {
   const container = document.createElement('div')
   container.className = 'fx-nav-test-host'
+  container.style.width = '100%'
   const root = createRoot(container)
   root.render(h(NavTestPage))
   return {

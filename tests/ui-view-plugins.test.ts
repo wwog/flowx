@@ -97,6 +97,10 @@ export function apply(ctx) {
 
   await waitFor(() => document.querySelector('[data-nav="nav-test"]'), 'react nav item to render')
   assert.equal(document.querySelectorAll('.fx-nav-item').length, 3)
+  const info = kernel.slots.describePlugin('flowx-nav-test')
+  assert.ok(info.views.includes('page:nav-test'))
+  assert.ok(info.requires.includes('shell'))
+  assert.ok(kernel.slots.describePlugin('ui-shell').dependents.includes('flowx-nav-test'))
   const nav = document.querySelector('[data-nav="nav-test"]') as HTMLElement
   assert.match(nav.textContent ?? '', /导航测试/)
   assert.ok(document.querySelector('#stub-main'))

@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { makeTempDir, sleep } from './helpers.ts'
+import { runtimeTools } from '../packages/agent/src/context.ts'
+import type { Prompt } from '../packages/agent/src/provider.ts'
+import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 import { startExampleHost, type TestHost } from './host-helpers.ts'
 
 function options() {
@@ -47,6 +49,7 @@ test('Agent routes require authentication, isolate approvals and resume a persis
   assert.equal((await host.url('/api/agent/turns', { method: 'POST', body: {} })).status, 403)
   assert.equal((await api(host, '/projects', { cwd: '../' })).status, 400)
   const project = (await json(host)).projects[0].id
+  assert.deepEqual((await json(host)).commands.map((c: { name: string }) => c.name), ['/创建插件'])
   assert.deepEqual((await json(host, '/models/codex'))[0].efforts, ['high'])
   const stream = await api(host, '/events')
   const reader = stream.body!.getReader()
@@ -192,4 +195,174 @@ test('A provider belongs to its registering plugin, including cancellation and s
   assert.equal((await json(host, '/chats/' + chat)).turns[0].status, 'interrupted')
   register('different-provider')
   assert.equal((await api(host, '/turns', { ...input, chat })).status, 400)
+})
+
+async function runtimeHost() {
+  const config = options()
+  config.enabledPlugins.push('flowx-definitions', 'flowx-run-store-sqlite')
+  const workflowDir = makeTempDir('agent-workflows-')
+  for (let i = 1; i <= 8; i++) writeSteps(workflowDir, 'f' + i, ['bash', { command: 'private-command' }])
+  const host = await startExampleHost({ ...config, workflowDir })
+  const { definitions, runStore } = host.host.ctx
+  definitions.setDisplayTitle('f1', '日报')
+  definitions.setTriggersEnabled('f1', false)
+  for (let i = 0; i < 64; i++) runStore.append('private-run-' + i, [
+    { type: 'run/created', data: { definitionId: 'f1', input: 'private-input', trigger: { params: 'private-meta' } } },
+    i % 2 ? { type: 'run/failed', data: { error: { message: 'private-error' } } }
+      : { type: 'run/completed', data: { output: 'private-output' } },
+  ])
+  runStore.append('private-other', [
+    { type: 'run/created', data: { definitionId: 'f2' } },
+    { type: 'step/waiting', data: { waitId: 'private-wait', payload: 'private-payload' } },
+  ])
+  return host
+}
+
+test('Codex checks full access on resume and ignores legacy speed settings', async t => {
+  const host = await startExampleHost(options())
+  t.after(() => host.host.stop())
+  const meta = await json(host)
+  const project = meta.projects[0].id
+  assert.equal('fastTier' in (await json(host, '/models/codex'))[0], false)
+  assert.equal(meta.providers[0].modes[0].id, 'ask')
+  assert.ok(meta.providers[0].modes.find((m: { id: string }) => m.id === 'full-access').confirmation)
+  const full = { ...prompt, project, mode: 'full-access', serviceTier: 'priority', text: 'full' }
+  const { chat } = await json(host, '/turns', full)
+  await until(host, chat, s => s.turns[0].status === 'completed')
+  assert.equal('serviceTier' in (await json(host)).chats[0], false)
+  await json(host, '/turns', { ...prompt, project, chat, text: 'restricted again' })
+  await until(host, chat, s => s.turns[1]?.status === 'completed')
+  assert.equal((await json(host)).chats[0].mode, 'ask')
+  const mismatch = await json(host, '/turns', { ...full, model: 'restricted' })
+  const failed = await until(host, mismatch.chat, s => s.turns[0].status === 'failed')
+  assert.match(failed.turns[0].error, /权限不匹配/)
+})
+
+test('Codex discovers and calls read-only runtime MCP tools on new and resumed threads', async t => {
+  const host = await runtimeHost()
+  t.after(() => host.host.stop())
+  const project = (await json(host)).projects[0].id
+  let chat
+  for (let i = 0; i < 2; i++) {
+    const result = await json(host, '/turns', { ...prompt, chat, project, text: 'query tools' })
+    chat = result.chat
+    const { turns } = await until(host, result.chat, s => s.turns[i]?.status !== 'running')
+    assert.equal(turns[i].status, 'completed', JSON.stringify(turns[i]))
+    assert.match(JSON.stringify(turns[i].items), /查询工作流数量和匹配项/)
+  }
+})
+
+test('Cross-provider plugin command and scoped MCP access expose only bounded metadata on demand', async t => {
+  const host = await runtimeHost()
+  t.after(() => host.host.stop())
+  const { definitions, runStore } = host.host.ctx
+  const fullReads = [
+    t.mock.method(runStore, 'read'), t.mock.method(runStore, 'listRunIds'),
+    t.mock.method(definitions, 'list'), t.mock.method(definitions, 'load'),
+  ]
+  const history = t.mock.method(runStore as Required<typeof runStore>, 'recentRuns')
+  const catalog = t.mock.method(definitions as Required<typeof definitions>, 'catalog')
+  const prompts: Prompt[] = []
+  host.host.ctx.plugin({
+    name: 'fixture-adapter', inject: ['agents'],
+    apply(ctx) {
+      ctx.agents.register({
+        id: 'fixture', name: 'Fixture', supportsMcp: true, modes: [{ id: 'default', name: 'Default' }],
+        async models() { return [] },
+        async run(input) {
+          prompts.push(input)
+          if (input.text !== 'try tools') return
+          const { url, headers } = input.mcp!
+          assert.equal((await fetch(url)).status, 401)
+          assert.equal((await fetch(url, { headers })).status, 405)
+          assert.equal((await fetch(url, { headers: { ...headers, Origin: 'https://example.com' } })).status, 403)
+          const call = async (name: string, args: object) => {
+            const res = await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args } }) })
+            const { result } = await res.json()
+            assert.doesNotMatch(JSON.stringify(result), /private-|waitId|payload|input|output|trigger:/)
+            return result
+          }
+          const stats = JSON.parse((await call('flowx_run_history', {})).content[0].text)
+          assert.equal(stats.sampled, 20)
+          assert.equal(stats.counts.waiting, 1)
+          assert.equal(stats.recent.length, 3)
+          const filtered = JSON.parse((await call('flowx_run_history', { definitionId: 'f1', limit: 50 })).content[0].text)
+          assert.equal(filtered.sampled, 50)
+          assert.equal(filtered.counts.completed, 25)
+          const match = JSON.parse((await call('flowx_workflows', { query: '日报' })).content[0].text)
+          assert.equal(match.total, 1)
+          assert.equal(match.workflows[0].triggersEnabled, false)
+          assert.equal((await call('flowx_run_history', { fields: ['input'] })).isError, true)
+          assert.equal((await call('flowx_workflows', {})).isError, true)
+        },
+      })
+    },
+  })
+  const meta = await json(host)
+  assert.deepEqual(meta.commands.map((c: { name: string }) => c.name), ['/创建插件'])
+  const data = { provider: 'fixture', project: meta.projects[0].id }
+  async function send(text: string) {
+    const { chat } = await json(host, '/turns', { ...data, text })
+    const { turns } = await until(host, chat, s => s.turns[0].status !== 'running')
+    assert.equal(turns[0].status, 'completed', turns[0].error)
+    assert.equal(turns[0].input.text, text)
+    assert.doesNotMatch(JSON.stringify(turns[0]), /plugin.json|private-|meanCompletedMs/)
+    return prompts.at(-1)!.text
+  }
+  assert.equal(await send('介绍 /创建插件'), '介绍 /创建插件')
+  assert.equal(await send('/tmp/foo'), '/tmp/foo')
+  const guide = await send('/创建插件 新增导航页')
+  assert.match(guide, /plugin.json/)
+  assert.match(guide, /shell.registerPage/)
+  assert.match(guide, /新增导航页$/)
+  assert.ok(Buffer.byteLength(guide) < 4096)
+  assert.equal(catalog.mock.callCount() + history.mock.callCount(), 0)
+  assert.equal(await send('/工作流'), '/工作流')
+  assert.equal(await send('/执行历史'), '/执行历史')
+  assert.equal(catalog.mock.callCount() + history.mock.callCount(), 0)
+  assert.equal(await send('try tools'), 'try tools')
+  const { url, headers } = prompts.at(-1)!.mcp!
+  await assert.rejects(fetch(url, { headers }))
+  assert.notEqual(prompts[0]!.mcp!.headers.Authorization, headers.Authorization)
+  for (const read of fullReads) assert.equal(read.mock.callCount(), 0)
+  assert.equal(history.mock.callCount(), 2)
+})
+
+test('MCP queries share a per-turn byte budget and stop immediately on cancellation', async t => {
+  const host = await runtimeHost()
+  t.after(() => host.host.stop())
+  const ctx = host.host.ctx
+  const catalog = t.mock.method(ctx.definitions as Required<typeof ctx.definitions>, 'catalog', () => ({
+    total: 50, workflows: Array.from({ length: 5 }, () => ({
+      id: '甲'.repeat(128), title: '乙'.repeat(64), triggersEnabled: true,
+    })),
+  }))
+  let live = true
+  const tools = runtimeTools(ctx, () => live)
+  const query = tools[0]!
+  assert.equal(query.execute({ limit: 5 }).success, true)
+  assert.equal(query.execute({ limit: 5 }).success, true)
+  assert.match(query.execute({ limit: 5 }).text, /摘要过长/)
+  assert.equal(query.execute({}).success, true)
+  assert.equal(query.execute({}).success, false)
+  const next = runtimeTools(ctx, () => live)
+  live = false
+  assert.equal(next[0]!.execute({}).success, false)
+  assert.equal(catalog.mock.callCount(), 4)
+})
+
+test('SQLite recent history follows waiting, resumed, interrupted and retried runs without reading payloads', async t => {
+  const host = await runtimeHost()
+  t.after(() => host.host.stop())
+  const store = host.host.ctx.runStore
+  const status = () => store.recentRuns!(1, 'f2')[0]!.status
+  assert.equal(status(), 'waiting')
+  for (const [event, expected] of [['wait/resolved', 'running'], ['run/interrupted', 'interrupted'],
+    ['run/retried', 'running'], ['run/cancelled', 'cancelled']] as const) {
+    store.append('private-other', [{ type: event, data: { waitId: 'private-wait' } }])
+    assert.equal(status(), expected)
+  }
+  assert.throws(() => store.recentRuns!(-1))
+  assert.throws(() => host.host.ctx.definitions.catalog!('', -1))
 })

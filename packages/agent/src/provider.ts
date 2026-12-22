@@ -17,6 +17,15 @@ export interface Prompt {
   mode: string
   text: string
   images: string[]
+  /** Streamable HTTP endpoint, valid for this turn only. Never send headers to the model. */
+  mcp?: RuntimeMcp
+}
+
+export interface RuntimeMcp {
+  name: string
+  url: string
+  headers: Record<string, string>
+  labels: Record<string, string>
 }
 
 export interface Item {
@@ -55,7 +64,8 @@ export interface TurnSink {
 export interface AgentProvider {
   id: string
   name: string
-  modes: { id: string; name: string }[]
+  supportsMcp?: boolean
+  modes: { id: string; name: string; hint?: string; confirmation?: string }[]
   models(): Promise<Model[]>
   /** Resolve after the terminal provider event. Reject on failure, including lost connections. */
   run(input: Prompt, sink: TurnSink): Promise<void>

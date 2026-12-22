@@ -18,6 +18,8 @@ interface PluginInfo {
   hasHostEntry: boolean
   hasClient: boolean
   hotReloadable: boolean
+  hostEntry?: string
+  host?: { requires: string[], provides: string[], dependents: string[], state: string }
 }
 
 interface PluginList {
@@ -61,6 +63,13 @@ test('plugin catalog lists system plugins and installs local plugins into the da
   assert.equal(systemApi.active, true)
   assert.equal(systemApi.enabled, true)
   assert.equal(systemApi.hotReloadable, false)
+  assert.equal(systemApi.hostEntry, join('src', 'index.ts'))
+  assert.ok(systemApi.host?.requires.includes('server'))
+  const server = initial.plugins.find(plugin => plugin.name === 'flowx-server')!
+  assert.ok(server.host)
+  assert.ok(server.host.provides.includes('server'))
+  assert.ok(server.host.dependents.includes('flowx-api'))
+  assert.deepEqual(Object.keys(server.host).sort(), ['dependents', 'name', 'provides', 'requires', 'state'])
   assert.equal(initial.plugins.find((plugin) => plugin.name === 'ui-plugins')?.hotReloadable, true)
   assert.ok(initial.plugins.some((plugin) => plugin.name === 'flowx-plugins' && plugin.active))
   assert.equal(initial.plugins.some((plugin) => plugin.source === 'installed'), false)
@@ -96,6 +105,7 @@ test('plugin catalog lists system plugins and installs local plugins into the da
   assert.ok(installed)
   assert.equal(installed.source, 'installed')
   assert.equal(installed.active, false)
+  assert.equal(installed.host, undefined)
   assert.equal(installed.hasHostEntry, true)
 
   // Installing over a system plugin name is rejected before touching dataDir.
@@ -129,6 +139,7 @@ test('plugin catalog lists system plugins and installs local plugins into the da
   assert.equal(active.active, true)
   assert.equal(active.enabled, true)
   assert.equal(active.source, 'installed')
+  assert.deepEqual(active.host?.provides, ['test_installedService'])
 })
 
 test('plugin manager accepts browser folder uploads and strips the selected folder name', async (t) => {

@@ -1,7 +1,7 @@
-import type { Item, Question, TurnSink } from '@flowx/agent'
+import type { RuntimeMcp, Item, Question, TurnSink } from '@flowx/agent'
 import type { Event, Payload } from './rpc.ts'
 
-export function activity(item: Payload): Item | undefined {
+export function activity(item: Payload, mcp?: RuntimeMcp): Item | undefined {
   const { id, status } = item
   const tool = (text: string, detail?: string): Item => ({ id, type: 'activity', status, text, detail: detail?.slice(-32000) })
   switch (item.type) {
@@ -9,8 +9,11 @@ export function activity(item: Payload): Item | undefined {
     case 'fileChange': return tool('编辑 ' + item.changes.map((c: Payload) => c.path).join('、'),
       item.changes.map((c: Payload) => c.diff).join('\n'))
     case 'webSearch': return tool('搜索 ' + item.query)
-    case 'mcpToolCall': return tool(item.server + ' · ' + item.tool)
-    case 'dynamicToolCall': case 'collabAgentToolCall': return tool(item.tool)
+    case 'mcpToolCall':
+      return tool(mcp && item.server === mcp.name && Object.hasOwn(mcp.labels, item.tool)
+        ? mcp.labels[item.tool] : item.server + ' · ' + item.tool)
+    case 'dynamicToolCall':
+    case 'collabAgentToolCall': return tool(item.tool)
     case 'imageView': return tool('查看图片 ' + item.path)
     case 'contextCompaction': return tool('压缩上下文')
     case 'agentMessage': case 'plan':
@@ -18,7 +21,7 @@ export function activity(item: Payload): Item | undefined {
   }
 }
 
-export function transcript(sink: TurnSink) {
+export function transcript(sink: TurnSink, mcp?: RuntimeMcp) {
   const items = new Map<string, Item>()
   function put(item: Item) {
     items.set(item.id, item)
@@ -26,7 +29,7 @@ export function transcript(sink: TurnSink) {
   }
   return ({ method, params: p }: Event) => {
     if (method === 'item/started' || method === 'item/completed') {
-      const item = activity(p.item)
+      const item = activity(p.item, mcp)
       if (item && (item.text || item.type === 'activity')) put(item)
     } else if (method === 'item/agentMessage/delta' || method === 'item/plan/delta') {
       const text = (items.get(p.itemId)?.text ?? '') + p.delta

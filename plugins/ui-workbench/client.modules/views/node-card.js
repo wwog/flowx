@@ -158,7 +158,7 @@ export function renderNodeCard(state, node, options = {}) {
     card.appendChild(h('div', {
       class: `fx-port in${incoming.length ? ' connected' : ''}`,
       'data-port': 'in', title: '输入端口',
-      style: { color: colors.size === 1 ? [...colors][0] : '#aa97ff' },
+      style: { color: colors.size === 1 ? [...colors][0] : edgeColor() },
     }))
   }
   outputPorts.forEach((output, index) => {

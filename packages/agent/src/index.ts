@@ -3,6 +3,8 @@ import type { Context } from '@flowx/kernel'
 import type { AppsService } from '@flowx/apps'
 import { HttpError, openSse, type FlowxRequest, type SseStream } from '@flowx/server'
 import { agentStore, directory, type Chat, type Turn } from './store.ts'
+import { commands, expandCommand, runtimeTools } from './context.ts'
+import { withRuntimeMcp } from './mcp.ts'
 import type { AgentProvider, Answer, Approval, Prompt, TurnSink } from './provider.ts'
 export type * from './provider.ts'
 
@@ -102,6 +104,7 @@ export function apply(ctx: Context, raw: unknown) {
   })
 
   ctx.server.route('GET', '/api/agent', () => ({
+    commands,
     providers: Array.from(providers.values(), ({ provider: { id, name, modes } }) => ({ id, name, modes })),
     sources: apps()?.projectSources() ?? [],
     projects: store.projects(),
@@ -209,10 +212,10 @@ export function apply(ctx: Context, raw: unknown) {
     return { ok: true }
   })
 
-  function run(entry: Chat, input: Prompt, agent: AgentProvider, text: string) {
+  function run(entry: Chat, input: Prompt, agent: AgentProvider, bindings: string) {
     const turn: Turn = { id: randomUUID(), chat: entry.id, status: 'running', items: [] }
-    store.start(entry, turn, { text, images: input.images })
     const controller = new AbortController()
+    store.start(entry, turn, { text: input.text, images: input.images })
     let timer: NodeJS.Timeout | undefined
     function flush() {
       clearTimeout(timer)
@@ -268,7 +271,13 @@ export function apply(ctx: Context, raw: unknown) {
         })
       },
     }
-    void Promise.resolve().then(() => agent.run(input, sink))
+    const execute = async () => {
+      const prompt = { ...input, text: bindings + expandCommand(input.text) }
+      const tools = agent.supportsMcp ? runtimeTools(ctx, () => turn.status === 'running' && !controller.signal.aborted) : []
+      if (!tools.length) return agent.run(prompt, sink)
+      return withRuntimeMcp(tools, controller.signal, mcp => agent.run({ ...prompt, mcp }, sink))
+    }
+    void Promise.resolve().then(execute)
       .then(() => job.finish(), e => job.finish(e?.message || 'Agent 连接异常'))
     return { chat: entry.id, turn: turn.id }
   }
@@ -297,8 +306,8 @@ export function apply(ctx: Context, raw: unknown) {
     const bindings = Object.entries(value.bindings).map(([app, p]) => ({ app, key: p.key }))
     const context = bindings.length ? '项目绑定 ' + JSON.stringify(bindings) + '\n\n' : ''
     return run(entry, {
-      session: existing?.session ?? undefined, cwd: value.cwd, text: context + text, images,
+      session: existing?.session ?? undefined, cwd: value.cwd, text, images,
       mode, model: entry.model, effort: entry.effort,
-    }, agent, text)
+    }, agent, context)
   })
 }

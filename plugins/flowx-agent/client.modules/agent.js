@@ -21,7 +21,6 @@ export function Agent({ sidebar, shell, state, css }) {
   const [retry, setRetry] = useState(0)
   const [history, setHistory] = useState(null)
   const [dialog, open] = useState(null)
-  const [drawer, setDrawer] = useState(false)
   const [busy, wait] = useState(false)
   const [error, fail] = useState('')
   const [offline, disconnect] = useState(false)
@@ -46,7 +45,7 @@ export function Agent({ sidebar, shell, state, css }) {
     state.selection = { project: id, chat: entry?.id, provider: entry?.provider || agent }
     setSelection(state.selection)
     fail('')
-    setDrawer(false)
+    shell.closeSidebar()
     input.current?.focus()
   }
   async function refresh() {
@@ -140,10 +139,8 @@ export function Agent({ sidebar, shell, state, css }) {
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   return h('div', { className: 'ag-main' },
     h('style', null, css),
-    createPortal(h(Sidebar, { data, project, chatId: chat?.id, select, open, drawer, setDrawer }), sidebar),
-    drawer && h('div', { className: 'ag-backdrop', onClick: () => setDrawer(false) }),
+    createPortal(h(Sidebar, { data, project, chatId: chat?.id, select, open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
     h('header', { className: 'ag-head' },
-      button('打开侧栏', () => setDrawer(true), icon('menu'), { className: 'ag-mobile' }),
       chat && h('span', null, chat.title),
       chat && button(project.name, settings, [icon('folder', 15), project.name]),
       h('div', { className: 'ag-spacer' }),
@@ -160,7 +157,7 @@ export function Agent({ sidebar, shell, state, css }) {
       error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', () => setRetry(retry + 1))),
     data !== empty && !provider && h('div', { className: 'ag-error' }, '未找到可用的 Agent，请启用对应插件并重启 host。'),
     pending && h(Request, { key: pending.id, request: pending, chat: chat.id, fail }),
-    project && h(Composer, { key, project, projects: data.projects, settings, select, open, draft, change, provider, models,
+    project && h(Composer, { key, project, projects: data.projects, commands: data.commands, settings, select, open, draft, change, provider, models,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null }); select(project.id, null, id) },
       busy: busy || chat?.running || (chat && history?.id !== chat.id), running, submit, stop, fail, chat, input }),
     dialog && h(Dialog, { dialog, close: () => open(null), data, update: refresh, select, shell,

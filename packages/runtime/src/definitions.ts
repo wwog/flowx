@@ -32,6 +32,11 @@ export interface DefinitionSummary {
 
 export interface DefinitionsService {
   list(): DefinitionSummary[]
+  /** Counts and a bounded, metadata-only sample. A zero limit requests counts alone. */
+  catalog?(query: string, limit: number): {
+    total: number
+    workflows: { id: string; title: string | null; triggersEnabled: boolean }[]
+  }
   triggersEnabled(id: string): boolean
   setTriggersEnabled(id: string, enabled: boolean): void
   setDisplayTitle(id: string, title: string): void
@@ -136,6 +141,24 @@ export class SqliteDefinitions implements DefinitionsService {
       ? 'DELETE FROM disabled_workflow_triggers WHERE id = ?'
       : 'INSERT OR IGNORE INTO disabled_workflow_triggers (id) VALUES (?)'
     this.db.prepare(sql).run(id)
+  }
+
+  catalog(query: string, limit: number) {
+    if (!Number.isInteger(limit) || limit < 0 || limit > 5) throw new RangeError('Invalid workflow sample size')
+    const from = `FROM definition_current c
+      JOIN definitions d ON d.id=c.id AND d.revision=c.revision
+      LEFT JOIN workflow_titles t ON t.id=c.id
+      WHERE d.source_path GLOB '*${GRAPH_SUFFIX}'`
+      + (query ? ' AND (instr(lower(c.id), lower(?)) OR instr(lower(coalesce(t.title,d.title)), lower(?)))' : '')
+    const args = query ? [query, query] : []
+    const total = Number(this.db.prepare('SELECT count(*) AS n ' + from).get(...args)!.n)
+    if (!limit) return { total, workflows: [] }
+    const rows = this.db.prepare(`SELECT substr(c.id,1,128) AS id, substr(coalesce(t.title,d.title),1,64) AS title,
+      NOT EXISTS(SELECT 1 FROM disabled_workflow_triggers x WHERE x.id=c.id) AS enabled
+      ${from} ORDER BY c.id LIMIT ?`).all(...args, limit)
+    return { total, workflows: rows.map(row => ({
+      id: String(row.id), title: row.title === null ? null : String(row.title), triggersEnabled: Boolean(row.enabled),
+    })) }
   }
 
   list(): DefinitionSummary[] {
