@@ -3,36 +3,47 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import type { RuntimeMcp } from './provider.ts'
 
+interface ToolResult { success: boolean; text: string }
 export interface AgentTool {
   name: string
   label: string
   description: string
   inputSchema: Record<string, unknown>
-  execute(args: unknown): { success: boolean; text: string }
+  execute(args: unknown): ToolResult
 }
+
+export interface AsyncAgentTool extends Omit<AgentTool, 'execute'> {
+  readOnly: boolean
+  execute(args: unknown, signal: AbortSignal): Promise<ToolResult>
+}
+type Tool = AgentTool | AsyncAgentTool
 
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26']
 
-function dispatch(tools: AgentTool[], method: string, params: Record<string, unknown>) {
+async function dispatch(tools: Tool[], method: string, params: Record<string, unknown>, signal: AbortSignal) {
   switch (method) {
     case 'initialize': {
       const version = versions.find(v => v === params.protocolVersion) ?? versions[0]
       return { result: {
         protocolVersion: version, capabilities: { tools: {} },
         serverInfo: { name: 'flowx_runtime', version: '0.1.0' },
-        instructions: '需要 flowx 运行时信息时按需查询。不要读取数据库或日志。每轮最多查询 4 次。',
+        instructions: '需要 flowx 运行时信息时按需查询。不要读取数据库或日志。每轮最多查询 4 次运行摘要。',
       } }
     }
     case 'ping': return { result: {} }
     case 'tools/list':
-      return { result: { tools: tools.map(({ name, label, description, inputSchema }) => ({
-        name, title: label, description, inputSchema,
-        annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-      })) } }
+      return { result: { tools: tools.map(tool => {
+        const { name, label, description, inputSchema } = tool
+        const readOnly = !('readOnly' in tool) || tool.readOnly
+        return {
+          name, title: label, description, inputSchema,
+          annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly, openWorldHint: !readOnly },
+        }
+      }) } }
     case 'tools/call': {
       const tool = tools.find(t => t.name === params.name)
       if (!tool) return { error: { code: -32602, message: 'Unknown tool' } }
-      const result = tool.execute(params.arguments === undefined ? {} : params.arguments)
+      const result = await tool.execute(params.arguments === undefined ? {} : params.arguments, signal)
       return { result: { isError: !result.success, content: [{ type: 'text', text: result.text }] } }
     }
     default: return { error: { code: -32601, message: 'Method not found' } }
@@ -40,9 +51,10 @@ function dispatch(tools: AgentTool[], method: string, params: Record<string, unk
 }
 
 // Stateless Streamable HTTP. Each turn gets its own listener and credential.
-export async function withRuntimeMcp(tools: AgentTool[], signal: AbortSignal, run: (server: RuntimeMcp) => Promise<void>) {
+export async function withRuntimeMcp(tools: Tool[], signal: AbortSignal, run: (server: RuntimeMcp) => Promise<void>) {
   signal.throwIfAborted()
   const authorization = 'Bearer ' + randomBytes(32).toString('hex')
+  const lifetime = new AbortController()
   let host: string
   const server = createServer({ requestTimeout: 10000, headersTimeout: 5000 }, async (req, res) => {
     const fail = (status: number) => res.writeHead(status, { connection: 'close' }).end()
@@ -70,12 +82,16 @@ export async function withRuntimeMcp(tools: AgentTool[], signal: AbortSignal, ru
         return reply({ id: null, error: { code: -32600, message: 'Invalid request' } })
       }
       if (id === undefined) return res.writeHead(202).end()
-      reply({ id, ...dispatch(tools, method, params) })
+      const connection = new AbortController()
+      res.once('close', () => connection.abort())
+      const result = await dispatch(tools, method, params, AbortSignal.any([connection.signal, lifetime.signal, signal]))
+      if (!res.destroyed) reply({ id, ...result })
     } catch {
       if (!res.destroyed) reply({ id: null, error: { code: -32700, message: 'Parse error' } })
     }
   })
   function close() {
+    lifetime.abort()
     server.close()
     server.closeAllConnections()
   }

@@ -21,6 +21,7 @@ const state = {
 function installedNotice(result) {
   const plugin = result.plugin
   if (result.restartRequired === false) {
+    if (plugin.hasHostEntry) return `已安装并热加载 ${plugin.name} v${plugin.version}，无需重启 Flowx。`
     return `已安装 ${plugin.name} v${plugin.version} 到数据目录（${plugin.dir}），并已热加载到当前页面，无需重启 flowx。`
   }
   const suffix = plugin.enabled
@@ -39,7 +40,7 @@ function installPage() {
   })
   return [
     h('h1', { text: '安装插件' }),
-    h('p', { text: '仅安装你信任的插件。纯客户端插件支持热加载，含主机入口的插件需重启 Flowx。' }),
+    h('p', { text: '仅安装你信任的插件。声明 hotReload 的主机插件会在测试通过后立即运行，可访问本机文件和网络。其他主机插件需重启 Flowx。' }),
     h('section', { class: 'fx-plugin-install-card' }, icon('folder'),
       h('div', { class: 'fx-plugin-install-card-body' },
         h('h2', { text: '从本地文件夹安装' }),
@@ -286,22 +287,24 @@ async function onChange(event) {
   }
 }
 
-async function managePlugin(plugin, remove) {
+async function managePlugin(plugin, operation) {
   if (!plugin || state.busy || state.loading) return
   const { name, enabled } = plugin
   const installed = plugin.source === 'installed'
-  const action = remove ? (installed ? '删除' : '移除') : (enabled ? '停用' : '启用')
+  const remove = operation === 'remove-plugin'
+  const reload = operation === 'reload-plugin'
+  const action = reload ? '重新加载' : remove ? (installed ? '删除' : '移除') : (enabled ? '停用' : '启用')
   if (remove) {
     const detail = installed ? `将永久删除安装目录及其内容：${plugin.dir}` : '仅从 flowx 移除，保留外部目录中的文件。'
-    const restart = plugin.active && plugin.hasHostEntry ? '\n正在运行的 host 插件将在重启后停止。' : ''
+    const restart = plugin.active && plugin.hasHostEntry && !plugin.hotReloadable ? '\n正在运行的 host 插件将在重启后停止。' : ''
     if (!window.confirm(`确定要${action}插件「${name}」吗？\n${detail}${restart}`)) return
   }
   state.busy = `正在${action} ${name}…`
   state.notice = null
   render()
   try {
-    const result = await apiRequest(remove ? '/plugins/remove' : '/plugins/enabled', {
-      method: 'POST', body: remove ? { name } : { name, enabled: !enabled },
+    const result = await apiRequest(reload ? '/plugins/reload' : remove ? '/plugins/remove' : '/plugins/enabled', {
+      method: 'POST', body: remove || reload ? { name } : { name, enabled: !enabled },
     })
     state.notice = {
       kind: result.restartRequired ? 'info' : 'success',
@@ -323,9 +326,9 @@ async function onClick(event) {
   const actionEl = target.closest('[data-action]')
   if (!actionEl) return
   const action = actionEl.dataset.action
-  if (action === 'toggle-plugin' || action === 'remove-plugin') {
+  if (['toggle-plugin', 'remove-plugin', 'reload-plugin'].includes(action)) {
     const name = actionEl.closest('[data-plugin-name]').dataset.pluginName
-    await managePlugin(state.plugins.find((plugin) => plugin.name === name), action === 'remove-plugin')
+    await managePlugin(state.plugins.find((plugin) => plugin.name === name), action)
   } else if (action === 'reload-plugins') await loadPlugins()
   else if (action === 'install-local-path') await installLocalPath()
   else if (action === 'install-git') await installGit()

@@ -128,11 +128,15 @@ test('desktop navigation fits 5½ tabs by default and keeps at least five when r
   const handle = nav.querySelector<HTMLElement>('[role="separator"]')!
   const width = () => parseFloat(nav.style.getPropertyValue('--fx-nav-width'))
   const tab = window.getComputedStyle(nav.querySelector('.fx-nav-item')!)
+  assert.equal(tab.width, '50px')
+  assert.equal(tab.height, '50px')
+  assert.equal(tab.flexGrow, '0')
+  assert.equal(tab.flexShrink, '0')
   const gap = parseFloat(window.getComputedStyle(nav.querySelector('.fx-nav-list')!).gap)
   const navStyle = window.getComputedStyle(nav)
   const padding = parseFloat(navStyle.paddingLeft) + parseFloat(navStyle.paddingRight)
-  const five = padding + 1 + 5 * parseFloat(tab.flexBasis) + 4 * gap
-  const initial = five + gap + parseFloat(tab.flexBasis) / 2
+  const five = padding + 1 + 5 * parseFloat(tab.width) + 4 * gap
+  const initial = five + gap + parseFloat(tab.width) / 2
   assert.equal(width(), initial)
   assert.equal(handle.getAttribute('aria-valuemin'), String(five))
 
@@ -303,6 +307,10 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
         restartRequired: true,
       })
     }
+    if (url === '/api/plugins/reload' && init?.method === 'POST') {
+      assert.deepEqual(JSON.parse(init.body), { name: installedPlugin.name })
+      return jsonResponse({ ok: true, restartRequired: false })
+    }
     if (url === '/api/plugins/enabled' && init?.method === 'POST') {
       installedPlugin.enabled = JSON.parse(init.body).enabled
       return jsonResponse({ ok: true, restartRequired: installedPlugin.enabled })
@@ -455,6 +463,13 @@ export function apply(ctx) {
   await waitFor(() => action('toggle-plugin').textContent === '启用', 'disabled plugin')
   action('toggle-plugin').click()
   await waitFor(() => action('toggle-plugin').textContent === '停用', 'enabled plugin')
+  assert.equal(action('reload-plugin'), null)
+  installedPlugin.hotReloadable = installedPlugin.active = true
+  action('reload-plugins').click()
+  await waitFor(() => !!action('reload-plugin') && !action('reload-plugin').disabled, 'hot host plugin')
+  action('reload-plugin').click()
+  await waitFor(() => page.textContent?.includes('已重新加载 demo-installed'), 'host plugin reloaded')
+  assert.ok(requests.includes('POST /api/plugins/reload'))
   window.confirm = () => false
   action('remove-plugin').click()
   assert.ok(!requests.includes('POST /api/plugins/remove'))

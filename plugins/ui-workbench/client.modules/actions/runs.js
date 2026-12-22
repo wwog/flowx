@@ -121,10 +121,12 @@ function scheduleRunRefresh(app) {
   }, 120)
 }
 
-export function connectEvents(app) {
+export function connectEvents(app, refreshNodes) {
   if (typeof EventSource === 'undefined') return
   try {
     app.eventSource = new EventSource('/api/events')
+    app.eventSource.addEventListener('nodes-changed', refreshNodes)
+    app.eventSource.addEventListener('hello', refreshNodes)
     app.eventSource.addEventListener('run-event', () => scheduleRunRefresh(app))
   } catch {
     app.eventSource = null

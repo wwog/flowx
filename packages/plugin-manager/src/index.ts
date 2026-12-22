@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -15,12 +16,14 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@flowx/kernel'
 import { HttpError } from '@flowx/server'
-import { discoverPlugins, readPluginManifest, readPluginState, writePluginState } from '@flowx/host'
+import {
+  copyRevision, discoverPlugins, pluginNamePattern, probePlugin, readPluginManifest, readPluginState,
+  validatePluginDirectory, writePluginState, type HotPlugins,
+} from '@flowx/host'
 
 const execFileAsync = promisify(execFile)
 const MAX_UPLOAD_FILES = 4000
 const MAX_UPLOAD_BYTES = 16 * 1024 * 1024
-const PLUGIN_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 type PluginManifest = ReturnType<typeof readPluginManifest>
 
@@ -39,8 +42,9 @@ export interface PluginInfo {
   hasClient: boolean
   hostEntry?: string
   clientEntry?: string
-  /** A client-only plugin can be activated/reloaded without a host restart. */
+  /** Eligible for live activation, subject to host lifecycle checks. */
   hotReloadable: boolean
+  loadError?: string
   updatedAt?: string
 }
 
@@ -54,6 +58,7 @@ export interface PluginManagerConfig {
   installedPluginsDir?: string
   enabledPlugins?: string[]
   activePlugins?: string[]
+  revisions?: HotPlugins
 }
 
 export interface InstallResult {
@@ -102,31 +107,11 @@ function safeRelativePath(raw: unknown): string {
 }
 
 function validateStagedPlugin(dir: string): PluginManifest {
-  let manifest: PluginManifest
   try {
-    manifest = readPluginManifest(dir)
+    return validatePluginDirectory(dir)
   } catch (error) {
     throw new HttpError(400, 'INVALID_PLUGIN', errorMessage(error))
   }
-  if (!PLUGIN_NAME_PATTERN.test(manifest.name)) {
-    throw new HttpError(
-      400,
-      'INVALID_PLUGIN',
-      `plugin name "${manifest.name}" must start with a letter or digit and contain only letters, digits, ".", "_" or "-"`,
-    )
-  }
-  for (const field of ['entry', 'client'] as const) {
-    const file = manifest[field]
-    if (!file) continue
-    if (!isInside(dir, file) || !existsSync(file) || !statSync(file).isFile()) {
-      throw new HttpError(
-        400,
-        'INVALID_PLUGIN',
-        `plugin "${manifest.name}" ${field} must be an existing file inside the plugin folder`,
-      )
-    }
-  }
-  return manifest
 }
 
 function locatePluginDirectory(root: string): string {
@@ -234,6 +219,8 @@ export class PluginManager {
   private readonly enabled: Set<string> | null
   private state: ReturnType<typeof readPluginState>
   private readonly active: Set<string>
+  private readonly revisions?: HotPlugins
+  private changing = false
   private systemManifestsCache: PluginManifest[] | undefined
   private externalManifestsCache: PluginManifest[] | undefined
 
@@ -248,6 +235,7 @@ export class PluginManager {
     this.enabled = config.enabledPlugins === undefined ? null : new Set(config.enabledPlugins)
     this.state = readPluginState(this.dataDir)
     this.active = new Set(config.activePlugins ?? [])
+    this.revisions = config.revisions
     mkdirSync(this.installedDir, { recursive: true })
   }
 
@@ -279,12 +267,13 @@ export class PluginManager {
       description: manifest.description ?? '',
       source,
       dir: manifest.dir,
-      active: this.active.has(manifest.name),
+      active: this.active.has(manifest.name) && !this.revisions?.failure(manifest.name),
+      loadError: this.revisions?.failure(manifest.name),
       allowed,
       enabled: allowed && (source === 'system' || !this.state.disabled.includes(manifest.name)),
       hasHostEntry: manifest.entry !== undefined,
       hasClient: manifest.client !== undefined,
-      hotReloadable: manifest.client !== undefined && manifest.entry === undefined,
+      hotReloadable: !manifest.entry || !!(manifest.hotReload && this.revisions && source !== 'system'),
     }
     if (manifest.entry) info.hostEntry = relative(manifest.dir, manifest.entry)
     if (manifest.client) info.clientEntry = relative(manifest.dir, manifest.client)
@@ -321,7 +310,30 @@ export class PluginManager {
     return plugin
   }
 
-  setEnabled(body: unknown): PluginInfo {
+  async exclusive<T>(work: () => Promise<T>): Promise<T> {
+    if (this.revisions && !this.revisions.writable) throw new HttpError(409, 'PLUGIN_BUSY', '宿主正在启动或停止')
+    if (this.changing) throw new HttpError(409, 'PLUGIN_BUSY', '正在变更插件，请稍后重试')
+    this.changing = true
+    try { return await work() } finally { this.changing = false }
+  }
+
+  async reload(body: unknown, signal: AbortSignal): Promise<InstallResult> {
+    const plugin = this.managed(objectBody(body).name)
+    const candidate = validateStagedPlugin(plugin.dir)
+    if (!this.revisions || !(this.revisions.has(plugin.name) || plugin.loadError) ||
+        !plugin.enabled || !candidate.hotReload || candidate.name !== plugin.name) {
+      throw new HttpError(409, 'NOT_RELOADABLE', '仅可重新加载已启用且声明 hotReload 的同名主机插件')
+    }
+    await this.revisions.change(plugin.name, candidate, () => {}, { signal })
+    this.setActive(plugin.name, true)
+    this.externalManifestsCache = undefined
+    return {
+      ok: true, plugin: this.describe(candidate, plugin.source), installedDir: this.installedDir,
+      restartRequired: false, hotReloaded: true,
+    }
+  }
+
+  async setEnabled(body: unknown, signal?: AbortSignal): Promise<PluginInfo> {
     const { name, enabled } = objectBody(body)
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled must be boolean')
     const plugin = this.managed(name)
@@ -330,12 +342,31 @@ export class PluginManager {
     }
     const disabled = this.state.disabled.filter((item) => item !== name)
     if (!enabled) disabled.push(plugin.name)
-    this.save({ ...this.state, disabled })
+    const save = () => this.save({ ...this.state, disabled })
+    if (this.revisions && plugin.active !== enabled &&
+        (this.revisions.has(plugin.name) || (plugin.hotReloadable && plugin.hasHostEntry))) {
+      const candidate = enabled ? validateStagedPlugin(plugin.dir) : undefined
+      if (candidate && candidate.name !== plugin.name) throw new Error('插件名称已改变，请重启')
+      await this.revisions.change(plugin.name, candidate, save, { signal })
+      this.setActive(plugin.name, enabled)
+      return { ...plugin, active: enabled, enabled }
+    }
+    save()
     return { ...plugin, enabled }
   }
 
-  remove(body: unknown): PluginInfo {
+  async remove(body: unknown, signal?: AbortSignal): Promise<PluginInfo> {
     const plugin = this.managed(objectBody(body).name)
+    if (this.revisions?.has(plugin.name)) {
+      await this.revisions.change(plugin.name, undefined, () => this.removeFiles(plugin), { signal })
+      this.setActive(plugin.name, false)
+      return { ...plugin, active: false }
+    }
+    this.removeFiles(plugin)
+    return plugin
+  }
+
+  private removeFiles(plugin: PluginInfo) {
     const { name, dir } = plugin
     const state = {
       disabled: this.state.disabled.filter((item) => item !== name),
@@ -364,10 +395,10 @@ export class PluginManager {
         if (!existsSync(backup) || this.state === state) rmSync(staging, { recursive: true })
       }
     }
-    return plugin
   }
 
-  private finalizeStagedPlugin(stagingRoot: string, stagedDir: string): InstallResult {
+  private async finalizeStagedPlugin(stagingRoot: string, stagedDir: string, signal?: AbortSignal): Promise<InstallResult> {
+    signal?.throwIfAborted()
     const manifest = validateStagedPlugin(stagedDir)
     if (
       [...this.systemManifests(), ...this.externalManifests()].some(
@@ -384,41 +415,31 @@ export class PluginManager {
     if (!isInside(this.installedDir, target) || dirname(target) !== this.installedDir) {
       throw new HttpError(400, 'INVALID_PLUGIN', `invalid plugin name "${manifest.name}"`)
     }
-    mkdirSync(this.installedDir, { recursive: true })
-    const backup = join(stagingRoot, 'previous')
-    const hadExisting = existsSync(target)
-    if (hadExisting) renameSync(target, backup)
-    try {
-      renameSync(stagedDir, target)
-      if (this.state.removed.includes(manifest.name)) {
-        try {
-          this.save({
-            ...this.state,
-            removed: this.state.removed.filter((name) => name !== manifest.name),
-          })
-        } catch (error) {
-          renameSync(target, stagedDir)
-          throw error
-        }
-      }
-    } catch (error) {
-      if (hadExisting && existsSync(backup) && !existsSync(target)) {
-        try {
-          renameSync(backup, target)
-        } catch {
-          // Preserve the original install error.
-        }
-      }
-      throw new HttpError(500, 'PLUGIN_INSTALL_FAILED', errorMessage(error))
+    const info = this.describe(manifest, 'installed')
+    const hot = !!(manifest.hotReload && info.enabled && this.revisions)
+    if (this.revisions?.has(info.name) && !hot) {
+      throw new HttpError(409, 'NOT_RELOADABLE', '请先停用运行中的热加载插件，再更换加载方式')
     }
-    if (hadExisting) rmSync(backup, { recursive: true, force: true })
+    const conflict = this.installedManifests().find(other => other.name === info.name && other.dir !== target)
+    if (conflict) throw new HttpError(409, 'PLUGIN_CONFLICT', '已在其他目录安装同名插件')
+    if (existsSync(target)) {
+      const old = readPluginManifest(target)
+      if (old.name !== info.name || (info.active && (!!old.entry !== !!manifest.entry || !!old.hotReload !== !!manifest.hotReload))) {
+        throw new HttpError(409, 'PLUGIN_CONFLICT', '请先停用旧版本，再更换插件类型')
+      }
+    }
+    const commit = () => this.replaceFiles(stagingRoot, stagedDir, target, manifest.name)
+    if (hot) {
+      await this.revisions!.change(manifest.name, manifest, commit, { signal, installedDir: target })
+      this.setActive(manifest.name, true)
+    } else commit()
     const installedManifest = readPluginManifest(target)
     return {
       ok: true,
       plugin: this.describe(installedManifest, 'installed'),
       installedDir: this.installedDir,
-      restartRequired: true,
-      hotReloaded: false,
+      restartRequired: !hot,
+      hotReloaded: hot,
     }
   }
 
@@ -427,32 +448,37 @@ export class PluginManager {
     else this.active.delete(name)
   }
 
-  private withStaging<T>(work: (stagingRoot: string, stagedDir: string) => T): T {
-    const stagingRoot = mkdtempSync(join(this.dataDir, '.plugin-install-'))
-    const stagedDir = join(stagingRoot, 'plugin')
+  private replaceFiles(staging: string, staged: string, target: string, name: string) {
+    const backup = join(this.dataDir, '.plugin-replacing')
+    if (existsSync(backup)) throw new Error('上一次安装未完成，请重启以恢复插件')
+    const replacing = existsSync(target)
+    if (replacing) renameSync(target, backup)
     try {
-      return work(stagingRoot, stagedDir)
+      renameSync(staged, target)
+      if (replacing) renameSync(backup, join(staging, 'previous'))
+      if (this.state.removed.includes(name)) {
+        this.save({ ...this.state, removed: this.state.removed.filter(item => item !== name) })
+      }
     } catch (error) {
-      if (error instanceof HttpError) throw error
-      throw new HttpError(500, 'PLUGIN_INSTALL_FAILED', errorMessage(error))
-    } finally {
-      rmSync(stagingRoot, { recursive: true, force: true })
+      if (existsSync(target)) renameSync(target, staged)
+      if (replacing) renameSync(existsSync(backup) ? backup : join(staging, 'previous'), target)
+      throw error
     }
   }
 
-  installLocal(body: unknown): InstallResult {
+  async installLocal(body: unknown, signal?: AbortSignal): Promise<InstallResult> {
     const data = objectBody(body)
     if (typeof data.path === 'string' && data.path.trim().length > 0) {
       const source = resolve(expandHome(data.path.trim()))
       const pluginDir = locatePluginDirectory(source)
-      return this.withStaging((stagingRoot, stagedDir) => {
+      return this.withStaging(async (stagingRoot, stagedDir) => {
         copyPluginDir(pluginDir, stagedDir)
-        return this.finalizeStagedPlugin(stagingRoot, stagedDir)
+        return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal)
       })
     }
     if (Array.isArray(data.files)) {
       const files = parseUploadedFiles(data.files)
-      return this.withStaging((stagingRoot, stagedDir) => {
+      return this.withStaging(async (stagingRoot, stagedDir) => {
         mkdirSync(stagedDir, { recursive: true })
         for (const file of files) {
           const target = resolve(stagedDir, file.path)
@@ -462,26 +488,26 @@ export class PluginManager {
           mkdirSync(dirname(target), { recursive: true })
           writeFileSync(target, file.data)
         }
-        return this.finalizeStagedPlugin(stagingRoot, stagedDir)
+        return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal)
       })
     }
     throw new HttpError(400, 'BAD_REQUEST', 'provide a local folder path or a files array')
   }
 
-  async installGit(body: unknown): Promise<InstallResult> {
+  async installGit(body: unknown, signal?: AbortSignal): Promise<InstallResult> {
     const data = objectBody(body)
     const url = validateGitUrl(data.url)
     const ref = typeof data.ref === 'string' && data.ref.trim().length > 0 ? data.ref.trim() : undefined
     if (ref !== undefined && /[\0\r\n]/.test(ref)) {
       throw new HttpError(400, 'BAD_REQUEST', 'invalid git ref')
     }
-    return this.withStagingAsync(async (stagingRoot, stagedDir) => {
+    return this.withStaging(async (stagingRoot, stagedDir) => {
       const cloneDir = join(stagingRoot, 'repo')
       try {
         await execFileAsync(
           'git',
           ['clone', '--depth', '1', ...(ref === undefined ? [] : ['--branch', ref]), url, cloneDir],
-          { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
+          { signal, timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
         )
       } catch (error) {
         const detail =
@@ -492,11 +518,42 @@ export class PluginManager {
       }
       const pluginDir = locatePluginDirectory(cloneDir)
       copyPluginDir(pluginDir, stagedDir)
-      return this.finalizeStagedPlugin(stagingRoot, stagedDir)
+      return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal)
     })
   }
 
-  private async withStagingAsync<T>(
+  async develop(
+    action: 'check' | 'test' | 'install' | 'reload', name: string, node: string | undefined, input: unknown,
+    signal: AbortSignal, approve: (detail: string) => Promise<boolean>,
+  ) {
+    if (!['check', 'test', 'install', 'reload'].includes(action) || !pluginNamePattern.test(name)) throw new Error('无效的插件名')
+    const source = join(this.dataDir, 'plugin-dev', name)
+    if (realpathSync(source) !== join(realpathSync(this.dataDir), 'plugin-dev', name)) throw new Error('开发目录不能使用链接')
+    return this.withStaging(async (staging, dir) => {
+      copyRevision(source, dir)
+      const manifest = validateStagedPlugin(dir)
+      if (manifest.name !== name) throw new Error('插件目录与清单名称不匹配')
+      if (action === 'check') return probePlugin(dir, 'check', { signal })
+      const testing = action === 'test'
+      if (!testing && manifest.entry && !manifest.hotReload) throw new Error('该主机插件需通过插件页安装并重启')
+      const detail = testing ? '在临时进程中测试' + (node ? '节点 ' + node : '插件') :
+        action === 'install' ? '安装并加载插件' : '覆盖已安装副本并重新加载插件'
+      if (!await approve(detail + ' ' + name + ' v' + manifest.version + '\n' + source +
+          '\n插件代码可访问本机文件和网络。仅允许可信代码。')) throw new Error('用户未批准操作')
+      signal.throwIfAborted()
+      if (testing) return probePlugin(dir, 'test', { signal, node, input })
+      return this.exclusive(async () => {
+        const existing = this.list().plugins.find(p => p.name === name)
+        if (action === 'install' ? !!existing : existing?.source !== 'installed' || !existing.active) {
+          throw new Error('安装仅限新插件，重载仅限运行中的已安装插件')
+        }
+        if (!this.describe(manifest, 'installed').enabled) throw new Error('插件未获准启用')
+        return this.finalizeStagedPlugin(staging, dir, signal)
+      })
+    })
+  }
+
+  private async withStaging<T>(
     work: (stagingRoot: string, stagedDir: string) => Promise<T>,
   ): Promise<T> {
     const stagingRoot = mkdtempSync(join(this.dataDir, '.plugin-install-'))
@@ -507,7 +564,8 @@ export class PluginManager {
       if (error instanceof HttpError) throw error
       throw new HttpError(500, 'PLUGIN_INSTALL_FAILED', errorMessage(error))
     } finally {
-      rmSync(stagingRoot, { recursive: true, force: true })
+      try { rmSync(stagingRoot, { recursive: true, force: true }) }
+      catch (error) { console.warn('Could not clean up plugin staging directory', error) }
     }
   }
 }
@@ -551,22 +609,36 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     if (!plugin.hasHostEntry) manager.setActive(plugin.name, false)
     return true
   }
-  ctx.server.route('POST', '/api/plugins/enabled', (request) => {
-    const plugin = manager.setEnabled(request.body)
+  const lifetime = new AbortController()
+  ctx.effect(() => () => lifetime.abort())
+  const operation = (signal: AbortSignal) => AbortSignal.any([signal, lifetime.signal])
+  ctx.provide('pluginDev', {
+    async run(action: Parameters<PluginManager['develop']>[0], name: string, node: string | undefined, input: unknown,
+      signal: AbortSignal, approve: (detail: string) => Promise<boolean>) {
+      const result = await manager.develop(action, name, node, input, operation(signal), approve)
+      if (!('installedDir' in result)) return result
+      const activated = hotActivate(result)
+      return { ok: true, plugin: name, active: activated.plugin.active, restartRequired: activated.restartRequired }
+    },
+  })
+  ctx.server.route('POST', '/api/plugins/enabled', request => manager.exclusive(async () => {
+    const plugin = await manager.setEnabled(request.body, operation(request.signal))
     const result: InstallResult = {
       ok: true, plugin, installedDir: manager.installedDir,
       restartRequired: plugin.active !== plugin.enabled, hotReloaded: false,
     }
-    if (!result.restartRequired || !plugin.hotReloadable) return result
+    if (!result.restartRequired || !plugin.hotReloadable || plugin.hasHostEntry) return result
     if (plugin.enabled) return hotActivate(result)
     if (!unloadClient(plugin)) return result
     return { ...result, plugin: { ...plugin, active: false }, restartRequired: false, hotReloaded: true }
-  })
-  ctx.server.route('POST', '/api/plugins/remove', (request) => {
-    const plugin = manager.remove(request.body)
+  }))
+  ctx.server.route('POST', '/api/plugins/remove', request => manager.exclusive(async () => {
+    const plugin = await manager.remove(request.body, operation(request.signal))
     const unloaded = unloadClient(plugin)
     return { ok: true, restartRequired: plugin.active && (plugin.hasHostEntry || !unloaded) }
-  })
+  }))
+  ctx.server.route('POST', '/api/plugins/reload', request =>
+    manager.exclusive(() => manager.reload(request.body, operation(request.signal))))
   ctx.server.route('GET', '/api/plugins', () => {
     const catalog = manager.list()
     const services = ctx.kernel.pluginServices()
@@ -579,12 +651,10 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     })
     return { ...catalog, plugins }
   })
-  ctx.server.route('POST', '/api/plugins/install/local', (request) =>
-    hotActivate(manager.installLocal(request.body)),
-  )
-  ctx.server.route('POST', '/api/plugins/install/git', async (request) =>
-    hotActivate(await manager.installGit(request.body)),
-  )
+  ctx.server.route('POST', '/api/plugins/install/local', request =>
+    manager.exclusive(async () => hotActivate(await manager.installLocal(request.body, operation(request.signal)))))
+  ctx.server.route('POST', '/api/plugins/install/git', request =>
+    manager.exclusive(async () => hotActivate(await manager.installGit(request.body, operation(request.signal)))))
 }
 
 export const inject = ['server']

@@ -326,6 +326,9 @@ importers:
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@flowx/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       '@flowx/server':
         specifier: workspace:*
         version: link:../server

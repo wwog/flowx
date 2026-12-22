@@ -2,7 +2,7 @@ import { flushDrafts, retryAutosaves } from './actions/autosave.js'
 import { commitTitle } from './actions/title.js'
 import { connectEvents, refreshRuns } from './actions/runs.js'
 import { clearSelection } from './actions/selection.js'
-import { loadAll } from './actions/workflows.js'
+import { loadAll, refreshNodes } from './actions/workflows.js'
 import { clearConnection } from './canvas/edges.js'
 import { onClick } from './events/click.js'
 import { onChange, onInput } from './events/forms.js'
@@ -105,9 +105,17 @@ export function createWorkbench() {
     listen(window, 'pointerup', onPointerUp)
     listen(window, 'pointercancel', onPointerUp)
     void loadAll(app)
-    connectEvents(app)
+    connectEvents(app, () => {
+      void refreshNodes(app).catch(() => { app.retryNodes = true })
+    })
     app.pollTimer = window.setInterval(() => {
-      if (!document.hidden) void refreshRuns(app, { silent: true })
+      if (!document.hidden) {
+        if (app.retryNodes) {
+          app.retryNodes = false
+          void refreshNodes(app).catch(() => { app.retryNodes = true })
+        }
+        void refreshRuns(app, { silent: true })
+      }
     }, POLL_MS)
     return root
   }

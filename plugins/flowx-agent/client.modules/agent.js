@@ -147,7 +147,7 @@ export function Agent({ sidebar, shell, state, css }) {
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…'),
       chat && button('新建聊天', newChat, icon('new'))),
-    chat ? h(Messages, { key: 'history-' + chat.id, turns, pending: !!pending }) :
+    chat ? h(Messages, { key: 'history-' + chat.id, turns, pending }) :
       h('div', { className: 'ag-empty' }, icon('agent', 51),
         project ? h('h1', null, '你想让我们在 ',
           h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },

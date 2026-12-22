@@ -8,6 +8,17 @@ import { defaultConfigFromSchema } from '../model/values.js'
 import { applyWorkflow, viewWorkflow } from '../model/workflow.js'
 import { showToast } from '../ui/toast.js'
 import { renderEditor } from '../views/editor.js'
+import { renderPaletteListOnly } from '../views/palette.js'
+
+// A catalog change must not replace the graph, selection or an in-progress form.
+export async function refreshNodes(app) {
+  const request = app.nodeRequest = Symbol()
+  const catalog = await apiRequest('/nodes')
+  if (!app.rootEl || app.nodeRequest !== request) return
+  app.state.nodeMeta = catalog.nodes || []
+  app.state.triggerMeta = catalog.triggers || []
+  renderPaletteListOnly(app)
+}
 
 export async function loadAll(app) {
   const { state } = app
@@ -15,17 +26,15 @@ export async function loadAll(app) {
   state.error = null
   renderEditor(app)
   try {
-    const [workflowsBody, nodesBody] = await Promise.all([
+    const [workflowsBody] = await Promise.all([
       apiRequest('/workflows'),
-      apiRequest('/nodes'),
+      refreshNodes(app),
     ])
     state.workflows = (workflowsBody.workflows || []).filter((item) => item.graph).map(viewWorkflow)
     for (const workflow of state.workflows) {
       restoreDraft(workflow)
       if (workflow.edit?.pending) void flushAutosave(app, workflow)
     }
-    state.nodeMeta = nodesBody.nodes || []
-    state.triggerMeta = nodesBody.triggers || []
     const preferred =
       state.workflows.find((item) => item.id === state.selectedWorkflowId) ||
       state.workflows.find((item) => item.id === 'chengdu-weather') ||

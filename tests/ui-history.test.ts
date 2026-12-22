@@ -3,6 +3,7 @@ import { resolveObjectURL } from 'node:buffer'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
+import { z } from '@flowx/sdk'
 import { startExampleHost, type TestHost } from './host-helpers.ts'
 import { makeTempDir, sleep, writeConfirmation, writeLoopWorkflow, writeSteps } from './helpers.ts'
 // @ts-expect-error -- plain browser JS
@@ -1588,4 +1589,43 @@ test('continuous node edits have a maximum save delay, debounce pauses and flush
   await state.workflow.edit?.saving
   t.mock.timers.tick(2500)
   assert.deepEqual(writes, ['typing-9', 'pause', 'finish'])
+})
+
+test('node catalog events update an open palette without replacing the editor or its search', async t => {
+  const host = await startExampleHost()
+  t.after(() => host.host.stop())
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'EventSource')
+  let events: EventTarget
+  class Source extends EventTarget {
+    constructor() { super(); events = this }
+    close() {}
+  }
+  Object.defineProperty(globalThis, 'EventSource', { value: Source, configurable: true })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'EventSource', previous)
+    else delete (globalThis as any).EventSource
+  })
+  const { root } = mountWorkbench(t, host)
+  const button = await waitFor(() => root.querySelector<HTMLElement>('[data-action="add-node-focus"]'), 'palette button')
+  button.click()
+  const editor = root.querySelector('.fx-main')!
+  const search = root.querySelector<HTMLInputElement>('[data-palette-search]')!
+  search.value = 'demo.live'
+  search.dispatchEvent(new window.Event('input', { bubbles: true }))
+  const fiber = host.host.ctx.plugin({
+    name: 'demo-plugin', inject: ['nodes'],
+    apply(ctx) {
+      ctx.nodes.register({ name: 'demo.live', input: z.unknown(), output: z.null(), effect: 'pure', execute: () => null })
+    },
+  })
+  events!.dispatchEvent(new Event('nodes-changed'))
+  const card = () => root.querySelector('[data-palette-card="demo.live"]')
+  await waitFor(card, 'new plugin node')
+  assert.match(card()!.textContent!, /demo-plugin/)
+  fiber.dispose()
+  events!.dispatchEvent(new Event('nodes-changed'))
+  await waitFor(() => !card(), 'unloaded plugin node')
+  assert.equal(root.querySelector('[data-palette-search]'), search)
+  assert.equal(search.value, 'demo.live')
+  assert.ok(editor.isConnected)
 })

@@ -227,10 +227,24 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   ;(await wait('[aria-label="允许这个会话"]')).click()
   await wait('.ag-split button:disabled')
   assert.deepEqual(replies, [{ request: 'req', accept: true, scope: 'session', answers: {} }])
-  stream.send('turn', { turn: { ...turn, items: updates }, requests: [{ ...request, id: 'once' }] })
-  ;(await wait('[aria-label="允许这次"]:enabled')).click()
+  stream.send('turn', { turn: { ...turn, items }, requests: [{ ...request, id: 'once', itemId: activity.id }] })
+  const once = await wait('[aria-label="允许这次"]:enabled')
+  assert.equal(find('.ag-result')!.textContent, '等待批准')
+  assert.equal(find('.ag-panel footer')!.textContent, '等待批准')
+  once.click()
   assert.equal(find('[aria-label="审批选项"]'), null)
   assert.deepEqual(replies.at(-1), { request: 'once', accept: true, scope: 'once', answers: {} })
+  stream.send('turn', { turn: { ...turn, items: updates }, requests: [{
+    id: 'net', kind: 'network', title: '允许 Codex 访问互联网吗？', summary: '访问互联网',
+    detail: '{"network":{"enabled":true}}', sessionHint: '本对话后续可使用相同权限',
+  }] })
+  const more = await wait('[aria-label="查看详情"]')
+  assert.equal(find('.ag-request pre'), null)
+  more.click()
+  assert.match((await wait('.ag-request pre')).textContent!, /network/)
+  find('[aria-label="拒绝"]')!.click()
+  await wait('.ag-deny:disabled')
+  assert.deepEqual(replies.at(-1), { request: 'net', accept: false, answers: {} })
   find('[aria-label="停止"]')!.click()
   assert.ok(calls.includes('/api/agent/chats/c/interrupt'))
   stream.send('turn', { turn: { ...turn, status: 'completed', items: [

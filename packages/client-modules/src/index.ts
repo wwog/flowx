@@ -36,7 +36,8 @@ export interface ClientModulesService {
     events: string
   }
   entry(name: string): ClientPluginEntry | undefined
-  /** Add or replace a client entry (used when a client-only plugin is installed). */
+  /** Read and validate a snapshot before committing the associated host revision. */
+  prepare(entry: ClientPluginEntry): () => ClientModuleRecord
   upsert(entry: ClientPluginEntry): ClientModuleRecord
   remove(name: string): boolean
   /** Re-hash client files and notify subscribers when a revision changed. */
@@ -94,27 +95,25 @@ export class ClientModules implements ClientModulesService {
   }
 
   upsert(entry: ClientPluginEntry): ClientModuleRecord {
-    if (
-      typeof entry?.name !== 'string' ||
-      entry.name.length === 0 ||
-      typeof entry.clientPath !== 'string' ||
-      entry.clientPath.length === 0
-    ) {
+    return this.prepare(entry)()
+  }
+
+  prepare(entry: ClientPluginEntry): () => ClientModuleRecord {
+    if (!entry || typeof entry.name !== 'string' || !entry.name ||
+        typeof entry.clientPath !== 'string' || !entry.clientPath) {
       throw new Error('client module entries need a name and clientPath')
     }
-    const previous = this.entries.get(entry.name)
     const next = { ...entry }
-    this.entries.set(entry.name, next)
     const sources = readClientSources(next.clientPath)
-    const changed =
-      previous === undefined ||
-      previous.clientPath !== next.clientPath ||
-      this.sources.get(entry.name)?.rev !== sources.rev
-    this.sources.set(entry.name, sources)
-    if (changed) this.notify()
-    const record = this.list().find((item) => item.name === entry.name)
-    if (!record) throw new Error(`client module "${entry.name}" could not be registered`)
-    return record
+    if (!sources.rev) throw new Error('Cannot read client module: ' + next.name)
+    return () => {
+      const previous = this.entries.get(next.name)
+      const changed = previous?.clientPath !== next.clientPath || this.sources.get(next.name)?.rev !== sources.rev
+      this.entries.set(next.name, next)
+      this.sources.set(next.name, sources)
+      if (changed) this.notify()
+      return this.list().find(item => item.name === next.name)!
+    }
   }
 
   remove(name: string): boolean {

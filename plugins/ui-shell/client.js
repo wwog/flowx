@@ -1,10 +1,10 @@
 export const inject = ['slots']
 
-const TAB_WIDTH = 49
+const TAB_SIZE = 50
 const TAB_GAP = 2
 const NAV_PADDING = 8
-const MIN_NAV_WIDTH = 2 * NAV_PADDING + 1 + 5 * TAB_WIDTH + 4 * TAB_GAP
-const DEFAULT_NAV_WIDTH = MIN_NAV_WIDTH + TAB_GAP + TAB_WIDTH / 2
+const MIN_NAV_WIDTH = 2 * NAV_PADDING + 1 + 5 * TAB_SIZE + 4 * TAB_GAP
+const DEFAULT_NAV_WIDTH = MIN_NAV_WIDTH + TAB_GAP + TAB_SIZE / 2
 
 const CSS = `
 :root {
@@ -143,19 +143,19 @@ button { cursor: pointer; }
   border-bottom: 1px solid var(--fx-border);
 }
 .fx-nav-item, .fx-nav-toggle {
-  display: flex; align-items: center; justify-content: center; flex: 1 0 ${TAB_WIDTH}px;
+  display: flex; align-items: center; justify-content: center;
   flex-direction: column; gap: 2px; padding: 6px 3px; border: 0; border-radius: 9px;
   font-size: 11px; font-weight: 500; background: transparent;
 }
-.fx-nav-item { position: relative; }
+.fx-nav-item {
+  position: relative; flex: none; width: ${TAB_SIZE}px; height: ${TAB_SIZE}px; padding-inline: 2px;
+}
 .fx-nav-highlight {
   position: absolute; inset: 0; z-index: -1; pointer-events: none;
   border-radius: inherit; background: var(--fx-tint); transform-origin: left center;
 }
 .fx-nav-item-icon { display: grid; place-items: center; height: 19px; font-size: 15px; }
-.fx-nav-item-label { white-space: nowrap; }
-.fx-shell-nav .fx-nav-item { min-width: 0; padding-inline: 2px; }
-.fx-shell-nav .fx-nav-item-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.fx-nav-item-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-nav-item:is(.active, :hover) { color: var(--fx-ink); }
 .fx-nav-item:not(.active):hover { background: var(--fx-hover); }
 .fx-nav-toggle:is(:hover, [aria-expanded="true"]) {
@@ -875,7 +875,6 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
     border: 0; border-top: 1px solid var(--fx-border);
     background: var(--fx-paper); color: var(--fx-label);
   }
-  .fx-nav-item { padding-block: 4px; flex-basis: 44px; }
   .fx-nav-toggle { display: flex; flex: 0 0 34px; height: 34px; }
   .fx-shell-nav:not(:has(.fx-page-sidebar:not(:empty))) .fx-nav-toggle,
   .fx-nav-toggle[aria-expanded="false"] ~ .fx-page-sidebar { display: none; }

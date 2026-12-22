@@ -81,7 +81,11 @@ function renderPaletteList(state) {
 export function renderPaletteListOnly(app) {
   const { state } = app
   const list = app.rootEl && app.rootEl.querySelector('[data-palette-list]')
-  if (list) setChildren(list, renderPaletteList(state))
+  if (list) {
+    setChildren(list, renderPaletteList(state))
+    const count = app.rootEl.querySelector('[data-palette-count]')
+    if (count) count.textContent = '· ' + paletteEntries(state).length
+  }
 }
 
 export function renderPaletteSidebar(state) {
@@ -94,7 +98,7 @@ export function renderPaletteSidebar(state) {
         'div',
         { class: 'fx-side-title-row' },
         h('h2', { class: 'fx-side-title', text: '可添加节点' }),
-        h('span', { class: 'fx-side-count', text: `· ${total}` }),
+        h('span', { class: 'fx-side-count', 'data-palette-count': '', text: `· ${total}` }),
         h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-panel-close', 'data-action': 'back', text: '关闭' }),
       ),
       h('input', {

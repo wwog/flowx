@@ -106,6 +106,7 @@ export interface WorkflowsService {
   listWaits(filter?: ListWaitsFilter): Promise<WaitView[]>
   getWait(waitId: string): Promise<WaitView | undefined>
   getEvents(runId: string): Promise<JournalEvent[]>
+  canChangePlugins?(): boolean
   /** Resolves when no driver is currently running. Useful for tests and shutdown. */
   waitForIdle(): Promise<void>
 }

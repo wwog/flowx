@@ -60,6 +60,7 @@ export interface Question {
 export interface Approval {
   title: string
   detail: string
+  itemId?: string
   questions?: Question[]
   kind?: 'command' | 'network' | 'edit' | 'permissions'
   reason?: string

@@ -377,6 +377,16 @@ export class RuntimeService implements WorkflowsService {
     return this.readEvents(runId)
   }
 
+  // Called in the same synchronous turn as the plugin switch. A suspended or
+  // interrupted run may still dispatch a node from its pinned definition.
+  canChangePlugins(): boolean {
+    if (this.shuttingDown || this.activeDrives.size || this.requestedDrives.size) return false
+    return this.store.listRunIds().every(id => {
+      const summary = this.readSummary(id)
+      return summary && TERMINAL.has(summary.status)
+    })
+  }
+
   waitForIdle(): Promise<void> {
     if (this.activeDrives.size === 0) return Promise.resolve()
     return new Promise((resolve) => {

@@ -34,7 +34,7 @@ function Message({ turn, pending }) {
   const count = turn.items.filter(item => item.type === 'activity').length
   const grouped = final && count > 0
   function render(item) {
-    if (item.type === 'activity') return h(Activity, { key: item.id, item, running })
+    if (item.type === 'activity') return h(Activity, { key: item.id, item, running, waiting: running && pending?.itemId === item.id })
     if (!item.text) return null
     if (item.type === 'plan') return h('div', { key: item.id, className: 'ag-plan' }, item.text)
     return h('div', { key: item.id, className: 'ag-message' }, h(RichText, { text: item.text }),

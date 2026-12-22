@@ -13,14 +13,14 @@ function displayCommand(text) {
   return body
 }
 
-function summary(item, active, problem) {
+function summary(item, active, plain) {
   // Historical snapshots only have text, status and output.
   const { text, action } = item
   const type = action?.type ?? (shell.test(text) ? 'command' : undefined)
   const path = action?.path
   const target = action?.target
-  if (problem && ['read', 'list', 'search', 'command'].includes(type)) return ['terminal', '', displayCommand(text)]
-  if (problem && type === 'edit') return ['new', '编辑 ', text, true]
+  if (plain && ['read', 'list', 'search', 'command'].includes(type)) return ['terminal', '', displayCommand(text)]
+  if (plain && type === 'edit') return ['new', '编辑 ', text, true]
   switch (type) {
     case 'read': return ['book', active ? '正在读取 ' : '已读取 ', target || path, true]
     case 'list': return ['folder', (active ? '正在列出' : '已列出') + (path ? ' ' + path + ' 中的文件' : '文件')]
@@ -63,26 +63,26 @@ function Panel({ item, command, status }) {
     h('footer', null, status === '成功' && icon('check', 13), status))
 }
 
-export function Activity({ item, running }) {
+export function Activity({ item, running, waiting }) {
   const [open, toggle] = useState(false)
-  const active = running && item.status === 'inProgress'
-  const status = active ? '正在运行' : item.status === 'declined' ? '已拒绝'
+  const active = running && !waiting && item.status === 'inProgress'
+  const status = waiting ? '等待批准' : active ? '正在运行' : item.status === 'declined' ? '已拒绝'
     : ['stopped', 'interrupted', 'inProgress'].includes(item.status) ? '已停止'
     : item.exitCode ? '退出代码 ' + item.exitCode : item.status === 'failed' ? '失败' : '成功'
-  const problem = !active && status !== '成功'
-  const [glyph, label, target, file] = summary(item, active, problem)
+  const showStatus = !active && status !== '成功'
+  const [glyph, label, target, file] = summary(item, active, showStatus)
   const command = ['read', 'list', 'search', 'command'].includes(item.action?.type) || glyph === 'terminal'
     ? displayCommand(item.text) : null
   const detail = command || item.detail
   const row = [
     icon(glyph, 16),
     h('span', { className: 'ag-summary' }, label, target && h('span', { className: file ? 'ag-file' : undefined }, target)),
-    problem && h('span', { className: 'ag-result' }, status),
+    showStatus && h('span', { className: 'ag-result' }, status),
     detail && h('span', { className: 'ag-chevron' }, icon('down', 14)),
   ]
   const className = 'ag-activity-row' + (active ? ' active' : '')
   return h('div', { className: 'ag-activity' },
-    detail ? button(label + (target || '') + (problem ? ' · ' + status : ''), () => toggle(!open), row,
+    detail ? button(label + (target || '') + (showStatus ? ' · ' + status : ''), () => toggle(!open), row,
       { className, 'aria-expanded': open, title: item.action?.path || command || item.text })
     : h('div', { className, title: item.text }, ...row),
     open && h(Panel, { item, command, status }))

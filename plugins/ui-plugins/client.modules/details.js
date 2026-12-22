@@ -2,7 +2,7 @@ import { h, apiRequest } from './ui.js'
 
 export function status(plugin) {
   if (plugin.host?.state === 'pending') return ['pending', '等待依赖']
-  if (plugin.host?.state === 'failed') return ['pending', '启动失败']
+  if (plugin.enabled && plugin.loadError || plugin.host?.state === 'failed') return ['pending', '启动失败']
   if (plugin.active) return plugin.enabled ? ['running', '运行中'] : ['pending', '重启后停用']
   return plugin.enabled ? ['pending', '待重启生效'] : ['disabled', '未启用']
 }
@@ -21,6 +21,10 @@ function transitions(plugin) {
   const removal = plugin.source === 'installed' ? '删除会永久清除安装副本。' : '移除会保留原目录中的文件。'
   const timing = plugin.hotReloadable ? '启用或停用时可热加载。' : '启用或停用后需重启 Flowx。'
   if (plugin.allowed === false) return '启用前需将插件加入 enabledPlugins 并重启 Flowx。' + removal
+  if (plugin.hotReloadable && plugin.hasHostEntry) {
+    const source = plugin.source === 'installed' ? '从安装副本重新加载。开发目录有修改时，请从该目录重新安装。' : '从原目录重新加载。'
+    return source + '有未结束的工作流、在途请求或服务依赖时暂不切换。' + removal
+  }
   return timing + removal
 }
 
@@ -86,6 +90,8 @@ export function details(plugin, client, busy, signal) {
     h('div', { class: 'fx-plugin-heading' },
       h('h1', { text: plugin.name }),
       !system && h('div', { class: 'fx-plugin-actions' },
+        (plugin.active || plugin.loadError) && plugin.enabled && plugin.hasHostEntry && plugin.hotReloadable &&
+          h('button', { class: 'fx-btn', 'data-action': 'reload-plugin', disabled: busy, text: '重新加载' }),
         plugin.allowed !== false && h('button', {
           class: 'fx-btn', 'data-action': 'toggle-plugin', disabled: busy, text: plugin.enabled ? '停用' : '启用',
         }),
@@ -97,6 +103,7 @@ export function details(plugin, client, busy, signal) {
       h('span', { text: 'v' + plugin.version }),
       h('span', { 'data-plugin-source': plugin.source, text: source }),
       h('span', { 'data-plugin-hot': String(plugin.hotReloadable), text: plugin.hotReloadable ? '热重载' : '需重启' })),
+    plugin.loadError && plugin.enabled && h('p', { role: 'alert', text: plugin.loadError }),
     h('p', { text: plugin.description || '插件未提供说明。' }),
     h('h2', { text: '功能与依赖' }), features,
     h('section', { class: 'fx-plugin-impact' },

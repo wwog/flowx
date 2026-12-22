@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { Kernel } from '@flowx/kernel'
 import { createKernel } from '@flowx/kernel'
@@ -13,7 +13,11 @@ import {
   type PluginManifest,
 } from './loader.ts'
 import { readPluginState } from './plugin-state.ts'
+import { HotPlugins } from './hot-plugins.ts'
+import { validatePluginDirectory } from './plugin-check.ts'
 
+export { probePlugin, copyRevision, validatePluginDirectory, pluginNamePattern } from './plugin-check.ts'
+export type { HotPlugins } from './hot-plugins.ts'
 export { readPluginState, writePluginState } from './plugin-state.ts'
 export { loadHostConfig, type HostConfigFile, type ResolvedHostConfig } from './config.ts'
 export { discoverPlugins, loadHostPlugin, readPluginManifest } from './loader.ts'
@@ -50,6 +54,16 @@ export async function startHost(
   const config = typeof input === 'string' || input === undefined ? loadHostConfig(input) : input
   const installedPluginsDir = join(config.dataDir, 'plugins')
   mkdirSync(installedPluginsDir, { recursive: true })
+  // An interrupted two-rename installation can leave the previous version
+  // outside discovery. A present target means the new directory was published.
+  const backup = join(config.dataDir, '.plugin-replacing')
+  if (existsSync(backup)) {
+    const old = validatePluginDirectory(backup)
+    const target = join(installedPluginsDir, old.name)
+    renameSync(backup, existsSync(target)
+      ? join(mkdtempSync(join(config.dataDir, '.plugin-recovered-')), old.name)
+      : target)
+  }
   const discoveryDirs = [
     ...new Set([
       ...config.pluginDirs.map((dir) => resolve(dir)),
@@ -70,19 +84,21 @@ export async function startHost(
     return !state.disabled.includes(name) && !state.removed.includes(name)
   })
 
+  const hot = manifests.filter(m => m.hotReload && !systemDirs.has(m.dir) && !systemDirs.has(dirname(m.dir)))
   for (const manifest of manifests) {
-    if (manifest.client && !existsSync(manifest.client)) {
+    if (!hot.includes(manifest) && manifest.client && !existsSync(manifest.client)) {
       throw new Error(
         `client entry for plugin "${manifest.name}" does not exist: ${manifest.client}`,
       )
     }
   }
   const clientEntries = manifests
-    .filter((manifest) => manifest.client !== undefined)
+    .filter((manifest) => manifest.client !== undefined && !hot.includes(manifest))
     .map((manifest) => ({ name: manifest.name, clientPath: manifest.client! }))
   const activePlugins = manifests.map((manifest) => manifest.name)
 
   const kernel = createKernel()
+  const revisions = new HotPlugins(kernel, config, manifests)
   const ctx = kernel.rootContext
   let server: ServerService | undefined
   let stopped = false
@@ -90,12 +106,14 @@ export async function startHost(
   const stop = async (): Promise<void> => {
     if (stopped) return
     stopped = true
+    revisions.stop()
     try {
       if (server) await server.close().catch(() => undefined)
     } finally {
       try {
         kernel.shutdown()
       } finally {
+        revisions.dispose()
         closeFlowxDatabase(config.dataDir)
       }
     }
@@ -103,13 +121,14 @@ export async function startHost(
 
   try {
     for (const manifest of manifests) {
-      if (!manifest.entry) continue
+      if (!manifest.entry || hot.includes(manifest)) continue
       const plugin = await loadHostPlugin(manifest)
       ctx.plugin(
         plugin,
-        resolvePluginConfig(manifest, config, clientEntries, activePlugins),
+        resolvePluginConfig(manifest, config, clientEntries, activePlugins, revisions),
       )
     }
+    for (const manifest of hot) await revisions.initialize(manifest)
     kernel.resolve()
     if (kernel.errors.length > 0) {
       throw new Error(`flowx failed to start plugins:\n${describeKernelErrors(kernel)}`)
@@ -120,6 +139,7 @@ export async function startHost(
     workflows?.recover?.()
     server = ctx.get<ServerService>('server')
     const url = (await server?.ready)?.url
+    revisions.ready()
     return {
       kernel,
       ctx,

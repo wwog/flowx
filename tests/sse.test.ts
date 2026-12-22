@@ -72,6 +72,8 @@ test('GET /api/events streams hello + run-event SSE notifications directly', asy
   // reports run-level events in order.
   await readUntil(/event: run-event\ndata: .*"type":"run\/completed"/)
 
+  th.host.ctx.emit('flowx/nodes-changed')
+  await readUntil(/event: nodes-changed\ndata: \{\}/)
   controller.abort()
   await Promise.resolve()
 })

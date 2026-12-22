@@ -52,6 +52,9 @@ export function apply(ctx: Context): void {
   const workflows = ctx.workflows
   const definitions = ctx.definitions
   const activeStreams = new Set<SseStream>()
+  ctx.on('flowx/nodes-changed', () => {
+    for (const stream of activeStreams) stream.send('nodes-changed', {})
+  })
   ctx.effect(() => () => {
     for (const stream of activeStreams) stream.close()
     activeStreams.clear()

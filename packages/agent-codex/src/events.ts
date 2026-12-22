@@ -122,7 +122,7 @@ function approval(method: string, p: Payload, item?: Item): Approval {
   const detail = [p.command, p.cwd, p.grantRoot, edit && item?.text, edit && item?.detail,
     ...[p.permissions, p.additionalPermissions, network].filter(Boolean).map(v => JSON.stringify(v, null, 2)),
   ].filter(Boolean).join('\n')
-  const request: Approval = { kind, title, detail, reason: p.reason ?? undefined }
+  const request: Approval = { kind, title, detail, itemId: p.itemId, reason: p.reason ?? undefined }
   if (permissions) {
     const summary = permissionSummary(p.permissions)
     if (summary?.networkOnly) {

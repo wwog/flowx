@@ -3,11 +3,14 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { PluginLike } from '@flowx/kernel'
 import type { ResolvedHostConfig } from './config.ts'
+import type { HotPlugins } from './hot-plugins.ts'
 
 export interface PluginManifest {
   name: string
   version: string
   description?: string
+  /** External host plugins explicitly opt in to the restricted reload lifecycle. */
+  hotReload?: boolean
   /** Host entry, absolute path. */
   entry?: string
   /** Browser entry, absolute path. */
@@ -52,6 +55,10 @@ export function readPluginManifest(dir: string): PluginManifest {
     version: data.version,
     dir: absolute,
   }
+  if (data.hotReload !== undefined && typeof data.hotReload !== 'boolean') {
+    throw new Error(`plugin manifest ${manifestPath}: "hotReload" must be a boolean`)
+  }
+  if (data.hotReload === true && data.entry !== undefined) manifest.hotReload = true
   if (typeof data.description === 'string') manifest.description = data.description
   for (const field of ['entry', 'client'] as const) {
     if (typeof data[field] === 'string') {
@@ -137,12 +144,14 @@ export async function loadHostPlugin(manifest: PluginManifest): Promise<PluginLi
   if (typeof module.apply !== 'function') {
     throw new Error(`host entry of plugin "${manifest.name}" must export apply(ctx, config)`)
   }
+  if (module.inject !== undefined && (!Array.isArray(module.inject) ||
+      !module.inject.every(name => typeof name === 'string' && name.length > 0))) {
+    throw new Error(`plugin "${manifest.name}" inject must be an array of service names`)
+  }
   const plugin: PluginLike = {
     name: manifest.name,
     apply: module.apply as PluginLike['apply'],
-    inject: Array.isArray(module.inject)
-      ? (module.inject as unknown[]).filter((item): item is string => typeof item === 'string')
-      : [],
+    inject: module.inject ?? [],
   }
   if (
     module.Config &&
@@ -172,6 +181,7 @@ export function resolvePluginConfig(
   host: ResolvedHostConfig,
   clientEntries: Array<{ name: string; clientPath: string }>,
   activePlugins: readonly string[] = [],
+  revisions?: HotPlugins,
 ): unknown {
   const base = recordConfig(host.pluginConfigs, manifest.name)
   switch (manifest.name) {
@@ -217,6 +227,7 @@ export function resolvePluginConfig(
         installedPluginsDir: join(host.dataDir, 'plugins'),
         enabledPlugins: host.enabledPlugins,
         activePlugins: [...activePlugins],
+        revisions,
       }
     default:
       return base
