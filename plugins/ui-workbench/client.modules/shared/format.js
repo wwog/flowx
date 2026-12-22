@@ -101,7 +101,6 @@ export function historyStateLabel(info) {
     }
   }
   if (info.state === 'future') return '待播放'
-  if (info.state === 'unmapped') return '无定位'
   if (info.state === 'unexecuted') return '未执行'
   if (info.state === 'completed' && info.count > 1) return `已完成 ×${info.count}`
   return STATUS_LABELS[info.state] || info.state

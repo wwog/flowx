@@ -361,6 +361,7 @@ function page(ctx, { sidebar, closeSidebar }) {
     for (const item of [title, intro, search, list]) item.hidden = !!entry
     if (entry) {
       view = ctx.get('apps.view.' + entry.app.view)({ ...entry, el, button, icon, post,
+        probe: () => change(entry.app, 'probe'),
         manage: () => showDialog(entry.app, 'manage'), authorize: app => change(app, 'connect') })
       inner.append(view.node)
     } else renderList()

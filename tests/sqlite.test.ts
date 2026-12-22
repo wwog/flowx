@@ -1,42 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { DatabaseSync } from 'node:sqlite'
-import { join } from 'node:path'
 import {
-  FLOWX_SCHEMA_VERSION,
   closeFlowxDatabase,
-  databasePath,
-  getSchemaVersion,
   openFlowxDatabase,
   withTransaction,
 } from '../packages/sqlite/src/index.ts'
 import { makeTempDir } from './helpers.ts'
 
-test('sqlite: fresh databases are stamped with the current schema version', (t) => {
-  const dir = makeTempDir('sqlite-version-')
+test('sqlite shares a connection per data directory and preserves current data across restart', t => {
+  const dir = makeTempDir('sqlite-restart-')
   const db = openFlowxDatabase(dir)
   t.after(() => closeFlowxDatabase(dir))
-  assert.equal(FLOWX_SCHEMA_VERSION, 1)
-  assert.equal(getSchemaVersion(db), FLOWX_SCHEMA_VERSION)
-  assert.equal(openFlowxDatabase(dir), db, 'the data directory shares one connection')
-})
-
-test('sqlite: a data directory written by a newer host is refused, not guessed at', (t) => {
-  const dir = makeTempDir('sqlite-future-')
-  const raw = new DatabaseSync(databasePath(dir))
-  raw.exec('PRAGMA user_version = 999')
-  raw.close()
-  assert.throws(
-    () => openFlowxDatabase(dir),
-    /database schema 999 is newer than this host \(1\)/,
-  )
-  // A failed open must not leave a broken connection cached.
-  const repair = new DatabaseSync(databasePath(dir))
-  repair.exec('PRAGMA user_version = 1')
-  repair.close()
-  const db = openFlowxDatabase(dir)
-  assert.equal(getSchemaVersion(db), 1)
+  assert.equal(openFlowxDatabase(dir), db)
+  db.exec('CREATE TABLE sample (id INTEGER PRIMARY KEY)')
+  db.exec('INSERT INTO sample VALUES (1)')
   closeFlowxDatabase(dir)
+  const reopened = openFlowxDatabase(dir)
+  assert.notEqual(reopened, db)
+  assert.equal(reopened.prepare('SELECT id FROM sample').get()?.id, 1)
 })
 
 test('sqlite: withTransaction commits on success and rolls back on error', (t) => {

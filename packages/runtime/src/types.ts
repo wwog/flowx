@@ -112,7 +112,7 @@ export interface WorkflowsService {
   resume(waitId: string, payload: unknown, key?: symbol): Promise<{ runId: string }>
   cancel(runId: string, reason?: string): Promise<void>
   /** Only valid for a run in state `interrupted`. */
-  retry(runId: string, expected?: { callIndex: number; attempt: number }): Promise<void>
+  retry(runId: string, expected: { callIndex: number; attempt: number }): Promise<void>
   /** Supply a verified external result without re-executing the action. */
   confirm(runId: string, callIndex: number, attempt: number, output: unknown): Promise<void>
   get(runId: string): Promise<RunView | undefined>

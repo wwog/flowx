@@ -15,6 +15,16 @@ function name(value: unknown, id: string) {
   return text === id ? '' : text
 }
 
+function displayName(row: { id: string; name?: string; f_name?: string; l_name?: string }) {
+  return name(row.name, row.id) || name([row.f_name, row.l_name].filter(Boolean).join(' '), row.id)
+}
+
+export async function nickname({ env, device, account }: Login, token: string) {
+  const data = await request(env === 'Dev', device, 'getUserListInfo', { ids: [account] }, token, 2000)
+  const self = Array.isArray(data.items) && data.items.find(item => item?.id === account)
+  return self ? displayName(self) : ''
+}
+
 export async function options(client: Session, login: Login, token: string, input: { field?: string; chatId?: string }) {
   const { sdk } = client
   async function items(api: string, body: Record<string, unknown>) {
@@ -31,7 +41,7 @@ export async function options(client: Session, login: Login, token: string, inpu
       const rows = await items(api, { ids: batch }).catch(() => [])
       for (const row of rows) {
         if (!batch.includes(row?.id)) continue
-        const label = name(row.name, row.id) || name([row.f_name, row.l_name].filter(Boolean).join(' '), row.id)
+        const label = displayName(row)
         if (label) result.set(row.id, label)
       }
     }

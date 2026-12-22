@@ -23,16 +23,6 @@ export function applyWorkflow(state, workflow = null) {
   state.selectedWorkflowId = workflow?.id ?? null
   state.workflow = workflow
   state.draft = workflow ? workflow.edit?.draft ?? clone(workflow.graph) : null
-  // Preserve existing interactive sends as cards in the editable draft. History remains untouched.
-  for (const node of state.draft?.nodes || []) {
-    if (node.type !== 'tmm.send' || !Array.isArray(node.config?.actions)) continue
-    if (!node.config.actions.length) { delete node.config.actions; continue }
-    node.type = 'tmm.card'
-    if (node.title === 'TMM · 发送消息') node.title = 'TMM · 发送卡片'
-    const { text, ...fields } = node.config
-    const html = String(text ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replace(/\r?\n/g, '<br>')
-    node.config = { ...fields, title: 'Flowx', html }
-  }
   state.paletteQuery = ''
   state.fitOnPanelClose = false
   state.paletteOpen = false

@@ -63,9 +63,13 @@ export function native(config: Config) {
   }
 }
 
+export function dataRoot(config: Config) {
+  return resolve(config.dataDir, 'tmm')
+}
+
 export async function open(config: Config, fields: Login, code?: string) {
   const { account, ak, env, device } = fields
-  const dir = join(config.dataDir, 'tmm', env, account, device)
+  const dir = join(dataRoot(config), env, account, device)
   const binding = native(config)
   let sdk: SDK | undefined
   let timer: NodeJS.Timeout | undefined

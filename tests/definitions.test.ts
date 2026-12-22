@@ -122,7 +122,7 @@ test('definitions: syntax or graph validation failures are reported per file and
   assert.deepEqual(definitions.list().map((item) => item.id), ['good'])
 })
 
-test('only canvas files and data revisions are available, including after upgrading an existing database', (t) => {
+test('registration ignores scripts and rejects executable fields in canvas files', (t) => {
   const dir = makeTempDir('defs-data-only-')
   const db = openFlowxDatabase(dir)
   t.after(() => closeFlowxDatabase(dir))
@@ -131,12 +131,7 @@ test('only canvas files and data revisions are available, including after upgrad
   const script = `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'unexpected')`
   writeFileSync(join(dir, 'ignored.ts'), script)
   writeFileSync(join(dir, 'wrong.flowx.json'), JSON.stringify({ ...JSON.parse(source('wrong')), run: 'unexpected' }))
-  db.prepare('INSERT INTO definitions (id, revision, source_hash, source_path, artifact, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run('old', 'v1', 'hash', join(dir, 'old.ts'), script, '2026-01-01')
-  db.prepare('INSERT INTO definition_current (id, revision) VALUES (?, ?)').run('old', 'v1')
   assert.deepEqual(definitions.registerDirectory(dir).map((item) => item.file), [join(dir, 'wrong.flowx.json')])
   assert.deepEqual(definitions.list(), [])
-  assert.equal(definitions.get('old'), undefined)
-  assert.equal(definitions.get('old', 'v1'), undefined)
   assert.equal(existsSync(marker), false)
 })

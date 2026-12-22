@@ -42,14 +42,6 @@ export function isStepEvent(event: JournalEvent): boolean {
   return event.type.startsWith('step/')
 }
 
-export function latestStep(events: readonly JournalEvent[], callIndex: number): JournalEvent | undefined {
-  let latest: JournalEvent | undefined
-  for (const event of events) {
-    if (isStepEvent(event) && stepCallIndex(event) === callIndex) latest = event
-  }
-  return latest
-}
-
 export function waitResolvedEvent(
   events: readonly JournalEvent[],
   waitId: string,
@@ -59,32 +51,6 @@ export function waitResolvedEvent(
     if (event.type === 'wait/resolved' && event.data.waitId === waitId) found = event
   }
   return found
-}
-
-/**
- * A run/retried event authorises exactly one new attempt for its callIndex.
- * Once a step/started with a larger seq has been written, that authorisation
- * has been spent.
- */
-export function hasUnusedRetryAuthorization(
-  events: readonly JournalEvent[],
-  callIndex: number,
-): boolean {
-  let retry: JournalEvent | undefined
-  for (const event of events) {
-    if (event.type === 'run/retried' && event.data.callIndex === callIndex) retry = event
-  }
-  if (!retry) return false
-  for (const event of events) {
-    if (
-      event.seq > retry.seq &&
-      event.type === 'step/started' &&
-      event.data.callIndex === callIndex
-    ) {
-      return false
-    }
-  }
-  return true
 }
 
 export function buildWaitViews(
@@ -102,8 +68,9 @@ export function buildWaitViews(
   const waits: WaitView[] = []
   for (const event of events) {
     if (event.type !== 'step/waiting') continue
-    const waitId = event.data.waitId
-    if (typeof waitId !== 'string') continue
+    const { waitId, callIndex, node, attempt } = event.data
+    if (typeof waitId !== 'string' || typeof callIndex !== 'number' || typeof node !== 'string' ||
+        typeof attempt !== 'number') throw new Error('Invalid step/waiting event for run ' + runId)
     const resolved = resolvedById.get(waitId)
     const waitStatus: WaitStatus = resolved
       ? 'resolved'
@@ -113,9 +80,9 @@ export function buildWaitViews(
     const view: WaitView = {
       waitId,
       runId,
-      callIndex: typeof event.data.callIndex === 'number' ? event.data.callIndex : 0,
-      node: String(event.data.node ?? ''),
-      attempt: typeof event.data.attempt === 'number' ? event.data.attempt : 1,
+      callIndex,
+      node,
+      attempt,
       payload: event.data.payload,
       responseSchema: event.data.responseSchema,
       ...(event.data.managed === true && { managed: true }),

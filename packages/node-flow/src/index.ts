@@ -24,7 +24,7 @@ const loopOutput = z.object({
     index: z.number(), item: z.unknown().optional(), nodeId: z.string(), node: z.string(),
     callIndex: z.number(), attempt: z.number(),
     error: z.object({ name: z.string(), code: z.string().optional(), message: z.string(),
-      kind: z.string().optional(), retryAfterMs: z.number().optional() }),
+      kind: z.string(), retryAfterMs: z.number().optional() }),
   })).optional().describe('收集的失败项，index 从 0 开始'),
 })
 

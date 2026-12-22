@@ -584,47 +584,11 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   const originalGraph = definitions.load(definitions.get('loop-test')!).graph
   definitions.saveGraph({ id: 'branch-test', ...originalGraph })
 
-  // A run recorded before graph trace metadata existed: its step timeline
-  // must still work, while the canvas says "no node location" instead of
-  // claiming every node was never executed.
   const workflowsBody = (await (await host.url('/api/workflows')).json()) as {
     workflows: Array<{ id: string; revision: string }>
   }
-  const loop = workflowsBody.workflows.find((item) => item.id === 'loop-test')!
-  ;(host.host.ctx as any).runStore.append('legacy-run', [
-    {
-      type: 'run/created',
-      data: {
-        definitionId: 'loop-test',
-        revision: loop.revision,
-        input: {},
-        trigger: { type: 'manual', source: 'legacy' },
-      },
-    },
-    {
-      type: 'step/started',
-      data: {
-        callIndex: 1,
-        node: 'bash',
-        effect: 'external',
-        input: { command: 'echo legacy' },
-        inputHash: 'legacy-hash',
-        attempt: 1,
-      },
-    },
-    {
-      type: 'step/completed',
-      data: {
-        callIndex: 1,
-        node: 'bash',
-        attempt: 1,
-        inputHash: 'legacy-hash',
-        output: { exitCode: 0, ok: true, stdout: 'legacy\n' },
-      },
-    },
-    { type: 'run/completed', data: { output: { stdout: 'legacy\n' } } },
-  ])
-  await sleep(20)
+  const earlier = await host.host.ctx.workflows.start('loop-test')
+  await host.host.ctx.workflows.waitForIdle()
 
   const runResponse = await host.url('/api/runs', {
     method: 'POST',
@@ -816,34 +780,15 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   assert.ok(revealed >= 1 && revealed < 5, `expected partial playback, got ${revealed}`)
   assert.ok(root.querySelectorAll('.fx-node.current').length >= 1)
 
-  // Switch to the legacy run from the history dialog. Its single step
-  // remains readable, but canvas nodes must not be labelled "unexecuted".
   assert.equal(root.querySelector('.fx-history-topbar select'), null)
   root.querySelector<HTMLButtonElement>('[data-action="browse-runs"]')!.click()
-  const legacy = await waitFor(() => root.querySelector<HTMLButtonElement>('dialog [data-run-id="legacy-run"]'), 'legacy run result')
+  const previous = await waitFor(() => root.querySelector<HTMLButtonElement>(
+    'dialog [data-run-id="' + earlier.runId + '"]'), 'previous run result')
   assert.equal(root.querySelector<HTMLElement>('dialog [aria-current="true"]')?.dataset.runId, runId)
-  legacy.click()
+  previous.click()
   assert.equal(root.querySelector('dialog'), null)
-  await waitFor(
-    () =>
-      root.querySelectorAll('.fx-history-step').length === 1 &&
-      root.querySelector('.fx-history-step')?.textContent?.includes('legacy'),
-    'legacy run history',
-  )
-  const legacyNode = (id: string) =>
-    [...root.querySelectorAll('.fx-history-node')].find(
-      (node) => (node as HTMLElement).dataset.nodeId === id,
-    )!
-  assert.ok(legacyNode('hello').classList.contains('fx-hstate-unmapped'))
-  assert.ok(legacyNode('repeat').classList.contains('fx-hstate-unmapped'))
-  assert.ok(legacyNode('manual').classList.contains('fx-hstate-entry'))
-  ;(legacyNode('repeat') as HTMLElement).click()
-  await waitFor(
-    () => legacyNode('repeat').classList.contains('selected'),
-    'legacy loop node inspector',
-  )
-  assert.match(root.querySelector('.fx-sidebar')?.textContent ?? '', /缺少节点定位信息/)
-  assert.doesNotMatch(root.querySelector('.fx-sidebar')?.textContent ?? '', /没有执行这个循环节点/)
+  await waitFor(() => root.querySelectorAll('.fx-history-step').length === 5, 'previous run history')
+  assert.ok(root.querySelector('.fx-history-node[data-node-id="hello"].fx-hstate-completed'))
 
   // Return to the editor and check the selected node's latest-run context.
   ;(root.querySelector('[data-action="close-history"]') as HTMLElement).click()
@@ -1489,7 +1434,7 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
   })
 })
 
-test('reopening an unfinished canvas cached by the previous editor saves it to the host', async (t) => {
+test('reopening a pending draft after a temporary save failure retries the save', async (t) => {
   const workflowDir = makeTempDir('ui-restore-canvas-')
   writeSteps(workflowDir, 'editing', ['delay', { durationMs: 0 }])
   const host = await startExampleHost({ workflowDir })
@@ -1499,12 +1444,11 @@ test('reopening an unfinished canvas cached by the previous editor saves it to t
   const draft = definitions.load(current).graph
   const nodes = [...draft.nodes, { id: 'second', type: 'delay' }]
   const { domWindow, root } = mountWorkbench(t, host)
-  // Seed the old format before the initial workflow list request resolves.
   const key = 'flowx.draft:editing'
   domWindow.sessionStorage.setItem(key, JSON.stringify({
-    revision: current.revision, draft: { nodes, edges: [] }, error: { code: 'INVALID_GRAPH', retryable: false },
+    revision: current.revision, draft: { nodes, edges: [] }, error: { code: 'NETWORK', retryable: true },
   }))
-  await waitFor(() => domWindow.sessionStorage.getItem(key) === null, 'old edit saved')
+  await waitFor(() => domWindow.sessionStorage.getItem(key) === null, 'pending edit saved')
   assert.ok(root.querySelector('[data-node-id="second"]'))
   assert.equal(root.querySelector('.fx-save-status')!.textContent, '')
   assert.deepEqual(definitions.load(definitions.get('editing')!).graph, { nodes, edges: [] })
@@ -1570,6 +1514,29 @@ test('toolbar deletes the selection and context menu deletes only the clicked no
   assert.deepEqual(saved().edges, [])
 })
 
+test('node settings reserve scrollbar space with help collapsed and expanded', async t => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const kernel = await boot({ plugins: [{ name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }] })
+  t.after(() => {
+    for (const { context } of kernel.plugins.values()) context.dispose()
+    restoreDom()
+  })
+  const node = { id: 'task', type: 'bash', config: {} }
+  const state = Object.assign(createState(), {
+    loading: false, workflow: { id: 'example' }, selectedNodeId: node.id, draft: { nodes: [node], edges: [] },
+  })
+  for (const open of [false, true]) {
+    state.helpNodeId = open ? node.id : null
+    const panel = renderEditorPanel(state)
+    document.body.append(panel)
+    assert.equal(!!panel.querySelector('[data-help-popover]'), open)
+    const style = window.getComputedStyle(panel.querySelector('.fx-side-scroll'))
+    assert.equal(style.overflow, 'auto')
+    assert.equal(style.scrollbarGutter, 'stable')
+    panel.remove()
+  }
+})
+
 test('node inspector preserves scrolled input and output across polls until the step changes', async t => {
   t.after(installDom('<!doctype html><main></main>'))
   const rootEl = document.querySelector('main')!
@@ -1584,7 +1551,7 @@ test('node inspector preserves scrolled input and output across polls until the 
   assert.equal(rootEl.querySelector('[data-action="delete-node"]'), null)
   assert.equal(rootEl.querySelector('.fx-inspector-head > [data-action="back"]:last-child')?.textContent, '关闭')
   let run = { runId: 'first', status: 'running' }
-  const data = { graph: { nodeId: node.id }, callIndex: 1, node: node.type }
+  const data = { graph: { nodeId: node.id }, callIndex: 1, attempt: 1, node: node.type }
   const events = [
     { type: 'step/started', data: { ...data, input: node.config } },
     { type: 'step/completed', data: { ...data, output: { stdout: 'line\n'.repeat(30) } } },
@@ -1804,6 +1771,10 @@ test('interrupted external work can be verified once through the panel, without 
   const path = '/api/runs/' + runId
   assert.equal((await host.url(path + '/confirm', { method: 'POST',
     body: { callIndex: 1, attempt: 1, output: 2 } })).status, 400)
+  for (const body of [{}, { callIndex: 1 }, { attempt: 1 }, { callIndex: 1, attempt: 0 }]) {
+    assert.equal((await host.url(path + '/retry', { method: 'POST', body })).status, 400)
+  }
+  assert.equal(calls, 1)
   assert.equal((await host.url(path + '/retry', { method: 'POST',
     body: { callIndex: 1, attempt: 2 } })).status, 409)
   const { root, domWindow } = mountWorkbench(t, host)

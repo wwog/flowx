@@ -1,25 +1,3 @@
-function normalizeHistoryLoops(raw) {
-  if (!Array.isArray(raw)) return []
-  const loops = []
-  for (const frame of raw) {
-    if (!frame || typeof frame !== 'object') continue
-    if (
-      typeof frame.nodeId !== 'string' ||
-      typeof frame.index !== 'number' ||
-      typeof frame.total !== 'number'
-    ) {
-      continue
-    }
-    loops.push({
-      nodeId: frame.nodeId,
-      index: frame.index,
-      total: frame.total,
-      kind: frame.kind === 'foreach' ? 'foreach' : 'loop',
-    })
-  }
-  return loops
-}
-
 function historyDurationMs(start, end) {
   if (!start || !end) return null
   const from = new Date(start).getTime()
@@ -72,22 +50,16 @@ export function normalizeHistorySteps(events, runStatus) {
       step = {
         callIndex,
         nodeType: String(event.data?.node ?? ''),
-        graphNodeId: null,
-        loops: [],
+        graphNodeId: event.data.graph.nodeId,
+        loops: event.data.graph.loops ?? [],
         events: [],
         attempts: [],
         status: 'running',
-        attempt: 1,
       }
       byCall.set(callIndex, step)
     }
     step.events.push(event)
-    const graph = event.data?.graph
-    if (graph && typeof graph === 'object' && typeof graph.nodeId === 'string') {
-      step.graphNodeId = graph.nodeId
-      step.loops = normalizeHistoryLoops(graph.loops)
-    }
-    const attemptNumber = typeof event.data?.attempt === 'number' ? event.data.attempt : 1
+    const attemptNumber = event.data.attempt
     let attempt = step.attempts.find((item) => item.attempt === attemptNumber)
     if (!attempt) {
       attempt = { attempt: attemptNumber, status: 'running' }

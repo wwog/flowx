@@ -40,10 +40,9 @@ function checkedIssue(grant: Connection, site: string, target: Target) {
 export function workspaces(grant: Connection) {
   return grant.resourceIds.map(site => ({
     site,
-    name: grant.resourceNames?.[site] ?? (grant.method === 'token' || grant.issuer
-      ? new URL(site).host : grant.resourceIds.length === 1 ? grant.label : site),
-    account: grant.accountName ?? (grant.method === 'token' || grant.issuer ? grant.label.split(' · ')[0] : undefined),
-    reauthorize: grant.method !== 'token' && (!grant.accountName || !grant.writableResourceIds?.includes(site)),
+    name: grant.method === 'token' || grant.issuer ? new URL(site).host : grant.resourceNames![site],
+    account: grant.accountName,
+    reauthorize: grant.method === 'oauth' && !grant.writableResourceIds?.includes(site),
   }))
 }
 

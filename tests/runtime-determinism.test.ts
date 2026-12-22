@@ -23,7 +23,7 @@ test('replay compares node name and inputHash and fails DETERMINISM_VIOLATION on
       type: 'step/completed',
       data: {
         callIndex: 1,
-        node: 'echo',
+        graph: { nodeId: 'step1' }, node: 'echo',
         attempt: 1,
         inputHash: wrongHash,
         output: { text: 'b!' },
@@ -91,7 +91,7 @@ test('finishing without consuming every recorded callIndex is DETERMINISM_VIOLAT
       type: 'step/completed',
       data: {
         callIndex: 1,
-        node: 'stale',
+        graph: { nodeId: 'body' }, node: 'stale',
         attempt: 1,
         inputHash: sha256(canonicalJson({})),
         output: true,
@@ -125,11 +125,41 @@ test('changing a call name on replay is a determinism violation', async (t) => {
     { type: 'run/created', data: { definitionId: 'name-mismatch', revision: record.revision, input } },
     {
       type: 'step/completed',
-      data: { callIndex: 1, node: 'wrong', attempt: 1, inputHash, output: { text: 'a' } },
+      data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'wrong', attempt: 1, inputHash, output: { text: 'a' } },
     },
   ])
   const worker = createCoreHarness(dir, { workflowDir: workflows })
   t.after(() => worker.cleanup())
   await worker.workflows.waitForIdle()
   assert.equal((await worker.workflows.get(runId))?.error?.code, 'DETERMINISM_VIOLATION')
+})
+
+test('replay rejects a different iteration even with the same node, input and call index', async t => {
+  const dir = makeTempDir()
+  writeGraph(dir, { id: 'batch', graph: {
+    nodes: [
+      { id: 'start', type: 'trigger.manual' },
+      { id: 'twice', type: 'flow.loop', config: { count: 2 } },
+      { id: 'work', type: 'echo' },
+    ],
+    edges: [
+      { id: 'start', from: 'start', to: 'twice' },
+      { id: 'body', from: 'twice', fromPort: 'body', to: 'work' },
+      { id: 'back', from: 'work', to: 'twice' },
+    ],
+  } })
+  const h = createCoreHarness(dir, { workflowDir: dir, recover: false })
+  t.after(() => h.cleanup())
+  const revision = h.definitions.get('batch')!.revision
+  h.store.append('mismatch', [
+    { type: 'run/created', data: { definitionId: 'batch', revision, input: null } },
+    { type: 'step/completed', data: {
+      callIndex: 1, node: 'echo', attempt: 1, inputHash: sha256(canonicalJson({})), output: true,
+      graph: { nodeId: 'work', loops: [{ nodeId: 'twice', kind: 'loop', index: 1, total: 2 }] },
+    } },
+  ])
+  h.runtime.recover()
+  await h.workflows.waitForIdle()
+  assert.equal((await h.workflows.get('mismatch'))?.error?.code, 'DETERMINISM_VIOLATION')
+  assert.deepEqual(h.store.read('mismatch').map(e => e.type), ['run/created', 'step/completed', 'run/failed'])
 })

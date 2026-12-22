@@ -127,7 +127,7 @@ function dataCenter(site: string): OAuthMethod {
     async refresh({ clientId, clientSecret, connection }) {
       const token = await requestToken({
         grant_type: 'refresh_token', client_id: clientId, client_secret: clientSecret,
-        refresh_token: connection.refreshToken!, redirect_uri: connection.redirectUri!,
+        refresh_token: connection.refreshToken!, redirect_uri: connection.redirectUri,
       }, site)
       return { ...connection, ...token }
     },

@@ -1,9 +1,9 @@
 import type { Context } from '@flowx/kernel'
 import type { Connection } from '@flowx/apps'
 import { HttpError } from '@flowx/server'
-import { native, open, type Config, type SDK } from './native.ts'
-import { options } from './options.ts'
-import { scan, type Login } from './qr.ts'
+import { dataRoot, native, open, type Config, type SDK } from './native.ts'
+import { nickname, options } from './options.ts'
+import { environment, scan, type Login } from './qr.ts'
 
 export { send, type SDK, type Message, type Outgoing } from './native.ts'
 export const inject = ['apps', 'server']
@@ -23,9 +23,23 @@ declare module '@flowx/kernel' {
 export function apply(ctx: Context, raw: unknown) {
   const config = raw as Config
   let active: Promise<SDK> | undefined
+  let profile: { device: string; name: Promise<string> } | undefined
   let disposed = false
 
+  async function readProfile(grant: Connection) {
+    if (grant.method !== 'token') throw new Error('Invalid TMM connection')
+    const login = grant.fields as Login
+    if (profile?.device !== login.device) {
+      profile = { device: login.device, name: nickname(login, grant.accessToken).catch(() => '') }
+    }
+    const pending = profile
+    const name = await pending.name
+    if (!name && profile === pending) profile = undefined
+    return { nickname: name || '昵称暂不可用', environment: environment(login.env) }
+  }
+
   function close() {
+    profile = undefined
     void active?.then(async sdk => {
       // Native callbacks retain the Node event loop even after SDK shutdown.
       try { sdk.removeEventBridge('messagesUpsert') } finally { await sdk.destroy() }
@@ -68,9 +82,15 @@ export function apply(ctx: Context, raw: unknown) {
 
   ctx.apps.register({
     id: 'tmm', name: 'TMM', category: '即时通讯',
+    view: 'tmm',
+    workspaces: grant => [{ site: '', name: grant.accountName ?? grant.label }],
     description: '扫码连接 TMM，向会话发送消息并等待回复。',
     icon: { color: '#176ee9', path: 'M3 3h18v13H10l-6 5v-5H3zM7 6v2h4v5h2V8h4V6z' },
     qr: {
+      async profile(grant) {
+        const { nickname, environment } = await readProfile(grant)
+        return { accountName: nickname, label: nickname + ' · ' + environment }
+      },
       async start(dev) {
         native(config)
         return scan(dev, async (fields, code) => {
@@ -87,14 +107,36 @@ export function apply(ctx: Context, raw: unknown) {
         })
       },
       async probe(grant) {
-        const { sdk } = await session(grant)
-        await sdk.getAllChatList()
+        const client = await session(grant)
+        await client.sdk.getAllChatList()
+        if (client.current()) profile = undefined
       },
     },
     onReset: close,
   })
   ctx.provide('tmm', { session })
   ctx.effect(() => () => { disposed = true; close() })
+  ctx.server.route('POST', '/api/apps/tmm/profile', async req => {
+    ctx.apps.checkRequest(req)
+    const grant = await ctx.apps.connection('tmm')
+    if (grant?.method !== 'token' || !ctx.apps.isCurrent('tmm', grant)) {
+      throw new HttpError(409, 'TMM_DISCONNECTED', '请先在 Apps 中连接 TMM')
+    }
+    // The account and storage location are still useful while the SDK is offline.
+    const [info, chats] = await Promise.all([
+      readProfile(grant),
+      session(grant).then(client => client.sdk.getAllChatList()).catch(() => undefined),
+    ])
+    if (disposed || !ctx.apps.isCurrent('tmm', grant)) throw new HttpError(409, 'TMM_CHANGED', 'TMM 连接已变更')
+    return {
+      ...info,
+      dataDir: dataRoot(config),
+      chats: chats && {
+        groups: chats.filter(chat => chat.aChatId.startsWith('g_')).length,
+        direct: chats.filter(chat => chat.aChatId.startsWith('s_')).length,
+      },
+    }
+  })
   ctx.server.route('POST', '/api/apps/tmm/options', async req => {
     ctx.apps.checkRequest(req)
     const client = await session()

@@ -19,8 +19,6 @@ import type {
 } from '@flowx/sdk'
 import {
   foldRun,
-  hasUnusedRetryAuthorization,
-  latestStep,
   toRunView,
 } from './fold.ts'
 import type { RunFold } from './fold.ts'
@@ -95,14 +93,6 @@ function validationMessage(error: unknown): string {
       .join('; ')
   }
   return errorMessage(error)
-}
-
-function numberField(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
-}
-
-function stringField(value: unknown, fallback: string): string {
-  return typeof value === 'string' ? value : fallback
 }
 
 /** Both probes and live runs must be able to journal the parsed value. */
@@ -248,25 +238,23 @@ export class RuntimeService implements WorkflowsService {
     if (wait.managed && (!key || this.nodes.get(wait.node)?.resumeKey !== key)) {
       throw new FlowxError('INVALID_STATE', '此等待由节点插件自动处理')
     }
-    let parsedPayload: unknown = payload
-    if (wait.responseSchema !== undefined && wait.responseSchema !== null) {
-      try {
-        const validator = z.fromJSONSchema(wait.responseSchema as never)
-        const parsed = validator.safeParse(payload)
-        if (!parsed.success) {
-          throw new FlowxError(
-            'SCHEMA_VALIDATION',
-            `resume payload for wait "${waitId}" is invalid: ${validationMessage(parsed.error)}`,
-          )
-        }
-        parsedPayload = parsed.data
-      } catch (error) {
-        if (error instanceof FlowxError) throw error
+    let parsedPayload: unknown
+    try {
+      const validator = z.fromJSONSchema(wait.responseSchema as never)
+      const parsed = validator.safeParse(payload)
+      if (!parsed.success) {
         throw new FlowxError(
           'SCHEMA_VALIDATION',
-          `cannot validate resume payload against responseSchema: ${errorMessage(error)}`,
+          `resume payload for wait "${waitId}" is invalid: ${validationMessage(parsed.error)}`,
         )
       }
+      parsedPayload = parsed.data
+    } catch (error) {
+      if (error instanceof FlowxError) throw error
+      throw new FlowxError(
+        'SCHEMA_VALIDATION',
+        `cannot validate resume payload against responseSchema: ${errorMessage(error)}`,
+      )
     }
     try {
       parsedPayload = JSON.parse(canonicalJson(parsedPayload)) as unknown
@@ -306,7 +294,7 @@ export class RuntimeService implements WorkflowsService {
     }
   }
 
-  async retry(runId: string, expected?: { callIndex: number; attempt: number }): Promise<void> {
+  async retry(runId: string, expected: { callIndex: number; attempt: number }): Promise<void> {
     this.requireReady()
     const events = this.readEvents(runId)
     if (events.length === 0) throw new FlowxError('RUN_NOT_FOUND', `run "${runId}" was not found`)
@@ -317,17 +305,13 @@ export class RuntimeService implements WorkflowsService {
         `cannot retry run "${runId}": only interrupted runs can be retried (current: ${fold.status})`,
       )
     }
-    const interruption = [...events].reverse().find((event) => event.type === 'run/interrupted')
-    const callIndex = interruption?.data.callIndex
-    if (typeof callIndex !== 'number') {
-      throw new FlowxError('INVALID_STATE', `run "${runId}" has no interrupted call to retry`)
-    }
-    const started = latestStep(events, callIndex)
-    if (started?.type !== 'step/started' ||
-        (expected && (expected.callIndex !== callIndex || expected.attempt !== started.data.attempt))) {
+    const callIndex = fold.lastRunEvent?.data.callIndex
+    const started = typeof callIndex === 'number' ? fold.calls.get(callIndex)?.latest : undefined
+    if (!expected || started?.type !== 'step/started' || expected.callIndex !== callIndex ||
+        expected.attempt !== started.data.attempt) {
       throw new FlowxError('INVALID_STATE', 'the interrupted attempt has changed')
     }
-    const nodeName = stringField(started?.data.node, '')
+    const nodeName = String(started.data.node)
     if (!this.nodes.get(nodeName)) {
       throw new FlowxError(
         'NODE_NOT_FOUND',
@@ -336,8 +320,8 @@ export class RuntimeService implements WorkflowsService {
     }
     const appended = this.appendConditional(
       runId,
-      (current) => current.status === 'interrupted',
-      { type: 'run/retried', data: { callIndex } },
+      (current) => current.status === 'interrupted' && current.lastRunEvent?.seq === fold.lastRunEvent?.seq,
+      { type: 'run/retried', data: { callIndex, attempt: expected.attempt } },
     )
     if (!appended) {
       throw new FlowxError('INVALID_STATE', `run "${runId}" is no longer interrupted`)
@@ -365,7 +349,7 @@ export class RuntimeService implements WorkflowsService {
     const appended = this.appendConditional(runId, current =>
       current.status === 'interrupted' && current.lastRunEvent?.seq === fold.lastRunEvent?.seq, {
       type: 'step/completed',
-      data: { callIndex, node: node.name, attempt, inputHash, ...(graph ? { graph } : {}), output: parsed, confirmed: true },
+      data: { callIndex, node: node.name, attempt, inputHash, graph, output: parsed, confirmed: true },
     })
     if (!appended) throw new FlowxError('INVALID_STATE', 'the interruption has changed')
     this.requestDrive(runId)
@@ -376,11 +360,11 @@ export class RuntimeService implements WorkflowsService {
     const index = fold.lastRunEvent?.data.callIndex
     if (fold.status === 'interrupted' && typeof index === 'number') {
       const started = fold.calls.get(index)?.latest
-      if (started?.type === 'step/started') {
+      if (started?.type === 'step/started' && typeof started.data.attempt === 'number') {
         const name = String(started.data.node)
         const node = this.nodes.get(name)
         view.interruption = {
-          callIndex: index, attempt: numberField(started.data.attempt, 1), node: name,
+          callIndex: index, attempt: started.data.attempt, node: name,
           canConfirm: started.data.effect === 'external' && node?.effect === 'external' && !node.resumeKey,
         }
       }
@@ -860,7 +844,6 @@ export class RuntimeService implements WorkflowsService {
           throw new StopDrive()
         }
         const serialized = serializeError(error)
-        serialized.kind ??= 'permanent'
         const decision = decideFailure(serialized, effect, attempt, policies.get(graph.nodeId))
         const data = { callIndex: index, attempt, node: name, error: serialized, graph }
         if (decision.action === 'retry') {
@@ -935,10 +918,13 @@ export class RuntimeService implements WorkflowsService {
 
       const record = initialFold.calls.get(index)?.latest
       if (record) {
-        if (record.data.node !== name || record.data.inputHash !== inputHash) {
+        const { attempt } = record.data
+        if (record.data.node !== name || record.data.inputHash !== inputHash ||
+            typeof attempt !== 'number' || !Number.isSafeInteger(attempt) || attempt < 1 ||
+            !record.data.graph || canonicalJson(record.data.graph) !== canonicalJson(graph)) {
           const violation = new FlowxError(
             'DETERMINISM_VIOLATION',
-            `replay mismatch at callIndex ${index}: recorded node ${String(record.data.node)} differs from ${name} or its input changed`,
+            `replay mismatch at callIndex ${index}: node, input, attempt or graph location mismatch`,
             { kind: 'internal' },
           )
           state.fatalError = violation
@@ -952,29 +938,29 @@ export class RuntimeService implements WorkflowsService {
             if (record.data.itemFailure === true) failedCallIndex = index
             throw deserializeError(error)
           }
-          if (record.data.handled !== graph.loops?.at(-1)?.onError ||
-              canonicalJson(record.data.graph) !== canonicalJson(graph)) {
+          if (record.data.handled !== graph.loops?.at(-1)?.onError) {
             throw new FlowxError('DETERMINISM_VIOLATION', `item failure mismatch at callIndex ${index}`, { kind: 'internal' })
           }
-          return new HandledItemFailure(index, numberField(record.data.attempt, 1), error)
+          return new HandledItemFailure(index, attempt, error)
         }
         if (record.type === 'step/waiting') {
-          const wait = resolved.get(stringField(record.data.waitId, ''))
+          const wait = resolved.get(String(record.data.waitId))
           if (wait?.status !== 'resolved') {
             state.stopReason = 'suspended'
             throw new StopDrive()
           }
           append({
             type: 'step/completed',
-            data: { callIndex: index, node: name, attempt: record.data.attempt, inputHash,
-              output: wait.resolvedPayload, graph: record.data.graph ?? graph },
+            data: { callIndex: index, node: name, attempt, inputHash,
+              output: wait.resolvedPayload, graph },
           })
           return wait.resolvedPayload
         }
         if (record.type === 'step/started') {
-          const attempt = numberField(record.data.attempt, 1)
           const node = this.nodes.get(name)
-          const authorized = hasUnusedRetryAuthorization(initialEvents, index)
+          // The next step/started consumes the decision, even if the host then crashes.
+          const tail = initialEvents.at(-1)!
+          const authorized = tail.type === 'run/retried' && tail.data.callIndex === index && tail.data.attempt === attempt
           if (!authorized) {
             if (!node) {
               interruptOpenStep(index, new FlowxError(

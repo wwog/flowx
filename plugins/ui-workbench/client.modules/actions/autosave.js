@@ -39,8 +39,7 @@ export function restoreDraft(workflow) {
       window.sessionStorage.removeItem(key)
       return
     }
-    // Retry unfinished canvases cached by clients that required a runnable graph.
-    const error = saved.error?.retryable || saved.error?.code === 'INVALID_GRAPH' ? null : saved.error
+    const error = saved.error?.retryable ? null : saved.error
     workflow.edit = { draft: saved.draft, error, pending: !error }
   } catch {
     // An unavailable or unreadable cache must not prevent loading the editor.

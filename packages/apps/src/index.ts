@@ -19,16 +19,19 @@ interface Grant {
 }
 
 interface OAuthGrant extends Grant {
-  method?: 'oauth' // Existing OAuth grants predate the method field.
-  issuer?: string
-  clientId?: string
   writableResourceIds?: string[]
-  redirectUri?: string
   refreshToken?: string
   expiresAt: number
 }
 
-export type Connection = OAuthGrant | (Grant & {
+interface OAuthConnection extends OAuthGrant {
+  method: 'oauth'
+  issuer?: string
+  clientId: string
+  redirectUri: string
+}
+
+export type Connection = OAuthConnection | (Grant & {
   method: 'token'
   fields: Record<string, string>
 })
@@ -46,6 +49,7 @@ export interface Connector {
   qr?: {
     start(dev: boolean): Promise<Scan>
     probe(grant: Connection): Promise<void>
+    profile?(grant: Connection): Promise<Pick<Grant, 'label' | 'accountName'>>
   }
   id: string
   name: string
@@ -79,7 +83,7 @@ export interface OAuthMethod {
   clientSecretEnv?: string
   authorize(input: { clientId: string; redirectUri: string; state: string }): URL
   exchange(input: { clientId: string; clientSecret: string; redirectUri: string; code: string }): Promise<OAuthGrant>
-  refresh?(input: { clientId: string; clientSecret: string; connection: OAuthGrant }): Promise<OAuthGrant>
+  refresh?(input: { clientId: string; clientSecret: string; connection: OAuthConnection }): Promise<OAuthConnection>
 }
 
 export interface AppsService {
@@ -208,10 +212,10 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     const value = store.read(app.owner)
     if (!value || value.method === 'token') return value
     const { credentials, connector: { oauth } } = app
-    if (value.issuer !== oauth?.issuer) return
+    if (value.method !== 'oauth' || value.issuer !== oauth?.issuer) return
     if (value.expiresAt > Date.now()) return value
     if (!credentials || !value.refreshToken || !oauth?.refresh) return
-    if (value.clientId && value.clientId !== credentials.clientId) return
+    if (value.clientId !== credentials.clientId) return
     // Rotating refresh tokens may only be redeemed once. A disconnect or
     // replacement invalidates the in-flight write as well as the cached grant.
     if (!app.refreshing) {
@@ -322,14 +326,21 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
             status: enabled === false ? 'disconnected'
             : app.probeFailed ? 'unverified' : enabled ? 'connected' : 'disconnected' }
         }
-        const grant = await connection(id)
+        let grant = await connection(id)
+        if (grant && app.connector.qr?.profile) {
+          const { label, accountName } = await app.connector.qr.profile(grant)
+          if (apps.get(id) !== app || store.read(app.owner)?.accessToken !== grant.accessToken) {
+            return { ...meta, status: 'disconnected' }
+          }
+          grant = { ...grant, label, accountName }
+        }
         const saved = grant ?? store.read(app.owner)
         return {
           ...meta, view: app.connector.view,
           status: app.probeFailed ? 'unverified' : grant ? 'connected' : saved ? 'expired' : 'disconnected',
           workspaces: grant && !app.probeFailed && app.connector.view
             ? app.connector.workspaces?.(grant) : undefined,
-          method: saved && (saved.method ?? 'oauth'), label: saved?.label,
+          method: saved?.method, label: saved?.label,
           expiresAt: saved?.method === 'token' ? undefined : saved?.expiresAt,
         }
       } catch {

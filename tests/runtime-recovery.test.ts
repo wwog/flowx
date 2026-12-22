@@ -40,7 +40,7 @@ test('crash recovery auto-retries an open pure step with attempt+1 and a stable 
     { type: 'run/created', data: { definitionId: 'crash-pure', revision: record.revision, input } },
     {
       type: 'step/started',
-      data: { callIndex: 1, node: 'flaky', effect: 'pure', input, inputHash, attempt: 1 },
+      data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'flaky', effect: 'pure', input, inputHash, attempt: 1 },
     },
   ])
   assert.equal((await setup.workflows.get(runId))?.status, 'running')
@@ -83,7 +83,7 @@ test('an open external step becomes interrupted on recovery; retry authorizes ex
     { type: 'run/created', data: { definitionId: 'crash-ext', revision: record.revision, input } },
     {
       type: 'step/started',
-      data: { callIndex: 1, node: 'ext', effect: 'external', input, inputHash, attempt: 1 },
+      data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'ext', effect: 'external', input, inputHash, attempt: 1 },
     },
   ])
 
@@ -111,7 +111,7 @@ test('an open external step becomes interrupted on recovery; retry authorizes ex
     ['run/created', 'step/started', 'run/interrupted'],
   )
 
-  await worker.workflows.retry(runId)
+  await worker.workflows.retry(runId, { callIndex: 1, attempt: 1 })
   await worker.workflows.waitForIdle()
   view = await worker.workflows.get(runId)
   assert.equal(view?.status, 'completed')
@@ -124,7 +124,7 @@ test('an open external step becomes interrupted on recovery; retry authorizes ex
   )
 
   await assert.rejects(
-    worker.workflows.retry(runId),
+    worker.workflows.retry(runId, { callIndex: 1, attempt: 1 }),
     (error: unknown) => (error as { code?: string }).code === 'INVALID_STATE',
   )
 })
@@ -142,7 +142,7 @@ test('auto-retry requires both the recorded effect and the current node effect t
     { type: 'run/created', data: { definitionId: 'effect-change', revision: record.revision, input } },
     {
       type: 'step/started',
-      data: { callIndex: 1, node: 'changed', effect: 'pure', input, inputHash, attempt: 1 },
+      data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'changed', effect: 'pure', input, inputHash, attempt: 1 },
     },
   ])
 
@@ -183,13 +183,13 @@ test('a spent retry authorization does not auto-retry a second crash of an exter
     { type: 'run/created', data: { definitionId: 'auth-spent', revision: record.revision, input } },
     {
       type: 'step/started',
-      data: { callIndex: 1, node: 'ext', effect: 'external', input, inputHash, attempt: 1 },
+      data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'ext', effect: 'external', input, inputHash, attempt: 1 },
     },
-    { type: 'run/interrupted', data: { callIndex: 1, error: { name: 'FlowxError', code: 'INTERRUPTED', message: 'first crash' } } },
-    { type: 'run/retried', data: { callIndex: 1 } },
+    { type: 'run/interrupted', data: { callIndex: 1, error: { name: 'FlowxError', code: 'INTERRUPTED', kind: 'uncertain', message: 'first crash' } } },
+    { type: 'run/retried', data: { callIndex: 1, attempt: 1 } },
     {
       type: 'step/started',
-      data: { callIndex: 1, node: 'ext', effect: 'external', input, inputHash, attempt: 2 },
+      data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'ext', effect: 'external', input, inputHash, attempt: 2 },
     },
   ])
 

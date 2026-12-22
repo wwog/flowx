@@ -103,11 +103,11 @@ test('replay reuses a recorded failure and never starts its downstream step', as
   const { revision } = harness.definitions.get('failed')!
   const runId = 'crash-after-step-failed'
   const inputHash = sha256(canonicalJson({}))
-  const error = { name: 'FlowxError', code: 'EXTERNAL_FAILED', message: 'recorded failure' }
+  const error = { name: 'FlowxError', code: 'EXTERNAL_FAILED', kind: 'permanent', message: 'recorded failure' }
   harness.store.append(runId, [
     { type: 'run/created', data: { definitionId: 'failed', revision, input: {} } },
-    { type: 'step/completed', data: { callIndex: 1, node: 'first', attempt: 1, inputHash, output: true } },
-    { type: 'step/failed', data: { callIndex: 2, node: 'second', attempt: 1, inputHash, error } },
+    { type: 'step/completed', data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'first', attempt: 1, inputHash, output: true } },
+    { type: 'step/failed', data: { callIndex: 2, graph: { nodeId: 'step2' }, node: 'second', attempt: 1, inputHash, error } },
   ])
   harness.runtime.recover()
   await harness.workflows.waitForIdle()
@@ -142,7 +142,7 @@ test('sequential waits in one run resolve independently and listWaits tracks eac
   assert.equal(firstWait.callIndex, 1)
 
   await assert.rejects(
-    harness.workflows.retry(runId),
+    harness.workflows.retry(runId, { callIndex: 1, attempt: 1 }),
     (error: unknown) => (error as { code?: string }).code === 'INVALID_STATE',
   )
 
@@ -167,7 +167,7 @@ test('sequential waits in one run resolve independently and listWaits tracks eac
   assert.equal(await harness.workflows.getWait(firstWait.waitId).then((wait) => wait?.status), 'resolved')
   assert.equal((await harness.workflows.listWaits({ onlyOpen: true })).length, 0)
   await assert.rejects(
-    harness.workflows.retry(runId),
+    harness.workflows.retry(runId, { callIndex: 1, attempt: 1 }),
     (error: unknown) => (error as { code?: string }).code === 'INVALID_STATE',
   )
 
@@ -192,7 +192,7 @@ test('retry requires interrupted state and an installed node; installing the nod
     { type: 'run/created', data: { definitionId: 'ext-retry', revision: record.revision, input } },
     {
       type: 'step/started',
-      data: { callIndex: 1, node: 'ext', effect: 'external', input, inputHash, attempt: 1 },
+      data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'ext', effect: 'external', input, inputHash, attempt: 1 },
     },
   ])
 
@@ -220,7 +220,7 @@ test('retry requires interrupted state and an installed node; installing the nod
 
   // retry without the node is rejected and leaves the run interrupted.
   await assert.rejects(
-    worker.workflows.retry(runId),
+    worker.workflows.retry(runId, { callIndex: 1, attempt: 1 }),
     (error: unknown) => (error as { code?: string }).code === 'NODE_NOT_FOUND',
   )
   assert.equal((await worker.workflows.get(runId))?.status, 'interrupted')
@@ -233,7 +233,7 @@ test('retry requires interrupted state and an installed node; installing the nod
       pluginCtx.nodes.register(extNode)
     },
   })
-  await worker.workflows.retry(runId)
+  await worker.workflows.retry(runId, { callIndex: 1, attempt: 1 })
   await worker.workflows.waitForIdle()
   const completed = await worker.workflows.get(runId)
   assert.equal(completed?.status, 'completed')
@@ -241,7 +241,7 @@ test('retry requires interrupted state and an installed node; installing the nod
   assert.equal(calls, 1)
 
   await assert.rejects(
-    worker.workflows.retry(runId),
+    worker.workflows.retry(runId, { callIndex: 1, attempt: 1 }),
     (error: unknown) => (error as { code?: string }).code === 'INVALID_STATE',
   )
 })

@@ -302,15 +302,12 @@ export function apply(ctx: Context): void {
   })
 
   add('POST', '/api/runs/:runId/retry', async (request) => {
-    const body = objectBody(request, false)
-    if ('callIndex' in body || 'attempt' in body) {
-      if (typeof body.callIndex !== 'number' || typeof body.attempt !== 'number') {
-        throw new HttpError(400, 'BAD_REQUEST', 'callIndex and attempt must be supplied together')
-      }
-      await workflows.retry(request.params.runId ?? '', { callIndex: body.callIndex, attempt: body.attempt })
-    } else {
-      await workflows.retry(request.params.runId ?? '')
+    const { callIndex, attempt } = objectBody(request)
+    if (typeof callIndex !== 'number' || !Number.isSafeInteger(callIndex) || callIndex < 1 ||
+        typeof attempt !== 'number' || !Number.isSafeInteger(attempt) || attempt < 1) {
+      throw new HttpError(400, 'BAD_REQUEST', 'callIndex and attempt must be positive integers')
     }
+    await workflows.retry(request.params.runId ?? '', { callIndex, attempt })
     return { ok: true }
   })
 

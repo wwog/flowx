@@ -5,15 +5,19 @@ import { HttpError } from '@flowx/server'
 export const platform = process.platform === 'win32' ? 'win' : 'mac'
 export type Login = { account: string; ak: string; device: string; env: string }
 
+export function environment(env: string) {
+  return env === 'Dev' ? '开发环境' : '生产环境'
+}
+
 function required(value: unknown) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('Invalid TMM response')
   return value.trim()
 }
 
-export async function request(dev: boolean, device: string, api: string, body: Record<string, unknown>, token?: string) {
+export async function request(dev: boolean, device: string, api: string, body: Record<string, unknown>, token?: string, timeout = 10000) {
   const base = dev ? 'https://dev-im-api.tmmgn.com' : 'https://im.tmmtmm.com.tr'
   const response = await fetch(base + '/' + api, {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
     headers: {
       'content-type': 'application/json', ak: 'TMMTMM', version: '3.1.20',
       'device-id': device, tn: device, 'device-name': 'Flowx', os: platform,
@@ -53,7 +57,7 @@ export async function scan(dev: boolean, login: (fields: Login, code: string) =>
       const finish = await login(fields, required(auth.authcode))
       const grant = {
         method: 'token' as const, fields, accessToken: required(data.token),
-        label: account + (dev ? ' · 开发环境' : ' · 生产环境'), resourceIds: [account],
+        label: environment(fields.env), resourceIds: [account],
       }
       return { grant, finish }
     },

@@ -112,7 +112,7 @@ async function agentOptions(key, values) {
 export function choiceField(node, key, property, input, field, state) {
   const { app, depends, remoteSearch, catalog, selectOnly } = property.appOptions || property.agentOptions
   const saved = node.fieldLabels?.[key]
-  const open = h('button', { type: 'button', class: 'fx-btn fx-btn-sm', text: '选择', 'aria-expanded': 'false',
+  const open = h('button', { type: 'button', class: selectOnly ? 'fx-input fx-choice' : 'fx-btn fx-btn-sm', 'aria-expanded': 'false',
     'aria-label': '选择' + property.title, onclick() {
       picker(field, open, '搜索' + property.title, (search, cursor) => {
         const values = Object.fromEntries(depends.map(name => [name, node.config?.[name] || '']))
@@ -135,7 +135,7 @@ export function choiceField(node, key, property, input, field, state) {
         changed(input)
       }, remoteSearch, selectOnly)
     } })
-  const selected = h('button', { type: 'button', class: 'fx-input fx-choice', onclick: () => open.click() })
+  const selected = selectOnly ? open : h('button', { type: 'button', class: 'fx-input fx-choice', onclick: () => open.click() })
   const clear = h('button', { type: 'button', class: 'fx-mini', text: '清除', onclick() {
     field.querySelector('[data-close-picker]')?.click()
     input.value = ''
@@ -151,13 +151,13 @@ export function choiceField(node, key, property, input, field, state) {
     selected.textContent = selected.title = item?.label || (selectOnly && input.value ? '已选择，点击重新选择' : '请选择' + property.title)
     input.dataset.optionLabel = item?.label || ''
     input.dataset.selectedValue = item?.value || ''
-    open.textContent = item ? '更换' : '选择'
+    if (!selectOnly) open.textContent = item ? '更换' : '选择'
   }
   if (selectOnly) {
     input.type = 'hidden'
     input.dataset.configKind = 'enum'
   }
-  display(saved && saved.value === input.value && saved.label !== (selectOnly ? input.value : undefined) ? saved : null)
+  display(saved && saved.value === input.value && (!selectOnly || saved.label !== input.value) ? saved : null)
   field.dataset.depends = depends.join(' ')
   field.addEventListener('reset-option', () => {
     field.querySelector('[data-close-picker]')?.click()
@@ -168,6 +168,6 @@ export function choiceField(node, key, property, input, field, state) {
   input.addEventListener('input', () => {
     if (!selected.hidden && input.dataset.selectedValue !== input.value) display(null)
   })
-  const row = h('div', { class: 'fx-field-row' }, input, selected, open, clear)
+  const row = h('div', { class: 'fx-field-row' }, input, !selectOnly && selected, open, clear)
   return row
 }

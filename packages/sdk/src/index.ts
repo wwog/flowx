@@ -18,8 +18,7 @@ export interface SerializedError {
   name: string
   message: string
   code?: string
-  /** Absent on legacy journal entries. */
-  kind?: ErrorKind
+  kind: ErrorKind
   retryAfterMs?: number
 }
 
@@ -41,14 +40,17 @@ export function serializeError(error: unknown): SerializedError {
   if (error instanceof Error) {
     // Plugins can load their own SDK copy. Accept only known, JSON-safe fields.
     const withCode = error as Error & Partial<SerializedError>
-    const serialized: SerializedError = { name: error.name, message: error.message }
+    const serialized: SerializedError = {
+      name: error.name,
+      message: error.message,
+      kind: withCode.kind && ERROR_KINDS.includes(withCode.kind) ? withCode.kind : 'permanent',
+    }
     if (typeof withCode.code === 'string') serialized.code = withCode.code
-    if (withCode.kind && ERROR_KINDS.includes(withCode.kind)) serialized.kind = withCode.kind
     const delay = withCode.retryAfterMs
     if (typeof delay === 'number' && Number.isSafeInteger(delay) && delay >= 0) serialized.retryAfterMs = delay
     return serialized
   }
-  return { name: 'Error', message: typeof error === 'string' ? error : String(error) }
+  return { name: 'Error', kind: 'permanent', message: typeof error === 'string' ? error : String(error) }
 }
 
 export function deserializeError(serialized: SerializedError): Error {
@@ -276,7 +278,7 @@ export interface GraphAnalysis {
  * - Ordinary nodes have at most one outgoing edge (an omitted target ends the
  *   workflow).  Multiple incoming edges (merges) are allowed.
  * - flow.if nodes have up to two outgoing edges selected by fromPort
- *   "true"/"false" (missing fromPort means "true").
+ *   "true"/"false".
  * - flow.loop (count) and flow.foreach (items) nodes have a required "body"
  *   edge and an optional "done" edge.  Body edges back to the node are normal;
  *   other cycles are allowed and guarded at runtime by a step budget.
@@ -364,9 +366,8 @@ function inspectGraphEntry(graph: WorkflowGraph): { startId: string } | { issue:
     }
 
     if (from!.id === to!.id) invalid(`edge "${edge.id}" loops back to "${from!.id}"`)
-    let port: string | undefined = edge.fromPort
+    const port = edge.fromPort
     if (from!.type === CONDITION_NODE_TYPE) {
-      if (port === undefined) port = 'true'
       if (port !== 'true' && port !== 'false') {
         invalid(`condition node "${from!.id}" can only use fromPort "true" or "false"`)
       }
@@ -747,7 +748,7 @@ export async function runWorkflowGraph(
           if (config.items !== undefined) {
             throw new FlowxError(
               'GRAPH_CONFIG_ERROR',
-              `loop node "${node.id}" no longer supports items; use flow.foreach for array iteration`,
+              `loop node "${node.id}" does not accept items; use flow.foreach for array iteration`,
             )
           }
           const count = parseLoopCount(config.count === undefined ? 1 : config.count)
@@ -837,9 +838,7 @@ export async function runWorkflowGraph(
         )
       }
       const wantedPort = conditionResult ? 'true' : 'false'
-      const edge = (outgoing.get(node.id) ?? []).find(
-        (candidate) => (candidate.fromPort ?? 'true') === wantedPort,
-      )
+      const edge = edgeForPort(node.id, wantedPort)
       if (!edge) return finish(result)
       pc = edge.to
       continue

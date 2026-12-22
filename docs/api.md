@@ -40,7 +40,7 @@
 | GET | `/api/runs?definitionId=demo&page=1&pageSize=10` | 提供任一分页参数即返回运行摘要和 `total`、`page`、`pageSize`。页码从 1 开始，每页默认 10 条，最多 100 条。可选 `status`、`trigger`（如 `manual`、`schedule`、`workflow`、`webhook`）和 `q`（运行 ID 片段，忽略大小写）。分页时 `overview=1` 还返回当前工作流的在途运行 `activeRuns` |
 | GET | `/api/runs/:runId` | 返回 `{ run, events, workflow }`，其中 `workflow` 包含运行固定版本的 `id/title/description/revision/triggers/graph`，快照缺失时为 `null` |
 | POST | `/api/runs/:runId/cancel` | body `{ reason? }` |
-| POST | `/api/runs/:runId/retry` | 仅 `interrupted` 可用。建议传 `{ callIndex, attempt }` 绑定当前尝试。 |
+| POST | `/api/runs/:runId/retry` | 仅 `interrupted` 可用。必须传 `{ callIndex, attempt }`，两者均为正整数。缺失或格式错误返回 400，目标已变化返回 409。 |
 | POST | `/api/runs/:runId/confirm` | `{ callIndex, attempt, output }`。用已核实的外部结果继续，参数取自运行详情中的 `interruption`，要求 `canConfirm` 为真。 |
 | GET | `/api/waits?onlyOpen=1&runId=` | wait 列表 |
 | GET | `/api/waits/:waitId` | 单个 wait |
@@ -81,6 +81,7 @@
 | POST | `/api/apps/:id/catalog` | Jira、TAPD 本地目录。`mode` 可选 `local`、`sync` 或 `full`，需要 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/options` | 读取 Jira、TAPD 节点字段候选项，需要 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/scan` | 传 `{ dev }` 获取二维码、过期时间和 ticket，传 `{ ticket }` 查询扫码状态，附加 `cancel: true` 取消。需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/tmm/profile` | 读取当前登录昵称、环境、TMM 数据根目录和本机会话数量，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/tmm/options` | 从已连接账号读取会话选项，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/bind` | 启用令牌方式后，JSON 提交 `token` 和插件声明的表单字段，验证后绑定，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/details` | 按需读取已连接本机应用的详情，内容由插件提供，无请求体，需 `X-Flowx-Apps: 1` |

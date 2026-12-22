@@ -72,7 +72,7 @@ export function configSummary(node) {
     return `循环 ${String(config.count ?? 1)} 次`
   }
   if (node.type.startsWith('tmm.')) {
-    const chat = node.fieldLabels?.chatId?.label
+    const chat = node.fieldLabels?.chatId?.label !== config.chatId && node.fieldLabels?.chatId?.label
     const content = node.type === 'tmm.card' ? config.title : node.type === 'tmm.receive'
       ? (config.replyTo ? '等待关联回复' : config.filter || '等待新消息') : config.messageType === 'image' ? '图片' : config.text
     return truncate([chat, content].filter(Boolean).join(' · '), 50)
@@ -118,12 +118,6 @@ export function nodeById(state, id) {
   return state.draft?.nodes.find((node) => node.id === id) || null
 }
 
-export function effectiveEdgePort(state, edge) {
-  if (edge.fromPort !== undefined) return edge.fromPort
-  const source = activeGraph(state)?.nodes.find((node) => node.id === edge.from)
-  return source?.type === 'flow.if' ? 'true' : undefined
-}
-
 export function otherTriggerEntry(state, fromId) {
   return state.draft.edges.find((edge) =>
     edge.from !== fromId && nodeById(state, edge.from)?.type.startsWith('trigger.'))?.to
@@ -155,7 +149,7 @@ export function validateNewEdge(state, fromId, to, fromPort) {
 }
 
 export function edgeFrom(state, fromId, fromPort) {
-  return state.draft.edges.find((edge) => edge.from === fromId && effectiveEdgePort(state, edge) === fromPort)
+  return state.draft.edges.find((edge) => edge.from === fromId && edge.fromPort === fromPort)
 }
 
 export function connectOutput(state, fromId, toId, fromPort) {

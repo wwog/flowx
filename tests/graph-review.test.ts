@@ -289,7 +289,7 @@ test('recovering a parent whose workflow.call step was open re-attaches to the s
         type: 'step/started',
         data: {
           callIndex: 1,
-          node: 'workflow.call',
+          graph: { nodeId: 'step1' }, node: 'workflow.call',
           effect: 'idempotent',
           input: nodeInput,
           inputHash: sha256(canonicalJson(nodeInput)),

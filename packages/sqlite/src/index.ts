@@ -14,9 +14,6 @@ export type FlowxDatabase = DatabaseSync
 
 const connections = new Map<string, FlowxDatabase>()
 
-/** Current data-directory schema version understood by this host. */
-export const FLOWX_SCHEMA_VERSION = 1
-
 function normalize(dataDir: string): string {
   return dataDir === ':memory:' ? dataDir : resolve(dataDir)
 }
@@ -41,12 +38,6 @@ export function openFlowxDatabase(dataDir: string): FlowxDatabase {
   if (key !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL')
     db.exec('PRAGMA synchronous = NORMAL')
-  }
-  try {
-    migrateSchema(db)
-  } catch (error) {
-    db.close()
-    throw error
   }
   connections.set(key, db)
   return db
@@ -91,29 +82,4 @@ export function withTransaction<T>(db: FlowxDatabase, fn: () => T): T {
 
 export function nowIso(): string {
   return new Date().toISOString()
-}
-
-export function getSchemaVersion(db: FlowxDatabase): number {
-  const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined
-  return Number(row?.user_version ?? 0)
-}
-
-/**
- * Forward-migrate the data directory.  Version 1 is the baseline: plugin
- * tables are created with IF NOT EXISTS by their owning plugins, so only
- * the version stamp is needed here.  A database written by a newer host is
- * refused rather than guessed at.
- */
-export function migrateSchema(db: FlowxDatabase): void {
-  const current = getSchemaVersion(db)
-  if (current > FLOWX_SCHEMA_VERSION) {
-    throw new Error(
-      `database schema ${current} is newer than this host (${FLOWX_SCHEMA_VERSION})`,
-    )
-  }
-  if (current < FLOWX_SCHEMA_VERSION) {
-    withTransaction(db, () => {
-      db.exec(`PRAGMA user_version = ${FLOWX_SCHEMA_VERSION}`)
-    })
-  }
 }

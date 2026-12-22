@@ -42,7 +42,7 @@
 5. `GET /api/workflows/:id/export` 返回单个 `*.flowx.json` 附件。使用当前记录的 `id`、可选的 `title`（含显示名称覆盖）和 `description`、已登记版本的 `graph`。文件不包含路径、版本、派生触发器、开关、执行历史或外部依赖。节点配置原样保留，包括脚本和子工作流 ID。
 6. `POST /api/workflows/import` 将请求体直接交给 `SqliteDefinitions.importGraph`。用 SDK 的 `parseWorkflowCanvas` 校验完整文件，允许未完成的图。通过后复用克隆的写入流程，始终生成新的 `workflow-<UUID>`，不使用上传文件名或原 ID 作为路径。名称取文件标题或原 ID，重名时加「（导入）」「（导入 2）」等后缀。含非手动触发节点时在登记事务中关闭自动触发。返回 `{ ok, workflow }`，包含新工作流的编辑视图。
 7. `DELETE /api/workflows/:id` 调用 `SqliteDefinitions.deleteGraph`。按登记路径删除画布文件，并在 SQLite 事务中清除 `definition_current`、`workflow_titles` 和 `disabled_workflow_triggers` 中该 ID 的记录。若文件在工作流目录以外或内容与登记的 `sourceHash` 不符，返回 409。保留 `definitions` 中的版本与 journal，已有运行仍可按固定版本恢复、继续和回放。后续按已删除的 ID 启动、克隆或再次删除均返回 404。
-8. 只有画布文件对应的数据快照可列出、读取和执行。旧的可执行产物不参与查询，已有 journal 保留。缺少固定版本时只展示运行记录，不用当前图代替。
+8. 只有画布文件对应的数据快照可列出、读取和执行。缺少固定版本时只展示运行记录，不用当前图代替。
 
 `PUT /api/workflows/:id/title` 接受非空 `title`，在 SQLite 的 `workflow_titles` 按工作流 ID 保存显示名称。当前定义查询优先显示该名称，指定 revision 的查询保留历史标题。改名不会改写画布文件或重排定时器。下一次保存画布时，文件写入新名称并清除覆盖记录。
 
@@ -104,10 +104,10 @@ SDK 从唯一入口跟踪循环体归属。`body` 进入新区域，返回所属
 | type | 关键字段 |
 |---|---|
 | `run/created` | definitionId, revision, input, trigger? |
-| `step/started` | callIndex, node, effect, input, inputHash, attempt, graph?, graphContext? |
-| `step/completed` | callIndex, node, attempt, inputHash, output, graph?, confirmed? |
-| `step/failed` | callIndex, node, attempt, inputHash, error, graph?, itemFailure?, handled? |
-| `step/waiting` | callIndex, node, attempt, inputHash, waitId, payload, responseSchema, managed?, graph? |
+| `step/started` | callIndex, node, effect, input, inputHash, attempt, graph, graphContext? |
+| `step/completed` | callIndex, node, attempt, inputHash, output, graph, confirmed? |
+| `step/failed` | callIndex, node, attempt, inputHash, error, graph, itemFailure?, handled? |
+| `step/waiting` | callIndex, node, attempt, inputHash, waitId, payload, responseSchema, managed?, graph |
 | `wait/resolved` | waitId, payload |
 | `run/completed` | output |
 | `run/failed` | error, failedCallIndex? |
@@ -115,11 +115,11 @@ SDK 从唯一入口跟踪循环体归属。`body` 进入新区域，返回所属
 | `run/retry-scheduled` | callIndex, node, attempt, graph, error, retryAt |
 | `run/retrying` | callIndex, attempt（到期的上一次尝试） |
 | `run/interrupted` | callIndex, error, node?, attempt?, graph? |
-| `run/retried` | callIndex |
+| `run/retried` | callIndex, attempt |
 
 `error` 是可序列化的 `{ name, code?, message, kind?, retryAfterMs? }`。`output`、`payload` 是 JSON。同一个 callIndex 可以有多条不同 attempt 的 `step/started`。fold 时取该 callIndex 在 journal 里的最后一条 step 事件（属于最大 attempt）为准。大 payload 以 blob marker 存在时，read 路径负责在 fold 前还原，详见[大字段存储](#大字段存储)。
 
-`graph` 是图形解释器通过 `ctx.call(name, input, graph)` 传入的定位元数据，包含 `{ nodeId, loops?: [{ nodeId, kind: 'loop' | 'foreach', index, total, onError?: 'skip' | 'collect' }] }`（`loops` 从外到内）。runtime 把它写入该调用的所有 step 事件。它不参与 `inputHash`，已处理的单项失败会额外核对这份定位信息，用于定位当前版本的节点重试策略和回放画布节点与循环轮次。`flow.loop` / `flow.foreach` 本身仍不写 step 事件，历史里的循环状态由循环体步骤的 `loops` 帧还原。旧 run 可以没有该字段。
+`graph` 是图形解释器通过 `ctx.call(name, input, graph)` 传入的定位元数据，包含 `{ nodeId, loops?: [{ nodeId, kind: 'loop' | 'foreach', index, total, onError?: 'skip' | 'collect' }] }`（`loops` 从外到内）。runtime 把它写入该调用的所有 step 事件。它独立于 `inputHash`。重放每个调用时均核对节点 ID 和完整循环帧，已处理的失败还须匹配最内层的处理策略。`flow.loop` / `flow.foreach` 本身仍不写 step 事件，历史里的循环状态由循环体步骤的 `loops` 帧还原。
 
 ### 从事件推导状态
 
@@ -183,8 +183,8 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
    - `waiting` 未 resolve → 停止本次 drive，run 保持 waiting。
    - `started` 无结果 → 走崩溃恢复（见[错误处理](#错误分类退避与人工核实)）。
    - 没有记录 → 真正调用节点（第 3 步）。
-3. 真正调用：先对 input 做规范 JSON 序列化算 `inputHash`。`ctx.nodes.get(name)`（没有 → 追加 `step/failed`，code `NODE_NOT_FOUND`。节点类型缺失时没有 started）。按 schema 校验 input（不过 → `step/failed`，`SCHEMA_VALIDATION`）。追加 `step/started`（含 effect 快照 / inputHash / attempt / 可选的 graph 定位）。再次检查取消和停机状态，执行 `await node.execute(input, exec)`。成功时校验 output 并追加 `step/completed`，执行异常按[错误分类](#错误分类退避与人工核实)处理。`exec.suspend(payload)` 则追加 `step/waiting` 并结束本次 drive。若节点返回时 run 已被 cancel 或状态已变，结果丢弃，不追加。
-4. 重放比对：每个已有 callIndex 的最新 step 记录的 `node` 名、`inputHash` 要和现在这次调用一致，不一致 → `DETERMINISM_VIOLATION`。图执行结束或报错之前，必须已经历过日志里已有的全部 callIndex。否则同样按 `DETERMINISM_VIOLATION` 失败（追加 `run/failed`，不追加 `run/completed`），防止重放时跳过已有的节点调用。
+3. 真正调用：先对 input 做规范 JSON 序列化算 `inputHash`。`ctx.nodes.get(name)`（没有 → 追加 `step/failed`，code `NODE_NOT_FOUND`。节点类型缺失时没有 started）。按 schema 校验 input（不过 → `step/failed`，`SCHEMA_VALIDATION`）。追加 `step/started`（含 effect 快照 / inputHash / attempt / graph 定位）。再次检查取消和停机状态，执行 `await node.execute(input, exec)`。成功时校验 output 并追加 `step/completed`，执行异常按[错误分类](#错误分类退避与人工核实)处理。`exec.suspend(payload)` 则追加 `step/waiting` 并结束本次 drive。若节点返回时 run 已被 cancel 或状态已变，结果丢弃，不追加。
+4. 重放比对：每个已有 callIndex 的最新 step 记录的 `node` 名、`inputHash` 和 `graph` 必须与本次调用一致，`attempt` 必须是正整数，不一致 → `DETERMINISM_VIOLATION`。图执行结束或报错之前，必须已经历过日志里已有的全部 callIndex。否则同样按 `DETERMINISM_VIOLATION` 失败（追加 `run/failed`，不追加 `run/completed`），防止重放时跳过已有的节点调用。
 
 图执行完成且输出是合法 JSON 时追加 `run/completed {output}`。遇到未被循环处理的确定失败时追加 `run/failed`。已完成的调用在重放时直接复用日志结果。挂起、恢复和崩溃重试共用同一个驱动循环。
 
@@ -201,7 +201,7 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 
 ## 错误分类、退避与人工核实
 
-[SDK](../packages/sdk/src/index.ts) 定义 `FlowxError`，允许插件在第三个参数传 `kind` 和 `retryAfterMs`。也接受带相同字段的 Error。仅采集已知分类与非负安全整数时长。节点插件负责判断操作结果，[runtime](../packages/runtime/src/retry.ts) 结合 effect 决定后续动作。业务层不直接写 journal。
+[SDK](../packages/sdk/src/index.ts) 定义 `FlowxError`，允许插件在第三个参数传 `kind` 和 `retryAfterMs`。也接受带相同字段的 Error。序列化后的错误必须含 `kind`，未标记或无法识别的异常按 `permanent` 记录。等待时长只接受非负安全整数。节点插件负责判断操作结果，[runtime](../packages/runtime/src/retry.ts) 结合 effect 决定后续动作。业务层不直接写 journal。
 
 | 执行异常 | 决策 |
 |---|---|
@@ -214,7 +214,7 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 
 `run/retry-scheduled` 在一个事件里保存该次错误与 UTC 截止时间。该调用保留 `step/started`，暂不写 `step/failed`。driver 退出，计时器不占用在途执行。`waitForIdle()` 只等待活动 driver，不等待未来的定时器。到期时按日志序号和状态条件追加 `run/retrying`，按原版本重放，沿用 `callIndex`、输入哈希与幂等键。取消和停机清除内存计时器。重启按 `retryAt` 恢复，重复恢复不会增加计时器。计时器唤醒不授予外部调用执行权限。
 
-运行详情的 `interruption` 含 `callIndex`、`attempt`、`node` 和 `canConfirm`。`POST /api/runs/:runId/retry` 接受可选的 `{ callIndex, attempt }`，工作台和 Agent 都绑定看到的尝试。若已核实外部动作成功，可提交 `POST /api/runs/:runId/confirm`，传入 `{ callIndex, attempt, output }`。只有原始和当前 effect 都为 `external`、当前节点未声明 `resumeKey` 的中断调用可补录。用当前输出 schema 和 JSON 规则校验后，一次条件追加 `step/completed` 并标记 `confirmed: true`，恢复时复用输出。过期决定或重复提交返回 409，输出不合法返回 400。协议不会自动核查第三方系统，也不撤销已发生的动作。
+运行详情的 `interruption` 含 `callIndex`、`attempt`、`node` 和 `canConfirm`。`POST /api/runs/:runId/retry` 要求提供 `{ callIndex, attempt }`，工作台和 Agent 都绑定看到的尝试。若已核实外部动作成功，可提交 `POST /api/runs/:runId/confirm`，传入 `{ callIndex, attempt, output }`。只有原始和当前 effect 都为 `external`、当前节点未声明 `resumeKey` 的中断调用可补录。用当前输出 schema 和 JSON 规则校验后，一次条件追加 `step/completed` 并标记 `confirmed: true`，恢复时复用输出。过期决定或重复提交返回 409，输出不合法返回 400。协议不会自动核查第三方系统，也不撤销已发生的动作。
 
 Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503、504 抛出临时错误，支持 Retry-After。写入被服务明确拒绝时报告业务错误。写入响应丢失、Bash 超时或输出超限、JS 超时标记为结果未知。普通 Bash 非零退出仍是数据。默认遇到确定的失败就停止，循环可以显式配置[单项失败处理](#单项失败处理)。测试见[退避与恢复](../tests/runtime-retry.test.ts)和[子流程](../tests/workflow-call.test.ts)。
 
@@ -222,11 +222,11 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 
 - `waiting` 未 resolve 的不动。已 resolve 的按 running 重放。
 - `running` 的重新 drive：已完成调用直接复用日志。遇到**打开状态的 `step/started`（该 attempt 有 started 无落点）**：
-  - 若这个 callIndex 有尚未用掉的 `retry` 授权（`run/retried` 之后还没有写出新的 `step/started`）：直接 `attempt+1` 重新执行同一 callIndex，不考察 effect 快照。授权被新的 `step/started` 用掉。
+  - 若日志末条是 `run/retried`，且其 `callIndex` 和 `attempt` 与打开的步骤一致：直接 `attempt+1` 重新执行同一 callIndex，不考察 effect 快照。授权被新的 `step/started` 用掉。
   - 没有授权时：若节点类型此时不存在（无法执行，错误 `NODE_NOT_FOUND`），或 `step/started` 里记的 `effect` 快照与当前节点定义的 effect 只要有一个是 `external`，就追加 `run/interrupted {callIndex, error}` 停下，等待人工核实。
   - 两者都是 `pure` / `idempotent` 且未达次数上限时，`attempt+1`，重新执行同一 callIndex（相同 node、相同 input，相同 idempotencyKey）。新 attempt 的 `step/started` 记当前节点定义的 effect。达到上限时以 `RETRY_LIMIT` 中断，避免反复崩溃后自动无限重做。
 - 创建后驱动从未发生的 running run（进程在 create 之后挂了），照常从头 drive。
-- `interrupted` 不自动重试。`retry(runId)` 仅在该状态合法（否则 `INVALID_STATE`）：要求节点类型存在，追加 `run/retried`，唤醒 drive，用**原来的 definition revision** 再执行那个 call 的下一次 attempt。completed 的调用照常复用。`retry` 不换 revision。要使用新的画布版本就 `start` 一个新 run。
+- `interrupted` 不自动重试。`retry(runId, { callIndex, attempt })` 仅在该状态合法（否则 `INVALID_STATE`）：要求节点类型存在，追加 `run/retried`，唤醒 drive，用**原来的 definition revision** 再执行那个 call 的下一次 attempt。completed 的调用照常复用。`retry` 不换 revision。要使用新的画布版本就 `start` 一个新 run。
 - `interrupted` 可以 `cancel`。`failed` / `completed` / `cancelled` 是终态，不可 retry。失败后要再跑就新起 run。
 
 **没有自动的整 run 重跑**。`attempt` 记录同一 call 的初次执行、自动重试与人工重试。下一轮循环调用同一节点会使用新的 callIndex。没有 exactly-once：外部动作可能已发生但日志未落盘。external 节点应使用 `idempotencyKey` 让外部系统去重，人工 retry 前也自行判断。
@@ -266,7 +266,8 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 | `agent.sessions` | `flowx-node-agent` | 查询任务键最近关联的 50 条会话及占用状态，effect=`idempotent`。 |
 | `jira.list`、`jira.get` | `flowx-node-jira` | 依赖 `nodes`、`jira` 和 `projects:jira`。分页读取事项或获取单项详情及可用流转。effect=`idempotent`。 |
 | `jira.transition`、`jira.comment`、`jira.assign` | `flowx-node-jira` | 通过 `ctx.jira` 写入，effect=`external`。写入前核对事项键和连接，流转匹配当前允许的唯一操作。中断后先核实再决定补录或人工重试。应用凭据不进入节点输入、输出或 journal。 |
-| `tmm.send` | `flowx-node-tmm` | `external`。按 `chatId` 和 `text` 发送文本，提供 `actions` 时发送转义正文的交互卡片。只等 SDK 成功回执。 |
+| `tmm.send` | `flowx-node-tmm` | `external`。按 `messageType` 发送文本、图片或 @ 成员消息，只等 SDK 成功回执。 |
+| `tmm.card` | `flowx-node-tmm` | `external`。发送 22 型 HTML 卡片，可设置标题、主题和最多四个操作按钮。返回卡片回执，等待点击由 `tmm.receive` 负责。 |
 | `tmm.receive` | `flowx-node-tmm` | `idempotent`。挂起等待第一条匹配消息，支持可选 `chatId`、`sender`、`filter` 和 `replyTo`。 |
 | `human.confirm` | `flowx-node-human` | 输入 `{ question }`，调用 `exec.suspend({ question })` 挂起并等待外部 resume 提交 boolean，输出 boolean。effect=`external`。用于人工审批/确认后续流程。 |
 | `workflow.call` | `flowx-workflow-call` | 同步调用子工作流、确定性子 run id、崩溃重挂、父取消传播、跳过子流程触发器。 |

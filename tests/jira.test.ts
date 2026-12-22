@@ -7,7 +7,8 @@ import { makeTempDir, sleep, writeGraph, writeSteps } from './helpers.ts'
 const enabledPlugins = [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira', 'flowx-node-jira', 'flowx-node-js']
 const owner = 'flowx-app-jira:jira'
 const grant = {
-  method: 'oauth' as const, label: 'Team', resourceIds: ['cloud-1'], resourceNames: { 'cloud-1': 'Team' },
+  method: 'oauth' as const, clientId: 'test', redirectUri: 'http://localhost/callback',
+  label: 'Team', resourceIds: ['cloud-1'], resourceNames: { 'cloud-1': 'Team' },
   writableResourceIds: ['cloud-1'], accountName: 'Alex', accessToken: 'synthetic-jira-grant', expiresAt: Date.now() + 3600000,
 }
 const project = { key: 'APP', name: 'Application' }
@@ -162,7 +163,7 @@ test('Jira workflow reads, transitions, comments, assigns and blocks ambiguous o
   options.push({ id: '22', name: 'Resolve', to: { name: 'Done' } })
   await assert.rejects(change(), /唯一/)
   options.pop()
-  store.save(owner, { ...grant, writableResourceIds: undefined, accountName: undefined })
+  store.save(owner, { ...grant, writableResourceIds: ['another-site'] })
   assert.match(await (await h.url('/api/apps')).text(), /"reauthorize":true/)
   await assert.rejects(change(), /重新授权/)
   store.save(owner, grant)

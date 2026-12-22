@@ -3,7 +3,6 @@ import { drawEdges, edgeColor } from '../canvas/edges.js'
 import {
   activeGraph,
   configSummary,
-  effectiveEdgePort,
   isLoopNodeType,
   nodeDisplayDescription,
   nodeDisplayTitle,
@@ -159,7 +158,7 @@ export function renderNodeCard(state, node, options = {}) {
   const edges = activeGraph(state)?.edges || []
   if (!isTrigger) {
     const incoming = edges.filter((edge) => edge.to === node.id)
-    const colors = new Set(incoming.map((edge) => edgeColor(effectiveEdgePort(state, edge))))
+    const colors = new Set(incoming.map((edge) => edgeColor(edge.fromPort)))
     card.appendChild(h('div', {
       class: `fx-port in${incoming.length ? ' connected' : ''}`,
       'data-port': 'in', title: '输入端口',
@@ -168,7 +167,7 @@ export function renderNodeCard(state, node, options = {}) {
   }
   outputPorts.forEach((output, index) => {
     const connected = edges.some((edge) =>
-      edge.from === node.id && effectiveEdgePort(state, edge) === output.edgePort)
+      edge.from === node.id && edge.fromPort === output.edgePort)
     const top = outputPorts.length > 1 ? (index === 0 ? '36%' : '68%') : '50%'
     card.appendChild(
       h('div', {

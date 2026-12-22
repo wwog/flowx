@@ -28,7 +28,7 @@ import {
 } from '../actions/workflows.js'
 import { edgePortAnchor, updateSelectionClasses } from '../canvas/edges.js'
 import { fitView, worldEl, zoomBy } from '../canvas/viewport.js'
-import { effectiveEdgePort, selectedEdge, selectedNode } from '../model/graph.js'
+import { selectedEdge, selectedNode } from '../model/graph.js'
 import { allowNodeEdit, scheduleAutosave } from '../actions/autosave.js'
 import { replaceRunPanel } from '../views/editor.js'
 import { showRunPicker } from '../views/history/run-picker.js'
@@ -110,7 +110,7 @@ export async function onClick(app, event) {
       if (!actionEl.isConnected || state.history.open) return
       const edge = state.draft.edges.find((item) => item.id === actionEl.dataset.insertEdge)
       if (!edge) return
-      const fromPort = effectiveEdgePort(state, edge)
+      const fromPort = edge.fromPort
       const card = [...worldEl(app).querySelectorAll('.fx-node')].find((el) => el.dataset.nodeId === edge.from)
       const anchor = edgePortAnchor(card, fromPort ? `out:${fromPort}` : 'out')
       openNextStep(app, edge.from, fromPort, undefined, anchor)

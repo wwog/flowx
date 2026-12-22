@@ -82,14 +82,14 @@ test('the optional indexes can be omitted by a store without changing replay or 
   }] })
   t.after(() => h.cleanup())
   Object.assign(h.store, { appendIfSeq: undefined, findWaitRun: undefined, listSummaries: undefined })
-  h.store.append('legacy', [
+  h.store.append('index-free', [
     { type: 'run/created', data: { definitionId: 'run', revision: h.definitions.get('run')!.revision, input: null } },
-    { type: 'step/completed', data: { node: 'work', callIndex: 1, attempt: 1, inputHash: sha256(canonicalJson({})), output: true } },
+    { type: 'step/completed', data: { graph: { nodeId: 'step1' }, node: 'work', callIndex: 1, attempt: 1, inputHash: sha256(canonicalJson({})), output: true } },
   ])
   h.runtime.recover()
   await h.workflows.waitForIdle()
   const [run] = await h.workflows.listSummaries()
   assert.equal(run?.status, 'completed')
   assert.equal(run?.callCount, 2)
-  assert.equal(h.store.read('legacy').filter(e => e.type === 'step/started').length, 1)
+  assert.equal(h.store.read('index-free').filter(e => e.type === 'step/started').length, 1)
 })

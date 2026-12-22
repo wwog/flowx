@@ -3,7 +3,7 @@ import { registerProjects } from '@flowx/projects'
 import { profile } from './discovery.ts'
 import { projects } from './projects.ts'
 import type { Context } from '@flowx/kernel'
-import { fetchProfile, invalidBinding, type Connector } from '@flowx/apps'
+import type { Connector } from '@flowx/apps'
 
 export const inject = ['apps', 'server']
 
@@ -18,14 +18,7 @@ const tapd = {
     fields: [],
     hint: '粘贴个人令牌，连接后自动获取你参与的 TAPD 项目。',
     help: { label: '获取 TAPD 个人令牌', url: 'https://www.tapd.cn/personal_settings/index?tab=personal_token' },
-    async verify(token, { account, project }) {
-      // Existing API-user grants may only have access to their original project.
-      if (account && project && /^\d+$/.test(project)) {
-        const result = await fetchProfile('https://api.tapd.cn/bugs?workspace_id=' + project + '&limit=1&fields=id',
-          token, account) as { status: number; data: unknown }
-        if (String(result.status) !== '1' || !Array.isArray(result.data)) invalidBinding('无法确认 TAPD 项目权限')
-        return { label: '项目 ' + project, resourceIds: [project] }
-      }
+    async verify(token, { account }) {
       const user = await profile(token, account)
       return { label: user.name || user.nick || String(user.id), resourceIds: [] }
     },
@@ -75,7 +68,7 @@ export function apply(ctx: Context, raw?: unknown) {
   const token = config.allowToken === true ? {
     ...tapd.token,
     fields: [{ name: 'account', label: 'API 用户名', placeholder: '使用个人令牌时留空' }],
-    hint: '推荐使用个人令牌。旧版 API 用户须有用户信息读取权限。',
+    hint: '推荐使用个人令牌。API 用户须有用户信息读取权限。',
   } : tapd.token
   const directory = registerProjects(ctx, config.dataDir, {
     ...tapd,

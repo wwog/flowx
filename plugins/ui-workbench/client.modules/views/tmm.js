@@ -10,24 +10,21 @@ export function actionFields(value) {
   const rows = h('div', { class: 'fx-output-rows' })
   const error = h('div', { class: 'fx-field-error' })
   const add = h('button', { type: 'button', class: 'fx-btn fx-btn-sm', text: '＋ 添加按钮', onclick() {
-    const ids = new Set(values().map(item => item.id))
+    // Replacing a removed button must not silently relink a downstream wait.
+    const labels = new Set(values().map(item => item.label))
     let n = 1
-    while (ids.has('action' + n)) n++
-    const label = append({ id: 'action' + n, label: '按钮 ' + n })
+    while (labels.has('按钮 ' + n)) n++
+    const id = 'a' + Array.from(crypto.getRandomValues(new Uint8Array(8)), v => v.toString(16).padStart(2, '0')).join('')
+    const label = append({ id, label: '按钮 ' + n })
     save()
     label.select()
   } })
   function values() {
-    return Array.from(rows.children, row => {
-      const [label, id] = row.querySelectorAll('input')
-      return { id: id.value, label: label.value }
-    })
+    return Array.from(rows.children, row => ({ id: row.dataset.tmmButton, label: row.querySelector('input').value }))
   }
   function validate(items) {
     add.disabled = items.length >= 4
-    error.textContent = items.some(a => !a.label.trim()) ? '请填写按钮文字'
-      : items.some(a => !/^[a-z][a-z0-9_-]{0,23}$/.test(a.id)) ? 'ID 用小写字母开头，可含数字、-、_，最多 24 位'
-      : new Set(items.map(a => a.id)).size !== items.length ? '按钮 ID 不能重复' : ''
+    error.textContent = items.some(a => !a.label.trim()) ? '请填写按钮文字' : ''
   }
   function save(event) {
     const items = values()
@@ -39,8 +36,7 @@ export function actionFields(value) {
   function append(item) {
     const attrs = { class: 'fx-input', oninput: save, onchange: save }
     const label = h('input', { ...attrs, 'aria-label': '按钮文字', placeholder: '按钮文字', maxlength: 20, value: item.label })
-    const id = h('input', { ...attrs, 'aria-label': '按钮 ID', placeholder: '按钮 ID', maxlength: 24, value: item.id })
-    rows.append(h('div', { class: 'fx-field-row' }, label, id,
+    rows.append(h('div', { class: 'fx-field-row', 'data-tmm-button': item.id }, label,
       h('button', { type: 'button', class: 'fx-mini', text: '移除', onclick() { label.parentElement.remove(); save() } })))
     return label
   }
@@ -56,7 +52,8 @@ export function replyField(state, current, value) {
   for (const { node } of upstream) {
     if (!['tmm.send', 'tmm.card'].includes(node.type)) continue
     const caption = node.type === 'tmm.card' ? node.config?.title : node.config?.text
-    const captionText = [nodeDisplayTitle(state, node), node.fieldLabels?.chatId?.label, caption?.slice?.(0, 24)]
+    const chat = node.fieldLabels?.chatId
+    const captionText = [nodeDisplayTitle(state, node), chat?.value !== chat?.label && chat?.label, caption?.slice?.(0, 24)]
       .filter(Boolean).join(' · ')
     const n = (names.get(captionText) || 0) + 1
     names.set(captionText, n)

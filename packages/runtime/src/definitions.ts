@@ -148,9 +148,8 @@ export class SqliteDefinitions implements DefinitionsService {
     if (!Number.isInteger(limit) || limit < 0 || limit > 5) throw new RangeError('Invalid workflow sample size')
     const from = `FROM definition_current c
       JOIN definitions d ON d.id=c.id AND d.revision=c.revision
-      LEFT JOIN workflow_titles t ON t.id=c.id
-      WHERE d.source_path GLOB '*${GRAPH_SUFFIX}'`
-      + (query ? ' AND (instr(lower(c.id), lower(?)) OR instr(lower(coalesce(t.title,d.title)), lower(?)))' : '')
+      LEFT JOIN workflow_titles t ON t.id=c.id`
+      + (query ? ' WHERE (instr(lower(c.id), lower(?)) OR instr(lower(coalesce(t.title,d.title)), lower(?)))' : '')
     const args = query ? [query, query] : []
     const total = Number(this.db.prepare('SELECT count(*) AS n ' + from).get(...args)!.n)
     if (!limit) return { total, workflows: [] }
@@ -171,7 +170,6 @@ export class SqliteDefinitions implements DefinitionsService {
            FROM definitions d
            JOIN definition_current c ON c.id = d.id AND c.revision = d.revision
            LEFT JOIN workflow_titles t ON t.id = d.id
-          WHERE d.source_path GLOB '*${GRAPH_SUFFIX}'
           ORDER BY d.id`,
       )
       .all() as Array<Record<string, unknown>>
@@ -196,7 +194,7 @@ export class SqliteDefinitions implements DefinitionsService {
         .prepare(
           `SELECT id, revision, source_hash AS sourceHash, source_path AS sourcePath,
                   artifact, title, description, created_at AS createdAt
-             FROM definitions WHERE id = ? AND revision = ? AND source_path GLOB '*${GRAPH_SUFFIX}'`,
+             FROM definitions WHERE id = ? AND revision = ?`,
         )
         .get(definitionId, revision) as Record<string, unknown> | undefined
     } else {
@@ -208,7 +206,7 @@ export class SqliteDefinitions implements DefinitionsService {
              FROM definitions d
              JOIN definition_current c ON c.id = d.id AND c.revision = d.revision
              LEFT JOIN workflow_titles t ON t.id = d.id
-            WHERE d.id = ? AND d.source_path GLOB '*${GRAPH_SUFFIX}'`,
+            WHERE d.id = ?`,
         )
         .get(definitionId) as Record<string, unknown> | undefined
     }

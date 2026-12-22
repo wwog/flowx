@@ -110,7 +110,7 @@ export function fieldElement(node, key, property, required, value, state) {
         placeholder: javascript ? 'return { comment: ctx.prev.title }' : '输入文字或添加变量' })
     } else {
       control = h('input', { ...props, class: 'fx-input', type: 'text', value: text,
-        placeholder: choice ? '选择或输入' + property.title : props.placeholder })
+        placeholder: choice?.selectOnly ? '' : choice ? '选择或输入' + property.title : props.placeholder })
     }
   } else {
     control = h('textarea', { ...attrs, class: 'fx-textarea', 'data-config-kind': 'smart',

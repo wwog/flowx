@@ -15,7 +15,7 @@ const local = {
   enabledPlugins,
   plugins: { 'flowx-app-jira': { callbackPort: 0 }, 'flowx-app-tapd': { allowOAuth: true, callbackPort: 0 } },
 }
-const legacy = {
+const tokenOptions = {
   enabledPlugins,
   plugins: { 'flowx-app-jira': { allowToken: true }, 'flowx-app-tapd': { allowToken: true } },
 }
@@ -354,14 +354,14 @@ test('TAPD tokens work without OAuth, persist privately, and are replaced only o
   const bind = (body: unknown) => h.url('/api/apps/tapd/bind', { ...post, body })
   assert.equal((await bind({ token: '  ' })).status, 400)
   assert.equal(requests.length, 0)
-  assert.ok((await bind({ token: ' private-token ', project: 'ignored-old-field' })).ok)
+  assert.ok((await bind({ token: ' private-token ' })).ok)
   assert.deepEqual(requests[0], ['https://api.tapd.cn/users/info', 'Bearer private-token'])
   assert.ok((await h.url('/api/apps/tapd/probe', post)).ok)
   assert.deepEqual(requests[1], requests[0])
   const payload = openFlowxDatabase(h.dataDir).prepare('SELECT payload FROM app_connections').get()!.payload as Uint8Array
   assert.equal(Buffer.from(payload).includes('private-token'), false)
   await h.host.stop()
-  h = await startExampleHost({ ...legacy, dataDir: h.dataDir })
+  h = await startExampleHost({ ...tokenOptions, dataDir: h.dataDir })
   const failed = await bind({ token: 'invalid-token' })
   assert.equal(failed.status, 400)
   assert.doesNotMatch(await failed.text(), /invalid-token/)
@@ -377,7 +377,7 @@ test('TAPD tokens work without OAuth, persist privately, and are replaced only o
 
 test('Jira validates HTTPS destinations, pins probes to saved site, and discards a late bind on disconnect', async t => {
   credentials(t, false)
-  const h = await startExampleHost(legacy)
+  const h = await startExampleHost(tokenOptions)
   t.after(() => h.host.stop())
   const network = globalThis.fetch
   let offline = false

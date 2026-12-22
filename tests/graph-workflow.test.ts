@@ -111,6 +111,13 @@ test('defineGraphWorkflow rejects invalid topology with INVALID_GRAPH', () => {
   )
   invalid(
     {
+      nodes: [{ id: 'check', type: 'flow.if' }, step('a')],
+      edges: [{ id: 'missing-port', from: 'check', to: 'a' }],
+    },
+    /fromPort "true" or "false"/,
+  )
+  invalid(
+    {
       nodes: [{ id: 'check', type: 'flow.if', config: {} }, step('a'), step('b')],
       edges: [
         { id: 'e1', from: 'check', to: 'a', fromPort: 'true' },

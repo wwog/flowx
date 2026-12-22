@@ -136,21 +136,6 @@ export function renderHistoryOverviewSidebar(state) {
       h('span', { class: 'fx-small fx-muted', text: `${hist.steps.length} 步` }),
     ),
   )
-  if (hist.steps.length > 0 && hist.steps.every((step) => !step.graphNodeId)) {
-    children.push(
-      h('div', {
-        class: 'fx-history-note',
-        text: '这次运行没有节点定位信息（旧版本记录）；画布不会强行把步骤映射到节点，请使用下方时间线查看每一步。',
-      }),
-    )
-  } else if (hist.steps.some((step) => !step.graphNodeId)) {
-    children.push(
-      h('div', {
-        class: 'fx-history-note',
-        text: '部分步骤没有节点定位信息，但仍可在时间线里查看完整输入输出。',
-      }),
-    )
-  }
   children.push(renderHistoryTimeline(state))
   if (!isLiveRun(run)) children.push(
     h('div', {

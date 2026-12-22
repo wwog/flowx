@@ -25,7 +25,7 @@ export function historyNodeById(state, id) {
 }
 
 export function stepNodeTitle(state, step, nodes) {
-  const node = step.graphNodeId ? nodes.find((item) => item.id === step.graphNodeId) : null
+  const node = nodes.find((item) => item.id === step.graphNodeId)
   if (node) return nodeDisplayTitle(state, node)
   return step.nodeType || `步骤 #${step.callIndex}`
 }
@@ -96,7 +96,6 @@ export function historyTriggerMatches(node, run) {
 export function historyNodeInfo(state, node) {
   const hist = state.history
   const revealed = Math.max(0, Math.min(hist.steps.length, hist.revealedCount))
-  const hasUnmappedSteps = hist.steps.some((step) => !step.graphNodeId)
   const allSteps = hist.steps.filter((step) => step.graphNodeId === node.id)
   const visibleSteps = allSteps.filter((step) => step.index < revealed)
   const hiddenSteps = allSteps.filter((step) => step.index >= revealed)
@@ -143,14 +142,6 @@ export function historyNodeInfo(state, node) {
   } else if (hiddenSteps.length > 0) {
     stateKey = 'future'
   }
-  if (
-    !isTrigger &&
-    stateKey === 'unexecuted' &&
-    hasUnmappedSteps &&
-    hist.steps.length > 0
-  ) {
-    stateKey = 'unmapped'
-  }
   const currentStep = currentHistoryStep(hist)
   const markerStep = currentStep || (revealed > 0 ? hist.steps[revealed - 1] : null)
   const current = isLoop
@@ -180,7 +171,7 @@ export function historyActiveEdgeIds(state) {
   const present = new Set()
   for (const node of graph.nodes) {
     const info = historyNodeInfo(state, node)
-    if (info.state !== 'unexecuted' && info.state !== 'future' && info.state !== 'unmapped') {
+    if (info.state !== 'unexecuted' && info.state !== 'future') {
       present.add(node.id)
     }
   }
@@ -191,7 +182,7 @@ export function historyActiveEdgeIds(state) {
     if (!fromNode) continue
     if (fromNode.type.startsWith('trigger.') && !historyTriggerMatches(fromNode, hist.run)) continue
     if (fromNode.type === 'flow.if') {
-      const wantedPort = edge.fromPort ?? 'true'
+      const wantedPort = edge.fromPort
       const steps = hist.steps
         .slice(0, hist.revealedCount)
         .filter((step) => step.graphNodeId === fromNode.id && step.status === 'completed')
@@ -266,7 +257,6 @@ export function historyFlowEdgesForStep(state, step) {
   const byId = new Map(graph.nodes.map((node) => [node.id, node]))
   if (!byId.has(step.graphNodeId)) return null
   const previous = step.index > 0 ? hist.steps[step.index - 1] : null
-  if (previous && !previous.graphNodeId) return null
   const startId = previous?.graphNodeId || historyEntryNodeId(graph, hist.run)
   if (!startId || !byId.has(startId)) return null
   if (!previous && startId === step.graphNodeId) return null
@@ -281,9 +271,7 @@ export function historyFlowEdgesForStep(state, step) {
     for (const port of historyFlowPorts(node, step, hist)) {
       for (const edge of graph.edges) {
         if (edge.from !== nodeId) continue
-        const edgePort =
-          edge.fromPort ?? (node.type === 'flow.if' ? 'true' : undefined)
-        if (port !== undefined && edgePort !== port) continue
+        if (edge.fromPort !== port) continue
         const nextNode = byId.get(edge.to)
         if (!nextNode || nextNode.type.startsWith('trigger.')) continue
         if (edge.to === step.graphNodeId) return [...path, edge.id]

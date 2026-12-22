@@ -114,13 +114,6 @@ function renderHistoryNodeInspector(state, node) {
     } else {
       children.push(h('div', { class: 'fx-history-note', text: '这次运行没有经过这个触发器。' }))
     }
-  } else if (info.state === 'unmapped') {
-    children.push(
-      h('div', {
-        class: 'fx-history-note',
-        text: '这次运行缺少节点定位信息（旧版本记录），无法判断该节点是否执行；可在步骤时间线里查看每一步的实际输入输出。',
-      }),
-    )
   } else if (info.isLoop) {
     children.push(...renderHistoryLoopInspector(state, node, info))
   } else if (info.visibleSteps.length > 0) {

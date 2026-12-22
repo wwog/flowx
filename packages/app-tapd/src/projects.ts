@@ -65,15 +65,7 @@ async function summaries(grant: Connection, key: string, kind: Kind, rows: Row[]
 
 export const projects: ProjectConnector = {
   streams: { story: '需求', task: '任务', bug: '缺陷' },
-  async list(grant) {
-    try {
-      return await discover(grant)
-    } catch (error) {
-      // Legacy grants could be scoped to a single workspace with no profile access.
-      if (grant.method !== 'token' || !grant.fields.account || !grant.resourceIds.length) throw error
-      return Promise.all(grant.resourceIds.map(key => projects.resolve(grant, '', key)))
-    }
-  },
+  list: discover,
   async resolve(grant, site, key) {
     if (site) invalidBinding('未知 TAPD 站点')
     const info = await read<{ Workspace: Workspace }>(grant, key, 'workspaces/get_workspace_info').catch(async error => {

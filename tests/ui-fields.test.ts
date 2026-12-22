@@ -162,7 +162,7 @@ test('variable chooser expands nested upstream schema and run samples, and exclu
   const edges = [{ from: 'list', to: 'each' }, { from: 'each', fromPort: 'body', to: 'edit' },
     { from: 'edit', to: 'next' }, { from: 'next', to: 'each' }, { from: 'each', fromPort: 'done', to: 'end' }]
   const state = { nodeMeta, draft: { nodes, edges }, runInputText: '{"note":"ok"}', latestEvents: [
-    { type: 'step/completed', data: { callIndex: 1, graph: { nodeId: 'list' }, output: { extra: { name: 'data' } } } },
+    { type: 'step/completed', data: { callIndex: 1, attempt: 1, node: 'list', graph: { nodeId: 'list' }, output: { extra: { name: 'data' } } } },
   ] }
   const paths = variableOptions(state, nodes[2]).map((item: { path: string }) => item.path)
   for (const path of ['loop.item.id', 'loop.index', 'list.items.0.title', 'list.extra.name', 'input.note']) assert.ok(paths.includes(path), path)

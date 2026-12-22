@@ -5,7 +5,10 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
+// @ts-expect-error browser JS
+import { boot } from '../packages/client-kernel/src/kernel.js'
 import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
 import { makeTempDir, writeSteps } from './helpers.ts'
 import type { Message } from '../packages/app-tmm/src/index.ts'
@@ -26,8 +29,8 @@ async function fixture(t: TestContext) {
     const sent = [], messages = [], quotedMessages = {}
     module.exports = { sent, messages, quotedMessages, JsImSdk: { create(account, config) {
       if (config.env !== 'Dev' || !config.cacheDir || account !== 'alice') throw Error()
-      function send(id, chat, body, quote, callback) {
-        sent.push({ id, chat, body })
+      function send(id, chat, body, quote, callback, method) {
+        sent.push({ id, chat, body, method })
         callback(null, { code: 1 })
         setImmediate(() => callback(null, { code: body === 'fail' ? 3 : 2 }))
         return Promise.resolve()
@@ -43,19 +46,42 @@ async function fixture(t: TestContext) {
         setAuthCode(code) { if (code !== 'once') throw Error() },
         async initUser() {}, async tryInitUser() {}, async destroy() {},
         async getChat(aChatId) { return { aChatId } },
-        async getAllChatList() { return [{ aChatId: 'team', name: '研发', displayTime: Date.now() + 500 }] },
-        sendCustomMsg: send, sendTextMsg: send,
+        async getAllChatList() { return [
+          { aChatId: 'g_team', name: '', displayTime: Date.now() + 500 },
+          { aChatId: 's_alice_bob', name: 's_alice_bob', displayTime: 1 },
+        ] },
+        sendCustomMsg: (...args) => send(...args, 'custom'),
+        sendTextMsg: (...args) => send(...args, 'text'),
+        sendAtMsg: (...args) => send(...args, 'at'),
+        async getImageDimensions() { return { width: 10, height: 12 } },
+        sendImageMsg(id, chat, path, w, h, rotate, thumb, original, cb) { return send(id, chat, path, null, cb, 'image') },
         async getOlderMessages() { return { messages: messages.slice().reverse(), quotedMessages } },
       }
     } } }
   `)
   const sdk = createRequire(import.meta.url)(modulePath) as {
-    messagesUpsert(): void; sent: Array<{ id: string; chat: string; body: string }>; messages: Message[]; quotedMessages: Record<string, Message>
+    messagesUpsert(): void; sent: Array<{ id: string; chat: string; body: string; method: string }>; messages: Message[]; quotedMessages: Record<string, Message>
   }
   const original = globalThis.fetch
+  const profile = { name: '小林', requests: 0 }
   t.mock.method(globalThis, 'fetch', (url: string, init: RequestInit) => {
     if (url.startsWith('http://127.0.0.1:')) return original(url, init)
     assert.ok(url.startsWith('https://dev-im-api.tmmgn.com/'))
+    if (/\/(getGroups|getUserListInfo|getGroupMemberIds)$/.test(url)) {
+      assert.equal(new Headers(init.headers).get('token'), 'secret-token')
+      const { ids, id } = JSON.parse(String(init.body))
+      if (url.endsWith('/getUserListInfo') && ids?.[0] === 'alice') {
+        profile.requests++
+        return Response.json({ code: 0, data: { items: [
+          { id: 'someone', name: '其他用户' },
+          { id: 'alice', name: profile.name, phone: 'private' },
+        ] } })
+      }
+      if (id) assert.equal(id, 'g_team')
+      else assert.deepEqual(ids, [url.endsWith('getGroups') ? 'g_team' : 'bob'])
+      const items = id ? ['bob'] : [{ id: ids[0], name: ids[0] === 'bob' ? '小明' : '研发', phone: 'private' }]
+      return Response.json({ code: 0, data: { items } })
+    }
     const data = url.endsWith('/generateLoginQrCodeV2')
       ? { expire: Date.now() + 30000, value: [1, 2, 3], url_pre: 'tmm://login/' }
       : url.endsWith('/getScanQrCodeResV2') ? { status: 2, token: 'secret-token' }
@@ -64,14 +90,18 @@ async function fixture(t: TestContext) {
   })
   const dataDir = makeTempDir()
   const start = () => startExampleHost({ enabledPlugins, workflowDir, dataDir, plugins: { 'flowx-app-tmm': { modulePath } } })
-  writeSteps(workflowDir, 'card', ['tmm.send', { chatId: 'team', text: '{{input.text}}', actions }],
+  writeSteps(workflowDir, 'card', ['tmm.card', { chatId: 'g_team', title: '评审', html: '<p>{{input.text}}</p>', actions }],
     ['tmm.receive', { replyTo: { message: '{{step1}}', action: 'yes' }, sender: 'bob' }])
-  writeSteps(workflowDir, 'send', ['tmm.send', { chatId: 'team', text: '{{input.text}}' }])
+  writeSteps(workflowDir, 'send', ['tmm.send', { chatId: 'g_team', text: '{{input.text}}' }])
+  writeSteps(workflowDir, 'rich', ['tmm.card', { chatId: 'g_team', title: '{{input.title}}', html: '<p><b>{{input.text}}</b></p>' }])
+  writeSteps(workflowDir, 'unsafe', ['tmm.card', { chatId: 'g_team', html: '<button>bad</button>' }])
+  writeSteps(workflowDir, 'mention', ['tmm.send', { chatId: 'g_team', messageType: 'at', members: ['bob'], text: '注意' }])
+  writeSteps(workflowDir, 'picture', ['tmm.send', { chatId: 'g_team', messageType: 'image', path: '/tmp/example.png' }])
   writeSteps(workflowDir, 'all', ['tmm.receive'])
-  writeSteps(workflowDir, 'filter', ['tmm.receive', { chatId: 'team', filter: 'OK' }])
-  writeSteps(workflowDir, 'early', ['tmm.send', { chatId: 'team', text: '开始', actions }],
+  writeSteps(workflowDir, 'filter', ['tmm.receive', { chatId: 'g_team', filter: 'OK' }])
+  writeSteps(workflowDir, 'early', ['tmm.card', { chatId: 'g_team', html: '<strong>开始</strong>', actions }],
     ['delay', { durationMs: 100 }], ['tmm.receive', { replyTo: { message: '{{step1}}' } }])
-  writeSteps(workflowDir, 'quote', ['tmm.send', { chatId: 'team', text: '开始' }],
+  writeSteps(workflowDir, 'quote', ['tmm.send', { chatId: 'g_team', text: '开始' }],
     ['tmm.receive', { replyTo: { message: '{{step1}}' } }])
   const h = await start()
   t.after(() => h.host.stop())
@@ -84,12 +114,81 @@ async function fixture(t: TestContext) {
   assert.deepEqual(await (await scan({ ticket: next.ticket })).json(), { status: 2 })
   const apps = await (await h.url('/api/apps')).text()
   assert.match(apps, /"connected"/)
-  assert.doesNotMatch(apps, /secret-token|once/)
-  return { ...sdk, notify: () => sdk.messagesUpsert(), h, start, workflows: h.host.ctx.workflows }
+  assert.doesNotMatch(apps, /secret-token|once|alice|private/)
+  return { ...sdk, profile, notify: () => sdk.messagesUpsert(), h, start, workflows: h.host.ctx.workflows }
 }
 
+test('TMM account view shows a nickname and local data root, refreshes and disappears after disconnect', async t => {
+  const { h, profile } = await fixture(t)
+  const path = join(h.dataDir, 'tmm')
+  const url = '/api/apps/tmm/profile'
+  assert.equal((await h.url(url, { method: 'POST' })).status, 403)
+  assert.deepEqual(await (await h.url(url, post)).json(), {
+    nickname: '小林', environment: '开发环境', dataDir: path, chats: { direct: 1, groups: 1 },
+  })
+  const { window } = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/#apps/connected' })
+  const { document, Node } = window
+  Object.assign(globalThis, { window, document, Node })
+  Object.assign(window.HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
+  let copied = ''
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText(text: string) { copied = text } } })
+  const network = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', (url: string, init: RequestInit) => network(url.startsWith('/') ? h.base + url : url, init))
+  const plugins = ['flowx-apps', 'flowx-app-tmm', 'ui-shell'].map(name => ({
+    name, url: pathToFileURL('plugins/' + name + '/client.js').href,
+  }))
+  const kernel = await boot({ plugins })
+  t.after(() => {
+    for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
+    window.close()
+    for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
+  })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  async function waitFor(ready: () => boolean) {
+    for (let n = 0; !ready() && n < 100; n++) await delay(10)
+    assert.ok(ready())
+  }
+  const entry = '.fx-apps-account'
+  await waitFor(() => !!find(entry))
+  assert.equal(find(entry).textContent, 'TMM - 小林')
+  assert.equal(find('.fx-apps-state').textContent, '已连接 · 小林 · 开发环境')
+  assert.equal(find('.fx-tmm'), null)
+  find(entry).click()
+  await waitFor(() => !!find('.fx-tmm-info'))
+  assert.deepEqual([...document.querySelectorAll('.fx-tmm-info dd')].slice(0, 3).map(el => el.textContent),
+    ['小林', '开发环境', '1 个群聊 · 1 个单聊'])
+  assert.equal(find('.fx-tmm-info code').textContent, path)
+  find('[aria-label="复制数据目录"]').click()
+  assert.equal(copied, path)
+  assert.equal(profile.requests, 1)
+  profile.name = '小溪'
+  find('.fx-tmm-head button').click()
+  await waitFor(() => find('.fx-tmm-info dd')?.textContent === '小溪')
+  assert.equal(find(entry).textContent, 'TMM - 小溪')
+  find('.fx-tmm-head button:last-child').click()
+  find('dialog .fx-btn-danger').click()
+  find('dialog .fx-btn-danger').click()
+  await waitFor(() => !find(entry))
+  assert.equal(find('.fx-tmm'), null)
+  assert.equal((await h.url(url, post)).status, 409)
+})
+
+test('TMM never substitutes account identifiers for unavailable nicknames', async t => {
+  const { h, profile } = await fixture(t)
+  profile.name = 'alice'
+  assert.ok((await h.url('/api/apps/tmm/probe', post)).ok)
+  const apps = await (await h.url('/api/apps')).text()
+  assert.doesNotMatch(apps, /alice|其他用户|private/)
+  assert.match(apps, /昵称暂不可用/)
+  profile.name = '新昵称'
+  assert.match(await (await h.url('/api/apps')).text(), /新昵称/)
+})
+
 function message(amid: string, text: string, overrides: Partial<Message> = {}): Message {
-  return { amid, content: JSON.stringify({ text }), msgType: 1, sender: 'bob', aChatId: 'team',
+  return { amid, content: JSON.stringify({ text }), msgType: 1, sender: 'bob', aChatId: 'g_team',
     status: 9, sequence: 3, id: 3, sendTime: Date.now() + 50, ...overrides }
 }
 
@@ -107,7 +206,9 @@ async function completed(h: TestHost, runId: string) {
 test('TMM scan, session options, send receipt, failure, disconnect and UI fields', async t => {
   const { h, sent, workflows } = await fixture(t)
   assert.deepEqual(await (await h.url('/api/apps/tmm/options', post)).json(),
-    { items: [{ value: 'team', label: '研发', description: 'team' }] })
+    { items: [{ value: 'g_team', label: '研发', group: '群聊' }, { value: 's_alice_bob', label: '小明', group: '单聊' }] })
+  const members = await h.url('/api/apps/tmm/options', { ...post, body: { field: 'members', chatId: 'g_team' } })
+  assert.deepEqual(await members.json(), { items: [{ value: 'bob', label: '小明' }] })
   const run = await workflows.start('send', { text: 'hello' })
   assert.equal((await completed(h, run.runId)).messageId, sent[0]!.id)
   assert.equal(sent[0]!.body, 'hello')
@@ -123,18 +224,46 @@ test('TMM scan, session options, send receipt, failure, disconnect and UI fields
     window.close()
     for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
   })
-  const source = { id: 'notify', type: 'tmm.send', title: '评审', config: { actions } }
+  const source = { id: 'notify', type: 'tmm.card', title: '评审', config: { actions } }
   const target = { id: 'wait', type: 'tmm.receive' }
   const state = { draft: { nodes: [source, target], edges: [{ from: 'notify', to: 'wait' }] } }
-  const field = fieldElement(source, 'actions', props('tmm.send').actions, false, [], state)
+  assert.equal(props('tmm.send').actions, undefined)
+  assert.equal(props('tmm.send').html, undefined)
+  const chat = fieldElement(source, 'chatId', props('tmm.card').chatId, true, '', state)
+  document.body.append(chat)
+  assert.equal(chat.querySelector('[data-config-key]').type, 'hidden')
+  assert.doesNotMatch(chat.textContent, /chatId|输入会话/)
+  const network = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', (url: string, init: RequestInit) => network(url.startsWith('/') ? h.base + url : url, init))
+  chat.querySelector('[aria-label="选择会话"]').click()
+  for (let i = 0; !chat.querySelector('[data-option]') && i < 100; i++) await delay(5)
+  assert.match(chat.textContent, /研发/)
+  assert.match(chat.textContent, /小明/)
+  assert.doesNotMatch(chat.textContent, /g_team|s_alice_bob/)
+  const search = chat.querySelector('[type="search"]')
+  search.value = 'g_team'
+  search.dispatchEvent(new window.Event('input'))
+  assert.equal(chat.querySelector('[data-option]'), null)
+  search.value = '研发'
+  search.dispatchEvent(new window.Event('input'))
+  assert.equal(chat.querySelectorAll('[data-option]').length, 1)
+  chat.querySelector('[data-option="g_team"]').click()
+  assert.equal(chat.querySelector('.fx-choice').textContent, '研发')
+  const field = fieldElement(source, 'actions', props('tmm.card').actions, false, [], state)
   document.body.append(field)
   field.querySelector('button').click()
   const input = field.querySelector('[aria-label="按钮文字"]')
   input.value = '发送'
   input.dispatchEvent(new window.Event('input'))
-  assert.deepEqual(JSON.parse(field.querySelector('[data-config-key]').value), [{ id: 'action1', label: '发送' }])
+  assert.equal(field.querySelector('[aria-label="按钮 ID"]'), null)
+  const buttons = () => JSON.parse(field.querySelector('[data-config-key]').value)
+  const first = buttons()[0]
+  assert.equal(first.label, '发送')
+  assert.match(first.id, /^[a-z][a-z0-9_-]{0,23}$/)
   field.querySelector('.fx-mini').click()
   assert.equal(field.querySelector('[data-config-key]').value, '')
+  field.querySelector('button').click()
+  assert.notEqual(buttons()[0].id, first.id)
   const linked = fieldElement(target, 'replyTo', props('tmm.receive').replyTo, false, undefined, state)
   document.body.append(linked)
   const select = linked.querySelector('[role="combobox"]')
@@ -143,6 +272,26 @@ test('TMM scan, session options, send receipt, failure, disconnect and UI fields
   assert.deepEqual(JSON.parse(select.value), { message: '{{notify}}', action: 'yes' })
   await h.url('/api/apps/tmm/disconnect', post)
   assert.equal((await h.url('/api/apps/tmm/options', post)).status, 409)
+})
+
+test('only cards use custom HTML, even without buttons, and ordinary sends use native methods', async t => {
+  const { h, sent, workflows } = await fixture(t)
+  for (const name of ['send', 'rich', 'mention', 'picture']) {
+    const { runId } = await workflows.start(name, { title: '<Title>', text: '<i>test</i>' })
+    await completed(h, runId)
+  }
+  assert.deepEqual(sent.map(s => s.method), ['text', 'custom', 'at', 'image'])
+  assert.equal(sent[0]!.body, '<i>test</i>')
+  const { raw, kind } = JSON.parse(sent[1]!.body)
+  assert.equal(kind, 'workflow-card')
+  assert.ok(raw.includes('<p><b>&lt;i&gt;test&lt;/i&gt;</b></p>'))
+  assert.match(raw, /&lt;Title&gt;/)
+  assert.doesNotMatch(raw, /<button|data-sw-interactive/)
+  assert.deepEqual(sent[2]!.body, [{ type: 'u', value: 'bob', value1: 'bob' }, { type: 't', value: ' 注意' }])
+  const bad = await workflows.start('unsafe')
+  await workflows.waitForIdle()
+  assert.equal((await workflows.get(bad.runId))?.status, 'failed')
+  assert.equal(sent.length, 4)
 })
 
 test('TMM card waits survive restart, reject manual resume and ignore other messages, actions and actors', async t => {
@@ -168,7 +317,7 @@ test('TMM card waits survive restart, reject manual resume and ignore other mess
     response('chat', {}, { aChatId: 'other' }), response('bad-label', { label: '拒绝' }), response('deleted', {}, { status: -3 }), response('forwarded', {}, { extra: '{"act":1}' }), response('correct'))
   const second = await start()
   t.after(() => second.host.stop())
-  assert.deepEqual(await completed(second, runId), { messageId: 'correct', sender: 'bob', chatId: 'team',
+  assert.deepEqual(await completed(second, runId), { messageId: 'correct', sender: 'bob', chatId: 'g_team',
     action: 'yes', label: '通过', text: '通过', type: 22 })
   assert.equal(sent.length, 1)
   assert.doesNotMatch(JSON.stringify(await second.host.ctx.workflows.getEvents(runId)), /secret-token|once/)

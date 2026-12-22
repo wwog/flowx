@@ -131,7 +131,7 @@ test('recovered parent re-attaches to its deterministic child run instead of sta
       type: 'step/started',
       data: {
         callIndex: 1,
-        node: 'workflow.call',
+        graph: { nodeId: 'step1' }, node: 'workflow.call',
         effect: 'idempotent',
         input: nodeInput,
         inputHash: nodeInputHash,
@@ -338,7 +338,7 @@ test('a restarted parent remains attached through external interruption and a si
   await waitFor(async () => (await w.get(childId))?.status === 'interrupted')
   assert.equal((await w.get(runId))!.status, 'running')
   assert.equal(after, 0)
-  await w.retry(childId)
+  await w.retry(childId, (await w.get(childId))!.interruption!)
   await w.waitForIdle()
   assert.equal((await w.get(runId))!.status, 'completed')
   assert.equal(after, 1)

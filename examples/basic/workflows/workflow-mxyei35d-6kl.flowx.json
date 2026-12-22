@@ -39,16 +39,17 @@
             }
           ],
           "chatId": "",
-          "text": "测试"
+          "html": "<p>测试</p>",
+          "title": "Flowx"
         },
-        "description": "发送文本，可添加操作按钮。",
+        "description": "发送 HTML 卡片，可添加操作按钮。",
         "id": "send",
         "position": {
           "x": 795,
           "y": 244
         },
-        "title": "TMM · 发送消息",
-        "type": "tmm.send"
+        "title": "TMM · 发送卡片",
+        "type": "tmm.card"
       }
     ],
     "edges": [

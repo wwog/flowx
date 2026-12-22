@@ -63,7 +63,7 @@ test('host recovery runs after late-ordered node plugins are registered: idempot
       type: 'step/started',
       data: {
         callIndex: 1,
-        node: 'test.fetch',
+        graph: { nodeId: 'fetch' }, node: 'test.fetch',
         effect: 'idempotent',
         input: fetchNodeInput,
         inputHash: sha256(canonicalJson(fetchNodeInput)),
@@ -88,7 +88,7 @@ test('host recovery runs after late-ordered node plugins are registered: idempot
       type: 'step/started',
       data: {
         callIndex: 1,
-        node: 'workflow.call',
+        graph: { nodeId: 'step1' }, node: 'workflow.call',
         effect: 'idempotent',
         input: callInput,
         inputHash: sha256(canonicalJson(callInput)),

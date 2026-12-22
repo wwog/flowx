@@ -531,6 +531,7 @@ button { cursor: pointer; }
 .fx-search::placeholder { color: var(--fx-faint); }
 .fx-search:focus { border-color: var(--fx-focus); background: var(--fx-card); }
 .fx-side-scroll { overflow: auto; padding: 4px 16px 26px; display: flex; flex-direction: column; gap: 9px; min-height: 0; flex: 1; }
+.fx-side-scroll:has(> .fx-inspector) { scrollbar-gutter: stable; }
 .fx-group-label { margin: 13px 6px 3px; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--fx-faint); }
 .fx-group-label:first-child { margin-top: 4px; }
 .fx-palette-card {
@@ -584,6 +585,7 @@ button { cursor: pointer; }
 .fx-field-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .fx-field-row > .fx-input { flex: 1; min-width: 0; }
 .fx-field-row > .fx-choice { cursor: pointer; text-align: left; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.fx-choice[aria-expanded]::after { content: '⌄'; float: right; color: var(--fx-muted); }
 .fx-output-rows, .fx-picker { display: grid; gap: 6px; min-width: 0; }
 .fx-mini { cursor: pointer; border: 0; background: transparent; color: var(--fx-label); font-size: 11px; padding: 3px; white-space: nowrap; }
 .fx-add-variable { margin-left: auto; color: var(--fx-blue); }

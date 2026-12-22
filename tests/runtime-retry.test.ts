@@ -54,7 +54,7 @@ test('a transient failure retries only that item, keeps the call key and resumes
   assert.equal(paused.error?.retryAfterMs, 120)
   assert.equal(first.store.recentRuns!(1)[0]!.status, 'retry_wait')
   assert.equal(first.workflows.canChangePlugins!(), false)
-  await assert.rejects(first.workflows.retry(runId), { code: 'INVALID_STATE' })
+  await assert.rejects(first.workflows.retry(runId, { callIndex: 1, attempt: 1 }), { code: 'INVALID_STATE' })
   first.cleanup()
   writeSteps(dir, 'iterate', ['missing'])
   const h = createCoreHarness(dir, { workflowDir: dir, nodes })
@@ -99,7 +99,7 @@ test('backoff doubles, exhausts at maxAttempts and never retries an exhausted ru
   }
   assert.deepEqual(events.filter(e => e.type === 'step/started').map(e => e.data.attempt), [1, 2, 3])
   assert.deepEqual(events.slice(-2).map(e => e.type), ['step/failed', 'run/failed'])
-  await assert.rejects(h.workflows.retry(runId), { code: 'INVALID_STATE' })
+  await assert.rejects(h.workflows.retry(runId, { callIndex: 1, attempt: 1 }), { code: 'INVALID_STATE' })
 })
 
 test('permanent, business, internal, cancellation and ambiguous errors have distinct terminal or manual paths', async () => {
@@ -128,7 +128,7 @@ test('permanent, business, internal, cancellation and ambiguous errors have dist
       if (expected !== 'interrupted') continue
       assert.equal(run.interruption!.canConfirm, effect === 'external')
       if (effect !== 'external') await assert.rejects(h.workflows.confirm(runId, 1, 1, 'ok'), { code: 'INVALID_STATE' })
-      await h.workflows.retry(runId)
+      await h.workflows.retry(runId, (await h.workflows.get(runId))!.interruption!)
       assert.equal((await settled(h, runId)).output, 'ok')
       assert.equal(calls, 2)
     } finally { h.cleanup() }
@@ -155,7 +155,7 @@ test('an external effect installed during backoff requires manual authorization,
   assert.equal((await settled(h, runId)).status, 'interrupted')
   assert.equal(calls, 0)
   assert.equal((await h.workflows.get(cancelled.runId))?.status, 'cancelled')
-  await h.workflows.retry(runId)
+  await h.workflows.retry(runId, (await h.workflows.get(runId))!.interruption!)
   assert.equal((await settled(h, runId)).status, 'completed')
   assert.equal(calls, 1)
 })
@@ -213,12 +213,12 @@ test('recovery respects the automatic attempt limit for repeated process crashes
   const runId = 'crashed'
   h.store.append(runId, [
     { type: 'run/created', data: { definitionId: 'job', revision: h.definitions.get('job')!.revision, input: null } },
-    { type: 'step/started', data: { attempt: 3, node: 'probe', effect: 'pure', callIndex: 1, inputHash: sha256(canonicalJson({})) } },
+    { type: 'step/started', data: { attempt: 3, graph: { nodeId: 'step1' }, node: 'probe', effect: 'pure', callIndex: 1, inputHash: sha256(canonicalJson({})) } },
   ])
   h.runtime.recover()
   await h.workflows.waitForIdle()
   assert.equal((await h.workflows.get(runId))!.error?.code, 'RETRY_LIMIT')
-  await h.workflows.retry(runId)
+  await h.workflows.retry(runId, (await h.workflows.get(runId))!.interruption!)
   assert.equal((await settled(h, runId)).output, 'manual')
 })
 
@@ -239,4 +239,35 @@ test('completed calls retain the original graphContext mode across plugin change
   t.after(() => next.cleanup())
   await next.workflows.resume(waitId, true)
   assert.equal((await settled(next, runId)).output, true)
+})
+
+test('manual retry survives a crash before dispatch and cannot authorize the next external call', async t => {
+  const dir = makeTempDir()
+  writeSteps(dir, 'two', ['probe'], ['probe'])
+  const calls: [number, number][] = []
+  const start = () => createCoreHarness(dir, { workflowDir: dir, nodes: [fixture('external', exec => {
+    calls.push([exec.callIndex, exec.attempt])
+    if (exec.attempt === 1) throw new FlowxError('TIMEOUT', 'verify result', { kind: 'uncertain' })
+    return 'ok'
+  })] })
+  const h = start()
+  const w = h.workflows
+  const { runId } = await w.start('two')
+  const first = (await settled(h, runId)).interruption!
+  // Stop just after authorization commits. The next driver must consume that exact decision once.
+  const off = h.ctx.on('flowx/run-event', ({ event }) => {
+    if (event.type === 'run/retried') h.runtime.shutdown()
+  })
+  await w.retry(runId, first)
+  off()
+  assert.deepEqual(h.store.read(runId).at(-1)!.data, { callIndex: 1, attempt: 1 })
+  h.cleanup()
+  const next = start()
+  t.after(() => next.cleanup())
+  const second = (await settled(next, runId)).interruption!
+  assert.equal(second.callIndex, 2)
+  await assert.rejects(next.workflows.retry(runId, first), { code: 'INVALID_STATE' })
+  assert.deepEqual(calls, [[1, 1], [1, 2], [2, 1]])
+  await next.workflows.retry(runId, second)
+  assert.equal((await settled(next, runId)).status, 'completed')
 })

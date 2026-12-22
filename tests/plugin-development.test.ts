@@ -141,10 +141,11 @@ test('live changes respect dependents, unfinished runs, in-flight HTTP handlers 
   const dependent = h.host.ctx.plugin({ name: 'consumer', inject: ['demoValue'], apply() {} })
   await post(h, 'remove', { name }, 409)
   dependent.dispose()
+  const waitingStep = { callIndex: 1, node: 'demo.live', attempt: 1, inputHash: 'test', graph: { nodeId: 'demo' } }
   h.host.ctx.runStore.append('waiting', [
     { type: 'run/created', data: { input: null, definitionId: 'wait', revision: 'test' } },
-    { type: 'step/started', data: { callIndex: 0, node: 'demo.live', attempt: 1, inputHash: 'test' } },
-    { type: 'step/waiting', data: { callIndex: 0, attempt: 1, waitId: 'wait-id', payload: null } },
+    { type: 'step/started', data: { ...waitingStep, effect: 'pure', input: {} } },
+    { type: 'step/waiting', data: { ...waitingStep, waitId: 'wait-id', payload: null, responseSchema: {} } },
   ])
   assert.equal((await post(h, 'enabled', { name, enabled: false }, 409)).error.code, 'PLUGIN_BUSY')
   await verify(h, 'one')

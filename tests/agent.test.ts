@@ -322,7 +322,8 @@ async function runtimeHost() {
   ])
   runStore.append('private-other', [
     { type: 'run/created', data: { definitionId: 'f2' } },
-    { type: 'step/waiting', data: { waitId: 'private-wait', payload: 'private-payload' } },
+    { type: 'step/waiting', data: { callIndex: 1, attempt: 1, node: 'ask', graph: { nodeId: 'step1' },
+      inputHash: 'test', waitId: 'private-wait', payload: 'private-payload', responseSchema: {} } },
   ])
   return host
 }

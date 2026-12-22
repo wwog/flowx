@@ -1,5 +1,5 @@
 import { worldEl } from './viewport.js'
-import { activeGraph, activeSelectedNodeId, effectiveEdgePort } from '../model/graph.js'
+import { activeGraph, activeSelectedNodeId } from '../model/graph.js'
 import { historyActiveEdgeIds } from '../model/history.js'
 import { escapeAttr } from '../ui/dom.js'
 
@@ -35,7 +35,7 @@ export function drawEdges(app) {
     const source = nodeEls.get(edge.from)
     const target = nodeEls.get(edge.to)
     if (!source || !target) continue
-    const port = effectiveEdgePort(state, edge)
+    const port = edge.fromPort
     const sourcePort = edgePortAnchor(source, port ? `out:${port}` : 'out') || {
       x: source.offsetLeft + source.offsetWidth,
       y: source.offsetTop + source.offsetHeight / 2,
@@ -103,7 +103,7 @@ export function highlightEdgePorts(app, id) {
   if (!id || state.history.open) return
   const edge = state.draft?.edges.find((item) => item.id === id)
   if (!edge) return
-  const fromPort = effectiveEdgePort(state, edge)
+  const fromPort = edge.fromPort
   const out = fromPort ? `out:${fromPort}` : 'out'
   for (const node of app.rootEl.querySelectorAll('.fx-node')) {
     const port = node.dataset.nodeId === edge.from ? out : node.dataset.nodeId === edge.to ? 'in' : null

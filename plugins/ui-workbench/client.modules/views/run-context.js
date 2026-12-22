@@ -11,7 +11,6 @@ export function renderLatestRunContext(state, node) {
   if (!run) return null
   const events = state.latestEvents || []
   const steps = normalizeHistorySteps(events, run.status)
-  const mapped = steps.some((step) => step.graphNodeId)
   const nodes = state.draft?.nodes || []
   const occurrences = steps.filter((step) => step.graphNodeId === node.id)
   const children = [
@@ -33,15 +32,6 @@ export function renderLatestRunContext(state, node) {
       }),
     ),
   ]
-  if (!mapped && events.length > 0) {
-    children.push(
-      h('div', {
-        class: 'fx-history-note',
-        text: '这次运行没有节点级定位信息，可在执行历史里按步骤查看。',
-      }),
-    )
-    return h('div', { class: 'fx-node-run-context', 'data-node-run-context': '' }, children)
-  }
   if (occurrences.length === 0) {
     children.push(
       h('div', {
