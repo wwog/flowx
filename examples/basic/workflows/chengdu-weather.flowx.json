@@ -20,60 +20,42 @@
       },
       {
         "config": {
-          "code": "let now = Date.now()\nreturn {\n now:now\n}",
-          "outputs": {
-            "now": "当前的时间"
-          }
+          "durationMs": 10000
         },
-        "description": "用上下文计算并返回下游变量。",
-        "id": "js",
+        "description": "等待指定毫秒数后继续。",
+        "id": "delay",
         "position": {
           "x": 394,
           "y": 250
         },
-        "title": "JavaScript 脚本",
-        "type": "js"
+        "title": "延迟",
+        "type": "delay"
       },
       {
         "config": {
-          "command": "echo {{js.now}}"
+          "command": "curl -fsS --max-time 15 -A \"flowx-weather-demo/0.1\" \"https://wttr.in/Chengdu?format=3&lang=zh\"",
+          "timeoutMs": 20000
         },
-        "description": "执行 bash 命令，返回退出码、stdout、stderr。",
-        "id": "bash",
+        "description": "用 curl 请求 wttr.in，返回一行天气文本。",
+        "id": "weather",
         "position": {
           "x": 720,
           "y": 240
         },
-        "title": "Bash 命令",
+        "title": "获取成都天气",
         "type": "bash"
-      },
-      {
-        "id": "call",
-        "type": "agent.call",
-        "title": "Agent · 调用",
-        "description": "在本地项目中发送消息并等待 Agent 回复。",
-        "config": {
-          "project": "",
-          "provider": "codex",
-          "strategy": "new",
-          "text": ""
-        },
-        "position": {
-          "x": 1278,
-          "y": 184
-        }
       }
     ],
     "edges": [
       {
         "from": "schedule",
         "id": "edge-1",
-        "to": "js"
+        "to": "delay"
       },
       {
-        "from": "js",
+        "from": "delay",
         "id": "edge-2",
-        "to": "bash"
+        "to": "weather"
       }
     ]
   }

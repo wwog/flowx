@@ -1,0 +1,5 @@
+{
+  "name": "flowx-nav-test",
+  "version": "0.1.0",
+  "client": "./client.js"
+}

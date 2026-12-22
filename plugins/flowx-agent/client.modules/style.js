@@ -1,7 +1,7 @@
 export const css = `
 .fx-agent, .ag-side {
   --ag-ink:var(--fx-ink); --ag-label:var(--fx-label); --ag-muted:var(--fx-faint);
-  --ag-line:var(--fx-border); --ag-tint:var(--fx-tint); --ag-width:min(738px,calc(100% - 48px));
+  --ag-line:var(--fx-border); --ag-tint:var(--fx-tint); --ag-width:min(768px,calc(100% - 32px));
 }
 .fx-agent ::-webkit-scrollbar { width:6px; height:6px }
 .fx-agent ::-webkit-scrollbar-thumb { background:var(--fx-scroll); border:0 }
@@ -116,22 +116,58 @@ export const css = `
 .ag-hint button { padding:1px }
 .ag-images { gap:5px; overflow:auto }
 .ag-images img { height:54px; width:54px; object-fit:cover; border-radius:9px }
-.ag-messages { min-height:0; flex:1; overflow:auto; overflow-anchor:none }
-.ag-messages > div { width:var(--ag-width); margin:0 auto; padding:22px 6px; line-height:1.65; overflow-wrap:anywhere }
-.ag-messages article { margin-bottom:24px }
-.ag-user { background:var(--fx-panel-2); padding:9px 15px; margin:0 0 24px auto; max-width:85%; width:fit-content; white-space:pre-wrap; border-radius:18px }
+.ag-thread { min-height:0; flex:1; position:relative; --ag-subtle:color-mix(in srgb,var(--ag-ink) 44%,var(--fx-bg)) }
+.ag-messages { height:100%; overflow:auto; overflow-anchor:none }
+.ag-messages > div { width:var(--ag-width); margin:0 auto; padding:22px 0 32px; line-height:1.65; overflow-wrap:anywhere; font-weight:450 }
+.ag-messages article + article { margin-top:36px }
+.ag-user { background:light-dark(#f4f4f4,var(--fx-panel-2)); padding:10px 16px; margin:0 0 46px auto; max-width:70%; width:fit-content; white-space:pre-wrap; border-radius:22px; color:var(--ag-ink) }
 .ag-user img { display:block; max-width:100%; max-height:230px; border-radius:9px }
-.ag-message { white-space:pre-wrap; margin:10px 0 }
-.ag-message > button { color:var(--fx-faint); padding:4px 0 }
+.ag-message { white-space:pre-wrap; margin:14px 0 }
+.ag-message:last-child { margin-bottom:0 }
+.ag-message > button { color:var(--fx-faint); padding:4px; margin:6px 0 0 -4px }
 .ag-message section,.ag-plan,.ag-messages code { background:var(--fx-panel-2); border-radius:10px; margin:9px 0 }
 .ag-message section header { display:flex; align-items:center; justify-content:space-between; padding:6px 10px; color:var(--fx-label); font-size:12px }
 .ag-messages a { color:var(--fx-blue) }
 .ag-message h3 { margin:6px 0 }
-.ag-messages code { padding:2px 5px; border-radius:4px; font:13px var(--fx-mono) }
+.ag-messages code { padding:1px 6px; border-radius:6px; font:13px var(--fx-mono); background:var(--fx-hover) }
 .ag-plan { white-space:pre-wrap; padding:12px }
-.ag-messages details,.ag-working,.ag-messages small { color:var(--fx-muted); font-size:13px; padding:5px 0 }
-.ag-messages summary { cursor:pointer; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.ag-working,.ag-messages small { color:var(--fx-muted); font-size:13px }
 .fx-agent pre { margin:0; max-height:280px; overflow:auto; padding:10px; white-space:pre-wrap; font:12px/1.55 var(--fx-mono) }
+.fx-agent .ag-latest { position:absolute; bottom:22px; left:50%; transform:translateX(-50%); border:1px solid var(--ag-line); border-radius:20px; background:var(--fx-card); color:var(--ag-label); box-shadow:0 2px 5px var(--fx-shadow); min-width:32px; height:32px; padding:0 9px }
+.fx-agent .ag-latest:not(:disabled):hover { background:var(--fx-panel-2) }
+.fx-agent .ag-steps { padding:0; color:var(--fx-muted); font-weight:500 }
+.ag-process { margin:12px 0 20px; padding-left:16px; border-left:1px solid var(--ag-line) }
+.ag-activity + .ag-activity { margin-top:10px }
+.fx-agent .ag-activity-row { display:flex; align-items:center; width:100%; padding:0; gap:8px; font:inherit; line-height:23px; color:var(--ag-subtle); min-width:0 }
+.fx-agent button.ag-activity-row:not(:disabled):hover { color:var(--ag-label); background:none }
+.ag-summary { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; flex:1 }
+.ag-file { text-decoration:underline dotted; text-underline-offset:2px; text-decoration-thickness:1px }
+.ag-chevron { display:flex; opacity:0 }
+.ag-activity-row:is(:hover,:focus-visible,[aria-expanded=true]) .ag-chevron { opacity:1 }
+.ag-activity-row[aria-expanded=false] .ag-chevron { transform:rotate(-90deg) }
+.ag-result { color:var(--fx-muted); font-size:13px }
+@media(prefers-reduced-motion:no-preference) {
+  .ag-working,.ag-activity-row.active .ag-summary {
+    background:linear-gradient(100deg,var(--ag-subtle) 35%,var(--ag-ink) 50%,var(--ag-subtle) 65%) 100% 0 / 240% 100% text;
+    color:transparent; animation:ag-pulse 2s linear infinite;
+  }
+  @keyframes ag-pulse { to { background-position:-70% 0 } }
+}
+.ag-panel { border:1px solid var(--fx-border-strong); border-radius:10px; color:var(--fx-muted); margin:11px 0 0; background:light-dark(#f4f4f5,var(--fx-panel-2)); overflow:hidden }
+.ag-panel header { padding:4px 8px; font-size:13px }
+.ag-panel footer { display:flex; align-items:center; justify-content:flex-end; gap:4px; color:var(--ag-subtle); padding:2px 10px 4px }
+.ag-command,.ag-output { position:relative; font:13px/1.5 var(--fx-mono) }
+.ag-command { padding:8px 32px 0 8px }
+.ag-command > button:first-child { display:block; padding:0; white-space:pre-wrap; overflow-wrap:anywhere; line-height:inherit; width:100% }
+.ag-command > button:first-child:not(:disabled):hover { background:none }
+.ag-command > button[aria-expanded=false] > span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+.ag-command > button span span { color:var(--ag-subtle) }
+.ag-output pre { white-space:pre; padding:0 8px 8px; max-height:144px; font:inherit; overscroll-behavior:contain }
+.ag-output:only-child pre,.ag-panel > .ag-output:first-child pre { padding-top:8px }
+:is(.ag-output,.ag-command) > button:last-child { position:absolute; right:7px; top:2px; padding:2px; color:var(--fx-muted); opacity:0; background:var(--fx-panel-2) }
+.ag-command > button:last-child { top:8px }
+:is(.ag-output,.ag-command):hover > button:last-child,:is(.ag-output,.ag-command) > button:last-child:focus-visible { opacity:1 }
+@media(hover:none){ :is(.ag-output,.ag-command) > button:last-child { opacity:1 } }
 .ag-dialog,.ag-request { color:var(--ag-ink); border:1px solid var(--fx-border); border-radius:20px; background:var(--fx-card); padding:20px; box-shadow:0 12px 44px var(--fx-shadow); width:min(460px,95vw); overflow:auto }
 .ag-dialog::backdrop { background:var(--fx-scrim) }
 .ag-dialog header,.ag-dialog footer,.ag-request footer { display:flex; justify-content:space-between; align-items:center; gap:8px }
@@ -145,15 +181,34 @@ export const css = `
 .fx-agent .ag-danger { color:var(--fx-red); margin-right:auto }
 .fx-agent .ag-primary { padding:7px 13px; color:var(--fx-inverse); background:var(--ag-ink); border-radius:10px }
 .fx-agent .ag-primary:not(:disabled):hover { background:var(--fx-primary-hover) }
-.ag-request { width:var(--ag-width); max-height:38vh; margin:0 auto 12px; padding:14px }
+.ag-request { width:var(--ag-width); margin:0 auto 10px; padding:0; overflow:visible; container-type:inline-size; position:relative; z-index:2; flex:none }
+.ag-request-body { display:flex; flex-direction:column; gap:8px; padding:16px 16px 12px; max-height:min(320px,36vh); overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere }
+.ag-request-body > * { flex:none }
+.ag-request header { display:flex; align-items:center; gap:6px; color:var(--fx-muted); font-size:13px }
+.ag-request strong { font-size:15px; font-weight:550 }
+.ag-reason { white-space:pre-wrap; color:var(--ag-label) }
+.ag-request pre { background:var(--fx-panel-2); border-radius:10px; font-size:13px; max-height:none; overflow-wrap:anywhere }
+.ag-request footer { margin:0; padding:8px 16px 16px }
+.ag-request footer > button,.ag-request .ag-primary { padding:6px 14px; border-radius:20px; font-weight:500 }
+.ag-request footer .ag-deny { border:1px solid var(--fx-border-strong); padding-block:5px }
+.ag-split { display:flex; align-items:stretch }
+.ag-split .ag-primary { padding-right:11px; border-radius:20px 0 0 20px }
+.ag-split .ag-menu > button { height:100%; border-radius:0 20px 20px 0; background:var(--ag-ink); color:var(--fx-inverse); border-left:1px solid color-mix(in srgb,var(--fx-inverse) 32%,var(--ag-ink)); padding:0 10px 0 8px }
+.ag-split .ag-menu > button:not(:disabled):hover { background:var(--fx-primary-hover) }
+.ag-split .ag-popup { left:auto; right:0; width:240px }
+.ag-split .ag-popup small { display:block; color:var(--fx-muted); font-size:12px }
+@container (max-width:448px) {
+  .ag-request footer { flex-direction:column; align-items:stretch }
+  .ag-request footer > div > .ag-primary { width:100%; justify-content:center }
+  .ag-split .ag-primary { padding-left:42px }
+}
 .ag-request label { display:block; margin-top:10px }
 .ag-request label button { margin:0 3px; background:var(--fx-border) }
 .ag-error { width:var(--ag-width); color:var(--fx-red); margin:8px auto; font-size:13px; overflow-wrap:anywhere; max-height:20vh; overflow:auto }
 .ag-dialog .ag-error { width:100% }
 .ag-error button { text-decoration:underline }
-:is(.ag-dialog,.ag-request,.ag-side) :is(input,select) { width:100%; border-radius:9px; padding:8px 10px; margin:7px 0; border:1px solid var(--fx-border-strong); background:var(--fx-input); color:var(--ag-ink); font-size:13px }
+:is(.ag-dialog,.ag-request,.ag-side) :is(input,.fx-dropdown) { width:100%; border-radius:9px; padding:8px 10px; margin:7px 0; border:1px solid var(--fx-border-strong); background:var(--fx-input); color:var(--ag-ink); font-size:13px }
 @media(max-width:850px){
-  .fx-agent { --ag-width:calc(100% - 24px) }
   .ag-empty h1 { font-size:23px }
 }
 @media(max-width:540px){

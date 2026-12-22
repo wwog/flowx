@@ -9,6 +9,9 @@ export function connectionStore(dataDir: string) {
   db.exec(`CREATE TABLE IF NOT EXISTS app_connections (
     owner TEXT PRIMARY KEY,
     payload BLOB NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS app_local_connections (
+    owner TEXT PRIMARY KEY, enabled INTEGER NOT NULL
   )`)
   const keyPath = join(dataDir, 'apps.key')
   let key: Buffer | undefined
@@ -21,6 +24,13 @@ export function connectionStore(dataDir: string) {
     return key
   }
   return {
+    local(owner: string): boolean | undefined {
+      const row = db.prepare('SELECT enabled FROM app_local_connections WHERE owner=?').get(owner)
+      return row && !!row.enabled
+    },
+    setLocal(owner: string, enabled: boolean) {
+      db.prepare('INSERT OR REPLACE INTO app_local_connections(owner,enabled) VALUES (?,?)').run(owner, Number(enabled))
+    },
     read(owner: string): Connection | undefined {
       const row = db.prepare('SELECT payload FROM app_connections WHERE owner = ?').get(owner)
       if (!row) return

@@ -1,3 +1,4 @@
+import { dropdown } from '@flowx/client-modules/dropdown'
 import { renderCancelRun } from '../run-panel.js'
 import { icon } from '../../ui/icons.js'
 import {
@@ -134,6 +135,11 @@ function renderHistoryPlaybar(state) {
     : revealed > 0 && revealed < total
       ? '继续'
       : '播放'
+  const speed = dropdown({
+    label: '播放速度', className: 'fx-play-speed', value: hist.speed,
+    options: [0.5, 1, 2, 4].map(value => [value, value + '×']),
+  })
+  speed.dataset.historySpeed = ''
   return h(
     'div',
     { class: 'fx-playbar', 'data-playbar': '' },
@@ -154,18 +160,7 @@ function renderHistoryPlaybar(state) {
       h('button', { class: 'fx-icon-btn', 'data-action': 'history-next', title: '下一步', 'aria-label': '下一步' }, icon('next')),
       h('span', { class: 'fx-playbar-count', text: countText }),
       h('span', { class: 'fx-playbar-info', text: info, title: info }),
-      h(
-        'select',
-        { class: 'fx-play-speed', 'data-history-speed': '', title: '播放速度', 'aria-label': '播放速度' },
-        [
-          [0.5, '0.5×'],
-          [1, '1×'],
-          [2, '2×'],
-          [4, '4×'],
-        ].map(([value, label]) =>
-          h('option', { value: String(value), selected: hist.speed === value }, label),
-        ),
-      ),
+      speed,
     ),
     h(
       'div',

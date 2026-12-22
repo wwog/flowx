@@ -11,10 +11,9 @@ interface SseEvent {
   data: any
 }
 
-async function openSse(url: string, token: string) {
+async function openSse(url: string) {
   const controller = new AbortController()
   const response = await fetch(url, {
-    headers: { authorization: `Bearer ${token}` },
     signal: controller.signal,
   })
   assert.equal(response.status, 200)
@@ -139,13 +138,17 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   assert.match(html, /<script type="importmap">/)
   assert.match(html, /"events":"\/flowx\/client-events"/)
   assert.match(html, /\/flowx\/client\/ui-shell\.js\?rev=/)
+  assert.ok(html.includes('"@flowx/client-modules/dropdown":"/flowx/vendor/dropdown.js"'))
+  const dropdown = await host.url('/flowx/vendor/dropdown.js')
+  assert.equal(dropdown.status, 200)
+  assert.match(await dropdown.text(), /export function dropdown/)
   const vendor = await host.url('/flowx/vendor/react.js')
   assert.equal(vendor.status, 200)
   assert.match(vendor.headers.get('content-type') ?? '', /javascript/)
   assert.match(await vendor.text(), /createRoot/)
   assert.equal((await host.url('/flowx/vendor/missing.js')).status, 404)
 
-  sse = await openSse(`${host.base}/flowx/client-events`, host.token)
+  sse = await openSse(`${host.base}/flowx/client-events`)
   const hello = await sse.waitForEvent((event) => event.event === 'hello', 'client-modules hello')
   assert.ok(Array.isArray(hello.data.plugins))
 
@@ -222,11 +225,11 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   assert.notEqual(second.rev, first.rev)
   assert.match(second.url, new RegExp(`\\?rev=${second.rev}$`))
 
-  // The external example is not auto-loaded; installing its folder is what
+  // The external fixture is not auto-loaded; installing its folder is what
   // makes it appear (and, being client-only, it is hot-loaded immediately).
   const exampleInstall = await host.url('/api/plugins/install/local', {
     method: 'POST',
-    body: { path: join(process.cwd(), 'examples', 'external-plugins', 'flowx-nav-test') },
+    body: { path: join(import.meta.dirname, 'fixtures/flowx-nav-test') },
   })
   assert.equal(exampleInstall.status, 200, await exampleInstall.clone().text())
   const example = (await exampleInstall.json()) as {
@@ -280,7 +283,6 @@ test('browser imports share a revision and only resolve published plugin sources
   ]) {
     assert.equal((await host.url(prefix + file)).status, 404)
   }
-  assert.equal((await host.url(original, { auth: false })).status, 401)
 
   writeFileSync(child, 'export const card = 2')
   assert.equal(await (await host.url(original)).text(), 'export const card = 1')

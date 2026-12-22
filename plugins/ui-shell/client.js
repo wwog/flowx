@@ -189,9 +189,12 @@ button { cursor: pointer; }
 }
 :is(.fx-workflow-menu, .fx-node-menu) button { display: flex; gap: 10px; padding: 9px 11px; color: var(--fx-ink); }
 .fx-workflow-menu [data-action="delete-workflow"], .fx-node-menu [data-action="delete-node"] { color: var(--fx-red); }
+.fx-workflow-actions {
+  display: grid; grid-template-columns: 1fr auto; gap: 4px;
+  background: var(--fx-paper); margin-bottom: 9px; position: sticky; top: 0; z-index: 1;
+}
 .fx-workflow-new {
   display: flex; gap: 8px; padding: 9px 8px; font-size: 14px; font-weight: 500;
-  background: var(--fx-paper); margin-bottom: 9px; position: sticky; top: 0; z-index: 1;
 }
 .fx-workflow-status {
   grid-column: 2 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 3px 9px;
@@ -580,13 +583,30 @@ button { cursor: pointer; }
   padding: 8px 10px; font-size: 12px; outline: none;
 }
 .fx-input:focus, .fx-textarea:focus { border-color: var(--fx-focus); }
-select:is(.fx-input, .fx-play-speed) {
-  appearance: none; padding-right: 34px; text-overflow: ellipsis;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2 4l4 4 4-4' fill='none' stroke='%23c2c6d0' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-repeat: no-repeat; background-position: right 11px center;
+button.fx-dropdown:not([hidden]) {
+  display: flex; align-items: center; gap: 12px; min-width: 0; text-align: left; padding-inline-end: 14px;
 }
+.fx-dropdown > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-dropdown::after {
+  content: ""; flex: none; width: 7px; height: 7px; margin-block-start: -3px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); color: var(--fx-muted);
+}
+.fx-dropdown[aria-expanded=true]::after { transform: rotate(225deg); margin-block-start: 3px; }
+button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid var(--fx-focus); outline-offset: 1px; }
+.fx-dropdown-list {
+  position: fixed; z-index: 1000; padding: 4px; overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid var(--fx-border-strong); border-radius: 11px; background: var(--fx-card);
+  color: var(--fx-ink); box-shadow: 0 6px 24px var(--fx-shadow-deep); font: 13px/1.45 var(--fx-sans);
+}
+.fx-dropdown-list [role=option] {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 10px; border-radius: 7px; overflow-wrap: anywhere; cursor: pointer;
+}
+.fx-dropdown-list [aria-selected=true]::after { content: "✓"; flex: none; }
+.fx-dropdown-list [aria-disabled=true] { cursor: default; color: var(--fx-faint); }
+.fx-dropdown-list .active { background: var(--fx-tint); }
 @media (forced-colors: active) {
-  select:is(.fx-input, .fx-play-speed) { appearance: auto; background-image: none; padding-right: 10px; }
+  .fx-dropdown-list .active { outline: 1px solid Highlight; }
 }
 .fx-textarea { min-height: 74px; resize: vertical; font-family: var(--fx-mono); font-size: 11px; line-height: 1.55; }
 .fx-textarea.invalid { border-color: var(--fx-red-line); }
@@ -1113,7 +1133,7 @@ export function apply(ctx) {
         if (activeView === 'main') {
           sidebar.classList.add('fx-nav-children')
           sidebar.addEventListener('click', event => {
-            if (event.target.closest('[data-action="select-workflow"], [data-action="new-workflow"]')) closeSidebar()
+            if (event.target.closest('[data-action="select-workflow"], [data-action="new-workflow"], [data-action="import-workflow"]')) closeSidebar()
           })
           props = { navigation: sidebar }
         } else props = { sidebar, closeSidebar }

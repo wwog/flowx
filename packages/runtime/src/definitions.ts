@@ -45,6 +45,7 @@ export interface DefinitionsService {
   registerDirectory(directory: string): Array<{ file: string; error: string }>
   saveGraph(spec: SaveGraphSpec, options?: { disableTriggers?: boolean }): DefinitionRecord
   cloneGraph(id: string): DefinitionRecord
+  importGraph(spec: GraphWorkflowSpec): DefinitionRecord
   deleteGraph(id: string): void
 }
 
@@ -297,13 +298,20 @@ export class SqliteDefinitions implements DefinitionsService {
 
   cloneGraph(id: string): DefinitionRecord {
     const current = this.requireCurrent(id)
-    const { graph, triggers } = this.load(current)
-    const name = current.title || id
+    return this.saveCopy(this.load(current), current.title || id, '副本')
+  }
+
+  importGraph(spec: GraphWorkflowSpec): DefinitionRecord {
+    const definition = parseWorkflowCanvas(spec)
+    return this.saveCopy(definition, definition.title || definition.id, '导入')
+  }
+
+  private saveCopy({ graph, triggers, description }: WorkflowDefinition, name: string, kind: '副本' | '导入'): DefinitionRecord {
     const titles = new Set(this.list().map((item) => item.title || item.id))
-    let title = `${name}（副本）`
-    for (let index = 2; titles.has(title); index++) title = `${name}（副本 ${index}）`
+    let title = kind === '导入' && !titles.has(name) ? name : `${name}（${kind}）`
+    for (let index = 2; titles.has(title); index++) title = `${name}（${kind} ${index}）`
     return this.writeGraph({
-      id: `workflow-${randomUUID()}`, title, description: current.description,
+      id: `workflow-${randomUUID()}`, title, description,
       nodes: graph.nodes, edges: graph.edges,
     }, { disableTriggers: triggers.some((trigger) => trigger.type !== 'manual') })
   }

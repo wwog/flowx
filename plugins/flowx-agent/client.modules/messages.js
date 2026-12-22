@@ -1,5 +1,6 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
-import { api, button, Copy } from './ui.js'
+import { button, Copy, icon } from './ui.js'
+import { Activity } from './activity.js'
 
 // Render replies as text nodes. Only explicit HTTP(S) links become anchors.
 function inline(line) {
@@ -25,48 +26,44 @@ function RichText({ text }) {
   })
 }
 
-export function Request({ request, chat, fail }) {
-  const [answers, set] = useState({})
-  const [busy, wait] = useState(false)
-  async function reply(accept) {
-    wait(true)
-    try {
-      await api('/chats/' + chat + '/reply', { request: request.id, accept, answers })
-    } catch (e) { fail(e.message); wait(false) }
+function Message({ turn, pending }) {
+  const [expanded, toggle] = useState(false)
+  const running = turn.status === 'running'
+  const last = turn.items.at(-1)
+  const final = turn.status === 'completed' && last?.type === 'message' && last.phase !== 'commentary' && last.text
+  const count = turn.items.filter(item => item.type === 'activity').length
+  const grouped = final && count > 0
+  function render(item) {
+    if (item.type === 'activity') return h(Activity, { key: item.id, item, running })
+    if (!item.text) return null
+    if (item.type === 'plan') return h('div', { key: item.id, className: 'ag-plan' }, item.text)
+    return h('div', { key: item.id, className: 'ag-message' }, h(RichText, { text: item.text }),
+      final && item === last && h(Copy, { text: item.text }))
   }
-  return h('form', { className: 'ag-request', onSubmit: e => { e.preventDefault(); reply(true) } },
-    h('strong', null, request.title), request.detail && h('pre', null, request.detail),
-    request.questions?.map(q => h('label', { key: q.id }, q.text,
-      q.options?.map(value => button(value, () => set({ ...answers, [q.id]: value }), undefined, { key: value })),
-      h('input', { required: true, type: q.secret ? 'password' : 'text', value: answers[q.id] ?? '',
-        onChange: e => set({ ...answers, [q.id]: e.target.value }) }))),
-    h('footer', null, button('拒绝', () => reply(false), undefined, { disabled: busy }),
-      h('button', { disabled: busy, className: 'ag-primary' }, request.questions ? '提交' : '允许')))
-}
-
-function Message({ turn }) {
   return h('article', null,
     turn.runId && h('small', { className: 'ag-origin', title: turn.runId }, '工作流 · ' + (turn.taskKey || turn.runId)),
     h('div', { className: 'ag-user' }, turn.input.images.map((src, i) => h('img', { src, key: i, alt: '附件' })), turn.input.text),
-    turn.items.map(item => {
-      if (item.type === 'activity') return h('details', { key: item.id },
-        h('summary', null, item.text, item.status === 'failed' && ' · 失败'), item.detail && h('pre', null, item.detail))
-      if (item.type === 'plan') return h('div', { key: item.id, className: 'ag-plan' }, item.text)
-      return h('div', { key: item.id, className: 'ag-message' }, h(RichText, { text: item.text }), h(Copy, { text: item.text }))
-    }),
-    turn.status === 'running' && h('div', { className: 'ag-working' }, h('i', { className: 'ag-spin' }), '正在处理…'),
+    grouped && button('查看工作过程', () => toggle(!expanded), ['已执行 ' + count + ' 项操作', icon(expanded ? 'down' : 'right', 13)],
+      { className: 'ag-steps', 'aria-expanded': expanded }),
+    grouped ? expanded && h('div', { className: 'ag-process' }, turn.items.slice(0, -1).map(render)) : turn.items.map(render),
+    grouped && render(last),
+    running && !pending && !last?.text && last?.status !== 'inProgress' &&
+      h('div', { className: 'ag-working', role: 'status' }, '正在工作'),
     turn.status === 'interrupted' && h('small', null, '已停止'),
     turn.error && h('div', { className: 'ag-error' }, turn.error))
 }
 
-export function Messages({ turns }) {
+export function Messages({ turns, pending }) {
   const list = useRef(null)
-  const follow = useRef(true)
+  const [following, follow] = useState(true)
+  const running = turns.at(-1)?.status === 'running'
   useLayoutEffect(() => {
-    if (follow.current) list.current.scrollTop = list.current.scrollHeight
-  }, [turns])
-  return h('div', { className: 'ag-messages', ref: list, onScroll: e => {
-    const el = e.currentTarget
-    follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60
-  } }, h('div', null, turns.map(t => h(Message, { key: t.id, turn: t }))))
+    if (following) list.current.scrollTop = list.current.scrollHeight
+  }, [turns, following, pending])
+  return h('div', { className: 'ag-thread' },
+    h('div', { className: 'ag-messages', ref: list, onScroll: e => {
+      const el = e.currentTarget
+      follow(el.scrollHeight - el.scrollTop - el.clientHeight < 40)
+    } }, h('div', null, turns.map(t => h(Message, { key: t.id, turn: t, pending })))),
+    !following && button('回到最新消息', () => follow(true), icon(running ? 'more' : 'bottom', 19), { className: 'ag-latest' }))
 }

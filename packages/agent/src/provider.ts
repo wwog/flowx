@@ -9,9 +9,16 @@ export interface Model {
   images: boolean
 }
 
+export interface HistoryMessage {
+  role: 'user' | 'assistant'
+  text: string
+}
+
 export interface Prompt {
   cwd: string
   session?: string
+  /** Completed messages from this Flowx chat only. Never accepted from HTTP or graph inputs. */
+  history?: HistoryMessage[]
   model?: string
   effort?: string
   mode: string
@@ -34,6 +41,13 @@ export interface Item {
   text: string
   detail?: string
   status?: string
+  phase?: 'commentary' | 'partial_answer' | 'final_answer'
+  action?: {
+    type: 'command' | 'read' | 'search' | 'list' | 'edit' | 'web' | 'image'
+    target?: string
+    path?: string
+  }
+  exitCode?: number
 }
 
 export interface Question {
@@ -47,10 +61,16 @@ export interface Approval {
   title: string
   detail: string
   questions?: Question[]
+  kind?: 'command' | 'network' | 'edit' | 'permissions'
+  reason?: string
+  once?: boolean
+  /** Only the hint is sent to clients. The provider defines the exact reusable grant. */
+  session?: { key: string; hint: string }
 }
 
 export interface Answer {
   accept: boolean
+  scope?: 'once' | 'session'
   answers: Record<string, string>
 }
 
@@ -65,6 +85,8 @@ export interface AgentProvider {
   id: string
   name: string
   supportsMcp?: boolean
+  /** Restore context from Flowx messages instead of a provider session handle. */
+  history?: 'messages'
   canResume?(session: string): boolean
   modes: { id: string; name: string; hint?: string; confirmation?: string }[]
   models(): Promise<Model[]>

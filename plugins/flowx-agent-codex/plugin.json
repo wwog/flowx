@@ -2,5 +2,6 @@
   "name": "flowx-agent-codex",
   "version": "0.1.0",
   "description": "Codex 本机 app-server 连接",
-  "entry": "./src/index.ts"
+  "entry": "./src/index.ts",
+  "client": "./client.js"
 }

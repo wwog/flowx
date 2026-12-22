@@ -41,8 +41,9 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const calls: string[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push(url)
-    if (url === '/api/agent') return Response.json({ commands, providers: [provider], sources: [], projects: [project],
+    if (url === '/api/agent') return Response.json({ commands, providers: [provider], sources: [{ id: 'jira', name: 'Jira' }], projects: [project],
       chats: sent ? [{ id: 'c', title: '测试', running: true, ...sent }] : [] })
+    if (url === '/api/agent/sources/jira') return Response.json([{ name: 'Flow', key: 'FLOW', site: 'Team' }])
     if (url === '/api/agent/models/codex') return Response.json([
       { id: 'm', name: 'M', default: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'low' },
       { id: 'n', name: 'N', efforts: ['high'], defaultEffort: 'high' },
@@ -74,6 +75,23 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   }
   assert.equal(calls.length, 0)
   find('[data-nav="agent"]')!.click()
+  ;(await wait('[aria-label="项目设置"]')).click()
+  const projects = await wait('.ag-dialog [role=combobox][aria-label="Jira 项目"]')
+  assert.equal(projects.textContent, '选择项目或在下方填写')
+  assert.equal(find('.ag-dialog select'), null)
+  projects.click()
+  assert.equal(document.activeElement, projects)
+  assert.equal(find('.ag-dialog [role=option][aria-selected=true]')?.textContent, projects.textContent)
+  find('.ag-dialog [role=option]:last-child')!.click()
+  await wait('[aria-label="Jira 项目编号"][value="FLOW"]')
+  assert.equal(projects.textContent, 'Flow · FLOW · Team')
+  assert.equal(find('[role=listbox]'), null)
+  projects.click()
+  projects.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  assert.equal(projects.getAttribute('aria-expanded'), 'false')
+  assert.ok(find('dialog[open]'))
+  assert.equal(calls.includes('/api/agent/projects/p/binding'), false)
+  find('.ag-dialog [aria-label="关闭"]')!.click()
   ;(await wait('[aria-label="模型与推理强度"]')).click()
   ;(await wait('[aria-label="选择模型"]')).click()
   ;(await wait('[aria-label="N"]')).click()

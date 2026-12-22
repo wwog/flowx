@@ -115,6 +115,8 @@ export function scheduleHistoryTick(app) {
     app.historyPlayTimer = null
     const hist = state.history
     if (!hist.open || !hist.playing) return
+    // Rebuilding the page would dismiss the open speed or occurrence menu.
+    if (app.rootEl?.querySelector('.fx-dropdown[aria-expanded=true]')) return scheduleHistoryTick(app)
     if (hist.revealedCount >= hist.steps.length) {
       hist.playing = false
       renderEditor(app)

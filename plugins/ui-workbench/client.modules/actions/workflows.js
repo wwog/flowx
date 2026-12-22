@@ -192,24 +192,75 @@ export async function copyWorkflowId(app, id) {
   }
 }
 
-export async function cloneWorkflow(app, id) {
+async function withSavedWorkflow(app, id, action, label, perform) {
   const { state } = app
   const source = state.workflows.find((item) => item.id === id)
   if (!source || state.busy || state.loading) return
-  state.busy = 'clone'
+  state.busy = action
   renderWorkflowTree(app)
   try {
-    if (source !== state.workflow) void flushAutosave(app)
+    // A failed pending rename restores the previous title and shows its own error.
+    const title = source.title
     await app.titleSave
-    if (!await ensureSaved(app, source, '克隆')) return
-    const { workflow } = await apiRequest(`/workflows/${encodeURIComponent(id)}/clone`, { method: 'POST' })
+    if (!app.rootEl || source.title !== title) return
+    if (!await ensureSaved(app, source, label)) return
+    await perform(`/workflows/${encodeURIComponent(id)}`)
+  } catch (error) {
+    showToast(app, `${label}失败：${error.message}`, 'error')
+  } finally {
+    if (state.busy === action) {
+      state.busy = null
+      renderWorkflowTree(app)
+    }
+  }
+}
+
+export function cloneWorkflow(app, id) {
+  return withSavedWorkflow(app, id, 'clone', '克隆', async (path) => {
+    if (id !== app.state.selectedWorkflowId) void flushAutosave(app)
+    const { workflow } = await apiRequest(`${path}/clone`, { method: 'POST' })
     if (!app.rootEl) return
     openNewWorkflow(app, workflow)
     showToast(app, workflow.triggersEnabled ? '已克隆工作流' : '已克隆工作流，副本的自动触发已关闭', 'success')
+  })
+}
+
+export function exportWorkflow(app, id) {
+  return withSavedWorkflow(app, id, 'export', '导出', async (path) => {
+    const spec = await apiRequest(`${path}/export`)
+    if (!app.rootEl) return
+    const file = new Blob([JSON.stringify(spec, null, 2) + '\n'], { type: 'application/json' })
+    const link = document.createElement('a')
+    link.download = (spec.title || id).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 64) + '.flowx.json'
+    link.href = URL.createObjectURL(file)
+    try {
+      link.click()
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    }
+  })
+}
+
+export async function importWorkflow(app, file) {
+  const { state } = app
+  if (!file || !app.rootEl || state.busy || state.loading) return
+  state.busy = 'import'
+  renderWorkflowTree(app)
+  try {
+    const spec = JSON.parse(await file.text())
+    const { workflow } = await apiRequest('/workflows/import', { method: 'POST', body: spec })
+    if (!app.rootEl) return
+    void flushAutosave(app)
+    openNewWorkflow(app, workflow)
+    showToast(app, workflow.triggersEnabled ? '已导入工作流' : '已导入工作流，自动触发已关闭', 'success')
   } catch (error) {
-    showToast(app, `克隆失败：${error.message}`, 'error')
+    let reason = error.message
+    if (error instanceof SyntaxError) reason = '文件不是有效的 JSON'
+    if (error.code === 'INVALID_GRAPH') reason = `请检查工作流文件格式和连线（${reason}）`
+    if (error.status === 413) reason = '工作流文件过大'
+    showToast(app, `导入失败：${reason}`, 'error')
   } finally {
-    if (state.busy === 'clone') {
+    if (state.busy === 'import') {
       state.busy = null
       renderWorkflowTree(app)
     }

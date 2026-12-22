@@ -124,14 +124,20 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
   await flush()
   assert.match(find('.fx-explorer-row').textContent, /In progress/)
   assert.match(find('.fx-explorer-sync').textContent, /本地 31 条事项.*最近同步.*任务无读取权限/)
-  assert.match(find('.fx-explorer-type').textContent, /Bug/)
-  assert.deepEqual(modes, ['local', 'local'])
+  const types = find('.fx-explorer-type')
+  assert.equal(types.textContent, '全部类型')
+  types.click()
+  assert.equal(find('[role=option]:last-child').textContent, 'Bug')
+  find('[role=option]:last-child').click()
+  await flush()
+  assert.equal(types.textContent, 'Bug')
+  assert.deepEqual(modes, ['local', 'local', 'local'])
   const buttons = document.querySelectorAll<HTMLButtonElement>('.fx-explorer-head button')
   buttons[0].click()
   await flush()
   buttons[1].click()
   await flush()
-  assert.deepEqual(modes, ['local', 'local', 'sync', 'full'])
+  assert.deepEqual(modes, ['local', 'local', 'local', 'sync', 'full'])
   find('.fx-explorer-pages button').click()
   await flush()
   assert.match(find('.fx-explorer-row').textContent, /APP-31/)
@@ -227,4 +233,100 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
   await flush()
   assert.equal(opened.length, 2)
   assert.equal(document.querySelector('dialog[open]'), null)
+})
+
+test('local ChatGPT-Codex connects directly, shows failures and rechecks without credential forms or popups', async t => {
+  const dom = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/#apps/connected' })
+  const { window } = dom
+  const { document, Node } = window
+  Object.assign(globalThis, { window, document, Node })
+  Object.assign(window.HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
+  const open = t.mock.method(window, 'open', () => null)
+  let status = 'disconnected'
+  let reads = 0
+  const actions: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/apps') return Response.json([{
+      id: 'codex', method: 'local', name: 'ChatGPT-Codex', category: 'AI 助手', description: '本机 Codex',
+      status, view: 'codex', icon: { path: 'M1 1', color: '#333' },
+    }])
+    assert.equal(init.method, 'POST')
+    assert.equal(init.body, undefined)
+    assert.equal(new Headers(init.headers).get('x-flowx-apps'), '1')
+    if (url === '/api/apps/codex/details') {
+      reads++
+      const windows = [{ minutes: 300, used: 12, resetAt: 1800000000000 }, { minutes: 10080, used: 0 }]
+      return Response.json({
+        login: 'ChatGPT', email: 'dev@example.org', plan: 'prolite', resets: 0, balance: '0',
+        windows: reads === 1 ? windows : reads === 2 ? windows.slice(1) : [],
+        version: '0.179.0', location: '/local/bin/codex', daily: { date: '2026-12-22', tokens: 12345 },
+      })
+    }
+    actions.push(url)
+    if (actions.length === 1) {
+      status = 'unverified'
+      return Response.json({ error: { message: '本机 Codex 尚未登录' } }, { status: 503 })
+    }
+    status = url.endsWith('/disconnect') ? 'disconnected' : 'connected'
+    return Response.json({ ok: true })
+  })
+  const plugins = ['flowx-apps', 'flowx-agent-codex', 'ui-shell'].map(name => ({
+    name, url: pathToFileURL('plugins/' + name + '/client.js').href,
+  }))
+  const kernel = await boot({ plugins })
+  t.after(() => {
+    for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
+    window.close()
+    for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
+  })
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  await flush()
+  find('[aria-label="＋ 连接 ChatGPT-Codex"]').click()
+  await flush()
+  assert.match(find('.fx-apps-message').textContent, /尚未登录/)
+  assert.equal(document.querySelector('[data-filter="local:codex"]'), null)
+  find('.fx-apps-row button').click()
+  assert.equal(document.querySelector('dialog input'), null)
+  find('dialog .fx-apps-wide').click()
+  await flush()
+  assert.match(find('.fx-apps-state').textContent, /已连接/)
+  assert.equal(reads, 0)
+  const side = '[data-filter="local:codex"]'
+  assert.equal(find(side).textContent, 'ChatGPT-Codex')
+  find(side).click()
+  await flush()
+  assert.equal(find(side).getAttribute('aria-current'), 'page')
+  assert.equal(find('.fx-codex-plan').textContent, 'prolite')
+  assert.match(find('.fx-codex').textContent, /dev@example.org/)
+  assert.equal(find('[aria-label="5 小时额度剩余"]').getAttribute('aria-valuenow'), '88')
+  assert.equal(find('[aria-label="每周额度剩余"]').getAttribute('aria-valuenow'), '100')
+  assert.equal(find('.fx-codex time').getAttribute('datetime'), new Date(1800000000000).toISOString())
+  assert.deepEqual([...document.querySelectorAll('.fx-codex-stats dd')].map(el => el.textContent), ['0', '0', '12,345'])
+  assert.match(find('.fx-codex-info').textContent, /0\.179\.0/)
+  assert.equal(find('.fx-codex-location').textContent, '/local/bin/codex')
+  find('.fx-codex-head button').click()
+  await flush()
+  assert.equal(document.querySelectorAll('.fx-codex-meter').length, 1)
+  assert.doesNotMatch(find('.fx-codex').textContent, /5 小时/)
+  find('[data-filter="all"]').click()
+  assert.equal(document.querySelector('.fx-codex'), null)
+  find('[aria-label="查看 ChatGPT-Codex 详情"]').click()
+  await flush()
+  assert.match(find('.fx-codex').textContent, /暂时无法获取额度/)
+  assert.equal(find('.fx-codex-location').textContent, '/local/bin/codex')
+  find('.fx-codex-head button:last-child').click()
+  find('dialog .fx-btn-danger').click()
+  find('dialog .fx-btn-danger').click()
+  await flush()
+  assert.equal(document.querySelector(side), null)
+  assert.equal(document.querySelector('.fx-codex'), null)
+  find('.fx-apps-row button').click()
+  await flush()
+  assert.match(find('.fx-apps-message').textContent, /ChatGPT-Codex 已连接/)
+  assert.equal(open.mock.callCount(), 0)
+  assert.deepEqual(actions, ['connect', 'probe', 'disconnect', 'connect'].map(a => '/api/apps/codex/' + a))
 })

@@ -1,4 +1,3 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { extname, resolve, sep } from 'node:path'
 import {
@@ -176,25 +175,20 @@ export interface ServerAddress {
 }
 
 export interface RouteOptions {
-  /**
-   * A public route skips both the built-in access token gate and the
-   * addAccessCheck hooks.  Use it only for endpoints that do their own
-   * authentication (for example webhook triggers or a login endpoint).
-   */
+  /** Skip plugin access checks for endpoints that handle their own credentials. */
   public?: boolean
 }
 
 export interface ServerService {
   readonly host: string
   readonly port: number
-  readonly accessToken: string
   readonly ready: Promise<ServerAddress>
   route(method: string, path: string, handler: RouteHandler, options?: RouteOptions): Disposer
   /** Serve files from `directory` under a URL prefix (GET only). */
   static(prefix: string, directory: string): Disposer
   addAccessCheck(check: AccessCheck): Disposer
   address(): ServerAddress | undefined
-  url(token?: boolean): string | undefined
+  url(): string | undefined
   close(): Promise<void>
 }
 
@@ -276,30 +270,6 @@ const MIME_TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
 }
 
-function parseCookies(header: string | undefined): Record<string, string> {
-  const result: Record<string, string> = {}
-  if (!header) return result
-  for (const part of header.split(';')) {
-    const equals = part.indexOf('=')
-    if (equals < 0) continue
-    const name = part.slice(0, equals).trim()
-    const value = part.slice(equals + 1).trim()
-    try {
-      result[name] = decodeURIComponent(value)
-    } catch {
-      result[name] = value
-    }
-  }
-  return result
-}
-
-function tokenEquals(a: string, b: string): boolean {
-  const left = Buffer.from(a)
-  const right = Buffer.from(b)
-  if (left.length !== right.length) return false
-  return timingSafeEqual(left, right)
-}
-
 export function isLoopbackHost(host: string): boolean {
   return host === '127.0.0.1' || host === 'localhost' || host === '::1'
 }
@@ -307,26 +277,17 @@ export function isLoopbackHost(host: string): boolean {
 export interface ServerPluginConfig {
   host?: string
   port?: number
-  /** Pin a token; otherwise a fresh per-launch token is generated. */
-  token?: string
-  /**
-   * Skip the built-in token gate.  Requests are then authorised only by
-   * access-check plugins; with no checks registered every request is allowed
-   * (e.g. when a reverse proxy handles auth).
-   */
-  tokenRequired?: boolean
-  /** Alias for `tokenRequired: false`. */
-  trustProxy?: boolean
+  /** Browser origin when a reverse proxy fronts the local server. */
+  publicOrigin?: string
 }
 
 export class FlowxHttpServer implements ServerService {
   readonly host: string
   readonly port: number
-  readonly accessToken: string
   readonly ready: Promise<ServerAddress>
 
   private readonly ctx: Context
-  private readonly tokenRequired: boolean
+  private readonly publicOrigin?: URL
   private readonly server: Server
   private readonly routes: RouteRecord[] = []
   private readonly accessChecks: AccessCheck[] = []
@@ -340,8 +301,7 @@ export class FlowxHttpServer implements ServerService {
     this.ctx = ctx
     this.host = config.host ?? '127.0.0.1'
     this.port = config.port ?? 8787
-    this.accessToken = config.token ?? randomBytes(24).toString('hex')
-    this.tokenRequired = config.tokenRequired ?? config.trustProxy !== true
+    if (config.publicOrigin) this.publicOrigin = new URL(config.publicOrigin)
     this.ready = new Promise((resolve, reject) => {
       this.readyResolve = resolve
       this.readyReject = reject
@@ -468,11 +428,8 @@ export class FlowxHttpServer implements ServerService {
     }
   }
 
-  url(token = true): string | undefined {
-    const address = this.address()
-    if (!address) return undefined
-    if (!token || !this.tokenRequired) return address.url
-    return `${address.url}/?flowx_token=${encodeURIComponent(this.accessToken)}`
+  url(): string | undefined {
+    return this.address()?.url
   }
 
   async close(): Promise<void> {
@@ -510,18 +467,25 @@ export class FlowxHttpServer implements ServerService {
     return text
   }
 
-  private authorizedByToken(request: FlowxRequest, rawRequest: IncomingMessage): boolean {
-    const authorization = rawRequest.headers.authorization
-    if (authorization?.startsWith('Bearer ')) {
-      const token = authorization.slice('Bearer '.length).trim()
-      if (tokenEquals(token, this.accessToken)) return true
+  private checkBrowserRequest({ headers, method }: FlowxRequest): void {
+    // A local workflow can run commands. Only serve the loopback UI under
+    // local names or the explicitly configured reverse proxy's host.
+    const host = headers.host?.toLowerCase() ?? ''
+    if (isLoopbackHost(this.host) && host !== this.publicOrigin?.host &&
+        !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(host)) {
+      throw new HttpError(403, 'INVALID_HOST', 'unexpected host for local server')
     }
-    const cookie = parseCookies(rawRequest.headers.cookie).flowx_token
-    return cookie !== undefined && tokenEquals(cookie, this.accessToken)
+    if (method === 'GET' || method === 'HEAD') return
+    const { origin } = headers
+    const site = headers['sec-fetch-site']
+    if (site === 'cross-site' || site === 'same-site' ||
+        (origin !== undefined && origin !== `http://${host}` && origin !== this.publicOrigin?.origin)) {
+      throw new HttpError(403, 'INVALID_ORIGIN', 'cross-origin write denied')
+    }
   }
 
-  private async isAuthorized(request: FlowxRequest, rawRequest: IncomingMessage): Promise<boolean> {
-    if (this.tokenRequired && this.authorizedByToken(request, rawRequest)) return true
+  private async isAuthorized(request: FlowxRequest): Promise<boolean> {
+    if (this.accessChecks.length === 0) return true
     for (const check of [...this.accessChecks]) {
       try {
         if (await check(request)) return true
@@ -529,9 +493,6 @@ export class FlowxHttpServer implements ServerService {
         console.error('[flowx] access check failed:', error)
       }
     }
-    // No token gate and no access-check plugin: the deployment trusts its
-    // reverse proxy (or is intentionally open).
-    if (!this.tokenRequired && this.accessChecks.length === 0) return true
     return false
   }
 
@@ -544,25 +505,6 @@ export class FlowxHttpServer implements ServerService {
 
       if (method === 'GET' && pathname === '/healthz') {
         this.sendJson(response, 200, { ok: true })
-        return
-      }
-
-      // A browser launch URL carries the token once; turn it into an
-      // HttpOnly same-site cookie and remove it from the address bar.
-      if (this.tokenRequired && url.searchParams.has('flowx_token')) {
-        const candidate = url.searchParams.get('flowx_token') ?? ''
-        if (!tokenEquals(candidate, this.accessToken)) {
-          this.sendJson(response, 401, {
-            error: { code: 'UNAUTHORIZED', message: 'invalid access token' },
-          })
-          return
-        }
-        url.searchParams.delete('flowx_token')
-        const location = `${url.pathname}${url.searchParams.size > 0 ? `?${url.searchParams.toString()}` : ''}`
-        this.sendJson(response, 303, undefined, {
-          location,
-          'set-cookie': `flowx_token=${encodeURIComponent(this.accessToken)}; Path=/; HttpOnly; SameSite=Strict`,
-        })
         return
       }
 
@@ -593,9 +535,10 @@ export class FlowxHttpServer implements ServerService {
       if (matched) flowxRequest.params = matched.params
 
       const isPublic = matched?.route.public === true
-      if (!isPublic && !(await this.isAuthorized(flowxRequest, request))) {
+      if (!isPublic) this.checkBrowserRequest(flowxRequest)
+      if (!isPublic && !(await this.isAuthorized(flowxRequest))) {
         this.sendJson(response, 401, {
-          error: { code: 'UNAUTHORIZED', message: 'a flowx access token is required' },
+          error: { code: 'UNAUTHORIZED', message: 'access denied by server plugin' },
         })
         return
       }
@@ -641,18 +584,12 @@ export class FlowxHttpServer implements ServerService {
     }
   }
 
-  private sendJson(
-    response: ServerResponse,
-    status: number,
-    body: unknown,
-    headers: Record<string, string> = {},
-  ): void {
+  private sendJson(response: ServerResponse, status: number, body: unknown): void {
     if (response.writableEnded) return
-    const payload = body === undefined ? '' : JSON.stringify(body)
+    const payload = JSON.stringify(body)
     response.writeHead(status, {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
-      ...headers,
     })
     response.end(payload)
   }

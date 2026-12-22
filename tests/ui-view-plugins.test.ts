@@ -59,7 +59,7 @@ test('an external React view plugin adds a nav page and hot reloads without a re
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const dir = makeTempDir('ui-view-plugin-')
   const pluginDir = join(dir, 'flowx-nav-test')
-  cpSync(join(process.cwd(), 'examples/external-plugins/flowx-nav-test'), pluginDir, {
+  cpSync(join(import.meta.dirname, 'fixtures/flowx-nav-test'), pluginDir, {
     recursive: true,
   })
   const pluginClient = join(pluginDir, 'client.js')

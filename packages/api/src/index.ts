@@ -1,7 +1,7 @@
 import type { Context } from '@flowx/kernel'
 import { canonicalJson, type RunStatus, type RunSummary } from '@flowx/runtime'
-import { FlowxError, parseWorkflowCanvas, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
-import { HttpError, openSse, type FlowxRequest, type ServerService, type SseStream } from '@flowx/server'
+import { FlowxError, parseWorkflowCanvas, type GraphWorkflowSpec, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
+import { HttpError, HttpResult, openSse, type FlowxRequest, type ServerService, type SseStream } from '@flowx/server'
 
 function fail(error: unknown): never {
   if (error instanceof HttpError) throw error
@@ -101,11 +101,31 @@ export function apply(ctx: Context): void {
     workflows: definitions.list().map(editorView),
   }))
 
-  add('GET', '/api/workflows/:id', (request) => {
+  const currentWorkflow = (request: FlowxRequest) => {
     const id = request.params.id ?? ''
     const record = definitions.get(id)
     if (!record) throw new HttpError(404, 'DEFINITION_NOT_FOUND', `workflow "${id}" was not found`)
-    return { workflow: editorView(record) }
+    return record
+  }
+
+  add('GET', '/api/workflows/:id', (request) => ({ workflow: editorView(currentWorkflow(request)) }))
+
+  add('GET', '/api/workflows/:id/export', (request) => {
+    const record = currentWorkflow(request)
+    const { id, title, description } = record
+    const { graph } = definitions.load(record)
+    const filename = id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120)
+    return HttpResult.json({ id, title, description, graph }, {
+      headers: {
+        'content-disposition': `attachment; filename="${filename}.flowx.json"`,
+        'cache-control': 'no-store',
+      },
+    })
+  })
+
+  add('POST', '/api/workflows/import', (request) => {
+    const record = definitions.importGraph(request.body as GraphWorkflowSpec)
+    return { ok: true, workflow: editorView(record) }
   })
 
   add('POST', '/api/workflows/:id/clone', (request) => {

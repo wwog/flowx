@@ -20,11 +20,16 @@ flowx 是一个可插拔的画布工作流平台。用户在画布上连接节�
 
 每一项显示手动、已启用或已停用，以及当前的运行中或等待中状态。已启用的定时任务显示下一次预计运行时间，按浏览器本地时间展示。
 
+点击 **添加工作流** 旁的 **导入**，选择一个 `*.flowx.json` 文件。工作台会校验画布，用新 ID 创建并打开工作流。重名时依次添加「（导入）」「（导入 2）」等后缀。导入不会覆盖已有工作流，含自动触发节点时默认关闭自动触发。
+
 点击工作流名称右侧的 **…** 可以直接操作这一项。
 
 - **复制工作流 ID** 将稳定 ID 写入剪贴板，方便填写 `workflow.call` 的 `definitionId`。浏览器无法写入剪贴板时，可在弹窗中手动复制。
 - **克隆工作流** 等待该工作流保存成功，复制说明、节点配置、位置和连线，用新 ID 创建并打开副本。副本可以立即改名，执行历史独立。含自动触发节点的副本默认关闭自动触发，确认配置后可在右上角开启。
+- **导出工作流** 等待保存完成，下载该工作流的 `.flowx.json` 文件，包含 ID、当前名称、说明、节点配置、位置和连线。未完成的画布也能导出。分享前请检查节点配置中是否写入了密钥等敏感信息。
 - **删除工作流** 经确认后删除画布文件并清除未提交的改动，停止后续定时触发。已启动的运行仍按原版本执行，历史可通过运行 API 查询。引用该 ID 的其他工作流和 Webhook 配置需要另行调整。
+
+文件仅包含单个工作流，执行历史、触发开关、插件、应用凭据和被调用的子工作流不会随文件迁移。运行或启用自动触发前，请检查脚本和应用配置，并核对 `workflow.call` 引用的子工作流 ID。
 
 拖动画布空白处可平移画布，拖动卡片可移动节点。底部工具栏提供缩放、适应画布和添加节点。选中节点后，「添加节点」右侧会出现「删除节点」。也可以直接右键点击节点，选择「删除节点」。两种操作都会一并删除相连的线并自动保存。
 
@@ -32,7 +37,7 @@ flowx 是一个可插拔的画布工作流平台。用户在画布上连接节�
 
 手动运行会等待保存完成。画布缺少步骤、无法确定入口、有不可达步骤或缺少循环体时，不能启动新运行，定时触发暂停。补齐后仅在自动触发仍开启时恢复定时任务。
 
-有非手动触发器的工作流在右上角显示自动触发开关。除上述克隆副本外，默认开启。关闭后，定时任务和 Webhook 等自动入口不再启动新运行。手动运行、子流程调用和已启动的任务不受影响。开关即时生效，重启后保留。
+有非手动触发器的工作流在右上角显示自动触发开关。克隆或导入时默认关闭，其他情况默认开启。关闭后，定时任务和 Webhook 等自动入口不再启动新运行。手动运行、子流程调用和已启动的任务不受影响。开关即时生效，重启后保留。
 
 **编辑已开启或正在运行的工作流**时，添加节点或修改节点配置（含触发器配置）会先弹出确认。确认后，工作台会保存修改、关闭自动触发，并停止该工作流所有运行中和等待应答的任务。取消则保留原图和运行状态。**编辑完成后，请在右上角手动重新开启自动触发**。已停止的任务不会恢复，需要时可重新运行。移动节点、缩放、平移和改名不受影响。
 
@@ -137,6 +142,7 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 - **触发器**：`flowx-triggers` 提供描述注册表；`trigger-webhook` 按配置注册可选的 public webhook 路由（`secret` / `secretEnv` 校验，`x-flowx-secret` 请求头或 `flowx_secret` 查询参数），只调用 `ctx.workflows.start` / `resume`，不实现外部事件去重。
 - **图形工作流与触发器语义**：`defineGraphWorkflow` 校验图并提取触发器；`trigger.*` 节点只声明入口，不进入步骤链。`flow.if` 按配置的 `left/operator/right` 计算 `{ result: boolean }` 并走 `true`/`false` 边；`flow.loop` 只负责**按次数循环**：`count` 可填数字或 `{{node.path}}` 变量模板（解析后为非负整数，默认 1），重复 `body` 边后再走 `done`；`flow.foreach` 只负责**数组迭代**：`items` 可填 JSON 数组或 `{{node.path}}` 模板，对每个元素执行一次 `body` 边，再走 `done`。两者的 body 路径最后都要连回本节点，body 内可用 `{{loop.index}}` / `{{loop.results}}`（迭代另有 `{{loop.item}}`），完成后可用 `{{循环节点id.count}}`、`{{循环节点id.results}}`。`flowx-schedule` 按 `trigger.schedule.config.cron` 定时 `start`；手动 `POST /api/runs` 记录 `trigger.type = "manual"`、`workflow.call` 子流程记录 `trigger.type = "workflow"`，两者都不经过触发器。运行事件里带 `trigger`，`RunView` 也暴露 `trigger`。`workflow.call` 用父 run 的稳定 `idempotencyKey` 派生确定性子 run id，并在崩溃恢复时重新接上同一个子 run；父 run 取消会取消等待中的子 run。图形解释器给每次节点调用附带 `{ graph: { nodeId, loops } }` 元数据（不参与 inputHash 与重放比较），写入该调用的所有 `step/*` 事件；`loops` 是外层到内层的 `{ nodeId, kind, index, total }` 帧，供运行历史把 step 映射回画布节点和循环轮次。
 - **插件安装、热加载与热重载**：系统插件来自配置的 `pluginDirs`；外部插件来自 `externalPluginDirs`，原地加载、不复制，`source` 为 `external`（插件页显示「外部」）；`<dataDir>/plugins` 是安装目录，`source` 为 `installed`（插件页显示「数据目录」）。宿主启动时自动扫描这几类目录（`discoverPlugins`）。`flowx-plugins` 提供 `GET /api/plugins`、`POST /api/plugins/install/local` 和 `POST /api/plugins/install/git`：安装先复制/上传/克隆到临时目录，校验 `plugin.json` 的名称格式、入口文件位于插件目录内且存在，并拒绝覆盖同名系统或外部插件；通过后替换到 `<dataDir>/plugins/<name>`。安装不执行 `npm install` / 构建脚本，Git 仓库根目录或唯一一级子目录必须有 `plugin.json`，浏览器文件夹上传上限 16 MB。`PluginInfo.hotReloadable` 标记只有 `client` 入口的插件；这类插件若当前启用且 `flowx-client-modules` 可用，安装后会立即 `upsert` 到客户端清单并热加载到已打开的页面（返回 `restartRequired: false`、`hotReloaded: true`、`plugin.active: true`）。含 host 入口、未启用或缺少客户端模块服务的插件返回 `restartRequired: true`，重启 host 后生效；配置了 `enabledPlugins` 时还需把插件名加入该名单。已经启用的客户端入口和子模块（包括混合插件的 client 入口）由 `flowx-client-modules` 轮询内容 hash；变化时通过 `GET /flowx/client-events` 推送新 revision，浏览器内核只替换变化的插件和依赖它的插件（`inject` 的服务提供方或 slot 定义方），无关插件保持运行；替换会重置该插件的 React 状态。host 插件本身不热重载，混合插件的 host 部分仍需重启。
+- **共享下拉框**可通过 `import { dropdown } from '@flowx/client-modules/dropdown'` 引入。将 `dropdown({ label, options, value, onChange })` 返回的按钮放入表单，`options` 每项为 `[值, 显示文本, 是否禁用]`，最后一项可省略。用户选中不同的值后，`onChange` 接收字符串值。方向键移动高亮，回车确认，Esc 收起。
 - **多文件视图插件**可以在 `client.js` 旁创建 `client.modules/`，通过 `import { createWorkbench } from './client.modules/workbench.js'` 使用原生 ES 模块，无需构建。该目录内的普通 `.js` 文件会提供给浏览器，服务端代码放在目录外。修改子模块也会触发插件热重载。首方示例见 [工作台入口](plugins/ui-workbench/client.js) 和 [工作台视图分层](docs/architecture.md#工作台视图分层)。
 - **视图插件与共享 React**：客户端入口导出 `apply(clientCtx)` 与可选 `inject`。`ctx.slots.register(slot, view)` 仍是底层扩展位（slot 名由 UI shell 定义，如 `main` / `plugins`）；视图函数可返回 DOM Node、字符串、数组，或 `{ node, dispose }`，切换页面或插件卸载时会调用 `dispose`（适合 `ReactDOM.createRoot(...).unmount()`）。UI shell 额外提供 `ctx.shell`：`registerPage({ id, label, icon, order, sidebar }, view)` 会定义一个由注册插件拥有的 `page:<id>` slot、添加导航按钮，并在插件卸载时一起移除。声明 `sidebar: true` 的视图收到 `{ sidebar, closeSidebar }`，可挂载专属列表并在选择后关闭窄屏抽屉；使用它的插件需要 `inject: ['slots', 'shell']`。HTML 壳注入 import map，把 `react`、`react-dom`、`react-dom/client`、`react/jsx-runtime`、`react/jsx-dev-runtime` 都映射到 `/flowx/vendor/react.js`（同一份 React 实例），视图插件可以直接 `import { createElement, useState } from 'react'` 与 `import { createRoot } from 'react-dom/client'`，无需自己打包 React；也可以继续自带打包。现有第一方 UI（`ui-shell` / `ui-workbench` / `ui-plugins`）仍是原生 DOM JS，新的视图插件可用 React；外部示例见 `examples/external-plugins/flowx-nav-test`。
 - **系统节点（built-in）**：`bash`（`bash -lc`，返回 `{ command, exitCode, signal, stdout, stderr, ok, durationMs }`；非零退出不抛错，超时/中止/输出超过 2MB 抛错；effect=`external`，崩溃后需人工 retry）、`flow.if`、`flow.loop`、`flow.foreach`、`delay`（按毫秒等待）、`human.confirm`（挂起等待 boolean 应答）、`workflow.call`。这些节点由 `plugins/flowx-*` 提供并标记 `builtin: true`；`/api/nodes` 同时返回来源插件名和 `help`，画布显示为 `[built-in] <插件名>`（第三方节点显示 `[plugin] <插件名>`），长说明统一收在标题旁的 `?` 弹出层里。图形解释器对普通循环（不通过 `flow.loop`/`flow.foreach` 的环）也有 100000 步执行预算，防死循环。
@@ -148,14 +154,18 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 
 启动 host 后，在左侧打开 **Agent**。首次使用会把配置文件所在目录加入项目。点「项目」右侧的 **＋** 可添加运行 host 的计算机上的其他目录，填写绝对路径。同一目录只登记一次。点项目名新建聊天，从项目下方或「最近」继续已有对话。两处只高亮当前选中的一行，项目下的会话保留标题缩进，选中背景铺满整行。项目从列表移除后可重新添加，文件和对话都会保留。
 
-1. 在 host 使用的系统账号下安装支持 [app-server](https://developers.openai.com/codex/app-server/) 的 Codex CLI。打开 Agent 后，首次在独立目录登录。按仓库默认配置，在仓库根目录运行 `CODEX_HOME="$PWD/.flowx/data/codex" codex login`，完成后点「重试」。自定义数据目录时改用对应的 `<dataDir>/codex` 绝对路径。默认从 PATH 查找 `codex`，macOS 也会查找 ChatGPT 应用中的 CLI。需要指定路径时，设置 `plugins.flowx-agent-codex.binary` 为可执行文件绝对路径，重启 host。
+1. 在 **Apps → ChatGPT-Codex** 点 **连接**，检查运行 host 的系统账号能否访问本机 Codex 和可用模型。已登录的 Codex 可直接使用，无需另设目录或再次登录。直接打开 Agent 或调用工作流节点也会自动检测。插件需要支持 [app-server](https://developers.openai.com/codex/app-server/) 临时线程和历史消息注入的 Codex CLI，默认从 PATH 查找 `codex`，macOS 也会查找 ChatGPT 应用中的 CLI。需要指定路径时，设置 `plugins.flowx-agent-codex.binary` 为可执行文件绝对路径，重启 host。
 2. 点输入框右下角的模型名，拖动滑杆时，滑块跟随指针，标题实时显示最接近的推理强度。松开后滑块对齐相应档位。也可以用方向键逐档调整。点弹窗内的模型名可以换模型或选择模型支持的更多档位。右上角按钮恢复默认设置。按 Enter 发送，Shift+Enter 换行。可以粘贴、拖入图片或通过 **＋** 选择图片和文本文件。文本文件会展开到草稿中。语音输入需要浏览器提供听写功能并允许麦克风访问。
 3. 默认「由我批准」使用 Codex 工作区写入权限，遇到权限请求时在对话里处理。也可选择「只读」或把审批交给 Codex 的「帮我批准」。选择「完全访问」并确认后，Codex 能够访问网络、运行命令、读写工作区外文件，无需逐次批准。权限选择随消息保存在当前对话中，随时可以切回「由我批准」。发送键在运行中变成停止键。切换页面不会取消正在执行的任务，重启 host 后未完成的轮次标记为已中断。
 4. 要引用项目工作项，先在 **Apps** 连接 TAPD 或 Jira。进入 **Agent → 项目旁的 … → 项目设置**，选择候选项目，或直接输入 TAPD 项目 ID、Jira 项目键，点 **验证并绑定**。一个目录可以同时绑定两个来源。Jira 授权多个站点时从列表选定站点和项目。
 5. 发送消息会带上已绑定的来源和项目编号。点输入框 **＋ → 引用工作项**，输入 TAPD 缺陷 ID 或 Jira 工作项键。核对插入草稿的标题和描述后再发送。断开 Apps 连接后无法继续查询，可在项目设置中解除关联。
 6. 点聊天旁的 **…** 改名或归档。点侧栏搜索图标，进入 **已归档对话** 可以恢复。
 
-Agent 只展示由此 flowx 数据目录创建的聊天。对话正文、附件、命令输出、项目路径和关联信息保存在本地 SQLite，聊天和工作流的 Codex 线程、配置及登录状态使用独立的 [CODEX_HOME](https://developers.openai.com/codex/config-advanced/)，不与默认 Codex 列表共享。旧版已写入默认 Codex 的记录不会自动删除。在 Flowx 手动继续旧对话时会开启独立线程，旧消息保留供查看，模型不会继承原线程上下文。数据目录可能含登录凭据，请保护数据目录，只允许可信用户访问 host。启用插件白名单时加入 `flowx-agent`、`flowx-agent-codex`、`flowx-server`、`flowx-client-modules` 和 `ui-shell`，项目连接所需插件见下节。首方适配器目前提供 Codex。
+Agent 只展示当前 Flowx 数据目录中的聊天。手动聊天和工作流每轮都使用临时线程，不在 Codex 会话列表中新增记录。旧版已写入 Codex 的记录会保留。对话正文、附件、命令输出、项目路径和关联信息保存在本地 SQLite，请保护数据目录并限制 host 访问。
+
+续聊时，Flowx 从当前会话恢复最近 **32 个已完成轮次**中的用户和助手文本，总计最多 64,000 个 UTF-16 代码单元。优先保留最近的完整轮次，最新一轮本身超长时截断。历史图片、工具记录、审批信息和失败或中断的轮次不发给模型。重启后和续聊旧版对话时使用同一规则。
+
+启用插件白名单时加入 `flowx-agent`、`flowx-agent-codex`、`flowx-server`、`flowx-client-modules` 和 `ui-shell`。要在 Apps 管理连接，另加 `flowx-apps`。
 
 ### 在工作流里调用 Agent
 
@@ -191,6 +201,12 @@ Agent 只展示由此 flowx 数据目录创建的聊天。对话正文、附件�
 ## Apps 应用连接
 
 打开 **Apps**，左侧可按连接状态或应用分类筛选，右侧可搜索名称、说明、分类和账户。授权过期或验证失败的应用会出现在 **需要处理** 中。
+
+**ChatGPT-Codex** 使用本机 Codex 的现有登录。点 **连接** 只检查登录状态和可用模型，不弹出授权页、不发送聊天消息，Flowx 不保存 Codex 登录凭据。可在 **管理** 中重新检测或断开。主动断开后，需点 **连接** 才能再次调用，本机 Codex 仍保持登录。无法访问时 Agent 节点仍可添加和编辑，调用时会提示原因。
+
+连接后，在 **Apps → AI 助手 → ChatGPT-Codex** 或应用列表的 **详情** 中查看当前账号、订阅方案和额度。进度条表示剩余额度，旁边显示已用比例和本地时间的重置日期。只展示 Codex 实际提供的周期，例如 5 小时或每周。下方列出可用重置次数、积分余额、最近一个有记录日期的 Token 用量，以及登录方式、Codex CLI 版本和运行 host 的机器上的可执行文件路径。
+
+点击 **刷新** 重新读取。订阅和用量属于整个账号。未返回的数值显示「未提供」。使用 API Key 等其他登录方式时只显示适用的信息。查看详情不会发起聊天。
 
 **TAPD** 默认使用个人令牌。点 **连接 → 获取 TAPD 个人令牌**，将令牌粘贴到访问令牌栏，点 **验证并绑定**。无需填写项目 ID，打开账户后点 **同步项目** 获取[参与的项目](https://open.tapd.cn/document/api-doc/API文档/api_reference/workspace/user_participant_projects.html)。验证成功后本机加密保存，可在 **管理** 中重新检测或替换令牌。
 
@@ -321,14 +337,17 @@ TAPD 个人令牌连接可跳过此节。有用户态 OAuth 接入权限时，�
 | GET | `/api/apps` | 应用、可用连接方式、回调地址及绑定状态，不返回凭据 |
 | POST | `/api/apps/:id/projects`、`/issues`、`/issue`（同一应用前缀） | 按 `site` 查询项目，传 `project` 和可选 `cursor` 分页读取事项，传 `project` 和 `id` 读取详情。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/bind` | 启用令牌方式后，JSON 提交 `token` 和插件声明的表单字段，验证后绑定，需 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/probe` | 启用令牌方式后，使用原地址和原凭据重新检测，无请求体，需 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/connect` | 返回授权 URL，传入 `{"popup":true}` 时另返回查询用的 `ticket`，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/details` | 按需读取已连接本机应用的详情，内容由插件提供，无请求体，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/probe` | 重新检测本机应用或使用原地址和原凭据重新检测令牌，无请求体，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/connect` | 本机应用检测成功返回 `{"ok":true}`。OAuth 返回授权 URL，传入 `{"popup":true}` 时另返回查询用的 `ticket`，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/authorization` | 传入 `ticket` 获取授权进度，附加 `cancel: true` 可取消，需 `X-Flowx-Apps: 1` |
 | GET | `/api/apps/:id/callback` | 服务商回调，校验一次性 state 和浏览器 cookie 后关闭弹窗或返回 Apps |
-| POST | `/api/apps/:id/disconnect` | 删除绑定并使未完成的授权失效，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/disconnect` | 禁用本机应用连接或删除远端绑定，使未完成的连接尝试失效，需 `X-Flowx-Apps: 1` |
 | GET | `/api/definitions` | 当前定义列表（id、revision、title…） |
 | GET | `/api/workflows` | 画布列表，每项包含 `id/title/description/revision/triggers/triggersEnabled/hasExternalTrigger/graph` |
 | GET | `/api/workflows/:id` | 单个 workflow（含 graph/triggers） |
+| GET | `/api/workflows/:id/export` | 下载当前画布 JSON，字段为 `id`、可选的 `title` 和 `description`、`graph: { nodes, edges }` |
+| POST | `/api/workflows/import` | 请求体直接传导出的 JSON 对象，成功返回 `{ ok, workflow }`，包含新 ID |
 | POST | `/api/workflows/:id/clone` | 无需请求体。克隆当前已保存的工作流，返回 `{ ok, workflow }`，含副本的新 ID |
 | DELETE | `/api/workflows/:id` | 删除画布文件和当前登记，保留版本快照与运行记录，返回 `{ ok: true }`。文件已被外部修改时返回 409 |
 | PUT | `/api/workflows/:id/title` | 用 `{ title: string }` 更新工作流显示名称，返回 `{ ok, title }` |
@@ -360,6 +379,7 @@ TAPD 个人令牌连接可跳过此节。有用户态 OAuth 接入权限时，�
 |---|---|---|
 | GET | `/flowx/client-events` | SSE：`hello` 和 `modules` 事件携带当前客户端插件清单 `{ plugins: [{ name, url, rev }] }` |
 | GET | `/flowx/client/:name.js?rev=...` | 客户端插件 ESM bundle；`rev` 只是缓存键，路由按 `name` 找当前文件 |
+| GET | `/flowx/vendor/dropdown.js` | 首方视图共用的单选下拉框模块 |
 | GET | `/flowx/vendor/react.js` | 共享 React 运行时（React + React DOM + JSX runtime，一个 ESM） |
 
 启用 `flowx-auth` 并配置密码后，另外还有：

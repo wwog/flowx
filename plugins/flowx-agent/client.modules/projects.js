@@ -1,5 +1,5 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
-import { api, button, icon } from './ui.js'
+import { api, button, Dropdown, icon } from './ui.js'
 
 export function Sidebar({ data, project, chatId, section, select, open }) {
   const [search, filter] = useState(null)
@@ -79,13 +79,15 @@ function Binding({ source, project, update, connect }) {
     h('div', { className: 'ag-line' }, h('strong', null, source.name),
       binding && h('span', null, binding.name + ' · ' + binding.key),
       binding && button('解除绑定', () => save(null), undefined, { disabled: busy })),
-    !!rows.length && h('select', { 'aria-label': source.name + ' 项目', value: rows.findIndex(x => x.key === key && x.site === site),
-      onChange: e => {
-        const item = rows[Number(e.target.value)]
+    !!rows.length && h(Dropdown, {
+      label: source.name + ' 项目', value: rows.findIndex(x => x.key === key && (x.site ?? '') === site),
+      options: [[-1, '选择项目或在下方填写'], ...rows.map((r, i) => [i, r.name + ' · ' + r.key + (r.site ? ' · ' + r.site : '')])],
+      onChange: value => {
+        const item = rows[Number(value)]
         setKey(item?.key ?? '')
         setSite(item?.site ?? '')
-      } }, h('option', { value: -1 }, '选择项目或在下方填写'),
-      rows.map((r, i) => h('option', { key: i, value: i }, r.name + ' · ' + r.key + (r.site ? ' · ' + r.site : '')))),
+      },
+    }),
     h('div', { className: 'ag-line' },
       h('input', { required: true, value: key, 'aria-label': source.name + ' 项目编号',
         placeholder: loading ? '正在加载项目…' : source.id === 'tapd' ? 'TAPD 项目 ID' : '项目键，如 FLOW',
@@ -164,8 +166,10 @@ export function Dialog({ dialog, close, data, update, select, shell, insert }) {
       h('footer', null, button('从列表移除', () => submit(true), undefined, { className: 'ag-danger', disabled: busy }),
         button('完成', close, undefined, { className: 'ag-primary' })))
     : h('form', { onSubmit: e => { e.preventDefault(); submit(false) } },
-      type === 'issue' && h('select', { value: source, onChange: e => setSource(e.target.value) },
-        bindings.map(id => h('option', { key: id, value: id }, id + ' · ' + project.bindings[id].key))),
+      type === 'issue' && h(Dropdown, {
+        label: '工作项来源', value: source, onChange: setSource,
+        options: bindings.map(id => [id, id + ' · ' + project.bindings[id].key]),
+      }),
       h('label', null, labels[1], h('input', { autoFocus: true, required: true, value, onChange: e => set(e.target.value),
         placeholder: type === 'add' ? '/Users/me/projects/my-app' : labels[1] })),
       type === 'add' && h('small', null, '使用运行 flowx 的计算机上的目录。Agent 将在这里工作。'),

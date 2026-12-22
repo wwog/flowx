@@ -200,10 +200,11 @@ function shellHtml(manifest: ClientModulesService): string {
 }
 
 function importMap(): string {
-  // All specifiers resolve to one ESM module so plugins share one React
+  // All React specifiers resolve to one ESM module so plugins share one React
   // instance.  A plugin that bundles its own framework remains supported.
   return JSON.stringify({
     imports: {
+      '@flowx/client-modules/dropdown': '/flowx/vendor/dropdown.js',
       react: '/flowx/vendor/react.js',
       'react-dom': '/flowx/vendor/react.js',
       'react-dom/client': '/flowx/vendor/react.js',
@@ -233,6 +234,7 @@ function asset(name: string, source: string): HttpResult {
 }
 
 const VENDOR_FILES: Record<string, string> = {
+  'dropdown.js': fileURLToPath(new URL('./dropdown.js', import.meta.url)),
   'react.js': fileURLToPath(new URL('../vendor/react.js', import.meta.url)),
 }
 

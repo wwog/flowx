@@ -10,7 +10,7 @@ export type * from './provider.ts'
 
 export const inject = ['server']
 
-type Request = Approval & { id: string }
+type Request = Omit<Approval, 'session'> & { id: string; sessionHint?: string }
 interface Active {
   turn: Turn
   controller: AbortController
@@ -39,6 +39,8 @@ export function apply(ctx: Context, raw: unknown) {
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
   const streams = new Set<SseStream>()
   const active = new Map<string, Active>()
+  // Providers can start a fresh process per turn. Keep grants local to this live chat.
+  const grants = new Map<string, { provider: string; project: string; keys: Set<string> }>()
   const verifying = new Map<string, symbol>()
   function source(id: string) {
     const service = ctx.get<ProjectService>('projects:' + id)
@@ -60,6 +62,12 @@ export function apply(ctx: Context, raw: unknown) {
     if (!entry) throw new HttpError(409, 'NO_AGENT', '请启用对应的 Agent 插件')
     return entry
   }
+  function canResume(entry: Chat) {
+    const current = providers.get(entry.provider)
+    if (current?.owner !== entry.owner) return false
+    if (current.provider.history === 'messages') return !!entry.completed
+    return !!entry.session && current.provider.canResume?.(entry.session) !== false
+  }
   function idle(id: string) {
     if (active.has(id)) throw new HttpError(409, 'BUSY', '此对话正在运行')
   }
@@ -71,8 +79,8 @@ export function apply(ctx: Context, raw: unknown) {
   }
   function sessions(query: SessionQuery) {
     project(query.project)
-    const { owner } = provider(query.provider)
-    return store.sessions(query, owner).map(item => ({ ...item, running: active.has(item.chat) }))
+    const { owner, provider: agent } = provider(query.provider)
+    return store.sessions(query, owner, agent.history === 'messages').map(item => ({ ...item, running: active.has(item.chat) }))
   }
   ctx.provide<AgentsService>('agents', {
     sessions,
@@ -113,6 +121,7 @@ export function apply(ctx: Context, raw: unknown) {
         send('refresh')
         return () => {
           providers.delete(value.id)
+          for (const [id, grant] of grants) if (grant.provider === value.id) grants.delete(id)
           for (const [id, job] of active) {
             if (chat(id).provider === value.id) {
               job.controller.abort()
@@ -141,10 +150,7 @@ export function apply(ctx: Context, raw: unknown) {
     providers: Array.from(providers.values(), ({ provider: { id, name, modes } }) => ({ id, name, modes })),
     sources: projectSources(ctx),
     projects: store.projects(),
-    chats: store.chats(false, (id, owner, session) => {
-      const current = providers.get(id)
-      return current?.owner === owner && current.provider.canResume?.(session) !== false
-    }).map(row => {
+    chats: store.chats(false, canResume).map(row => {
       const job = active.get(String(row.id))
       return { ...row, running: !!job, waiting: !!job?.pending.size }
     }),
@@ -175,6 +181,7 @@ export function apply(ctx: Context, raw: unknown) {
     for (const id of active.keys()) if (chat(id).project === value.id) idle(id)
     for (const key of verifying.keys()) if (key.startsWith(value.id + ':')) verifying.delete(key)
     store.hide(value.id)
+    for (const [id, grant] of grants) if (grant.project === value.id) grants.delete(id)
     send('refresh')
     return { ok: true }
   })
@@ -225,6 +232,7 @@ export function apply(ctx: Context, raw: unknown) {
     const entry = chat(req.params.id)
     idle(entry.id)
     store.edit(entry.id, data.archive ? entry.title : string(data.title, 100), data.archive === true)
+    if (data.archive === true) grants.delete(entry.id)
     send('refresh')
     return { ok: true }
   })
@@ -238,13 +246,19 @@ export function apply(ctx: Context, raw: unknown) {
     const data = body(req)
     const question = active.get(req.params.id)?.pending.get(string(data.request))
     if (!question) throw new HttpError(409, 'EXPIRED', '请求已失效')
+    const scope = data.scope
+    if (scope !== undefined && (scope !== 'once' && scope !== 'session' ||
+        data.accept !== true || question.request.questions)) invalid('无效的审批范围')
+    if (data.accept === true && (scope === 'session' ? !question.request.sessionHint : question.request.once === false)) {
+      invalid('此请求不支持该审批范围')
+    }
     const answers: Record<string, string> = Object.create(null)
     if (data.accept === true) {
       for (const q of question.request.questions ?? []) {
         answers[q.id] = string((data.answers as Record<string, unknown>)?.[q.id], 8192)
       }
     }
-    question.reply({ accept: data.accept === true, answers })
+    question.reply({ accept: data.accept === true, answers, scope })
     return { ok: true }
   })
 
@@ -287,23 +301,32 @@ export function apply(ctx: Context, raw: unknown) {
         else turn.items[i] = item
         timer ??= setTimeout(flush, 80)
       },
-      ask(value, signal) {
+      ask({ session, ...value }, signal) {
         return new Promise(resolve => {
           const id = randomUUID()
+          const grant = !value.questions && session?.key && session.hint ? session : undefined
           const decline = () => reply({ accept: false, answers: {} })
           function reply(answer: Answer) {
             signal.removeEventListener('abort', decline)
             controller.signal.removeEventListener('abort', decline)
             if (job.pending.delete(id) && turn.status === 'running') {
+              if (grant && answer.accept && answer.scope === 'session') {
+                const saved = grants.get(entry.id) ?? { provider: agent.id, project: entry.project, keys: new Set<string>() }
+                saved.keys.add(grant.key)
+                grants.set(entry.id, saved)
+              }
               flush()
               send('refresh')
             }
             resolve(answer)
           }
           if (signal.aborted || controller.signal.aborted || turn.status !== 'running') return decline()
+          if (grant && grants.get(entry.id)?.keys.has(grant.key)) {
+            return resolve({ accept: true, scope: 'session', answers: {} })
+          }
           signal.addEventListener('abort', decline)
           controller.signal.addEventListener('abort', decline)
-          job.pending.set(id, { request: { ...value, id }, reply })
+          job.pending.set(id, { request: { ...value, id, sessionHint: grant?.hint }, reply })
           flush()
           send('refresh')
         })
@@ -329,7 +352,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (existing && (existing.project !== value.id || existing.provider !== agent.id || existing.owner !== owner)) {
       invalid('不能跨项目或插件续聊')
     }
-    if (origin && existing && (!existing.session || agent.canResume?.(existing.session) === false)) {
+    if (origin && existing && !canResume(existing)) {
       invalid('此会话没有可复用的独立 Agent 上下文，请新建会话')
     }
     const text = string(data.text, 200000)
@@ -346,10 +369,14 @@ export function apply(ctx: Context, raw: unknown) {
       model: data.model ? string(data.model) : undefined, effort: data.effort ? string(data.effort) : undefined,
     }
     if (directory(value.cwd) !== value.cwd) invalid('项目路径已变更，请重新添加目录')
+    if (existing?.mode !== mode) grants.delete(entry.id)
     const bindings = Object.entries(value.bindings).map(([app, p]) => ({ app, key: p.key }))
     const context = bindings.length ? '项目绑定 ' + JSON.stringify(bindings) + '\n\n' : ''
     return run(entry, {
-      session: existing?.session ?? undefined, cwd: value.cwd, text, images,
+      ...(agent.history === 'messages'
+        ? { history: existing ? store.messages(existing.id) : [] }
+        : { session: existing?.session ?? undefined }),
+      cwd: value.cwd, text, images,
       mode, model: entry.model, effort: entry.effort,
     }, agent, context, origin)
   }

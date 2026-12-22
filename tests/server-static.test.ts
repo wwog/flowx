@@ -6,14 +6,14 @@ import { createKernel } from '../packages/kernel/src/index.ts'
 import { apply as applyServer } from '../packages/server/src/index.ts'
 import { makeTempDir } from './helpers.ts'
 
-async function startServer(token: string) {
+async function startServer() {
   const kernel = createKernel()
   const ctx = kernel.rootContext
   ctx.plugin({
     name: 'test-server',
     inject: [],
     apply(pluginCtx) {
-      applyServer(pluginCtx, { host: '127.0.0.1', port: 0, token })
+      applyServer(pluginCtx, { host: '127.0.0.1', port: 0 })
     },
   })
   const server = ctx.server
@@ -31,8 +31,7 @@ test('ctx.server.static serves files under a prefix, with MIME types, index.html
   writeFileSync(join(staticDir, 'nested', 'data.json'), '{"ok":true}')
   writeFileSync(join(dir, 'secret.txt'), 'top secret')
 
-  const token = 'static-test-token'
-  const { kernel, ctx, base } = await startServer(token)
+  const { kernel, ctx, base } = await startServer()
   t.after(() => kernel.shutdown())
 
   ctx.plugin({
@@ -43,12 +42,8 @@ test('ctx.server.static serves files under a prefix, with MIME types, index.html
     },
   })
 
-  const get = (path: string, withToken = true) =>
-    fetch(`${base}${path}`, {
-      headers: withToken ? { authorization: `Bearer ${token}` } : {},
-    })
+  const get = (path: string) => fetch(`${base}${path}`)
 
-  assert.equal((await get('/assets/hello.txt', false)).status, 401)
   const text = await get('/assets/hello.txt')
   assert.equal(text.status, 200)
   assert.equal(await text.text(), 'hello static')
@@ -75,8 +70,7 @@ test('ctx.server.static serves files under a prefix, with MIME types, index.html
 test('ctx.server.static routes are removed when the owning plugin fiber is disposed', async (t) => {
   const dir = makeTempDir('server-static-lifecycle-')
   writeFileSync(join(dir, 'file.txt'), 'x')
-  const token = 'static-lifecycle-token'
-  const { kernel, ctx, base } = await startServer(token)
+  const { kernel, ctx, base } = await startServer()
   t.after(() => kernel.shutdown())
   const fiber = ctx.plugin({
     name: 'static-owner',
@@ -85,8 +79,7 @@ test('ctx.server.static routes are removed when the owning plugin fiber is dispo
       pluginCtx.server.static('/tmp-static', dir)
     },
   })
-  const get = () =>
-    fetch(`${base}/tmp-static/file.txt`, { headers: { authorization: `Bearer ${token}` } })
+  const get = () => fetch(`${base}/tmp-static/file.txt`)
   assert.equal((await get()).status, 200)
   fiber.dispose()
   assert.equal((await get()).status, 404)

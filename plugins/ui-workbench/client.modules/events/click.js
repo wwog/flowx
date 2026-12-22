@@ -17,6 +17,8 @@ import {
   copyWorkflowId,
   createNewWorkflow,
   deleteWorkflow,
+  exportWorkflow,
+  importWorkflow,
   loadAll,
   resumeWait,
   retryLatestRun,
@@ -80,6 +82,14 @@ export async function onClick(app, event) {
     await selectWorkflow(app, actionEl.dataset.workflowId)
   } else if (action === 'new-workflow') {
     void createNewWorkflow(app)
+  } else if (action === 'import-workflow') {
+    const picker = document.createElement('input')
+    picker.type = 'file'
+    picker.accept = '.flowx.json,.json,application/json'
+    picker.onchange = () => importWorkflow(app, picker.files[0])
+    picker.click()
+  } else if (action === 'export-workflow') {
+    await exportWorkflow(app, actionEl.dataset.id)
   } else if (action === 'copy-workflow-id') {
     await copyWorkflowId(app, actionEl.dataset.id)
   } else if (action === 'clone-workflow') {

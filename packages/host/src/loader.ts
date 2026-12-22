@@ -186,7 +186,6 @@ export function resolvePluginConfig(
     }
     case 'flowx-agent':
       return { ...base, dataDir: host.dataDir, configDir: host.configDir }
-    case 'flowx-agent-codex':
     case 'flowx-apps':
     case 'flowx-app-jira':
     case 'flowx-app-tapd':
@@ -194,12 +193,15 @@ export function resolvePluginConfig(
       return { ...base, dataDir: host.dataDir }
     case 'flowx-blobs':
       return { ...base, dataDir: host.dataDir }
-    case 'flowx-server':
+    case 'flowx-server': {
+      const apps = host.pluginConfigs['flowx-apps'] as { publicOrigin?: string } | undefined
       return {
         ...base,
+        publicOrigin: base.publicOrigin ?? apps?.publicOrigin,
         host: typeof base.host === 'string' ? base.host : host.listen.host,
         port: typeof base.port === 'number' ? base.port : host.listen.port,
       }
+    }
     case 'flowx-client-modules':
       return {
         ...base,

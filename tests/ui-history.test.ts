@@ -1,4 +1,5 @@
 /// <reference lib="dom" />
+import { resolveObjectURL } from 'node:buffer'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
@@ -98,9 +99,7 @@ function mountWorkbench(t: TestContext, host: TestHost) {
   globalThis.fetch = (async (input: any, init?: any) => {
     const url =
       typeof input === 'string' && input.startsWith('/') ? `${host.base}${input}` : input
-    const headers = new Headers(init?.headers || {})
-    headers.set('authorization', `Bearer ${host.token}`)
-    return originalFetch(url, { ...init, headers })
+    return originalFetch(url, init)
   }) as typeof fetch
   domWindow.fetch = globalThis.fetch
 
@@ -758,10 +757,17 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   )
   assert.equal(root.querySelectorAll('.fx-history-step.selected').length, 0)
   assert.equal(root.querySelectorAll('.fx-edge-flow-edge').length, 0)
-  const speed = root.querySelector('[data-history-speed]') as HTMLSelectElement
-  speed.value = '4'
-  speed.dispatchEvent(new domWindow.Event('change', { bubbles: true }))
+  const speed = root.querySelector<HTMLButtonElement>('[data-history-speed]')!
+  speed.click()
+  speed.ownerDocument.querySelector<HTMLElement>('[role=option]:last-child')!.click()
+  assert.equal(speed.textContent, '4×')
   ;(root.querySelector('[data-action="history-play"]') as HTMLElement).click()
+  const playingSpeed = root.querySelector<HTMLButtonElement>('[data-history-speed]')!
+  playingSpeed.click()
+  await sleep(300)
+  assert.ok(playingSpeed.isConnected)
+  assert.equal(playingSpeed.getAttribute('aria-expanded'), 'true')
+  playingSpeed.dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   await waitFor(() => {
     const text = root.querySelector('.fx-playbar-count')?.textContent ?? ''
     const match = /^第 (\d+) \/ 5 步/.exec(text)
@@ -1195,6 +1201,8 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     await waitFor(() => root.querySelector('.fx-save-status.error'), 'offline warning')
     assert.equal(definitions.get(id)!.revision, previous)
     const count = definitions.list().length
+    choose(id, 'export-workflow')
+    await waitFor(() => root.querySelector('[data-toast-slot]')?.textContent?.includes('无法导出'), 'export rejected')
     choose(id, 'clone-workflow')
     await waitFor(() => root.querySelector('[data-toast-slot]')?.textContent?.includes('无法克隆'), 'clone rejected')
     assert.equal(definitions.list().length, count)
@@ -1228,6 +1236,77 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     assert.match(root.querySelector('[data-node-run-context]')!.textContent!, /just-before-run/)
     assert.equal(root.querySelector('.fx-history-topbar, [data-run-panel], [data-action="cancel-run"]'), null)
   })
+})
+
+test('workbench exports pending edits and opens a new workflow only after successful import', async (t) => {
+  const workflowDir = makeTempDir('ui-transfer-')
+  writeSteps(workflowDir, 'alpha', ['bash', { command: 'echo original' }])
+  writeSteps(workflowDir, 'beta', ['delay', { durationMs: 0 }])
+  const host = await startExampleHost({ workflowDir })
+  t.after(() => host.host.stop())
+  const { domWindow, workbench, root, row, choose } = mountWorkbench(t, host)
+  await waitFor(() => row('alpha')?.hasAttribute('aria-current'), 'workflow list')
+  const downloads: { name: string; text: Promise<string> }[] = []
+  t.mock.method(domWindow.HTMLAnchorElement.prototype, 'click', function (this: HTMLAnchorElement) {
+    downloads.push({ name: this.download, text: resolveObjectURL(this.href)!.text() })
+    URL.revokeObjectURL(this.href)
+  })
+  choose('beta', 'export-workflow')
+  await waitFor(() => downloads[0], 'download from another row')
+  assert.equal(JSON.parse(await downloads[0]!.text).id, 'beta')
+  assert.ok(row('alpha').hasAttribute('aria-current'))
+  const title = root.querySelector<HTMLInputElement>('[data-workflow-title]')!
+  const request = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    if (url === '/api/workflows/alpha/title') throw new TypeError('offline')
+    return request(url, init)
+  }
+  try {
+    title.focus()
+    title.value = '保存失败'
+    title.blur()
+    choose('alpha', 'export-workflow')
+    await waitFor(() => root.querySelector('.fx-toast')?.textContent.includes('改名失败'), 'rename rejected')
+    assert.equal(title.value, 'alpha')
+    assert.equal(downloads.length, 1)
+  } finally {
+    globalThis.fetch = request
+  }
+  title.focus()
+  title.value = '示例/流程'
+  title.blur()
+  const node = root.querySelector<HTMLElement>('[data-node-id="step1"]')!
+  node.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+  node.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
+  const command = root.querySelector<HTMLInputElement>('[data-config-key="command"]')!
+  command.value = 'echo before-export'
+  command.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+  choose('alpha', 'export-workflow')
+  const file = await waitFor(() => downloads[1], 'download after autosave')
+  const content = await file.text
+  assert.equal(file.name, '示例_流程.flowx.json')
+  assert.equal(JSON.parse(content).graph.nodes[0].config.command, command.value)
+
+  let selected = '{'
+  t.mock.method(domWindow.HTMLInputElement.prototype, 'click', function (this: HTMLInputElement) {
+    assert.equal(this.type, 'file')
+    Object.defineProperty(this, 'files', { value: [new File([selected], file.name)] })
+    this.dispatchEvent(new domWindow.Event('change'))
+  })
+  const upload = () => workbench.navigation.querySelector<HTMLButtonElement>('[data-action="import-workflow"]')!.click()
+  upload()
+  await waitFor(() => root.querySelector('.fx-toast')?.textContent.includes('导入失败'), 'invalid JSON rejected')
+  assert.ok(row('alpha').hasAttribute('aria-current'))
+  assert.equal(root.querySelector('[data-config-key="command"]'), command)
+  assert.equal(host.host.ctx.definitions.list().length, 2)
+  selected = content
+  upload()
+  await waitFor(() => root.querySelector('.fx-toast')?.textContent.includes('已导入'), 'import complete')
+  const imported = root.querySelector<HTMLInputElement>('[data-workflow-title]')!
+  assert.equal(imported.value, '示例/流程（导入）')
+  assert.ok(row(imported.dataset.workflowTitle!).hasAttribute('aria-current'))
+  assert.match(root.querySelector('[data-node-id="step1"]')!.textContent, /before-export/)
+  assert.equal(host.host.ctx.definitions.list().length, 3)
 })
 
 test('workflow menu actions use the chosen row and preserve unrelated editor state', async (t) => {

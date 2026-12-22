@@ -5,6 +5,7 @@ import { cpSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { apply as applyNodeDelay } from '../packages/node-delay/src/index.ts'
 import { apply as applyNodeBash } from '../packages/node-bash/src/index.ts'
+import type { GraphWorkflowSpec } from '../packages/sdk/src/index.ts'
 import { createCoreHarness, makeTempDir } from './helpers.ts'
 
 function useBashNode(harness: ReturnType<typeof createCoreHarness>): void {
@@ -25,8 +26,12 @@ test('chengdu-weather uses the system bash node: schedule trigger, curl command,
   assert.match(source, /https:\/\/wttr\.in\/Chengdu\?format=3&lang=zh/)
   assert.match(source, /trigger\.schedule/)
 
-  // Run the real workflow definition with only the wttr.in URL swapped for a
-  // local HTTP server so the remote weather service is not involved.
+  // Check the shipped delay, then skip the wait only in the temporary copy.
+  const spec: GraphWorkflowSpec = JSON.parse(source)
+  const delay = spec.graph.nodes.find((node) => node.type === 'delay')
+  assert.equal(delay?.config?.durationMs, 10_000)
+  delay.config.durationMs = 0
+
   let requests = 0
   const seenHeaders: Array<Record<string, string | string[] | undefined>> = []
   const server = createServer((request, response) => {
@@ -49,7 +54,7 @@ test('chengdu-weather uses the system bash node: schedule trigger, curl command,
   cpSync(join(repo, 'examples/basic/workflows'), workflows, { recursive: true })
   writeFileSync(
     join(workflows, 'chengdu-weather.flowx.json'),
-    source.replace('https://wttr.in/Chengdu?format=3&lang=zh', localUrl),
+    JSON.stringify(spec).replace('https://wttr.in/Chengdu?format=3&lang=zh', localUrl),
   )
   const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows })
   t.after(() => harness.cleanup())
@@ -65,8 +70,7 @@ test('chengdu-weather uses the system bash node: schedule trigger, curl command,
   // Graph saves can change source quoting and append an inserted node to
   // the nodes array. Verify the actual path and journal execution order.
   const graph = definition.graph
-  const delay = graph.nodes.find((node) => node.type === 'delay')
-  const path = delay ? ['schedule', delay.id, 'weather'] : ['schedule', 'weather']
+  const path = ['schedule', delay.id, 'weather']
   assert.equal(graph.nodes.length, path.length)
   assert.equal(graph.nodes.find((node) => node.id === 'weather')?.type, 'bash')
   for (const [i, from] of path.slice(0, -1).entries()) {
@@ -108,6 +112,6 @@ test('chengdu-weather uses the system bash node: schedule trigger, curl command,
     events
       .filter((event) => event.type === 'step/started')
       .map((event) => event.data.node),
-    delay ? ['delay', 'bash'] : ['bash'],
+    ['delay', 'bash'],
   )
 })

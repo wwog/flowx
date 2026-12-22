@@ -24,7 +24,7 @@ export interface HostInstance {
   config: ResolvedHostConfig
   manifests: PluginManifest[]
   server: ServerService | undefined
-  /** Browser URL including the loopback launch token, when a server is enabled. */
+  /** Direct browser URL when the HTTP server is enabled. */
   url: string | undefined
   stop(): Promise<void>
 }
@@ -119,11 +119,7 @@ export async function startHost(
     const workflows = ctx.get<{ recover?: () => void }>('workflows')
     workflows?.recover?.()
     server = ctx.get<ServerService>('server')
-    let url: string | undefined
-    if (server) {
-      await server.ready
-      url = server.url(true)
-    }
+    const url = (await server?.ready)?.url
     return {
       kernel,
       ctx,

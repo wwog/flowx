@@ -64,7 +64,6 @@ test('Apps discovers only loaded connectors and protects account operations', as
   credentials(t, false)
   const h = await startExampleHost({ enabledPlugins: enabledPlugins.slice(0, 3) })
   t.after(() => h.host.stop())
-  assert.equal((await h.url('/api/apps', { auth: false })).status, 401)
   const apps = await (await h.url('/api/apps')).json()
   assert.equal(apps.length, 1)
   assert.equal(apps[0].id, 'tapd')
@@ -77,7 +76,43 @@ test('Apps discovers only loaded connectors and protects account operations', as
   assert.equal((await h.url('/api/apps/jira/connect', post)).status, 404)
   assert.equal((await h.url('/api/apps/tapd/connect', post)).status, 409)
   assert.equal((await h.url('/api/apps/tapd/disconnect', { method: 'POST' })).status, 403)
-  assert.equal((await h.url('/api/apps/tapd/connect', { ...post, auth: false })).status, 401)
+})
+
+test('Local checks honor connector ownership, cancellation and disconnect during a probe', async t => {
+  const h = await startExampleHost({ enabledPlugins: ['flowx-server', 'flowx-apps'] })
+  t.after(() => h.host.stop())
+  const ctx = h.host.ctx
+  const checking = Promise.withResolvers<void>()
+  const reading = Promise.withResolvers<void>()
+  const ready = Promise.withResolvers<void>()
+  const connector = {
+    id: 'local', name: 'Local', category: 'test', description: 'test', view: 'local', icon: { path: '', color: '' },
+    async local() { checking.resolve(); await ready.promise },
+    async localDetails() { reading.resolve(); await ready.promise; return { email: 'old@example.org' } },
+  }
+  ctx.plugin({ name: 'local-app', inject: ['apps'], apply(child) { child.apps.register(connector) } })
+  const status = async () => (await (await h.url('/api/apps')).json())[0].status
+  const check = async () => true
+  await assert.rejects(ctx.apps.checkLocal({ ...connector }, check), /未找到本机应用/)
+  assert.equal(await ctx.apps.checkLocal(connector, check), true)
+  const abort = new AbortController()
+  const cancelled = ctx.apps.checkLocal(connector, check, abort.signal)
+  abort.abort()
+  await assert.rejects(cancelled, { name: 'AbortError' })
+  assert.equal(await status(), 'connected')
+  const pending = h.url('/api/apps/local/probe', post)
+  const details = h.url('/api/apps/local/details', post)
+  await Promise.all([checking.promise, reading.promise])
+  assert.equal((await h.url('/api/apps/local/disconnect', post)).status, 200)
+  ready.resolve()
+  assert.equal((await pending).status, 409)
+  const stale = await details
+  assert.equal(stale.status, 409)
+  assert.doesNotMatch(await stale.text(), /old@example/)
+  assert.equal(await status(), 'disconnected')
+  await assert.rejects(ctx.apps.checkLocal(connector, check), /已断开/)
+  assert.equal((await h.url('/api/apps/local/connect', post)).status, 200)
+  assert.equal(await status(), 'connected')
 })
 
 test('Private Apps distribution supplies credentials without user setup and isolates issuers', async t => {
@@ -108,7 +143,7 @@ test('Private Apps distribution supplies credentials without user setup and isol
   t.after(() => host.stop())
   const request = (path: string, action = false) => fetch(host.server!.address()!.url + path, {
     method: action ? 'POST' : 'GET',
-    headers: { ...post.headers, authorization: 'Bearer ' + host.server!.accessToken },
+    headers: post.headers,
   })
   // Only the publisher had the app secrets. Exercise the token endpoint from the installed plugin.
   const network = globalThis.fetch
@@ -170,7 +205,7 @@ test('Popup authorization reports only the matching outcome after a verified cal
     (await h.url(path, { ...post, body: { ticket, cancel } })).json()
   const a = await begin(h, 'tapd', true)
   assert.ok(a.ticket && !a.url.href.includes(a.ticket))
-  assert.equal((await h.url(path, { ...post, auth: false, body: { ticket: a.ticket } })).status, 401)
+  assert.equal((await h.url(path, { method: 'POST', body: { ticket: a.ticket } })).status, 403)
   assert.deepEqual(await check(a.state, true), { status: 'invalid' })
   assert.match(await a.callback('code=sample', ''), /apps\/invalid/)
   assert.deepEqual(await check(a.ticket), { status: 'pending' })
@@ -211,7 +246,7 @@ test('TAPD binds once per browser attempt, persists encrypted, and disconnects a
   assert.match(await attempt.callback('code=sample', ''), /apps\/invalid/)
   assert.equal(exchanges, 0)
   const wrongPort = await h.url(attempt.redirect.pathname + '?state=' + attempt.state + '&code=sample', {
-    auth: false, headers: { cookie: attempt.cookie },
+    headers: { cookie: attempt.cookie },
   })
   assert.match(await wrongPort.text(), /apps\/invalid/)
   const success = await attempt.callback()
@@ -438,7 +473,7 @@ test('Self-hosted HTTPS origin uses the existing host callback and does not publ
   const cookie = response.headers.get('set-cookie')!
   assert.match(cookie, /; Secure/)
   const callback = await h.url(path + '?error=access_denied&state=' + authorize.searchParams.get('state'), {
-    auth: false, headers: { cookie: cookie.split(';')[0] },
+    headers: { cookie: cookie.split(';')[0] },
   })
   assert.ok((await callback.text()).includes(publicOrigin + '/#apps/cancelled'))
 })

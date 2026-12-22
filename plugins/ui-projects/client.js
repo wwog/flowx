@@ -1,3 +1,5 @@
+import { dropdown } from '@flowx/client-modules/dropdown'
+
 export const inject = []
 
 export function apply(ctx) {
@@ -67,8 +69,7 @@ export function explorer({ app, space, el, button, icon, post, authorize }) {
   const input = el('input')
   input.type = 'search'
   input.maxLength = 512
-  const types = el('select', 'fx-explorer-type')
-  types.setAttribute('aria-label', '事项类型')
+  const types = dropdown({ label: '事项类型', className: 'fx-explorer-type' })
   types.hidden = true
   const submit = button('打开', 'fx-btn-sm')
   submit.type = 'submit'
@@ -96,12 +97,7 @@ export function explorer({ app, space, el, button, icon, post, authorize }) {
     const selected = types.value
     const choices = [...new Set([...(result.types || []), selected].filter(Boolean))]
     types.hidden = !current || !choices.length
-    types.replaceChildren(...['', ...choices].map(type => {
-      const option = el('option', '', type || '全部类型')
-      option.value = type
-      return option
-    }))
-    types.value = selected
+    types.setOptions([['', '全部类型'], ...choices.map(type => [type, type])], selected)
     list.replaceChildren()
     if (rows.length) {
       const group = el('div', 'fx-apps-group')
@@ -179,7 +175,7 @@ export function explorer({ app, space, el, button, icon, post, authorize }) {
     status.textContent = '正在读取本地数据…'
     input.value = ''
     submit.hidden = types.hidden = true
-    types.replaceChildren()
+    types.setOptions([])
     input.placeholder = project ? '搜索事项编号、标题、状态或处理人' : '搜索项目名称或编号'
     input.setAttribute('aria-label', input.placeholder)
     crumb.replaceChildren()

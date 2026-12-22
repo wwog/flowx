@@ -39,6 +39,10 @@ export interface Connector {
   description: string
   category: string
   icon: { path: string; color: string }
+  /** A local tool manages its own credentials. Probe without starting a job. */
+  local?: () => Promise<void>
+  /** Display-safe data read only when the connected local app's view is opened. */
+  localDetails?: () => Promise<unknown>
   token?: TokenMethod
   oauth?: OAuthMethod
   view?: string
@@ -67,6 +71,8 @@ export interface OAuthMethod {
 
 export interface AppsService {
   register(connector: Connector): Disposer
+  /** Share a local availability check with an operation using the same process. */
+  checkLocal<T>(connector: Connector, check: () => Promise<T>, signal?: AbortSignal): Promise<T>
   /** Host-only. Returns a live grant, refreshing it when supported. */
   connection(id: string): Promise<Connection | undefined>
   isCurrent(id: string, grant: Connection): boolean
@@ -85,6 +91,7 @@ interface Registration {
   credentials?: OAuthClient
   receipt?: { ticket: string; status: Outcome }
   probeFailed?: boolean
+  localEpoch?: symbol
   verifying?: symbol
   pending?: Attempt
   refreshing?: Promise<Connection | undefined>
@@ -122,8 +129,6 @@ function cookie(id: string, value: string, secure: boolean) {
     + '; Max-Age=' + (value ? ttl : 0) + (secure ? '; Secure' : '')
 }
 
-// A document on our origin starts the next navigation so Strict login cookies
-// work even when the provider redirected here from another site.
 function landing(origin: string, result: Outcome, clearCookie?: string, popup = false) {
   const nonce = random()
   const target = origin + '/#apps/' + result
@@ -185,7 +190,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   async function connection(id: string) {
     const app = apps.get(id)
-    if (!app) return
+    if (!app || app.connector.local) return
     const value = store.read(app.owner)
     if (!value || value.method === 'token') return value
     const { credentials, connector: { oauth } } = app
@@ -208,17 +213,59 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     return app.refreshing
   }
 
+  async function checkLocal<T>(connector: Connector, check: () => Promise<T>, reconnect: boolean, signal?: AbortSignal) {
+    const app = apps.get(connector.id)
+    if (!connector.local || app?.connector !== connector) throw new HttpError(409, 'NO_LOCAL_APP', '未找到本机应用')
+    // First use may verify automatically. An explicit disconnect survives restarts.
+    if (!reconnect && store.local(app.owner) === false) {
+      throw new HttpError(409, 'LOCAL_DISCONNECTED', app.connector.name + ' 已断开，请在 Apps 中重新连接')
+    }
+    if (reconnect) app.localEpoch = Symbol()
+    const epoch = app.localEpoch
+    const current = () => apps.get(connector.id) === app && app.localEpoch === epoch
+    const attempt = Symbol()
+    app.verifying = attempt
+    try {
+      const result = await check()
+      signal?.throwIfAborted()
+      if (!current()) throw new HttpError(409, 'SUPERSEDED', '连接已变更，请重试')
+      if (app.verifying === attempt) {
+        if (!store.local(app.owner)) store.setLocal(app.owner, true)
+        app.probeFailed = false
+      }
+      return result
+    } catch (error) {
+      if (!signal?.aborted && current() && app.verifying === attempt) app.probeFailed = true
+      throw error
+    } finally {
+      if (app.verifying === attempt) app.verifying = undefined
+    }
+  }
+
+  async function verifyLocal(app: Registration, reconnect: boolean) {
+    try {
+      await checkLocal(app.connector, app.connector.local!, reconnect)
+      return { ok: true }
+    } catch (error) {
+      if (error instanceof HttpError) throw error
+      throw new HttpError(503, 'LOCAL_UNAVAILABLE', error instanceof Error ? error.message : '无法访问本机应用')
+    }
+  }
+
   const service: AppsService = {
     connection, checkRequest,
+    checkLocal: (connector, check, signal) => checkLocal(connector, check, false, signal),
     isCurrent(id, grant) {
       const app = apps.get(id)
-      return !!app && !app.probeFailed && store.read(app.owner)?.accessToken === grant.accessToken
+      return !!app && !app.connector.local && !app.probeFailed && store.read(app.owner)?.accessToken === grant.accessToken
     },
     register(connector) {
       const caller = ctx.kernel.currentFiber
       if (caller?.state !== 'applying') throw new Error('register apps during plugin apply()')
       const { id, oauth, token } = connector
-      if (!oauth && !token) throw new Error('app needs a connection method')
+      if (!oauth && !token && !connector.local) throw new Error('app needs a connection method')
+      if (connector.local && (oauth || token)) throw new Error('local apps manage their own credentials')
+      if (connector.localDetails && (!connector.local || !connector.view)) throw new Error('local details require a local app view')
       if (!/^[a-z][a-z0-9_-]*$/.test(id) || apps.has(id)) throw new Error('invalid or duplicate app id: ' + id)
       const port = oauth?.callbackPort
       if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
@@ -252,6 +299,12 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         token: token && { fields: token.fields, hint: token.hint, help: token.help },
       }
       try {
+        if (app.connector.local) {
+          const enabled = store.local(app.owner)
+          return { ...meta, method: 'local', view: app.connector.localDetails && app.connector.view,
+            status: enabled === false ? 'disconnected'
+            : app.probeFailed ? 'unverified' : enabled ? 'connected' : 'disconnected' }
+        }
         const grant = await connection(id)
         const saved = grant ?? store.read(app.owner)
         return {
@@ -268,8 +321,23 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     }))
   })
 
+  ctx.server.route('POST', '/api/apps/:id/details', async req => {
+    const app = resolveApp(req)
+    if (!app.connector.localDetails) throw new HttpError(404, 'NO_DETAILS', '此应用未提供本机详情')
+    if (!store.local(app.owner) || app.probeFailed) throw new HttpError(409, 'NOT_CONNECTED', '请先连接并验证本机应用')
+    const epoch = app.localEpoch
+    const result = await app.connector.localDetails().catch(() => {
+      throw new HttpError(503, 'DETAILS_UNAVAILABLE', '无法读取应用详情，请重新检测本机连接')
+    })
+    if (apps.get(app.connector.id) !== app || app.localEpoch !== epoch || app.probeFailed) {
+      throw new HttpError(409, 'SUPERSEDED', '连接已变更，请重试')
+    }
+    return result
+  })
+
   async function verify(req: FlowxRequest, probe: boolean) {
     const app = resolveApp(req)
+    if (probe && app.connector.local) return verifyLocal(app, false)
     const method = app.connector.token
     if (!method) throw new HttpError(409, 'NO_TOKEN_METHOD', '该应用不支持令牌绑定')
     const saved = probe ? store.read(app.owner) : undefined
@@ -340,6 +408,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   ctx.server.route('POST', '/api/apps/:id/connect', async req => {
     const app = resolveApp(req)
+    if (app.connector.local) return verifyLocal(app, true)
     const { id, oauth } = app.connector
     if (!app.credentials || !oauth) throw new HttpError(409, 'NOT_CONFIGURED', '当前 Apps 插件未提供此应用的授权，请联系发布方')
     const uri = callbackUri(app)
@@ -389,7 +458,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   })
 
   // Explicit publicOrigin deployments and connectors without a dedicated
-  // callback port receive the redirect on the authenticated UI's origin.
+  // callback port receive the redirect on the UI's origin.
   ctx.server.route('GET', '/api/apps/:id/callback', req => {
     const app = apps.get(req.params.id)
     const pending = app?.pending
@@ -403,7 +472,10 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     const app = resolveApp(req)
     finish(app)
     app.verifying = app.refreshing = undefined
-    replace(app)
+    if (app.connector.local) {
+      app.localEpoch = Symbol()
+      store.setLocal(app.owner, false)
+    } else replace(app)
     app.probeFailed = false
     return { ok: true }
   })

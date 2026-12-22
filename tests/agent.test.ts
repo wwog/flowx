@@ -41,18 +41,17 @@ async function until(host: TestHost, id: string, predicate: (snapshot: any) => b
 
 const prompt = { provider: 'codex', model: 'test', effort: 'high', text: 'approve' }
 
-test('Agent routes require authentication, isolate approvals and resume a persistent Codex thread', async t => {
+test('Agent routes check the write header, isolate approvals and restore history into an ephemeral Codex thread', async t => {
   const config = options()
   let host = await startExampleHost(config)
   t.after(() => host.host.stop())
-  assert.equal((await host.url('/api/agent', { auth: false })).status, 401)
-  assert.equal((await host.url('/api/agent/events', { auth: false })).status, 401)
   assert.equal((await host.url('/api/agent/turns', { method: 'POST', body: {} })).status, 403)
   assert.equal((await api(host, '/projects', { cwd: '../' })).status, 400)
   const project = (await json(host)).projects[0].id
   assert.deepEqual((await json(host)).commands.map((c: { name: string }) => c.name), ['/创建插件'])
   assert.deepEqual((await json(host, '/models/codex'))[0].efforts, ['high'])
   const stream = await api(host, '/events')
+  assert.equal(stream.status, 200)
   const reader = stream.body!.getReader()
   const { chat } = await json(host, '/turns', { ...prompt, project })
   const path = '/chats/' + chat
@@ -408,7 +407,7 @@ test('Agent workflow nodes associate tasks across runs, resume local chats and r
   const first = await run('fix')
   assert.equal(first.text, 'new fix')
   assert.equal(first.reused, false)
-  assert.ok(existsSync(join(h.dataDir, 'codex', 'remote-thread')))
+  assert.equal(existsSync(join(h.dataDir, 'codex')), false)
   const snapshot = await json(h, '/chats/' + first.chat)
   assert.equal(snapshot.turns[0].taskKey, 'tapd:42:bug:9:fix')
   assert.equal(snapshot.turns[0].id, first.turn)
@@ -471,10 +470,34 @@ test('Agent task reuse fails when busy, cancellation interrupts the matching wor
   await workflows.cancel(runId)
   await workflows.waitForIdle()
   assert.equal((await workflows.get(runId))!.status, 'cancelled')
-  assert.equal(agents.sessions(query)[0]!.running, false)
+  assert.deepEqual(agents.sessions(query), []) // A cancelled first turn has no restorable context.
   const { turns } = await json(h, '/chats/' + entry.chat)
   assert.equal(turns.length, 1)
   assert.equal(turns[0].status, 'interrupted')
+})
+
+test('Agent bounds restored history to recent completed turns in the selected chat', () => {
+  const dir = makeTempDir('agent-history-')
+  const store = agentStore(dir, dir)
+  const project = store.projects()[0].id
+  function add(id: string, n: number, text: string, reply: string) {
+    const entry = { id, project, provider: 'test', owner: 'plugin', title: id, mode: 'ask', updated: n }
+    const turn = { id: id + n, chat: id }
+    store.start(entry, { ...turn, items: [], status: 'running' }, { text, images: ['private'] })
+    store.save({ ...turn, status: 'completed', items: [{ id: 'm', type: 'message', text: reply }] })
+  }
+  for (let n = 1; n <= 33; n++) add('a', n, 'q' + n, 'answer' + n)
+  add('b', 34, 'separate chat', 'other')
+  const messages = store.messages('a')
+  assert.equal(messages.length, 64)
+  assert.deepEqual(messages[0], { role: 'user', text: 'q2' })
+  assert.deepEqual(messages.at(-1), { role: 'assistant', text: 'answer33' })
+  add('a', 35, 'x' + '🎉'.repeat(40000), 'latest')
+  const clipped = store.messages('a')
+  assert.equal(clipped.length, 2)
+  assert.equal(clipped[0].text.length + clipped[1].text.length, 64000)
+  assert.doesNotMatch(clipped[0].text, /[\uD800-\uDFFF]/u)
+  assert.equal(clipped[1].text, 'latest')
 })
 
 test('Codex isolates independent data directories and never resumes legacy shared thread IDs', async t => {
@@ -485,21 +508,132 @@ test('Codex isolates independent data directories and never resumes legacy share
   const store = agentStore(h.dataDir, h.dir)
   store.start({ id: 'legacy', project, provider: 'codex', owner: 'flowx-agent-codex', title: 'old', mode: 'ask', updated: 1 },
     { id: 'old-turn', chat: 'legacy', items: [], status: 'running' }, { text: 'old', images: [] })
-  store.save({ id: 'old-turn', chat: 'legacy', items: [], status: 'completed' })
+  store.save({ id: 'old-turn', chat: 'legacy', items: [
+    { id: 'a', type: 'activity', text: 'tool', detail: 'private' },
+    { id: 'm', type: 'message', text: 'old answer' },
+  ], status: 'completed' })
   store.session('legacy', 'remote-thread')
-  assert.equal((await json(h)).chats[0].resumable, false)
-  await assert.rejects(h.host.ctx.agents.call({ ...prompt, project, chat: 'legacy', strategy: 'resume' },
-    { runId: 'legacy', callIndex: 1 }, new AbortController().signal), /独立/)
-  await json(h, '/turns', { ...prompt, text: 'next', project, chat: 'legacy' })
-  const snapshot = await until(h, 'legacy', s => s.turns[1]?.status === 'completed')
-  assert.equal(snapshot.turns[0].input.text, 'old')
-  assert.equal(snapshot.turns[1].items.at(-1).text, 'new next')
   assert.equal((await json(h)).chats[0].resumable, true)
-  assert.ok(existsSync(join(h.dataDir, 'codex', 'remote-thread')))
+  const first = await h.host.ctx.agents.call({ ...prompt, text: 'continue', project, chat: 'legacy', strategy: 'resume' },
+    { runId: 'legacy', callIndex: 1 }, new AbortController().signal)
+  assert.equal(first.text, 'continued continue')
+  await json(h, '/turns', { ...prompt, text: 'show-history', project, chat: 'legacy',
+    session: 'external', history: [{ role: 'user', text: 'injected' }] })
+  const snapshot = await until(h, 'legacy', s => s.turns[2]?.status === 'completed')
+  assert.equal(snapshot.turns[0].input.text, 'old')
+  assert.deepEqual(JSON.parse(snapshot.turns[2].items.at(-1).text), [
+    ['user', 'old'], ['assistant', 'old answer'], ['user', 'continue'], ['assistant', 'continued continue'],
+  ])
+  assert.equal((await json(h)).chats[0].resumable, true)
+  assert.equal(existsSync(join(h.dataDir, 'codex')), false)
   const other = await startExampleHost(config)
   t.after(() => other.host.stop())
   await json(other, '/models/codex')
-  assert.equal(existsSync(join(other.dataDir, 'codex', 'remote-thread')), false)
+  assert.equal(existsSync(join(other.dataDir, 'codex')), false)
   assert.deepEqual((await json(other)).chats, [])
   assert.equal((await api(other, '/chats/legacy')).status, 404)
+})
+
+test('local Codex app checks access, never stores credentials and keeps Agent nodes available after disconnect', async t => {
+  const config = options()
+  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-apps', 'flowx-node-agent']
+  const workflowDir = makeTempDir('codex-app-')
+  writeSteps(workflowDir, 'chat', ['agent.call', { ...prompt, project: '{{input.project}}', text: 'work' }])
+  const start = (dataDir?: string) => startExampleHost({ ...config, enabledPlugins, workflowDir, dataDir })
+  let h = await start()
+  t.after(() => h.host.stop())
+  const project = (await json(h)).projects[0].id
+  const post = (action: string) => h.url('/api/apps/codex/' + action, { method: 'POST', headers: { 'x-flowx-apps': '1' } })
+  const state = async () => (await (await h.url('/api/apps')).json())[0]
+  async function run() {
+    const { workflows } = h.host.ctx
+    const { runId } = await workflows.start('chat', { project })
+    await workflows.waitForIdle()
+    return (await workflows.get(runId))!
+  }
+  assert.equal((await state()).name, 'ChatGPT-Codex')
+  assert.equal((await state()).method, 'local')
+  assert.equal((await state()).status, 'disconnected')
+  assert.equal((await h.url('/api/apps/codex/connect', { method: 'POST' })).status, 403)
+  assert.deepEqual(await (await post('connect')).json(), { ok: true })
+  assert.equal((await state()).status, 'connected')
+  assert.doesNotMatch(JSON.stringify(await state()), /private@example|accessToken|CODEX_HOME/)
+  assert.equal(await h.host.ctx.apps.connection('codex'), undefined)
+  assert.equal(existsSync(join(h.dataDir, 'apps.key')), false)
+  assert.equal((await json(h)).chats.length, 0)
+  assert.equal((await run()).status, 'completed')
+  assert.equal((await post('disconnect')).status, 200)
+  await h.host.stop()
+  h = await start(h.dataDir)
+  assert.equal((await state()).status, 'disconnected')
+  assert.equal((await api(h, '/models/codex')).status, 503)
+  assert.ok(h.host.ctx.nodes.get('agent.call'))
+  assert.match((await run()).error!.message, /已断开/)
+  assert.equal((await post('connect')).status, 200)
+  assert.equal((await post('probe')).status, 200)
+  const binary = config.plugins['flowx-agent-codex'].binary
+  writeFileSync(binary + '.empty', '')
+  assert.equal((await post('probe')).status, 503)
+  assert.equal((await state()).status, 'unverified')
+  assert.match((await run()).error!.message, /没有可用模型/)
+  writeFileSync(binary + '.offline', '')
+  assert.match(await (await post('connect')).text(), /尚未登录/)
+  assert.match((await run()).error!.message, /尚未登录/)
+  assert.ok(h.host.ctx.nodes.get('agent.call'))
+})
+
+test('Codex details are opt-in, handle missing quota data and never return raw account or credit identifiers', async t => {
+  const config = options()
+  config.enabledPlugins.push('flowx-apps')
+  const h = await startExampleHost(config)
+  t.after(() => h.host.stop())
+  const binary = config.plugins['flowx-agent-codex'].binary
+  const call = (action = 'details') => h.url('/api/apps/codex/' + action, { method: 'POST', headers: { 'x-flowx-apps': '1' } })
+  assert.equal((await call()).status, 409)
+  assert.equal((await call('connect')).status, 200)
+  assert.equal((await h.url('/api/apps/codex/details', { method: 'POST' })).status, 403)
+  const list = await (await h.url('/api/apps')).json()
+  assert.equal(list[0].view, 'codex')
+  assert.doesNotMatch(JSON.stringify(list), /private@example|codex\.mjs|prolite/)
+  const result = await call()
+  assert.equal(result.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await result.json(), {
+    version: '0.179.0', location: binary, login: 'ChatGPT', email: 'private@example.org', workspace: 'Test team',
+    plan: 'prolite', windows: [{ minutes: 300, used: 12, resetAt: 1800000000000 }, { minutes: 10080, used: 0 }],
+    balance: '0', resets: 0, daily: { date: '2026-12-22', tokens: 12345 },
+  })
+  writeFileSync(binary + '.no-limits', '')
+  const partial = await (await call()).json()
+  assert.equal(partial.plan, 'prolite')
+  assert.deepEqual(partial.windows, [])
+  assert.equal(partial.daily.tokens, 12345)
+  assert.doesNotMatch(JSON.stringify(partial), /exclude-me/)
+  writeFileSync(binary + '.key', '')
+  assert.deepEqual(await (await call()).json(), {
+    version: '0.179.0', location: binary, login: 'API Key', windows: [],
+  })
+  assert.deepEqual((await json(h)).chats, [])
+  assert.equal((await call('disconnect')).status, 200)
+  assert.equal((await call()).status, 409)
+})
+
+test('Codex refuses non-ephemeral threads and cannot silently drop local context', async t => {
+  const config = options()
+  config.enabledPlugins.push('flowx-apps')
+  const h = await startExampleHost(config)
+  t.after(() => h.host.stop())
+  const project = (await json(h)).projects[0].id
+  const { chat } = await json(h, '/turns', { ...prompt, project, text: 'first' })
+  await until(h, chat, s => s.turns[0].status === 'completed')
+  assert.equal((await (await h.url('/api/apps')).json())[0].status, 'connected')
+  assert.equal(agentStore(h.dataDir, h.dir).chat(chat)?.session, null)
+  for (const [model, pattern] of [['persistent', /临时会话/], ['no-history', /恢复/]] as const) {
+    await json(h, '/turns', { ...prompt, model, chat, project, text: 'omit' })
+    const snapshot = await until(h, chat, s => s.turns.at(-1).status === 'failed')
+    assert.match(snapshot.turns.at(-1).error, pattern)
+    assert.deepEqual(snapshot.turns.at(-1).items, [])
+  }
+  await json(h, '/turns', { ...prompt, chat, project, text: 'show-history' })
+  const { turns } = await until(h, chat, s => s.turns[3]?.status === 'completed')
+  assert.deepEqual(JSON.parse(turns[3].items[0].text), [['user', 'first'], ['assistant', 'new first']])
 })

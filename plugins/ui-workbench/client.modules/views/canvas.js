@@ -31,7 +31,7 @@ export function renderCanvasArea(state) {
         { class: 'fx-empty-canvas' },
         h('div', { class: 'fx-empty-icon' }, icon('graph', 30)),
         h('div', { class: 'fx-empty-title', text: '还没有工作流' }),
-        h('div', { class: 'fx-empty-text', text: '点击左侧「添加工作流」创建一个画布工作流。' }),
+        h('div', { class: 'fx-empty-text', text: '点击左侧「添加工作流」新建画布，或点「导入」打开工作流文件。' }),
       ),
     )
   } else {

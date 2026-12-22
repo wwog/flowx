@@ -56,6 +56,7 @@ export function toggleWorkflowMenu(app, button) {
   const menu = h('div', { class: 'fx-workflow-menu', role: 'group', 'aria-label': '工作流操作' },
     action('copy-workflow-id', 'copy', '复制工作流 ID'),
     action('clone-workflow', 'clone', '克隆工作流'),
+    action('export-workflow', 'download', '导出工作流'),
     action('delete-workflow', 'trash', '删除工作流'))
   button.setAttribute('aria-expanded', 'true')
   button.after(menu)
@@ -89,11 +90,16 @@ export function renderWorkflowTree(app) {
     return h('div', { class: 'fx-workflow-item' }, row, more)
   })
   const scroll = tree.scrollTop
+  const disabled = state.loading || state.busy !== null
   tree.replaceChildren(
-    h('button', {
-      class: 'fx-workflow-new', 'data-action': 'new-workflow',
-      disabled: state.loading || state.busy !== null,
-    }, icon('plus', 16), state.busy === 'create' ? '正在添加…' : '添加工作流'),
+    h('div', { class: 'fx-workflow-actions' },
+      h('button', {
+        class: 'fx-workflow-new', 'data-action': 'new-workflow', disabled,
+      }, icon('plus'), state.busy === 'create' ? '正在添加…' : '添加工作流'),
+      h('button', {
+        class: 'fx-workflow-new', 'data-action': 'import-workflow', disabled,
+        'aria-label': '导入工作流', title: '从 .flowx.json 文件导入工作流',
+      }, icon('upload'), state.busy === 'import' ? '导入中…' : '导入')),
     ...rows)
   tree.scrollTop = scroll
 }

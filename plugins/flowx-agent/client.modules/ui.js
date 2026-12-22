@@ -1,4 +1,20 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { dropdown } from '@flowx/client-modules/dropdown'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+
+export function Dropdown({ label, options, value, onChange }) {
+  const host = useRef(null)
+  useLayoutEffect(() => {
+    const control = dropdown({ label, className: '' })
+    host.current.append(control)
+    return () => control.remove()
+  }, [label])
+  useLayoutEffect(() => {
+    const control = host.current.firstChild
+    control.setOptions(options, value)
+    control.onchange = () => onChange(control.value)
+  })
+  return h('div', { ref: host })
+}
 
 export async function api(path = '', data) {
   const response = await fetch('/api/agent' + path, data === undefined ? { cache: 'no-store' } : {
@@ -12,6 +28,11 @@ export async function api(path = '', data) {
 const paths = {
   reset: 'M3 4v6h6M3.8 9A9 9 0 1 1 4 16',
   right: 'm9 5 7 7-7 7', left: 'm15 5-7 7 7 7',
+  down: 'm5 9 7 7 7-7', bottom: 'M12 4v16m-7-7 7 7 7-7',
+  terminal: 'M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm1 5 3 3-3 3m6 0h4',
+  book: 'M12 21c-3-2-6-2-9-2V5h3m6 16c3-2 6-2 9-2V5c-4 0-7 1-9 3v13Zm0-1c-1-2-3-4-6-4V2c3 1 5 3 6 6',
+  web: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-18 0h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z',
+  tool: 'm14 6 3 3 4-4a6 6 0 0 1-7 8l-7 7a2 2 0 0 1-3-3l7-7a6 6 0 0 1 8-7Z',
   shield: 'M12 2c3 2 5 3 9 4v6c0 4-4 8-9 10-5-2-9-6-9-10V6c4-1 6-2 9-4Zm0 6v5m0 3v.1',
   agent: 'M6.7 6.3a5.2 5.2 0 0 1 8.6-3.1 5 5 0 0 1 6 5.8 5.4 5.4 0 0 1-1.9 9.3 5.2 5.2 0 0 1-8.6 2.8 5.2 5.2 0 0 1-6.6-5.9 5.4 5.4 0 0 1 2.5-8.9ZM7.7 9l1.7 3-1.7 3m5.6 0h4',
   folder: 'M3 18V5a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm0-8h18',
@@ -38,13 +59,14 @@ export function button(title, onClick, content, props = {}) {
   return h('button', { type: 'button', title, 'aria-label': title, onClick, ...props }, ...(Array.isArray(content) ? content : [content ?? title]))
 }
 
-export function Menu({ title, trigger, children, className = '', closeOnSelect = true }) {
+export function Menu({ title, trigger, children, className = '', closeOnSelect = true, disabled }) {
   const [open, toggle] = useState(false)
   const ref = useRef(null)
   useEffect(() => {
     if (!open) return
     const close = e => {
       if (e.key === 'Escape' || (e.type === 'pointerdown' && !ref.current?.contains(e.target))) toggle(false)
+      if (e.key === 'Escape' && ref.current?.contains(document.activeElement)) ref.current.firstChild.focus()
     }
     document.addEventListener('pointerdown', close)
     document.addEventListener('keydown', close)
@@ -54,13 +76,13 @@ export function Menu({ title, trigger, children, className = '', closeOnSelect =
     }
   }, [open])
   return h('div', { className: 'ag-menu ' + className, ref },
-    button(title, () => toggle(!open), trigger, { 'aria-expanded': open }),
+    button(title, () => toggle(!open), trigger, { 'aria-expanded': open, disabled }),
     open && h('div', { className: 'ag-popup', onClick: e => { if (closeOnSelect && e.target.closest('button')) toggle(false) } }, children))
 }
 
-export function Copy({ text }) {
+export function Copy({ text, label = '复制' }) {
   const [ok, set] = useState(false)
-  return button(ok ? '已复制' : '复制', async () => {
+  return button(ok ? '已复制' : label, async () => {
     try { await window.navigator.clipboard.writeText(text); set(true) }
     catch { window.prompt('复制内容', text) }
   }, icon(ok ? 'check' : 'copy', 15), { onBlur: () => set(false) })

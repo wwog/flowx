@@ -1,3 +1,4 @@
+import { dropdown } from '@flowx/client-modules/dropdown'
 import { formatSmartValue } from '../model/values.js'
 import { h } from '../ui/dom.js'
 import { choiceField, changed, variableButton } from './picker.js'
@@ -76,9 +77,11 @@ export function fieldElement(node, key, property, required, value, state) {
     field.append(h('button', { type: 'button', class: 'fx-mini', text: '改用固定值', onclick: () =>
       replace(property.default ?? property.enum?.[0] ?? (type === 'boolean' ? false : undefined)) }))
   } else if (Array.isArray(property.enum)) {
-    control = h('select', { ...attrs, class: 'fx-input', 'data-config-kind': 'enum' },
-      required ? null : h('option', { value: '', text: '（未设置）' }),
-      property.enum.map(option => h('option', { value: String(option), selected: value === option }, property.enumLabels?.[option] ?? String(option))))
+    const options = property.enum.map(option => [option, property.enumLabels?.[option] ?? String(option)])
+    if (!required) options.unshift(['', '（未设置）'])
+    control = dropdown({ label: property.title || key, options, value })
+    control.dataset.configKey = key
+    control.dataset.configKind = 'enum'
   } else if (type === 'boolean') {
     control = h('input', { ...attrs, type: 'checkbox', checked: value === true, 'data-config-kind': 'boolean' })
     field.append(h('label', { class: 'fx-check' }, control, h('span', { text: value === true ? '是' : '否', 'data-check-label': '' })))

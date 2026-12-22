@@ -1,0 +1,5 @@
+{
+  "name": "flowx-city-weather",
+  "version": "0.1.0",
+  "client": "./client.js"
+}

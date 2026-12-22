@@ -136,9 +136,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       }
     }
 
-    // Webhooks are called by external systems that do not hold the flowx
-    // token, so the route itself is public; the optional secret (above) is
-    // the endpoint's own authentication.
+    // Webhooks check their own optional secret independently of other plugins.
     ctx.server.route('POST', path, handler, { public: true })
 
     triggers?.register({

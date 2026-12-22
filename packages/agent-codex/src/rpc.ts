@@ -1,8 +1,8 @@
 /// <reference lib="es2024.promise" />
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { existsSync, mkdirSync, realpathSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
+import { delimiter, isAbsolute, resolve } from 'node:path'
 
 export type Payload = Record<string, any>
 export interface Event {
@@ -12,30 +12,33 @@ export interface Event {
 }
 
 function executable(configured?: string) {
-  if (configured) return configured
+  const name = configured || 'codex'
+  if (isAbsolute(name) || name.includes('/')) return resolve(name)
+  for (const dir of process.env.PATH?.split(delimiter) ?? []) {
+    const file = resolve(dir, process.platform === 'win32' && !name.endsWith('.exe') ? name + '.exe' : name)
+    try {
+      accessSync(file, constants.X_OK)
+      if (statSync(file).isFile()) return file
+    } catch { /* Try the next PATH entry. */ }
+  }
   const bundled = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
-  if (process.platform === 'darwin' && existsSync(bundled) &&
-      !process.env.PATH?.split(delimiter).some(dir => existsSync(join(dir, 'codex')))) return bundled
-  return 'codex'
+  if (!configured && process.platform === 'darwin' && existsSync(bundled)) return bundled
+  return name
 }
 
-export function connect(dataDir: string, binary?: string) {
-  const home = join(realpathSync(dataDir), 'codex')
-  mkdirSync(home, { recursive: true, mode: 0o700 })
-  if (realpathSync(home) !== home) throw new Error('Flowx 的 Codex 目录不能指向其他目录')
+export function connect(binary?: string) {
   const env = { ...process.env }
-  for (const key of Object.keys(env)) if (key.startsWith('FLOWX_') || key.startsWith('CODEX_')) delete env[key]
-  env.CODEX_HOME = home
-  env.CODEX_SQLITE_HOME = home
-  const args = ['app-server', '--stdio', '-c', 'sqlite_home=' + JSON.stringify(home)]
-  const child = spawn(executable(binary), args, { env, stdio: ['pipe', 'pipe', 'ignore'] })
+  for (const key of Object.keys(env)) if (key.startsWith('FLOWX_')) delete env[key]
+  delete env.CODEX_THREAD_ID
+  const file = executable(binary)
+  const child = spawn(file, ['app-server', '--stdio'], { env, stdio: ['pipe', 'pipe', 'ignore'] })
   const pending = new Map<number, { resolve(value: Payload): void; reject(error: Error): void }>()
   let sequence = 0
   let failure: Error | undefined
   let listener: ((event: Event) => void) | undefined
   const ended = Promise.withResolvers<Error>()
 
-  function close(error = new Error('Codex app-server 已断开，请检查 CLI 和登录状态')) {
+  function close(error = new Error('Codex 已断开，请在 Apps 中重新检测 ChatGPT-Codex')) {
     if (failure) return
     failure = error
     ended.resolve(error)
@@ -48,7 +51,7 @@ export function connect(dataDir: string, binary?: string) {
       child.once('exit', () => clearTimeout(timer))
     }
   }
-  child.once('error', () => close(new Error('无法启动 Codex，请安装 CLI 或配置 flowx-agent-codex.binary')))
+  child.once('error', () => close(new Error('无法启动本机 Codex，请检查安装后在 Apps 中重新连接 ChatGPT-Codex')))
   child.once('close', () => close())
   child.stdin.on('error', () => close())
   child.stdout.on('error', () => close())
@@ -94,11 +97,12 @@ export function connect(dataDir: string, binary?: string) {
   const ready = call('initialize', {
     clientInfo: { name: 'flowx', version: '0.1.0' }, capabilities: { experimentalApi: true },
   }).then(result => {
-    if (result.codexHome != null && result.codexHome !== home) throw new Error('Codex 未使用 Flowx 独立目录')
     write({ method: 'initialized' })
+    const version = /\/(\d+\.\d+\.\d+[\w.+-]*)\b/.exec(result.userAgent)?.[1]
+    return { version, location: isAbsolute(file) ? file : undefined }
   })
   return {
-    home, ready, call, close, write, unsupported, ended: ended.promise,
+    ready, call, close, write, unsupported, ended: ended.promise,
     listen(fn: (event: Event) => void) { listener = fn },
   }
 }

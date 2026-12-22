@@ -2,7 +2,8 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api, button, icon, Menu } from './ui.js'
 import { Sidebar, Dialog } from './projects.js'
-import { Messages, Request } from './messages.js'
+import { Messages } from './messages.js'
+import { Request } from './request.js'
 import { Composer } from './composer.js'
 
 const empty = { projects: [], providers: [], chats: [], sources: [] }
@@ -146,7 +147,7 @@ export function Agent({ sidebar, shell, state, css }) {
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…'),
       chat && button('新建聊天', newChat, icon('new'))),
-    chat ? h(Messages, { key: 'history-' + chat.id, turns }) :
+    chat ? h(Messages, { key: 'history-' + chat.id, turns, pending: !!pending }) :
       h('div', { className: 'ag-empty' }, icon('agent', 51),
         project ? h('h1', null, '你想让我们在 ',
           h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },
@@ -154,6 +155,7 @@ export function Agent({ sidebar, shell, state, css }) {
             button('添加项目', () => open({ type: 'add' }))), ' 中构建什么？')
         : data !== empty && button('添加项目', newChat, undefined, { className: 'ag-primary' })),
     (error || modelError) && h('div', { className: 'ag-error', role: 'alert' }, error || modelError,
+      !error && shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps')),
       error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', () => setRetry(retry + 1))),
     data !== empty && !provider && h('div', { className: 'ag-error' }, '未找到可用的 Agent，请启用对应插件并重启 host。'),
     pending && h(Request, { key: pending.id, request: pending, chat: chat.id, fail }),

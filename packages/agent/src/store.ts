@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { basename, isAbsolute } from 'node:path'
 import { realpathSync, statSync } from 'node:fs'
+import { toUSVString } from 'node:util'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
 import type { AppProject } from '@flowx/projects'
-import type { Item, SessionQuery, WorkflowOrigin } from './provider.ts'
+import type { HistoryMessage, Item, SessionQuery, WorkflowOrigin } from './provider.ts'
 
 export interface Project {
   id: string
@@ -20,6 +21,7 @@ export interface Chat {
   owner: string
   title: string
   session?: string
+  completed?: number
   model?: string
   effort?: string
   mode: string
@@ -70,6 +72,7 @@ export function agentStore(dataDir: string, configDir: string) {
     return row.id as string
   }
   if (!db.prepare('SELECT 1 FROM agent_projects LIMIT 1').get()) add(configDir)
+  const completed = `EXISTS (SELECT 1 FROM agent_turns WHERE chat=agent_chats.id AND status='completed') AS completed`
   return {
     add,
     hide(id: string) {
@@ -82,30 +85,31 @@ export function agentStore(dataDir: string, configDir: string) {
       return db.prepare('SELECT id,cwd,name,bindings FROM agent_projects WHERE hidden=0 ORDER BY rowid').all()
         .map(row => ({ ...row, bindings: JSON.parse(String(row.bindings)) }) as Project)
     },
-    chats(archived = false, canResume?: (provider: string, owner: string, session: string) => boolean) {
-      return db.prepare(`SELECT id,project,provider,title,model,effort,mode,updated,owner,session FROM agent_chats
+    chats(archived = false, canResume?: (chat: Chat) => boolean) {
+      return db.prepare(`SELECT id,project,provider,title,model,effort,mode,updated,owner,session,${completed} FROM agent_chats
         WHERE archived=? AND project IN (SELECT id FROM agent_projects WHERE hidden=0) ORDER BY updated DESC`).all(Number(archived))
-        .map(({ owner, session, ...row }) => ({
-          ...row, id: String(row.id), resumable: !!session && !!canResume?.(String(row.provider), String(owner), String(session)),
-        }))
+        .map(row => {
+          const { owner, session, completed, ...summary } = row
+          return { ...summary, id: String(row.id), resumable: !!canResume?.(row as unknown as Chat) }
+        })
     },
     restore(id: string) {
       return db.prepare('UPDATE agent_chats SET archived=0 WHERE id=? AND archived=1').run(id).changes
     },
     chat(id: string) {
-      return db.prepare('SELECT * FROM agent_chats WHERE id=? AND archived=0').get(id) as unknown as Chat | undefined
+      return db.prepare(`SELECT *,${completed} FROM agent_chats WHERE id=? AND archived=0`).get(id) as unknown as Chat | undefined
     },
     edit(id: string, title: string, archive: boolean) {
       db.prepare('UPDATE agent_chats SET title=?, archived=? WHERE id=?').run(title, Number(archive), id)
     },
-    sessions(query: SessionQuery, owner: string) {
+    sessions(query: SessionQuery, owner: string, messages: boolean) {
       // Order by the last association, independent of later manual messages and wall-clock ties.
       return db.prepare(`SELECT c.id AS chat,c.title,c.updated FROM agent_workflow_turns w
         JOIN agent_turns t ON t.id=w.turn JOIN agent_chats c ON c.id=t.chat
         WHERE w.task_key=? AND c.project=? AND c.provider=? AND c.owner=? AND c.archived=0
-          AND (c.session IS NOT NULL OR t.status='running')
+          AND (t.status='running' OR CASE WHEN ? THEN t.status='completed' ELSE c.session IS NOT NULL END)
         GROUP BY c.id ORDER BY MAX(w.rowid) DESC LIMIT 50`)
-        .all(query.taskKey, query.project, query.provider, owner) as unknown as { chat: string; title: string; updated: number }[]
+        .all(query.taskKey, query.project, query.provider, owner, Number(messages)) as unknown as { chat: string; title: string; updated: number }[]
     },
     start(chat: Chat, turn: Turn, input: { text: string; images: string[] }, origin?: WorkflowOrigin) {
       withTransaction(db, () => {
@@ -128,6 +132,26 @@ export function agentStore(dataDir: string, configDir: string) {
     save(turn: Turn) {
       db.prepare("UPDATE agent_turns SET status=?,items=?,error=? WHERE id=? AND status='running'")
         .run(turn.status, JSON.stringify(turn.items), turn.error ?? null, turn.id)
+    },
+    messages(id: string): HistoryMessage[] {
+      // Only read conversational text. Tool details, binary attachments and approvals stay local.
+      const rows = db.prepare(`SELECT json_extract(input,'$.text') AS prompt,
+          (SELECT group_concat(json_extract(value,'$.text'), char(10) ORDER BY key)
+           FROM json_each(t.items) WHERE json_extract(value,'$.type')='message') AS reply
+        FROM agent_turns t WHERE chat=? AND status='completed' ORDER BY rowid DESC LIMIT 32`)
+      const messages: HistoryMessage[] = []
+      let remaining = 64000
+      for (const row of rows.iterate(id)) {
+        const user = String(row.prompt)
+        const reply = String(row.reply ?? '')
+        if (messages.length && user.length + reply.length > remaining) break
+        const size = Math.min(user.length, Math.max(remaining - reply.length, remaining / 2))
+        if (reply) messages.push({ role: 'assistant', text: toUSVString(reply.slice(0, remaining - size)) })
+        messages.push({ role: 'user', text: toUSVString(user.slice(0, size)) })
+        remaining -= user.length + reply.length
+        if (remaining <= 0) break
+      }
+      return messages.reverse()
     },
     history(id: string) {
       return db.prepare(`SELECT t.*, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey

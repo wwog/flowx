@@ -79,6 +79,8 @@ const ACTION_ICONS = {
   more: 'M5 12h.5M12 12h.5M19 12h.5',
   copy: 'M9 9h12v12H9zM15 6V3H3v12h3',
   clone: 'M9 9h12v12H9zM15 6V3H3v12h3M12 15h6m-3-3v6',
+  upload: 'M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
   edit: 'M4 16 16.5 3.5a2.8 2.8 0 0 1 4 4L8 20l-5 1ZM14.5 5.5l4 4',
   minus: 'M5 12h14',

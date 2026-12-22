@@ -1,10 +1,74 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { startExampleHost } from './host-helpers.ts'
-import { makeTempDir, writeConfirmation } from './helpers.ts'
+import { makeTempDir, writeConfirmation, writeLoopWorkflow } from './helpers.ts'
+
+test('workflow files round-trip the current title and graph without reusing identity or enabling timers', async (t) => {
+  const workflowDir = makeTempDir('workflow-transfer-')
+  writeLoopWorkflow(workflowDir)
+  const first = await startExampleHost({ workflowDir })
+  const { definitions } = first.host.ctx
+  const path = '/api/workflows/loop-test/export'
+  const upload = '/api/workflows/import'
+  let importedId: string
+  try {
+    const { nodes, edges } = definitions.load(definitions.get('loop-test')!).graph
+    const graph = {
+      nodes: [{ id: 'manual', type: 'trigger.schedule', config: { cron: '0 8 * * *' } }, ...nodes.slice(1)],
+      edges,
+    }
+    const source = definitions.saveGraph({ id: 'loop-test', description: '循环与分支', ...graph })
+    definitions.setDisplayTitle(source.id, '每日循环')
+    assert.equal((await first.url('/api/workflows/missing/export')).status, 404)
+    const response = await first.url(path)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('content-disposition'), 'attachment; filename="loop-test.flowx.json"')
+    const expected = { id: source.id, title: '每日循环', description: source.description, graph }
+    const spec = await response.json()
+    assert.deepEqual(spec, expected)
+    const transfer = async (title: string) => {
+      const result = await first.url(upload, { method: 'POST', body: spec })
+      assert.equal(result.status, 200, await result.clone().text())
+      const { workflow } = await result.json() as { workflow: typeof expected & { triggersEnabled: boolean } }
+      assert.match(workflow.id, /^workflow-/)
+      assert.equal(workflow.title, title)
+      assert.equal(workflow.triggersEnabled, false)
+      assert.deepEqual(workflow.graph, graph)
+      const file = join(workflowDir, workflow.id + '.flowx.json')
+      assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...expected, id: workflow.id, title })
+      return workflow.id
+    }
+    importedId = await transfer('每日循环（导入）')
+    assert.notEqual(await transfer('每日循环（导入 2）'), importedId)
+    assert.equal(definitions.get(source.id)!.revision, source.revision)
+    assert.equal(definitions.triggersEnabled(source.id), true)
+    assert.deepEqual(await first.host.ctx.workflows.list({ definitionId: importedId }), [])
+    const files = readdirSync(workflowDir)
+    for (const body of [null, {}, { ...expected, triggersEnabled: true },
+      { ...expected, graph: { nodes, edges: [...edges, { id: 'extra', from: 'repeat', fromPort: 'body', to: 'check' }] } },
+    ]) {
+      const result = await first.url(upload, { method: 'POST', body })
+      assert.equal(result.status, 400)
+      assert.equal((await result.json() as { error: { code: string } }).error.code, 'INVALID_GRAPH')
+    }
+    assert.deepEqual(readdirSync(workflowDir), files)
+    assert.equal(definitions.list().length, 3)
+  } finally {
+    await first.host.stop()
+  }
+  const restarted = await startExampleHost({ workflowDir, dataDir: first.dataDir })
+  t.after(() => restarted.host.stop())
+  assert.equal(restarted.host.ctx.definitions.triggersEnabled(importedId), false)
+  const draft = { id: 'draft', title: '未完成', graph: { nodes: [{ id: 'loop1', type: 'flow.loop' }], edges: [] } }
+  const result = await restarted.url(upload, { method: 'POST', body: draft })
+  const { workflow } = await result.json() as { workflow: typeof draft }
+  assert.notEqual(workflow.id, draft.id)
+  assert.deepEqual(await (await restarted.url(`/api/workflows/${workflow.id}/export`)).json(), { ...draft, id: workflow.id })
+  await assert.rejects(restarted.host.ctx.workflows.start(workflow.id), { code: 'INVALID_GRAPH' })
+})
 
 test('cloning uses the current title and a new ID, deleting preserves the revision of a waiting run', async (t) => {
   const workflowDir = makeTempDir('workflow-management-')
@@ -53,7 +117,6 @@ test('cloning uses the current title and a new ID, deleting preserves the revisi
     assert.equal(definitions.get('approval')!.revision, revision)
 
     definitions.setTriggersEnabled('approval', false)
-    assert.equal((await first.url(path, { method: 'DELETE', auth: false })).status, 401)
     const remove = await first.url(path, { method: 'DELETE' })
     assert.equal(remove.status, 200)
     assert.equal(existsSync(file), false)
@@ -164,9 +227,7 @@ test('workflow API: graph list/create/save, node palette metadata, manual run an
   const weather = workflowsBody.workflows.find((item) => item.id === 'chengdu-weather')!
   assert.ok(weather.graph)
   const weatherTypes = weather.graph.nodes.map((node) => node.type).sort()
-  assert.deepEqual(weatherTypes, weatherTypes.includes('delay')
-    ? ['bash', 'delay', 'trigger.schedule']
-    : ['bash', 'trigger.schedule'])
+  assert.deepEqual(weatherTypes, ['bash', 'delay', 'trigger.schedule'])
   assert.deepEqual(weather.triggers, [{ type: 'schedule', id: 'schedule', config: { cron: '*/30 * * * *', timezone: 'Asia/Shanghai' } }])
   assert.deepEqual(workflowsBody.workflows.map((item) => item.id), ['chengdu-weather'])
   assert.ok(workflowsBody.workflows.every((item) => item.graph.nodes.length > 0))

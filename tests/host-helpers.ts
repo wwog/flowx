@@ -41,14 +41,12 @@ export interface TestHost {
   dir: string
   dataDir: string
   base: string
-  token: string
   url(
     path: string,
     init?: {
       method?: string
       body?: unknown
       headers?: Record<string, string>
-      auth?: boolean
     },
   ): Promise<Response>
 }
@@ -85,16 +83,13 @@ export async function startExampleHost(options: ExampleHostOptions = {}): Promis
   const server = host.server
   if (!server) throw new Error('test host was started without a server')
   const base = server.address()!.url
-  const token = server.accessToken
   return {
     host,
     dir,
     dataDir,
     base,
-    token,
     url(path, init = {}) {
       const headers: Record<string, string> = { ...(init.headers ?? {}) }
-      if (init.auth !== false) headers.authorization = `Bearer ${token}`
       if (init.body !== undefined) headers['content-type'] = 'application/json'
       return fetch(`${base}${path}`, {
         method: init.method ?? 'GET',

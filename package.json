@@ -15,6 +15,7 @@
     "test": "node --test --test-concurrency=1 tests/*.test.ts"
   },
   "devDependencies": {
+    "@flowx/client-modules": "workspace:*",
     "@flowx/kernel": "workspace:*",
     "@flowx/sdk": "workspace:*",
     "@types/jsdom": "^30.0.0",

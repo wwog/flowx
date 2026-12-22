@@ -47,7 +47,6 @@ test('Apps restricts paginated Jira browsing to the bound site and selected proj
     }
     return Response.json({ issues: [issue], nextPageToken: 'page+two' })
   })
-  assert.equal((await h.url('/api/apps/jira/projects', { ...post, auth: false })).status, 401)
   assert.equal((await h.url('/api/apps/jira/projects', { method: 'POST' })).status, 403)
   assert.equal((await call('projects', { site: 'https://other.example.org' })).status, 400)
   assert.equal((await call('issues', { ...selected, project: 'APP" OR 1=1' })).status, 400)

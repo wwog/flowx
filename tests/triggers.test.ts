@@ -51,8 +51,7 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
       body: JSON.stringify(body),
     })
 
-  // The webhook is reachable without the flowx access token, but requires
-  // its own secret.  A wrong / missing secret is rejected.
+  // Webhooks still require their own configured secret.
   assert.equal((await post('/hooks/confirm-start', {})).status, 401)
   assert.equal((await post('/hooks/confirm-start', {}, 'wrong-secret')).status, 401)
   const denied = await post('/hooks/confirm-start', {})
@@ -130,9 +129,18 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
     hasSecret: true,
   })
 
-  // The rest of the API still requires the normal flowx token: the public
-  // webhook route option must not make private routes public.
-  assert.equal((await fetch(`${th.base}/api/definitions`)).status, 401)
+  // A plugin can restrict ordinary routes without changing webhook validation.
+  const guard = th.host.ctx.plugin({
+    name: 'test-access-check',
+    inject: ['server'],
+    apply(ctx) {
+      ctx.server.addAccessCheck(request => request.headers['x-test'] === 'allow')
+    },
+  })
+  assert.equal((await th.url('/api/definitions')).status, 401)
+  assert.equal((await th.url('/api/definitions', { headers: { 'x-test': 'allow' } })).status, 200)
+  assert.equal((await post('/hooks/confirm-start', {}, secret)).status, 409)
+  guard.dispose()
   assert.equal((await th.url('/api/definitions')).status, 200)
 })
 

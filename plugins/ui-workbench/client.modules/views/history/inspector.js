@@ -1,3 +1,4 @@
+import { dropdown } from '@flowx/client-modules/dropdown'
 import { nodeDisplayTitle } from '../../model/graph.js'
 import {
   historyGraphNodes,
@@ -127,24 +128,15 @@ function renderHistoryNodeInspector(state, node) {
         ? hist.steps[hist.currentStepIndex]
         : info.visibleSteps.at(-1)
     if (info.visibleSteps.length > 1) {
-      children.push(
-        h(
-          'div',
-          { class: 'fx-field' },
-          h('div', { class: 'fx-field-label' }, h('span', { text: '执行记录' })),
-          h(
-            'select',
-            { class: 'fx-input', 'data-history-occurrence': '' },
-            info.visibleSteps.map((step, index) =>
-              h(
-                'option',
-                { value: String(step.index), selected: step.index === current?.index },
-                `第 ${index + 1} 次 · call #${step.callIndex} · ${STATUS_LABELS[step.status] || step.status}`,
-              ),
-            ),
-          ),
-        ),
-      )
+      const occurrence = dropdown({
+        label: '执行记录', value: current?.index,
+        options: info.visibleSteps.map((step, index) => [
+          step.index, `第 ${index + 1} 次 · call #${step.callIndex} · ${STATUS_LABELS[step.status] || step.status}`,
+        ]),
+      })
+      occurrence.dataset.historyOccurrence = ''
+      children.push(h('div', { class: 'fx-field' },
+        h('div', { class: 'fx-field-label', text: '执行记录' }), occurrence))
     }
     children.push(
       ...renderHistoryStepDetailSections(state, current, hist.steps[current.index - 1] || null, nodes),

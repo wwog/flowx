@@ -40,7 +40,6 @@ function dispatch(tools: AgentTool[], method: string, params: Record<string, unk
 }
 
 // Stateless Streamable HTTP. Each turn gets its own listener and credential.
-// The provider receives no flowx host token or general API access.
 export async function withRuntimeMcp(tools: AgentTool[], signal: AbortSignal, run: (server: RuntimeMcp) => Promise<void>) {
   signal.throwIfAborted()
   const authorization = 'Bearer ' + randomBytes(32).toString('hex')

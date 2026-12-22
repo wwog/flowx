@@ -1,3 +1,4 @@
+import { dropdown } from '@flowx/client-modules/dropdown'
 import { intervals, parseSchedule, scheduleCron, weekdays } from '../model/schedule.js'
 import { h } from '../ui/dom.js'
 
@@ -13,9 +14,10 @@ function field(label, control) {
 }
 
 function select(label, choices, current, change) {
-  return field(label, h('select', {
-    class: 'fx-input', 'aria-label': label, onChange: event => change(event.target.value),
-  }, Array.from(choices, ([value, text]) => h('option', { value, text, selected: value === current, disabled: !value }))))
+  return field(label, dropdown({
+    label, value: current, onChange: change,
+    options: Array.from(choices, ([value, text]) => [value, text, !value]),
+  }))
 }
 
 function weekPicker(schedule, save) {

@@ -189,6 +189,9 @@ importers:
         specifier: ^11.1.0
         version: 11.1.0
     devDependencies:
+      '@flowx/client-modules':
+        specifier: workspace:*
+        version: link:packages/client-modules
       '@flowx/kernel':
         specifier: workspace:*
         version: link:packages/kernel
@@ -240,6 +243,9 @@ importers:
       '@flowx/agent':
         specifier: workspace:*
         version: link:../agent
+      '@flowx/apps':
+        specifier: workspace:*
+        version: link:../apps
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -294,15 +300,6 @@ importers:
       '@flowx/sqlite':
         specifier: workspace:*
         version: link:../sqlite
-
-  packages/auth:
-    dependencies:
-      '@flowx/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@flowx/server':
-        specifier: workspace:*
-        version: link:../server
 
   packages/blobs:
     dependencies:
@@ -561,12 +558,6 @@ importers:
       '@flowx/apps':
         specifier: workspace:*
         version: link:../../packages/apps
-
-  plugins/flowx-auth:
-    dependencies:
-      '@flowx/auth':
-        specifier: workspace:*
-        version: link:../../packages/auth
 
   plugins/flowx-blobs:
     dependencies:

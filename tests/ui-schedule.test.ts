@@ -55,15 +55,23 @@ test('schedule tabs share the cron field, preserve custom rules and autosave onl
   const find = (selector: string) => document.querySelector<HTMLInputElement>(selector)!
   const change = (label: string, value: string) => {
     const control = find(`[aria-label="${label}"]`)
+    if (control.getAttribute('role') === 'combobox') {
+      control.click()
+      const list = document.getElementById(control.getAttribute('aria-controls')!)!
+      const row = Array.from(list.children).find(item => item.textContent === value)
+      assert.ok(row instanceof window.HTMLElement)
+      row.click()
+      return
+    }
     control.value = value
     control.dispatchEvent(new window.Event('change', { bubbles: true }))
   }
   open()
   assert.equal(find('[role=tab][aria-selected=true]').textContent, '面板选择')
   assert.equal(find('[aria-label="执行间隔"]').value, '0 * * * *')
-  change('执行间隔', '*/15 * * * *')
+  change('执行间隔', intervals.get('*/15 * * * *'))
   assert.equal(config.cron, '*/15 * * * *')
-  change('触发频率', 'weekly')
+  change('触发频率', '每周')
   change('执行时间', '08:05')
   find('[aria-label="周一"]').click()
   assert.equal(config.cron, '5 8 * * 1')
@@ -89,8 +97,15 @@ test('schedule tabs share the cron field, preserve custom rules and autosave onl
   change('Cron 表达式', '30 17 * * 1-5')
   panel!.click()
   assert.equal(find('[aria-label="触发频率"]').value, 'weekdays')
-  change('触发频率', 'monthly')
-  change('执行日', 'L')
+  const frequency = find('[aria-label="触发频率"]')
+  const press = (key: string) => frequency.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }))
+  press('Enter')
+  press('End')
+  assert.equal(config.cron, '30 17 * * 1-5')
+  press('Enter')
+  assert.equal(frequency.textContent, '每月')
+  assert.equal(frequency.getAttribute('aria-expanded'), 'false')
+  change('执行日', '最后一天')
   await workflow.edit?.saving
   assert.deepEqual(config, { cron: '30 17 L * *', timezone: 'Asia/Shanghai', input: { keep: true } })
   assert.equal(saves.at(-1), config.cron)

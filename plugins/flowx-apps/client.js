@@ -127,6 +127,7 @@ function page(ctx, { sidebar, closeSidebar }) {
   }
 
   function authorize(app) {
+    if (app.method === 'local') return change(app, 'connect')
     if (app.oauth && !app.token) return change(app, 'connect')
     if (app.token) showDialog(app, 'bind')
   }
@@ -141,18 +142,19 @@ function page(ctx, { sidebar, closeSidebar }) {
     const close = () => dialog.close()
     dialog.replaceChildren(title, form)
     if (mode === 'disconnect') {
-      form.append(el('p', '', '这会删除本机保存的连接。若要撤销授权，请前往应用的账户设置。'))
+      form.append(el('p', '', app.method === 'local' ? '断开后 Flowx 将停止发起新调用，本机应用的登录状态保持不变。'
+        : '这会删除本机保存的连接。若要撤销授权，请前往应用的账户设置。'))
       actions.append(button('取消', '', close), button('确认断开', 'fx-btn-danger', () => change(app, 'disconnect')))
     } else if (mode === 'manage') {
-      form.append(el('p', '', app.label || '请重新验证连接。'))
-      if (app.method === 'token' && app.token) {
+      form.append(el('p', '', app.method === 'local' ? app.description : app.label || '请重新验证连接。'))
+      if (app.method === 'local' || (app.method === 'token' && app.token)) {
         form.append(button('重新检测', 'fx-apps-wide', () => change(app, 'probe')))
       }
       actions.append(button('断开连接', 'fx-btn-danger', () => showDialog(app, 'disconnect')),
         button('关闭', '', close))
       if (app.oauth || app.token) {
         actions.append(button(app.token ? '重新绑定' : '重新授权', 'fx-apps-connect fx-btn-primary', () => authorize(app)))
-      } else form.append(el('p', '', '当前 Apps 插件暂不支持重新授权，请联系发布方。'))
+      } else if (app.method !== 'local') form.append(el('p', '', '当前 Apps 插件暂不支持重新授权，请联系发布方。'))
     } else {
       actions.append(button('取消', '', close))
       if (app.token) {
@@ -202,6 +204,17 @@ function page(ctx, { sidebar, closeSidebar }) {
 
   // Counts describe the whole catalog. Search narrows the current view.
   let filter = 'all'
+  function select(key) {
+    filter = key
+    if (!busy) notice('')
+    input.value = ''
+    render()
+    closeSidebar()
+    root.scrollTop = 0
+  }
+  function hasLocalView(app) {
+    return app.method === 'local' && app.status === 'connected' && app.view && ctx.get('apps.view.' + app.view)
+  }
   const paths = {
     all: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
     connected: 'M9 15l6-6m-5 0 4-4a4 4 0 1 1 6 6l-4 4m-2 0-4 4a4 4 0 1 1-6-6l4-4',
@@ -220,22 +233,16 @@ function page(ctx, { sidebar, closeSidebar }) {
         (filter.startsWith('category:') && !categories.has(filter.slice(9)))) filter = 'all'
     const spaces = new Map()
     for (const app of apps) {
+      if (hasLocalView(app)) spaces.set('local:' + app.id, { app })
       if (app.status !== 'connected' || !app.view || !ctx.get('apps.view.' + app.view)) continue
       for (const space of app.workspaces ?? []) {
         spaces.set('workspace:' + JSON.stringify([app.id, space.site]), { app, space })
       }
     }
-    if (filter.startsWith('workspace:') && !spaces.has(filter)) filter = 'all'
+    if ((filter.startsWith('workspace:') || filter.startsWith('local:')) && !spaces.has(filter)) filter = 'all'
     function option(key, label, count, path = paths[key]) {
       const row = el('button', 'fx-side-row fx-apps-filter')
-      row.onclick = () => {
-        filter = key
-        if (!busy) notice('')
-        input.value = ''
-        render()
-        closeSidebar()
-        root.scrollTop = 0
-      }
+      row.onclick = () => select(key)
       row.dataset.filter = key
       const glyph = icon({ path })
       glyph.setAttribute('width', '17')
@@ -267,7 +274,7 @@ function page(ctx, { sidebar, closeSidebar }) {
       sidebar.append(option('category:' + name, name, count, paths.category))
       for (const [key, { app, space }] of spaces) {
         if (app.category !== name) continue
-        const label = app.name + ' - ' + [space.name, space.account].filter(Boolean).join(' · ')
+        const label = space ? app.name + ' - ' + [space.name, space.account].filter(Boolean).join(' · ') : app.name
         sidebar.append(option(key, label, undefined, paths.category))
       }
     }
@@ -285,7 +292,8 @@ function page(ctx, { sidebar, closeSidebar }) {
     view = undefined
     for (const item of [title, intro, search, list]) item.hidden = !!entry
     if (entry) {
-      view = ctx.get('apps.view.' + entry.app.view)({ ...entry, el, button, icon, post, authorize: app => change(app, 'connect') })
+      view = ctx.get('apps.view.' + entry.app.view)({ ...entry, el, button, icon, post,
+        manage: () => showDialog(entry.app, 'manage'), authorize: app => change(app, 'connect') })
       inner.append(view.node)
     } else renderList()
   }
@@ -308,12 +316,18 @@ function page(ctx, { sidebar, closeSidebar }) {
       info.append(el('strong', '', app.name), el('p', '', app.description))
       const status = {
         connected: app.label ? '已连接 · ' + app.label : '已连接', expired: '授权已过期，请重新授权',
-        unverified: '上次检测失败，请重新检测或绑定', error: '无法读取或刷新凭据，请重新绑定',
+        unverified: app.method === 'local' ? '无法访问本机应用，请重新检测' : '上次检测失败，请重新检测或绑定', error: '无法读取或刷新凭据，请重新绑定',
       }[app.status]
       if (status) info.append(el('div', 'fx-apps-state ' + app.status, status))
       const fresh = app.status === 'disconnected'
       row.append(icon(app.icon), info)
-      if (fresh && !app.oauth && !app.token) {
+      if (hasLocalView(app)) {
+        const details = button('详情', '', () => select('local:' + app.id))
+        details.setAttribute('aria-label', '查看 ' + app.name + ' 详情')
+        details.disabled = busy
+        row.append(details)
+      }
+      if (fresh && !app.oauth && !app.token && app.method !== 'local') {
         row.append(el('span', 'fx-apps-state', '暂不可用'))
       } else {
         const action = button(fresh ? '＋ 连接' : '管理', fresh ? 'fx-apps-connect fx-btn-primary' : '',
@@ -384,11 +398,11 @@ function page(ctx, { sidebar, closeSidebar }) {
     const controls = dialog.querySelectorAll('input, button')
     controls.forEach(control => { control.disabled = true })
     feedback.textContent = {
-      connect: '正在打开授权页面…', bind: '正在验证…', probe: '正在检测…', disconnect: '正在断开…',
+      connect: app.method === 'local' ? '正在检测本机应用…' : '正在打开授权页面…', bind: '正在验证…', probe: '正在检测…', disconnect: '正在断开…',
     }[action]
     let popup
     try {
-      if (action === 'connect') {
+      if (action === 'connect' && app.method !== 'local') {
         // Open synchronously while the click still carries user activation.
         popup = window.open('about:blank', '_blank', 'popup,width=560,height=720')
         if (popup) {
@@ -399,7 +413,7 @@ function page(ctx, { sidebar, closeSidebar }) {
       const { ok, result } = await post(app, action, data)
       if (disposed) return
       if (!ok) {
-        if (action === 'probe') await load()
+        if (action === 'probe' || app.method === 'local') await load()
         if (feedback === message) message.classList.add('error')
         feedback.textContent = result.error?.message || '操作失败，请重试。'
         return
@@ -408,14 +422,14 @@ function page(ctx, { sidebar, closeSidebar }) {
         dialog.replaceChildren()
         dialog.close()
       }
-      if (action === 'connect') {
+      if (action === 'connect' && app.method !== 'local') {
         if (!popup) return window.location.assign(result.url)
         feedback = message
         popup.location.replace(result.url)
         await waitForAuthorization(app, result.ticket)
         return
       }
-      notice(app.name + { bind: ' 已连接。', probe: ' 连接正常。', disconnect: ' 已断开。' }[action])
+      notice(app.name + { connect: ' 已连接。', bind: ' 已连接。', probe: ' 连接正常。', disconnect: ' 已断开。' }[action])
       await load()
     } catch {
       if (feedback === message) message.classList.add('error')

@@ -1,20 +1,17 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline'
 import assert from 'node:assert/strict'
-import { existsSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 
-const home = process.env.CODEX_HOME
-assert.match(home, /[/\\]codex$/)
-assert.equal(process.env.CODEX_SQLITE_HOME, home)
+const option = name => existsSync(process.argv[1] + '.' + name)
 assert.equal(process.env.CODEX_THREAD_ID, undefined)
-assert.deepEqual(process.argv.slice(2), ['app-server', '--stdio', '-c', 'sqlite_home=' + JSON.stringify(home)])
+assert.deepEqual(process.argv.slice(2), ['app-server', '--stdio'])
 const write = data => console.log(JSON.stringify(data))
 const session = { threadId: 'remote-thread', turnId: 'remote-turn' }
 const send = (method, params, id) => write({ id, method, params: { ...session, ...params } })
 const complete = status => send('turn/completed', { turn: { status, id: session.turnId } })
 let initialized = false
-let resumed = false
+let history = []
 let config
 async function queryTools(mcp) {
   assert.match(mcp.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
@@ -50,7 +47,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const reply = result => write({ id, result })
   if (method === 'initialize') {
     assert.equal(p.capabilities.experimentalApi, true)
-    reply({ userAgent: 'fixture', codexHome: home })
+    reply({ userAgent: 'Codex Desktop/0.179.0 (test)', codexHome: process.env.CODEX_HOME })
     continue
   }
   if (method === 'initialized') {
@@ -58,27 +55,55 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue
   }
   assert.ok(initialized)
-  if (method === 'account/read') reply({ account: { type: 'chatgpt' } })
-  if (method === 'model/list') reply({ data: [{ model: 'test', displayName: 'Test', isDefault: true,
+  if (method === 'account/read') reply({ requiresOpenaiAuth: true, userId: 'exclude-me',
+    account: option('offline') ? null : option('key') ? { type: 'apiKey' } :
+      { type: 'chatgpt', email: 'private@example.org', planType: 'prolite', workspaceName: 'Test team' } })
+  if (method === 'account/rateLimits/read') {
+    assert.equal(p.excludeResetCreditDetails, true)
+    assert.ok(!option('key'))
+    if (option('no-limits')) write({ id, error: { message: 'exclude-me' } })
+    else reply({
+      accountId: 'exclude-me', rateLimits: { primary: { usedPercent: 99 } },
+      rateLimitsByLimitId: { codex: {
+        primary: { windowDurationMins: 300, usedPercent: 12, resetsAt: 1800000000 },
+        secondary: { windowDurationMins: 10080, usedPercent: 0, resetsAt: null },
+        credits: { balance: '0', unlimited: false },
+      } },
+      rateLimitResetCredits: { availableCount: 0, credits: [{ id: 'exclude-me' }] },
+    })
+  }
+  if (method === 'account/usage/read') {
+    assert.ok(!option('key'))
+    reply({ dailyUsageBuckets: [{ startDate: '2026-12-22', tokens: 12345 }, { startDate: '2026-12-20', tokens: 33 }] })
+  }
+  if (method === 'model/list') reply({ data: option('empty') ? [] : [{ model: 'test', displayName: 'Test', isDefault: true,
     serviceTiers: [{ id: 'priority' }], supportedReasoningEfforts: [{ reasoningEffort: 'high' }], defaultReasoningEffort: 'high' }] })
-  if (method === 'thread/start' || method === 'thread/resume') {
-    resumed = method === 'thread/resume'
+  if (method?.startsWith('thread/')) assert.ok(['thread/start', 'thread/inject_items'].includes(method))
+  if (method === 'thread/start') {
+    assert.equal(p.ephemeral, true)
+    assert.equal(p.threadId, undefined)
     assert.equal(p.dynamicTools, undefined)
     assert.equal('serviceTier' in p, false)
     config = p
-    const marker = join(home, session.threadId)
-    if (resumed) {
-      assert.equal(p.threadId, session.threadId)
-      assert.ok(existsSync(marker))
-    } else {
-      writeFileSync(marker, '')
-    }
     const full = p.sandbox === 'danger-full-access'
     assert.equal(p.approvalPolicy, full ? 'never' : 'on-request')
     const type = full ? 'dangerFullAccess' : p.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite'
-    reply({ thread: { id: session.threadId }, cwd: p.cwd, model: p.model, approvalPolicy: p.approvalPolicy,
+    reply({ thread: { id: session.threadId, ephemeral: p.model !== 'persistent', path: null }, cwd: p.cwd, model: p.model, approvalPolicy: p.approvalPolicy,
       approvalsReviewer: p.approvalsReviewer,
       sandbox: { type: p.model === 'bad' ? 'dangerFullAccess' : p.model === 'restricted' ? 'workspaceWrite' : type } })
+  }
+  if (method === 'thread/inject_items') {
+    assert.equal(p.threadId, session.threadId)
+    assert.ok(p.items.length)
+    for (const item of p.items) {
+      assert.equal(item.type, 'message')
+      assert.ok(['user', 'assistant'].includes(item.role))
+      assert.equal(item.content.length, 1)
+      assert.equal(item.content[0].type, item.role === 'user' ? 'input_text' : 'output_text')
+    }
+    history = p.items.map(item => [item.role, item.content[0].text])
+    if (config.model === 'no-history') write({ id, error: { message: 'unsupported' } })
+    else reply({})
   }
   if (method === 'turn/start') {
     assert.equal(p.threadId, session.threadId)
@@ -90,7 +115,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     send('item/agentMessage/delta', { itemId: 'a', delta: 'hello' })
     reply({ turn: { id: session.turnId } })
     send('item/agentMessage/delta', { itemId: 'a', delta: ' world' })
-    if (text === 'query tools') {
+    if (text === 'show-history') {
+      send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(history) } })
+      complete('completed')
+    } else if (text === 'query tools') {
       await queryTools(config.config['mcp_servers.flowx_runtime'])
       send('item/completed', { item: { id: 'query', type: 'mcpToolCall', server: 'flowx_runtime', tool: 'flowx_workflows' } })
       complete('completed')
@@ -103,7 +131,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (text === 'wait') {
       send('item/started', { item: { id: 'cmd', type: 'commandExecution', command: 'echo' } })
     } else {
-      send('item/completed', { item: { type: 'agentMessage', id: 'a', text: (resumed ? 'continued ' : 'new ') + text } })
+      send('item/completed', { item: { type: 'agentMessage', id: 'a', text: (history.length ? 'continued ' : 'new ') + text } })
       complete('completed')
     }
   }

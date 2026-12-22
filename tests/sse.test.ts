@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { makeTempDir, writeSteps } from './helpers.ts'
 import { startExampleHost } from './host-helpers.ts'
 
-test('GET /api/events streams hello + run-event SSE notifications and requires the token', async (t) => {
+test('GET /api/events streams hello + run-event SSE notifications directly', async (t) => {
   const workflowDir = makeTempDir('sse-')
   writeSteps(workflowDir, 'sse-test', ['delay', { durationMs: 1 }])
   const th = await startExampleHost({ workflowDir })
@@ -11,12 +11,9 @@ test('GET /api/events streams hello + run-event SSE notifications and requires t
     await th.host.stop()
   })
 
-  assert.equal((await fetch(`${th.base}/api/events`)).status, 401)
-
   const controller = new AbortController()
   t.after(() => controller.abort())
   const response = await fetch(`${th.base}/api/events`, {
-    headers: { authorization: `Bearer ${th.token}` },
     signal: controller.signal,
   })
   assert.equal(response.status, 200)

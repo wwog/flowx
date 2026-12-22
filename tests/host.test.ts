@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { loadHostConfig, startHost } from '../packages/host/src/index.ts'
 import { makeTempDir, writeConfirmation } from './helpers.ts'
 
-test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and client bundles', async (t) => {
+test('host: direct browser URL, HTTP API, wait/resume, HTML shell and client bundles', async (t) => {
   const repo = process.cwd()
   const rootConfig = loadHostConfig(join(repo, 'flowx.config.json'))
   assert.equal(rootConfig.workflowsDir, join(repo, 'examples/basic/workflows'))
@@ -49,17 +49,14 @@ test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and
   const server = host.server
   assert.ok(server)
   const base = server.address()?.url ?? ''
-  const token = server.accessToken
   assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
-  assert.match(host.url ?? '', /flowx_token=/)
+  assert.equal(host.url, base)
+  assert.equal(server.url(), base)
 
   const api = async (path: string, init: { method?: string; body?: unknown } = {}) => {
     const response = await fetch(`${base}${path}`, {
       method: init.method ?? 'GET',
-      headers: {
-        authorization: `Bearer ${token}`,
-        ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
-      },
+      headers: init.body === undefined ? {} : { 'content-type': 'application/json' },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
     })
     const text = await response.text()
@@ -73,7 +70,6 @@ test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and
   }
 
   assert.equal((await fetch(`${base}/healthz`)).status, 200)
-  assert.equal((await fetch(`${base}/api/definitions`)).status, 401)
 
   const definitions = await api('/api/definitions')
   assert.equal(definitions.status, 200)
@@ -82,38 +78,24 @@ test('host: config resolution, token gate, HTTP API, wait/resume, HTML shell and
     ['chengdu-weather', 'confirmation'],
   )
 
-  const html = await fetch(`${base}/`, { headers: { authorization: `Bearer ${token}` } })
+  const html = await fetch(host.url, { redirect: 'manual' })
   assert.equal(html.status, 200)
+  assert.equal(html.headers.has('set-cookie'), false)
+  assert.equal(html.headers.has('location'), false)
   const htmlText = await html.text()
   assert.match(htmlText, /id="flowx-root"/)
   assert.match(htmlText, /__FLOWX_BOOT__/)
   assert.match(htmlText, /\/flowx\/client\/ui-shell\.js/)
   assert.match(htmlText, /\/flowx\/client\/ui-workbench\.js/)
 
-  const kernelResponse = await fetch(`${base}/flowx/client-kernel.js`, {
-    headers: { authorization: `Bearer ${token}` },
-  })
+  const kernelResponse = await fetch(`${base}/flowx/client-kernel.js`)
   assert.equal(kernelResponse.status, 200)
   assert.match(kernelResponse.headers.get('content-type') ?? '', /javascript/)
   assert.match(await kernelResponse.text(), /export async function boot/)
 
-  const workbenchResponse = await fetch(`${base}/flowx/client/ui-workbench.js`, {
-    headers: { authorization: `Bearer ${token}` },
-  })
+  const workbenchResponse = await fetch(`${base}/flowx/client/ui-workbench.js`)
   assert.equal(workbenchResponse.status, 200)
   assert.match(await workbenchResponse.text(), /slots\.register/)
-
-  // A launch URL converts the token to an HttpOnly cookie and redirects.
-  const launched = await fetch(`${base}/?flowx_token=${encodeURIComponent(token)}`, {
-    redirect: 'manual',
-  })
-  assert.equal(launched.status, 303)
-  const cookie = (launched.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
-  assert.match(cookie, /^flowx_token=/)
-  const cookieResponse = await fetch(`${base}/api/definitions`, {
-    headers: { cookie },
-  })
-  assert.equal(cookieResponse.status, 200)
 
   const missing = await api('/api/runs', {
     method: 'POST',
