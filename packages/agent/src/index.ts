@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@flowx/kernel'
-import type { AppsService } from '@flowx/apps'
+import { projectSources, type ProjectService } from '@flowx/projects'
 import { HttpError, openSse, type FlowxRequest, type SseStream } from '@flowx/server'
 import { agentStore, directory, type Chat, type Turn } from './store.ts'
 import { commands, expandCommand, runtimeTools } from './context.ts'
 import { withRuntimeMcp } from './mcp.ts'
-import type { AgentProvider, Answer, Approval, Prompt, TurnSink } from './provider.ts'
+import type { AgentProvider, AgentsService, Answer, Approval, Prompt, SessionQuery, TurnSink, WorkflowOrigin } from './provider.ts'
 export type * from './provider.ts'
 
 export const inject = ['server']
@@ -40,9 +40,8 @@ export function apply(ctx: Context, raw: unknown) {
   const streams = new Set<SseStream>()
   const active = new Map<string, Active>()
   const verifying = new Map<string, symbol>()
-  const apps = () => ctx.get<AppsService>('apps')
-  function source() {
-    const service = apps()
+  function source(id: string) {
+    const service = ctx.get<ProjectService>('projects:' + id)
     if (!service) throw new HttpError(409, 'NO_APPS', '请启用 Apps 插件')
     return service
   }
@@ -70,7 +69,41 @@ export function apply(ctx: Context, raw: unknown) {
   function requests(job?: Active) {
     return job ? Array.from(job.pending.values(), p => p.request) : []
   }
-  ctx.provide('agents', {
+  function sessions(query: SessionQuery) {
+    project(query.project)
+    const { owner } = provider(query.provider)
+    return store.sessions(query, owner).map(item => ({ ...item, running: active.has(item.chat) }))
+  }
+  ctx.provide<AgentsService>('agents', {
+    sessions,
+    async call(input, origin, signal) {
+      signal.throwIfAborted()
+      let id = input.chat
+      if (input.strategy === 'resume') {
+        if (!id) invalid('指定续聊需要 Flowx 会话 ID')
+      } else {
+        if (id) invalid('指定会话时请选择 resume')
+        if (input.strategy === 'reuse') {
+          if (!input.taskKey) invalid('按任务复用需要任务键')
+          id = sessions({ project: input.project, provider: input.provider, taskKey: input.taskKey })[0]?.chat
+        }
+      }
+      // Lookup and reservation are synchronous on this single host.
+      const { turn, controller, done } = start({ ...input, chat: id }, {
+        runId: origin.runId, callIndex: origin.callIndex, taskKey: input.taskKey,
+      })
+      const stop = () => controller.abort()
+      signal.addEventListener('abort', stop, { once: true })
+      try {
+        await done
+        signal.throwIfAborted()
+        if (turn.status !== 'completed') throw new Error(turn.error || 'Agent 轮次已中断')
+        const text = turn.items.findLast(item => item.type === 'message')?.text ?? ''
+        return { chat: turn.chat, turn: turn.id, text, reused: !!id }
+      } finally {
+        signal.removeEventListener('abort', stop)
+      }
+    },
     register(value: AgentProvider) {
       const caller = ctx.kernel.currentFiber
       if (caller?.state !== 'applying' || !/^[a-z][a-z0-9_-]*$/.test(value.id) ||
@@ -106,9 +139,12 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('GET', '/api/agent', () => ({
     commands,
     providers: Array.from(providers.values(), ({ provider: { id, name, modes } }) => ({ id, name, modes })),
-    sources: apps()?.projectSources() ?? [],
+    sources: projectSources(ctx),
     projects: store.projects(),
-    chats: store.chats().map(row => {
+    chats: store.chats(false, (id, owner, session) => {
+      const current = providers.get(id)
+      return current?.owner === owner && current.provider.canResume?.(session) !== false
+    }).map(row => {
       const job = active.get(String(row.id))
       return { ...row, running: !!job, waiting: !!job?.pending.size }
     }),
@@ -127,7 +163,7 @@ export function apply(ctx: Context, raw: unknown) {
       throw new HttpError(503, 'AGENT_UNAVAILABLE', e instanceof Error ? e.message : '连接失败')
     }
   })
-  ctx.server.route('GET', '/api/agent/sources/:app', req => source().projects(req.params.app))
+  ctx.server.route('GET', '/api/agent/sources/:app', req => source(req.params.app).projects())
   ctx.server.route('POST', '/api/agent/projects', req => {
     const id = store.add(string(body(req).cwd, 4096))
     send('refresh')
@@ -151,7 +187,7 @@ export function apply(ctx: Context, raw: unknown) {
     const attempt = Symbol()
     verifying.set(name, attempt)
     try {
-      const binding = data.key === null ? null : await source().project(app,
+      const binding = data.key === null ? null : await source(app).project(
         data.site ? string(data.site, 8192) : '', string(data.key))
       if (verifying.get(name) !== attempt) throw new HttpError(409, 'SUPERSEDED', '项目绑定已变更')
       const value = project(id)
@@ -169,7 +205,7 @@ export function apply(ctx: Context, raw: unknown) {
     const app = string(data.app)
     const bindings = project(req.params.id).bindings
     if (!Object.hasOwn(bindings, app)) invalid('请先绑定项目')
-    return source().issue(app, bindings[app], string(data.id))
+    return source(app).issue( bindings[app], string(data.id))
   })
   ctx.server.route('GET', '/api/agent/chats/:id', req => {
     const { id } = chat(req.params.id)
@@ -212,10 +248,11 @@ export function apply(ctx: Context, raw: unknown) {
     return { ok: true }
   })
 
-  function run(entry: Chat, input: Prompt, agent: AgentProvider, bindings: string) {
+  function run(entry: Chat, input: Prompt, agent: AgentProvider, bindings: string, origin?: WorkflowOrigin) {
+    const done = Promise.withResolvers<void>()
     const turn: Turn = { id: randomUUID(), chat: entry.id, status: 'running', items: [] }
     const controller = new AbortController()
-    store.start(entry, turn, { text: input.text, images: input.images })
+    store.start(entry, turn, { text: input.text, images: input.images }, origin)
     let timer: NodeJS.Timeout | undefined
     function flush() {
       clearTimeout(timer)
@@ -232,6 +269,7 @@ export function apply(ctx: Context, raw: unknown) {
         for (const q of job.pending.values()) q.reply({ accept: false, answers: {} })
         active.delete(entry.id)
         flush()
+        done.resolve()
         send('refresh')
       },
     }
@@ -272,6 +310,7 @@ export function apply(ctx: Context, raw: unknown) {
       },
     }
     const execute = async () => {
+      controller.signal.throwIfAborted()
       const prompt = { ...input, text: bindings + expandCommand(input.text) }
       const tools = agent.supportsMcp ? runtimeTools(ctx, () => turn.status === 'running' && !controller.signal.aborted) : []
       if (!tools.length) return agent.run(prompt, sink)
@@ -279,11 +318,10 @@ export function apply(ctx: Context, raw: unknown) {
     }
     void Promise.resolve().then(execute)
       .then(() => job.finish(), e => job.finish(e?.message || 'Agent 连接异常'))
-    return { chat: entry.id, turn: turn.id }
+    return { turn, controller, done: done.promise }
   }
 
-  ctx.server.route('POST', '/api/agent/turns', req => {
-    const data = body(req)
+  function start(data: Record<string, unknown>, origin?: WorkflowOrigin) {
     const existing = data.chat ? chat(string(data.chat)) : undefined
     if (existing) idle(existing.id)
     const value = project(string(data.project))
@@ -291,12 +329,17 @@ export function apply(ctx: Context, raw: unknown) {
     if (existing && (existing.project !== value.id || existing.provider !== agent.id || existing.owner !== owner)) {
       invalid('不能跨项目或插件续聊')
     }
+    if (origin && existing && (!existing.session || agent.canResume?.(existing.session) === false)) {
+      invalid('此会话没有可复用的独立 Agent 上下文，请新建会话')
+    }
     const text = string(data.text, 200000)
     const images = data.images ?? []
     if (!Array.isArray(images) || images.length > 6 || images.some(s =>
       typeof s !== 'string' || !/^data:image\/(png|jpeg|webp|gif);base64,[a-zA-Z0-9+/]+=*$/.test(s))) invalid('图片格式不正确或超过 6 张')
     const mode = data.mode ? string(data.mode) : agent.modes[0].id
-    if (!agent.modes.some(m => m.id === mode)) invalid('无效的权限模式')
+    const permission = agent.modes.find(m => m.id === mode)
+    if (!permission) invalid('无效的权限模式')
+    if (origin && permission.confirmation) invalid('此权限模式需要在 Agent 页面手动确认')
     const entry: Chat = {
       id: existing?.id ?? randomUUID(), project: value.id, provider: agent.id, owner,
       title: existing?.title ?? text.split('\n')[0].slice(0, 64), updated: Date.now(), mode,
@@ -308,6 +351,11 @@ export function apply(ctx: Context, raw: unknown) {
     return run(entry, {
       session: existing?.session ?? undefined, cwd: value.cwd, text, images,
       mode, model: entry.model, effort: entry.effort,
-    }, agent, context)
+    }, agent, context, origin)
+  }
+
+  ctx.server.route('POST', '/api/agent/turns', req => {
+    const { turn } = start(body(req))
+    return { chat: turn.chat, turn: turn.id }
   })
 }

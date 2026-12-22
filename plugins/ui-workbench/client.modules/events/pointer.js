@@ -42,7 +42,7 @@ export function onDoubleClick(app, event) {
 
 export function onPointerDown(app, event) {
   const { state } = app
-  if (!app.rootEl) return
+  if (!app.rootEl || event.button !== 0 || event.ctrlKey) return
   if (app.connectState || (!state.history.open && !state.draft)) return
   const target = event.target
   if (!(target instanceof Element)) return

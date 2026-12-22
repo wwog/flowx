@@ -12,8 +12,8 @@
         "description": "按 cron 自动启动；手动执行会跳过此节点",
         "id": "schedule",
         "position": {
-          "x": 80,
-          "y": 240
+          "x": 70,
+          "y": 238
         },
         "title": "定时触发",
         "type": "trigger.schedule"
@@ -46,6 +46,22 @@
         },
         "title": "Bash 命令",
         "type": "bash"
+      },
+      {
+        "id": "call",
+        "type": "agent.call",
+        "title": "Agent · 调用",
+        "description": "在本地项目中发送消息并等待 Agent 回复。",
+        "config": {
+          "project": "",
+          "provider": "codex",
+          "strategy": "new",
+          "text": ""
+        },
+        "position": {
+          "x": 1278,
+          "y": 184
+        }
       }
     ],
     "edges": [

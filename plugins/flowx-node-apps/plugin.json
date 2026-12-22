@@ -1,6 +1,0 @@
-{
-  "name": "flowx-node-apps",
-  "version": "0.1.0",
-  "description": "Apps 项目和事项同步、本地查询及详情读取",
-  "entry": "./src/index.ts"
-}

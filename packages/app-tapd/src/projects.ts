@@ -1,19 +1,20 @@
-import { fetchProfile, invalidBinding, type AppIssueSummary, type Connection, type ProjectConnector } from '@flowx/apps'
+import type { AppIssueSummary, ProjectConnector } from '@flowx/projects'
+import { fetchProfile, invalidBinding, type Connection } from '@flowx/apps'
 import { discover, type Workspace } from './discovery.ts'
 
-const sources = {
+export const sources = {
   story: { route: 'stories', model: 'Story', label: '需求', fields: 'name,owner,workitem_type_id' },
   task: { route: 'tasks', model: 'Task', label: '任务', fields: 'name,owner' },
   bug: { route: 'bugs', model: 'Bug', label: '缺陷', fields: 'title,current_owner' },
 }
-type Kind = keyof typeof sources
+export type Kind = keyof typeof sources
 type Item = {
   id: string; workspace_id: string; title?: string; name?: string; description?: string
   status?: string; current_owner?: string; owner?: string; modified?: string; workitem_type_id?: string
 }
 type Row = Record<string, Item>
 
-async function read<T>(grant: Connection, key: string, route: string, fields = {}) {
+export async function read<T>(grant: Connection, key: string, route: string, fields = {}) {
   if (!/^\d+$/.test(key)) invalidBinding('无效的 TAPD 项目编号')
   if (grant.method !== 'token' && !grant.resourceIds.includes(key)) invalidBinding('该项目不在 TAPD 授权范围内')
   const query = new URLSearchParams({ workspace_id: key, ...fields })
@@ -23,14 +24,14 @@ async function read<T>(grant: Connection, key: string, route: string, fields = {
   return result.data
 }
 
-function source(name: string): Kind {
+export function source(name: string): Kind {
   if (!Object.hasOwn(sources, name)) invalidBinding('未知 TAPD 事项类型')
   return name as Kind
 }
 
 // A sync shares one grant object across pages, including its per-workflow labels.
 const statusMaps = new WeakMap<Connection, Map<string, Promise<Record<string, string>>>>()
-const taskStates = new Map([['open', '未开始'], ['progressing', '进行中'], ['done', '已完成']])
+export const taskStates = new Map([['open', '未开始'], ['progressing', '进行中'], ['done', '已完成']])
 
 async function summaries(grant: Connection, key: string, kind: Kind, rows: Row[]) {
   const { model, label } = sources[kind]
@@ -95,13 +96,16 @@ export const projects: ProjectConnector = {
     const items = await summaries(grant, project.key, kind, rows)
     return items.length === limit ? { items, next: String(Number(page) + 1) } : { items }
   },
-  async issue(grant, project, id, stream = 'bug') {
-    const kind = source(stream)
-    if (!/^\d+$/.test(id)) invalidBinding('请输入 TAPD 事项编号')
-    const rows = await read<Row[]>(grant, project.key, sources[kind].route, { id, limit: '1' })
-    const item = rows?.[0]?.[sources[kind].model]
-    if (!item || String(item.id) !== id) invalidBinding('此项目下未找到该事项')
-    const [summary] = await summaries(grant, project.key, kind, rows)
-    return { ...summary, description: String(item.description ?? '').slice(0, 32000) }
-  },
+  issue: getIssue,
+}
+
+export async function getIssue(grant: Connection, project: { key: string }, id: string, stream = 'bug') {
+  const kind = source(stream)
+  if (!/^\d+$/.test(id)) invalidBinding('请输入 TAPD 事项编号')
+  const rows = await read<Row[]>(grant, project.key, sources[kind].route, { id, limit: '1' })
+  const item = rows?.[0]?.[sources[kind].model]
+  if (!item || String(item.id) !== id) invalidBinding('此项目下未找到该事项')
+  const [summary] = await summaries(grant, project.key, kind, rows)
+  return { ...summary, description: String(item.description ?? '').slice(0, 32000),
+    workitemTypeId: String(item.workitem_type_id || '') }
 }

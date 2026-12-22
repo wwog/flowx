@@ -17,6 +17,7 @@ import {
 import { createState } from './model/state.js'
 import { h } from './ui/dom.js'
 import { replaceRunPanel } from './views/editor.js'
+import { closeNodeMenu, openNodeMenu } from './views/node-menu.js'
 import { closeWorkflowMenu } from './views/workflow-tree.js'
 
 const POLL_MS = 2000
@@ -24,7 +25,7 @@ const POLL_MS = 2000
 function onEditorKeyDown(app, event) {
   const { state } = app
   if (event.key !== 'Escape' || event.isComposing || !app.rootEl?.isConnected) return
-  if (closeWorkflowMenu(app, true) || state.history.open || app.rootEl.querySelector('dialog[open]')) return
+  if (closeNodeMenu(app) || closeWorkflowMenu(app, true) || state.history.open || app.rootEl.querySelector('dialog[open]')) return
   if (state.runPanelOpen) {
     state.runPanelOpen = false
     replaceRunPanel(app)
@@ -71,6 +72,7 @@ export function createWorkbench() {
     const root = h('div', { class: 'fx-editor' })
     app.rootEl = root
     const dismissMenu = (app, event) => {
+      if (!event.target.closest?.('.fx-node-menu')) closeNodeMenu(app)
       if (!event.target.closest?.('.fx-workflow-menu, .fx-workflow-more')) closeWorkflowMenu(app)
     }
     listen(document, 'focusin', dismissMenu)
@@ -82,6 +84,10 @@ export function createWorkbench() {
       app.state.runPanelOpen = false
       replaceRunPanel(app)
     })
+    listen(window, 'resize', closeNodeMenu)
+    listen(window, 'blur', closeNodeMenu)
+    listen(root, 'wheel', closeNodeMenu, { passive: true })
+    listen(root, 'contextmenu', openNodeMenu)
     listen(root, 'pointerdown', onPointerDown)
     listen(root, 'click', onClick)
     listen(root, 'dblclick', onDoubleClick)

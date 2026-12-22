@@ -1,4 +1,5 @@
-import { fetchProfile, invalidBinding, type AppProject, type Connection } from '@flowx/apps'
+import type { AppProject } from '@flowx/projects'
+import { fetchProfile, invalidBinding, type Connection } from '@flowx/apps'
 
 export type Workspace = { id: string | number; name: string; company_id?: string | number }
 type Profile = { nick?: string; name?: string; id?: string; company_id?: string | number }

@@ -1,5 +1,5 @@
 {
-  "name": "@flowx/node-apps",
+  "name": "@flowx/node-agent",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,6 +9,6 @@
   "dependencies": {
     "@flowx/kernel": "workspace:*",
     "@flowx/sdk": "workspace:*",
-    "@flowx/apps": "workspace:*"
+    "@flowx/agent": "workspace:*"
   }
 }

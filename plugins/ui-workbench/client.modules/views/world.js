@@ -1,5 +1,5 @@
 import { icon } from '../ui/icons.js'
-import { nodeById, nodeDisplayTitle } from '../model/graph.js'
+import { nodeById, nodeDisplayTitle, selectedNode } from '../model/graph.js'
 import { h } from '../ui/dom.js'
 import { renderNodeCard } from './node-card.js'
 
@@ -43,6 +43,9 @@ export function renderZoomBar(state) {
     !state.history.open && [
       h('span', { class: 'fx-zoom-sep' }),
       h('button', { class: 'fx-btn fx-btn-primary fx-btn-sm', 'data-action': 'add-node-focus' }, icon('plus'), '添加节点'),
+      selectedNode(state) && h('button', {
+        class: 'fx-btn fx-btn-danger fx-btn-sm', 'data-action': 'delete-node', 'data-node': state.selectedNodeId,
+      }, icon('trash'), '删除节点'),
     ],
   )
 }

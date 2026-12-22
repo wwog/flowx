@@ -1,8 +1,14 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline'
 import assert from 'node:assert/strict'
+import { existsSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
-assert.deepEqual(process.argv.slice(2), ['app-server', '--stdio'])
+const home = process.env.CODEX_HOME
+assert.match(home, /[/\\]codex$/)
+assert.equal(process.env.CODEX_SQLITE_HOME, home)
+assert.equal(process.env.CODEX_THREAD_ID, undefined)
+assert.deepEqual(process.argv.slice(2), ['app-server', '--stdio', '-c', 'sqlite_home=' + JSON.stringify(home)])
 const write = data => console.log(JSON.stringify(data))
 const session = { threadId: 'remote-thread', turnId: 'remote-turn' }
 const send = (method, params, id) => write({ id, method, params: { ...session, ...params } })
@@ -44,7 +50,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const reply = result => write({ id, result })
   if (method === 'initialize') {
     assert.equal(p.capabilities.experimentalApi, true)
-    reply({ userAgent: 'fixture' })
+    reply({ userAgent: 'fixture', codexHome: home })
     continue
   }
   if (method === 'initialized') {
@@ -60,7 +66,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(p.dynamicTools, undefined)
     assert.equal('serviceTier' in p, false)
     config = p
-    if (resumed) assert.equal(p.threadId, session.threadId)
+    const marker = join(home, session.threadId)
+    if (resumed) {
+      assert.equal(p.threadId, session.threadId)
+      assert.ok(existsSync(marker))
+    } else {
+      writeFileSync(marker, '')
+    }
     const full = p.sandbox === 'danger-full-access'
     assert.equal(p.approvalPolicy, full ? 'never' : 'on-request')
     const type = full ? 'dangerFullAccess' : p.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite'

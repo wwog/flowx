@@ -5,7 +5,8 @@ import { JSDOM } from 'jsdom'
 import type { Context } from '@flowx/kernel'
 import type { WorkflowGraphNode } from '@flowx/sdk'
 import { apply as jira } from '../packages/node-jira/src/index.ts'
-import { apply as apps } from '../packages/node-apps/src/index.ts'
+import { apply as tapd } from '../packages/node-tapd/src/index.ts'
+import { apply as agent } from '../packages/node-agent/src/index.ts'
 import { apply as js } from '../packages/node-js/src/index.ts'
 import type { AnyNodeDefinition } from '../packages/runtime/src/nodes.ts'
 // @ts-expect-error browser JS
@@ -16,7 +17,7 @@ import { renderEditorPanel } from '../plugins/ui-workbench/client.modules/views/
 import { variableOptions } from '../plugins/ui-workbench/client.modules/model/variables.js'
 
 const nodeMeta: unknown[] = []
-for (const apply of [js, jira, apps]) {
+for (const apply of [js, jira, tapd, agent]) {
   apply({ nodes: { register(n: AnyNodeDefinition) {
     nodeMeta.push({ name: n.name, title: n.title, inputSchema: n.input.toJSONSchema(), outputSchema: n.output.toJSONSchema() })
   } } } as unknown as Context)
@@ -30,7 +31,8 @@ test('inspector selects Jira options, preserves labels, inserts described variab
     { id: 'task-2', type: 'jira.get' }, { id: 'script', type: 'js', config: { code: 'return { comment:  }' } },
     { id: 'send', type: 'jira.comment', config: { body: '处理：。' } },
     { id: 'move', type: 'jira.transition', config: {} },
-    { id: 'detail', type: 'apps.get', config: {} },
+    { id: 'detail', type: 'tapd.get', config: {} },
+    { id: 'fix', type: 'agent.call', config: { strategy: 'resume' } },
   ]
   const draft = { nodes, edges: nodes.slice(1).map((n, i) => ({ from: nodes[i]!.id, to: n.id })) }
   const workflow = { id: 'fields', graph: draft }
@@ -42,7 +44,15 @@ test('inspector selects Jira options, preserves labels, inserts described variab
   const globals = {
     window, document, Node: window.Node, Element: window.Element,
     fetch: async (url: string, init: RequestInit) => {
-      if (url === '/api/apps') return Response.json([{ id: 'tapd', name: 'TAPD', workspaces: [{ site: '' }] }])
+      if (url === '/api/agent') return Response.json({
+        projects: [{ id: 'p1', name: 'Repo', cwd: '/tmp/test' }, { id: 'p2', name: 'Other', cwd: '/tmp/other' }],
+        providers: [{ id: 'codex', name: 'Codex' }],
+        chats: [
+          { id: 'ok', project: 'p1', provider: 'codex', title: 'Fix', resumable: true },
+          { id: 'other', project: 'p2', provider: 'codex', title: 'Other', resumable: true },
+          { id: 'old', project: 'p1', provider: 'codex', title: 'Legacy', resumable: false },
+        ],
+      })
       const body = JSON.parse(String(init.body))
       if (url === '/api/apps/tapd/options') {
         requests.push(body)
@@ -123,12 +133,22 @@ test('inspector selects Jira options, preserves labels, inserts described variab
   await tick()
   assert.equal(saves.at(-1)![2]!.config!.body, '处理：{{script.comment}}。')
   open('detail')
-  await choose('应用', 'tapd')
   await choose('项目', '42')
   await choose('事项类别', 'story')
   await choose('事项', '11')
-  assert.deepEqual(requests.at(-1), { app: 'tapd', site: '', project: '42', kind: 'story', field: 'issue', catalog: true, search: '' })
+  assert.deepEqual(requests.at(-1), { project: '42', kind: 'story', field: 'issue', search: '' })
   assert.equal(saves.at(-1)![4]!.config!.issue, '11')
+  open('fix')
+  assert.match(find('[data-config-key="strategy"]').textContent!, /按任务复用/)
+  await choose('本地项目', 'p1')
+  find('[aria-label="选择会话"]').click()
+  await tick()
+  assert.equal(document.querySelectorAll('.fx-option').length, 1)
+  find('[data-option="ok"]').click()
+  await tick()
+  assert.equal(saves.at(-1)![5]!.config!.chat, 'ok')
+  await choose('本地项目', 'p2')
+  assert.equal(nodes[5]!.config!.chat, undefined)
 })
 
 test('variable chooser expands nested upstream schema and run samples, and excludes loop back edges', () => {

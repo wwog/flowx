@@ -44,7 +44,7 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
   const icon = { path: 'M0 0h1v1Z', color: '#888' }
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/apps') return Response.json([
-      { id: 'one', name: 'Alpha', category: '项目管理', icon, status: expired ? 'expired' : connected ? 'connected' : 'disconnected', label: 'Team', oauth: configured,
+      { id: 'one', name: 'Alpha', view: 'projects', category: '项目管理', icon, status: expired ? 'expired' : connected ? 'connected' : 'disconnected', label: 'Team', oauth: configured,
         workspaces: [{ name: 'Space', site: 'one', account: 'Alex' }, { name: 'Other', site: 'two', account: 'Alex' }],
         redirectUri: 'http://127.0.0.1:18781/api/apps/one/callback' },
       { id: 'two', name: 'Beta', category: '其他', icon, status: bound ? 'connected' : 'disconnected', token: {
@@ -97,7 +97,7 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
     }
     return Response.json({ url: 'https://example.org/authorize' })
   })
-  const plugins = ['flowx-apps', 'ui-shell'].map(name => ({
+  const plugins = ['ui-projects', 'flowx-apps', 'ui-shell'].map(name => ({
     name, url: pathToFileURL('plugins/' + name + '/client.js').href,
   }))
   const kernel = await boot({ plugins })

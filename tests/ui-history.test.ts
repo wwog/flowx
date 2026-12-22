@@ -392,7 +392,7 @@ test('live canvas follows the selected run and cancels it from the topbar', asyn
   const host = await startExampleHost({ workflowDir })
   t.after(() => host.host.stop())
   const { workflows } = host.host.ctx
-  const { root, row } = mountWorkbench(t, host)
+  const { root, row, domWindow } = mountWorkbench(t, host)
   const action = (name: string) => root.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!
   const cancel = () => root.querySelector<HTMLButtonElement>('.fx-topbar [data-action="cancel-run"]')
   await waitFor(() => row('slow'), 'workflows loaded')
@@ -403,6 +403,8 @@ test('live canvas follows the selected run and cancels it from the topbar', asyn
   assert.ok(manual)
   assert.match(root.querySelector('.fx-history-scroll')!.textContent!, /手动运行/)
   assert.equal(root.querySelector('[data-run-panel], [data-playbar], .fx-next-step, [data-action="add-node-focus"]'), null)
+  root.querySelector('.fx-history-node')!.dispatchEvent(new domWindow.MouseEvent('contextmenu', { bubbles: true }))
+  assert.equal(root.querySelector('.fx-node-menu, [data-action="delete-node"]'), null)
   assert.match(root.querySelector('.fx-history-topbar')!.textContent!, /实时运行/)
   assert.equal(row('slow').getAttribute('aria-current'), 'page')
   assert.equal(row('approval').hasAttribute('disabled'), false)
@@ -1366,6 +1368,66 @@ test('reopening an unfinished canvas cached by the previous editor saves it to t
   assert.deepEqual(definitions.load(definitions.get('editing')!).graph, { nodes, edges: [] })
 })
 
+test('toolbar deletes the selection and context menu deletes only the clicked node and its edges', async t => {
+  const workflowDir = makeTempDir('ui-delete-node-')
+  writeLoopWorkflow(workflowDir)
+  const host = await startExampleHost({ workflowDir })
+  t.after(() => host.host.stop())
+  const { definitions } = host.host.ctx
+  const saved = () => definitions.load(definitions.get('loop-test')!).graph
+  const original = saved()
+  const { root, domWindow } = mountWorkbench(t, host)
+  const card = (id: string) => root.querySelector<HTMLElement>(`.fx-node[data-node-id="${id}"]`)!
+  const toolbarDelete = () => root.querySelector<HTMLButtonElement>(
+    '.fx-zoom-bar [data-action="add-node-focus"] + [data-action="delete-node"]')
+  const menuDelete = () => root.querySelector<HTMLButtonElement>('.fx-node-menu [data-action="delete-node"]')
+  const select = (id: string) => {
+    card(id).dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+    card(id).dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
+  }
+  const rightClick = (id: string) => {
+    const target = card(id).querySelector('.fx-node-title')!
+    for (const type of ['pointerdown', 'contextmenu', 'pointerup']) {
+      const event = new domWindow.MouseEvent(type, { bubbles: true, button: 2, cancelable: true })
+      target.dispatchEvent(event)
+      if (type === 'contextmenu') assert.ok(event.defaultPrevented)
+    }
+    assert.equal(menuDelete()?.textContent, '删除节点')
+    assert.equal(root.querySelector('.dragging'), null)
+  }
+  await waitFor(() => card('manual'), 'loop workflow')
+  assert.equal(toolbarDelete(), null)
+  select('manual')
+  assert.equal(toolbarDelete()?.textContent, '删除节点')
+  root.querySelector<HTMLButtonElement>('.fx-inspector-head [data-action="back"]')!.click()
+  assert.equal(toolbarDelete(), null)
+  rightClick('repeat')
+  assert.equal(root.querySelector('.fx-sidebar'), null)
+  document.body.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+  assert.equal(menuDelete(), null)
+  select('manual')
+  rightClick('repeat')
+  domWindow.dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Escape' }))
+  assert.equal(menuDelete(), null)
+  assert.ok(card('manual').classList.contains('selected'))
+  assert.deepEqual(saved(), original)
+
+  rightClick('repeat')
+  menuDelete()!.click()
+  assert.equal(menuDelete(), null)
+  assert.ok(card('manual').classList.contains('selected'))
+  await waitFor(() => saved().nodes.length === 5, 'context menu deletion saved')
+  const remaining = original.edges.filter(edge => edge.from !== 'repeat' && edge.to !== 'repeat')
+  assert.deepEqual(saved().edges, remaining)
+  select('check')
+  toolbarDelete()!.click()
+  assert.equal(toolbarDelete(), null)
+  assert.equal(root.querySelector('.fx-sidebar'), null)
+  await waitFor(() => saved().nodes.length === 4, 'toolbar deletion saved')
+  assert.deepEqual(saved().nodes, original.nodes.filter(node => !['repeat', 'check'].includes(node.id)))
+  assert.deepEqual(saved().edges, [])
+})
+
 test('node inspector preserves scrolled input and output across polls until the step changes', async t => {
   t.after(installDom('<!doctype html><main></main>'))
   const rootEl = document.querySelector('main')!
@@ -1377,8 +1439,8 @@ test('node inspector preserves scrolled input and output across polls until the 
   })
   const app = { state, rootEl }
   rootEl.append(renderEditorPanel(state))
-  assert.equal(rootEl.querySelector('.fx-inspector-actions')?.textContent, '删除节点')
-  assert.ok(rootEl.querySelector('[data-action="back"]'))
+  assert.equal(rootEl.querySelector('[data-action="delete-node"]'), null)
+  assert.equal(rootEl.querySelector('.fx-inspector-head > [data-action="back"]:last-child')?.textContent, '关闭')
   let run = { runId: 'first', status: 'running' }
   const data = { graph: { nodeId: node.id }, callIndex: 1, node: node.type }
   const events = [

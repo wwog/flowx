@@ -1,5 +1,4 @@
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
-import { projectCatalog, type CatalogFilter } from './catalog.ts'
 import { randomBytes } from 'node:crypto'
 import type { Context, Disposer } from '@flowx/kernel'
 import { HttpError, HttpResult, isLoopbackHost, type FlowxRequest } from '@flowx/server'
@@ -42,7 +41,8 @@ export interface Connector {
   icon: { path: string; color: string }
   token?: TokenMethod
   oauth?: OAuthMethod
-  projects?: ProjectConnector
+  view?: string
+  onReset?(): void
   workspaces?(grant: Connection): AppWorkspace[]
 }
 
@@ -51,54 +51,6 @@ export interface AppWorkspace {
   name: string
   account?: string
   reauthorize?: boolean
-}
-
-export interface AppProject {
-  site: string
-  key: string
-  name: string
-}
-
-export interface AppIssueSummary {
-  id: string
-  title: string
-  status?: string
-  assignee?: string
-  updated?: string
-  type?: string
-  kind?: string
-  statusKey?: string
-}
-
-export interface AppIssue extends AppIssueSummary {
-  description: string
-}
-
-export interface IssuePage {
-  items: AppIssueSummary[]
-  next?: string
-}
-
-export interface ProjectOptions {
-  field: string
-  site: string
-  project: string
-  issue: string
-  search: string
-  cursor: string
-}
-
-export interface ProjectConnector {
-  options?(grant: Connection, request: ProjectOptions): Promise<{
-    items: { value: string; label: string; description?: string }[]
-    next?: string
-  }>
-  list(grant: Connection, site?: string): Promise<AppProject[]>
-  /** Each stream pages independently in descending update order. */
-  streams?: Record<string, string>
-  issues?(grant: Connection, project: AppProject, cursor?: string, kind?: string, limit?: number): Promise<IssuePage>
-  resolve(grant: Connection, site: string, key: string): Promise<AppProject>
-  issue(grant: Connection, project: AppProject, id: string, kind?: string): Promise<AppIssue>
 }
 
 export interface OAuthMethod {
@@ -113,20 +65,12 @@ export interface OAuthMethod {
   refresh?(input: { clientId: string; clientSecret: string; connection: OAuthGrant }): Promise<OAuthGrant>
 }
 
-type CatalogTarget = { app: string; site?: string; project?: string }
-type CatalogPage = ReturnType<ReturnType<typeof projectCatalog>['read']> & { site: string }
-
 export interface AppsService {
   register(connector: Connector): Disposer
   /** Host-only. Returns a live grant, refreshing it when supported. */
   connection(id: string): Promise<Connection | undefined>
-  projectSources(): Array<{ id: string; name: string }>
-  projects(id: string): Promise<AppProject[]>
-  project(id: string, site: string, key: string): Promise<AppProject>
-  catalog(input: CatalogTarget & CatalogFilter): Promise<CatalogPage>
-  sync(input: CatalogTarget & { full?: boolean }, signal: AbortSignal): Promise<CatalogPage>
-  detail(input: CatalogTarget & { project: string; issue: string; kind?: string }): Promise<AppIssue & { site: string }>
-  issue(id: string, project: AppProject, issueId: string): Promise<AppIssue>
+  isCurrent(id: string, grant: Connection): boolean
+  checkRequest(req: FlowxRequest): void
 }
 
 declare module '@flowx/kernel' {
@@ -202,10 +146,10 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   }
   const clients = bundle && useBundledClients !== false ? readClients(bundle) : []
   const store = connectionStore(dataDir)
-  const catalog = projectCatalog(dataDir)
-  function replace(owner: string, grant?: Connection) {
+  function replace(app: Registration, grant?: Connection) {
+    const { owner } = app
     withTransaction(openFlowxDatabase(dataDir), () => {
-      catalog.clear(owner)
+      app.connector.onReset?.()
       if (grant) store.save(owner, grant)
       else store.remove(owner)
     })
@@ -226,12 +170,16 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     return uri
   }
 
-  function resolveApp(req: FlowxRequest) {
-    const app = apps.get(req.params.id)
-    if (!app) throw new HttpError(404, 'UNKNOWN_APP', '未找到该应用')
+  function checkRequest(req: FlowxRequest) {
     if (req.headers['x-flowx-apps'] !== '1' || (req.headers.origin && req.headers.origin !== origin())) {
       throw new HttpError(403, 'INVALID_ORIGIN', '请从 flowx 的 Apps 页面发起操作，并检查 publicOrigin')
     }
+  }
+
+  function resolveApp(req: FlowxRequest) {
+    const app = apps.get(req.params.id)
+    if (!app) throw new HttpError(404, 'UNKNOWN_APP', '未找到该应用')
+    checkRequest(req)
     return app
   }
 
@@ -260,74 +208,12 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     return app.refreshing
   }
 
-  async function query<T>(id: string, read: (projects: ProjectConnector, grant: Connection) => Promise<T>) {
-    const app = apps.get(id)
-    if (!app?.connector.projects) throw new HttpError(404, 'UNKNOWN_APP', '该应用不支持项目绑定')
-    try {
-      const grant = await connection(id)
-      if (!grant) throw new HttpError(409, 'NOT_BOUND', '请先在 Apps 连接 ' + app.connector.name)
-      const result = await read(app.connector.projects, grant)
-      if (apps.get(id) !== app || store.read(app.owner)?.accessToken !== grant.accessToken) {
-        throw new HttpError(409, 'SUPERSEDED', '连接已变更，请重试')
-      }
-      return result
-    } catch (error) {
-      if (error instanceof HttpError) throw error
-      throw new HttpError(502, 'PROJECT_FAILED', '读取项目失败，请检查项目编号、网络和应用权限')
-    }
-  }
-
-  function source(app: Registration, api: ProjectConnector, grant: Connection, target: CatalogTarget, signal?: AbortSignal) {
-    if (app.probeFailed) throw new HttpError(409, 'NOT_BOUND', '请在 Apps 重新验证连接')
-    const spaces = app.connector.workspaces?.(grant) ?? []
-    const site = target.site || (spaces.length === 1 ? spaces[0].site : '')
-    if (!api.issues || !spaces.some(item => item.site === site)) {
-      throw new HttpError(400, 'INVALID_SITE', '请选择已连接的站点')
-    }
-    const { owner } = app
-    return {
-      owner, site, project: target.project || '', api, grant,
-      current: () => !signal?.aborted && apps.get(target.app) === app && !app.probeFailed &&
-        store.read(owner)?.accessToken === grant.accessToken,
-    }
-  }
-
-  function accessCatalog<T>(input: CatalogTarget, read: (s: ReturnType<typeof source>) => T | Promise<T>, signal?: AbortSignal) {
-    return query(input.app, async (api, grant) => {
-      const app = apps.get(input.app)!
-      return read(source(app, api, grant, input, signal))
-    })
-  }
-
-  async function detail(s: ReturnType<typeof source>, id: string, kind?: string) {
-    const project = await s.api.resolve(s.grant, s.site, s.project)
-    const issue = await s.api.issue(s.grant, project, id, kind)
-    if (s.current()) catalog.update({ ...s, project: project.key }, issue)
-    return issue
-  }
-
   const service: AppsService = {
-    connection,
-    projectSources: () => [...apps.values()].filter(a => a.connector.projects)
-      .map(({ connector: { id, name } }) => ({ id, name })),
-    projects: id => query(id, (api, grant) => api.list(grant)),
-    project: (id, site, key) => query(id, (api, grant) => api.resolve(grant, site, key)),
-    catalog: input => accessCatalog(input, s => ({ site: s.site, ...catalog.read(s, input) })),
-    sync: (input, signal) => accessCatalog(input, async s => {
-      signal.throwIfAborted()
-      const successes = await catalog.start(s, !!input.full)
-      signal.throwIfAborted()
-      const page = catalog.read(s)
-      if (!successes) throw new HttpError(502, 'SYNC_FAILED', page.warnings.join('、') || '同步已中断，请重试')
-      return { site: s.site, ...page }
-    }, signal),
-    detail: input => accessCatalog(input, async s => {
-      if (s.api.streams && !Object.hasOwn(s.api.streams, input.kind || '')) {
-        throw new HttpError(400, 'INVALID_SELECTION', '请选择事项类别')
-      }
-      return { ...await detail(s, input.issue, input.kind || undefined), site: s.site }
-    }),
-    issue: (id, project, issueId) => query(id, (api, grant) => api.issue(grant, project, issueId)),
+    connection, checkRequest,
+    isCurrent(id, grant) {
+      const app = apps.get(id)
+      return !!app && !app.probeFailed && store.read(app.owner)?.accessToken === grant.accessToken
+    },
     register(connector) {
       const caller = ctx.kernel.currentFiber
       if (caller?.state !== 'applying') throw new Error('register apps during plugin apply()')
@@ -350,7 +236,6 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         return () => {
           finish(app)
           app.verifying = app.refreshing = undefined
-          catalog.cancel(app.owner)
           apps.delete(id)
         }
       })
@@ -370,9 +255,9 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         const grant = await connection(id)
         const saved = grant ?? store.read(app.owner)
         return {
-          ...meta,
+          ...meta, view: app.connector.view,
           status: app.probeFailed ? 'unverified' : grant ? 'connected' : saved ? 'expired' : 'disconnected',
-          workspaces: grant && !app.probeFailed && app.connector.projects?.issues
+          workspaces: grant && !app.probeFailed && app.connector.view
             ? app.connector.workspaces?.(grant) : undefined,
           method: saved && (saved.method ?? 'oauth'), label: saved?.label,
           expiresAt: saved?.method === 'token' ? undefined : saved?.expiresAt,
@@ -382,81 +267,6 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       }
     }))
   })
-
-  // Resolve each selection against the active connection. No browser-supplied
-  // upstream URL, project object or authorization header is forwarded.
-  for (const action of ['projects', 'issues', 'issue', 'options', 'catalog']) {
-    ctx.server.route('POST', '/api/apps/:id/' + action, req => {
-      const app = resolveApp(req)
-      const { connector } = app
-      const body = req.body as Record<string, unknown> | undefined
-      function field(name: string, max = 512) {
-        const value = body?.[name] ?? ''
-        if (typeof value !== 'string' || value.length > max) throw new HttpError(400, 'INVALID_SELECTION', '请选择有效的项目和事项')
-        return value.trim()
-      }
-      const site = field('site', 2048)
-      return query<unknown>(connector.id, async (api, grant) => {
-        const target = { app: connector.id, site, project: field('project') }
-        if (action === 'options' && body?.catalog === true) {
-          const name = field('field')
-          if (name === 'site') {
-            return { items: (connector.workspaces?.(grant) ?? []).filter(w => w.site)
-              .map(w => ({ value: w.site, label: w.name, description: w.account })) }
-          }
-          const s = source(app, api, grant, target)
-          if (name === 'kind') return { items: Object.entries(api.streams ?? {}).map(([value, label]) => ({ value, label })) }
-          if (name !== 'project' && name !== 'issue' && name !== 'type') {
-            throw new HttpError(400, 'INVALID_SELECTION', '未知目录字段')
-          }
-          if (name !== 'project' && !s.project) throw new HttpError(400, 'INVALID_SELECTION', '请先选择项目')
-          const kind = field('kind')
-          if (name === 'issue' && api.streams && !Object.hasOwn(api.streams, kind)) {
-            throw new HttpError(400, 'INVALID_SELECTION', '请先选择事项类别')
-          }
-          const offset = Number(field('cursor'))
-          if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, 'INVALID_SELECTION', '分页位置无效')
-          const page = catalog.read(s, { search: field('search'), offset, kind })
-          if (name === 'type') return { items: page.types.map(value => ({ value, label: value })) }
-          const items = page.items.map(row => row.key
-            ? { value: row.key, label: row.key + ' · ' + row.name }
-            : { value: row.id, label: row.id + ' · ' + row.title, description: row.status })
-          return { items, next: offset + items.length < page.total ? String(offset + items.length) : undefined }
-        }
-        if (action === 'options') {
-          if (!api.options) throw new HttpError(400, 'INVALID_SELECTION', '此应用不提供字段选项')
-          return api.options(grant, {
-            field: field('field'), site, project: field('project'), issue: field('issue'),
-            search: field('search', 128), cursor: field('cursor', 8192),
-          })
-        }
-        if (!api.issues || !connector.workspaces?.(grant).some(item => item.site === site)) {
-          throw new HttpError(400, 'INVALID_SITE', '请重新选择已连接的站点')
-        }
-        if (action === 'catalog') {
-          const mode = field('mode') || 'local'
-          const limit = body?.limit ?? 30
-          const offset = body?.offset ?? 0
-          if (app.probeFailed) throw new HttpError(409, 'NOT_BOUND', '请在 Apps 重新验证连接')
-          if (!['sync', 'local', 'full'].includes(mode) || typeof limit !== 'number' ||
-            !Number.isInteger(limit) || limit < 1 || limit > 100 ||
-            typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) {
-            throw new HttpError(400, 'INVALID_SELECTION', '无效的同步选项')
-          }
-          const s = source(app, api, grant, target)
-          const filter = { search: field('search'), limit, offset, type: field('type') }
-          if (mode !== 'local') void catalog.start(s, mode === 'full').catch(() => {
-            // The browser reads per-stream failures from the local catalog.
-          })
-          return catalog.read(s, filter)
-        }
-        if (action === 'projects') return api.list(grant, site)
-        if (action === 'issue') return detail(source(app, api, grant, target), field('id'), field('kind') || undefined)
-        const project = await api.resolve(grant, site, target.project)
-        return api.issues(grant, project, field('cursor', 8192), field('kind') || undefined)
-      })
-    })
-  }
 
   async function verify(req: FlowxRequest, probe: boolean) {
     const app = resolveApp(req)
@@ -475,7 +285,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       const grant = await verifyBinding(method, token, fields)
       if (app.verifying !== attempt) throw new HttpError(409, 'SUPERSEDED', '连接已变更，请刷新后重试')
       if (probe && saved?.label === grant.label) store.save(app.owner, grant)
-      else replace(app.owner, grant)
+      else replace(app, grant)
       app.refreshing = undefined
       app.probeFailed = false
       return { ok: true }
@@ -516,7 +326,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       }
       const grant = await oauth.exchange({ ...app.credentials, redirectUri: pending.redirectUri, code })
       if (app.pending !== pending) return respond('invalid')
-      replace(app.owner, {
+      replace(app, {
         ...grant, method: 'oauth', clientId: app.credentials.clientId,
         issuer: oauth.issuer, redirectUri: pending.redirectUri,
       })
@@ -593,7 +403,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     const app = resolveApp(req)
     finish(app)
     app.verifying = app.refreshing = undefined
-    replace(app.owner)
+    replace(app)
     app.probeFailed = false
     return { ok: true }
   })

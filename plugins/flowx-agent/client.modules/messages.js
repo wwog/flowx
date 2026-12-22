@@ -46,6 +46,7 @@ export function Request({ request, chat, fail }) {
 
 function Message({ turn }) {
   return h('article', null,
+    turn.runId && h('small', { className: 'ag-origin', title: turn.runId }, '工作流 · ' + (turn.taskKey || turn.runId)),
     h('div', { className: 'ag-user' }, turn.input.images.map((src, i) => h('img', { src, key: i, alt: '附件' })), turn.input.text),
     turn.items.map(item => {
       if (item.type === 'activity') return h('details', { key: item.id },

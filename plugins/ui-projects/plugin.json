@@ -1,0 +1,6 @@
+{
+  "name": "ui-projects",
+  "version": "0.1.0",
+  "description": "项目与事项浏览、本地检索和手动同步",
+  "client": "./client.js"
+}

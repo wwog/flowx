@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseClients } from '../packages/apps/src/clients.ts'
 
@@ -10,7 +10,6 @@ export function bundleApps(destination: string, source: string) {
   mkdirSync(destination, { recursive: true, mode: 0o700 })
   writeFileSync(join(destination, 'oauth-clients.json'), JSON.stringify(clients), { mode: 0o600, flag: 'wx' })
   mkdirSync(join(destination, 'src'), { recursive: true })
-  cpSync(new URL('client.modules/', root), join(destination, 'client.modules'), { recursive: true })
   for (const file of ['plugin.json', 'package.json', 'client.js', 'src/index.ts']) {
     copyFileSync(new URL(file, root), join(destination, file))
   }

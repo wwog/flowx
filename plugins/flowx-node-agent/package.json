@@ -1,9 +1,9 @@
 {
-  "name": "@flowx/plugin-node-apps",
+  "name": "@flowx/plugin-node-agent",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@flowx/node-apps": "workspace:*"
+    "@flowx/node-agent": "workspace:*"
   }
 }

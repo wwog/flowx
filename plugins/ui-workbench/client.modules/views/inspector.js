@@ -14,6 +14,7 @@ import { fieldElement } from './fields.js'
 import { originBadge } from './origin.js'
 import { renderPaletteSidebar } from './palette.js'
 import { renderLatestRunContext } from './run-context.js'
+import { renderZoomBar } from './world.js'
 
 function renderNodeInspector(state, node) {
   const meta = nodeMetaFor(state, node.type)
@@ -51,7 +52,6 @@ function renderNodeInspector(state, node) {
     h(
       'div',
       { class: 'fx-inspector' },
-      h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-back-btn', 'data-action': 'back', text: '关闭' }),
       h(
         'div',
         { class: 'fx-inspector-head' },
@@ -76,6 +76,7 @@ function renderNodeInspector(state, node) {
           h('div', { class: 'fx-inspector-type', text: `${node.type} · ${node.id}` }),
           originBadge(state, node.type, 'fx-inspector-origin'),
         ),
+        h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-panel-close', 'data-action': 'back', text: '关闭' }),
       ),
       helpOpen
         ? h(
@@ -103,16 +104,6 @@ function renderNodeInspector(state, node) {
         fields,
       ),
       h('div', { 'data-node-run-context-slot': '' }, renderLatestRunContext(state, node)),
-      h(
-        'div',
-        { class: 'fx-inspector-actions' },
-        h('button', {
-          class: 'fx-btn fx-btn-danger',
-          'data-action': 'delete-node',
-          'data-node': node.id,
-          text: '删除节点',
-        }),
-      ),
     ),
   )
 }
@@ -183,6 +174,7 @@ export function renderSidebarOnly(app) {
   const { state } = app
   const main = app.rootEl?.querySelector('.fx-main')
   if (!main || state.history.open) return
+  main.querySelector('.fx-zoom-bar')?.replaceWith(renderZoomBar(state))
   main.querySelector('.fx-editor-panel')?.remove()
   const panel = renderEditorPanel(state)
   if (panel) main.appendChild(panel)

@@ -165,7 +165,7 @@ button { cursor: pointer; }
 .fx-side-heading { font-size: 12px; color: var(--fx-muted); margin: 14px 0 2px; }
 .fx-side-count { margin-left: auto; font-size: 12px; color: var(--fx-muted); font-variant-numeric: tabular-nums; }
 .fx-workflow-tree { height: 100%; overflow-y: auto; padding-bottom: 12px; }
-.fx-workflow-row, .fx-workflow-new, .fx-workflow-more, .fx-workflow-menu button {
+.fx-workflow-row, .fx-workflow-new, .fx-workflow-more, :is(.fx-workflow-menu, .fx-node-menu) button {
   border: 0; background: transparent; width: 100%; align-items: center;
   border-radius: 9px; text-align: left;
 }
@@ -175,20 +175,20 @@ button { cursor: pointer; }
   gap: 4px 8px; padding: 9px 8px;
 }
 .fx-workflow-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 14px; font-weight: 500; }
-.fx-workflow-item:hover .fx-workflow-row, .fx-workflow-menu button:is(:hover, :focus-visible),
+.fx-workflow-item:hover .fx-workflow-row, :is(.fx-workflow-menu, .fx-node-menu) button:is(:hover, :focus-visible),
 .fx-workflow-more:is(:hover, [aria-expanded="true"]) { background: var(--fx-hover); }
 .fx-workflow-row[aria-current], .fx-workflow-new:hover { background: var(--fx-tint); color: var(--fx-ink); }
 .fx-workflow-more {
   position: absolute; top: 6px; right: 5px; display: grid; place-items: center;
   padding: 4px; width: auto; color: var(--fx-muted);
 }
-.fx-workflow-menu {
+.fx-workflow-menu, .fx-node-menu {
   position: fixed; z-index: 90; width: 168px; max-height: calc(100vh - 16px); overflow: auto;
   padding: 5px; border: 1px solid var(--fx-border); border-radius: 11px;
   background: var(--fx-card); box-shadow: 0 10px 30px var(--fx-shadow-deep);
 }
-.fx-workflow-menu button { display: flex; gap: 10px; padding: 9px 11px; color: var(--fx-ink); }
-.fx-workflow-menu [data-action="delete-workflow"] { color: var(--fx-red); }
+:is(.fx-workflow-menu, .fx-node-menu) button { display: flex; gap: 10px; padding: 9px 11px; color: var(--fx-ink); }
+.fx-workflow-menu [data-action="delete-workflow"], .fx-node-menu [data-action="delete-node"] { color: var(--fx-red); }
 .fx-workflow-new {
   display: flex; gap: 8px; padding: 9px 8px; font-size: 14px; font-weight: 500;
   background: var(--fx-paper); margin-bottom: 9px; position: sticky; top: 0; z-index: 1;
@@ -553,7 +553,7 @@ button { cursor: pointer; }
 }
 .fx-help-desc { color: var(--fx-label); }
 .fx-help-text { color: var(--fx-muted); }
-.fx-inspector-type { font-family: var(--fx-mono); font-size: 10.5px; color: var(--fx-faint); margin-top: 2px; }
+.fx-inspector-type { overflow-wrap: anywhere; font-family: var(--fx-mono); font-size: 10.5px; color: var(--fx-faint); margin-top: 2px; }
 .fx-inspector-origin { margin-top: 5px; }
 .fx-inspector-origin .fx-origin-plugin { color: var(--fx-muted); }
 .fx-inspector-note { padding: 9px 11px; border-radius: 9px; background: var(--fx-panel-2); border: 1px solid var(--fx-border); color: var(--fx-muted); font-size: 11px; line-height: 1.6; }
@@ -611,7 +611,6 @@ select:is(.fx-input, .fx-play-speed) {
 .fx-schedule-panel .fx-input { min-width: 0; min-height: 36px; }
 .fx-check { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--fx-label); }
 .fx-check input { accent-color: var(--fx-amber); }
-.fx-inspector-actions > [data-action="delete-node"] { width: 100%; }
 .fx-inspector-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .fx-kv { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 6px 9px; font-size: 11.5px; }
 .fx-kv dt { color: var(--fx-faint); }

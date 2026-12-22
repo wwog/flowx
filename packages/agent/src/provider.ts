@@ -65,14 +65,47 @@ export interface AgentProvider {
   id: string
   name: string
   supportsMcp?: boolean
+  canResume?(session: string): boolean
   modes: { id: string; name: string; hint?: string; confirmation?: string }[]
   models(): Promise<Model[]>
   /** Resolve after the terminal provider event. Reject on failure, including lost connections. */
   run(input: Prompt, sink: TurnSink): Promise<void>
 }
 
+export interface SessionQuery {
+  project: string
+  provider: string
+  taskKey: string
+}
+
+export interface AgentCall {
+  project: string
+  provider: string
+  text: string
+  strategy: 'new' | 'resume' | 'reuse'
+  taskKey?: string
+  chat?: string
+  model?: string
+  effort?: string
+  mode?: string
+}
+
+export interface WorkflowOrigin {
+  runId: string
+  callIndex: number
+  taskKey?: string
+}
+
+export interface AgentsService {
+  register(provider: AgentProvider): Disposer
+  sessions(query: SessionQuery): { chat: string; title: string; running: boolean; updated: number }[]
+  call(input: AgentCall, origin: Pick<WorkflowOrigin, 'runId' | 'callIndex'>, signal: AbortSignal): Promise<{
+    chat: string; turn: string; text: string; reused: boolean
+  }>
+}
+
 declare module '@flowx/kernel' {
   interface Context {
-    agents: { register(provider: AgentProvider): Disposer }
+    agents: AgentsService
   }
 }

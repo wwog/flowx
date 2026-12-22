@@ -1,7 +1,7 @@
 /// <reference lib="es2024.promise" />
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 
 export type Payload = Record<string, any>
@@ -19,10 +19,16 @@ function executable(configured?: string) {
   return 'codex'
 }
 
-export function connect(binary?: string) {
+export function connect(dataDir: string, binary?: string) {
+  const home = join(realpathSync(dataDir), 'codex')
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  if (realpathSync(home) !== home) throw new Error('Flowx 的 Codex 目录不能指向其他目录')
   const env = { ...process.env }
-  for (const key of Object.keys(env)) if (key.startsWith('FLOWX_')) delete env[key]
-  const child = spawn(executable(binary), ['app-server', '--stdio'], { env, stdio: ['pipe', 'pipe', 'ignore'] })
+  for (const key of Object.keys(env)) if (key.startsWith('FLOWX_') || key.startsWith('CODEX_')) delete env[key]
+  env.CODEX_HOME = home
+  env.CODEX_SQLITE_HOME = home
+  const args = ['app-server', '--stdio', '-c', 'sqlite_home=' + JSON.stringify(home)]
+  const child = spawn(executable(binary), args, { env, stdio: ['pipe', 'pipe', 'ignore'] })
   const pending = new Map<number, { resolve(value: Payload): void; reject(error: Error): void }>()
   let sequence = 0
   let failure: Error | undefined
@@ -87,9 +93,12 @@ export function connect(binary?: string) {
   }
   const ready = call('initialize', {
     clientInfo: { name: 'flowx', version: '0.1.0' }, capabilities: { experimentalApi: true },
-  }).then(() => write({ method: 'initialized' }))
+  }).then(result => {
+    if (result.codexHome != null && result.codexHome !== home) throw new Error('Codex 未使用 Flowx 独立目录')
+    write({ method: 'initialized' })
+  })
   return {
-    ready, call, close, write, unsupported, ended: ended.promise,
+    home, ready, call, close, write, unsupported, ended: ended.promise,
     listen(fn: (event: Event) => void) { listener = fn },
   }
 }

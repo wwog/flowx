@@ -33,8 +33,9 @@ export const css = `
 .ag-row .ag-hover { display:none; padding:3px; height:auto }
 .ag-row:is(:hover,:focus-within) .ag-hover { display:flex }
 @media(hover:none){ .ag-row .ag-hover { display:flex } }
-.ag-nested { padding-left:24px }
-.ag-nested .ag-more { color:var(--ag-muted); padding-left:8px }
+.ag-nested .ag-chat .ag-label { padding-left:24px }
+.ag-nested .ag-more { color:var(--ag-muted); padding-left:32px }
+.ag-origin { display:block; text-align:right; color:var(--ag-muted); overflow-wrap:anywhere; margin-bottom:5px }
 .ag-spacer { flex:1 }
 .ag-spin,.ag-wait { display:inline-block; width:11px; height:11px; margin:0 5px; border:1.5px solid var(--fx-border-strong); border-right-color:var(--fx-muted); border-bottom-color:var(--fx-muted); border-radius:50%; animation:ag-spin .8s linear infinite }
 .ag-wait { animation:none; border:2px solid #eda23b }

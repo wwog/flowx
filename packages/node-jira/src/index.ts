@@ -1,8 +1,9 @@
+import { registerCatalogNodes } from '@flowx/projects/nodes'
 import type { Context } from '@flowx/kernel'
 import type {} from '@flowx/app-jira'
 import { defineNode, z } from '@flowx/sdk'
 
-export const inject = ['nodes', 'jira']
+export const inject = ['nodes', 'jira', 'projects:jira']
 
 function choice(title: string, depends: string[], remoteSearch = false) {
   return { title, appOptions: { app: 'jira', depends, remoteSearch } }
@@ -26,6 +27,7 @@ const result = z.object({ site: siteId, id: summary.id, action: z.string().descr
 const writeHelp = '使用 Apps 当前连接，多站点时需指定站点。操作会写入 Jira。运行中断时先在 Jira 核实结果，再决定是否重试。'
 
 export function apply(ctx: Context) {
+  registerCatalogNodes(ctx, 'jira', 'Jira', true)
   ctx.nodes.register(defineNode({
     name: 'jira.list', title: 'Jira · 查询事项', builtin: true, effect: 'idempotent',
     description: '按更新时间倒序读取一个项目的事项。',

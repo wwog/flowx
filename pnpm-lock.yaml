@@ -219,12 +219,12 @@ importers:
 
   packages/agent:
     dependencies:
-      '@flowx/apps':
-        specifier: workspace:*
-        version: link:../apps
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@flowx/projects':
+        specifier: workspace:*
+        version: link:../projects
       '@flowx/runtime':
         specifier: workspace:*
         version: link:../runtime
@@ -267,6 +267,9 @@ importers:
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@flowx/projects':
+        specifier: workspace:*
+        version: link:../projects
 
   packages/app-tapd:
     dependencies:
@@ -276,6 +279,9 @@ importers:
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@flowx/projects':
+        specifier: workspace:*
+        version: link:../projects
 
   packages/apps:
     dependencies:
@@ -332,11 +338,11 @@ importers:
 
   packages/kernel: {}
 
-  packages/node-apps:
+  packages/node-agent:
     dependencies:
-      '@flowx/apps':
+      '@flowx/agent':
         specifier: workspace:*
-        version: link:../apps
+        version: link:../agent
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -388,6 +394,9 @@ importers:
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@flowx/projects':
+        specifier: workspace:*
+        version: link:../projects
       '@flowx/sdk':
         specifier: workspace:*
         version: link:../sdk
@@ -397,6 +406,21 @@ importers:
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
+  packages/node-tapd:
+    dependencies:
+      '@flowx/app-tapd':
+        specifier: workspace:*
+        version: link:../app-tapd
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/projects':
+        specifier: workspace:*
+        version: link:../projects
       '@flowx/sdk':
         specifier: workspace:*
         version: link:../sdk
@@ -412,6 +436,24 @@ importers:
       '@flowx/server':
         specifier: workspace:*
         version: link:../server
+
+  packages/projects:
+    dependencies:
+      '@flowx/apps':
+        specifier: workspace:*
+        version: link:../apps
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+      '@flowx/server':
+        specifier: workspace:*
+        version: link:../server
+      '@flowx/sqlite':
+        specifier: workspace:*
+        version: link:../sqlite
 
   packages/run-store-sqlite:
     dependencies:
@@ -550,11 +592,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sqlite
 
-  plugins/flowx-node-apps:
+  plugins/flowx-node-agent:
     dependencies:
-      '@flowx/node-apps':
+      '@flowx/node-agent':
         specifier: workspace:*
-        version: link:../../packages/node-apps
+        version: link:../../packages/node-agent
 
   plugins/flowx-node-bash:
     dependencies:
@@ -591,6 +633,12 @@ importers:
       '@flowx/node-js':
         specifier: workspace:*
         version: link:../../packages/node-js
+
+  plugins/flowx-node-tapd:
+    dependencies:
+      '@flowx/node-tapd':
+        specifier: workspace:*
+        version: link:../../packages/node-tapd
 
   plugins/flowx-nodes:
     dependencies:

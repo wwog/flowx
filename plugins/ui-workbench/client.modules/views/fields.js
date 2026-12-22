@@ -1,6 +1,6 @@
 import { formatSmartValue } from '../model/values.js'
 import { h } from '../ui/dom.js'
-import { appField, changed, variableButton } from './picker.js'
+import { choiceField, changed, variableButton } from './picker.js'
 import { scheduleField } from './schedule.js'
 
 function outputFields(key, value) {
@@ -47,6 +47,7 @@ export function fieldElement(node, key, property, required, value, state) {
     field.append(...outputFields(key, value))
     return field
   }
+  const choice = property.appOptions || property.agentOptions
   const javascript = property.editor === 'javascript'
   const attrs = { 'data-config-key': key, 'aria-label': property.title || key }
   const fixed = Array.isArray(property.enum) || ['boolean', 'number', 'integer'].includes(type)
@@ -64,7 +65,7 @@ export function fieldElement(node, key, property, required, value, state) {
     label.append(variableButton(state, node, field, javascript, token => {
       if (fixed) return replace(token)
       const smart = control.dataset.configKind === 'smart'
-      if (property.appOptions || smart) control.value = token
+      if (choice || smart) control.value = token
       else control.setRangeText(token, control.selectionStart, control.selectionEnd, 'end')
       changed(control)
       control.focus()
@@ -77,7 +78,7 @@ export function fieldElement(node, key, property, required, value, state) {
   } else if (Array.isArray(property.enum)) {
     control = h('select', { ...attrs, class: 'fx-input', 'data-config-kind': 'enum' },
       required ? null : h('option', { value: '', text: '（未设置）' }),
-      property.enum.map(option => h('option', { value: String(option), selected: value === option }, String(option))))
+      property.enum.map(option => h('option', { value: String(option), selected: value === option }, property.enumLabels?.[option] ?? String(option))))
   } else if (type === 'boolean') {
     control = h('input', { ...attrs, type: 'checkbox', checked: value === true, 'data-config-kind': 'boolean' })
     field.append(h('label', { class: 'fx-check' }, control, h('span', { text: value === true ? '是' : '否', 'data-check-label': '' })))
@@ -92,7 +93,7 @@ export function fieldElement(node, key, property, required, value, state) {
         placeholder: javascript ? 'return { comment: ctx.prev.title }' : '输入文字或添加变量' })
     } else {
       control = h('input', { ...props, class: 'fx-input', type: 'text', value: text,
-        placeholder: property.appOptions ? '选择或输入' + property.title : props.placeholder })
+        placeholder: choice ? '选择或输入' + property.title : props.placeholder })
     }
   } else {
     control = h('textarea', { ...attrs, class: 'fx-textarea', 'data-config-kind': 'smart',
@@ -100,6 +101,6 @@ export function fieldElement(node, key, property, required, value, state) {
     field.append(control, h('div', { class: 'fx-field-error', 'data-field-error': '' }))
     return field
   }
-  field.append(property.appOptions ? appField(node, key, property, control, field) : control)
+  field.append(choice ? choiceField(node, key, property, control, field) : control)
   return field
 }

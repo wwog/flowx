@@ -26,7 +26,7 @@ flowx 是一个可插拔的画布工作流平台。用户在画布上连接节�
 - **克隆工作流** 等待该工作流保存成功，复制说明、节点配置、位置和连线，用新 ID 创建并打开副本。副本可以立即改名，执行历史独立。含自动触发节点的副本默认关闭自动触发，确认配置后可在右上角开启。
 - **删除工作流** 经确认后删除画布文件并清除未提交的改动，停止后续定时触发。已启动的运行仍按原版本执行，历史可通过运行 API 查询。引用该 ID 的其他工作流和 Webhook 配置需要另行调整。
 
-拖动画布空白处可平移画布，拖动卡片可移动节点。底部工具栏提供缩放、适应画布和添加节点。
+拖动画布空白处可平移画布，拖动卡片可移动节点。底部工具栏提供缩放、适应画布和添加节点。选中节点后，「添加节点」右侧会出现「删除节点」。也可以直接右键点击节点，选择「删除节点」。两种操作都会一并删除相连的线并自动保存。
 
 画布会**实时保存到工作流文件**。增删节点、拖动节点松手、连接、改接或删除连线后立即保存，输入停顿 400 毫秒后合并保存，持续输入时每 2 秒提交一次最新草稿，结束编辑时立即保存。节点面板可直接关闭。空画布、独立节点和还没接上循环体的循环也能保存，换标签页打开或重启后都能继续编辑。
 
@@ -104,8 +104,9 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 | `packages/node-flow` | `flowx-node-flow` 插件：系统内置控制流节点 `flow.if`（条件判断，9 种比较运算）、`flow.loop`（按 count 循环，count 支持变量）和 `flow.foreach`（按 items 数组迭代） |
 | `packages/node-delay` | `flowx-node-delay` 插件：内置 `delay` 延迟节点，按毫秒等待，支持取消和重启恢复 |
 | `packages/node-js` | `flowx-node-js` 提供 JavaScript 脚本节点，读取上下文并返回变量 |
-| `packages/node-apps` | `flowx-node-apps` 提供项目和事项同步、本地查询、在线详情读取 |
-| `packages/node-jira` | `flowx-node-jira` 提供查询、读取、流转、评论和指派事项的工作流节点 |
+| `packages/projects` | Jira、TAPD 按需复用的项目目录、同步和节点定义库 |
+| `packages/node-tapd` | `flowx-node-tapd` 提供同步、查询、读取、流转、评论和指派节点 |
+| `packages/node-jira` | `flowx-node-jira` 提供同步、查询、读取、流转、评论和指派事项的工作流节点 |
 | `packages/node-human` | `flowx-node-human` 插件：内置 `human.confirm` 人工确认节点（基于 `suspend` / `resume`，输出 boolean） |
 | `packages/auth` | 可选单用户密码认证插件 `flowx-auth`（通过 `ctx.server.addAccessCheck` 钩子工作） |
 | `packages/server` | 原生 `node:http` 路由（含 `:param` 和 `*` 通配、静态前缀 `server.static`）、JSON body、HttpResult、SSE `openSse`、访问令牌 + cookie、`tokenRequired`/`trustProxy`、`public` 路由与 access check 钩子 |
@@ -145,16 +146,32 @@ pnpm build:react-vendor  # 升级 react / react-dom 后重建共享 vendor（生
 
 ## Agent 对话
 
-启动 host 后，在左侧打开 **Agent**。首次使用会把配置文件所在目录加入项目。点「项目」右侧的 **＋** 可添加运行 host 的计算机上的其他目录，填写绝对路径。同一目录只登记一次。点项目名新建聊天，从项目下方或「最近」继续已有对话。项目从列表移除后可重新添加，文件和对话都会保留。
+启动 host 后，在左侧打开 **Agent**。首次使用会把配置文件所在目录加入项目。点「项目」右侧的 **＋** 可添加运行 host 的计算机上的其他目录，填写绝对路径。同一目录只登记一次。点项目名新建聊天，从项目下方或「最近」继续已有对话。两处只高亮当前选中的一行，项目下的会话保留标题缩进，选中背景铺满整行。项目从列表移除后可重新添加，文件和对话都会保留。
 
-1. 在 host 使用的系统账号下安装支持 [app-server](https://developers.openai.com/codex/app-server/) 的 Codex CLI 并执行 `codex login`。Agent 使用这份 CLI 的登录和配置。默认从 PATH 查找 `codex`，macOS 也会查找 ChatGPT 应用中的 CLI。需要指定路径时，设置 `plugins.flowx-agent-codex.binary` 为可执行文件绝对路径，重启 host。
+1. 在 host 使用的系统账号下安装支持 [app-server](https://developers.openai.com/codex/app-server/) 的 Codex CLI。打开 Agent 后，首次在独立目录登录。按仓库默认配置，在仓库根目录运行 `CODEX_HOME="$PWD/.flowx/data/codex" codex login`，完成后点「重试」。自定义数据目录时改用对应的 `<dataDir>/codex` 绝对路径。默认从 PATH 查找 `codex`，macOS 也会查找 ChatGPT 应用中的 CLI。需要指定路径时，设置 `plugins.flowx-agent-codex.binary` 为可执行文件绝对路径，重启 host。
 2. 点输入框右下角的模型名，拖动滑杆时，滑块跟随指针，标题实时显示最接近的推理强度。松开后滑块对齐相应档位。也可以用方向键逐档调整。点弹窗内的模型名可以换模型或选择模型支持的更多档位。右上角按钮恢复默认设置。按 Enter 发送，Shift+Enter 换行。可以粘贴、拖入图片或通过 **＋** 选择图片和文本文件。文本文件会展开到草稿中。语音输入需要浏览器提供听写功能并允许麦克风访问。
 3. 默认「由我批准」使用 Codex 工作区写入权限，遇到权限请求时在对话里处理。也可选择「只读」或把审批交给 Codex 的「帮我批准」。选择「完全访问」并确认后，Codex 能够访问网络、运行命令、读写工作区外文件，无需逐次批准。权限选择随消息保存在当前对话中，随时可以切回「由我批准」。发送键在运行中变成停止键。切换页面不会取消正在执行的任务，重启 host 后未完成的轮次标记为已中断。
 4. 要引用项目工作项，先在 **Apps** 连接 TAPD 或 Jira。进入 **Agent → 项目旁的 … → 项目设置**，选择候选项目，或直接输入 TAPD 项目 ID、Jira 项目键，点 **验证并绑定**。一个目录可以同时绑定两个来源。Jira 授权多个站点时从列表选定站点和项目。
 5. 发送消息会带上已绑定的来源和项目编号。点输入框 **＋ → 引用工作项**，输入 TAPD 缺陷 ID 或 Jira 工作项键。核对插入草稿的标题和描述后再发送。断开 Apps 连接后无法继续查询，可在项目设置中解除关联。
 6. 点聊天旁的 **…** 改名或归档。点侧栏搜索图标，进入 **已归档对话** 可以恢复。
 
-Agent 只展示由此 flowx 数据目录创建的聊天。对话正文、附件、命令输出、项目路径和关联信息保存在本地 SQLite，Codex 也会保存自己的线程。请保护数据目录，只允许可信用户访问 host。启用插件白名单时加入 `flowx-agent`、`flowx-agent-codex`、`flowx-server`、`flowx-client-modules` 和 `ui-shell`，项目连接所需插件见下节。首方适配器目前提供 Codex。
+Agent 只展示由此 flowx 数据目录创建的聊天。对话正文、附件、命令输出、项目路径和关联信息保存在本地 SQLite，聊天和工作流的 Codex 线程、配置及登录状态使用独立的 [CODEX_HOME](https://developers.openai.com/codex/config-advanced/)，不与默认 Codex 列表共享。旧版已写入默认 Codex 的记录不会自动删除。在 Flowx 手动继续旧对话时会开启独立线程，旧消息保留供查看，模型不会继承原线程上下文。数据目录可能含登录凭据，请保护数据目录，只允许可信用户访问 host。启用插件白名单时加入 `flowx-agent`、`flowx-agent-codex`、`flowx-server`、`flowx-client-modules` 和 `ui-shell`，项目连接所需插件见下节。首方适配器目前提供 Codex。
+
+### 在工作流里调用 Agent
+
+启用白名单时另加 `flowx-node-agent` 和 `flowx-nodes`。在「Agent · 调用」中选择已登记的本地项目，填写消息。可选提供者（默认 Codex）、模型、推理强度和权限。节点与手动聊天共享项目绑定，审批和提问在 Agent 页处理。工作流不能选需手动确认的「完全访问」。执行期间节点等候回复，取消运行会停止对应轮次。
+
+| 会话策略 | 用法 |
+| --- | --- |
+| 新建会话 `new`（默认） | 每次新建，可填任务键，留给后续查询或复用。 |
+| 指定会话续聊 `resume` | 在会话选择器中选一条，或将上游的 Flowx 会话 ID 传入 `chat`。可同时登记任务键。 |
+| 按任务复用 `reuse` | 必填 `taskKey`。续聊最近关联的未归档会话，查不到才新建。 |
+
+例如 TAPD 缺陷重开时，先用 `tapd.get`（节点 ID 为 `detail`）获取缺陷的项目编号、ID、标题和最新描述，再用 `agent.call`。选择本地代码项目，策略选「按任务复用」，任务键填 `tapd:{{detail.project}}:bug:{{detail.id}}:fix`，消息填 `请根据最新复测结果修复 {{detail.title}}，并运行相关测试。详情如下 {{detail.description}}`。同一个缺陷要单独做评审，可把末尾改成 `:review`。多站点来源也应包含站点 ID。任务键用于关联，不自动读取事项或发送给模型。
+
+如需先判断是否继续，使用「Agent · 查询任务会话」(`agent.sessions`)，传入相同的项目、提供者和任务键。用 `found` 接条件判断，`chat` 是最近关联的会话 ID，`running` 表示是否占用，`items` 最多列出 50 条。可先让人工确认再选续聊或新建。跨项目、跨提供者、已归档或正在运行的会话无法指定续聊。
+
+调用成功返回 `chat`、`turn`、`reused` 和最后一条回复 `text`。消息和回复会进入运行记录，请勿传入凭据。Agent 可能修改文件，执行中断后请先在 Agent 页核对结果，再决定是否人工重试。
 
 ### 创建插件与运行时 MCP
 
@@ -175,7 +192,7 @@ Agent 只展示由此 flowx 数据目录创建的聊天。对话正文、附件�
 
 打开 **Apps**，左侧可按连接状态或应用分类筛选，右侧可搜索名称、说明、分类和账户。授权过期或验证失败的应用会出现在 **需要处理** 中。
 
-**TAPD** 默认使用个人令牌。点 **连接 → 获取 TAPD 个人令牌**，将令牌粘贴到访问令牌栏，点 **验证并绑定**。无需填写项目 ID，打开账户即可获取[参与的项目](https://open.tapd.cn/document/api-doc/API文档/api_reference/workspace/user_participant_projects.html)。验证成功后本机加密保存，可在 **管理** 中重新检测或替换令牌。
+**TAPD** 默认使用个人令牌。点 **连接 → 获取 TAPD 个人令牌**，将令牌粘贴到访问令牌栏，点 **验证并绑定**。无需填写项目 ID，打开账户后点 **同步项目** 获取[参与的项目](https://open.tapd.cn/document/api-doc/API文档/api_reference/workspace/user_participant_projects.html)。验证成功后本机加密保存，可在 **管理** 中重新检测或替换令牌。
 
 **Jira** 使用带授权凭据的 Apps 插件时，点 **连接**，在弹窗中登录并确认授权即可。flowx 自动保存连接、关闭弹窗并刷新项目或站点信息。浏览器拦截弹窗时会在当前页完成授权并返回 Apps。用户无需填写应用凭据、粘贴个人令牌、安装 CLI 或部署授权中转服务。
 
@@ -185,21 +202,34 @@ Agent 只展示由此 flowx 数据目录创建的聊天。对话正文、附件�
 - 每页 30 条，支持类型筛选和跨页搜索。连接仍有效时，网络异常也可浏览已有摘要。打开详情会在线读取最新内容并更新摘要。Jira 支持输入完整事项键直达详情。
 - 项目名、事项标题、状态和处理人等列表字段以明文保存在本机 `flowx.db`。列表缓存不保存事项描述或令牌。断开连接或成功替换授权会清空对应缓存。
 
-### Apps 工作流节点
+### Jira 和 TAPD 的同步与本地查询
 
-启用 `flowx-node-apps` 后，在节点列表搜索 Apps。选择已连接的应用和站点，TAPD 和 Jira 单站点可留空站点。项目、类型和事项选项来自已同步的本地列表，字段也可传入前序变量。
+Apps 管理连接和授权。项目浏览由 `ui-projects` 提供，Jira 和 TAPD 分别通过 `flowx-node-jira`、`flowx-node-tapd` 注册节点。直接在节点列表搜索对应平台，无需再次选择应用。单站点 Jira 可省略站点，TAPD 无站点字段。同步事项和本地查询使用本地项目选项，也可传入变量。
 
-| 节点 | 用法 |
-| --- | --- |
-| `apps.syncProjects` | 同步当前站点的项目清单，清理不再可见的项目及其事项 |
-| `apps.syncIssues` | 同步选中项目的事项。默认增量，勾选 `full` 执行完整核对 |
-| `apps.projects` | 按关键词查询本地项目，返回 `items`，项目键为 `key` |
-| `apps.issues` | 按项目、关键词和类型查询本地事项，返回 `items` |
-| `apps.get` | 在线读取单条事项，传入 `project` 和 `issue`。TAPD 还需选择 `kind`，即需求、任务或缺陷 |
+| Jira | TAPD | 用法 |
+| --- | --- | --- |
+| `jira.syncProjects` | `tapd.syncProjects` | 同步项目清单，清理不再可见的项目及其本地事项 |
+| `jira.syncIssues` | `tapd.syncIssues` | 按项目增量同步事项，勾选 `full` 执行完整核对 |
+| `jira.projects` | `tapd.projects` | 按关键词查询本地项目，返回 `items`，项目键为 `key` |
+| `jira.issues` | `tapd.issues` | 按项目、关键词和类型查询本地事项，返回 `items` |
 
 同步节点等待完成后返回总数 `total`、同步时间 `syncedAt` 和警告 `warnings`。所有类别都失败时节点报错。查询节点每次默认返回 30 条，最多 100 条。`hasMore` 为真时，把 `next` 传入下一次查询的 `offset`。
 
 例如把「同步项目 → 查询本地项目 → 数组迭代 → 同步事项」接起来。迭代输入选查询节点的 `items`，循环体内的项目用 `{{loop.item.key}}`，将同步事项节点连回迭代节点。需要周期执行时再添加定时触发器。Jira 写入后需要更新列表时，可接一个同步事项节点。
+
+### TAPD 工作流节点
+
+启用 `flowx-apps`、`flowx-app-tapd` 和 `flowx-node-tapd`。以下节点在线访问 TAPD。选择项目和事项类别后可直接选择事项，也可以从前序列表传入 `kind`（需求 `story`、任务 `task`、缺陷 `bug`）和 `id`（传给 `issue`）。写入需要有相应权限的个人令牌，网页授权仅支持读取。
+
+| 节点 | 输入与用途 |
+| --- | --- |
+| `tapd.list` | 按项目和类别分页读取，传入上一页的 `next` 作为 `cursor` |
+| `tapd.get` | 读取详情、处理人和候选目标状态 `transitions`。工作流配置无法读取时返回 `warnings` |
+| `tapd.transition` | 选择目标状态，或传入标识、唯一名称。执行时重新检查，权限和必填字段由 TAPD 校验 |
+| `tapd.comment` | 以绑定账户的昵称提交评论正文 `body` |
+| `tapd.assign` | 选择一位项目成员或传入昵称 `assignee`，替换原有处理人 |
+
+若 TAPD 要求填写额外的流转字段，请在 TAPD 完成该次流转。写入中断时请先核实结果，避免重复操作。
 
 ### Jira 工作流节点
 
@@ -362,9 +392,9 @@ TAPD 个人令牌连接可跳过此节。有用户态 OAuth 接入权限时，�
 - `plugin.json` 需要 `name`、`version`，以及 `entry`（host ESM）和/或 `client`（浏览器 ES module）之一。
 - host 插件的入口导出 `apply(ctx, config)` 和可选 `inject`、`Config`；客户端插件导出 `apply(clientCtx)` 和可选 `inject`。
 - 系统插件的实现代码在 `packages/`，标准插件文件夹包装在 `plugins/flowx-*`。节点插件使用 `@flowx/sdk` 定义输入输出。节点归属由 runtime 在注册时自动记录：提供它的插件名（注册 fiber 的名字）+ `defineNode({ builtin: true })` 标记；`/api/nodes` 返回 `{ builtin, plugin }`，画布据此显示来源。
-- **为什么很多 `plugins/flowx-*/src/index.ts` 只有一行 `export { apply, inject } from '@flowx/...'`？** 这是有意的：`plugins/*` 是“标准插件文件夹”（`plugin.json` + 入口），实现代码统一放 `packages/*`，方便复用、测试和独立发布；host 只认 `plugin.json`/entry，不关心 entry 背后是本仓库 package、npm 包还是本地文件。所有节点插件（`flowx-node-bash`、`flowx-node-js`、`flowx-node-flow`、`flowx-node-delay`、`flowx-node-human`、`flowx-node-apps`、`flowx-node-jira`、`flowx-workflow-call`）和 `flowx-runtime` 等都是薄包装，不是空实现；现在没有示例节点插件。
+- **为什么很多 `plugins/flowx-*/src/index.ts` 只有一行 `export { apply, inject } from '@flowx/...'`？** 这是有意的：`plugins/*` 是“标准插件文件夹”（`plugin.json` + 入口），实现代码统一放 `packages/*`，方便复用、测试和独立发布；host 只认 `plugin.json`/entry，不关心 entry 背后是本仓库 package、npm 包还是本地文件。所有节点插件（`flowx-node-bash`、`flowx-node-js`、`flowx-node-flow`、`flowx-node-delay`、`flowx-node-human`、`flowx-node-tapd`、`flowx-node-jira`、`flowx-node-agent`、`flowx-workflow-call`）和 `flowx-runtime` 等都是薄包装，不是空实现；现在没有示例节点插件。
 - 工作流输入省略时按 `null` 传入；在 UI 里运行时默认给出 `{}`。
-- `flowx-schedule` 默认由根配置启用；它监听 definition 变更（启动时以及 `saveGraph` 之后）并重排 cron 任务。`flowx-workflow-call`、`flowx-node-bash`、`flowx-node-js`、`flowx-node-flow`、`flowx-node-delay`、`flowx-node-human`、`flowx-node-apps`、`flowx-node-jira` 也随根配置自动启用。
+- `flowx-schedule` 默认由根配置启用；它监听 definition 变更（启动时以及 `saveGraph` 之后）并重排 cron 任务。`flowx-workflow-call`、`flowx-node-bash`、`flowx-node-js`、`flowx-node-flow`、`flowx-node-delay`、`flowx-node-human`、`flowx-node-tapd`、`flowx-node-jira` 也随根配置自动启用。
 
 ### 可选插件配置示例
 

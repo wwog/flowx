@@ -41,8 +41,8 @@ export function Agent({ sidebar, shell, state, css }) {
     state.drafts.set(key, { ...(state.drafts.get(key) ?? chat), ...fields })
     edit(n => n + 1)
   }
-  function select(id, entry, agent = provider?.id) {
-    state.selection = { project: id, chat: entry?.id, provider: entry?.provider || agent }
+  function select(id, entry, agent = provider?.id, section = 'project') {
+    state.selection = { section, project: id, chat: entry?.id, provider: entry?.provider || agent }
     setSelection(state.selection)
     fail('')
     shell.closeSidebar()
@@ -129,7 +129,7 @@ export function Agent({ sidebar, shell, state, css }) {
       const result = await api('/turns', { ...payload, project: project.id, chat: chat?.id, provider: provider.id })
       if (state.drafts.get(key) === draft) state.drafts.delete(key)
       await refresh()
-      if (state.selection === initial) select(project.id, { id: result.chat, provider: provider.id })
+      if (state.selection === initial) select(project.id, { id: result.chat, provider: provider.id }, provider.id, initial?.section)
     } catch (e) { fail(e.message) }
     finally { wait(false) }
   }
@@ -139,7 +139,7 @@ export function Agent({ sidebar, shell, state, css }) {
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   return h('div', { className: 'ag-main' },
     h('style', null, css),
-    createPortal(h(Sidebar, { data, project, chatId: chat?.id, select, open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
+    createPortal(h(Sidebar, { data, project, chatId: chat?.id, section: selection.section, select, open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
     h('header', { className: 'ag-head' },
       chat && h('span', null, chat.title),
       chat && button(project.name, settings, [icon('folder', 15), project.name]),

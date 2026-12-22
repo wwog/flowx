@@ -1,0 +1,6 @@
+{
+  "name": "flowx-node-tapd",
+  "version": "0.1.0",
+  "description": "TAPD 项目和事项同步、查询、流转、评论和指派",
+  "entry": "./src/index.ts"
+}

@@ -160,16 +160,15 @@ test('Jira incremental refresh stops after crossing the watermark and full sync 
   assert.equal(db.prepare('SELECT count(*) AS n FROM app_catalog_sync').get()?.n, 0)
 })
 
-test('Apps workflow nodes wait for sync, query locally, keep kind identity and surface partial and total failures', async t => {
+test('TAPD workflow nodes wait for sync, query locally, keep kind identity and surface partial and total failures', async t => {
   const workflowDir = makeTempDir('apps-sync-')
-  const app = 'tapd'
   writeSteps(workflowDir, 'sync',
-    ['apps.syncProjects', { app }], ['apps.projects', { app: '{{step1.app}}' }],
-    ['apps.syncIssues', { app, project: '{{step2.items.0.key}}', full: '{{input.full}}' }],
-    ['apps.issues', { app, project: '{{step3.project}}', type: '需求' }],
-    ['apps.get', { app, project: '{{step4.project}}', kind: '{{step4.items.0.kind}}', issue: '{{step4.items.0.id}}' }])
-  writeSteps(workflowDir, 'local', ['apps.issues', { app, project: '42', limit: 1 }])
-  const h = await startExampleHost({ workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-node-apps', 'flowx-app-tapd'] })
+    ['tapd.syncProjects', {}], ['tapd.projects', {}],
+    ['tapd.syncIssues', { project: '{{step2.items.0.key}}', full: '{{input.full}}' }],
+    ['tapd.issues', { project: '{{step3.project}}', type: '需求' }],
+    ['tapd.get', { project: '{{step4.project}}', kind: '{{step4.items.0.kind}}', issue: '{{step4.items.0.id}}' }])
+  writeSteps(workflowDir, 'local', ['tapd.issues', { project: '42', limit: 1 }])
+  const h = await startExampleHost({ workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-node-tapd', 'flowx-app-tapd'] })
   t.after(() => h.host.stop())
   const network = globalThis.fetch
   let calls = 0
@@ -201,7 +200,7 @@ test('Apps workflow nodes wait for sync, query locally, keep kind identity and s
   }
   const result = await run('sync')
   assert.equal(result.status, 'completed', result.error?.message)
-  assert.deepEqual(result.output, { app, project: '42', site: '', id: '11', title: 'Feature', kind: 'story',
+  assert.deepEqual(result.output, { project: '42', transitions: [], warnings: [], id: '11', title: 'Feature', kind: 'story',
     type: '需求', status: '', statusKey: '', assignee: '', updated: row.modified, description: 'Live' })
   const events = await workflows.getEvents(result.runId)
   assert.match(JSON.stringify(events), /任务无读取权限/)

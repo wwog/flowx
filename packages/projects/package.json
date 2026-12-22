@@ -1,0 +1,17 @@
+{
+  "name": "@flowx/projects",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./nodes": "./src/nodes.ts"
+  },
+  "dependencies": {
+    "@flowx/kernel": "workspace:*",
+    "@flowx/sdk": "workspace:*",
+    "@flowx/apps": "workspace:*",
+    "@flowx/server": "workspace:*",
+    "@flowx/sqlite": "workspace:*"
+  }
+}

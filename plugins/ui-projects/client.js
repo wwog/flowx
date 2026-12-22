@@ -1,7 +1,52 @@
+export const inject = []
+
+export function apply(ctx) {
+  ctx.provide('apps.view.projects', explorer)
+}
+
+const CSS = `
+.fx-explorer-head, .fx-explorer-crumb, .fx-explorer-auth { display: flex; align-items: center; gap: 12px; }
+.fx-explorer-head { justify-content: space-between; }
+.fx-explorer-head p { margin: 2px 0 0; }
+.fx-explorer-crumb { margin-top: 28px; color: var(--fx-muted); overflow-wrap: anywhere; }
+.fx-explorer-crumb strong { color: var(--fx-ink); }
+.fx-explorer-auth { margin-top: 22px; border-radius: 12px; padding: 12px 16px; font-size: 13px;
+  background: var(--fx-tint); justify-content: space-between; line-height: 1.6; }
+.fx-explorer .fx-btn { flex-shrink: 0; }
+.fx-explorer .fx-apps-search { margin-top: 14px; padding-right: 6px; }
+.fx-explorer-type { max-width: 36%; border: 0; color: var(--fx-label); background: var(--fx-input); padding: 6px; font-size: 13px; }
+.fx-explorer-sync { color: var(--fx-muted); font-size: 12px; margin: 12px 0; line-height: 1.6; }
+.fx-explorer-list { margin-top: 12px; }
+.fx-explorer-list .fx-apps-group { overflow: hidden; padding: 0; margin: 0; }
+.fx-explorer-row { display: flex; align-items: center; gap: 14px; padding: 16px; width: 100%; border: 0;
+  color: inherit; text-align: left; background: var(--fx-card); }
+.fx-explorer-row:hover { background: var(--fx-hover); }
+.fx-explorer-row + .fx-explorer-row { border-top: 1px solid var(--fx-border); }
+.fx-explorer-row strong { font-size: 14px; font-weight: 550; }
+.fx-explorer-row small { display: block; margin-top: 5px; font-size: 12px; color: var(--fx-muted); }
+.fx-explorer-key { color: var(--fx-blue); font: 600 12px var(--fx-mono); min-width: 76px; max-width: 30%; overflow-wrap: anywhere; user-select: text; }
+.fx-explorer-status { background: var(--fx-tint); border-radius: 6px; padding: 4px 8px; font-size: 12px; max-width: 30%; overflow-wrap: anywhere; }
+.fx-explorer-arrow { font-size: 20px; color: var(--fx-muted); }
+.fx-explorer-more { margin: 14px auto; }
+.fx-explorer-pages { display: flex; align-items: center; justify-content: center; gap: 14px;
+  margin: 16px 0; font-size: 12px; color: var(--fx-muted); }
+.fx-explorer .fx-explorer-detail { width: min(640px, 92vw); max-height: 82vh; overflow: auto; overflow-wrap: anywhere; }
+.fx-explorer-detail .fx-explorer-head { margin-bottom: 16px; }
+.fx-explorer-description { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--fx-border);
+  white-space: pre-wrap; line-height: 1.7; }
+@container (max-width: 440px) {
+  .fx-explorer-row { gap: 8px; padding: 12px 10px; }
+  .fx-explorer-key { min-width: 0; }
+  .fx-explorer-arrow { display: none; }
+  .fx-explorer .fx-apps-group { padding: 0; }
+}
+`
+
 // The account explorer only receives display metadata. All upstream requests
 // and resource checks stay in the connector on the host.
 export function explorer({ app, space, el, button, icon, post, authorize }) {
   const node = el('div', 'fx-explorer')
+  node.append(el('style', '', CSS))
   const header = el('div', 'fx-explorer-head')
   const identity = el('div', 'fx-apps-info')
   identity.append(el('h1', '', space.name), el('p', '', [app.name, space.account].filter(Boolean).join(' · ')))

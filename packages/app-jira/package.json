@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@flowx/kernel": "workspace:*",
-    "@flowx/apps": "workspace:*"
+    "@flowx/apps": "workspace:*",
+    "@flowx/projects": "workspace:*"
   }
 }

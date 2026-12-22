@@ -1,4 +1,4 @@
-import { addNode, deleteEdge, deleteSelectedNode, openNextStep } from '../actions/graph.js'
+import { addNode, deleteEdge, deleteNode, openNextStep } from '../actions/graph.js'
 import { closeHistory, openHistory, refreshHistoryDetail } from '../actions/history.js'
 import {
   historyClearSelection,
@@ -142,7 +142,7 @@ export async function onClick(app, event) {
   } else if (action === 'resume-wait') {
     await resumeWait(app, actionEl.dataset.waitId)
   } else if (action === 'delete-node') {
-    deleteSelectedNode(app)
+    deleteNode(app, actionEl.dataset.node)
   } else if (action === 'delete-edge') {
     deleteEdge(app, selectedEdge(state))
   } else if (action === 'back') {

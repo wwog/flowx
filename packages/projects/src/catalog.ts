@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { HttpError } from '@flowx/server'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
-import type { AppIssueSummary, AppProject, Connection, ProjectConnector } from './index.ts'
+import type { Connection } from '@flowx/apps'
+import type { AppIssueSummary, AppProject, ProjectConnector } from './index.ts'
 
 export type CatalogFilter = { search?: string; type?: string; kind?: string; limit?: number; offset?: number }
 type Scope = { owner: string; site: string; project: string }

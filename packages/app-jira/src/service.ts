@@ -1,5 +1,6 @@
+import type { ProjectOptions } from '@flowx/projects'
 import type { Context } from '@flowx/kernel'
-import { invalidBinding, type Connection, type ProjectOptions } from '@flowx/apps'
+import { invalidBinding, type Connection } from '@flowx/apps'
 import { getIssue, jiraApi, projects, read } from './projects.ts'
 
 declare module '@flowx/kernel' {

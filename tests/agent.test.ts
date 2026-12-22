@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { agentStore } from '../packages/agent/src/store.ts'
 import { runtimeTools } from '../packages/agent/src/context.ts'
 import type { Prompt } from '../packages/agent/src/provider.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
-import { startExampleHost, type TestHost } from './host-helpers.ts'
+import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
 
 function options() {
   const binary = join(makeTempDir('codex-'), 'codex.mjs')
@@ -371,4 +372,134 @@ test('SQLite recent history follows waiting, resumed, interrupted and retried ru
   }
   assert.throws(() => store.recentRuns!(-1))
   assert.throws(() => host.host.ctx.definitions.catalog!('', -1))
+})
+
+test('Agent workflow nodes associate tasks across runs, resume local chats and respect project boundaries', async t => {
+  const workflowDir = makeTempDir('agent-nodes-')
+  const config = options()
+  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent']
+  const scope = { project: '{{input.project}}', taskKey: 'tapd:42:bug:{{input.id}}:fix' }
+  const call = { ...scope, model: 'test', effort: 'high', text: '{{input.text}}' }
+  writeSteps(workflowDir, 'find', ['agent.sessions', scope])
+  writeSteps(workflowDir, 'fix', ['agent.call', { ...call, strategy: 'reuse' }])
+  writeSteps(workflowDir, 'fresh', ['agent.call', call])
+  writeSteps(workflowDir, 'resume', ['agent.call', { ...call, strategy: 'resume', chat: '{{input.chat}}' }])
+  writeSteps(workflowDir, 'confirm', ['agent.call', { ...call, strategy: 'reuse' }],
+    ['human.confirm', { question: '{{step1.text}}' }])
+  const start = (dataDir?: string) => startExampleHost({ ...config, enabledPlugins, workflowDir, dataDir })
+  let h = await start()
+  t.after(() => h.host.stop())
+  const meta = (await (await h.url('/api/nodes')).json()).nodes.filter((n: { name: string }) => n.name.startsWith('agent.'))
+  assert.equal(meta.length, 2)
+  assert.ok(meta.every((n: any) => n.builtin && n.plugin === 'flowx-node-agent'))
+  assert.equal(meta.find((n: any) => n.name === 'agent.call').effect, 'external')
+  const project = (await json(h)).projects[0].id
+  const other = (await json(h, '/projects', { cwd: workflowDir })).id
+  const input = { project, id: '9', text: 'fix' }
+  async function run(name: string, fields = {}, status = 'completed') {
+    const { workflows } = h.host.ctx
+    const { runId } = await workflows.start(name, { ...input, ...fields })
+    await workflows.waitForIdle()
+    const result = (await workflows.get(runId))!
+    assert.equal(result.status, status, JSON.stringify(result.error))
+    return result.output as any
+  }
+  assert.deepEqual(await run('find'), { found: false, chat: '', running: false, items: [] })
+  const first = await run('fix')
+  assert.equal(first.text, 'new fix')
+  assert.equal(first.reused, false)
+  assert.ok(existsSync(join(h.dataDir, 'codex', 'remote-thread')))
+  const snapshot = await json(h, '/chats/' + first.chat)
+  assert.equal(snapshot.turns[0].taskKey, 'tapd:42:bug:9:fix')
+  assert.equal(snapshot.turns[0].id, first.turn)
+  assert.ok(snapshot.turns[0].runId)
+  assert.equal((await run('find', { project: other })).found, false)
+  assert.equal((await run('find', { id: '10' })).found, false)
+  await run('resume', { project: other, chat: first.chat }, 'failed')
+  await run('resume', { chat: 'remote-thread' }, 'failed')
+  await h.host.stop()
+  h = await start(h.dataDir)
+  const reopened = await run('fix', { text: 'reopened' })
+  assert.equal(reopened.chat, first.chat)
+  assert.equal(reopened.reused, true)
+  assert.equal(reopened.text, 'continued reopened')
+  const fresh = await run('fresh')
+  assert.notEqual(fresh.chat, first.chat)
+  assert.equal(fresh.text, 'new fix')
+  const found = await run('find')
+  assert.deepEqual(found.items.map((item: any) => item.chat), [fresh.chat, first.chat])
+  assert.equal(found.chat, fresh.chat)
+  assert.doesNotMatch(JSON.stringify([found, first, snapshot, await json(h)]), /remote-thread/)
+  await json(h, '/chats/' + fresh.chat + '/edit', { archive: true })
+  assert.equal((await run('find')).chat, first.chat)
+  await run('resume', { chat: fresh.chat }, 'failed')
+  const manual = await json(h, '/turns', { ...prompt, project, text: 'manual', session: 'untrusted' })
+  await until(h, manual.chat, s => s.turns[0].status === 'completed')
+  assert.equal((await run('resume', { chat: manual.chat })).text, 'continued fix')
+  assert.equal((await run('find')).chat, manual.chat)
+  const { workflows } = h.host.ctx
+  const { runId } = await workflows.start('confirm', input)
+  await workflows.waitForIdle()
+  const waiting = (await workflows.get(runId))!
+  assert.equal(waiting.status, 'waiting')
+  await workflows.resume(waiting.wait!.waitId, true)
+  await workflows.waitForIdle()
+  assert.equal((await workflows.get(runId))!.status, 'completed')
+  assert.equal((await json(h, '/chats/' + manual.chat)).turns.length, 3)
+})
+
+test('Agent task reuse fails when busy, cancellation interrupts the matching workflow turn', async t => {
+  const workflowDir = makeTempDir('agent-interrupt-')
+  const config = options()
+  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent']
+  writeSteps(workflowDir, 'wait', ['agent.call', { ...prompt, project: '{{input.project}}', strategy: 'reuse',
+    taskKey: 'case', text: 'wait' }])
+  const h = await startExampleHost({ ...config, enabledPlugins, workflowDir })
+  t.after(() => h.host.stop())
+  const project = (await json(h)).projects[0].id
+  const { agents, workflows } = h.host.ctx
+  const { runId } = await workflows.start('wait', { project })
+  const query = { project, provider: 'codex', taskKey: 'case' }
+  const end = Date.now() + 3000
+  while (!agents.sessions(query).length && Date.now() < end) await sleep(10)
+  const [entry] = agents.sessions(query)
+  assert.ok(entry?.running)
+  await until(h, entry.chat, s => s.turns[0].items.length === 2)
+  await assert.rejects(agents.call({ ...query, strategy: 'reuse', text: 'same' },
+    { runId: 'busy', callIndex: 1 }, new AbortController().signal), /正在运行/)
+  assert.equal((await api(h, '/turns', { ...prompt, project, chat: entry.chat })).status, 409)
+  await workflows.cancel(runId)
+  await workflows.waitForIdle()
+  assert.equal((await workflows.get(runId))!.status, 'cancelled')
+  assert.equal(agents.sessions(query)[0]!.running, false)
+  const { turns } = await json(h, '/chats/' + entry.chat)
+  assert.equal(turns.length, 1)
+  assert.equal(turns[0].status, 'interrupted')
+})
+
+test('Codex isolates independent data directories and never resumes legacy shared thread IDs', async t => {
+  const config = options()
+  const h = await startExampleHost(config)
+  t.after(() => h.host.stop())
+  const project = (await json(h)).projects[0].id
+  const store = agentStore(h.dataDir, h.dir)
+  store.start({ id: 'legacy', project, provider: 'codex', owner: 'flowx-agent-codex', title: 'old', mode: 'ask', updated: 1 },
+    { id: 'old-turn', chat: 'legacy', items: [], status: 'running' }, { text: 'old', images: [] })
+  store.save({ id: 'old-turn', chat: 'legacy', items: [], status: 'completed' })
+  store.session('legacy', 'remote-thread')
+  assert.equal((await json(h)).chats[0].resumable, false)
+  await assert.rejects(h.host.ctx.agents.call({ ...prompt, project, chat: 'legacy', strategy: 'resume' },
+    { runId: 'legacy', callIndex: 1 }, new AbortController().signal), /独立/)
+  await json(h, '/turns', { ...prompt, text: 'next', project, chat: 'legacy' })
+  const snapshot = await until(h, 'legacy', s => s.turns[1]?.status === 'completed')
+  assert.equal(snapshot.turns[0].input.text, 'old')
+  assert.equal(snapshot.turns[1].items.at(-1).text, 'new next')
+  assert.equal((await json(h)).chats[0].resumable, true)
+  assert.ok(existsSync(join(h.dataDir, 'codex', 'remote-thread')))
+  const other = await startExampleHost(config)
+  t.after(() => other.host.stop())
+  await json(other, '/models/codex')
+  assert.equal(existsSync(join(other.dataDir, 'codex', 'remote-thread')), false)
+  assert.deepEqual((await json(other)).chats, [])
+  assert.equal((await api(other, '/chats/legacy')).status, 404)
 })

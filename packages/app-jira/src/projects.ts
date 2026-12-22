@@ -1,4 +1,5 @@
-import { fetchProfile, invalidBinding, type AppProject, type Connection, type ProjectConnector } from '@flowx/apps'
+import type { AppProject, ProjectConnector } from '@flowx/projects'
+import { fetchProfile, invalidBinding, type Connection } from '@flowx/apps'
 
 type Project = { key: string; name: string }
 type Issue = {

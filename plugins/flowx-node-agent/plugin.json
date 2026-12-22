@@ -1,0 +1,6 @@
+{
+  "name": "flowx-node-agent",
+  "version": "0.1.0",
+  "description": "调用 Agent 和查询任务关联的会话",
+  "entry": "./src/index.ts"
+}

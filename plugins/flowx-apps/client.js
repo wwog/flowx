@@ -1,5 +1,3 @@
-import { explorer } from './client.modules/explorer.js'
-
 export const inject = ['slots', 'shell']
 
 const CSS = `
@@ -31,35 +29,6 @@ const CSS = `
 .fx-apps-filter[data-filter="attention"] svg { color: var(--fx-amber); }
 .fx-apps-filter.fx-apps-account { padding-left: 24px; }
 .fx-apps-filter .fx-apps-icon { width: 18px; height: 18px; padding: 3px; border-radius: 5px; }
-.fx-explorer-head, .fx-explorer-crumb, .fx-explorer-auth { display: flex; align-items: center; gap: 12px; }
-.fx-explorer-head { justify-content: space-between; }
-.fx-explorer-head p { margin: 2px 0 0; }
-.fx-explorer-crumb { margin-top: 28px; color: var(--fx-muted); overflow-wrap: anywhere; }
-.fx-explorer-crumb strong { color: var(--fx-ink); }
-.fx-explorer-auth { margin-top: 22px; border-radius: 12px; padding: 12px 16px; font-size: 13px;
-  background: var(--fx-tint); justify-content: space-between; line-height: 1.6; }
-.fx-explorer .fx-btn { flex-shrink: 0; }
-.fx-explorer .fx-apps-search { margin-top: 14px; padding-right: 6px; }
-.fx-explorer-type { max-width: 36%; border: 0; color: var(--fx-label); background: var(--fx-input); padding: 6px; font-size: 13px; }
-.fx-explorer-sync { color: var(--fx-muted); font-size: 12px; margin: 12px 0; line-height: 1.6; }
-.fx-explorer-list { margin-top: 12px; }
-.fx-explorer-list .fx-apps-group { overflow: hidden; padding: 0; margin: 0; }
-.fx-explorer-row { display: flex; align-items: center; gap: 14px; padding: 16px; width: 100%; border: 0;
-  color: inherit; text-align: left; background: var(--fx-card); }
-.fx-explorer-row:hover { background: var(--fx-hover); }
-.fx-explorer-row + .fx-explorer-row { border-top: 1px solid var(--fx-border); }
-.fx-explorer-row strong { font-size: 14px; font-weight: 550; }
-.fx-explorer-row small { display: block; margin-top: 5px; font-size: 12px; color: var(--fx-muted); }
-.fx-explorer-key { color: var(--fx-blue); font: 600 12px var(--fx-mono); min-width: 76px; max-width: 30%; overflow-wrap: anywhere; user-select: text; }
-.fx-explorer-status { background: var(--fx-tint); border-radius: 6px; padding: 4px 8px; font-size: 12px; max-width: 30%; overflow-wrap: anywhere; }
-.fx-explorer-arrow { font-size: 20px; color: var(--fx-muted); }
-.fx-explorer-more { margin: 14px auto; }
-.fx-explorer-pages { display: flex; align-items: center; justify-content: center; gap: 14px;
-  margin: 16px 0; font-size: 12px; color: var(--fx-muted); }
-.fx-explorer .fx-explorer-detail { width: min(640px, 92vw); max-height: 82vh; overflow: auto; overflow-wrap: anywhere; }
-.fx-explorer-detail .fx-explorer-head { margin-bottom: 16px; }
-.fx-explorer-description { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--fx-border);
-  white-space: pre-wrap; line-height: 1.7; }
 .fx-apps dialog {
   width: min(430px, 92vw); padding: 24px; color: inherit; background: var(--fx-card);
   border: 1px solid var(--fx-border); border-radius: 18px; box-shadow: 0 12px 44px var(--fx-shadow-deep);
@@ -82,10 +51,6 @@ const CSS = `
 .fx-apps dialog .fx-apps-wide { width: 100%; margin-top: 14px; }
 .fx-apps-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: end; margin-top: 20px; }
 @container (max-width: 440px) {
-  .fx-explorer-row { gap: 8px; padding: 12px 10px; }
-  .fx-explorer-key { min-width: 0; }
-  .fx-explorer-arrow { display: none; }
-  .fx-explorer .fx-apps-group { padding: 0; }
   .fx-apps-group { padding: 0 12px; }
   .fx-apps-row { gap: 10px; flex-wrap: wrap; padding: 15px 0; }
   .fx-apps-info { flex-basis: 130px; }
@@ -130,7 +95,7 @@ const results = new Map([
   ['invalid', '授权请求已失效，请在当前浏览器重新连接。'],
 ])
 
-function page({ sidebar, closeSidebar }) {
+function page(ctx, { sidebar, closeSidebar }) {
   const root = el('section', 'fx-apps fx-settings')
   const inner = el('div', 'fx-settings-inner')
   const search = el('label', 'fx-apps-search')
@@ -255,7 +220,7 @@ function page({ sidebar, closeSidebar }) {
         (filter.startsWith('category:') && !categories.has(filter.slice(9)))) filter = 'all'
     const spaces = new Map()
     for (const app of apps) {
-      if (app.status !== 'connected') continue
+      if (app.status !== 'connected' || !app.view || !ctx.get('apps.view.' + app.view)) continue
       for (const space of app.workspaces ?? []) {
         spaces.set('workspace:' + JSON.stringify([app.id, space.site]), { app, space })
       }
@@ -320,7 +285,7 @@ function page({ sidebar, closeSidebar }) {
     view = undefined
     for (const item of [title, intro, search, list]) item.hidden = !!entry
     if (entry) {
-      view = explorer({ ...entry, el, button, icon, post, authorize: app => change(app, 'connect') })
+      view = ctx.get('apps.view.' + entry.app.view)({ ...entry, el, button, icon, post, authorize: app => change(app, 'connect') })
       inner.append(view.node)
     } else renderList()
   }
@@ -490,6 +455,6 @@ export function apply(ctx) {
   ctx.shell.registerPage({
     id: 'apps', label: 'Apps', order: 5, sidebar: true,
     iconPath: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
-  }, page)
+  }, props => page(ctx, props))
   if (window.location.hash.startsWith('#apps/')) ctx.shell.navigate('apps')
 }

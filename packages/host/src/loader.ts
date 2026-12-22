@@ -186,7 +186,10 @@ export function resolvePluginConfig(
     }
     case 'flowx-agent':
       return { ...base, dataDir: host.dataDir, configDir: host.configDir }
+    case 'flowx-agent-codex':
     case 'flowx-apps':
+    case 'flowx-app-jira':
+    case 'flowx-app-tapd':
     case 'flowx-run-store-sqlite':
       return { ...base, dataDir: host.dataDir }
     case 'flowx-blobs':

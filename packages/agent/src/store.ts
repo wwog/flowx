@@ -3,8 +3,8 @@ import { basename, isAbsolute } from 'node:path'
 import { realpathSync, statSync } from 'node:fs'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
-import type { AppProject } from '@flowx/apps'
-import type { Item } from './provider.ts'
+import type { AppProject } from '@flowx/projects'
+import type { Item, SessionQuery, WorkflowOrigin } from './provider.ts'
 
 export interface Project {
   id: string
@@ -56,6 +56,10 @@ export function agentStore(dataDir: string, configDir: string) {
       id TEXT PRIMARY KEY, chat TEXT NOT NULL REFERENCES agent_chats(id), input TEXT NOT NULL,
       status TEXT NOT NULL, items TEXT NOT NULL, error TEXT
     );
+    CREATE TABLE IF NOT EXISTS agent_workflow_turns (
+      turn TEXT PRIMARY KEY REFERENCES agent_turns(id), run_id TEXT NOT NULL, call_index INTEGER NOT NULL, task_key TEXT
+    );
+    CREATE INDEX IF NOT EXISTS agent_task_key ON agent_workflow_turns(task_key);
     CREATE INDEX IF NOT EXISTS agent_turn_chat ON agent_turns(chat);
     UPDATE agent_turns SET status='interrupted' WHERE status='running';
   `)
@@ -78,9 +82,12 @@ export function agentStore(dataDir: string, configDir: string) {
       return db.prepare('SELECT id,cwd,name,bindings FROM agent_projects WHERE hidden=0 ORDER BY rowid').all()
         .map(row => ({ ...row, bindings: JSON.parse(String(row.bindings)) }) as Project)
     },
-    chats(archived = false) {
-      return db.prepare(`SELECT id,project,provider,title,model,effort,mode,updated FROM agent_chats
+    chats(archived = false, canResume?: (provider: string, owner: string, session: string) => boolean) {
+      return db.prepare(`SELECT id,project,provider,title,model,effort,mode,updated,owner,session FROM agent_chats
         WHERE archived=? AND project IN (SELECT id FROM agent_projects WHERE hidden=0) ORDER BY updated DESC`).all(Number(archived))
+        .map(({ owner, session, ...row }) => ({
+          ...row, id: String(row.id), resumable: !!session && !!canResume?.(String(row.provider), String(owner), String(session)),
+        }))
     },
     restore(id: string) {
       return db.prepare('UPDATE agent_chats SET archived=0 WHERE id=? AND archived=1').run(id).changes
@@ -91,7 +98,16 @@ export function agentStore(dataDir: string, configDir: string) {
     edit(id: string, title: string, archive: boolean) {
       db.prepare('UPDATE agent_chats SET title=?, archived=? WHERE id=?').run(title, Number(archive), id)
     },
-    start(chat: Chat, turn: Turn, input: { text: string; images: string[] }) {
+    sessions(query: SessionQuery, owner: string) {
+      // Order by the last association, independent of later manual messages and wall-clock ties.
+      return db.prepare(`SELECT c.id AS chat,c.title,c.updated FROM agent_workflow_turns w
+        JOIN agent_turns t ON t.id=w.turn JOIN agent_chats c ON c.id=t.chat
+        WHERE w.task_key=? AND c.project=? AND c.provider=? AND c.owner=? AND c.archived=0
+          AND (c.session IS NOT NULL OR t.status='running')
+        GROUP BY c.id ORDER BY MAX(w.rowid) DESC LIMIT 50`)
+        .all(query.taskKey, query.project, query.provider, owner) as unknown as { chat: string; title: string; updated: number }[]
+    },
+    start(chat: Chat, turn: Turn, input: { text: string; images: string[] }, origin?: WorkflowOrigin) {
       withTransaction(db, () => {
         db.prepare(`INSERT INTO agent_chats (id,project,provider,owner,title,model,effort,mode,updated)
           VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,
@@ -100,6 +116,10 @@ export function agentStore(dataDir: string, configDir: string) {
             chat.mode, chat.updated)
         db.prepare("INSERT INTO agent_turns(id,chat,input,status,items) VALUES (?,?,?,'running','[]')")
           .run(turn.id, chat.id, JSON.stringify(input))
+        if (origin) {
+          db.prepare('INSERT INTO agent_workflow_turns(turn,run_id,call_index,task_key) VALUES (?,?,?,?)')
+            .run(turn.id, origin.runId, origin.callIndex, origin.taskKey || null)
+        }
       })
     },
     session(id: string, session: string) {
@@ -110,7 +130,8 @@ export function agentStore(dataDir: string, configDir: string) {
         .run(turn.status, JSON.stringify(turn.items), turn.error ?? null, turn.id)
     },
     history(id: string) {
-      return db.prepare('SELECT * FROM agent_turns WHERE chat=? ORDER BY rowid').all(id)
+      return db.prepare(`SELECT t.*, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey
+        FROM agent_turns t LEFT JOIN agent_workflow_turns w ON w.turn=t.id WHERE t.chat=? ORDER BY t.rowid`).all(id)
         .map(row => ({ ...row, id: String(row.id), input: JSON.parse(String(row.input)), items: JSON.parse(String(row.items)) }))
     },
   }

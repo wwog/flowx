@@ -5,7 +5,7 @@ import {
   edgeFrom,
   isLoopNodeType,
   nodeById,
-  selectedNode,
+  selectedEdge,
   validateNewEdge,
 } from '../model/graph.js'
 import { createNode, insertNode } from '../model/nodes.js'
@@ -38,15 +38,16 @@ export function addNode(app, type, next) {
   if (!next) showToast(app, `已添加「${node.title}」，可拖右侧端口连接下一步`)
 }
 
-export function deleteSelectedNode(app) {
+export function deleteNode(app, id) {
   const { state } = app
-  const node = selectedNode(state)
-  if (!node || !state.draft) return
-  state.draft.nodes = state.draft.nodes.filter((item) => item.id !== node.id)
-  state.draft.edges = state.draft.edges.filter((edge) => edge.from !== node.id && edge.to !== node.id)
-  state.selectedNodeId = null
-  state.selectedEdgeId = null
-  state.helpNodeId = null
+  if (state.history.open || !nodeById(state, id)) return
+  state.draft.nodes = state.draft.nodes.filter((node) => node.id !== id)
+  state.draft.edges = state.draft.edges.filter((edge) => edge.from !== id && edge.to !== id)
+  if (state.selectedNodeId === id) {
+    state.selectedNodeId = null
+    state.helpNodeId = null
+  }
+  if (!selectedEdge(state)) state.selectedEdgeId = null
   scheduleAutosave(app)
   renderEditor(app)
   showToast(app, '已删除节点及相连的连线')

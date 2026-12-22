@@ -1,3 +1,4 @@
+import type { ProjectService } from '../packages/projects/src/index.ts'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -227,7 +228,7 @@ test('TAPD binds once per browser attempt, persists encrypted, and disconnects a
   const body = await (await h.url('/api/apps')).text()
   assert.doesNotMatch(body, /private-grant|test-SECRET/)
   assert.match(body, /项目 100/)
-  assert.deepEqual(await h.host.ctx.apps.projects('tapd'), [{ site: '', key: '100', name: '项目 100' }])
+  assert.deepEqual(await h.host.ctx.get<ProjectService>('projects:tapd')!.projects(), [{ site: '', key: '100', name: '项目 100' }])
   assert.equal((await h.host.ctx.apps.connection('tapd'))?.method, 'oauth')
   assert.match(await (await begin(h, 'tapd')).callback('error=access_denied'), /apps\/cancelled/)
   const failure = await (await begin(h, 'tapd')).callback()
@@ -478,7 +479,7 @@ test('Jira Data Center keeps authorization, refresh and project requests on the 
   })
   assert.match(await attempt.callback(), /apps\/connected/)
   clock.mock.mockImplementation(() => now + 61000)
-  assert.deepEqual(await h.host.ctx.apps.project('jira', '', 'DEMO'), { site, key: 'DEMO', name: 'Project' })
+  assert.deepEqual(await h.host.ctx.get<ProjectService>('projects:jira')!.project('', 'DEMO'), { site, key: 'DEMO', name: 'Project' })
   await h.host.stop()
   h = await startExampleHost({ ...local, dataDir: h.dataDir })
   clock.mock.mockImplementation(() => now + 122000)

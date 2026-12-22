@@ -1,12 +1,13 @@
+import { options, tapdService } from './service.ts'
+import { registerProjects } from '@flowx/projects'
 import { profile } from './discovery.ts'
 import { projects } from './projects.ts'
 import type { Context } from '@flowx/kernel'
 import { fetchProfile, invalidBinding, type Connector } from '@flowx/apps'
 
-export const inject = ['apps']
+export const inject = ['apps', 'server']
 
 const tapd = {
-  projects,
   workspaces: grant => [{ site: '', name: grant.label }],
   id: 'tapd',
   name: 'TAPD',
@@ -67,7 +68,7 @@ const tapd = {
 } satisfies Connector
 
 export function apply(ctx: Context, raw?: unknown) {
-  const config = (raw ?? {}) as { callbackPort?: number; allowToken?: boolean; allowOAuth?: boolean }
+  const config = (raw ?? {}) as { dataDir: string; callbackPort?: number; allowToken?: boolean; allowOAuth?: boolean }
   const oauth = config.allowOAuth === true || config.allowToken === false
     ? { ...tapd.oauth, callbackPort: config.callbackPort ?? 18781 }
     : undefined
@@ -76,9 +77,10 @@ export function apply(ctx: Context, raw?: unknown) {
     fields: [{ name: 'account', label: 'API 用户名', placeholder: '使用个人令牌时留空' }],
     hint: '推荐使用个人令牌。旧版 API 用户须有用户信息读取权限。',
   } : tapd.token
-  ctx.apps.register({
+  const directory = registerProjects(ctx, config.dataDir, {
     ...tapd,
     token: config.allowToken === false ? undefined : token,
     oauth,
-  })
+  }, { ...projects, options })
+  ctx.provide('tapd', tapdService(ctx, directory))
 }

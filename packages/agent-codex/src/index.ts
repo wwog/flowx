@@ -5,10 +5,21 @@ import { reverse, transcript } from './events.ts'
 
 export const inject = ['agents']
 
-async function models(rpc: Connection) {
+const sessionPrefix = 'flowx:'
+
+function localThread(session?: string) {
+  return session?.startsWith(sessionPrefix) ? session.slice(sessionPrefix.length) : undefined
+}
+
+async function checkAccount(rpc: Connection) {
   await rpc.ready
-  const [account, page] = await Promise.all([rpc.call('account/read'), rpc.call('model/list')])
-  if (account.requiresOpenaiAuth && !account.account) throw new Error('请在 host 上运行 codex login 后重试')
+  const account = await rpc.call('account/read')
+  if (account.requiresOpenaiAuth && !account.account) throw new Error('请在 host 上将 CODEX_HOME 设为 ' + rpc.home + '，运行 codex login 后重试')
+}
+
+async function models(rpc: Connection) {
+  await checkAccount(rpc)
+  const page = await rpc.call('model/list')
   return page.data.filter((m: Payload) => !m.hidden).map((m: Payload): Model => ({
     id: m.model, name: m.displayName || m.model, default: m.isDefault,
     efforts: m.supportedReasoningEfforts.map((e: Payload) => e.reasoningEffort),
@@ -66,7 +77,7 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
   rpc.listen(receive)
   signal.addEventListener('abort', stop, { once: true })
   try {
-    await rpc.ready
+    await checkAccount(rpc)
     signal.throwIfAborted()
     const full = input.mode === 'full-access'
     const readOnly = input.mode === 'read-only'
@@ -82,11 +93,16 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
         url: mcp.url, http_headers: mcp.headers, required: true, startup_timeout_sec: 10,
       } } : undefined,
     }
-    const result = input.session
-      ? await rpc.call('thread/resume', { ...config, threadId: input.session, excludeTurns: true })
+    // Unprefixed handles belong to the former shared Codex home.
+    const session = localThread(input.session)
+    if (input.session && !session) {
+      sink.item({ id: 'flowx-isolation', type: 'activity', text: '已切换到独立会话，旧消息仅供查看。' })
+    }
+    const result = session
+      ? await rpc.call('thread/resume', { ...config, threadId: session, excludeTurns: true })
       : await rpc.call('thread/start', { ...config, allowProviderModelFallback: false })
     threadId = result.thread.id
-    if (!threadId || (input.session && input.session !== threadId) || result.cwd !== input.cwd ||
+    if (!threadId || (session && session !== threadId) || result.cwd !== input.cwd ||
         (input.model && result.model !== input.model) || result.approvalPolicy !== policy ||
         result.sandbox?.type !== expected ||
         (result.approvalsReviewer ?? 'user') !== reviewer) {
@@ -99,7 +115,7 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
     })
     turnId = turn.id
     if (!turnId) throw new Error('Codex 未返回轮次 ID')
-    sink.session(threadId)
+    sink.session(sessionPrefix + threadId)
     if (signal.aborted) stop()
     for (const event of queued) receive(event)
     queued.length = 0
@@ -115,10 +131,10 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
 }
 
 export function apply(ctx: Context, raw: unknown) {
-  const { binary } = raw as { binary?: string }
+  const { binary, dataDir } = raw as { binary?: string; dataDir: string }
   const open = new Set<Connection>()
   function create() {
-    const rpc = connect(binary)
+    const rpc = connect(dataDir, binary)
     open.add(rpc)
     void rpc.ended.then(() => open.delete(rpc))
     return rpc
@@ -126,6 +142,7 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.effect(() => () => { for (const rpc of open) rpc.close() })
   ctx.agents.register({
     id: 'codex', name: 'Codex', supportsMcp: true,
+    canResume: session => !!localThread(session),
     modes: [
       { id: 'ask', name: '由我批准', hint: '需要额外权限时询问我' },
       { id: 'auto', name: '帮我批准', hint: '由 Codex 审核额外权限请求' },

@@ -86,8 +86,28 @@ export function variableButton(state, node, field, javascript, insert) {
   return button
 }
 
-export function appField(node, key, property, input, field) {
-  const { app, depends, remoteSearch, catalog } = property.appOptions
+async function agentOptions(key, values) {
+  const provider = values.provider || 'codex'
+  if (key === 'model' || key === 'effort') {
+    const models = await apiRequest('/agent/models/' + encodeURIComponent(provider))
+    if (key === 'model') return { items: models.map(m => ({ value: m.id, label: m.name })) }
+    const model = values.model ? models.find(m => m.id === values.model) : models.find(m => m.default)
+    return { items: (model?.efforts || []).map(value => ({ value, label: value })) }
+  }
+  const { projects, providers, chats } = await apiRequest('/agent')
+  if (key === 'project') return { items: projects.map(p => ({ value: p.id, label: p.name, description: p.cwd })) }
+  if (key === 'provider') return { items: providers.map(p => ({ value: p.id, label: p.name })) }
+  if (key === 'mode') {
+    const modes = providers.find(p => p.id === provider)?.modes || []
+    return { items: modes.filter(m => !m.confirmation).map(m => ({ value: m.id, label: m.name, description: m.hint })) }
+  }
+  if (!values.project) throw new Error('请先选择本地项目')
+  return { items: chats.filter(c => c.project === values.project && c.provider === provider && c.resumable && !c.running)
+    .map(c => ({ value: c.id, label: c.title, description: c.id })) }
+}
+
+export function choiceField(node, key, property, input, field) {
+  const { app, depends, remoteSearch, catalog } = property.appOptions || property.agentOptions
   const saved = node.fieldLabels?.[key]
   const open = h('button', { type: 'button', class: 'fx-btn fx-btn-sm', text: '选择', 'aria-expanded': 'false',
     'aria-label': '选择' + property.title, onclick() {
@@ -96,13 +116,8 @@ export function appField(node, key, property, input, field) {
         if (Object.values(values).some(value => String(value).includes('{{'))) {
           throw new Error('上游字段使用了变量。请在此添加变量或直接输入运行时的值。')
         }
-        if (catalog && key === 'app') {
-          return apiRequest('/apps').then(apps => ({ items: apps.filter(a => a.workspaces?.length)
-            .map(a => ({ value: a.id, label: a.name, description: a.label })) }))
-        }
-        const provider = catalog ? values.app : app
-        if (!provider) throw new Error('请先选择应用')
-        return apiRequest('/apps/' + encodeURIComponent(provider) + '/options', {
+        if (property.agentOptions) return agentOptions(key, values)
+        return apiRequest('/apps/' + encodeURIComponent(app) + '/options', {
           method: 'POST', headers: { 'x-flowx-apps': '1' },
           body: { ...values, field: key, catalog, cursor, search: remoteSearch ? search : '' },
         })

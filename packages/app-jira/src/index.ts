@@ -1,9 +1,10 @@
+import { registerProjects } from '@flowx/projects'
 import { projects } from './projects.ts'
 import { jiraService, options, workspaces } from './service.ts'
 import type { Context } from '@flowx/kernel'
 import { fetchProfile, invalidBinding, type Connector, type OAuthMethod } from '@flowx/apps'
 
-export const inject = ['apps']
+export const inject = ['apps', 'server']
 
 function validateSite(raw: string) {
   const url = URL.parse(raw)
@@ -41,7 +42,6 @@ async function requestToken(params: Record<string, string>, site?: string) {
 }
 
 const jira = {
-  projects: { ...projects, options },
   id: 'jira',
   name: 'Jira',
   description: '浏览项目和事项，在工作流中更新 Jira',
@@ -135,12 +135,12 @@ function dataCenter(site: string): OAuthMethod {
 }
 
 export function apply(ctx: Context, raw?: unknown) {
-  const config = (raw ?? {}) as { callbackPort?: number; allowToken?: boolean; baseUrl?: string }
+  const config = (raw ?? {}) as { dataDir: string; callbackPort?: number; allowToken?: boolean; baseUrl?: string }
   const oauth = config.baseUrl === undefined ? jira.oauth : dataCenter(validateSite(config.baseUrl))
   ctx.provide('jira', jiraService(ctx))
-  ctx.apps.register({
+  registerProjects(ctx, config.dataDir, {
     ...jira,
     token: config.allowToken === true ? jira.token : undefined,
     oauth: { ...oauth, callbackPort: config.callbackPort ?? 18782 },
-  })
+  }, { ...projects, options })
 }
