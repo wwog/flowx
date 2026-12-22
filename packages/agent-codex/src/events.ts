@@ -133,9 +133,11 @@ function approval(method: string, p: Payload, item?: Item): Approval {
   }
   const decisions = p.availableDecisions
   if (decisions && !decisions.includes('accept')) request.once = false
-  // Never substitute a persistent exec/network policy amendment for a conversation grant.
-  if (decisions && !decisions.includes('acceptForSession')) return request
-  if (!permissions && !edit && !network && (!p.command || p.kind === 'writeStdin')) return request
+  // For ordinary commands Flowx can remember an exact match even when the CLI
+  // only accepts individual approvals. Never propose persistent policy changes.
+  if (p.kind === 'writeStdin' || (kind === 'command' && !p.command)) return request
+  const canRemember = kind === 'command' && request.once !== false && (!p.kind || p.kind === 'command')
+  if (decisions && !decisions.includes('acceptForSession') && !canRemember) return request
   const hint = permissions ? '本对话后续可使用相同权限' : edit ? '本对话后续可编辑授权范围内的所有文件'
     : network ? '本对话后续可连接此地址' : '本对话后续可在同一目录运行相同命令'
   const key = JSON.stringify([method, p.kind, p.environmentId, p.cwd, p.grantRoot, network,
@@ -161,6 +163,7 @@ export async function reverse(event: Event, sink: TurnSink, signal: AbortSignal,
   const { accept, scope } = await sink.ask(request, signal)
   const session = accept && scope === 'session' && !!request.session
   if (permission) return { permissions: accept ? p.permissions : {}, scope: session ? 'session' : 'turn' }
-  const decision = session ? 'acceptForSession' : accept ? 'accept' : 'decline'
+  const nativeSession = session && (!p.availableDecisions || p.availableDecisions.includes('acceptForSession'))
+  const decision = nativeSession ? 'acceptForSession' : accept ? 'accept' : 'decline'
   return { decision: p.availableDecisions && !p.availableDecisions.includes(decision) ? 'cancel' : decision }
 }

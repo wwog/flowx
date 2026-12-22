@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { probePlugin } from '../packages/host/src/index.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
-import { startExampleHost, type TestHost } from './host-helpers.ts'
+import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
 
 const name = 'demo-live'
 const code = `
@@ -118,11 +118,15 @@ test('mixed host updates keep one live fiber, preserve the old revision on failu
   await execute('three')
   const disabled = await post(h, 'enabled', { name, enabled: false })
   assert.equal(disabled.restartRequired, false)
+  assert.equal(disabled.hotReloaded, true)
   assert.equal(h.host.ctx.get('demoValue'), undefined)
   assert.equal(h.host.ctx.nodes.get('demo.live'), undefined)
   assert.equal((await h.url('/demo/live')).status, 404)
   assert.equal((await h.url('/flowx/client/' + name + '.js')).status, 404)
-  await post(h, 'enabled', { name, enabled: true })
+  const enabled = await post(h, 'enabled', { name, enabled: true })
+  assert.equal(enabled.hotReloaded, true)
+  assert.equal(enabled.restartRequired, false)
+  assert.equal((await post(h, 'enabled', { name, enabled: true })).hotReloaded, false)
   await verify(h, 'three')
   assert.equal((await post(h, 'remove', { name })).restartRequired, false)
   assert.equal(existsSync(installed), false)
@@ -167,7 +171,7 @@ test('live changes respect dependents, unfinished runs, in-flight HTTP handlers 
   assert.ok(existsSync(join(dir, 'plugin.json')))
 })
 
-test('one manual Agent turn checks, tests, installs and reloads with single-use approvals', async t => {
+test('manual Agent turns check, test, install and reload external plugins with single-use approvals', async t => {
   const h = await startExampleHost(config)
   t.after(() => h.host.stop())
   const dir = join(h.dataDir, 'plugin-dev', name)
@@ -198,15 +202,28 @@ test('one manual Agent turn checks, tests, installs and reloads with single-use 
             return (await response.json()).result
           }
           const { tools } = await call('tools/list')
-          const plugins = tools.filter((tool: any) => tool.name.startsWith('flowx_plugin_'))
+          const plugins = tools.find((tool: any) => tool.name === 'flowx_plugins')
+          const invoke = (action: string, args: object = { name }) =>
+            call('tools/call', { name: 'flowx_plugins', arguments: { action, ...args } })
+          const list = async (args: object) => JSON.parse((await invoke('list', args)).content[0].text)
+          assert.equal(plugins.annotations.readOnlyHint, turns === 2)
+          assert.equal((await invoke('list', { name: 'flowx-agent' })).isError, true)
+          assert.equal((await invoke('check', { name: 'flowx-agent' })).isError, true)
           if (turns < 3) {
-            assert.equal(plugins.length, 0)
+            assert.equal((await list({})).total, 0)
+            assert.equal((await invoke('install')).isError, true)
+            assert.equal((await invoke('test')).isError, true)
             return
           }
-          assert.equal(plugins.length, 4)
-          assert.equal(plugins.filter((tool: any) => tool.annotations.readOnlyHint).length, 1)
-          const invoke = (action: string, args: object = { name }) =>
-            call('tools/call', { name: 'flowx_plugin_' + action, arguments: args })
+          if (turns === 4) {
+            assert.equal((await list({})).total, 1)
+            assert.equal((await list({ name })).sourceDir, dir)
+            writePlugin(dir, 'two')
+            assert.equal((await invoke('reload')).isError, false)
+            await verify(h, 'two')
+            installed = true
+            return
+          }
           assert.ok((await invoke('test', { name: '../plugins' })).isError)
           assert.equal((await invoke('check')).isError, false)
           const test = await invoke('test', { name, node: 'demo.live', input: 7 })
@@ -215,16 +232,13 @@ test('one manual Agent turn checks, tests, installs and reloads with single-use 
           assert.equal(ctx.get('demoValue'), undefined)
           assert.equal((await invoke('install')).isError, false)
           await verify(h, 'one')
-          writePlugin(dir, 'two')
-          assert.equal((await invoke('reload')).isError, false)
-          await verify(h, 'two')
-          installed = true
+          assert.equal((await list({ name })).source, 'installed')
         },
       })
     },
   })
   let replies = 0
-  for (const [text, mode] of [['hello', 'ask'], ['/创建插件 test', 'read-only'], ['/创建插件 test', 'ask']]) {
+  for (const [text, mode] of [['hello', 'ask'], ['/创建插件 test', 'read-only'], ['/创建插件 test', 'ask'], ['更新 demo-live', 'ask']]) {
     const { chat } = await send('/turns', { project, provider: 'test', text, mode })
     const end = Date.now() + 8000
     while (true) {
@@ -284,4 +298,232 @@ test('cancelling a probe stops it and a rejected hot contract cannot overwrite a
   abort.abort()
   assert.match((await pending).error!, /abort/i)
   await verify(h, 'one')
+})
+
+test('startup waits for hot nodes before HTTP, direct starts and cron can create runs', async t => {
+  const workflowDir = makeTempDir()
+  writeSteps(workflowDir, 'startup', ['trigger.schedule', { cron: '* * * * * *' }], ['demo.live', {}])
+  const observer = makeTempDir()
+  const dir = makeTempDir()
+  writeFileSync(join(observer, 'plugin.json'), JSON.stringify({
+    name: 'startup-observer', version: '1', entry: './index.mjs',
+  }))
+  writeFileSync(join(observer, 'index.mjs'), `
+    export const inject = ['server', 'workflows', 'schedule']
+    export function apply(ctx) {
+      const started = ctx.workflows.start('startup').then(() => 'started', err => err.code)
+      const status = ctx.server.ready.then(({url}) => fetch(url + '/healthz')).then(res => res.status)
+      ctx.provide('startupObserved', Promise.all([started, status, ctx.schedule.nextRuns().size]))
+    }
+  `)
+  // Hold startup across at least one cron tick (preflight and live import).
+  writePlugin(dir, '1', 'await new Promise(resolve => setTimeout(resolve, 560))\n' + code)
+  const h = await startExampleHost({
+    workflowDir, pluginDirs: [observer], externalPluginDirs: [dir],
+    enabledPlugins: [...BASE_ENABLED, 'flowx-schedule', 'startup-observer', name],
+  })
+  t.after(() => h.host.stop())
+  assert.deepEqual(await h.host.ctx.get('startupObserved'), ['INVALID_STATE', 503, 0])
+  assert.equal((await h.url('/healthz')).status, 200)
+  const workflows = h.host.ctx.workflows
+  for (let i = 0; i < 200 && !(await workflows.list()).length; i++) await sleep(15)
+  await workflows.waitForIdle()
+  const runs = await workflows.list()
+  assert.ok(runs.length)
+  assert.ok(runs.every(run => run.status === 'completed' && run.output && (run.output as any).value === '1'))
+})
+
+test('a failed cleanup stops hot changes without applying the same effects twice', async t => {
+  const dir = makeTempDir()
+  const applied = join(dir, 'applied-twice')
+  writePlugin(dir, '1', `
+    import { writeFileSync } from 'node:fs'
+    export const inject = ['server']
+    let dirty = false
+    export function apply(ctx) {
+      if (dirty) writeFileSync(${JSON.stringify(applied)}, 'duplicate')
+      ctx.provide('cleanupService', true)
+      ctx.server.route('GET', '/dirty', () => { dirty = true; return {} })
+      ctx.effect(() => () => { if (dirty) throw new Error('cleanup failed after use') })
+    }
+  `)
+  const h = await startExampleHost({ ...config, externalPluginDirs: [dir] })
+  t.after(() => h.host.stop())
+  assert.equal((await h.url('/dirty')).status, 200)
+  const failure = await post(h, 'enabled', { name, enabled: false }, 500)
+  assert.equal(failure.error.code, 'PLUGIN_CLEANUP_FAILED')
+  assert.equal(existsSync(applied), false)
+  assert.equal(h.host.ctx.get('cleanupService'), undefined)
+  assert.equal((await h.url('/dirty')).status, 404)
+  assert.equal((await h.url('/flowx/client/' + name + '.js')).status, 404)
+  assert.equal(h.host.manifests.some(m => m.name === name), false)
+  const catalog = await (await h.url('/api/plugins')).json()
+  const failed = catalog.plugins.find((p: any) => p.name === name)
+  assert.equal(failed.active, false)
+  assert.match(failed.loadError, /清理失败/)
+  assert.equal((await post(h, 'reload', { name }, 409)).error.code, 'PLUGIN_BUSY')
+})
+
+test('an apply failure with a failed candidate cleanup also blocks automatic rollback', async t => {
+  const dir = makeTempDir()
+  const h = await startExampleHost(config)
+  t.after(() => h.host.stop())
+  writePlugin(dir, '1')
+  await post(h, 'install/local', { path: dir })
+  writePlugin(dir, '2', `
+    export const inject = ['server']
+    export function apply(ctx) {
+      let ready = false
+      ctx.effect(() => () => { if (!ready) throw new Error('partial cleanup') })
+      ctx.server.route('GET', '/api/plugins', () => ({}))
+      ready = true
+    }
+  `)
+  const result = await post(h, 'install/local', { path: dir }, 500)
+  assert.equal(result.error.code, 'PLUGIN_CLEANUP_FAILED')
+  assert.equal(h.host.ctx.get('demoValue'), undefined)
+  assert.equal(h.host.ctx.nodes.get('demo.live'), undefined)
+  assert.equal((await post(h, 'reload', { name }, 409)).error.code, 'PLUGIN_BUSY')
+  assert.equal(JSON.parse(readFileSync(join(h.dataDir, 'plugins', name, 'plugin.json'), 'utf8')).version, '1')
+})
+
+test('overlapping routes keep first-match precedence on both successful update and rollback', async t => {
+  const h = await startExampleHost(config)
+  t.after(() => h.host.stop())
+  const a = makeTempDir(), b = makeTempDir()
+  const route = (path: string) => `
+    import { value } from './helper.mjs'
+    export const inject = ['server']
+    export function apply(ctx) { ctx.server.route('GET', ${JSON.stringify(path)}, () => ({ value })) }
+  `
+  const response = async () => (await (await h.url('/match/exact')).json()).value
+  writePlugin(a, 'first', route('/match/exact'))
+  writePlugin(b, 'fallback', route('/match/:key'), 'second-plugin')
+  await post(h, 'install/local', { path: a })
+  await post(h, 'install/local', { path: b })
+  assert.equal(await response(), 'first')
+  writePlugin(a, 'updated', route('/match/exact'))
+  await post(h, 'install/local', { path: a })
+  assert.equal(await response(), 'updated')
+  writePlugin(a, 'bad', route('/api/plugins'))
+  await post(h, 'install/local', { path: a }, 500)
+  assert.equal(await response(), 'updated')
+  assert.deepEqual(await (await h.url('/match/other')).json(), { value: 'fallback' })
+})
+
+test('node probes reject the same non-JSON inputs and unsupported suspend schemas as the runtime', async t => {
+  const dir = makeTempDir()
+  const workflowDir = makeTempDir()
+  cpSync(realpathSync('packages/sdk/node_modules/zod'), join(dir, 'node_modules/zod'), { recursive: true })
+  writePlugin(dir, '1', `
+    import { z } from 'zod'
+    export const inject = ['nodes']
+    export function apply(ctx) {
+      ctx.nodes.register({name: 'bad.input', effect: 'pure', input: z.any().transform(() => new Date()),
+        output: z.string(), execute() { return 'ok' }})
+      ctx.nodes.register({name: 'bad.suspend', effect: 'pure', input: z.any(),
+        output: z.string().transform(s => s.trim()), execute(_, exec) {exec.suspend('prompt')}})
+      ctx.nodes.register({name: 'good.suspend', effect: 'pure', input: z.any(),
+        output: z.string(), execute(_, exec) {exec.suspend('prompt')}})
+    }
+  `)
+  writeSteps(workflowDir, 'bad-input', ['bad.input', {}])
+  writeSteps(workflowDir, 'bad-suspend', ['bad.suspend', {}])
+  const h = await startExampleHost({ ...config, workflowDir, externalPluginDirs: [dir] })
+  t.after(() => h.host.stop())
+  for (const kind of ['input', 'suspend']) {
+    const probe = await probePlugin(dir, 'test', { node: 'bad.' + kind, input: {} })
+    assert.equal(probe.ok, false)
+    assert.equal(probe.phase, 'execute')
+    const { runId } = await h.host.ctx.workflows.start('bad-' + kind)
+    await h.host.ctx.workflows.waitForIdle()
+    const run = await h.host.ctx.workflows.get(runId)
+    assert.equal(run?.status, 'failed')
+    assert.equal(run?.error?.message, probe.error)
+    assert.match(probe.error!, kind === 'input' ? /not JSON/ : /JSON Schema/)
+  }
+  const good = await probePlugin(dir, 'test', { node: 'good.suspend' })
+  assert.equal(good.ok, true)
+  assert.equal(good.suspended, 'prompt')
+})
+
+test('client-only Agent updates always recheck the approved snapshot before replacing files', async t => {
+  const h = await startExampleHost(config)
+  t.after(() => h.host.stop())
+  const dir = join(h.dataDir, 'plugin-dev', name)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, version: '1', client: 'client.js' }))
+  const valid = 'export function apply() {}'
+  writeFileSync(join(dir, 'client.js'), valid)
+  const dev = h.host.ctx.get<{
+    run(op: string, name: string, node: undefined, input: undefined, signal: AbortSignal,
+      approve: () => Promise<boolean>): Promise<{ ok: boolean }>
+  }>('pluginDev')!
+  const run = (op: string) => dev.run(op, name, undefined, undefined, new AbortController().signal, async () => true)
+  assert.equal((await run('install')).ok, true)
+  const original = h.host.ctx.clientModules.list().find(m => m.name === name)
+  writeFileSync(join(dir, 'client.js'), 'export function apply( {')
+  assert.equal((await run('check')).ok, false)
+  await assert.rejects(run('reload'), /client.js/)
+  const rejected = await post(h, 'install/local', { path: dir }, 400)
+  assert.equal(rejected.error.code, 'PLUGIN_CHECK_FAILED')
+  assert.equal(readFileSync(join(h.dataDir, 'plugins', name, 'client.js'), 'utf8'), valid)
+  assert.equal(await (await h.url('/flowx/client/' + name + '.js')).text(), valid)
+  assert.deepEqual(h.host.ctx.clientModules.list().find(m => m.name === name), original)
+})
+
+test('mixed plugin validates the entire published client tree before touching the live host', async t => {
+  const dir = makeTempDir()
+  const h = await startExampleHost(config)
+  t.after(() => h.host.stop())
+  writePlugin(dir, 'one')
+  await post(h, 'install/local', { path: dir })
+  writePlugin(dir, 'two')
+  const tree = join(dir, 'client.modules', 'views')
+  mkdirSync(tree, { recursive: true })
+  const entry = join(dir, 'client.js')
+  const child = join(tree, 'page.js')
+  writeFileSync(entry, "export { apply } from './client.modules/views/page.js'")
+  for (const source of ['export function apply( {', "export { apply } from './missing.js'", 'export const other = 1']) {
+    writeFileSync(child, source)
+    const rejected = await post(h, 'install/local', { path: dir }, 400)
+    assert.equal(rejected.error.code, 'PLUGIN_TEST_FAILED')
+    await verify(h, 'one')
+  }
+  writeFileSync(child, "import { createElement } from 'react'; export function apply() { return createElement('div') }")
+  // Even a file not statically imported can be used later by a dynamic import.
+  writeFileSync(join(tree, 'lazy.js'), 'export const x = ;')
+  assert.equal((await probePlugin(dir, 'check')).ok, false)
+  writeFileSync(join(tree, 'lazy.js'), "throw Error('check must not evaluate me')")
+  assert.equal((await probePlugin(dir, 'check')).ok, true)
+  assert.equal((await post(h, 'install/local', { path: dir })).hotReloaded, true)
+  assert.deepEqual(await (await h.url('/demo/live')).json(), { value: 'two' })
+})
+
+test('Agent publishes the approved external directory snapshot and never probes a shadow system plugin', async t => {
+  const dir = makeTempDir()
+  const dataDir = makeTempDir()
+  writePlugin(dir, 'one')
+  writePlugin(join(dataDir, 'plugin-dev', 'flowx-agent'), 'shadow', code, 'flowx-agent')
+  const h = await startExampleHost({ ...config, dataDir, externalPluginDirs: [dir], workflowDir: makeTempDir() })
+  t.after(() => h.host.stop())
+  const dev = h.host.ctx.get<{
+    list(): { name: string; source: string; sourceDir: string }[]
+    run(action: string, plugin: string, node: undefined, input: undefined, signal: AbortSignal,
+      approve: () => Promise<boolean>): Promise<{ ok: boolean }>
+  }>('pluginDev')!
+  const signal = new AbortController().signal
+  assert.deepEqual(dev.list().map(p => [p.name, p.source, p.sourceDir]), [[name, 'external', dir]])
+  for (const action of ['check', 'test', 'reload', 'install']) {
+    await assert.rejects(dev.run(action, 'flowx-agent', undefined, undefined, signal,
+      async () => assert.fail('system plugin must not reach approval')), /系统插件/)
+  }
+  writePlugin(dir, 'two')
+  const result = await dev.run('reload', name, undefined, undefined, signal, async () => {
+    writePlugin(dir, 'three')
+    return true
+  })
+  assert.equal(result.ok, true)
+  await verify(h, 'two')
+  assert.equal(JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8')).version, 'three')
 })

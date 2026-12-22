@@ -114,6 +114,12 @@ function validateStagedPlugin(dir: string): PluginManifest {
   }
 }
 
+async function checkBeforePublish(dir: string, signal?: AbortSignal) {
+  const report = await probePlugin(dir, 'check', { signal })
+  signal?.throwIfAborted()
+  if (!report.ok) throw new HttpError(400, 'PLUGIN_CHECK_FAILED', report.phase + ': ' + report.error)
+}
+
 function locatePluginDirectory(root: string): string {
   const absolute = resolve(root)
   if (!existsSync(absolute) || !statSync(absolute).isDirectory()) {
@@ -333,7 +339,7 @@ export class PluginManager {
     }
   }
 
-  async setEnabled(body: unknown, signal?: AbortSignal): Promise<PluginInfo> {
+  async setEnabled(body: unknown, signal?: AbortSignal): Promise<PluginInfo & { hotReloaded: boolean }> {
     const { name, enabled } = objectBody(body)
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled must be boolean')
     const plugin = this.managed(name)
@@ -343,16 +349,21 @@ export class PluginManager {
     const disabled = this.state.disabled.filter((item) => item !== name)
     if (!enabled) disabled.push(plugin.name)
     const save = () => this.save({ ...this.state, disabled })
+    if (enabled && !plugin.active && !plugin.hasHostEntry) {
+      await checkBeforePublish(plugin.dir, signal)
+    }
     if (this.revisions && plugin.active !== enabled &&
         (this.revisions.has(plugin.name) || (plugin.hotReloadable && plugin.hasHostEntry))) {
       const candidate = enabled ? validateStagedPlugin(plugin.dir) : undefined
       if (candidate && candidate.name !== plugin.name) throw new Error('插件名称已改变，请重启')
       await this.revisions.change(plugin.name, candidate, save, { signal })
       this.setActive(plugin.name, enabled)
-      return { ...plugin, active: enabled, enabled }
+      if (candidate) this.externalManifestsCache = undefined
+      const current = candidate ? this.describe(candidate, plugin.source) : { ...plugin, active: false, enabled }
+      return { ...current, hotReloaded: true }
     }
     save()
-    return { ...plugin, enabled }
+    return { ...plugin, enabled, hotReloaded: false }
   }
 
   async remove(body: unknown, signal?: AbortSignal): Promise<PluginInfo> {
@@ -432,7 +443,12 @@ export class PluginManager {
     if (hot) {
       await this.revisions!.change(manifest.name, manifest, commit, { signal, installedDir: target })
       this.setActive(manifest.name, true)
-    } else commit()
+    } else {
+      // A separate check tool may have seen different files. Validate the
+      // exact staged copy before publishing even for a client-only update.
+      await checkBeforePublish(stagedDir, signal)
+      commit()
+    }
     const installedManifest = readPluginManifest(target)
     return {
       ok: true,
@@ -522,13 +538,28 @@ export class PluginManager {
     })
   }
 
+  developmentCatalog() {
+    const system = new Set(this.systemManifests().map(item => item.name))
+    return this.list().plugins.filter(p => p.source !== 'system' && !system.has(p.name)).map(p => ({
+      name: p.name, version: p.version, description: p.description.slice(0, 256), source: p.source,
+      enabled: p.enabled, active: p.active, hotReloadable: p.hotReloadable,
+      hostEntry: p.hostEntry, clientEntry: p.clientEntry, dir: p.dir,
+      sourceDir: p.source === 'external' ? p.dir : join(this.dataDir, 'plugin-dev', p.name),
+    }))
+  }
+
   async develop(
     action: 'check' | 'test' | 'install' | 'reload', name: string, node: string | undefined, input: unknown,
     signal: AbortSignal, approve: (detail: string) => Promise<boolean>,
   ) {
     if (!['check', 'test', 'install', 'reload'].includes(action) || !pluginNamePattern.test(name)) throw new Error('无效的插件名')
-    const source = join(this.dataDir, 'plugin-dev', name)
-    if (realpathSync(source) !== join(realpathSync(this.dataDir), 'plugin-dev', name)) throw new Error('开发目录不能使用链接')
+    if (this.systemManifests().some(item => item.name === name)) throw new Error('系统插件不可修改')
+    const external = this.externalManifests().find(item => item.name === name)
+    if (external && action === 'install') throw new Error('不能覆盖配置的外部插件')
+    const source = external?.dir ?? join(this.dataDir, 'plugin-dev', name)
+    if (!external && realpathSync(source) !== join(realpathSync(this.dataDir), 'plugin-dev', name)) {
+      throw new Error('开发目录不能使用链接')
+    }
     return this.withStaging(async (staging, dir) => {
       copyRevision(source, dir)
       const manifest = validateStagedPlugin(dir)
@@ -537,13 +568,21 @@ export class PluginManager {
       const testing = action === 'test'
       if (!testing && manifest.entry && !manifest.hotReload) throw new Error('该主机插件需通过插件页安装并重启')
       const detail = testing ? '在临时进程中测试' + (node ? '节点 ' + node : '插件') :
-        action === 'install' ? '安装并加载插件' : '覆盖已安装副本并重新加载插件'
+        action === 'install' ? '安装并加载插件' : external ? '重新加载外部插件' : '覆盖已安装副本并重新加载插件'
       if (!await approve(detail + ' ' + name + ' v' + manifest.version + '\n' + source +
           '\n插件代码可访问本机文件和网络。仅允许可信代码。')) throw new Error('用户未批准操作')
       signal.throwIfAborted()
       if (testing) return probePlugin(dir, 'test', { signal, node, input })
       return this.exclusive(async () => {
         const existing = this.list().plugins.find(p => p.name === name)
+        if (external) {
+          if (!this.revisions?.has(name) || existing?.source !== 'external' || !existing.enabled || !manifest.hotReload) {
+            throw new Error('仅能重载运行中且声明 hotReload 的外部主机插件')
+          }
+          await this.revisions.change(name, manifest, () => {}, { signal, installedDir: source })
+          this.externalManifestsCache = undefined
+          return { ok: true, plugin: name, active: true, restartRequired: false }
+        }
         if (action === 'install' ? !!existing : existing?.source !== 'installed' || !existing.active) {
           throw new Error('安装仅限新插件，重载仅限运行中的已安装插件')
         }
@@ -613,6 +652,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   ctx.effect(() => () => lifetime.abort())
   const operation = (signal: AbortSignal) => AbortSignal.any([signal, lifetime.signal])
   ctx.provide('pluginDev', {
+    list: () => manager.developmentCatalog(),
     async run(action: Parameters<PluginManager['develop']>[0], name: string, node: string | undefined, input: unknown,
       signal: AbortSignal, approve: (detail: string) => Promise<boolean>) {
       const result = await manager.develop(action, name, node, input, operation(signal), approve)
@@ -622,10 +662,10 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     },
   })
   ctx.server.route('POST', '/api/plugins/enabled', request => manager.exclusive(async () => {
-    const plugin = await manager.setEnabled(request.body, operation(request.signal))
+    const { hotReloaded, ...plugin } = await manager.setEnabled(request.body, operation(request.signal))
     const result: InstallResult = {
       ok: true, plugin, installedDir: manager.installedDir,
-      restartRequired: plugin.active !== plugin.enabled, hotReloaded: false,
+      restartRequired: plugin.active !== plugin.enabled, hotReloaded,
     }
     if (!result.restartRequired || !plugin.hotReloadable || plugin.hasHostEntry) return result
     if (plugin.enabled) return hotActivate(result)

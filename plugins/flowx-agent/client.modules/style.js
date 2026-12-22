@@ -131,27 +131,40 @@ export const css = `
 .ag-message h3 { margin:6px 0 }
 .ag-messages code { padding:1px 6px; border-radius:6px; font:13px var(--fx-mono); background:var(--fx-hover) }
 .ag-plan { white-space:pre-wrap; padding:12px }
-.ag-working,.ag-messages small { color:var(--fx-muted); font-size:13px }
+.ag-messages small { color:var(--fx-muted); font-size:13px }
+.ag-working { color:var(--ag-subtle); margin-top:14px }
 .fx-agent pre { margin:0; max-height:280px; overflow:auto; padding:10px; white-space:pre-wrap; font:12px/1.55 var(--fx-mono) }
 .fx-agent .ag-latest { position:absolute; bottom:22px; left:50%; transform:translateX(-50%); border:1px solid var(--ag-line); border-radius:20px; background:var(--fx-card); color:var(--ag-label); box-shadow:0 2px 5px var(--fx-shadow); min-width:32px; height:32px; padding:0 9px }
 .fx-agent .ag-latest:not(:disabled):hover { background:var(--fx-panel-2) }
 .fx-agent .ag-steps { padding:0; color:var(--fx-muted); font-weight:500 }
 .ag-process { margin:12px 0 20px; padding-left:16px; border-left:1px solid var(--ag-line) }
+.fx-agent .ag-group-toggle { max-width:100%; gap:8px; padding:0; font:inherit; color:var(--ag-subtle) }
+.fx-agent button.ag-group-toggle:not(:disabled):hover { color:var(--ag-label); background:none }
+.ag-group-label { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .ag-activity + .ag-activity { margin-top:10px }
 .fx-agent .ag-activity-row { display:flex; align-items:center; width:100%; padding:0; gap:8px; font:inherit; line-height:23px; color:var(--ag-subtle); min-width:0 }
 .fx-agent button.ag-activity-row:not(:disabled):hover { color:var(--ag-label); background:none }
-.ag-summary { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; flex:1 }
+.ag-summary { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; margin-right:auto }
 .ag-file { text-decoration:underline dotted; text-underline-offset:2px; text-decoration-thickness:1px }
 .ag-chevron { display:flex; opacity:0 }
 .ag-activity-row:is(:hover,:focus-visible,[aria-expanded=true]) .ag-chevron { opacity:1 }
 .ag-activity-row[aria-expanded=false] .ag-chevron { transform:rotate(-90deg) }
 .ag-result { color:var(--fx-muted); font-size:13px }
 @media(prefers-reduced-motion:no-preference) {
-  .ag-working,.ag-activity-row.active .ag-summary {
-    background:linear-gradient(100deg,var(--ag-subtle) 35%,var(--ag-ink) 50%,var(--ag-subtle) 65%) 100% 0 / 240% 100% text;
-    color:transparent; animation:ag-pulse 2s linear infinite;
+  .ag-shimmer {
+    --ag-highlight:color-mix(in srgb, currentColor 28%, white);
+    background-image:linear-gradient(90deg,currentColor 37.5%,var(--ag-highlight) 48% 52%,currentColor 62.5%);
+    background-size:200% 100%; background-repeat:no-repeat; background-color:currentColor;
+    background-clip:text; -webkit-background-clip:text; -webkit-text-fill-color:transparent;
+    animation:ag-sweep 1.5s steps(48,end) infinite;
   }
-  @keyframes ag-pulse { to { background-position:-70% 0 } }
+  @keyframes ag-sweep {
+    from { background-position:125% 0 }
+    67%,to { background-position:-25% 0 }
+  }
+}
+@media(forced-colors:active) {
+  .ag-shimmer { animation:none; background:none; -webkit-text-fill-color:currentColor }
 }
 .ag-panel { border:1px solid var(--fx-border-strong); border-radius:10px; color:var(--fx-muted); margin:11px 0 0; background:light-dark(#f4f4f5,var(--fx-panel-2)); overflow:hidden }
 .ag-panel header { padding:4px 8px; font-size:13px }

@@ -2,7 +2,7 @@ import type { ProjectService } from '../packages/projects/src/index.ts'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { bundleApps } from '../scripts/bundle-apps.ts'
 import { startHost } from '../packages/host/src/index.ts'
@@ -127,9 +127,9 @@ test('Private Apps distribution supplies credentials without user setup and isol
   assert.equal(statSync(join(destination, 'oauth-clients.json')).mode & 0o777, 0o600)
   symlinkSync(resolve('plugins/flowx-apps/node_modules'), join(destination, 'node_modules'), 'dir')
   const config = join(dir, 'flowx.config.json')
+  mkdirSync(join(dir, 'workflows'))
   const launch = async (baseUrl?: string, useBundledClients = true) => {
     writeFileSync(config, JSON.stringify({
-      workflowsDir: resolve('examples/basic/workflows'),
       pluginDirs: [destination, ...['flowx-server', 'flowx-app-jira', 'flowx-app-tapd', 'flowx-client-modules']
         .map(name => resolve('plugins', name))],
       plugins: {

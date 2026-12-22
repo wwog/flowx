@@ -49,6 +49,7 @@ export class SqliteRunStore implements RunStore {
     return rows.map(row => {
       const last = tail.get(row.run_id)!
       return {
+        runId: String(row.run_id),
         definitionId: row.workflow === null ? null : String(row.workflow),
         status: statuses[String(last.type)] ?? 'running',
         createdAt: String(row.ts), updatedAt: String(last.ts),

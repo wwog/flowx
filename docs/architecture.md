@@ -171,14 +171,16 @@ my-plugin/
 
 #### 主机插件热加载和独立测试
 
+外部插件的专属测试随插件源码存放和运行，Agent 创建或更新插件时也遵守这个目录约定。仓库根目录的 `tests/` 使用测试夹具验证安装、加载和热更新等通用行为，不收录外部插件的业务测试。
+
 `plugin.json` 的可选布尔字段 `hotReload` 仅对 `external`、`installed` 的主机入口生效。系统插件不允许通过管理器替换。热加载插件的 [生命周期接口](../packages/host/src/hot-contract.ts) 只开放 `config`、同步 `effect`、`provide` 及按需注入的 `nodes.register`、`server.route`。资源归当前 Fiber。节点不能声明内置标记，服务不能覆盖核心服务，不能通过热切换触发其他插件的依赖装配。普通插件仍沿用完整 Context。
 
 1. [插件管理器](../packages/plugin-manager/src/index.ts) 串行处理安装、启停、移除、`POST /api/plugins/reload`。并发操作返回 409。新装、覆盖使用暂存文件，重新加载读取现有安装目录或外部目录。启用名单和停用记录仍有效。
 2. [版本控制器](../packages/host/src/hot-plugins.ts) 为每次加载创建独立的 `<dataDir>/.plugin-revision-*` 目录，入口和相对导入的子模块都获得新路径。先运行独立测试，再导入。等待期间旧版本继续服务。在最后一次异步操作之后重新检查取消、在途请求、服务依赖和运行状态。runtime 同步检查活动 driver 及全部 run 的状态，只有全部进入终态才允许切换。等待和中断均非终态。不改变 journal、重放或外部副作用的重试规则。
-3. 在同一次同步调用中，预读客户端快照，卸载原 Fiber，注册新版本并提交文件或启停状态。完成后才发布客户端清单。失败时清理候选 Fiber 并尝试用原模块和配置重新注册。如果回滚失败，报告 `PLUGIN_ROLLBACK_FAILED` 并阻止继续热切换。安装替换中如进程在两次目录改名间退出，下次发现插件前从 `.plugin-replacing` 恢复缺失的旧目录。已发布新目录时保留新目录，旧目录移入 `.plugin-recovered-*`。
-4. 启动时先装配普通插件，再验证热加载插件，最后恢复工作流。热加载插件的预检或加载失败时，若没有未结束的运行，跳过该插件，目录接口返回 `loadError`，允许修复后重新加载。若有未结束的运行，停止启动，避免缺少实现时恢复。成功替换或停止后删除临时版本目录。Node 的 ESM 模块缓存仍在进程内，频繁重载会增加内存占用。
+3. 在同一次同步调用中，预读客户端快照，卸载原 Fiber，注册新版本并提交文件或启停状态。完成后才发布客户端清单。通过同一个路由组保留原插件的首次注册顺序，组内按当前版本的注册顺序匹配。新版本注册或提交失败且资源已清理时，尝试用原模块和配置重新注册。如果任一版本清理失败，报告 `PLUGIN_CLEANUP_FAILED`，撤下节点和客户端模块，避免重复初始化。恢复失败报告 `PLUGIN_ROLLBACK_FAILED`。两种情况都会记录 `loadError`，重启前阻止该插件继续热切换。安装替换中如进程在两次目录改名间退出，下次发现插件前从 `.plugin-replacing` 恢复缺失的旧目录。已发布新目录时保留新目录，旧目录移入 `.plugin-recovered-*`。
+4. 启动时先装配普通插件，再验证热加载插件。就绪前 `hostLifecycle.ready` 为假，HTTP 返回 503，runtime 拒绝启动、恢复等待和重试请求。待插件注册和 HTTP 监听成功后，宿主在同一同步调用中切换就绪状态、调用 `recover()`，再发送 `flowx/host-ready` 开启定时调度，无需等待全部运行完成。热加载插件的预检或加载失败时，若没有未结束的运行，跳过该插件，目录接口返回 `loadError`，允许修复后重新加载。若有未结束的运行或正式进程清理失败，停止启动。成功替换或停止后删除临时版本目录。Node 的 ESM 模块缓存仍在进程内，频繁重载会增加内存占用。
 
-[独立测试](../packages/host/src/plugin-check.ts) 不启动第二个 host。`flowx plugin check <目录>` 校验清单和入口并调用 Node 语法检查。`flowx plugin test <目录>` 还会在临时目录启动一次性 [测试内核](../packages/host/src/probe-child.ts)，提供真实节点注册表和模拟路由，检查导入、同步注册和清理。指定 `--node` 时使用 `--input` 的 JSON 执行一次，校验输入、返回值或挂起数据。子进程默认限时 10 秒，结果通过独立管道传递，最大 64 KiB。超时、取消、异常退出或缺少结果都视为失败。测试和预检不提供沙箱，不执行浏览器视图，不保证插件没有任意副作用。只有可信代码可以进入正式进程，文件、网络和其他外部副作用无法由 Fiber 回滚。
+[独立测试](../packages/host/src/plugin-check.ts) 不启动第二个 host。`flowx plugin check <目录>` 校验清单和主机入口语法。安装和更新会检查待发布副本的客户端模块树。[客户端检查器](../packages/client-modules/src/check.ts) 在一次性子进程中使用 Node 的 `SourceTextModule` 解析和链接已发布的 JS 文件，与浏览器共用模块清单和共享库映射，确认入口导出 `apply`，不求值。动态导入及浏览器行为仍需在页面验证。`flowx plugin test <目录>` 还会在临时目录启动一次性 [测试内核](../packages/host/src/probe-child.ts)，提供真实节点注册表和模拟路由，检查导入、同步注册和清理。指定 `--node` 时使用 `--input` 的 JSON 执行一次，与 runtime 共用 `validateNodeValue` 和 `prepareSuspension`，校验转换后的输入和输出、挂起数据及响应 schema。子进程默认限时 10 秒，结果通过独立管道传递，最大 64 KiB。超时、取消、异常退出或缺少结果都视为失败。测试和预检不提供沙箱，不执行浏览器视图，不保证插件没有任意副作用。只有可信代码可以进入正式进程，文件、网络和其他外部副作用无法由 Fiber 回滚。
 
 ### 3.3 插件内核
 
@@ -224,7 +226,7 @@ my-plugin/
 
 #### Apps 应用连接
 
-`flowx-apps` 是独立的 host + client 插件。host 注入 `server`，提供 `ctx.apps` 和应用 API。浏览器入口通过 `shell.registerPage` 添加 Apps 导航，左栏使用 `GET /api/apps` 元数据按已连接、未连接、需要处理和分类显示数量，右侧搜索当前范围内的应用。过期、未通过检测或读取失败的连接归入需要处理。应用名、图标、权限范围和服务商协议归各连接插件所有。
+`flowx-apps` 是独立的 host + client 插件。host 注入 `server`，提供 `ctx.apps` 和应用 API。浏览器入口通过 `shell.registerPage` 添加 Apps 导航，左栏使用 `GET /api/apps` 元数据显示全部应用、已连接和各分类的数量，右侧搜索当前范围内的应用。尚未连接的应用计入全部应用及所属分类。存在过期、未通过检测或读取失败的连接时，左栏显示「需要处理」及其数量。应用名、图标、权限范围和服务商协议归各连接插件所有。
 
 新增连接插件只需提供标准插件文件夹，声明 `inject = ['apps']`，在 `apply` 中调用 `ctx.apps.register(connector)`。按 [Connector 接口](../packages/apps/src/index.ts) 提供唯一 ID、展示信息以及连接方式。本机工具声明 `local` 检测函数，远端应用声明 `token` 和 `oauth` 中的至少一种。注册跟随调用方 fiber，卸载时移除列表项，保留已有绑定。远端应用示例见 [TAPD](../packages/app-tapd/src/index.ts) 和 [Jira](../packages/app-jira/src/index.ts)。
 
@@ -297,7 +299,9 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 
 在**消息流**中，Codex 适配器把 `commandActions` 中的读取、列目录和搜索转换为 `Item.action`，保留原始命令、退出码和最近 32,000 个代码单元的输出。完成事件缺少汇总输出时沿用流式增量。页面只在展示命令活动时简化 shell 包装，审批卡展示原始请求。助手消息携带可选的 `phase`，最终回复前的工具和过程消息可以折叠回看。
 
-提供者通过 `Approval.session` 给出匹配键和**审批范围**说明。浏览器只收到 `sessionHint` 和请求内容，向 `/api/agent/chats/:id/reply` 发送请求 ID、`accept` 和可选的 `scope`。省略范围按 `once` 处理。服务拒绝未提供的范围，提问不能申请会话授权。Codex 命令按 `availableDecisions` 限制选项，命令和文件编辑的批准决定为 `accept` 或 `acceptForSession`，额外权限用 `turn` 或 `session`，拒绝时不授予权限。适配器不提交持久化的命令或网络策略修订。
+运行中按连续的 `activity` 分组，消息或计划分隔各组。组默认收起，使用首项 ID 保持展开状态。当前工具摘要显示扫光，工具结束时按类型汇总数量。轮次仍在运行且没有当前工具时，页面显示「正在思考」或「正在回复」。待审批和提问优先显示等待状态。状态提示由页面根据快照和 SSE 更新推导，不写入对话记录。系统开启减少动态效果时保留静态文字。
+
+提供者通过 `Approval.session` 给出匹配键和**审批范围**说明。浏览器只收到 `sessionHint` 和请求内容，向 `/api/agent/chats/:id/reply` 发送请求 ID、`accept` 和可选的 `scope`。省略范围按 `once` 处理。服务拒绝未提供的范围，提问不能申请会话授权。Codex 命令的协议回复受 `availableDecisions` 限制。选择「允许这次对话」时，原生支持会话批准的命令和文件编辑使用 `acceptForSession`。普通命令只提供 `accept` 时，由 Flowx 记住精确匹配键，每次匹配仍只向 Codex 回复 `accept`。额外权限用 `turn` 或 `session`，拒绝时不授予权限。适配器不提交持久化的命令或网络策略修订。
 
 临时线程只存活一轮。host 在内存中按 Flowx 对话保存用户明确批准的会话匹配键，后续请求仍须支持会话授权并匹配请求类型、环境、工作目录、授权根目录、网络目标、原始命令和权限内容。文件编辑授权覆盖相同授权范围内的后续文件。模式变更、归档、移除项目、提供者卸载和 host 重启会清除授权。匹配键不写入 SQLite，也不注入历史消息。
 
@@ -307,13 +311,17 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 
 Agent 枚举当前内核的 `projects:<id>` 服务，按需调用 [ProjectService](../packages/projects/src/index.ts) 的 `projects`、`project`、`issue`。连接插件负责校验读取期间的授权。每个本地项目按来源保存站点、项目键和名称。Jira 目的站点取自原授权，TAPD 用户态限制在授权的工作区。工作项须匹配请求的项目和编号。模型输入包含项目来源和键，引用的工作项先插入可编辑草稿。Apps 凭据不写入聊天表或传给适配器。
 
-##### 按需提供插件指引和运行摘要
+##### 运行时 MCP 和插件指引
 
 [`flowx-agent` 的上下文模块](../packages/agent/src/context.ts) 在调用提供者之前解析消息开头的完整指令。浏览器从 `GET /api/agent` 的 `commands` 获取名称和提示。`/创建插件` 只给本轮附上插件清单、接口、生命周期和验证指引，沿用所选项目和审批模式。宿主根据实际 `dataDir` 提供外部插件源码目录 `<dataDir>/plugin-dev/<name>` 和安装目录 `<dataDir>/plugins/<name>`。前者默认不参与插件发现，创建指令不自动安装，也不依赖仓库源码。指定应用数据目录时，Agent 首次初始化以 `<dataDir>/plugin-dev` 为项目目录，避免在分发包中写入。已有项目保持不变。flowx 聊天表的用户消息保留原始指令。提供者自己的线程可能保留展开后的内容。
 
-仅手动对话的 `/创建插件` 轮次在提供者支持 MCP、模式非只读且存在 `pluginDev` 服务时追加四个工具。`flowx_plugin_check` 静态检查，`flowx_plugin_test` 独立测试，`flowx_plugin_install` 新装，`flowx_plugin_reload` 从源码更新已运行的安装副本。工具只接收 `plugin-dev` 下的同名目录，拒绝链接和任意路径。插件文件先复制到暂存目录，测试和发布通过当前轮次的 `sink.ask` 分别请求单次授权。每轮最多 16 次串行操作，单次返回上限 8 KiB。连接断开、轮次结束或取消会中止待审批或预检的操作。运行摘要的只读额度单独计算。
+[管理工具](../packages/agent/src/management.ts) 只提供给手动对话。每个工具用 `action` 分派，按当前模式生成枚举，并在执行前再次检查操作和字段。只读模式仅允许查询、校验。工作流发起的调用只保留下面的摘要工具。手动查询覆盖当前 host，图和调试详情可能包含敏感数据。改变工作流和运行状态、测试或发布插件均通过 `sink.ask` 单次确认，不复用会话授权。
 
-运行摘要由 [flowx 运行时 MCP 服务](../packages/agent/src/mcp.ts) 按需提供。适配器通过 `supportsMcp: true` 声明支持 Streamable HTTP。只要有可用的工具，host 就会在当前轮次启动仅监听 `127.0.0.1` 临时端口的服务，通过 `Prompt.mcp` 提供名称、URL、认证头和展示名。每轮使用独立的随机凭据，校验 Host 并拒绝浏览器跨域请求。取消、结束、适配器报错和插件卸载都会关闭监听及连接。
+- `flowx_workflow` 通过[共用的编辑逻辑](../packages/runtime/src/editor.ts) 提供节点目录、画布校验和保存。按 ID 或指定 revision 读图。新建拒绝同名覆盖，更新、删除、切换触发器要求当前 revision。更新图时使用完整的 nodes 和 edges，省略图时保留原图。审批后复核版本、展示标题、触发设置及需停止的运行 ID。保存成功才取消在途运行。新建含自动触发的图或首次加入自动触发节点时，在版本事务内关闭自动触发。
+- `flowx_run` 通过 `recentRuns` 按需列出最近的运行 ID。只有显式调试才返回指定运行的详情。`inspect` 折叠该次 journal，按调用倒序分页，传 `callIndex` 可逐次查看步骤事件和截断的输入输出。记录的 revision 可交给 `flowx_workflow` 的 `get` 查原图。启动使用手动触发，取消、答复等待和中断重试均复用 runtime 的条件写。审批后已启动的运行独立于对话。两个管理工具各限每轮 32 次串行操作，单次返回最多 128 KiB。
+- `flowx_plugins` 通过 `pluginDev` 合并列表、静态检查、独立测试、安装和更新。管理器按来源筛出 external 和 installed，拒绝系统插件名。已安装插件从 `plugin-dev/<name>` 发布，配置的外部插件使用登记的源码目录。普通对话只维护现有插件，`/创建插件` 允许检查、测试并安装新的同名开发目录。审批前暂存源码，获批后使用该副本。每轮最多 16 次串行操作，单次返回上限 8 KiB。连接断开、轮次结束或取消会中止待审批或预检的操作。
+
+运行时工具由 [flowx 运行时 MCP 服务](../packages/agent/src/mcp.ts) 按需提供。适配器通过 `supportsMcp: true` 声明支持 Streamable HTTP。只要有可用的工具，host 就会在当前轮次启动仅监听 `127.0.0.1` 临时端口的服务，通过 `Prompt.mcp` 提供名称、URL、认证头和展示名。每轮使用独立的随机凭据，校验 Host 并拒绝浏览器跨域请求。单次请求体上限 256 KiB。取消、结束、适配器报错和插件卸载都会关闭监听及连接。
 
 Codex 适配器在 `thread/start` 的 `config` 中传入 `mcp_servers.flowx_runtime`，不写入用户配置。模型可以通过 MCP 的 `tools/list` 发现工具并按需发起 `tools/call`。浏览器通过工具活动看到查询名称。其他提供者也可复用这个 MCP 接口。当前首方适配器为 Codex，ACP 尚未接入。
 
@@ -322,7 +330,7 @@ Codex 适配器在 `thread/start` 的 `config` 中传入 `mcp_servers.flowx_runt
 | `flowx_workflows` | `definitions.catalog` 对当前版本计数。默认只返回总数，传入 `query` 可按 ID 或展示标题搜索。`limit` 控制附带的 ID、标题和自动触发开关，最多 5 条。 |
 | `flowx_run_history` | `runStore.recentRuns` 使用 SQLite 启动时间和工作流索引，可按 `definitionId` 过滤，按创建时间倒序取最近 1 到 50 次，默认 20 次。单 driver 和终态不可变保证可用每次执行的末事件类型判断状态。host 计算状态分布、时间窗口和成功平均耗时，只附上最近 3 条的工作流 ID、状态和时间。 |
 
-两项服务都可选。缺少对应接口时省略该工具。查询覆盖当前 host，每轮最多尝试 4 次，单次摘要最多 4 KiB，累计最多 8 KiB。查询路径不调用全量列表，不读取完整 journal 或还原 blob。未查询时不向模型提供运行数据。MCP 限额不改变提供者已有的工作区权限。
+两项服务都可选。缺少对应接口时省略该工具。查询覆盖当前 host，每轮最多尝试 4 次，单次摘要最多 4 KiB，累计最多 8 KiB。摘要查询路径不调用全量列表，不读取完整 journal 或还原 blob。未查询时不向模型提供运行数据。MCP 限额不改变提供者已有的工作区权限。
 
 ### 3.5 节点契约
 
@@ -561,7 +569,7 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 
 6. 实时更新用 SSE（`GET /api/events`：`hello` 后每个 run 事件发 `run-event` 摘要；无 Last-Event-ID 回放，重连后拉快照），UI 保留约 2 秒轮询作兜底。主机插件完成热切换后发出 `flowx/nodes-changed`，API 将它转为 `nodes-changed`。工作台收到该事件或连接握手时从 `/api/nodes` 更新节点目录，保留当前草稿、选择和节点搜索词。刷新页面后重新从 host 读取 workflow/run 快照。
 7. 客户端插件只管展示和把用户操作转成 host API 调用；权限和数据都在 host 的 HTTP 层。没有第二套桌面客户端代码。
-8. 客户端热重载：`flowx-client-modules` 把每个 `client` 入口及其子模块的内容 hash 作为 revision，轮询到变化或热安装 `upsert` 时通过 SSE `modules` 推送完整清单。client kernel 比较 revision，只卸载并重新 import/apply 变化的插件及依赖它的插件（它 `inject` 的服务由 affected 插件提供，或它的视图注册在 affected 插件定义的 slot 中）；无关插件保持运行。旧 context 的 effect 清理会撤销服务、slot、视图、监听和定时器；新的 import URL 带 `flowxReload` 参数避免模块缓存。替换会重置该插件的 React 状态；加载/启动失败在页面右下角显示错误条。纯客户端插件支持直接编辑后自动更新。选择主机热加载的混合插件从对应版本副本提供客户端资源，重新加载后才发布新版本。普通混合插件仍只自动更新浏览器侧。测试插件 `tests/fixtures/flowx-nav-test` 使用 `registerPage` 和共享 React，验证导航页注册与热重载。
+8. 客户端热重载：`flowx-client-modules` 把每个 `client` 入口及其子模块的内容 hash 作为 revision，轮询到变化或热安装 `upsert` 时通过 SSE `modules` 推送完整清单。client kernel 比较 revision，只卸载并重新 import/apply 变化的插件及依赖它的插件（它 `inject` 的服务由 affected 插件提供，或它的视图注册在 affected 插件定义的 slot 中）；无关插件保持运行。旧 context 的 effect 清理会撤销服务、slot、视图、监听和定时器；新的 import URL 带 `flowxReload` 参数避免模块缓存。加载新模块成功后才卸载旧视图。如果 `apply` 失败，先撤销本轮已注册的资源，再用内存中的旧模块恢复受影响的插件及其依赖者。明确移除的插件不会恢复。替换会重置该插件的 React 状态，失败时页面显示错误条。页面内恢复不会回滚已提交的主机版本或安装目录。纯客户端插件支持直接编辑后自动更新。选择主机热加载的混合插件从对应版本副本提供客户端资源，重新加载后才发布新版本。普通混合插件仍只自动更新浏览器侧。测试插件 `tests/fixtures/flowx-nav-test` 使用 `registerPage` 和共享 React，验证导航页注册与热重载。
 
 #### 全局外观
 
@@ -581,7 +589,9 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 
 `ui-shell` 在宽屏左栏顶部统一渲染横向导航，下方仅挂载当前页面的侧栏。工作流树随工作台一起移出 DOM，返回时重新挂载原有树和编辑器。列表可在剩余高度内独立滚动。
 
-导航标签固定为 50 × 50px，间距为 2px。计入左右内边距和右边框后，左栏默认宽度为 302px（5 个半标签），最小宽度为 275px（5 个标签），最大宽度为窗口的一半。拖动右侧分隔线或聚焦后按左右方向键可调整宽度，双击恢复默认值。切换页面时保留宽度，刷新后重置。窄屏下隐藏分隔线。
+导航标签固定为 50 × 50px，间距为 2px。计入左右内边距和右边框后，左栏默认宽度为 302px（5 个半标签），最小宽度为 275px（5 个标签），最大宽度为窗口的一半。窄屏下隐藏分隔线。
+
+拖动右侧分隔线结束或用方向键调整后，`ui-shell` 将宽度保存到当前站点的 `localStorage`（`flowx.navWidth`），刷新后恢复。窗口缩小时只限制显示宽度，保留原先的设置。双击分隔线清除设置并恢复默认宽度。浏览器禁用存储时，宽度仅在当前页面内保留。
 
 切换页面时，同一块选中背景移到目标按钮，动画从屏幕上的当前位置开始。View Transitions 只对主内容和当前页侧栏做交叉淡化，导航按钮保持可交互。连续切换时跳过旧过渡，过期回调不会重新挂载页面。不支持 View Transitions 时仅淡入新主内容，开启减少动态效果时直接切换。
 

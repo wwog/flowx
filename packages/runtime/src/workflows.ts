@@ -103,13 +103,37 @@ function stringField(value: unknown, fallback: string): string {
   return typeof value === 'string' ? value : fallback
 }
 
-function jsonSchemaOf(definition: AnyNodeDefinition): unknown {
+/** Both probes and live runs must be able to journal the parsed value. */
+export function validateNodeValue(node: AnyNodeDefinition, kind: 'input' | 'output', value: unknown) {
+  const parsed = node[kind].safeParse(value)
+  const label = kind === 'input' ? 'input for' : 'output of'
+  if (!parsed.success) {
+    throw new FlowxError('SCHEMA_VALIDATION',
+      `${label} node "${node.name}" failed validation: ${validationMessage(parsed.error)}`)
+  }
   try {
-    return definition.output.toJSONSchema()
+    canonicalJson(parsed.data)
+  } catch (error) {
+    const jsonLabel = kind === 'input' ? 'validated input for' : label
+    throw new FlowxError('SCHEMA_VALIDATION',
+      `${jsonLabel} node "${node.name}" is not JSON: ${errorMessage(error)}`)
+  }
+  return parsed.data
+}
+
+export function prepareSuspension(node: AnyNodeDefinition, payload: unknown) {
+  let normalized: JsonValue
+  try {
+    normalized = JSON.parse(canonicalJson(payload))
+  } catch (error) {
+    throw new FlowxError('SCHEMA_VALIDATION', `suspend payload must be JSON: ${errorMessage(error)}`)
+  }
+  try {
+    return { payload: normalized, responseSchema: node.output.toJSONSchema() }
   } catch (error) {
     throw new FlowxError(
       'SCHEMA_VALIDATION',
-      `node output schema for "${definition.name}" cannot be expressed as JSON Schema: ${errorMessage(error)}`,
+      `node output schema for "${node.name}" cannot be expressed as JSON Schema: ${errorMessage(error)}`,
     )
   }
 }
@@ -146,11 +170,18 @@ export class RuntimeService implements WorkflowsService {
     this.blobThreshold = options.blobThreshold ?? 32 * 1024
   }
 
+  private requireReady(): void {
+    if (this.shuttingDown || this.ctx.get<{ ready: boolean }>('hostLifecycle')?.ready === false) {
+      throw new FlowxError('INVALID_STATE', 'Host is not ready to run workflows')
+    }
+  }
+
   async start(
     definitionId: string,
     input?: unknown,
     options?: StartOptions,
   ): Promise<{ runId: string }> {
+    this.requireReady()
     const record = this.definitions.get(definitionId)
     if (!record) {
       throw new FlowxError('DEFINITION_NOT_FOUND', `workflow definition "${definitionId}" was not found`)
@@ -196,6 +227,7 @@ export class RuntimeService implements WorkflowsService {
   }
 
   async resume(waitId: string, payload: unknown): Promise<{ runId: string }> {
+    this.requireReady()
     const located = this.locateWait(waitId)
     if (!located) throw new FlowxError('WAIT_NOT_FOUND', `wait "${waitId}" was not found`)
     const { fold, wait } = located
@@ -267,6 +299,7 @@ export class RuntimeService implements WorkflowsService {
   }
 
   async retry(runId: string): Promise<void> {
+    this.requireReady()
     const events = this.readEvents(runId)
     if (events.length === 0) throw new FlowxError('RUN_NOT_FOUND', `run "${runId}" was not found`)
     const fold = foldRun(runId, events)
@@ -693,12 +726,10 @@ export class RuntimeService implements WorkflowsService {
         throw error
       }
 
-      const parsedInput = node.input.safeParse(rawInput)
-      if (!parsedInput.success) {
-        const error = new FlowxError(
-          'SCHEMA_VALIDATION',
-          `input for node "${name}" failed validation: ${validationMessage(parsedInput.error)}`,
-        )
+      let parsedInput: JsonValue
+      try {
+        parsedInput = validateNodeValue(node, 'input', rawInput)
+      } catch (error) {
         const appended = this.appendConditional(
           runId,
           (fold) => fold.status === 'running',
@@ -720,30 +751,6 @@ export class RuntimeService implements WorkflowsService {
         }
         throw error
       }
-      try {
-        canonicalJson(parsedInput.data)
-      } catch (error) {
-        const validationError = new FlowxError(
-          'SCHEMA_VALIDATION',
-          `validated input for node "${name}" is not JSON: ${errorMessage(error)}`,
-        )
-        this.appendConditional(
-          runId,
-          (fold) => fold.status === 'running',
-          {
-            type: 'step/failed',
-            data: {
-              callIndex: index,
-              node: name,
-              attempt,
-              inputHash,
-              error: serializeError(validationError),
-              graph,
-            },
-          },
-        )
-        throw validationError
-      }
 
       const started = this.appendConditional(
         runId,
@@ -755,7 +762,7 @@ export class RuntimeService implements WorkflowsService {
             node: name,
             effect: node.effect,
             ...(context ? { graphContext: true } : {}),
-            input: parsedInput.data,
+            input: parsedInput,
             inputHash,
             attempt,
             graph,
@@ -780,16 +787,7 @@ export class RuntimeService implements WorkflowsService {
         signal: controller.signal,
         idempotencyKey: `${runId}:${index}`,
         suspend: (payload: JsonValue): never => {
-          let normalized: unknown
-          try {
-            normalized = JSON.parse(canonicalJson(payload)) as unknown
-          } catch (error) {
-            throw new FlowxError(
-              'SCHEMA_VALIDATION',
-              `suspend payload must be JSON: ${errorMessage(error)}`,
-            )
-          }
-          const responseSchema = jsonSchemaOf(node)
+          const { payload: normalized, responseSchema } = prepareSuspension(node, payload)
           const waitId = randomUUID()
           const appended = appendIfRunningAndSameStarted(index, name, attempt, {
             type: 'step/waiting',
@@ -818,7 +816,7 @@ export class RuntimeService implements WorkflowsService {
 
       let result: unknown
       try {
-        result = await node.execute(parsedInput.data, exec)
+        result = await node.execute(parsedInput, exec)
       } catch (error) {
         if (suspended) {
           void suspendPayload
@@ -862,12 +860,10 @@ export class RuntimeService implements WorkflowsService {
         throw new StopDrive()
       }
 
-      const parsedOutput = node.output.safeParse(result)
-      if (!parsedOutput.success) {
-        const error = new FlowxError(
-          'SCHEMA_VALIDATION',
-          `output of node "${name}" failed validation: ${validationMessage(parsedOutput.error)}`,
-        )
+      let parsedOutput: JsonValue
+      try {
+        parsedOutput = validateNodeValue(node, 'output', result)
+      } catch (error) {
         const appended = appendIfRunningAndSameStarted(index, name, attempt, {
           type: 'step/failed',
           data: {
@@ -885,31 +881,6 @@ export class RuntimeService implements WorkflowsService {
         }
         throw error
       }
-      try {
-        canonicalJson(parsedOutput.data)
-      } catch (error) {
-        const validationError = new FlowxError(
-          'SCHEMA_VALIDATION',
-          `output of node "${name}" is not JSON: ${errorMessage(error)}`,
-        )
-        this.appendConditional(
-          runId,
-          (fold, events) =>
-            fold.status === 'running' && stillSameStarted(events, index, name, attempt),
-          {
-            type: 'step/failed',
-            data: {
-              callIndex: index,
-              node: name,
-              attempt,
-              inputHash,
-              error: serializeError(validationError),
-              graph,
-            },
-          },
-        )
-        throw validationError
-      }
 
       const completed = appendIfRunningAndSameStarted(index, name, attempt, {
         type: 'step/completed',
@@ -918,7 +889,7 @@ export class RuntimeService implements WorkflowsService {
           node: name,
           attempt,
           inputHash,
-          output: parsedOutput.data,
+          output: parsedOutput,
           graph,
         },
       })
@@ -926,7 +897,7 @@ export class RuntimeService implements WorkflowsService {
         state.stopReason = 'cancelled'
         throw new StopDrive()
       }
-      return parsedOutput.data
+      return parsedOutput
     }
 
     const interruptOpenStep = (

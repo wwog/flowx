@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { JSDOM } from 'jsdom'
 
 test('weather page registers, searches, persists a city, retries and cancels on disposal', async t => {
-  const base = new URL('../examples/external-plugins/flowx-city-weather/', import.meta.url)
+  const base = new URL('../', import.meta.url)
   const manifest = JSON.parse(await readFile(new URL('plugin.json', base), 'utf8'))
   assert.deepEqual(manifest, { name: 'flowx-city-weather', version: '0.1.0', client: './client.js' })
   const plugin = await import(new URL(manifest.client, base).href)

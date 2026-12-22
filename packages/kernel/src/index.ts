@@ -78,6 +78,8 @@ export class Fiber {
 
   state: FiberState = 'pending'
   error: unknown = undefined
+  /** A failed cleanup can leave resources alive after disposal. */
+  cleanupFailed = false
 
   private cleanups: Disposer[] = []
 
@@ -149,6 +151,7 @@ export class Fiber {
       try {
         cleanups[index]!()
       } catch (error) {
+        this.cleanupFailed = true
         this.kernel.reportError(this, error)
       }
     }

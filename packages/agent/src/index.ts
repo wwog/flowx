@@ -3,7 +3,8 @@ import type { Context } from '@flowx/kernel'
 import { projectSources, type ProjectService } from '@flowx/projects'
 import { HttpError, openSse, type FlowxRequest, type SseStream } from '@flowx/server'
 import { agentStore, directory, type Chat, type Turn } from './store.ts'
-import { commands, expandCommand, pluginTools, runtimeTools } from './context.ts'
+import { commands, expandCommand, runtimeTools } from './context.ts'
+import { managementTools } from './management.ts'
 import { withRuntimeMcp } from './mcp.ts'
 import type { AgentProvider, AgentsService, Answer, Approval, Prompt, SessionQuery, TurnSink, WorkflowOrigin } from './provider.ts'
 export type * from './provider.ts'
@@ -338,7 +339,7 @@ export function apply(ctx: Context, raw: unknown) {
       if (!agent.supportsMcp) return agent.run(prompt, sink)
       const tools = [
         ...runtimeTools(ctx, () => turn.status === 'running' && !controller.signal.aborted),
-        ...(!origin && input.mode !== 'read-only' ? pluginTools(ctx, input.text, sink) : []),
+        ...(!origin ? managementTools(ctx, input, sink) : []),
       ]
       if (!tools.length) return agent.run(prompt, sink)
       return withRuntimeMcp(tools, controller.signal, mcp => agent.run({ ...prompt, mcp }, sink))

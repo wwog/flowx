@@ -189,9 +189,11 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await wait('.ag-nested .ag-chat.selected')
   assert.equal(selected(), 1)
   assert.equal(window.getComputedStyle(find('.ag-nested .ag-chat .ag-label')!).paddingLeft, '24px')
+  assert.equal((await wait('.ag-working .ag-shimmer')).textContent, '正在思考')
   stream.send('turn', { turn: { ...turn, items: [{ id: 'i', type: 'message', text: '**你好** <iframe>' }] }, requests: [] })
   assert.equal((await wait('.ag-message strong')).textContent, '你好')
   assert.equal(find('iframe'), null)
+  assert.equal(find('.ag-working')!.textContent, '正在思考')
   const activity = { id: 'command', type: 'activity', text: '/bin/zsh -lc "pnpm test"', action: { type: 'command' } }
   const items = [
     { id: 'msg', type: 'message', phase: 'commentary', text: '检查配置' },
@@ -199,8 +201,23 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     { id: 'search', type: 'activity', text: 'rg dialog', action: { type: 'search', target: 'dialog' } },
     { ...activity, status: 'inProgress', detail: 'first' },
   ]
+  const updates = [...items.slice(0, -1), { ...activity, detail: 'first\nsecond', status: 'completed', exitCode: 0 }]
+  const split = [...updates, { id: 'msg2', type: 'message', text: '继续验证' }, { ...activity, id: 'second', status: 'completed' }]
+  stream.send('turn', { turn: { ...turn, items: split }, requests: [] })
+  await wait('[aria-label="已运行 1 条命令"]')
+  assert.deepEqual(Array.from(document.querySelectorAll('.ag-group-label'), el => el.textContent),
+    ['已读取 1 个文件、搜索 1 次、运行 1 条命令', '已运行 1 条命令'])
+  assert.equal(find('.ag-activity'), null)
+  assert.equal(document.querySelectorAll('.ag-message').length, 2)
+  assert.equal(find('.ag-working')!.textContent, '正在思考')
   stream.send('turn', { turn: { ...turn, items }, requests: [] })
+  const group = await wait('.ag-group-toggle[aria-expanded=false] .ag-shimmer')
+  assert.equal(group.textContent, '正在运行命令')
+  assert.equal(find('.ag-activity'), null)
+  assert.equal(find('.ag-working'), null)
+  group.click()
   await wait('.ag-activity-row.active')
+  assert.equal(find('.ag-activity-row.active .ag-shimmer')!.textContent, '正在运行 pnpm test')
   assert.deepEqual(Array.from(document.querySelectorAll('.ag-summary'), el => el.textContent),
     ['已读取 package.json', '已对“dialog”进行搜索', '正在运行 pnpm test'])
   assert.equal(find('.ag-message > button'), null)
@@ -209,11 +226,12 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal((await wait('.ag-panel header')).textContent, 'Shell')
   assert.equal(find('.ag-command')!.textContent, '$ pnpm test')
   assert.equal(find('.ag-output pre')!.textContent, 'first')
-  const updates = [...items.slice(0, -1), { ...activity, detail: 'first\nsecond', status: 'completed', exitCode: 0 }]
   const request = { id: 'req', kind: 'command', title: '允许 Codex 运行此命令吗？', reason: '测试', detail: activity.text }
   stream.send('turn', { turn: { ...turn, items: updates }, requests: [{ ...request, sessionHint: '运行相同命令' }] })
   const options = await wait('[aria-label="审批选项"]')
   assert.equal(find('.ag-activity-row.active'), null)
+  assert.equal(find('.ag-working')!.textContent, '等待批准')
+  assert.equal(find('.ag-shimmer'), null)
   assert.equal(find('.ag-panel footer')!.textContent, '成功')
   assert.equal(find('.ag-output pre')!.textContent, 'first\nsecond')
   assert.ok(find('[aria-label="复制命令"]') && find('[aria-label="复制输出"]'))
@@ -224,12 +242,13 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await wait('.ag-split [aria-expanded=false]')
   assert.equal(replies.length, 0)
   options.click()
-  ;(await wait('[aria-label="允许这个会话"]')).click()
+  ;(await wait('[aria-label="允许这次对话"]')).click()
   await wait('.ag-split button:disabled')
   assert.deepEqual(replies, [{ request: 'req', accept: true, scope: 'session', answers: {} }])
   stream.send('turn', { turn: { ...turn, items }, requests: [{ ...request, id: 'once', itemId: activity.id }] })
   const once = await wait('[aria-label="允许这次"]:enabled')
   assert.equal(find('.ag-result')!.textContent, '等待批准')
+  assert.equal(find('.ag-group-label')!.textContent, '等待批准')
   assert.equal(find('.ag-panel footer')!.textContent, '等待批准')
   once.click()
   assert.equal(find('[aria-label="审批选项"]'), null)
@@ -245,12 +264,19 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   find('[aria-label="拒绝"]')!.click()
   await wait('.ag-deny:disabled')
   assert.deepEqual(replies.at(-1), { request: 'net', accept: false, answers: {} })
+  stream.send('turn', { turn: { ...turn, items: updates }, requests: [{ id: 'question', questions: [], title: '选择城市' }] })
+  await wait('[aria-label="选择城市"]')
+  assert.equal(find('.ag-working')!.textContent, '等待你的回答')
+  stream.send('turn', { turn: { ...turn, items: [...updates, { id: 'answer', type: 'message', text: '处理', phase: 'final_answer' }] }, requests: [] })
+  assert.equal((await wait('.ag-working .ag-shimmer')).textContent, '正在回复')
   find('[aria-label="停止"]')!.click()
   assert.ok(calls.includes('/api/agent/chats/c/interrupt'))
   stream.send('turn', { turn: { ...turn, status: 'completed', items: [
     ...updates, { id: 'answer', type: 'message', text: '已完成', phase: 'final_answer' },
   ] }, requests: [] })
   const steps = await wait('[aria-label="查看工作过程"]')
+  assert.equal(find('.ag-working'), null)
+  assert.equal(find('.ag-shimmer'), null)
   assert.equal(find('.ag-activity'), null)
   assert.equal(find('.ag-message')!.textContent, '已完成')
   assert.equal(document.querySelectorAll('.ag-message > button').length, 1)

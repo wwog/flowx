@@ -7,9 +7,12 @@ import { loadHostConfig, startHost } from '../packages/host/src/index.ts'
 import { makeTempDir } from './helpers.ts'
 
 test('the same config uses project data in development and app data in a distribution', () => {
-  const configPath = join(process.cwd(), 'flowx.config.json')
+  const dir = makeTempDir()
+  const configPath = join(dir, 'flowx.config.json')
+  mkdirSync(join(dir, 'workflows'))
+  writeFileSync(configPath, '{}')
   const dev = loadHostConfig(configPath)
-  assert.equal(dev.dataDir, join(process.cwd(), 'data'))
+  assert.equal(dev.dataDir, join(dir, 'data'))
   const app = join(makeTempDir(), 'Library/Application Support/FLOWX')
   const packaged = loadHostConfig(configPath, app)
   assert.equal(packaged.dataDir, join(app, 'data'))

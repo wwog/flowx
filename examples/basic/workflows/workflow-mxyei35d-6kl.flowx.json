@@ -1,0 +1,38 @@
+{
+  "id": "workflow-mxyei35d-6kl",
+  "title": "未命名工作流",
+  "description": "通过画布新建",
+  "graph": {
+    "nodes": [
+      {
+        "config": {},
+        "description": "入口标记；手动运行会跳过所有触发器。",
+        "id": "manual",
+        "position": {
+          "x": 100,
+          "y": 240
+        },
+        "title": "手动触发",
+        "type": "trigger.manual"
+      },
+      {
+        "id": "syncProjects",
+        "type": "tapd.syncProjects",
+        "title": "TAPD · 同步项目",
+        "description": "同步当前连接的项目清单。",
+        "config": {},
+        "position": {
+          "x": 422,
+          "y": 242
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "edge-1",
+        "from": "manual",
+        "to": "syncProjects"
+      }
+    ]
+  }
+}

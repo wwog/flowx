@@ -2,29 +2,26 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createKernel } from '@flowx/kernel'
-import { canonicalJson, NodesRegistry, type AnyNodeDefinition } from '@flowx/runtime'
+import { NodesRegistry, prepareSuspension, validateNodeValue, type AnyNodeDefinition } from '@flowx/runtime'
 import { readPluginManifest, loadHostPlugin } from './loader.ts'
 import { reloadablePlugin } from './hot-contract.ts'
 import type { ProbeReport } from './plugin-check.ts'
 
 async function execute(node: AnyNodeDefinition, input: unknown, report: ProbeReport) {
-  const parsed = node.input.safeParse(input)
-  if (!parsed.success) throw new Error('Invalid input: ' + parsed.error.message)
+  const parsed = validateNodeValue(node, 'input', input)
   const suspended = new Error('suspended')
   const runId = 'probe-' + randomUUID()
   try {
-    const value = await node.execute(parsed.data, {
+    const value = await node.execute(parsed, {
       runId, callIndex: 0, attempt: 1, idempotencyKey: runId + ':0',
       signal: new AbortController().signal,
       suspend(payload) {
-        report.suspended = JSON.parse(canonicalJson(payload))
+        report.suspended = prepareSuspension(node, payload).payload
         throw suspended
       },
     })
     if ('suspended' in report) throw new Error('execute must not return after suspend')
-    const output = node.output.safeParse(value)
-    if (!output.success) throw new Error('Invalid output: ' + output.error.message)
-    report.output = JSON.parse(canonicalJson(output.data))
+    report.output = validateNodeValue(node, 'output', value)
   } catch (error) {
     if (error !== suspended) throw error
   }

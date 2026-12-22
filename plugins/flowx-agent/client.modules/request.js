@@ -24,13 +24,13 @@ export function Request({ request, chat, fail }) {
   function actions() {
     const primary = { disabled: busy, className: 'ag-primary' }
     if (questions) return h('button', { ...primary, type: 'submit' }, '提交')
-    if (once === false) return sessionHint && button('允许这个会话', session, undefined, { ...primary, title: sessionHint })
+    if (once === false) return sessionHint && button('允许这次对话', session, undefined, { ...primary, title: sessionHint })
     const allow = button('允许这次', approve, undefined, primary)
     if (!sessionHint) return allow
     return h('div', { className: 'ag-split' }, allow,
       h(Menu, { title: '审批选项', trigger: icon('down', 14), disabled: busy },
         button('允许这次', approve, undefined, { disabled: busy }),
-        button('允许这个会话', session, h('div', null, '允许这个会话', h('small', null, sessionHint)), { disabled: busy })))
+        button('允许这次对话', session, h('div', null, '允许这次对话', h('small', null, sessionHint)), { disabled: busy })))
   }
   return h('form', { className: 'ag-request', 'aria-label': title,
     onSubmit: e => { e.preventDefault(); if (questions) reply(true) } },

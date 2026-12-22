@@ -329,3 +329,46 @@ export function apply(ctx) { ctx.slots.register('main', () => 'v2') }
   kernel.get('slots').renderInto(main, 'main')
   assert.equal(main.textContent, 'v2')
 })
+
+test('a broken client import keeps the live view and a failed apply restores its service consumers', async t => {
+  const dir = makeTempDir('client-hot-rollback-')
+  const provider = join(dir, 'provider.mjs')
+  const consumer = join(dir, 'consumer.mjs')
+  writeFileSync(provider, `export function apply(ctx) { ctx.provide('label', 'old') }`)
+  writeFileSync(consumer, `
+    export const inject = ['slots', 'label']
+    export function apply(ctx) {
+      ctx.slots.define('main')
+      ctx.slots.register('main', () => ctx.label)
+    }
+  `)
+  t.after(installDom('<!doctype html><div id="flowx-root"></div>'))
+  const entries = (rev: string) => [
+    { name: 'provider', url: fileUrl(provider), rev },
+    { name: 'consumer', url: fileUrl(consumer), rev: '1' },
+  ]
+  const kernel = await boot({ title: 'rollback', kernel: '', plugins: entries('1') })
+  const view = () => {
+    const el = document.createElement('div')
+    kernel.get('slots').renderInto(el, 'main')
+    return el.textContent
+  }
+  const first = kernel.plugins.get('consumer')
+  writeFileSync(provider, "throw Error('import failed'); export function apply() {}")
+  await kernel.updateModules(entries('2'))
+  assert.equal(kernel.plugins.get('consumer'), first)
+  assert.equal(view(), 'old')
+  assert.match(document.getElementById('flowx-reload-error')!.textContent!, /import failed/)
+  writeFileSync(provider, `
+    export function apply(ctx) { ctx.provide('label', 'broken'); throw Error('apply failed') }
+  `)
+  await kernel.updateModules(entries('3'))
+  assert.equal(kernel.plugins.get('provider').entry.rev, '1')
+  assert.equal(kernel.get('label'), 'old')
+  assert.equal(view(), 'old')
+  assert.match(document.getElementById('flowx-reload-error')!.textContent!, /apply failed/)
+  writeFileSync(provider, "export function apply(ctx) { ctx.provide('label', 'fixed') }")
+  await kernel.updateModules(entries('4'))
+  assert.equal(view(), 'fixed')
+  assert.equal(document.getElementById('flowx-reload-error'), null)
+})

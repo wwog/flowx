@@ -15,7 +15,8 @@
 - 安装依赖：`pnpm install`（`.npmrc` 把 store/cache 放在 `.cache/`）。
 - 运行：`pnpm flowx`（读取仓库根 `flowx.config.json`），打印可直接访问的 URL。画布工作流可在 UI 里编辑保存；`flowx-schedule` 会在 definition 变化后重排定时器。
 - 测试：`pnpm test`；类型检查：`pnpm typecheck`。改完代码至少跑这两条。
-- 测试用 `node:test`，文件在 `tests/*.test.ts`。运行时会开端口和写临时数据，用 `tests/helpers.ts` 的 `makeTempDir()`，不要留下固定端口占用。
+- 框架和首方插件用 `node:test`，测试放在 `tests/*.test.ts`。用 `tests/helpers.ts` 的 `makeTempDir()` 准备临时数据和所需工作流，不依赖本地示例工作流，不要留下固定端口占用。
+- 外部插件的专属测试只能放在该插件自己的源码目录内，独立运行。框架测试只用测试夹具验证通用插件机制。
 - 写进 journal 的数据必须是 JSON；`canonicalJson` 是 inputHash 的依据。
 - 重要不变量：每 run 单 driver、单在途 `ctx.call`、条件写/终态不可变、重放必须消费全部已记录 callIndex、`suspend` 不返回且 resume 不重入节点、`external` 崩溃后只人工 retry。
 - 插件通过 `plugin.json` 的标准文件夹交付；首方插件实现放 `packages/`，`plugins/flowx-*` 只是标准文件夹包装。

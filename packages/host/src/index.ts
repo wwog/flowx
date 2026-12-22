@@ -100,6 +100,7 @@ export async function startHost(
   const kernel = createKernel()
   const revisions = new HotPlugins(kernel, config, manifests)
   const ctx = kernel.rootContext
+  ctx.provide('hostLifecycle', Object.freeze({ get ready() { return revisions.writable } }))
   let server: ServerService | undefined
   let stopped = false
 
@@ -133,13 +134,14 @@ export async function startHost(
     if (kernel.errors.length > 0) {
       throw new Error(`flowx failed to start plugins:\n${describeKernelErrors(kernel)}`)
     }
-    // Recover only after all enabled plugins (including node plugins that may
-    // sort after flowx-runtime) have applied and registered their nodes.
-    const workflows = ctx.get<{ recover?: () => void }>('workflows')
-    workflows?.recover?.()
     server = ctx.get<ServerService>('server')
     const url = (await server?.ready)?.url
+    // Recovery can synchronously start subflows. Admit them once all plugins
+    // are ready, then arm schedules without yielding to the HTTP event loop.
+    const workflows = ctx.get<{ recover?: () => void }>('workflows')
     revisions.ready()
+    workflows?.recover?.()
+    ctx.emit('flowx/host-ready')
     return {
       kernel,
       ctx,

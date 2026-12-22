@@ -1,10 +1,9 @@
 import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import type { Context } from '@flowx/kernel'
 import type { HttpResult } from '@flowx/server'
 import { HttpResult as Result, openSse, type SseStream } from '@flowx/server'
 import { clientKernelPath } from '@flowx/client-kernel'
-import { readClientSources, type ClientSources } from './sources.ts'
+import { readClientSources, type ClientSources, sharedImports, vendorFiles } from './sources.ts'
 
 export interface ClientPluginEntry {
   /** Stable plugin name from plugin.json (used in the bundle URL). */
@@ -201,16 +200,7 @@ function shellHtml(manifest: ClientModulesService): string {
 function importMap(): string {
   // All React specifiers resolve to one ESM module so plugins share one React
   // instance.  A plugin that bundles its own framework remains supported.
-  return JSON.stringify({
-    imports: {
-      '@flowx/client-modules/dropdown': '/flowx/vendor/dropdown.js',
-      react: '/flowx/vendor/react.js',
-      'react-dom': '/flowx/vendor/react.js',
-      'react-dom/client': '/flowx/vendor/react.js',
-      'react/jsx-runtime': '/flowx/vendor/react.js',
-      'react/jsx-dev-runtime': '/flowx/vendor/react.js',
-    },
-  })
+  return JSON.stringify({ imports: sharedImports })
 }
 
 function escapeHtml(value: string): string {
@@ -230,11 +220,6 @@ function asset(name: string, source: string): HttpResult {
       'x-content-type-options': 'nosniff',
     },
   })
-}
-
-const VENDOR_FILES: Record<string, string> = {
-  'dropdown.js': fileURLToPath(new URL('./dropdown.js', import.meta.url)),
-  'react.js': fileURLToPath(new URL('../vendor/react.js', import.meta.url)),
 }
 
 export function apply(ctx: Context, rawConfig: unknown): void {
@@ -296,7 +281,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
 
   ctx.server.route('GET', '/flowx/vendor/:file', (request) => {
     const file = request.params.file ?? ''
-    const path = VENDOR_FILES[file]
+    const path = vendorFiles.get(file)
     if (!path) {
       return Result.json(
         { error: { code: 'NOT_FOUND', message: `unknown vendor module "${file}"` } },

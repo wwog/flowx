@@ -1,6 +1,6 @@
 import type { Context } from '@flowx/kernel'
-import { canonicalJson, type RunStatus, type RunSummary } from '@flowx/runtime'
-import { FlowxError, parseWorkflowCanvas, type GraphWorkflowSpec, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
+import { commitGraphSave, hasExternalTrigger, nodeCatalog, planGraphSave, type RunStatus, type RunSummary } from '@flowx/runtime'
+import { FlowxError, type GraphWorkflowSpec, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
 import { HttpError, HttpResult, openSse, type FlowxRequest, type ServerService, type SseStream } from '@flowx/server'
 
 function fail(error: unknown): never {
@@ -37,14 +37,6 @@ function objectBody(request: FlowxRequest, required = true): Record<string, unkn
     throw new HttpError(400, 'BAD_REQUEST', 'request body must be a JSON object')
   }
   return body as Record<string, unknown>
-}
-
-function hasNodeEdits(previous: WorkflowGraphNode[], nodes: WorkflowGraphNode[]): boolean {
-  const byId = new Map(previous.map(node => [node.id, node]))
-  return nodes.some(node => {
-    const old = byId.get(node.id)
-    return !old || old.type !== node.type || canonicalJson(old.config ?? {}) !== canonicalJson(node.config ?? {})
-  })
 }
 
 export function apply(ctx: Context): void {
@@ -92,12 +84,7 @@ export function apply(ctx: Context): void {
   // Current trigger settings are independent of the revision pinned to a run.
   const editorView = (record: ReturnType<typeof definitions.list>[number]) => {
     const workflow = workflowView(record)
-    const registry = ctx.get<{ list(): { config?: unknown }[] }>('triggers')
-    const hasExternalTrigger = registry?.list().some(({ config }) =>
-      config && typeof config === 'object' && 'action' in config && config.action === 'start' &&
-      'definitionId' in config && config.definitionId === record.id,
-    ) ?? false
-    return { ...workflow, hasExternalTrigger, triggersEnabled: definitions.triggersEnabled(record.id) }
+    return { ...workflow, hasExternalTrigger: hasExternalTrigger(ctx, record.id), triggersEnabled: definitions.triggersEnabled(record.id) }
   }
 
   add('GET', '/api/workflows', () => ({
@@ -183,98 +170,17 @@ export function apply(ctx: Context): void {
       nodes: body.nodes as WorkflowGraphNode[],
       edges: body.edges as WorkflowGraphEdge[],
     }
-    let disableTriggers = false
-    let active: RunSummary[] = []
-    if (current) {
-      const previous = editorView(current)
-      // Validate before asking for confirmation or changing any live state.
-      const next = parseWorkflowCanvas({ id, graph: { nodes: spec.nodes, edges: spec.edges } })
-      if (hasNodeEdits(previous.graph.nodes, spec.nodes)) {
-        const runs = await workflows.listSummaries({ definitionId: id })
-        active = runs.filter(run => run.status === 'running' || run.status === 'waiting')
-        // A live manual run can also be edited to add its first timer.
-        const automatic = previous.hasExternalTrigger || previous.triggers.some(trigger => trigger.type !== 'manual') ||
-          (active.length > 0 && next.triggers.some(trigger => trigger.type !== 'manual'))
-        disableTriggers = automatic && previous.triggersEnabled
-        if ((disableTriggers || active.length) && body.confirmStop !== true) {
-          throw new HttpError(409, disableTriggers ? 'TRIGGERS_ENABLED' : 'RUN_ACTIVE',
-            'Saving these node edits requires confirmation to stop the workflow')
-        }
-      }
+    const plan = await planGraphSave(ctx, spec)
+    if ((plan.disableTriggers || plan.stop.length) && body.confirmStop !== true) {
+      throw new HttpError(409, plan.disableTriggers ? 'TRIGGERS_ENABLED' : 'RUN_ACTIVE',
+        'Saving these node edits requires confirmation to stop the workflow')
     }
-    // Switch off automatic starts in the revision transaction. A rejected
-    // graph or failed file write must leave existing executions alone.
-    const record = definitions.saveGraph(spec, { disableTriggers })
-    await Promise.all(active.map(run => workflows.cancel(run.runId, 'workflow edited')))
+    const record = await commitGraphSave(ctx, spec, plan)
     return { ok: true, workflow: editorView(record) }
   })
 
   // Metadata for the visual editor's node palette.
-  add('GET', '/api/nodes', () => {
-    const schemaOf = (schema: unknown): unknown => {
-      const candidate = schema as { toJSONSchema?: () => unknown } | undefined
-      if (!candidate || typeof candidate.toJSONSchema !== 'function') return null
-      try {
-        return candidate.toJSONSchema()
-      } catch {
-        return null
-      }
-    }
-    return {
-      nodes: ctx.nodes.entries().map(({ definition: node, plugin, builtin }) => ({
-        name: node.name,
-        title: node.title ?? node.name,
-        description: node.description ?? '',
-        help: node.help ?? '',
-        effect: node.effect,
-        builtin,
-        plugin,
-        inputSchema: schemaOf(node.input),
-        outputSchema: schemaOf(node.output),
-      })),
-      triggers: [
-        {
-          type: 'trigger.schedule',
-          title: '定时触发',
-          description: '按指定时间或固定间隔启动工作流。',
-          help: '在面板选择频率，或直接填写 Cron 表达式。时间按下方时区计算，固定间隔从整点或午夜起算。保存后重新调度。上一次定时运行仍在执行或等待时，本次触发会跳过。手动运行不经过此节点。',
-          builtin: true,
-          plugin: 'flowx-schedule',
-          configSchema: {
-            type: 'object',
-            required: ['cron'],
-            properties: {
-              cron: {
-                type: 'string',
-                title: 'cron 表达式',
-                description: '5 段（分 时 日 月 周）或 6 段（含秒）',
-                default: '0 * * * *',
-              },
-              timezone: {
-                type: 'string',
-                title: '时区',
-                default: 'Asia/Shanghai',
-              },
-              input: {
-                type: 'object',
-                title: '触发时传入的 input',
-                description: '可选，作为工作流 input 传给 run(ctx)',
-              },
-            },
-          },
-        },
-        {
-          type: 'trigger.manual',
-          title: '手动触发',
-          description: '入口标记；手动运行会跳过所有触发器。',
-          help: '只声明工作流入口，不参与实际调度。点击「手动运行」或调用 POST /api/runs 时不会执行任何触发器节点。',
-          builtin: true,
-          plugin: 'flowx-api',
-          configSchema: { type: 'object', properties: {} },
-        },
-      ],
-    }
-  })
+  add('GET', '/api/nodes', () => nodeCatalog(ctx.nodes))
 
   add('GET', '/api/triggers', () => {
     const triggers = ctx.get<{ list(): unknown[] }>('triggers')

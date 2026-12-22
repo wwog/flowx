@@ -1,0 +1,41 @@
+{
+  "id": "daily-weather-0900",
+  "title": "成都天气早报",
+  "description": "每天北京时间 9 点查询成都实时天气，结果见执行历史。",
+  "graph": {
+    "nodes": [
+      {
+        "id": "schedule",
+        "title": "每天 09:00",
+        "type": "trigger.schedule",
+        "config": {
+          "cron": "0 9 * * *",
+          "timezone": "Asia/Shanghai"
+        },
+        "position": {
+          "x": 100,
+          "y": 240
+        }
+      },
+      {
+        "id": "weather",
+        "type": "bash",
+        "title": "查询成都天气",
+        "config": {
+          "command": "curl -fsS --retry 2 --max-time 12 'https://wttr.in/Chengdu?lang=zh&format=3'"
+        },
+        "position": {
+          "x": 440,
+          "y": 240
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "edge-1",
+        "from": "schedule",
+        "to": "weather"
+      }
+    ]
+  }
+}

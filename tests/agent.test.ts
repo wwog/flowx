@@ -126,11 +126,12 @@ test('Agent grants only matching approvals in one live chat, across ephemeral Co
     await finished()
   }
   // The same command now has a restricted decision list. The existing grant must not apply.
-  await start('once', chat)
-  const once = await pending()
-  assert.equal(once.sessionHint, undefined)
-  assert.equal((await api(host, path + '/reply', { request: once.id, accept: true, scope: 'session' })).status, 400)
-  await json(host, path + '/reply', { request: once.id, accept: false })
+  await start('restricted-command', chat)
+  const restricted = await pending()
+  assert.equal(restricted.sessionHint, undefined)
+  assert.equal(restricted.once, false)
+  assert.equal((await api(host, path + '/reply', { request: restricted.id, accept: true, scope: 'session' })).status, 400)
+  await json(host, path + '/reply', { request: restricted.id, accept: false })
   await finished()
   const other = await start('session')
   assert.equal((await pending(other)).kind, 'command')
@@ -147,6 +148,34 @@ test('Agent grants only matching approvals in one live chat, across ephemeral Co
   await json(host, path + '/restore', {})
   await start('session', chat)
   assert.equal((await pending()).kind, 'command')
+})
+
+test('Flowx can remember a command in this chat when Codex only offers accept, without amending policy', async t => {
+  const host = await startExampleHost(options())
+  t.after(() => host.host.stop())
+  const project = (await json(host)).projects[0].id
+  const input = { ...prompt, text: 'weather-approval', project }
+  const { chat } = await json(host, '/turns', input)
+  const path = '/chats/' + chat
+  const pending = async (id = chat) => (await until(host, id, s => s.requests.length)).requests[0]
+  const finished = () => until(host, chat, s => s.turns.at(-1).status === 'completed')
+  const once = await pending()
+  assert.match(once.detail, /curl -fsS/)
+  assert.match(once.sessionHint, /同一目录运行相同命令/)
+  await json(host, path + '/reply', { request: once.id, accept: true, scope: 'once' })
+  await finished()
+
+  await json(host, '/turns', { ...input, chat })
+  const session = await pending()
+  await json(host, path + '/reply', { request: session.id, accept: true, scope: 'session' })
+  await finished()
+  await json(host, '/turns', { ...input, chat })
+  assert.equal((await finished()).turns.length, 3)
+
+  await json(host, '/turns', { ...input, chat, text: 'weather-approval-other' })
+  assert.match((await pending()).detail, /\/other$/)
+  const other = await json(host, '/turns', input)
+  assert.equal((await pending(other.chat)).detail, once.detail)
 })
 
 test('Agent merges command output, preserves parsed actions and separates final answers', async t => {
@@ -399,6 +428,7 @@ test('Cross-provider plugin command and scoped MCP access expose only bounded me
   assert.match(guide, /ctx\.nodes\.register\(\{/)
   assert.match(guide, /plugin.json/)
   assert.match(guide, /shell.registerPage/)
+  assert.match(guide, /插件测试代码只能放在该插件自己的源码目录内/)
   assert.match(guide, /新增导航页$/)
   assert.ok(Buffer.byteLength(guide) < 4096)
   assert.equal(catalog.mock.callCount() + history.mock.callCount(), 0)

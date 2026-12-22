@@ -1,6 +1,21 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { join, parse } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export const sharedImports = {
+  '@flowx/client-modules/dropdown': '/flowx/vendor/dropdown.js',
+  react: '/flowx/vendor/react.js',
+  'react-dom': '/flowx/vendor/react.js',
+  'react-dom/client': '/flowx/vendor/react.js',
+  'react/jsx-runtime': '/flowx/vendor/react.js',
+  'react/jsx-dev-runtime': '/flowx/vendor/react.js',
+}
+
+export const vendorFiles = new Map([
+  ['dropdown.js', fileURLToPath(new URL('./dropdown.js', import.meta.url))],
+  ['react.js', fileURLToPath(new URL('../vendor/react.js', import.meta.url))],
+])
 
 export interface ClientSources {
   rev: string

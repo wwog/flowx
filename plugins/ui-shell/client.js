@@ -5,6 +5,7 @@ const TAB_GAP = 2
 const NAV_PADDING = 8
 const MIN_NAV_WIDTH = 2 * NAV_PADDING + 1 + 5 * TAB_SIZE + 4 * TAB_GAP
 const DEFAULT_NAV_WIDTH = MIN_NAV_WIDTH + TAB_GAP + TAB_SIZE / 2
+const NAV_WIDTH_KEY = 'flowx.navWidth'
 
 const CSS = `
 :root {
@@ -1034,6 +1035,17 @@ function installNavResizer(nav, compact) {
   nav.append(handle)
 
   let preferredWidth = DEFAULT_NAV_WIDTH
+  try {
+    const saved = Number(window.localStorage.getItem(NAV_WIDTH_KEY))
+    if (Number.isFinite(saved) && saved >= MIN_NAV_WIDTH) preferredWidth = saved
+  } catch { /* Storage may be unavailable. */ }
+  function saveWidth() {
+    try {
+      if (preferredWidth === DEFAULT_NAV_WIDTH) window.localStorage.removeItem(NAV_WIDTH_KEY)
+      else window.localStorage.setItem(NAV_WIDTH_KEY, String(preferredWidth))
+    } catch { /* Keep the in-memory choice. */ }
+  }
+
   let drag
   const maxWidth = () => Math.max(MIN_NAV_WIDTH, Math.floor(window.innerWidth / 2))
   const width = () => Math.min(preferredWidth, maxWidth())
@@ -1045,12 +1057,14 @@ function installNavResizer(nav, compact) {
   function resize(value) {
     preferredWidth = Math.max(MIN_NAV_WIDTH, Math.min(value, maxWidth()))
     render()
+    if (!drag) saveWidth()
   }
   function stopDrag() {
     if (!drag) return
     if (handle.hasPointerCapture(drag.id)) handle.releasePointerCapture(drag.id)
     drag = undefined
     handle.classList.remove('dragging')
+    saveWidth()
   }
   handle.onpointerdown = event => {
     if (compact?.matches || event.button !== 0 || drag) return

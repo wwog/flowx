@@ -25,6 +25,7 @@ export interface RunStore {
 }
 
 export interface RecentRun {
+  runId: string
   definitionId: string | null
   status: RunStatus
   createdAt: string

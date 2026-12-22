@@ -151,7 +151,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   }
 
   const sync = (): void => {
-    if (disposed) return
+    if (disposed || ctx.get<{ ready: boolean }>('hostLifecycle')?.ready === false) return
     stopAll()
     for (const summary of ctx.definitions.list()) {
       try {
@@ -198,6 +198,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     },
   })
   sync()
+  ctx.on('flowx/host-ready', sync)
   const off = ctx.on('flowx/definitions-changed', () => sync())
   ctx.effect(() => () => {
     disposed = true

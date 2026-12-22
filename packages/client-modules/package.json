@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./check": "./src/check.ts",
     "./dropdown": "./src/dropdown.js"
   },
   "dependencies": {

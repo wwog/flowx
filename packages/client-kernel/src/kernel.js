@@ -366,7 +366,10 @@ class ClientKernel {
     for (const name of this.plugins.keys()) {
       if (!next.has(name)) removed.add(name)
     }
-    if (changed.size === 0 && added.size === 0 && removed.size === 0) return
+    if (changed.size === 0 && added.size === 0 && removed.size === 0) {
+      this.clearReloadError()
+      return
+    }
 
     const affected = new Set([...changed, ...removed])
     let grew = true
@@ -382,15 +385,16 @@ class ClientKernel {
     }
     const toReload = new Set([...affected, ...added])
 
-    // Unload affected contexts (dependents first when possible).  Context
-    // disposal removes services, slot definitions, views, listeners and timers.
-    const existing = [...this.plugins.entries()].reverse()
-    for (const [name, record] of existing) {
-      if (!affected.has(name)) continue
-      this.plugins.delete(name)
-      record.context.dispose()
+    // Fetch the complete replacement before disposing any working view.
+    // Retain the loaded module objects because old revision URLs can expire.
+    const previous = [...this.plugins.values()].filter(item => affected.has(item.entry.name))
+    const dispose = names => {
+      for (const [name, record] of [...this.plugins.entries()].reverse()) {
+        if (!names.has(name)) continue
+        this.plugins.delete(name)
+        record.context.dispose()
+      }
     }
-    for (const name of removed) this.plugins.delete(name)
 
     const generation = ++this.generation
     const failures = []
@@ -400,6 +404,7 @@ class ClientKernel {
       if (!entry) continue
       try {
         const module = await import(withReloadParam(entry.url, generation))
+        if (typeof module.apply !== 'function') throw new Error('缺少 apply(ctx) 导出')
         imported.push({ entry, module, inject: Array.isArray(module.inject) ? module.inject : [] })
       } catch (error) {
         failures.push(
@@ -408,20 +413,33 @@ class ClientKernel {
       }
     }
 
-    const pending = [...imported]
+    if (failures.length === 0) {
+      dispose(affected)
+      failures.push(...await this.activateModules(imported))
+      if (failures.length) {
+        dispose(toReload)
+        const rollback = await this.activateModules(previous.filter(item => !removed.has(item.entry.name)))
+        failures.push(...rollback.map(error => '恢复旧版失败，' + error))
+      }
+    } else if (removed.size) {
+      // Explicit removals still take effect if another import failed.
+      dispose(affected)
+      failures.push(...await this.activateModules(previous.filter(item => !removed.has(item.entry.name))))
+    }
+
+    if (failures.length) this.showReloadError(new Error(failures.join('\n')))
+    else this.clearReloadError()
+  }
+
+  async activateModules(modules) {
+    const failures = []
+    const pending = [...modules]
     let progress = true
     while (pending.length > 0 && progress) {
       progress = false
       for (let index = 0; index < pending.length; index += 1) {
         const item = pending[index]
         if (!item.inject.every((name) => this.services.has(name))) continue
-        if (typeof item.module.apply !== 'function') {
-          failures.push(`client plugin "${item.entry.name}" does not export apply(ctx)`)
-          pending.splice(index, 1)
-          index -= 1
-          progress = true
-          continue
-        }
         const context = this.createContext(item.entry.name)
         this.currentContext = context
         try {
@@ -437,6 +455,8 @@ class ClientKernel {
           progress = true
         } catch (error) {
           context.dispose()
+          pending.splice(index, 1)
+          index -= 1
           failures.push(
             `客户端插件 ${item.entry.name} 启动失败: ${
               error instanceof Error ? error.message : String(error)
@@ -461,11 +481,7 @@ class ClientKernel {
       )
     }
 
-    if (failures.length > 0) {
-      this.showReloadError(new Error(failures.join('\n')))
-    } else {
-      this.clearReloadError()
-    }
+    return failures
   }
 
   showReloadError(error) {

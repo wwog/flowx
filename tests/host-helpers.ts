@@ -52,19 +52,21 @@ export interface TestHost {
 }
 
 /**
- * Start a real host with the example workflows and system node plugins in a fresh
- * temporary data directory.  Listen stays on 127.0.0.1 with an ephemeral port.
+ * Start a real host on an ephemeral loopback port. Tests that need workflows
+ * supply their own directory, otherwise the host starts with an empty one.
  */
 export async function startExampleHost(options: ExampleHostOptions = {}): Promise<TestHost> {
   const repo = process.cwd()
   const dir = makeTempDir('example-host-')
   const dataDir = options.dataDir ?? join(dir, 'data')
   mkdirSync(dataDir, { recursive: true })
+  const workflowsDir = options.workflowDir ?? join(dir, 'workflows')
+  if (options.workflowDir === undefined) mkdirSync(workflowsDir)
   const configPath = join(dir, 'flowx.config.json')
   const configObject: Record<string, unknown> = {
     title: options.title ?? 'flowx test',
     dataDir,
-    workflowsDir: options.workflowDir ?? join(repo, 'examples/basic/workflows'),
+    workflowsDir,
     pluginDirs: [join(repo, 'plugins'), ...(options.pluginDirs ?? [])],
     externalPluginDirs: options.externalPluginDirs ?? [],
     // Keep example hosts independent of private credentials in the developer's plugin folder.

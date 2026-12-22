@@ -151,13 +151,16 @@ test('desktop navigation fits 5½ tabs by default and keeps at least five when r
   assert.equal(width(), initial)
   pointer('pointermove', 345)
   assert.equal(width(), initial + 50)
+  assert.equal(window.localStorage.getItem('flowx.navWidth'), null)
   pointer('pointermove', 10)
   assert.equal(width(), five)
   pointer('pointerup', 10)
+  assert.equal(window.localStorage.getItem('flowx.navWidth'), String(five))
   pointer('pointermove', 500)
   assert.equal(width(), five)
   handle.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight' }))
   assert.equal(width(), five + 10)
+  assert.equal(window.localStorage.getItem('flowx.navWidth'), String(five + 10))
   pointer('pointerdown', 280)
   pointer('pointermove', 1100)
   assert.equal(width(), 600)
@@ -170,6 +173,23 @@ test('desktop navigation fits 5½ tabs by default and keeps at least five when r
   assert.equal(width(), 600)
   handle.dispatchEvent(new window.MouseEvent('dblclick'))
   assert.equal(width(), initial)
+  assert.equal(window.localStorage.getItem('flowx.navWidth'), null)
+})
+
+test('navigation restores its saved width without overwriting it in a narrower window', async t => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  Object.assign(window, { innerWidth: 900 })
+  window.localStorage.setItem('flowx.navWidth', '520')
+  const kernel = await boot({
+    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
+  })
+  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restoreDom() })
+  const nav = document.querySelector<HTMLElement>('.fx-shell-nav')!
+  assert.equal(nav.style.getPropertyValue('--fx-nav-width'), '450px')
+  assert.equal(window.localStorage.getItem('flowx.navWidth'), '520')
+  Object.assign(window, { innerWidth: 1200 })
+  window.dispatchEvent(new window.Event('resize'))
+  assert.equal(nav.style.getPropertyValue('--fx-nav-width'), '520px')
 })
 
 test('theme waves originate at the icon, honor reduced motion, and cannot undo newer choices', async t => {

@@ -218,15 +218,15 @@ function page(ctx, { sidebar, closeSidebar }) {
   const paths = {
     all: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
     connected: 'M9 15l6-6m-5 0 4-4a4 4 0 1 1 6 6l-4 4m-2 0-4 4a4 4 0 1 1-6-6l4-4',
-    disconnected: 'M4 4l16 16M12 6l2-2a4 4 0 1 1 6 6l-2 2M6 12l-2 2a4 4 0 1 0 6 6l2-2',
     attention: 'M12 8v5m0 3v.1M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
     category: 'M3 8V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
   }
   function renderFilters() {
     const categories = new Map()
-    const counts = { all: apps.length, connected: 0, disconnected: 0, attention: 0 }
+    const counts = { connected: 0, attention: 0 }
     for (const app of apps) {
-      counts[statusOf(app)]++
+      const key = statusFilter(app)
+      if (key) counts[key]++
       categories.set(app.category, (categories.get(app.category) || 0) + 1)
     }
     if ((filter === 'attention' && !counts.attention) ||
@@ -265,9 +265,8 @@ function page(ctx, { sidebar, closeSidebar }) {
       return row
     }
     const focused = sidebar.contains(document.activeElement)
-    sidebar.replaceChildren(option('all', '全部应用', counts.all),
-      option('connected', '已连接', counts.connected),
-      option('disconnected', '未连接', counts.disconnected))
+    sidebar.replaceChildren(option('all', '全部应用', apps.length),
+      option('connected', '已连接', counts.connected))
     if (counts.attention) sidebar.append(option('attention', '需要处理', counts.attention))
     if (categories.size) sidebar.append(el('div', 'fx-side-heading', '应用分类'))
     for (const [name, count] of categories) {
@@ -282,8 +281,9 @@ function page(ctx, { sidebar, closeSidebar }) {
     return spaces.get(filter)
   }
 
-  function statusOf(app) {
-    return ['disconnected', 'connected'].includes(app.status) ? app.status : 'attention'
+  function statusFilter(app) {
+    if (app.status === 'disconnected') return
+    return app.status === 'connected' ? 'connected' : 'attention'
   }
 
   function render() {
@@ -303,7 +303,7 @@ function page(ctx, { sidebar, closeSidebar }) {
     list.replaceChildren()
     const query = input.value.trim().toLowerCase()
     for (const app of apps) {
-      if (filter !== 'all' && filter !== statusOf(app) && filter !== 'category:' + app.category) continue
+      if (filter !== 'all' && filter !== statusFilter(app) && filter !== 'category:' + app.category) continue
       if (![app.name, app.description, app.category, app.label].join(' ').toLowerCase().includes(query)) continue
       if (!groups.has(app.category)) {
         const group = el('div', 'fx-apps-group')

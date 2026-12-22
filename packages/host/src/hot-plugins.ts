@@ -18,6 +18,7 @@ interface Revision {
   plugin: PluginLike
   config: unknown
   requests: Set<object>
+  routeGroup: object
 }
 interface Live extends Revision {
   fiber: Fiber
@@ -30,6 +31,13 @@ function discard(dir: string) {
 
 function busy(message: string): never {
   throw new HttpError(409, 'PLUGIN_BUSY', message)
+}
+
+class CleanupFailed extends Error {}
+
+function unload(fiber: Fiber) {
+  fiber.dispose()
+  if (fiber.cleanupFailed) throw new CleanupFailed()
 }
 
 /** One controller per host. Only the plugin manager and startup path can switch revisions. */
@@ -58,6 +66,7 @@ export class HotPlugins {
       await this.change(source.name, source, () => {}, { startup: true })
     } catch (error) {
       // Never resume a non-terminal journal with a missing implementation.
+      if (this.blocked.has(source.name)) throw error
       const workflows = this.kernel.getService<WorkflowsService>('workflows')
       if (workflows && !workflows.canChangePlugins?.()) throw error
       this.manifests.splice(this.manifests.indexOf(source), 1)
@@ -101,8 +110,9 @@ export class HotPlugins {
       signal.throwIfAborted()
       if (!report.ok) throw new HttpError(400, 'PLUGIN_TEST_FAILED', `${report.phase}: ${report.error}`)
       const requests = new Set<object>()
-      const plugin = reloadablePlugin(await loadHostPlugin(snapshot), requests, startup)
-      return { snapshot, plugin, config, requests }
+      const routeGroup = this.live.get(source.name)?.routeGroup ?? {}
+      const plugin = reloadablePlugin(await loadHostPlugin(snapshot), requests, startup, routeGroup)
+      return { snapshot, plugin, config, requests, routeGroup }
     } catch (error) {
       discard(dir)
       throw error
@@ -114,7 +124,7 @@ export class HotPlugins {
     // Detached fibers are still kernel-owned, without retaining every old version on root.
     const fiber = this.kernel.createFiber(undefined, rev.plugin, structuredClone(rev.config))
     if (fiber.state !== 'active' || this.kernel.errors.length !== before) {
-      fiber.dispose()
+      unload(fiber)
       const error = fiber.error ?? this.kernel.errors[before]?.error ?? new Error('Missing plugin dependencies')
       // Failure is reported to the caller. Keep errors of other fibers fatal during startup.
       for (let i = this.kernel.errors.length - 1; i >= before; i--) {
@@ -149,29 +159,33 @@ export class HotPlugins {
         publish = modules.prepare({ name, clientPath: next.snapshot.client })
       } else if (previous?.snapshot.client) publish = () => modules?.remove(name)
       switching = true
-      const errors = this.kernel.errors.length
-      previous?.fiber.dispose()
-      if (this.kernel.errors.length !== errors) {
-        this.blocked.add(name)
-        throw new Error('Plugin cleanup failed. Restart required')
-      }
+      if (previous) unload(previous.fiber)
       if (next) replacement = this.start(next)
       commit()
     } catch (error) {
       try {
         if (switching) {
-          replacement?.fiber.dispose()
           this.live.delete(name)
+          // Never allocate more resources if the old or candidate revision
+          // could still be running, including after a partially failed apply.
+          if (error instanceof CleanupFailed) throw error
+          if (replacement) unload(replacement.fiber)
           if (previous) this.live.set(name, this.start(previous))
         }
       } catch (rollback) {
+        const cleanup = rollback instanceof CleanupFailed
+        const message = cleanup ? '插件清理失败，已停止热加载，请重启' : '恢复插件失败，请重启'
         this.blocked.add(name)
-        this.failures.set(name, '恢复插件失败，请重启')
-        if (previous && !this.live.has(name)) {
+        this.failures.set(name, message)
+        if (previous) {
           discard(previous.snapshot.dir)
           if (previous.snapshot.client) this.kernel.getService<ClientModules>('clientModules')?.remove(name)
+          const index = this.manifests.findIndex(m => m.name === name)
+          if (index >= 0) this.manifests.splice(index, 1)
+          this.kernel.emit('flowx/nodes-changed')
         }
-        throw new HttpError(500, 'PLUGIN_ROLLBACK_FAILED', `恢复插件失败，请重启：${String(rollback)}`)
+        if (cleanup) throw new HttpError(500, 'PLUGIN_CLEANUP_FAILED', message)
+        throw new HttpError(500, 'PLUGIN_ROLLBACK_FAILED', `${message}：${String(rollback)}`)
       } finally {
         if (next) discard(next.snapshot.dir)
       }

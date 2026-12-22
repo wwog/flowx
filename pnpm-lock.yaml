@@ -323,6 +323,9 @@ importers:
 
   packages/host:
     dependencies:
+      '@flowx/client-modules':
+        specifier: workspace:*
+        version: link:../client-modules
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel

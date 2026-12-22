@@ -1,6 +1,6 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
 import { button, Copy, icon } from './ui.js'
-import { Activity } from './activity.js'
+import { Activity, ActivityGroup } from './activity.js'
 
 // Render replies as text nodes. Only explicit HTTP(S) links become anchors.
 function inline(line) {
@@ -26,6 +26,23 @@ function RichText({ text }) {
   })
 }
 
+// Keep each run of tools anchored to its first item as the stream grows.
+function groupActivities(items, current, pending, running, render) {
+  const rows = []
+  for (let i = 0; i < items.length;) {
+    const item = items[i++]
+    if (item.type !== 'activity') {
+      rows.push(render(item))
+      continue
+    }
+    const group = [item]
+    while (items[i]?.type === 'activity') group.push(items[i++])
+    rows.push(h(ActivityGroup, { key: item.id, items: group, running, pending,
+      current: group.includes(current) ? current : null }))
+  }
+  return rows
+}
+
 function Message({ turn, pending }) {
   const [expanded, toggle] = useState(false)
   const running = turn.status === 'running'
@@ -33,6 +50,10 @@ function Message({ turn, pending }) {
   const final = turn.status === 'completed' && last?.type === 'message' && last.phase !== 'commentary' && last.text
   const count = turn.items.filter(item => item.type === 'activity').length
   const grouped = final && count > 0
+  const current = running && turn.items.findLast(item => item.type === 'activity' &&
+    (pending ? item.id === pending.itemId : item.status === 'inProgress'))
+  const status = pending ? (pending.questions ? '等待你的回答' : '等待批准')
+    : last?.phase === 'final_answer' ? '正在回复' : '正在思考'
   function render(item) {
     if (item.type === 'activity') return h(Activity, { key: item.id, item, running, waiting: running && pending?.itemId === item.id })
     if (!item.text) return null
@@ -45,10 +66,11 @@ function Message({ turn, pending }) {
     h('div', { className: 'ag-user' }, turn.input.images.map((src, i) => h('img', { src, key: i, alt: '附件' })), turn.input.text),
     grouped && button('查看工作过程', () => toggle(!expanded), ['已执行 ' + count + ' 项操作', icon(expanded ? 'down' : 'right', 13)],
       { className: 'ag-steps', 'aria-expanded': expanded }),
-    grouped ? expanded && h('div', { className: 'ag-process' }, turn.items.slice(0, -1).map(render)) : turn.items.map(render),
+    grouped ? expanded && h('div', { className: 'ag-process' }, turn.items.slice(0, -1).map(render))
+      : groupActivities(turn.items, current, pending, running, render),
     grouped && render(last),
-    running && !pending && !last?.text && last?.status !== 'inProgress' &&
-      h('div', { className: 'ag-working', role: 'status' }, '正在工作'),
+    running && !current && h('div', { className: 'ag-working', role: 'status' },
+      h('span', { className: pending ? undefined : 'ag-shimmer' }, status)),
     turn.status === 'interrupted' && h('small', null, '已停止'),
     turn.error && h('div', { className: 'ag-error' }, turn.error))
 }

@@ -123,11 +123,12 @@ function mountWorkbench(t: TestContext, host: TestHost) {
   return { domWindow, workbench, root, row, more, choose }
 }
 
-test('the workflow tree belongs to the workflow tab and keeps its selection when returning', async (t) => {
+test('returning to the workflow tab picks up Agent creations without replacing the selected editor', async (t) => {
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const workflows = ['first', 'second'].map(id => ({ id, graph: { nodes: [], edges: [] } }))
   t.mock.method(globalThis, 'fetch', async (url: string) =>
-    Response.json(url === '/api/workflows' ? { workflows } : {}))
+    Response.json(url === '/api/workflows' ? { workflows } : url.startsWith('/api/runs?')
+      ? { runs: [], overview: workflows.map(({ id }) => ({ id, triggersEnabled: true })) } : {}))
   const plugins = ['ui-shell', 'ui-workbench'].map(name => ({
     name, url: new URL(`../plugins/${name}/client.js`, import.meta.url).href,
   }))
@@ -143,16 +144,42 @@ test('the workflow tree belongs to the workflow tab and keeps its selection when
   assert.equal(find('.fx-nav-list').contains(tree), false)
   row.click()
   await waitFor(() => find('[data-workflow-id="second"][aria-current]'), 'selected workflow')
+  const editor = find('.fx-main')
+  const title = find('[data-workflow-title]') as HTMLInputElement
+  title.value = 'unfinished rename'
   find('[data-nav="plugins"]').click()
   assert.ok(find('[data-nav="plugins"].active'))
   assert.equal(tree.isConnected, false)
   assert.equal(find('.fx-workflow-tree'), null)
   assert.equal(find('.fx-shell-main .fx-editor'), null)
+  workflows.push({ id: 'daily-weather', graph: { nodes: [], edges: [] } })
   find('[data-nav="main"]').click()
+  const added = await waitFor(() => find('[data-workflow-id="daily-weather"]'), 'new workflow on return', 1000)
   assert.equal(find('.fx-workflow-tree'), tree)
   assert.ok(find('[data-nav="main"].active'))
   assert.ok(find('.fx-shell-main .fx-editor'))
   assert.ok(find('[data-workflow-id="second"][aria-current]'))
+  assert.equal(find('.fx-main'), editor)
+  assert.equal(find('[data-workflow-title]'), title)
+  assert.equal(title.value, 'unfinished rename')
+  added.click()
+  assert.ok(find('[data-workflow-id="daily-weather"][aria-current]'))
+})
+
+test('polling discovers the first workflow and subsequent additions while the workbench stays open', async t => {
+  const host = await startExampleHost({ workflowDir: makeTempDir('ui-discover-') })
+  t.after(() => host.host.stop())
+  const { root, row } = mountWorkbench(t, host)
+  await waitFor(() => root.textContent?.includes('还没有工作流'), 'empty workbench')
+  const create = (id: string) => host.host.ctx.definitions.saveGraph({ id, nodes: [], edges: [] })
+  create('first')
+  await waitFor(() => row('first')?.hasAttribute('aria-current'), 'first canvas')
+  const editor = root.querySelector('.fx-main')
+  create('second')
+  await waitFor(() => row('second'), 'added canvas')
+  assert.equal(root.querySelector('.fx-main'), editor)
+  assert.ok(row('first').hasAttribute('aria-current'))
+  assert.equal(document.querySelectorAll('[data-workflow-id]').length, 2)
 })
 
 test('history dialog pages and filters the selected workflow independently of the recent list', async (t) => {
@@ -1592,7 +1619,9 @@ test('continuous node edits have a maximum save delay, debounce pauses and flush
 })
 
 test('node catalog events update an open palette without replacing the editor or its search', async t => {
-  const host = await startExampleHost()
+  const workflowDir = makeTempDir('ui-node-catalog-')
+  writeConfirmation(workflowDir)
+  const host = await startExampleHost({ workflowDir })
   t.after(() => host.host.stop())
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'EventSource')
   let events: EventTarget

@@ -13,10 +13,14 @@ function displayCommand(text) {
   return body
 }
 
+// Historical snapshots only have text, status and output.
+function activityType(item) {
+  return item.action?.type ?? (shell.test(item.text) ? 'command' : 'tool')
+}
+
 function summary(item, active, plain) {
-  // Historical snapshots only have text, status and output.
   const { text, action } = item
-  const type = action?.type ?? (shell.test(text) ? 'command' : undefined)
+  const type = activityType(item)
   const path = action?.path
   const target = action?.target
   if (plain && ['read', 'list', 'search', 'command'].includes(type)) return ['terminal', '', displayCommand(text)]
@@ -35,6 +39,50 @@ function summary(item, active, plain) {
     case 'image': return ['book', active ? '正在查看图片 ' : '已查看图片 ', text]
     default: return [text.startsWith('搜索 ') ? 'web' : 'tool', text]
   }
+}
+
+const counts = {
+  command: n => '运行 ' + n + ' 条命令',
+  read: n => '读取 ' + n + ' 个文件',
+  search: n => '搜索 ' + n + ' 次',
+  list: n => '列出文件 ' + n + ' 次',
+  web: n => '搜索网页 ' + n + ' 次',
+  edit: n => '编辑文件 ' + n + ' 次',
+  image: n => '查看 ' + n + ' 张图片',
+  tool: n => '调用 ' + n + ' 次工具',
+}
+
+function groupSummary(items) {
+  const total = new Map()
+  let failed = 0
+  for (const item of items) {
+    const type = activityType(item)
+    const amount = type === 'read' ? item.action.path?.split('\n').length || 1 : 1
+    total.set(type, (total.get(type) || 0) + amount)
+    if (item.exitCode || ['failed', 'declined', 'stopped', 'interrupted'].includes(item.status)) failed++
+  }
+  const text = Array.from(total, ([type, n]) => counts[type](n)).join('、')
+  return '已' + text + (failed ? ' · ' + failed + ' 项未成功' : '')
+}
+
+export function ActivityGroup({ items, current, pending, running }) {
+  const [open, toggle] = useState(false)
+  const item = current ?? items.at(-1)
+  const active = !!current && !pending
+  const [glyph, label, target] = summary(item, active, false)
+  let text
+  if (!current) text = groupSummary(items)
+  else if (pending) text = pending.questions ? '等待你的回答' : '等待批准'
+  else if (glyph === 'terminal') text = '正在运行命令'
+  else text = label + (target || '')
+  return h('div', { className: 'ag-activity-group' },
+    button(text, () => toggle(!open), [
+      icon(glyph, 16),
+      h('span', { className: 'ag-group-label' + (active && !open ? ' ag-shimmer' : ''), role: current ? 'status' : undefined }, text),
+      icon(open ? 'down' : 'right', 13),
+    ], { className: 'ag-group-toggle', 'aria-expanded': open }),
+    open && h('div', { className: 'ag-process' }, items.map(entry =>
+      h(Activity, { key: entry.id, item: entry, running, waiting: running && pending?.itemId === entry.id }))))
 }
 
 function Output({ text }) {
@@ -76,7 +124,8 @@ export function Activity({ item, running, waiting }) {
   const detail = command || item.detail
   const row = [
     icon(glyph, 16),
-    h('span', { className: 'ag-summary' }, label, target && h('span', { className: file ? 'ag-file' : undefined }, target)),
+    h('span', { className: 'ag-summary' + (active ? ' ag-shimmer' : '') }, label,
+      target && h('span', { className: file ? 'ag-file' : undefined }, target)),
     showStatus && h('span', { className: 'ag-result' }, status),
     detail && h('span', { className: 'ag-chevron' }, icon('down', 14)),
   ]

@@ -128,11 +128,18 @@ for await (const line of createInterface({ input: process.stdin })) {
       complete('completed')
     } else if (text === 'approve') {
       send('item/commandExecution/requestApproval', { command: 'echo ok' }, 111)
-    } else if (text === 'session' || text === 'different' || text === 'once') {
+    } else if (text === 'session' || text === 'different' || text === 'restricted-command') {
       send('item/commandExecution/requestApproval', {
         command: text === 'different' ? 'echo different' : 'echo ok', cwd: config.cwd, reason: 'Verify output',
-        availableDecisions: text === 'once' ? ['accept', 'cancel'] : ['accept', 'acceptForSession', 'decline'],
+        availableDecisions: text === 'restricted-command' ? ['cancel'] : ['accept', 'acceptForSession', 'decline'],
       }, text === 'session' ? 120 : text === 'different' ? 123 : 124)
+    } else if (text.startsWith('weather-approval')) {
+      const command = `/bin/zsh -lc "curl -fsS --max-time 12 'https://wttr.in/Chengdu?lang=zh&format=3'"`
+      const cwd = text.endsWith('-other') ? config.cwd + '/other' : config.cwd
+      send('item/commandExecution/requestApproval', {
+        command, cwd, kind: 'command', itemId: 'weather',
+        availableDecisions: ['accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['curl'] } }, 'decline', 'cancel'],
+      }, 125)
     } else if (text === 'stream') {
       const cmd = { id: 'cmd', type: 'commandExecution', command: '/bin/zsh -lc "cat package.json"' }
       send('item/started', { item: { ...cmd, commandActions: [{ type: 'read', name: 'package.json', path: '/repo/package.json' }] } })
@@ -173,6 +180,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (id === 122 || id === 123 || id === 124) {
     assert.deepEqual(result, { decision: id === 122 ? 'acceptForSession' : id === 123 ? 'accept' : 'cancel' })
+    complete('completed')
+  }
+  if (id === 125) {
+    assert.deepEqual(result, { decision: 'accept' })
     complete('completed')
   }
   if (method === 'turn/interrupt') {

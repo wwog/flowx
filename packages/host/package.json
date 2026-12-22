@@ -10,6 +10,7 @@
     "flowx": "./src/cli.ts"
   },
   "dependencies": {
+    "@flowx/client-modules": "workspace:*",
     "@flowx/kernel": "workspace:*",
     "@flowx/runtime": "workspace:*",
     "@flowx/server": "workspace:*",

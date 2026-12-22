@@ -114,8 +114,10 @@ export async function probePlugin(dir: string, mode: 'check' | 'test', options: 
     copyRevision(source.dir, copy)
     const candidate = validatePluginDirectory(copy)
     phase = 'syntax'
-    for (const file of [candidate.entry, candidate.client]) {
-      if (file) await runChild(['--check', file], work, '', signal)
+    if (candidate.entry) await runChild(['--check', candidate.entry], work, '', signal)
+    if (candidate.client) {
+      const checker = fileURLToPath(import.meta.resolve('@flowx/client-modules/check'))
+      await runChild(['--experimental-vm-modules', '--no-warnings', checker, candidate.client], work, '', signal)
     }
     if (mode === 'check' || !candidate.entry) {
       if (options.node) throw new Error('Node tests require a host entry')

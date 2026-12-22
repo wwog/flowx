@@ -1,10 +1,10 @@
 import type { Context, Disposer, PluginLike } from '@flowx/kernel'
 import type { AnyNodeDefinition } from '@flowx/runtime'
-import { HttpError, type RouteHandler, type RouteOptions } from '@flowx/server'
+import { HttpError, routeGroup, type RouteHandler, type RouteOptions } from '@flowx/server'
 
 // Opt-in lifecycle contract, not a security boundary. Only expose registrations
 // owned by this fiber. No child fibers or references to live host internals.
-export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, startup = false): PluginLike {
+export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, startup = false, group = {}): PluginLike {
   const requires = plugin.inject ?? []
   for (const name of requires) {
     if (name !== 'nodes' && name !== 'server') throw new Error('Hot reload does not support inject: ' + name)
@@ -22,7 +22,7 @@ export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, star
         provide(name: string, value: unknown) {
           registering()
           if (typeof name !== 'string' || !name || ['nodes', 'server', 'workflows', 'agents', 'runStore',
-            'clientModules', 'definitions', 'apps', 'blobs', 'pluginDev'].includes(name)) {
+            'clientModules', 'definitions', 'apps', 'blobs', 'pluginDev', 'hostLifecycle'].includes(name)) {
             throw new Error('Invalid hot service: ' + name)
           }
           if (!startup && ctx.kernel.pluginServices().some(p => p.requires.includes(name))) {
@@ -37,7 +37,10 @@ export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, star
             if (typeof cleanup !== 'function') throw new Error('Hot effects must return a synchronous cleanup')
             return () => {
               const result: unknown = cleanup()
-              if (result instanceof Promise) throw new Error('Hot cleanup must be synchronous')
+              if (result instanceof Promise) {
+                void result.catch(() => {})
+                throw new Error('Hot cleanup must be synchronous')
+              }
             }
           })
         },
@@ -63,7 +66,7 @@ export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, star
                   res.once('close', () => requests.delete(request))
                 } else requests.delete(request)
               }
-            }, options)
+            }, { ...options, [routeGroup]: group })
           },
         } : undefined,
       }

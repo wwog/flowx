@@ -174,7 +174,11 @@ export interface ServerAddress {
   url: string
 }
 
+/** Stable identity shared by successive revisions of a hot plugin. */
+export const routeGroup = Symbol('flowx.routeGroup')
+
 export interface RouteOptions {
+  [routeGroup]?: object
   /** Skip plugin access checks for endpoints that handle their own credentials. */
   public?: boolean
 }
@@ -193,6 +197,7 @@ export interface ServerService {
 }
 
 interface RouteRecord {
+  order: number
   method: string
   pattern: string
   segments: string[]
@@ -290,6 +295,8 @@ export class FlowxHttpServer implements ServerService {
   private readonly publicOrigin?: URL
   private readonly server: Server
   private readonly routes: RouteRecord[] = []
+  private readonly groupOrders = new WeakMap<object, number>()
+  private nextOrder = 0
   private readonly accessChecks: AccessCheck[] = []
   private readyResolve!: (address: ServerAddress) => void
   private readyReject!: (error: unknown) => void
@@ -311,6 +318,9 @@ export class FlowxHttpServer implements ServerService {
       this.readyResolve = resolve
       this.readyReject = reject
     })
+    // Binding may fail while the host is still preflighting plugins. The
+    // original promise remains rejected for the host's eventual await.
+    void this.ready.catch(() => {})
     this.server = createServer((request, response) => {
       void this.handle(request, response)
     })
@@ -335,7 +345,11 @@ export class FlowxHttpServer implements ServerService {
     ) {
       throw new Error(`HTTP route ${normalizedMethod} ${normalizedPath} is already registered`)
     }
+    const group = options[routeGroup]
+    const order = (group && this.groupOrders.get(group)) ?? this.nextOrder++
+    if (group) this.groupOrders.set(group, order)
     const record: RouteRecord = {
+      order,
       method: normalizedMethod,
       pattern: normalizedPath,
       segments: normalizedPath.split('/').filter((part) => part.length > 0),
@@ -344,7 +358,11 @@ export class FlowxHttpServer implements ServerService {
       public: options.public === true,
     }
     const dispose = caller.ctx.effect(() => {
-      this.routes.push(record)
+      // The router uses first match. Keep the plugin's original position,
+      // including when rolling back, and registration order within the group.
+      const after = this.routes.findIndex(route => route.order > order)
+      if (after < 0) this.routes.push(record)
+      else this.routes.splice(after, 0, record)
       return () => {
         const index = this.routes.indexOf(record)
         if (index >= 0) this.routes.splice(index, 1)
@@ -503,6 +521,9 @@ export class FlowxHttpServer implements ServerService {
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     try {
+      if (this.ctx.get<{ ready: boolean }>('hostLifecycle')?.ready === false) {
+        throw new HttpError(503, 'HOST_NOT_READY', 'Host is starting or stopping')
+      }
       const rawUrl = request.url ?? '/'
       const url = new URL(rawUrl, 'http://flowx.local')
       const method = (request.method ?? 'GET').toUpperCase()
