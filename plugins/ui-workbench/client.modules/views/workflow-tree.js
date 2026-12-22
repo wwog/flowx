@@ -46,26 +46,49 @@ export function closeWorkflowMenu(app, restoreFocus = false) {
   return true
 }
 
-export function toggleWorkflowMenu(app, button) {
-  const open = button.getAttribute('aria-expanded') === 'true'
+export function openWorkflowMenu(app, event) {
+  const row = event.target.closest?.('.fx-workflow-row')
+  if (!row || row.disabled || app.state.busy) return
+  event.preventDefault()
   closeWorkflowMenu(app)
-  if (open || app.state.busy) return
   const action = (name, glyph, label) => h('button', {
-    'data-action': name, 'data-id': button.dataset.id,
+    role: 'menuitem', tabindex: -1, 'data-action': name, 'data-id': row.dataset.workflowId,
   }, icon(glyph), label)
-  const menu = h('div', { class: 'fx-workflow-menu', role: 'group', 'aria-label': '工作流操作' },
+  const menu = h('div', { class: 'fx-workflow-menu', role: 'menu', 'aria-label': '工作流操作' },
     action('copy-workflow-id', 'copy', '复制工作流 ID'),
     action('clone-workflow', 'clone', '克隆工作流'),
     action('export-workflow', 'download', '导出工作流'),
     action('delete-workflow', 'trash', '删除工作流'))
-  button.setAttribute('aria-expanded', 'true')
-  button.after(menu)
-  // Keep the menu outside the scrolling list's clipping area.
-  const rect = button.getBoundingClientRect()
-  const top = rect.bottom + 4
-  menu.style.left = `${Math.max(8, rect.right - menu.offsetWidth)}px`
-  menu.style.top = `${top + menu.offsetHeight < window.innerHeight - 8 ? top : Math.max(8, rect.top - menu.offsetHeight - 4)}px`
+  row.setAttribute('aria-expanded', 'true')
+  row.after(menu)
+  const rect = row.getBoundingClientRect()
+  const x = event.clientX ?? rect.left + 24
+  const y = event.clientY ?? rect.bottom
+  const left = x + menu.offsetWidth + 8 > window.innerWidth
+  const above = y + menu.offsetHeight + 8 > window.innerHeight
+  menu.style.left = `${Math.max(8, left ? x - menu.offsetWidth : x)}px`
+  menu.style.top = `${Math.max(8, above ? y - menu.offsetHeight : y)}px`
+  menu.style.transformOrigin = `${left ? 'right' : 'left'} ${above ? 'bottom' : 'top'}`
   menu.firstElementChild.focus({ preventScroll: true })
+}
+
+export function onWorkflowMenuKey(app, event) {
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+    return openWorkflowMenu(app, event)
+  }
+  const menu = event.target.closest?.('.fx-workflow-menu')
+  if (!menu) return
+  const item = event.target
+  const next = {
+    ArrowDown: item.nextElementSibling || menu.firstElementChild,
+    ArrowUp: item.previousElementSibling || menu.lastElementChild,
+    Home: menu.firstElementChild,
+    End: menu.lastElementChild,
+  }[event.key]
+  if (next) {
+    event.preventDefault()
+    next.focus()
+  }
 }
 
 export function renderWorkflowTree(app) {
@@ -76,18 +99,14 @@ export function renderWorkflowTree(app) {
     const active = item.id === state.selectedWorkflowId
     const row = h('button', {
       class: 'fx-workflow-row', 'data-action': 'select-workflow', 'data-workflow-id': item.id,
+      'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-keyshortcuts': 'Shift+F10',
       'aria-current': active ? 'page' : null, title: `${title} · ${item.id}`,
       disabled: state.busy !== null,
     }, icon('graph', 16),
     h('span', { class: 'fx-workflow-name', text: title }),
     h('span', { class: 'fx-workflow-status' }))
     updateStatus(row, item, state.overview.get(item.id))
-    const more = h('button', {
-      class: 'fx-workflow-more', 'data-action': 'workflow-menu', 'data-id': item.id,
-      'aria-label': `工作流操作 · ${item.id}`, 'aria-expanded': 'false', title: '工作流操作',
-      disabled: state.busy !== null,
-    }, icon('more', 20))
-    return h('div', { class: 'fx-workflow-item' }, row, more)
+    return row
   })
   const scroll = tree.scrollTop
   const disabled = state.loading || state.busy !== null

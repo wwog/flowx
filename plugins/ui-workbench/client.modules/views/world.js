@@ -42,7 +42,7 @@ export function renderZoomBar(state) {
     tool('fit', 'fit', '适应画布'),
     !state.history.open && [
       h('span', { class: 'fx-zoom-sep' }),
-      h('button', { class: 'fx-btn fx-btn-primary fx-btn-sm', 'data-action': 'add-node-focus' }, icon('plus'), '添加节点'),
+      h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'add-node-focus' }, icon('plus'), '添加节点'),
       selectedNode(state) && h('button', {
         class: 'fx-btn fx-btn-danger fx-btn-sm', 'data-action': 'delete-node', 'data-node': state.selectedNodeId,
       }, icon('trash'), '删除节点'),

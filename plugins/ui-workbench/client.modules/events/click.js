@@ -33,7 +33,7 @@ import { allowNodeEdit, scheduleAutosave } from '../actions/autosave.js'
 import { replaceRunPanel } from '../views/editor.js'
 import { showRunPicker } from '../views/history/run-picker.js'
 import { renderSidebarOnly } from '../views/inspector.js'
-import { closeWorkflowMenu, toggleWorkflowMenu } from '../views/workflow-tree.js'
+import { closeWorkflowMenu } from '../views/workflow-tree.js'
 
 export async function onClick(app, event) {
   const { state } = app
@@ -42,10 +42,6 @@ export async function onClick(app, event) {
   const actionEl = target.closest('[data-action]')
   if (!(actionEl instanceof HTMLElement)) return
   const action = actionEl.dataset.action
-  if (action === 'workflow-menu') {
-    event.stopPropagation() // Keep the compact navigation open until an action is chosen.
-    return toggleWorkflowMenu(app, actionEl)
-  }
   if (actionEl.closest('.fx-workflow-menu')) closeWorkflowMenu(app, true)
   if (action === 'reset-retry') {
     const node = selectedNode(state)

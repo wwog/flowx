@@ -18,7 +18,7 @@ import { createState } from './model/state.js'
 import { h } from './ui/dom.js'
 import { replaceRunPanel } from './views/editor.js'
 import { closeNodeMenu, openNodeMenu } from './views/node-menu.js'
-import { closeWorkflowMenu } from './views/workflow-tree.js'
+import { closeWorkflowMenu, onWorkflowMenuKey, openWorkflowMenu } from './views/workflow-tree.js'
 
 const POLL_MS = 2000
 
@@ -64,8 +64,11 @@ export function createWorkbench() {
     if (!app.tree) {
       app.tree = h('div', { class: 'fx-workflow-tree', role: 'group', 'aria-label': '所有工作流' })
       listen(app.tree, 'click', onClick)
+      listen(app.tree, 'contextmenu', openWorkflowMenu)
+      listen(app.tree, 'keydown', onWorkflowMenuKey)
       listen(app.tree, 'scroll', () => closeWorkflowMenu(app))
       listen(window, 'resize', () => closeWorkflowMenu(app))
+      listen(window, 'blur', () => closeWorkflowMenu(app))
     }
     navigation?.appendChild(app.tree)
     if (app.rootEl) {
@@ -76,7 +79,7 @@ export function createWorkbench() {
     app.rootEl = root
     const dismissMenu = (app, event) => {
       if (!event.target.closest?.('.fx-node-menu')) closeNodeMenu(app)
-      if (!event.target.closest?.('.fx-workflow-menu, .fx-workflow-more')) closeWorkflowMenu(app)
+      if (!event.target.closest?.('.fx-workflow-menu')) closeWorkflowMenu(app)
     }
     listen(document, 'focusin', dismissMenu)
     listen(document, 'pointerdown', (app, event) => {

@@ -76,7 +76,6 @@ export function renderNodeIcon(type, className) {
 }
 
 const ACTION_ICONS = {
-  more: 'M5 12h.5M12 12h.5M19 12h.5',
   copy: 'M9 9h12v12H9zM15 6V3H3v12h3',
   clone: 'M9 9h12v12H9zM15 6V3H3v12h3M12 15h6m-3-3v6',
   upload: 'M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5',

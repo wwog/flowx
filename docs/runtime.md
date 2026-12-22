@@ -72,7 +72,28 @@ SDK 从唯一入口跟踪循环体归属。`body` 进入新区域，返回所属
 | `skip` | 跳过本轮余下步骤，继续下一轮 | `count` 包含失败项，`results` 只按顺序保留成功结果，另有 `failedCount` |
 | `collect` | 跳过并保留错误详情 | 在 `skip` 的基础上增加 `errors`，含原始下标、数组元素（如有）、节点、调用序号、尝试次数和错误 |
 
-符合单项处理条件的执行错误在 `step/failed` 中标记 `itemFailure: true`。如果循环选择继续，同一条事件还会记录 `handled`。如果运行因此失败，`run/failed` 的 `failedCallIndex` 让父流程区分子流程的业务失败和内部错误。重放时核对处理方式和图定位信息，复用已记录的失败，避免重复执行或重复计数。循环体可以读取此前的 `loop.failedCount`，收集模式下还可以读取 `loop.errors`。最后一项失败时清除该轮不完整的步骤输出。
+例如输入 `["A", "B", "C"]`，节点 `query` 在 B 上连续两次遇到限流。使用 `config.onError: "collect"`，且 `query.retry.maxAttempts` 为 2 时，循环的汇总输出如下。`index` 从 0 开始，`callIndex` 从 1 开始。`flow.loop` 按次数执行，错误记录中没有 `item`。
+
+```json
+{
+  "count": 3,
+  "failedCount": 1,
+  "results": ["A", "C"],
+  "errors": [
+    {
+      "index": 1,
+      "item": "B",
+      "nodeId": "query",
+      "node": "sample.query",
+      "callIndex": 2,
+      "attempt": 2,
+      "error": { "name": "FlowxError", "code": "BUSY", "message": "限流", "kind": "transient" }
+    }
+  ]
+}
+```
+
+符合单项处理条件的执行错误在 `step/failed` 中标记 `itemFailure: true`。如果循环选择继续，同一条事件还会记录 `handled`。如果运行因此失败，`run/failed` 的 `failedCallIndex` 让父流程区分子流程的业务失败和内部错误。重放时核对处理方式和图定位信息，复用已记录的失败，避免重复执行或重复计数。`skip` 和 `collect` 模式可以读取此前的 `loop.failedCount`，收集模式下还可以读取 `loop.errors`。最后一项失败时清除该轮不完整的步骤输出。
 
 结果未知、挂起、取消、节点缺失、模板错误、输入输出校验失败和内部错误均不走跳过路径。详见[单项失败测试](../tests/iteration-errors.test.ts)和[工作台配置示例](workbench.md#迭代出错后如何恢复)。
 
@@ -98,7 +119,7 @@ SDK 从唯一入口跟踪循环体归属。`body` 进入新区域，返回所属
 
 `error` 是可序列化的 `{ name, code?, message, kind?, retryAfterMs? }`。`output`、`payload` 是 JSON。同一个 callIndex 可以有多条不同 attempt 的 `step/started`。fold 时取该 callIndex 在 journal 里的最后一条 step 事件（属于最大 attempt）为准。大 payload 以 blob marker 存在时，read 路径负责在 fold 前还原，详见[大字段存储](#大字段存储)。
 
-`graph` 是图形解释器通过 `ctx.call(name, input, graph)` 传入的定位元数据，包含 `{ nodeId, loops?: [{ nodeId, kind: 'loop' | 'foreach', index, total }] }`（`loops` 从外到内）。runtime 把它写入该调用的所有 step 事件。它不参与 `inputHash`，已处理的单项失败会额外核对这份定位信息，用于定位当前版本的节点重试策略和回放画布节点与循环轮次。`flow.loop` / `flow.foreach` 本身仍不写 step 事件，历史里的循环状态由循环体步骤的 `loops` 帧还原。旧 run 可以没有该字段。
+`graph` 是图形解释器通过 `ctx.call(name, input, graph)` 传入的定位元数据，包含 `{ nodeId, loops?: [{ nodeId, kind: 'loop' | 'foreach', index, total, onError?: 'skip' | 'collect' }] }`（`loops` 从外到内）。runtime 把它写入该调用的所有 step 事件。它不参与 `inputHash`，已处理的单项失败会额外核对这份定位信息，用于定位当前版本的节点重试策略和回放画布节点与循环轮次。`flow.loop` / `flow.foreach` 本身仍不写 step 事件，历史里的循环状态由循环体步骤的 `loops` 帧还原。旧 run 可以没有该字段。
 
 ### 从事件推导状态
 
@@ -110,6 +131,7 @@ SDK 从唯一入口跟踪循环体归属。`body` 进入新区域，返回所属
 | 从 | 条件 / 事件 | 到 |
 |---|---|---|
 | running | 图走到终点，输出为合法 JSON | completed |
+| running | 写入带 `handled` 的 `step/failed`，继续下一轮或走 `done` | running |
 | running | 未被循环处理的失败或输出不合法 | failed |
 | running | 可安全重试的临时错误，写入 `run/retry-scheduled` | retry_wait |
 | retry_wait | 到期写入 `run/retrying`，重新检查副作用和次数 | running |
@@ -137,6 +159,10 @@ SDK 从唯一入口跟踪循环体归属。`body` 进入新区域，返回所属
 
 SQLite 的 `listSummaries` 读取创建事件、末条事件和最新步骤序号，得到工作流版本、时间、状态和调用总数。自动重试共用原调用序号。查询等待时，`findWaitRun` 通过等待 ID 索引定位运行。启动恢复和历史分页可直接使用摘要，查看完整详情或实际驱动时再读取日志并还原大字段。参见[长流程与摘要测试](../tests/runtime-scale.test.ts)。
 
+`RunStore` 的 `appendIfSeq`、`listSummaries`、`findWaitRun` 都是可选能力。未实现时，运行时在同一个同步调用中读回日志核对末尾序号再追加，或从事件推导摘要和等待位置。完整日志仍是恢复依据。
+
+普通步骤仅访问当前元素或下标时，解释器不会复制此前的全部结果。显式读取 `loop.results`、`loop.errors` 或请求完整 `graphContext` 快照时，仍需处理相应数据。子流程插件通过运行事件跟踪在途父链和根运行累计调用数，恢复后缺少父链时才从摘要重建。参见[子流程测试](../tests/workflow-call.test.ts)。
+
 ### 大字段存储
 
 `BlobStore` 有 `put(data) -> { id, size }`（sha256 内容寻址、相同内容只写一次）、`get(id)`、`getText(id)`、`has(id)`。`flowx-blobs` 把文件放在 `<dataDir>/blobs`。runtime 在有 `ctx.blobs` 时把事件 data 里**顶层**的 `input`、`output`、`payload`、`responseSchema`、`trigger` 和 `error` 字段（序列化后大于 `blobThreshold`，默认 32 KiB）写成 blob，事件里留 `{ "$flowxBlob": id, "$flowxBlobBytes": n }`。详情读取时还原。外置的触发器另存 `triggerSummary` 保留来源和父子关系。这个对象形状是保留 marker。没有 blobs 服务时不做外置。有 marker 但服务不可用时明确报 `BLOB_STORE_UNAVAILABLE` / `BLOB_UNAVAILABLE`。
@@ -160,7 +186,7 @@ driver 把 journal 折叠成状态，从运行固定版本的画布入口重新�
 3. 真正调用：先对 input 做规范 JSON 序列化算 `inputHash`。`ctx.nodes.get(name)`（没有 → 追加 `step/failed`，code `NODE_NOT_FOUND`。节点类型缺失时没有 started）。按 schema 校验 input（不过 → `step/failed`，`SCHEMA_VALIDATION`）。追加 `step/started`（含 effect 快照 / inputHash / attempt / 可选的 graph 定位）。再次检查取消和停机状态，执行 `await node.execute(input, exec)`。成功时校验 output 并追加 `step/completed`，执行异常按[错误分类](#错误分类退避与人工核实)处理。`exec.suspend(payload)` 则追加 `step/waiting` 并结束本次 drive。若节点返回时 run 已被 cancel 或状态已变，结果丢弃，不追加。
 4. 重放比对：每个已有 callIndex 的最新 step 记录的 `node` 名、`inputHash` 要和现在这次调用一致，不一致 → `DETERMINISM_VIOLATION`。图执行结束或报错之前，必须已经历过日志里已有的全部 callIndex。否则同样按 `DETERMINISM_VIOLATION` 失败（追加 `run/failed`，不追加 `run/completed`），防止重放时跳过已有的节点调用。
 
-图执行完成且输出是合法 JSON 时追加 `run/completed {output}`。执行出错时追加 `run/failed`。已完成的调用在重放时直接复用日志结果。挂起、恢复和崩溃重试共用同一个驱动循环。
+图执行完成且输出是合法 JSON 时追加 `run/completed {output}`。遇到未被循环处理的确定失败时追加 `run/failed`。已完成的调用在重放时直接复用日志结果。挂起、恢复和崩溃重试共用同一个驱动循环。
 
 图执行器等待每个调用结束才执行下一步。driver 同时检查在途调用，重叠调用或图结束时存在未结算调用会导致 `CONCURRENT_CALL`。
 
