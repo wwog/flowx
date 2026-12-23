@@ -4,6 +4,7 @@ import {
   activeGraph,
   configSummary,
   isLoopNodeType,
+  nodeCardWidth,
   nodeDisplayDescription,
   nodeDisplayTitle,
   nodeMetaFor,
@@ -14,6 +15,7 @@ import { EFFECT_LABELS, formatDuration, historyStateLabel } from '../shared/form
 import { h } from '../ui/dom.js'
 import { renderNodeIcon } from '../ui/icons.js'
 import { originBadge } from './origin.js'
+import { renderTerminal } from './terminal.js'
 
 function updateRequiredFields(state, card, node) {
   const schema = triggerMetaFor(state, node.type)?.configSchema || nodeMetaFor(state, node.type)?.inputSchema
@@ -70,6 +72,7 @@ export function renderNodeCard(state, node, options = {}) {
   const cardClasses = [
     'fx-node',
     isTrigger ? 'trigger-node' : '',
+    node.type === 'bash' ? 'bash-node' : '',
     isControl ? 'control-node' : '',
     node.id === selectedId ? 'selected' : '',
     historyMode ? 'fx-history-node' : '',
@@ -82,7 +85,10 @@ export function renderNodeCard(state, node, options = {}) {
       class: cardClasses,
       'data-node-id': node.id,
       ...(historyMode ? { 'data-action': 'history-select-node', 'data-history-node': '' } : {}),
-      style: { left: `${node.position?.x ?? 120}px`, top: `${node.position?.y ?? 220}px` },
+      style: {
+        left: `${node.position?.x ?? 120}px`, top: `${node.position?.y ?? 220}px`,
+        width: `${nodeCardWidth(node.type)}px`,
+      },
     },
     h(
       'div',
@@ -122,7 +128,10 @@ export function renderNodeCard(state, node, options = {}) {
         }),
       ),
     )
-    if (!historyInfo.isTrigger && !historyInfo.isLoop && historyInfo.latest) {
+    if (node.type === 'bash' && historyInfo.latest) {
+      const current = !state.history.live && state.history.steps[state.history.currentStepIndex]
+      card.appendChild(renderTerminal(current?.graphNodeId === node.id ? current : historyInfo.latest, state.history.run))
+    } else if (!historyInfo.isTrigger && !historyInfo.isLoop && historyInfo.latest) {
       const step = historyInfo.latest
       const outcomeLabel = { failed: '错误', interrupted: '中断', waiting: '等待', retry_wait: '重试' }[step.status] || '输出'
       const outcomeText = historyStepOutcomeText(step) || '—'
@@ -210,6 +219,7 @@ export function refreshNodeCard(app, nodeId) {
   if (desc) desc.textContent = nodeDisplayDescription(state, node)
   const config = el.querySelector('.fx-node-config')
   if (config) {
+    el.querySelector('.fx-terminal')?.remove()
     config.textContent = configSummary(node)
     updateRequiredFields(state, el, node)
     drawEdges(app)

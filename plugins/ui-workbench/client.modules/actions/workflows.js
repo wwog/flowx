@@ -1,8 +1,9 @@
 import { confirmModal, copyModal } from '@flowx/client-modules/modal'
 import { discardDraft, flushAutosave, restoreDraft } from './autosave.js'
 import { renderWorkflowTree } from '../views/workflow-tree.js'
-import { closeHistory, openHistory } from './history.js'
-import { refreshRuns } from './runs.js'
+import { closeHistory } from './history.js'
+import { refreshRuns, trackManualRun } from './runs.js'
+import { updateRunControls } from '../views/topbar.js'
 import { apiRequest } from '../api.js'
 import { triggerMetaFor, uniqueNodeId } from '../model/graph.js'
 import { defaultConfigFromSchema } from '../model/values.js'
@@ -108,40 +109,33 @@ async function ensureSaved(app, workflow, action) {
   return true
 }
 
-export async function runWorkflow(app) {
+export async function runWorkflow(app, target) {
   const { state } = app
-  if (!state.workflow || state.busy) return
+  if (!state.workflow || state.history.open || state.pendingRun || state.busy) return
   state.busy = 'run'
+  updateRunControls(app)
   try {
-    if (!await ensureSaved(app, state.workflow, '运行')) {
-      state.busy = null
-      return
-    }
-    renderEditor(app)
+    if (!await ensureSaved(app, state.workflow, '运行')) return
     let input = {}
     try {
-      input = JSON.parse(state.runInputText || '{}')
+      input = target?.reuseRunId ? undefined : JSON.parse(state.runInputText || '{}')
     } catch {
-      state.busy = null
-      renderEditor(app)
       showToast(app, '手动运行输入不是有效 JSON', 'error')
       return
     }
     const result = await apiRequest('/runs', {
       method: 'POST',
-      body: { definitionId: state.selectedWorkflowId, revision: state.workflow.revision, input },
+      body: { definitionId: state.selectedWorkflowId, revision: state.workflow.revision, input, target },
     })
-    state.busy = null
-    renderWorkflowTree(app)
-    await openHistory(app, result.runId, { live: true })
-    await refreshRuns(app, { silent: true })
+    if (app.rootEl && !state.history.open) trackManualRun(app, result.runId)
   } catch (error) {
-    state.busy = null
-    renderEditor(app)
     const message = error.code === 'INVALID_GRAPH'
       ? '画布已保存，请补齐步骤和连线后再运行'
       : `运行失败：${error instanceof Error ? error.message : String(error)}`
     showToast(app, message, 'error')
+  } finally {
+    state.busy = null
+    updateRunControls(app)
   }
 }
 

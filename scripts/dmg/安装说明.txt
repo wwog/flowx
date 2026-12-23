@@ -1,0 +1,19 @@
+安装 Flowx
+
+1. 把 Flowx 拖入「应用程序」，复制完成后从「应用程序」打开 Flowx。
+2. 此版本未经 Apple 公证。若提示「Apple 无法验证」，请点「完成」。
+3. 仅在确认 DMG 来自官方发布页、SHA-256 与该版本 SHA256SUMS 中的记录一致后，才执行下面的命令。
+   若提示应用已损坏或会损坏电脑，请停止安装。
+
+按 Command + 空格，搜索并打开「终端」。输入 shasum -a 256 后加一个空格，
+把下载的 DMG 文件拖进终端，按回车。与发布页的 SHA256SUMS 核对一致后，复制下面一整行，粘贴后按回车。
+
+codesign --verify --deep --strict /Applications/Flowx.app && xattr -d com.apple.quarantine /Applications/Flowx.app && open /Applications/Flowx.app
+
+命令会先校验应用的签名完整性，再移除这份 Flowx 的下载隔离标记并启动，不更改全局安全设置。
+临时签名无法证明开发者身份。若签名校验失败，请停止安装。
+若提示找不到文件，请确认 Flowx 已复制到「应用程序」且没有改名。
+若提示 No such xattr，表示没有该隔离标记，可从「应用程序」直接尝试打开。
+
+官方发布页 https://github.com/wwog/flowx/releases
+Apple 说明 https://support.apple.com/zh-cn/102445

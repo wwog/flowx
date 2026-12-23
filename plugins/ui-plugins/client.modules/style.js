@@ -1,4 +1,26 @@
 export const css = `
+.fx-modal:has(.fx-plugin-review) { width: min(560px, 94vw); }
+.fx-modal:has(.fx-plugin-review) .fx-btn-primary {
+  background: var(--fx-ink); color: var(--fx-inverse); border-color: transparent; font-weight: 500;
+}
+.fx-modal:has(.fx-plugin-review) .fx-btn-primary:hover { background: var(--fx-primary-hover); }
+.fx-plugin-update-count {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; pointer-events: none;
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; font-variant-numeric: tabular-nums;
+  background: light-dark(#c72f43, #f88891); color: var(--fx-inverse); font-size: 11px; font-weight: 600;
+}
+.fx-nav-item .fx-plugin-update-count {
+  position: absolute; right: 1px; top: 1px; height: 15px; min-width: 15px; padding: 0 4px; font-size: 10px;
+}
+.fx-plugin-sidebar .fx-plugin-update-count { margin-left: auto; }
+.fx-plugin-review { margin-top: 14px; max-height: 54vh; overflow: auto; font-size: 13px; }
+.fx-plugin-review article { padding: 14px; margin-top: 10px; border-radius: 12px; background: var(--fx-panel-2); }
+.fx-plugin-review h3 { font-size: 15px; margin: 0; }
+.fx-plugin-review h4 { margin: 14px 0 6px; font-size: 13px; }
+.fx-plugin-review dl { margin: 8px 0 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; }
+.fx-plugin-review dt, .fx-plugin-review small { color: var(--fx-muted); }
+.fx-plugin-review dd { margin: 0; white-space: pre-line; }
+.fx-plugin-review small { display: block; margin-top: 10px; font-size: 12px; }
 .fx-plugin-sidebar { display: flex; flex-direction: column; height: 100%; padding-bottom: 8px; }
 .fx-plugin-toolbar { display: flex; align-items: center; gap: 5px; }
 .fx-plugin-toolbar button { font-size: 14px; font-weight: 500; }

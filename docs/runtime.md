@@ -103,7 +103,7 @@ SDK 从唯一入口跟踪循环体归属。`body` 进入新区域，返回所属
 
 | type | 关键字段 |
 |---|---|
-| `run/created` | definitionId, revision, input, trigger? |
+| `run/created` | definitionId, revision, input, trigger?, target?, upstream? |
 | `step/started` | callIndex, node, effect, input, inputHash, attempt, graph, graphContext? |
 | `step/completed` | callIndex, node, attempt, inputHash, output, graph, confirmed? |
 | `step/failed` | callIndex, node, attempt, inputHash, error, graph, itemFailure?, handled? |
@@ -165,7 +165,7 @@ SQLite 的 `listSummaries` 读取创建事件、末条事件和最新步骤序�
 
 ### 大字段存储
 
-`BlobStore` 有 `put(data) -> { id, size }`（sha256 内容寻址、相同内容只写一次）、`get(id)`、`getText(id)`、`has(id)`。`flowx-blobs` 把文件放在 `<dataDir>/blobs`。runtime 在有 `ctx.blobs` 时把事件 data 里**顶层**的 `input`、`output`、`payload`、`responseSchema`、`trigger` 和 `error` 字段（序列化后大于 `blobThreshold`，默认 32 KiB）写成 blob，事件里留 `{ "$flowxBlob": id, "$flowxBlobBytes": n }`。详情读取时还原。外置的触发器另存 `triggerSummary` 保留来源和父子关系。这个对象形状是保留 marker。没有 blobs 服务时不做外置。有 marker 但服务不可用时明确报 `BLOB_STORE_UNAVAILABLE` / `BLOB_UNAVAILABLE`。
+`BlobStore` 有 `put(data) -> { id, size }`（sha256 内容寻址、相同内容只写一次）、`get(id)`、`getText(id)`、`has(id)`。`flowx-blobs` 把文件放在 `<dataDir>/blobs`。runtime 在有 `ctx.blobs` 时把事件 data 里**顶层**的 `input`、`upstream`、`output`、`payload`、`responseSchema`、`trigger` 和 `error` 字段（序列化后大于 `blobThreshold`，默认 32 KiB）写成 blob，事件里留 `{ "$flowxBlob": id, "$flowxBlobBytes": n }`。详情读取时还原。外置的触发器另存 `triggerSummary` 保留来源和父子关系。这个对象形状是保留 marker。没有 blobs 服务时不做外置。有 marker 但服务不可用时明确报 `BLOB_STORE_UNAVAILABLE` / `BLOB_UNAVAILABLE`。
 
 `plugins.flowx-runtime.blobThreshold` 按 UTF-8 字节计算，设为 0 可关闭新事件的外置。已外置的数据仍需要原文件。
 
@@ -239,6 +239,8 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 - **自动触发开关**由 `PUT /api/workflows/:id/triggers` 接收 `{ enabled: boolean }`。SQLite 表 `disabled_workflow_triggers` 仅记录关闭的工作流 ID。含非手动触发节点的克隆副本和导入工作流默认关闭，其余默认开启。开关独立于定义版本，修改时不改写画布文件，不重排定时器。定时器每次触发先检查开关，保留已有的在途记录。运行时在写入 journal 之前拒绝已关闭工作流的新自动启动请求（`INVALID_STATE`）。触发器插件调用 `start` 需提供 `trigger` 元数据。省略该参数的直接调用、`manual`、`workflow` 和已有运行的恢复不受影响。Webhook 的 start 入口关闭时返回 409，resume 仍可用。
 - **手动执行和子流程调用跳过触发器**：UI 的“手动运行”和 `POST /api/runs` 直接走 `ctx.workflows.start(..., { trigger: { type:'manual', source:'http' } })`，不会调用任何触发器插件，也不会执行画布里的 `trigger.*` 节点。`workflow.call` 节点同样直接 `start` 子工作流，记录 `trigger: { type:'workflow', parentRunId, parentCallIndex, node:'workflow.call', definitionId }`。子工作流自己声明的 schedule/webhook 触发器不会被激活。正常自动运行则是由触发器插件带着自己的 `trigger` 元数据调用 `start`。
 - `run/created.trigger` 记录来源。`RunView.trigger` 原样暴露（run 快照列表/详情/UI 都能看到本次是 manual、schedule、webhook 还是 workflow 调用）。
+- `run/created.target` 记录手动运行的 `mode` 和 `nodeId`。重放时沿用原来的起点和停止条件。`only` 从指定步骤开始并结束，`through` 从入口走到目标第一次执行结束。若目标是循环控制节点，先完成循环体各轮，再返回聚合结果。若目标是循环体中的步骤，即使该步骤失败也在该处停止，前置步骤仍遵循所属循环的失败处理策略。
+- `only` 可用 `target.reuseRunId` 指定同一工作流已结束的来源运行。运行时取目标最后一次调用前的记录，或恰好停在目标之前的整段记录。SDK 沿实际分支逐步核对调用位置和节点类型，用来源版本的循环配置、已记录的输出和已处理的失败恢复 `prev`、节点输出及循环变量。恢复过程不执行节点。新运行将这些变量固定在 `run/created.upstream`，单步重试与恢复只读取本次快照。未指定来源时仍从空上下文开始。
 - **`workflow.call` 子流程节点** 由 `flowx-workflow-call` 插件提供，输入 `{ definitionId, input? }`，返回 `{ runId, status: 'completed', output }`。用父调用的幂等键派生稳定的 `sub-<hash>`，通过 `StartOptions.runId` 创建。重放时重接同一子运行，避免重复启动。插件先监听 `flowx/run-event`，再读取子运行。子运行处于 `running`、`waiting`、`retry_wait` 或 `interrupted` 时父调用继续等待。子运行恢复并成功后父调用正常返回。子运行失败或取消时，父调用分别抛出 `SUBFLOW_FAILED` 或 `SUBFLOW_CANCELLED`。取消正在等待的父运行会取消子运行，关闭宿主保留子运行。
 - **子调用边界** 在新建前沿父链检查，禁止直接或间接调用祖先工作流（`WORKFLOW_RECURSION`）。`plugins.flowx-workflow-call.maxDepth` 限制子调用层数，默认 32，范围 1–128。`maxCalls` 限制同一根运行创建的子运行总数，默认 1000，范围 1–100000。统计包含已结束的子运行，重启不重置，重接不重复计数。
 - 触发器负责外部事件去重。`flowx-schedule` 按 `(definitionId, triggerId)` 跟踪在途运行。插件订阅 `flowx/run-event`，启动时通过 `listSummaries` 恢复记录，恢复完成前跳过 tick。`running`、`waiting`、`retry_wait` 和 `interrupted` 都会阻止下次定时启动。仅在 `completed`、`failed` 或 `cancelled` 后释放。手动运行和子流程调用不占用定时触发名额。

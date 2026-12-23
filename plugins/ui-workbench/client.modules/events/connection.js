@@ -101,5 +101,5 @@ export function endConnect(app, event) {
   const hit = document.elementFromPoint?.(clientX, clientY)
   if (!hit || (hit !== canvasEl(app) && hit !== worldEl(app))) return
   const { wx, wy } = canvasPoint(app, event)
-  openNextStep(app, fromId, fromPort, { x: wx, y: wy - 85 })
+  openNextStep(app, fromId, fromPort, { x: wx, y: wy })
 }

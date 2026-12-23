@@ -87,7 +87,7 @@ export function details(plugin, client, busy, signal) {
   if (plugin.active && plugin.hasHostEntry) void showUsage(plugin, features, impact, signal)
 
   return h('article', { class: 'fx-plugin-details', 'data-plugin-name': plugin.name },
-    h('div', { class: 'fx-plugin-heading' },
+    h('header', { class: 'fx-plugin-heading' },
       h('h1', { text: plugin.name }),
       !system && h('div', { class: 'fx-plugin-actions' },
         (plugin.active || plugin.loadError) && plugin.enabled && plugin.hasHostEntry && plugin.hotReloadable &&

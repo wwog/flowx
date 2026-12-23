@@ -2,12 +2,20 @@ import { isLoopNodeType, nodeDisplayTitle } from './graph.js'
 import { truncate } from '../shared/format.js'
 
 export const RECENT_RUNS = 5
+export const LIVE_VIEW_DELAY_MS = 2000
+
+export function clearPendingRun(state) {
+  if (!state.pendingRun) return
+  window.clearTimeout(state.pendingRun.timer)
+  state.pendingRun = null
+}
 
 export function isLiveRun(run) {
   return run?.status === 'running' || run?.status === 'waiting' || run?.status === 'retry_wait'
 }
 
-export function activeRun(runs) {
+export function activeRun(runs, preferredId) {
+  if (preferredId) return runs.find(run => run.runId === preferredId && isLiveRun(run))
   return runs.find((run) => run.status === 'running') || runs.find(isLiveRun)
 }
 
@@ -82,6 +90,7 @@ export function historyLoopLabel(state, step, nodes, short = false) {
 }
 
 export function historyTriggerMatches(node, run) {
+  if (run?.target?.mode === 'only') return false
   const trigger = run?.trigger
   if (!trigger || typeof trigger !== 'object') return false
   if (node.type === 'trigger.manual') return trigger.type === 'manual'
@@ -203,6 +212,7 @@ export function historyStepRevealed(state, index) {
 }
 
 function historyEntryNodeId(graph, run) {
+  if (run?.target?.mode === 'only') return run.target.nodeId
   const byId = new Map(graph.nodes.map((node) => [node.id, node]))
   const matchingTrigger = graph.nodes.find(
     (node) => node.type.startsWith('trigger.') && historyTriggerMatches(node, run),

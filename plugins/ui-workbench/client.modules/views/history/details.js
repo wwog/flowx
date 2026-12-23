@@ -1,5 +1,5 @@
 import { historyLoopLabel, historyStepOutcomeText, stepNodeTitle } from '../../model/history.js'
-import { STATUS_LABELS, formatDuration, formatTime, pretty } from '../../shared/format.js'
+import { STATUS_LABELS, formatDuration, formatTime, pretty, shortRev } from '../../shared/format.js'
 import { h } from '../../ui/dom.js'
 
 export function renderHistoryStepDetailSections(state, step, previous, nodes) {
@@ -83,6 +83,10 @@ export function renderHistoryStepDetailSections(state, step, previous, nodes) {
         }),
       ),
     )
+  } else if (step.status === 'running' && step.nodeType === 'bash') {
+    sections.push(h('div', { class: 'fx-history-block' },
+      h('div', { class: 'fx-history-block-title', text: '实时输出' }),
+      h('pre', { class: 'fx-run-output', 'data-live-output': '', 'aria-label': '实时输出' })))
   } else if (step.status === 'running') {
     sections.push(
       h('div', {
@@ -141,6 +145,12 @@ export function renderHistoryStepDetailSections(state, step, previous, nodes) {
         }),
       ),
     )
+  } else if (state.history.run?.target?.reuseRunId) {
+    const source = state.history.run.target.reuseRunId
+    sections.push(h('button', {
+      class: 'fx-btn fx-btn-sm', 'data-action': 'open-history', 'data-run-id': source,
+      text: '查看复用的上游数据来源 · ' + shortRev(source),
+    }))
   } else {
     sections.push(
       h('div', { class: 'fx-history-note', text: '这是本次运行的第一个步骤，没有前置步骤上下文。' }),

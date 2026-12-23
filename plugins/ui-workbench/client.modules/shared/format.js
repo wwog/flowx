@@ -33,6 +33,7 @@ export function truncate(text, max = 80) {
 }
 
 export function triggerLabel(run) {
+  if (run?.target) return `${run.target.mode === 'only' ? '运行此节点' : '运行到此节点'} · ${run.target.nodeId}`
   const trigger = run?.trigger
   if (!trigger || typeof trigger !== 'object') return '手动运行'
   if (trigger.type === 'manual') return TRIGGER_LABELS.manual

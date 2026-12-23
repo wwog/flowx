@@ -1,7 +1,8 @@
 import type { Context } from '@flowx/kernel'
 import { commitGraphSave, hasExternalTrigger, nodeCatalog, planGraphSave, type RunStatus, type RunSummary } from '@flowx/runtime'
-import { FlowxError, type GraphWorkflowSpec, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
+import { FlowxError, type GraphRunTarget, type GraphWorkflowSpec, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
 import { HttpError, HttpResult, openSse, type FlowxRequest, type ServerService, type SseStream } from '@flowx/server'
+import { registerTerminals, terminalPrompts } from './terminal.ts'
 
 function fail(error: unknown): never {
   if (error instanceof HttpError) throw error
@@ -43,6 +44,7 @@ export function apply(ctx: Context): void {
   const server: ServerService = ctx.server
   const workflows = ctx.workflows
   const definitions = ctx.definitions
+  registerTerminals(ctx)
   const activeStreams = new Set<SseStream>()
   ctx.on('flowx/nodes-changed', () => {
     for (const stream of activeStreams) stream.send('nodes-changed', {})
@@ -243,6 +245,7 @@ export function apply(ctx: Context): void {
     }
     return workflows.start(body.definitionId, body.input, {
       trigger: { type: 'manual', source: 'http' },
+      target: body.target as GraphRunTarget | undefined,
     })
   })
 
@@ -305,7 +308,7 @@ export function apply(ctx: Context): void {
         workflow = null
       }
     }
-    return { run, events, workflow }
+    return { run: { ...run, terminalPrompts: terminalPrompts(events) }, events, workflow }
   })
 
   add('POST', '/api/runs/:runId/cancel', async (request) => {

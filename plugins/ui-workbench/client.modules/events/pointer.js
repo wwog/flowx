@@ -46,7 +46,7 @@ export function onPointerDown(app, event) {
   if (app.connectState || (!state.history.open && !state.draft)) return
   const target = event.target
   if (!(target instanceof Element)) return
-  if (target.closest('[data-action], .fx-step-picker')) return
+  if (target.closest('[data-action], .fx-step-picker, .fx-terminal')) return
   if (target.closest('.fx-topbar, .fx-sidebar, .fx-runpanel, .fx-zoom-bar, .fx-playbar')) return
 
   const canvas = target.closest('.fx-canvas')
@@ -164,7 +164,7 @@ export function onWheel(app, event) {
   if (!activeGraph(state) || !app.rootEl) return
   const target = event.target
   if (!(target instanceof Element) || !target.closest('.fx-canvas')) return
-  if (target.closest('.fx-runpanel') || target.closest('.fx-sidebar') || target.closest('.fx-playbar')) return
+  if (target.closest('.fx-runpanel, .fx-sidebar, .fx-playbar, .fx-terminal-log')) return
   event.preventDefault()
   const canvas = canvasEl(app)
   if (!canvas) return

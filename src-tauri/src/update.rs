@@ -1,38 +1,234 @@
-use crate::{host::AppDirectory, start_workbench};
+use crate::host::AppDirectory;
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, Mutex, Once},
     thread,
     time::Duration,
 };
-use tauri::{
-    AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, async_runtime::block_on,
-};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri::{AppHandle, Manager, async_runtime::block_on};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-pub const LABEL: &str = "flowx-update";
 const MARKER: &str = include_str!("../../releases/force-marker.txt");
 const INTERVAL: Duration = Duration::from_secs(6 * 3600);
+const RETRIES: u32 = 3;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Phase {
+    #[default]
+    Idle,
+    Current,
+    CheckFailed,
+    Available,
+    Downloading,
+    DownloadFailed,
+    Ready,
+    Installing,
+    InstallFailed,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    revision: u64,
+    current: String,
+    phase: Phase,
+    checking: bool,
+    check_failed: bool,
+    forced: bool,
+    version: Option<String>,
+    notes: String,
+    downloaded: u64,
+    total: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Action {
+    Start,
+    Status,
+    Check,
+    Download,
+    Restart,
+}
+
 #[derive(Default)]
-struct Gate {
-    blocked: AtomicBool,
-    installing: AtomicBool,
+struct Session {
+    view: Snapshot,
+    update: Option<Update>,
+    package: Option<Arc<Vec<u8>>>,
+}
+
+struct Installation {
+    update: Update,
+    bytes: Arc<Vec<u8>>,
+    restart: bool,
+}
+
+#[derive(Default)]
+struct Updates {
+    session: Mutex<Session>,
+    started: Once,
+}
+
+impl Session {
+    fn begin_check(&mut self) -> bool {
+        if self.view.checking || matches!(self.view.phase, Phase::Downloading | Phase::Installing) {
+            return false;
+        }
+        self.view.checking = true;
+        self.view.check_failed = false;
+        true
+    }
+
+    fn finish_check(&mut self, result: Result<Option<Offer>>) {
+        if !self.view.checking {
+            return;
+        }
+        self.view.checking = false;
+        self.view.check_failed = result.is_err();
+        let downloading = self.view.phase == Phase::Downloading;
+        match result {
+            Ok(Some(offer)) => {
+                let same = self.view.version.as_ref() == Some(&offer.update.version);
+                // Keep a verified download paired with its own signed manifest.
+                if (downloading || self.package.is_some()) && (same || !offer.forced) {
+                    if same {
+                        self.view.forced |= offer.forced;
+                    }
+                    return;
+                }
+                if !same {
+                    self.package = None;
+                    self.view.phase = Phase::Available;
+                    self.view.downloaded = 0;
+                    self.view.total = None;
+                }
+                self.view.forced |= offer.forced;
+                self.view.version = Some(offer.update.version.clone());
+                self.view.notes = offer.notes;
+                self.update = Some(offer.update);
+            }
+            Ok(None) if !downloading && !self.view.forced && self.package.is_none() => {
+                self.update = None;
+                self.view.version = None;
+                self.view.notes.clear();
+                self.view.phase = Phase::Current;
+            }
+            _ if self.update.is_none() => self.view.phase = Phase::CheckFailed,
+            _ => {}
+        }
+    }
+
+    fn begin_download(&mut self, version: &str) -> Option<Update> {
+        if self.view.version.as_deref() != Some(version)
+            || !matches!(self.view.phase, Phase::Available | Phase::DownloadFailed)
+        {
+            return None;
+        }
+        let update = self.update.clone()?;
+        self.view.phase = Phase::Downloading;
+        self.view.downloaded = 0;
+        self.view.total = None;
+        Some(update)
+    }
+
+    fn downloading(&self, version: &str) -> bool {
+        self.view.phase == Phase::Downloading && self.view.version.as_deref() == Some(version)
+    }
+
+    fn finish_download(&mut self, version: &str, result: Result<Vec<u8>>) -> Option<Installation> {
+        if !self.downloading(version) {
+            return None;
+        }
+        match result {
+            Ok(bytes) => {
+                self.package = Some(Arc::new(bytes));
+                self.view.phase = Phase::Ready;
+                self.auto_install()
+            }
+            Err(e) => {
+                eprintln!("Update download failed: {e}");
+                self.view.phase = Phase::DownloadFailed;
+                None
+            }
+        }
+    }
+
+    fn auto_install(&mut self) -> Option<Installation> {
+        if self.view.forced && self.view.phase == Phase::Ready {
+            return self.begin_install(true);
+        }
+        None
+    }
+
+    fn begin_install(&mut self, restart: bool) -> Option<Installation> {
+        if !matches!(self.view.phase, Phase::Ready | Phase::InstallFailed) {
+            return None;
+        }
+        let installation = Installation {
+            update: self.update.clone()?,
+            bytes: self.package.clone()?,
+            restart,
+        };
+        self.view.checking = false;
+        self.view.phase = Phase::Installing;
+        Some(installation)
+    }
 }
 
 pub fn blocked(app: &AppHandle) -> bool {
-    app.try_state::<Gate>()
-        .is_some_and(|g| g.blocked.load(Ordering::Acquire))
+    app.try_state::<Updates>().is_some_and(|updates| {
+        let session = updates.session.lock().unwrap();
+        session.view.forced || session.view.phase == Phase::Installing
+    })
 }
 
-pub fn installing(app: &AppHandle) -> bool {
-    app.try_state::<Gate>()
-        .is_some_and(|g| g.installing.load(Ordering::Acquire))
+pub fn setup(app: &AppHandle) -> bool {
+    if cfg!(dev) || !app.config().plugins.0.contains_key("updater") {
+        return false;
+    }
+    if let Err(error) = app.plugin(tauri_plugin_updater::Builder::new().build()) {
+        eprintln!("Could not enable desktop updates: {error}");
+        return false;
+    }
+    let updates = Updates::default();
+    updates.session.lock().unwrap().view.current = app.package_info().version.to_string();
+    app.manage(updates);
+    true
+}
+
+pub fn plugins(app: &AppHandle) -> String {
+    if app.try_state::<Updates>().is_none() {
+        return "[]".into();
+    }
+    let plugin: serde_json::Value =
+        serde_json::from_str(include_str!("../plugins/ui-update/plugin.json")).unwrap();
+    serde_json::json!([{
+        "name": plugin["name"],
+        "source": include_str!("../plugins/ui-update/client.js"),
+    }])
+    .to_string()
+}
+
+fn change<T>(app: &AppHandle, apply: impl FnOnce(&mut Session) -> T) -> T {
+    let updates = app.state::<Updates>();
+    let mut session = updates.session.lock().unwrap();
+    let before = session.view.clone();
+    let result = apply(&mut session);
+    if before == session.view {
+        return result;
+    }
+    session.view.revision += 1;
+    drop(session);
+    for window in app.webview_windows().values() {
+        let _ = window.eval("window.dispatchEvent(new Event('flowx-update'))");
+    }
+    result
 }
 
 fn required(notes: &str) -> bool {
@@ -166,172 +362,295 @@ async fn check(app: &AppHandle, path: &Path, known: Option<&Version>) -> Result<
     }))
 }
 
-fn status_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
-        .title("Flowx")
-        .inner_size(370., 142.)
-        .center()
-        .resizable(false)
-        .minimizable(false)
-        .maximizable(false)
-        .closable(false)
-        .build()
-}
-
-fn confirm(app: &AppHandle, title: &str, message: &str, action: &str, forced: bool) -> bool {
-    let cancel = if forced {
-        "退出 Flowx"
-    } else {
-        "稍后提醒"
-    };
-    app.dialog()
-        .message(message)
-        .title(title)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            action.into(),
-            cancel.into(),
-        ))
-        .blocking_show()
-}
-
-fn install(app: &AppHandle, window: &WebviewWindow, update: &Update) -> Result<()> {
-    let mut total = 0u64;
-    let mut last = 0;
-    window.eval("document.querySelector('#status').textContent = '正在下载更新…'")?;
-    let bytes = block_on(update.download(|n, size| {
-        total += n as u64;
-        if let Some(size) = size.filter(|n| *n > 0) {
-            let progress = (total * 100 / size).min(100);
-            if progress != last {
-                last = progress;
-                let _ = window.eval(format!("document.querySelector('progress').value={progress};document.querySelector('#status').textContent='正在下载更新… {progress}%'"));
-            }
+fn retry<T>(mut operation: impl FnMut() -> Result<T>, sleep: impl Fn(Duration)) -> Result<T> {
+    for attempt in 0..RETRIES {
+        match operation() {
+            Ok(value) => return Ok(value),
+            Err(e) => eprintln!("Update check failed: {e}"),
         }
-    }, || {}))?;
-    let _ = window.eval("document.querySelector('#status').textContent='正在安装，即将重启…'");
-    let gate = app.state::<Gate>();
-    gate.installing.store(true, Ordering::Release);
-    if let Err(e) = update.install(bytes) {
-        gate.installing.store(false, Ordering::Release);
-        return Err(e.into());
+        sleep(Duration::from_secs(1 << attempt));
     }
-    app.request_restart();
-    Ok(())
+    operation()
 }
 
-fn run(app: &AppHandle, initial: WebviewWindow) -> Result<()> {
-    let path = app.state::<AppDirectory>().path.join("minimum-version");
-    let gate = app.state::<Gate>();
-    let mut progress = Some(initial);
-    let mut started = false;
-    loop {
-        let known = read_minimum(&path)?;
-        let pending = known
-            .as_ref()
-            .is_some_and(|v| v > &app.package_info().version);
-        let offer = match block_on(check(app, &path, known.as_ref())) {
-            Ok(offer) => offer,
-            Err(e) => {
-                eprintln!("Update check failed: {e}");
-                None
-            }
-        };
-        if let Some(offer) = offer {
-            if offer.forced {
-                gate.blocked.store(true, Ordering::Release);
-                for (label, window) in app.webview_windows() {
-                    if label != LABEL {
-                        window.hide()?;
-                    }
-                }
-            }
-            let title = if offer.forced {
-                "必须更新才能继续使用 Flowx"
-            } else {
-                "发现 Flowx 新版本"
-            };
-            let message = format!(
-                "Flowx {} → {}\n\n{}",
-                offer.update.current_version, offer.update.version, offer.notes
-            );
-            if confirm(app, title, &message, "更新并重启", offer.forced) {
-                gate.blocked.store(true, Ordering::Release);
-                if progress.is_none() {
-                    progress = Some(status_window(app)?);
-                }
-                let window = progress.as_ref().unwrap();
-                loop {
-                    match install(app, window, &offer.update) {
-                        Ok(()) => return Ok(()),
-                        Err(e) => {
-                            eprintln!("Update failed: {e}");
-                            if !confirm(
-                                app,
-                                "更新失败",
-                                "请检查网络和应用安装权限。若问题持续，请从官方发布页重新下载。",
-                                "重试",
-                                offer.forced,
-                            ) {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            if offer.forced {
-                app.exit(0);
-                return Ok(());
-            }
-        } else if pending {
-            if confirm(
-                app,
-                "需要更新 Flowx",
-                "未能获取必需的更新，请检查网络后重试。",
-                "重新检查",
-                true,
-            ) {
-                continue;
-            }
-            app.exit(0);
-            return Ok(());
-        }
-        gate.blocked.store(false, Ordering::Release);
-        if !started {
-            start_workbench(app)?;
-            started = true;
-        }
-        if let Some(window) = progress.take() {
-            window.destroy()?;
-        }
-        thread::sleep(INTERVAL);
+fn check_in_background(app: &AppHandle) {
+    if !change(app, Session::begin_check) {
+        return;
     }
-}
-
-pub fn start(app: &AppHandle) -> Result<()> {
-    if cfg!(dev) || !app.config().plugins.0.contains_key("updater") {
-        return start_workbench(app);
-    }
-    app.plugin(tauri_plugin_updater::Builder::new().build())?;
-    app.plugin(tauri_plugin_dialog::init())?;
-    app.manage(Gate::default());
-    let initial = status_window(app)?;
-    let handle = app.clone();
+    let app = app.clone();
     thread::spawn(move || {
-        if let Err(e) = run(&handle, initial) {
-            handle
-                .dialog()
-                .message(e.to_string())
-                .title("Flowx 启动或更新失败")
-                .blocking_show();
-            handle.exit(1);
+        let path = app.state::<AppDirectory>().path.join("minimum-version");
+        let result = retry(
+            || {
+                let known = read_minimum(&path)?;
+                let pending = known
+                    .as_ref()
+                    .is_some_and(|v| v > &app.package_info().version);
+                if pending {
+                    change(&app, |s| s.view.forced = true);
+                }
+                let offer = block_on(check(&app, &path, known.as_ref()))?;
+                if pending && offer.is_none() {
+                    return Err("Required release is unavailable".into());
+                }
+                Ok(offer)
+            },
+            thread::sleep,
+        );
+        if let Err(e) = &result {
+            eprintln!("Update check failed: {e}");
+        }
+        let job = change(&app, |s| {
+            s.finish_check(result);
+            s.auto_install()
+        });
+        if let Some(job) = job {
+            install(&app, job);
         }
     });
-    Ok(())
+}
+
+fn download(app: &AppHandle, update: Update) {
+    let mut downloaded = 0;
+    let mut last = None;
+    let result = block_on(update.download(
+        |n, total| {
+            downloaded += n as u64;
+            let total = total.filter(|n| *n > 0);
+            let step = total.map_or(downloaded / 262144, |size| downloaded * 100 / size);
+            if last != Some(step) {
+                last = Some(step);
+                change(app, |s| {
+                    if s.downloading(&update.version) {
+                        s.view.downloaded = downloaded;
+                        s.view.total = total;
+                    }
+                });
+            }
+        },
+        || {},
+    ));
+    if let Some(job) = change(app, |s| {
+        s.finish_download(&update.version, result.map_err(Into::into))
+    }) {
+        install(app, job);
+    }
+}
+
+fn install(app: &AppHandle, job: Installation) {
+    let app = app.clone();
+    thread::spawn(move || match job.update.install(job.bytes.as_slice()) {
+        Ok(()) if job.restart => app.request_restart(),
+        Ok(()) => app.exit(0),
+        Err(e) => {
+            eprintln!("Update installation failed: {e}");
+            change(&app, |s| s.view.phase = Phase::InstallFailed);
+            if app.webview_windows().is_empty() {
+                app.exit(1);
+            }
+        }
+    });
+}
+
+pub fn defer_exit(app: &AppHandle) -> bool {
+    if app.try_state::<Updates>().is_none() {
+        return false;
+    }
+    let (defer, job) = change(app, |s| {
+        let job = if s.view.phase == Phase::Ready {
+            s.begin_install(false)
+        } else {
+            None
+        };
+        (s.view.phase == Phase::Installing, job)
+    });
+    if let Some(job) = job {
+        install(app, job);
+    }
+    defer
+}
+
+#[tauri::command]
+pub fn update_action(
+    app: AppHandle,
+    action: Action,
+    version: Option<String>,
+) -> std::result::Result<Snapshot, String> {
+    let updates = app.try_state::<Updates>().ok_or("Updates are disabled")?;
+    match action {
+        Action::Start => updates.started.call_once(|| {
+            let app = app.clone();
+            thread::spawn(move || {
+                loop {
+                    check_in_background(&app);
+                    thread::sleep(INTERVAL);
+                }
+            });
+        }),
+        Action::Status => {}
+        Action::Check => check_in_background(&app),
+        Action::Download => {
+            let version = version.ok_or("Missing update version")?;
+            if let Some(update) = change(&app, |s| s.begin_download(&version)) {
+                let app = app.clone();
+                thread::spawn(move || download(&app, update));
+            }
+        }
+        Action::Restart => {
+            let job = change(&app, |s| {
+                if version != s.view.version {
+                    return None;
+                }
+                s.begin_install(true)
+            });
+            if let Some(job) = job {
+                install(&app, job);
+            }
+        }
+    }
+    Ok(updates.session.lock().unwrap().view.clone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+
+    fn offered(forced: bool) -> Session {
+        let mut context = mock_context(noop_assets());
+        context.package_info_mut().version = Version::new(0, 1, 0);
+        context.config_mut().plugins = serde_json::from_value(serde_json::json!({
+            "updater": { "pubkey": "fixture", "endpoints": ["https://example.invalid/latest"] }
+        }))
+        .unwrap();
+        let app = mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        let update = app
+            .updater()
+            .unwrap()
+            .restore_update(serde_json::json!({
+                "version": "0.2.0",
+                "url": "https://example.invalid/Flowx.app.tar.gz",
+                "signature": "fixture"
+            }))
+            .unwrap()
+            .unwrap();
+        let mut session = Session::default();
+        assert!(session.begin_check());
+        session.finish_check(Ok(Some(Offer {
+            update,
+            forced,
+            notes: String::new(),
+        })));
+        session
+    }
+
+    #[test]
+    fn check_retries_three_times_and_stops_on_success() {
+        let mut calls = 0;
+        let delays = std::cell::RefCell::new(Vec::new());
+        let result: Result<()> = retry(
+            || {
+                calls += 1;
+                Err("offline".into())
+            },
+            |delay| delays.borrow_mut().push(delay.as_secs()),
+        );
+        assert!(result.is_err());
+        assert_eq!(calls, 4);
+        assert_eq!(delays.into_inner(), vec![1, 2, 4]);
+        calls = 0;
+        let result = retry(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    Err("timeout".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |_| {},
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn checks_are_shared_and_a_known_requirement_survives_offline_retries() {
+        let mut s = Session::default();
+        assert_eq!(s.view.phase, Phase::Idle);
+        assert!(!s.view.checking);
+        assert!(s.begin_check());
+        assert!(!s.begin_check());
+        s.finish_check(Ok(None));
+        assert_eq!(s.view.phase, Phase::Current);
+        assert!(s.begin_check());
+        s.view.forced = true;
+        s.finish_check(Err("offline".into()));
+        assert_eq!(s.view.phase, Phase::CheckFailed);
+        assert!(s.view.forced);
+        assert!(s.begin_check());
+        s.finish_check(Ok(None));
+        assert_eq!(s.view.phase, Phase::CheckFailed);
+        assert!(s.view.forced);
+    }
+
+    #[test]
+    fn optional_download_waits_for_restart_or_quit_and_reuses_bytes_on_install_retry() {
+        let mut s = offered(false);
+        assert!(s.begin_install(true).is_none());
+        assert!(s.begin_download("0.3.0").is_none());
+        assert!(s.begin_download("0.2.0").is_some());
+        assert!(!s.begin_check());
+        assert!(s.begin_download("0.2.0").is_none());
+        assert!(s.finish_download("0.2.0", Ok(vec![1, 2])).is_none());
+        assert_eq!(s.view.phase, Phase::Ready);
+        assert!(s.begin_check());
+        s.finish_check(Err("offline".into()));
+        assert_eq!(s.view.phase, Phase::Ready);
+        let quit = s.begin_install(false).unwrap();
+        assert!(!quit.restart);
+        assert!(s.begin_install(true).is_none());
+        s.view.phase = Phase::InstallFailed;
+        let retry = s.begin_install(true).unwrap();
+        assert!(retry.restart);
+        assert!(Arc::ptr_eq(&quit.bytes, &retry.bytes));
+    }
+
+    #[test]
+    fn required_download_retries_and_transitions_directly_to_install_and_restart() {
+        let mut s = offered(true);
+        assert!(s.begin_download("0.2.0").is_some());
+        assert!(s.finish_download("0.2.0", Err("network".into())).is_none());
+        assert_eq!(s.view.phase, Phase::DownloadFailed);
+        assert!(s.view.forced);
+        assert!(s.begin_download("0.2.0").is_some());
+        let job = s.finish_download("0.2.0", Ok(vec![1])).unwrap();
+        assert!(job.restart);
+        assert_eq!(s.view.phase, Phase::Installing);
+        assert!(s.begin_install(true).is_none());
+    }
+
+    #[test]
+    fn a_new_requirement_supersedes_an_older_download_in_flight() {
+        let mut s = offered(false);
+        assert!(s.begin_check());
+        let mut newer = s.begin_download("0.2.0").unwrap();
+        newer.version = "0.3.0".into();
+        s.finish_check(Ok(Some(Offer {
+            update: newer,
+            forced: true,
+            notes: String::new(),
+        })));
+        assert!(s.view.forced);
+        assert_eq!(s.view.phase, Phase::Available);
+        assert!(s.begin_download("0.3.0").is_some());
+        assert!(s.finish_download("0.2.0", Ok(vec![1])).is_none());
+        assert!(s.package.is_none());
+        assert_eq!(s.view.phase, Phase::Downloading);
+    }
 
     #[test]
     fn force_directive_is_hidden_and_requires_its_own_line() {

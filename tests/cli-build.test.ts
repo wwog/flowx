@@ -1,23 +1,32 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
+import manifest from '../package.json' with { type: 'json' }
 import { assembleCli } from '../scripts/build-cli.ts'
 import { nativeDir, nativeFile } from '../scripts/build-tmm.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 
+const archive = process.env.FLOWX_CLI_ARCHIVE
+
 test('macOS CLI runs the workbench, probes and JS workers with the bundled runtime', {
-  skip: process.platform !== 'darwin' || !existsSync(join(nativeDir, nativeFile)),
+  skip: !archive && (process.platform !== 'darwin' || !existsSync(join(nativeDir, nativeFile))),
   timeout: 30000,
 }, async t => {
   const dir = makeTempDir('cli-build-')
   const bundle = join(dir, 'Flowx CLI')
-  await assembleCli(bundle)
+  if (archive) {
+    execFileSync('tar', ['-xzf', archive, '-C', dir])
+    renameSync(join(dir, 'cli'), bundle)
+  } else {
+    await assembleCli(bundle)
+  }
   const cli = join(bundle, 'flowx')
   const options = { cwd: dir, env: { PATH: '/usr/bin:/bin', FLOWX_APP_DATA_DIR: join(dir, 'User Data') } }
+  assert.equal(execFileSync(cli, ['--version'], { ...options, encoding: 'utf8' }).trim(), 'flowx ' + manifest.version)
   assert.ok(existsSync(join(bundle, nativeDir, nativeFile)))
   assert.ok(!existsSync(join(bundle, 'plugins/flowx-apps/oauth-clients.json')))
   assert.ok(!existsSync(join(bundle, 'data')))

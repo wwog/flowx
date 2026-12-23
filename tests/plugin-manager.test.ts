@@ -159,9 +159,13 @@ test('plugin manager accepts browser folder uploads and strips the selected fold
       contentBase64: Buffer.from('export function apply() {}\n').toString('base64'),
     },
   ]
+  const preview = await host.url('/api/plugins/preview/local', { method: 'POST', body: { files } })
+  const { fingerprint, plugin } = await preview.json()
+  assert.equal(plugin.name, 'test-uploaded')
+  assert.equal(existsSync(plugin.dir), false)
   const response = await host.url('/api/plugins/install/local', {
     method: 'POST',
-    body: { files },
+    body: { files, fingerprint },
   })
   assert.equal(response.status, 200, await response.clone().text())
   const body = (await response.json()) as { plugin: PluginInfo }
@@ -211,9 +215,14 @@ test('plugin manager installs a plugin from a git repository', async (t) => {
     ],
     { cwd: repo },
   )
+  const source = { url: pathToFileURL(repo).href, ref: 'main' }
+  const preview = await host.url('/api/plugins/preview/git', { method: 'POST', body: source })
+  const { fingerprint, plugin, registrations } = await preview.json()
+  assert.deepEqual(registrations.services, ['test_git_installedService'])
+  assert.equal(existsSync(plugin.dir), false)
   const response = await host.url('/api/plugins/install/git', {
     method: 'POST',
-    body: { url: pathToFileURL(repo).href, ref: 'main' },
+    body: { ...source, fingerprint },
   })
   assert.equal(response.status, 200, await response.clone().text())
   const body = (await response.json()) as { plugin: PluginInfo }
@@ -340,4 +349,42 @@ test('client-only plugin switches and removal update the live client manifest', 
   assert.ok(existsSync(join(path, 'client.js')))
   await post('install/local', { path })
   assert.equal(await bundle(), 200)
+})
+
+test('preview reads registrations without running the plugin and binds approval to all files', async t => {
+  const { host, url, dataDir } = await startExampleHost({ enabledPlugins: null })
+  t.after(() => host.stop())
+  const path = makeTempDir('review-')
+  const marker = join(path, 'executed')
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({
+    name: 'review-test', version: '1', entry: 'index.mjs', client: 'client.js', hotReload: true,
+    registrations: { nodes: ['demo.dynamic'] },
+  }))
+  writeFileSync(join(path, 'index.mjs'), `
+    import { writeFileSync } from 'node:fs'
+    writeFileSync(${JSON.stringify(marker)}, 'executed')
+    export const inject = ['server', 'nodes']
+    export function apply(ctx) {
+      ctx.provide('demo-service', {})
+      ctx.nodes.register({ name: 'demo.query', title: 'Demo' })
+      ctx.server.route('GET', '/api/demo', () => ({}))
+    }
+  `)
+  writeFileSync(join(path, 'client.js'), "export function apply(ctx) { ctx.shell.registerPage({ id: 'demo' }, () => {}) }")
+  const response = await url('/api/plugins/preview/local', { method: 'POST', body: { path } })
+  assert.equal(response.status, 200)
+  const { plugin, registrations, fingerprint } = await response.json()
+  assert.equal(plugin.dir, join(dataDir, 'plugins', 'review-test'))
+  assert.equal(plugin.hotReloadable, true)
+  assert.deepEqual(registrations.nodes, ['demo.dynamic', 'demo.query'])
+  assert.deepEqual(registrations.routes, ['GET /api/demo'])
+  assert.deepEqual(registrations.services, ['demo-service'])
+  assert.deepEqual(registrations.requires, ['server', 'nodes'])
+  assert.deepEqual(registrations.pages, ['demo'])
+  writeFileSync(join(path, 'helper.js'), 'export const version = 2')
+  const changed = await url('/api/plugins/install/local', { method: 'POST', body: { path, fingerprint } })
+  assert.equal(changed.status, 409)
+  assert.equal((await changed.json()).error.code, 'PLUGIN_CHANGED')
+  assert.equal(existsSync(marker), false)
+  assert.equal(existsSync(plugin.dir), false)
 })

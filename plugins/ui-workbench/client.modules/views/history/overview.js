@@ -137,7 +137,7 @@ export function renderHistoryOverviewSidebar(state) {
     ),
   )
   children.push(renderHistoryTimeline(state))
-  if (!isLiveRun(run)) children.push(
+  if (!isLiveRun(run) && hist.closeTimer == null) children.push(
     h('div', {
       class: 'fx-history-legend',
       text: '点击画布节点或任意步骤查看详情；「播放」会从第 1 步开始，按 journal 顺序在画布上重演这次运行。',

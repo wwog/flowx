@@ -2,12 +2,15 @@ import { applyHistoryDetail } from './history-data.js'
 import { apiRequest } from '../api.js'
 import { STATUS_LABELS } from '../shared/format.js'
 import { stopHistoryPlayback } from './playback.js'
-import { isLiveRun } from '../model/history.js'
+import { clearPendingRun, isLiveRun, LIVE_VIEW_DELAY_MS } from '../model/history.js'
 import { showToast } from '../ui/toast.js'
 import { renderEditor } from '../views/editor.js'
 
 function resetHistoryForRun(state, runId) {
   const hist = state.history
+  window.clearTimeout(hist.closeTimer)
+  hist.closeTimer = null
+  hist.visibleUntil = 0
   hist.runId = runId
   hist.run = null
   hist.events = []
@@ -28,7 +31,7 @@ function resetHistoryForRun(state, runId) {
   state.fitPending = true
 }
 
-export async function openHistory(app, runId, { live = false } = {}) {
+export async function openHistory(app, runId, { live = false, detail } = {}) {
   const { state } = app
   const targetRunId = runId || state.latestRun?.runId || state.runs[0]?.runId
   if (!targetRunId) {
@@ -36,6 +39,7 @@ export async function openHistory(app, runId, { live = false } = {}) {
     return
   }
   stopHistoryPlayback(app)
+  clearPendingRun(state)
   const hist = state.history
   if (!hist.open) {
     hist.savedViewport = { zoom: state.zoom, panX: state.panX, panY: state.panY, fitPending: state.fitPending }
@@ -44,8 +48,45 @@ export async function openHistory(app, runId, { live = false } = {}) {
   hist.open = true
   hist.live = live
   resetHistoryForRun(state, targetRunId)
+  if (detail) {
+    displayDetail(app, detail)
+    return detail
+  }
   renderEditor(app)
   return refreshHistoryDetail(app)
+}
+
+export function showRunResult(app, run) {
+  showToast(app, `运行${STATUS_LABELS[run.status]}`, run.status === 'failed' ? 'error' : '')
+}
+
+function displayDetail(app, body) {
+  const { state } = app
+  const hist = state.history
+  const { run } = body
+  if (isLiveRun(run)) {
+    hist.live = true
+    if (!hist.visibleUntil) hist.visibleUntil = Date.now() + LIVE_VIEW_DELAY_MS
+  }
+  if (hist.live && ['completed', 'failed', 'cancelled'].includes(run.status)) {
+    state.runs = state.runs.map(item => item.runId === run.runId ? run : item)
+    if (!state.latestRun || state.latestRun.runId === run.runId || run.updatedAt > state.latestRun.updatedAt) {
+      state.latestRun = run
+      state.latestEvents = body.events || []
+      state.latestEventsRunId = run.runId
+    }
+    const finish = () => {
+      if (!app.rootEl || !hist.open || hist.runId !== run.runId) return
+      closeHistory(app)
+      showRunResult(app, run)
+    }
+    const remaining = hist.visibleUntil - Date.now()
+    if (remaining <= 0) return finish()
+    // Show the final output immediately, but keep the same read-only view.
+    hist.closeTimer ??= window.setTimeout(finish, remaining)
+  }
+  applyHistoryDetail(state, body)
+  renderEditor(app)
 }
 
 export async function refreshHistoryDetail(app) {
@@ -57,23 +98,7 @@ export async function refreshHistoryDetail(app) {
   try {
     const body = await apiRequest(`/runs/${encodeURIComponent(runId)}`)
     if (token !== hist.loadToken || !app.rootEl) return
-    const { run } = body
-    // A short manual run can finish before its very first detail response.
-    // Opening a finished run from history must still allow playback.
-    if (isLiveRun(run)) hist.live = true
-    if (hist.live && ['completed', 'failed', 'cancelled'].includes(run.status)) {
-      state.runs = state.runs.map((item) => item.runId === runId ? run : item)
-      if (!state.latestRun || state.latestRun.runId === runId || run.updatedAt > state.latestRun.updatedAt) {
-        state.latestRun = run
-        state.latestEvents = body.events || []
-        state.latestEventsRunId = runId
-      }
-      closeHistory(app)
-      showToast(app, `运行${STATUS_LABELS[run.status]}`, run.status === 'failed' ? 'error' : '')
-      return body
-    }
-    applyHistoryDetail(state, body)
-    renderEditor(app)
+    displayDetail(app, body)
     return body
   } catch (error) {
     if (token !== hist.loadToken || !app.rootEl) return
@@ -87,6 +112,8 @@ export function closeHistory(app) {
   const { state } = app
   const hist = state.history
   if (!hist.open) return
+  window.clearTimeout(hist.closeTimer)
+  hist.closeTimer = null
   stopHistoryPlayback(app)
   // Returning to the editor is deliberate. Only a new run or reselecting
   // this workflow after navigation should take over the canvas again.

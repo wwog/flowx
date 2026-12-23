@@ -86,6 +86,7 @@ export async function assembleCli(dest: string) {
   copy('examples/external-plugins/flowx-city-weather/icon.svg')
   copy('examples/external-plugins/flowx-rss/icon.svg')
   copy('examples/external-plugins/flowx-github/icon.svg')
+  copy('examples/external-plugins/flowx-astra/icon.svg')
   copy('scripts/flowx', 'flowx')
   chmodSync(join(dest, 'flowx'), 0o755)
 }

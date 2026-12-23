@@ -35,16 +35,21 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/events` | SSE 流：`hello`、`run-event`、`nodes-changed`。15s 注释心跳 |
-| POST | `/api/runs` | body `{ definitionId, revision?, input? }` → `{ runId }`。手动执行，跳过触发器。指定 revision 时仅允许启动匹配的当前版本，版本已变更或删除返回 412 |
+| POST | `/api/runs` | body `{ definitionId, revision?, input?, target? }` → `{ runId }`。手动执行，跳过触发器。指定 revision 时仅允许启动匹配的当前版本，版本已变更或删除返回 412 |
+| GET | `/api/runs/:runId/terminal` | 当前 Bash 调用的 SSE 流。连接时和输出更新时发送 `terminal` 快照，字段为 `runId, callIndex, attempt, chunks`。每个片段含 `stream`（stdout 或 stderr）和 `chunk` 文本。最多保留 64 段、8192 个 UTF-16 码元。调用结束发送 `end` 并关闭，无在途 Bash 调用返回 204 |
 | GET | `/api/runs?status=&definitionId=` | run 快照列表。指定 `definitionId` 且不按状态筛选时，加 `overview=1` 可同时获取所有工作流的启用状态、在途状态和下次定时时间 |
 | GET | `/api/runs?definitionId=demo&page=1&pageSize=10` | 提供任一分页参数即返回运行摘要和 `total`、`page`、`pageSize`。页码从 1 开始，每页默认 10 条，最多 100 条。可选 `status`、`trigger`（如 `manual`、`schedule`、`workflow`、`webhook`）和 `q`（运行 ID 片段，忽略大小写）。分页时 `overview=1` 还返回当前工作流的在途运行 `activeRuns` |
-| GET | `/api/runs/:runId` | 返回 `{ run, events, workflow }`，其中 `workflow` 包含运行固定版本的 `id/title/description/revision/triggers/graph`，快照缺失时为 `null` |
+| GET | `/api/runs/:runId` | 返回 `{ run, events, workflow }`，其中 `workflow` 包含运行固定版本的 `id/title/description/revision/triggers/graph`，快照缺失时为 `null`。包含 Bash 调用时，`run.terminalPrompts` 按 `callIndex` 提供只读提示符，主机信息不可用时省略 |
 | POST | `/api/runs/:runId/cancel` | body `{ reason? }` |
 | POST | `/api/runs/:runId/retry` | 仅 `interrupted` 可用。必须传 `{ callIndex, attempt }`，两者均为正整数。缺失或格式错误返回 400，目标已变化返回 409。 |
 | POST | `/api/runs/:runId/confirm` | `{ callIndex, attempt, output }`。用已核实的外部结果继续，参数取自运行详情中的 `interruption`，要求 `canConfirm` 为真。 |
 | GET | `/api/waits?onlyOpen=1&runId=` | wait 列表 |
 | GET | `/api/waits/:waitId` | 单个 wait |
 | POST | `/api/waits/:waitId/resume` | body `{ payload }`，插件托管的等待（`managed: true`）不接受手动应答 |
+
+省略 `target` 会运行整个工作流。指定 `"target":{"mode":"through","nodeId":"build"}` 会从入口执行到 build，包含该步骤。指定 `mode: "only"` 仅执行 build，默认上下文只有输入和空的 `prev`。两种方式都要求完整可运行的画布。未知节点、触发器、单独运行循环控制节点或无效模式返回 400 `INVALID_TARGET`。分支无法到达目标时，运行以 `TARGET_NOT_REACHED` 失败。运行详情和摘要均包含本次指定的 `target`。
+
+单步执行可传 `"target":{"mode":"only","nodeId":"build","reuseRunId":"来源运行ID"}`。来源须是同一工作流已结束的运行。主机恢复 build 执行前的上游变量，省略 `input` 时沿用来源输入，显式传入则覆盖输入。来源不可用或路径不匹配时返回 400 `UPSTREAM_UNAVAILABLE`，不启动新运行。`through` 携带 `reuseRunId` 返回 400 `INVALID_TARGET`。
 
 `GET /api/nodes` 的顶层 `retrySchema` 提供重试参数的默认值和范围。保存画布时把 `retry` 放在步骤的 `config` 同级。循环节点使用 `config.onError`，取值 `fail`、`skip` 或 `collect`。无效策略返回 400。已处理的 `step/failed` 带 `handled`，运行仍可能完成。详见[单项失败处理](runtime.md#单项失败处理)。
 
@@ -71,6 +76,7 @@
 | POST | `/api/plugins/enabled` | body `{ name, enabled: boolean }`，返回插件状态、`restartRequired` 和 `hotReloaded` |
 | POST | `/api/plugins/reload` | body `{ name }`，从已启用的外部目录或安装副本重新加载主机插件。忙时返回 409，预检失败返回 400 |
 | POST | `/api/plugins/remove` | body `{ name }`，删除安装副本或移除外部引用，返回 `restartRequired` |
+| POST | `/api/plugins/preview/local`、`/api/plugins/preview/git` | 与对应安装接口使用相同来源参数。返回 `{ plugin, currentVersion?, registrations, fingerprint }`，不执行或发布插件。页面批准后将 `fingerprint` 加入安装请求，内容或本地状态变化返回 409 |
 | POST | `/api/plugins/install/local` | body `{ path }`（host 本机文件夹）或 `{ files: [{ path, contentBase64 }] }`（浏览器选择的文件夹）。复制到 `<dataDir>/plugins/<name>`。返回 `restartRequired` / `hotReloaded` |
 | POST | `/api/plugins/install/git` | body `{ url, ref? }`。`git clone --depth 1` 后校验并复制到 `<dataDir>/plugins/<name>`。返回 `restartRequired` / `hotReloaded` |
 
@@ -80,11 +86,21 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| GET | `/api/marketplace/updates` | 返回 `{ count, repositories, plugins, checking, failed }`。`count` 是去重后的更新数量，`repositories` 以仓库 ID 为键返回各仓库非零数量，`checking` 表示检测中，`failed` 列出读取失败的仓库 ID。仅读取已取得的索引和本地版本 |
+| POST | `/api/marketplace/updates/refresh` | 异步重新检测全部市场，返回 `{ ok: true }`。检测中重复请求会复用当前检测 |
 | GET | `/api/marketplace/repositories` | 返回 `{ repositories }`，只读取仓库配置 |
 | POST | `/api/marketplace/repositories` | 提交 `{ url, ref?, dir? }`，验证[市场索引](extensions.md#插件市场与仓库格式)后保存并返回该仓库的插件列表 |
 | DELETE | `/api/marketplace/repositories/:id` | 移除自定义仓库，保留已安装插件。默认仓库不可移除 |
-| GET | `/api/marketplace/repositories/:id/plugins` | 返回 `{ repository, revision, source, plugins }`。相对路径图片转为 data URL |
-| POST | `/api/marketplace/repositories/:id/install` | 提交 `{ name, revision }`。成功返回 `{ ok, plugin, installedDir, restartRequired, hotReloaded }`。仓库更新或同名冲突返回 409 |
+| GET | `/api/marketplace/repositories/:id/plugins` | 返回 `{ repository, revision, source, plugins }`。相对路径图片转为 data URL。高于本地安装副本版本的项带 `updateFrom`（本地版本） |
+| POST | `/api/marketplace/repositories/:id/preview` | 提交 `{ name, revision, updateFrom? }`，新装省略 `updateFrom`。返回与本地预览相同的字段 |
+| POST | `/api/marketplace/repositories/:id/update` | 提交 `{ name, revision, updateFrom, fingerprint }`。只接受版本更高的同名安装副本，返回格式同安装 |
+| POST | `/api/marketplace/repositories/:id/install` | 提交 `{ name, revision, fingerprint? }`。成功返回 `{ ok, plugin, installedDir, restartRequired, hotReloaded }`。仓库更新或同名冲突返回 409 |
+
+主机就绪后异步读取各仓库索引。客户端在连接或重连 `/flowx/client-events` 时读取更新数量，收到 `invalidate` 事件且 `key` 为 `marketplace` 时重新读取。检测过程中结果随各仓库完成而变化。
+
+更新列表 `plugins` 按插件名排序，同名取最高版本，版本相等时按仓库配置顺序选取。每项包含 `name`、`title?`、`description`、`updateFrom`、`version`、`repository`、`revision`、`source`。跨市场更新按仓库分组预览，在一次审批中展示所有成功的预览及其来源，再按原仓库和 revision 分组提交更新。
+
+市场预览和更新也接受批量请求 `{ revision, items: [...] }`，每个元素包含单项参数中除 `revision` 外的字段，名称不可重复。返回 `{ results: [...] }`，按请求顺序逐项返回结果或 `{ name, error: { code, message } }`。仓库版本不一致时整批拒绝。页面从预览中取得指纹，用户批准后才提交安装或更新。直接调用安装接口可省略指纹，此时调用方自行确认来源。
 
 列表的 `source` 表示取用的内容。`git` 表示索引和插件均来自仓库，`local-index` 表示随附索引与远端插件，`local` 表示源码中的本地示例。安装时须原样传回列表的 `revision`，由主机根据索引确定插件目录。
 

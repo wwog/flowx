@@ -57,7 +57,7 @@ flowchart TB
 | `server` | [flowx-server](../packages/server/src/index.ts) | HTTP 路由、静态文件、SSE、来源和访问检查 |
 | `/api/workflows`、`/api/runs` 等 | [flowx-api](../packages/api/src/index.ts) | 将请求转交给定义和运行服务，提供节点目录和运行事件 |
 | `clientModules`、`pluginDev`、`pluginInstaller` | [flowx-client-modules](../packages/client-modules/src/index.ts)、[flowx-plugins](../packages/plugin-manager/src/index.ts) | 发布前端模块，管理插件目录、安装与更新 |
-| `/api/marketplace/repositories` | [flowx-marketplace](../packages/marketplace/src/index.ts) | 管理市场仓库、读取索引并将选中的插件目录交给安装器 |
+| `/api/marketplace/repositories` | [flowx-marketplace](../packages/marketplace/src/index.ts) | 管理市场仓库、检测新版、预览并手动安装或更新插件 |
 | `apps`、`jira`、`tapd`、`tmm` | [flowx-apps](../packages/apps/src/index.ts) 和各 `flowx-app-*` | 分开管理应用授权与具体平台操作 |
 | `projects:jira`、`projects:tapd` | Jira 和 TAPD 连接插件复用[项目库](../packages/projects/src/index.ts) | 同步项目和事项，本地搜索，在线读取详情 |
 | `agents` | [flowx-agent](../packages/agent/src/index.ts) | 项目绑定、会话、审批和提供者注册。首方[适配器](../packages/agent-codex/src/index.ts)调用本机 Codex |
@@ -83,13 +83,19 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 ### 插件市场
 
-内置插件 `flowx-marketplace` 向浏览器提供 `pluginMarketplace` 视图，由 [ui-plugins](../plugins/ui-plugins/client.js) 放入插件侧栏。主机把自定义仓库的地址、分支或标签、市场目录写入 `flowx.db` 的 `marketplace_repositories` 表。默认市场指向 `wwog/flowx` 的 `main` 分支和 `examples/external-plugins` 子目录。启动主机无需连接仓库。
+内置插件 `flowx-marketplace` 向浏览器提供 `pluginMarketplace` 视图，由 [ui-plugins](../plugins/ui-plugins/client.js) 放入插件侧栏。主机把自定义仓库的地址、分支或标签、市场目录写入 `flowx.db` 的 `marketplace_repositories` 表。默认市场指向 `wwog/flowx` 的 `main` 分支和 `examples/external-plugins` 子目录。启动和恢复工作流无需等待市场响应。
 
 浏览时，[市场插件](../packages/marketplace/src/repository.ts) 在临时目录浅克隆仓库，按需读取 [index.jsonl](extensions.md#插件市场与仓库格式) 和缩略图。安装时按仓库 ID 和插件名重新查索引，校对浏览时的版本，再检出该目录。默认市场无远端索引时可使用随附索引。此时若远端缺少对应插件目录，或仓库不可达，源码版可展示完整的本地示例。页面标明来源，安装时不能切换来源。
 
-`flowx-plugins` 的 `pluginInstaller` 在同一个安装锁内拒绝同名覆盖，检查暂存副本的名称和版本，再执行已有的预检、发布与热加载流程。安装副本归插件管理器管理，移除市场仓库不影响已安装插件。
+收到 `flowx/host-ready` 后，[后台检测](../packages/marketplace/src/updates.ts)异步读取默认市场和所有已添加仓库的索引，最多同时读取三个仓库。检测不检出插件目录、不读取缩略图、不安装插件。每个成功的仓库独立提供结果，主机在内存中保留仓库 revision、来源类型和插件名、版本、标题、简介。手动刷新单个仓库成功或移除仓库后，丢弃该仓库仍在途的后台检测。全市场重新检测会复用正在进行的检测，失败仓库的旧结果会被清除。主机停止时取消未完成的检测。
 
-[市场中的外部插件](extensions.md#市场插件的节点和页面)各自注册页面、HTTP 路由和幂等查询节点。主机在[热加载接口](../packages/host/src/hot-contract.ts)提供节点注册表使用的 Zod 和 HTTP 错误类型。普通插件和热加载插件共用[主机存储接口](../packages/host/src/storage.ts)，按插件名分区保存 JSON。`flowx.db` 的 `plugin_storage` 表以插件名和键为联合主键，只有活动 Fiber 可以写入。插件预检使用进程内存库。
+主机按插件名比较市场和已安装副本的版本。打开、切换或刷新市场时重新读取对应仓库，仅当版本更高时返回 `updateFrom`。仓库索引和安装副本变化时，通过 `/flowx/client-events` 发送 `invalidate` 通知，页面从 `/api/marketplace/updates` 读取各仓库数量和全局可更新列表。主机为每个插件选取可用的最高版本，相同版本按仓库配置顺序选取。两个入口的角标使用同一列表的长度。连接恢复时重新同步。系统插件和外部目录不参与更新。移除市场仓库不影响已安装插件。
+
+市场、本机路径、文件夹上传和 Git 安装共用[安装审批窗](../plugins/ui-plugins/client.modules/approval.js)。主机在暂存副本上读取清单、静态提取入口中的注册信息，计算涵盖文件内容、路径、模式、本地版本和启用状态的指纹，随即清理暂存目录。预览不执行插件，也不在等待审批时持有安装锁。审批窗展示的注册项可能不完整，不能用于限制插件权限。
+
+批准后页面提交指纹。市场按原仓库和 revision 重新取文件，`flowx-plugins` 的 `pluginInstaller` 在安装锁内核对清单、指纹及本地状态。市场新装拒绝同名覆盖，更新要求仍是同一版本的安装副本且目标版本更高。「可更新」列表在所有市场检测完成后允许更新。页面按选中的仓库和 revision 分组预览，合并展示每个插件的来源和注册信息，一次审批后逐组提交预览成功的插件。审批期间的索引通知不会改变已经选定的来源。每组共用一个仓库快照，逐个执行预检、替换与热加载，逐项返回成功或失败。单个失败不撤销其他成功项。保留停用记录和按插件名分区的存储。
+
+[市场中的外部插件](extensions.md#市场插件的节点和页面)按需注册页面、设置、HTTP 路由和幂等查询节点。主机在[热加载接口](../packages/host/src/hot-contract.ts)提供节点注册表使用的 Zod 和 HTTP 错误类型。普通插件和热加载插件共用[主机存储接口](../packages/host/src/storage.ts)，按插件名分区保存 JSON。`flowx.db` 的 `plugin_storage` 表以插件名和键为联合主键，只有活动 Fiber 可以写入。插件预检使用进程内存库。
 
 RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保存本地关注列表。天气插件按经纬度合并并发请求，成功结果由页面和工作流共享 60 分钟。所选城市经页面存储接口写入主机，预报只在主机缓存，切换城市或重新打开页面不会延长有效期。
 
@@ -118,6 +124,9 @@ RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保
 ### 其他入口和执行边界
 
 - 手动运行、定时触发、[Webhook](../plugins/trigger-webhook/src/index.ts) 和子流程最终都调用 `workflows.start`。触发来源写入运行记录。关闭自动触发仍可手动运行、调用子流程或回答已有等待。
+- 手动运行可在 `run/created.target` 固定目标节点和执行范围。SDK 校验完整画布，`only` 直接执行指定步骤，`through` 从入口按实际分支执行到目标并返回其输出。进入无法到达目标的路径前停止，避免执行无关分支。两者沿用原图、固定版本和正常的调用日志，等待恢复及重试时仍遵守原范围。
+- 循环最后一轮若无法经完成出口再次到达目标，`through` 会在本轮内重新判断可达性，排除依赖下一轮的路径。
+- 单步运行可指定 `target.reuseRunId`。运行时读取同一工作流已结束的日志，SDK 对照来源版本核对入口、沿途步骤类型和实际使用的出口（含进入目标的最后一条边），使用已记录的输出还原目标执行前的变量，不调用上游插件。单步记录没有完整循环帧，不能沿回边推算下一轮。目标仍使用当前保存的配置。新运行把输入和上游快照写入自己的 `run/created`，重启恢复和重试不再读取来源运行。
 - 一个运行只有一个驱动器和一个执行游标，同一时刻最多有一个未结束的节点调用。分支可以汇合，也可以沿回边循环。同一运行不支持并行分支或通用 DAG 调度。不同运行可分别推进。
 - [子流程](../packages/workflow-call/src/index.ts)有独立运行记录。父步骤等待子流程结束，重放时按稳定 ID 重新关联。禁止直接或间接递归。定时器发现同一触发器还有未结束的运行时会跳过本次触发。
 - [SDK](../packages/sdk/src/index.ts) 校验图、解析变量、选择分支并维护循环。普通步骤经运行时校验和调用。`flow.loop` 和 `flow.foreach` 的轮次由解释器维护，循环体内的步骤照常记录。模板仅支持路径读取，复杂计算可交给脚本节点。
@@ -150,7 +159,13 @@ RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保
 
 ## 浏览器如何同步
 
+首页从启用的客户端模块快照中选取一个[开屏入口](extensions.md#开屏动画)，按插件名升序取第一个。选中时，HTML 预载同一 revision 的动画模块，随清单下发该插件页面分区的 `splash` 值。页面直接输出深色背景和独立于 `#flowx-root` 的不透明开屏层。工作台在背后正常布局，保持不可见和不可交互。没有开屏入口时直接按工作台主题显示。
+
+[客户端内核](../packages/client-kernel/src/kernel.js)同时开始播放和装配客户端插件。动画结束、跳过、出错或超过 7 秒后，仍需等普通插件挂载完成才会淡出开屏层并恢复交互。启动失败立即撤下开屏层并显示错误。安装、热更新和切换页面均不会重播。新窗口先隐藏，背景与开屏层一致，等待开屏内容或工作台首次绘制后显示。隐藏时若帧回调暂停，页面会在内容挂载 100 毫秒后请求显示。窗口创建 5 秒仍未收到请求时也会显示，以便查看启动异常。
+
 [客户端模块服务](../packages/client-modules/src/index.ts)返回 HTML、模块清单和共享库映射。浏览器按依赖加载视图插件，`ui-shell` 提供导航，`ui-workbench` 实现画布。工作流的编辑、执行和历史查询都经过主机接口。工作台用当前 revision 限定自动保存、删除、触发开关和手动运行。主机在异步准备保存前后各检查一次版本，冲突时返回 412，不写图也不停止运行。冲突草稿可经导入接口另存为新工作流。左侧列表的右键菜单使用目标行的工作流 ID，打开菜单时保留当前画布和选择。
+
+工作台按本次手动启动返回的 `runId` 跟踪进度，执行立即开始。前 2 秒在编辑画布更新状态、节点结果和 Bash 实时输出。到时重新读取运行详情，仍在执行才进入只读画布，人工应答可提前进入。实时视图显示至少 2 秒后才自动退出，结束状态和结果立即更新。切换工作流、主动打开历史或卸载工作台会清理对应的定时器。
 
 工作台、插件管理、插件市场和 Agent 通过 [共享弹窗模块](../packages/client-modules/src/modal.js) 展示确认、输入和手动复制界面。`ui-shell` 提供主题样式。弹窗挂在页面顶层，视图刷新时保留输入，发起操作的视图卸载时取消操作。工作台等待确认时仍可接收更新，删除前按原工作流重新定位列表项，编辑前检查草稿是否仍是同一份。Apps 的 [OAuth 授权](apps.md#连接方式和凭据存储) 弹窗提供前往服务商的链接和当前页授权选项。
 
@@ -159,8 +174,13 @@ RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保
 | 事件流 | 用途 |
 | --- | --- |
 | `/api/events` | 通知运行变化和节点目录变化。没有历史事件补发，重连后重新查询快照 |
-| `/flowx/client-events` | 推送模块清单、页面存储变动和工作台偏好，重连时重新发送清单和偏好 |
+| `/api/runs/:runId/terminal` | Bash 节点通过 `flowx/terminal-output` 报告输出。API 在内存中按运行、调用和尝试保留有限的末尾内容，向订阅该运行的卡片和右侧面板推送。画布放置节点时为终端预留空间。终端按命令行数分配可滚动的输出区域，增量更新文本，结束时保留该区域。调用结束释放缓冲，输出片段不进入 journal，历史从步骤结果读取 stdout 和 stderr |
+| `/flowx/client-events` | 推送模块清单、页面存储变动、工作台偏好及数据刷新通知，重连时重新发送清单和偏好 |
 | `/api/agent/events` | 更新 Agent 对话、工具活动和待确认请求 |
+
+运行详情按 Bash 的 `step/started` 记录生成 `run.terminalPrompts`。提示符使用当前主机的用户名、短主机名和步骤工作目录的末级名称，主目录显示为 `~`。相对目录和省略的目录以主机当前工作目录为基准。提示符仅用于展示，不进入 journal、节点输出或下游变量。在 POSIX 系统上，命令独占进程组。取消、超时或输出超限时，即使 Shell 已退出，主机仍向进程组发送终止信号，清理持有输出管道的后台任务。
+
+`ui-shell` 统一管理标题栏和导航交互。网页版和桌面版都禁止选中标题栏、导航标签和侧栏中的文字，输入框和可编辑区域保留选字能力。桌面版通过事件委托处理整条标题栏和窗口顶部 50px 空白区的拖动与双击最大化。按钮、链接、分隔条等控件优先处理自身交互。插件可按[桌面窗口约定](extensions.md#桌面窗口)标记自定义标题栏。
 
 窗口宽度不超过 760px 时，`ui-shell` 将导航移到底部居中，侧栏按钮放在 Flowx 旁，主题和设置放在右上角。鼠标悬停侧栏按钮或主内容区左边缘时，侧栏浮在主内容上方，保留当前焦点。点击按钮展开后，主内容和底部导航暂时禁止交互。切换页面或跨过宽度断点时收起侧栏。
 
@@ -176,7 +196,11 @@ RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保
 
 - **开发** 在仓库根目录执行 `pnpm dev` 或 `pnpm tauri dev`。如果 PATH 中已有 Tauri CLI，也可直接运行 `tauri dev`。开发版使用本机 Node 执行 `packages/host/src/cli.ts`，读取根目录配置和插件源码，无需预先构建 CLI 或另起 Web 服务。终端会显示访问地址、配置文件和数据目录。默认与 `pnpm flowx` 共用仓库的 `data/`。客户端插件文件变更会热更新，修改主机 TS 或插件清单后需重新运行命令。
 - **打包** `pnpm build:mac` 先运行 `pnpm build:cli`，再将完整分发目录打包进 `src-tauri/target/release/bundle/macos/Flowx.app`。本机构建使用临时签名，未公证。
-- **正式发布** [普通 CI](../.github/workflows/ci.yml) 只做检查和测试。推送数字版本标签后，[桌面发布流程](../.github/workflows/release.yml) 在同一台 Mac 上校验版本、运行测试并打包带有更新公钥的应用。RC 只写在发布标题和说明中，标签和更新清单沿用同一组数字版本号。发行版在启动主机前和运行期间每 6 小时检查一次更新。客户端通过 GitHub Release 正文和 `latest.json` 判断最低可用版本，记录到应用数据根目录的 `minimum-version` 文件。强制更新期间，工作台无法打开或操作。应用在安装前验证更新包签名与版本，重启时关闭原主机。更新操作仅由原生进程发起，工作台和插件没有安装权限。详见[发布和更新](release.md)。
+- **正式发布** [普通 CI](../.github/workflows/ci.yml) 只做检查和测试。推送数字版本标签后，[发布流程](../.github/workflows/release.yml) 在同一台 Mac 上校验版本，独立构建 CLI 的 `tar.gz` 并解压运行测试，再打包带有更新公钥的应用。两者随同一份 SHA-256 校验清单发布。RC 只写在发布标题和说明中，标签和更新清单沿用同一组数字版本号。
+
+配置更新源的桌面发行版额外绑定 [ui-update](../src-tauri/plugins/ui-update)，向 `ui-shell` 的 `desktop-actions` 插槽和「设置 → 更新」注册界面。客户端内核在主机推送模块清单时保留桌面插件。浏览器、独立 CLI 和开发版均不提供应用更新入口。
+
+工作台就绪后，[更新器](../src-tauri/src/update.rs)在后台检查一次，之后每 6 小时检查。自动和手动检查共用任务，每轮失败最多重试 3 次。窗口共享原生进程中的进度与已验证的更新包。页面只能请求检查、下载已公布的版本或重启，不能指定下载地址、签名或安装文件。原生进程依据 GitHub Release 正文、`latest.json` 和应用数据根目录的 `minimum-version` 判断强制更新，验证更新包签名和版本。普通更新等到用户重启或正常退出时安装，强制更新覆盖所有桌面工作台窗口，下载成功后自动安装并重启。详见[发布和更新](release.md)。
 
 桌面端锁定应用数据目录后，以 `--managed` 启动或复用主机。正式版与独立 CLI 默认共用 `~/Library/Application Support/Flowx-App/data/`。新启动的托管主机仅监听 `127.0.0.1`，优先复用上次的端口。首次启动或端口已占用时由系统分配端口。应用等待子进程发出 `FLOWX_READY`，所有窗口共用该地址和同一份工作台。最先启动的入口负责主机生命周期。关闭复用该主机的窗口不会停止原主机。客户端可通过[窗口服务](extensions.md#桌面窗口)打开指定页面和调整窗口。
 

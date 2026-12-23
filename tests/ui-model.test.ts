@@ -7,6 +7,8 @@ import { createNode, insertNode } from '../plugins/ui-workbench/client.modules/m
 // @ts-expect-error -- plain browser JS without declaration files
 import { configSummary } from '../plugins/ui-workbench/client.modules/model/graph.js'
 // @ts-expect-error -- plain browser JS without declaration files
+import { defaultPosition, insertionPosition } from '../plugins/ui-workbench/client.modules/canvas/layout.js'
+// @ts-expect-error -- plain browser JS without declaration files
 import { messageField } from '../plugins/ui-workbench/client.modules/model/values.js'
 // @ts-expect-error -- plain browser JS without declaration files
 import { historyNodeInfo } from '../plugins/ui-workbench/client.modules/model/history.js'
@@ -14,6 +16,23 @@ import { historyNodeInfo } from '../plugins/ui-workbench/client.modules/model/hi
 import { normalizeHistorySteps } from '../plugins/ui-workbench/client.modules/model/trace.js'
 // @ts-expect-error -- plain browser JS without declaration files
 import { historyStateLabel } from '../plugins/ui-workbench/client.modules/shared/format.js'
+
+test('Bash previews preserve multiline commands and placement leaves room for terminal output', () => {
+  const command = 'for file in ./reports/*.json; do\n  echo "processing $file"\ndone'
+  assert.equal(configSummary({ type: 'bash', config: { command } }), '$ ' + command)
+
+  const existing = { id: 'first', type: 'bash', position: { x: 360, y: 0 } }
+  const card = { dataset: { nodeId: existing.id }, offsetWidth: 343, offsetHeight: 228 }
+  const app = {
+    state: { draft: { nodes: [existing] } },
+    rootEl: { querySelector: (selector: string) => selector === '[data-world]' ? { querySelectorAll: () => [card] } : null },
+  }
+  assert.deepEqual(defaultPosition(app, 'bash', { x: 0, y: 114 }), { x: 0, y: 355 })
+  assert.deepEqual(defaultPosition(app, 'bash', { x: 360, y: 384 }), { x: 360, y: 625 })
+  const expandedPort = { x: 703, y: 157.5 }
+  assert.deepEqual(insertionPosition(app, 'bash', 'first', null, expandedPort), { x: 799, y: 0 })
+  assert.deepEqual(defaultPosition(app, 'flow.if', { x: 0, y: 85 }), { x: 0, y: 0 })
+})
 
 test('Weixin send requires only the selected content and receive summarizes its filters', () => {
   const node = { type: 'weixin.send', config: { text: '日报', messageType: 'text' } }

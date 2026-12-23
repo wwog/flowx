@@ -116,7 +116,35 @@ test('navigation moves one highlight, skips stale page updates and respects redu
   main.click()
 })
 
-test('desktop drags only unhandled primary presses in the first 50px of the window', async t => {
+test('web navigation suppresses selection while editors and page content remain selectable', async t => {
+  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
+  const kernel = await boot({
+    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
+  })
+  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restore() })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  find('.fx-page-sidebar').innerHTML = '<input type="search"><div contenteditable>项目</div>'
+  find('.fx-shell-main').innerHTML = `
+    <header class="fx-topbar"><input><div data-run-slot>日志</div></header>
+    <header class="fx-titlebar"><textarea></textarea></header>
+    <header><h1>页面</h1></header><div class="fx-settings-inner"><h1>设置</h1></div>
+    <article><header>代码</header><p>正文</p></article>`
+  const selection = (selector: string) => window.getComputedStyle(find(selector)).userSelect
+  for (const selector of ['.fx-shell-nav', '.fx-brand-row', '.fx-nav-list', '.fx-topbar', '.fx-titlebar',
+    'header:has(h1)', '.fx-settings-inner > h1']) {
+    assert.equal(selection(selector), 'none', selector)
+  }
+  for (const selector of ['input[type=search]', '[contenteditable]', '.fx-topbar input', 'textarea', '[data-run-slot]']) {
+    assert.equal(selection(selector), 'text', selector)
+  }
+  assert.notEqual(selection('article header'), 'none')
+  assert.notEqual(selection('article p'), 'none')
+  assert.equal(find('.fx-topbar').dispatchEvent(new window.MouseEvent('mousedown', {
+    bubbles: true, cancelable: true, clientY: 22,
+  })), true)
+})
+
+test('desktop drags on full title bars and unhandled presses in the first 50px', async t => {
   const restore = installDom('<!doctype html><div id="flowx-root"></div>')
   const calls: string[] = []
   Object.assign(window, { __FLOWX_DESKTOP__: {
@@ -149,6 +177,19 @@ test('desktop drags only unhandled primary presses in the first 50px of the wind
   main.addEventListener('mousedown', e => e.preventDefault(), { once: true })
   press(main, 20)
   assert.deepEqual(calls, ['drag', 'maximize'])
+  main.innerHTML = `<header class="fx-topbar"><input><button><span></span></button>
+    <div data-no-drag>日志</div><div contenteditable>名称</div></header>
+    <section><header><div><h1>标题</h1></div></header></section>
+    <div class="fx-settings-inner"><h1>设置</h1></div><article><header>正文</header></article>`
+  const find = (selector: string) => main.querySelector<HTMLElement>(selector)!
+  assert.equal(press(find('.fx-topbar'), 57), false)
+  assert.equal(press(find('section h1'), 90, { detail: 2 }), false)
+  assert.equal(press(find('.fx-settings-inner h1'), 82), false)
+  assert.equal(press(find('article header'), 120), true)
+  for (const node of main.querySelectorAll('.fx-topbar *')) assert.equal(press(node, 56), true)
+  find('section').dataset.noDrag = ''
+  assert.equal(press(find('section h1'), 30), true)
+  assert.deepEqual(calls, ['drag', 'maximize', 'drag', 'maximize', 'drag'])
 })
 
 test('desktop navigation fits 5½ tabs by default and keeps at least five when resized', async t => {
@@ -317,6 +358,7 @@ test('compact sidebar previews on hover and stays open after a click', async t =
   const main = find('.fx-shell-main')
   const nav = find('.fx-nav-list')
   const sidebar = find('.fx-page-sidebar')
+  assert.equal(window.getComputedStyle(nav).userSelect, 'none')
   const pointer = (node: HTMLElement, type: string, init: PointerEventInit = {}) =>
     node.dispatchEvent(new window.PointerEvent(type, { pointerType: 'mouse', ...init }))
   const expanded = () => toggle.getAttribute('aria-expanded') === 'true'
@@ -511,7 +553,11 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
         installedDir: '/tmp/flowx-data/plugins',
       })
     }
+    if (url === '/api/plugins/preview/local') return jsonResponse({
+      plugin: installedPlugin, registrations: { services: ['demoService'] }, fingerprint: 'local-digest',
+    })
     if (url === '/api/plugins/install/local' && init?.method === 'POST') {
+      assert.equal(JSON.parse(init.body).fingerprint, 'local-digest')
       installed = true
       return jsonResponse({
         ok: true,
@@ -661,6 +707,15 @@ export function apply(ctx) {
   pathInput.value = '/tmp/demo-installed'
   pathInput.dispatchEvent(new (window as any).Event('input', { bubbles: true }))
   ;(page.querySelector('[data-action="install-local-path"]') as HTMLElement).click()
+  await waitFor(() => find('dialog.fx-modal'), 'local install approval')
+  assert.match(find('dialog.fx-modal').textContent, /demo-installed.*demoService/)
+  find('dialog.fx-modal button').click()
+  await waitFor(() => !find('[data-action="install-local-path"]').hasAttribute('disabled'), 'cancel local install')
+  assert.ok(!requests.includes('POST /api/plugins/install/local'))
+  assert.equal((find('[data-plugin-path]') as HTMLInputElement).value, '/tmp/demo-installed')
+  find('[data-action="install-local-path"]').click()
+  await waitFor(() => find('dialog.fx-modal .fx-btn-primary'), 'approve local install')
+  find('dialog.fx-modal .fx-btn-primary').click()
   await waitFor(
     () => document.querySelectorAll('.fx-plugin-row').length === 2,
     'installed plugin row',
@@ -738,6 +793,9 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
         installedDir: '/tmp/flowx-data/plugins',
       })
     }
+    if (url === '/api/plugins/preview/local') return jsonResponse({
+      plugin: plugin(), currentVersion: '0.1.0', registrations: {}, fingerprint: 'hot-digest',
+    })
     if (url === '/api/plugins/install/local' && init?.method === 'POST') {
       active = true
       return jsonResponse({
@@ -788,6 +846,9 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
   pathInput.value = '/tmp/demo-hot'
   pathInput.dispatchEvent(new (window as any).Event('input', { bubbles: true }))
   ;(page.querySelector('[data-action="install-local-path"]') as HTMLElement).click()
+  await waitFor(() => find('dialog.fx-modal'), 'approve replacement')
+  assert.match(find('dialog.fx-modal').textContent, /替换同名安装副本/)
+  find('dialog.fx-modal .fx-btn-primary').click()
   await waitFor(
     () => document.querySelector('.fx-plugin-notice')?.textContent?.includes('已热加载'),
     'hot install notice',
@@ -818,7 +879,9 @@ test('the marketplace switches Git sources, filters listings and opens installed
   let added = false
   let installed = false
   let calls = 0
+  let updates = 0
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/marketplace/updates') return Response.json({ count: 0, repositories: {} })
     if (url === '/api/plugins') return jsonResponse({ plugins: installed ? [plugin] : [] })
     if (url === '/api/nodes') return jsonResponse({ nodes: [] })
     calls++
@@ -833,9 +896,27 @@ test('the marketplace switches Git sources, filters listings and opens installed
       return jsonResponse(remote)
     }
     if (url === base + '/custom/plugins') return jsonResponse(remote)
+    if (url === base + '/custom/preview') {
+      const data = JSON.parse(String(init.body))
+      assert.equal(data.revision, remote.revision)
+      return jsonResponse({ results: data.items.map(({ name, updateFrom }: any) => ({
+        plugin: { ...plugin, name, version: updateFrom ? '3' : '2' }, currentVersion: updateFrom,
+        registrations: { pages: ['demo-page'], nodes: ['demo.query'] }, fingerprint: 'digest-' + name,
+      })) })
+    }
+    if (url === base + '/custom/update') {
+      const data = JSON.parse(String(init.body))
+      updates++
+      plugin.version = '3'
+      assert.deepEqual(data.items, [item.name, 'extra'].map(name => ({ name, updateFrom: '2', fingerprint: 'digest-' + name })))
+      return jsonResponse({ results: [
+        { ok: true, plugin: { ...plugin, version: '3' }, restartRequired: false },
+        { name: 'extra', error: { message: '插件忙' } },
+      ] })
+    }
     if (url === base + '/custom/install') {
       assert.equal(init.method, 'POST')
-      assert.deepEqual(JSON.parse(String(init.body)), { name: item.name, revision: remote.revision })
+      assert.deepEqual(JSON.parse(String(init.body)), { name: item.name, revision: remote.revision, fingerprint: 'digest-' + item.name })
       installed = true
       return jsonResponse({ plugin, hotReloaded: true, restartRequired: false })
     }
@@ -879,11 +960,46 @@ test('the marketplace switches Git sources, filters listings and opens installed
   search.value = '查询'
   search.dispatchEvent(new window.Event('input'))
   result().click()
+  await waitFor(() => button('dialog.fx-modal'), 'market approval')
+  assert.match(button('dialog.fx-modal').textContent, /market.git.*demo.query.*demo-page/)
+  assert.equal(installed, false)
+  button('dialog.fx-modal button').click()
+  await waitFor(() => !result().disabled, 'cancel market install')
+  assert.equal(installed, false)
+  result().click()
+  await waitFor(() => button('dialog.fx-modal'), 'confirm market approval')
+  button('dialog.fx-modal .fx-btn-primary').click()
   await waitFor(() => document.querySelector('.fx-plugin-details'), 'installed market plugin')
   assert.ok(installed)
   assert.match(document.querySelector('.fx-plugin-notice')!.textContent!, /已热加载/)
   market().click()
   await waitFor(() => result()?.textContent === '已安装 · 查看', 'remembered market')
+  assert.ok(button('[data-action="update-all"]').hidden)
+  const newer = { ...item, version: '3', updateFrom: '2' }
+  remote.plugins = [newer, { ...newer, name: 'extra' }]
+  market().click()
+  await waitFor(() => result()?.textContent === '更新', 'newer versions')
+  assert.match(button('.fx-market-new').textContent, /可更新.*v2 → v3/)
+  result().click()
+  await waitFor(() => button('dialog.fx-modal'), 'single update preview')
+  assert.equal(document.querySelectorAll('.fx-plugin-review article').length, 1)
+  button('dialog.fx-modal button').click()
+  await waitFor(() => !result().disabled, 'cancel update')
+  assert.equal(updates, 0)
+  button('[data-action="update-all"]').click()
+  await waitFor(() => button('dialog.fx-modal'), 'batch approval')
+  assert.equal(document.querySelectorAll('.fx-plugin-review article').length, 2)
+  assert.equal(updates, 0)
+  button('dialog.fx-modal .fx-btn-primary').click()
+  await waitFor(() => result()?.textContent === '已安装 · 查看', 'updated item')
+  assert.equal(updates, 1)
+  assert.match(button('.fx-market [role="status"]').textContent, /已更新 1 个插件.*extra：插件忙/)
+  assert.match(button('[data-action="update-all"]').textContent, /（1）/)
+  result().click()
+  await waitFor(() => button('.fx-plugin-details'), 'updated plugin details')
+  assert.match(button('.fx-plugin-meta').textContent, /v3/)
+  market().click()
+  await waitFor(() => result(), 'reopened market')
   button('.fx-market .fx-btn-danger').click()
   assert.ok(document.querySelector('dialog.fx-modal')!.textContent.includes(custom.url))
   button('dialog.fx-modal button').click()
@@ -895,4 +1011,148 @@ test('the marketplace switches Git sources, filters listings and opens installed
   assert.equal(added, false)
   assert.equal(input('市场仓库').value, 'flowx')
   assert.ok(document.querySelector('[data-plugin-name="demo-market"]'))
+})
+
+test('market update counts appear before visiting plugins, survive nav changes and clear across both entries', async t => {
+  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
+  const calls: string[] = []
+  let count = 2
+  let events!: EventTarget
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'EventSource')
+  class TestEvents extends EventTarget {
+    constructor() { super(); events = this }
+  }
+  Object.defineProperty(globalThis, 'EventSource', { value: TestEvents, configurable: true })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'EventSource', previous)
+    else delete (globalThis as any).EventSource
+    for (const record of (window as any).__FLOWX_CLIENT__?.plugins.values() ?? []) record.context.dispose()
+    restore()
+  })
+  const repo = { id: 'custom', url: 'file:///repo' }
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push((init.method || 'GET') + ' ' + url)
+    if (url === '/api/marketplace/updates') return Response.json({ count, repositories: count ? { custom: count } : {} })
+    if (url === '/api/plugins') return jsonResponse({ plugins: [] })
+    if (url === '/api/marketplace/repositories') return jsonResponse({ repositories: [{ id: 'flowx', url: 'default' }, repo] })
+    if (url === '/api/marketplace/repositories/custom/plugins') return jsonResponse({
+      repository: repo, revision: '123', plugins: [], source: 'git',
+    })
+    throw new Error(url)
+  })
+  const kernel = await boot({
+    events: '/flowx/client-events',
+    plugins: ['flowx-marketplace', 'ui-plugins', 'ui-shell'].map(name => ({
+      name, url: pathToFileURL(join(process.cwd(), 'plugins', name, 'client.js')).href + '?market-badges',
+    })),
+  })
+  const nav = () => document.querySelector<HTMLElement>('[data-nav="plugins"]')!
+  const market = () => document.querySelector<HTMLElement>('[data-action="show-marketplace"]')!
+  const badge = (node: HTMLElement) => node.querySelector('.fx-plugin-update-count')?.textContent
+  await waitFor(() => badge(nav()) === '2', 'startup badge')
+  assert.deepEqual(calls, ['GET /api/marketplace/updates'])
+  kernel.manifest.preferences = { navOrder: ['plugins', 'main'] }
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'navOrder' })
+  assert.equal(badge(nav()), '2')
+  nav().click()
+  await waitFor(() => !market().hasAttribute('disabled'), 'plugin view')
+  assert.equal(badge(market()), '2')
+  market().click()
+  const source = () => document.querySelector<HTMLSelectElement>('[aria-label="市场仓库"]')!
+  await waitFor(() => source().value === 'custom', 'select market containing updates')
+  assert.match(source().selectedOptions[0].textContent, /2 个可更新/)
+  count = 1
+  events.dispatchEvent(new MessageEvent('invalidate', { data: JSON.stringify({ key: 'marketplace' }) }))
+  await waitFor(() => badge(market()) === '1' && badge(nav()) === '1', 'partial update')
+  assert.match(source().selectedOptions[0].textContent, /1 个可更新/)
+  count = 0
+  events.dispatchEvent(new MessageEvent('hello', { data: '{}' }))
+  await waitFor(() => !badge(nav()) && !badge(market()), 'reconnected after final update')
+  assert.equal(source().selectedOptions[0].textContent, repo.url)
+  assert.ok(calls.every(call => call.startsWith('GET ')))
+})
+
+test('combined updates group by pinned market, require one approval and keep failed items visible', async t => {
+  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
+  t.after(() => {
+    for (const record of (window as any).__FLOWX_CLIENT__?.plugins.values() ?? []) record.context.dispose()
+    restore()
+  })
+  const repos = ['one', 'two'].map(id => ({ id, url: 'https://example.org/' + id + '.git', ref: 'main' }))
+  const local = ['alpha', 'beta', 'gamma'].map(name => ({
+    name, version: '1', source: 'installed', allowed: true, enabled: true, dir: '/plugins/' + name,
+  }))
+  const candidates = local.map(({ name }, i) => ({
+    name, version: '2', updateFrom: '1', source: 'git', revision: 'rev-' + repos[i % 2].id, repository: repos[i % 2],
+  }))
+  const calls: string[] = []
+  const base = '/api/marketplace/repositories'
+  let checking = true
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/plugins') return jsonResponse({ plugins: local })
+    if (url === base) return jsonResponse({ repositories: repos })
+    if (url === base + '/one/plugins') return jsonResponse({
+      repository: repos[0], revision: 'rev-one', plugins: [], source: 'git',
+    })
+    if (url === '/api/marketplace/updates/refresh') {
+      checking = false
+      return jsonResponse({ ok: true })
+    }
+    if (url === '/api/marketplace/updates') {
+      const plugins = candidates.filter((_, i) => local[i].version === '1')
+      return Response.json({ count: plugins.length, plugins, repositories: { one: 2, two: 1 }, checking, failed: [] })
+    }
+    const [, id, action] = url.match(/\/(one|two)\/(preview|update)$/)!
+    calls.push(id + '/' + action)
+    const { items, revision } = JSON.parse(String(init.body))
+    assert.equal(revision, 'rev-' + id)
+    const names = id === 'one' ? ['alpha', 'gamma'] : ['beta']
+    assert.deepEqual(items, names.map(name => action === 'preview'
+      ? { name, updateFrom: '1' } : { name, updateFrom: '1', fingerprint: name + '-digest' }))
+    if (action === 'preview') return jsonResponse({ results: names.map(name => ({
+      plugin: { name, version: '2', dir: '/plugins/' + name, enabled: true }, currentVersion: '1',
+      registrations: { nodes: [name + '.query'] }, fingerprint: name + '-digest',
+    })) })
+    if (id === 'one') return Response.json({ error: { message: '仓库已更新' } }, { status: 409 })
+    local[1].version = '2'
+    return jsonResponse({ results: [{ ok: true, plugin: local[1], restartRequired: true }] })
+  })
+  await boot({
+    events: '',
+    plugins: ['flowx-marketplace', 'ui-plugins', 'ui-shell'].map(name => ({
+      name, url: pathToFileURL(join(process.cwd(), 'plugins', name, 'client.js')).href + '?combined-updates',
+    })),
+  })
+  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
+  const all = () => button('[data-action="update-all"]')
+  button('[data-nav="plugins"]').click()
+  await waitFor(() => !button('[data-action="show-marketplace"]').disabled, 'market ready')
+  button('[data-action="show-marketplace"]').click()
+  button('[data-action="show-updates"]').click()
+  await waitFor(() => document.querySelectorAll('.fx-market-item').length === 3, 'highest version per plugin')
+  assert.equal(all().disabled, true)
+  checking = false
+  ;(window as any).__FLOWX_CLIENT__.emit('invalidate', 'marketplace')
+  await waitFor(() => !all().disabled, 'all indexes available')
+  assert.match(button('.fx-market-item').textContent, /v1 → v2.*one.git/)
+  button('[data-action="check-updates"]').click()
+  await waitFor(() => !all().disabled, 'rechecked all markets')
+  all().click()
+  await waitFor(() => button('dialog.fx-modal'), 'one approval for both repositories')
+  assert.deepEqual(calls, ['one/preview', 'two/preview'])
+  const cards = [...document.querySelectorAll('.fx-plugin-review article')].map(card => card.textContent)
+  assert.equal(cards.length, 3)
+  assert.match(cards[0], /alpha.*v1 → v2.*one.git.*alpha.query/)
+  assert.match(cards[2], /beta.*two.git.*beta.query/)
+  button('dialog.fx-modal button').click()
+  await waitFor(() => !all().disabled, 'cancel combined update')
+  assert.equal(calls.length, 2)
+  all().click()
+  await waitFor(() => button('dialog.fx-modal'), 'review combined update again')
+  button('dialog.fx-modal .fx-btn-primary').click()
+  await waitFor(() => !all().disabled && all().textContent.includes('（2）'), 'partial update')
+  assert.deepEqual(calls.slice(2), ['one/preview', 'two/preview', 'one/update', 'two/update'])
+  assert.match(button('.fx-market [role="status"]').textContent, /已更新 1.*重启.*beta.*alpha、gamma：仓库已更新/)
+  assert.equal(document.querySelectorAll('.fx-market-item').length, 2)
+  assert.equal(button('[data-nav="plugins"] .fx-plugin-update-count').textContent, '2')
 })

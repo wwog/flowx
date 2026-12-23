@@ -1,15 +1,72 @@
-import { activeRun, isLiveRun, RECENT_RUNS } from '../model/history.js'
+import { activeRun, clearPendingRun, isLiveRun, LIVE_VIEW_DELAY_MS, RECENT_RUNS } from '../model/history.js'
 import { applyWorkflow, viewWorkflow } from '../model/workflow.js'
-import { openHistory, refreshHistoryDetail } from './history.js'
-import { renderTriggerSwitch, updateActiveRun } from '../views/topbar.js'
+import { openHistory, refreshHistoryDetail, showRunResult } from './history.js'
+import { renderTriggerSwitch, updateActiveRun, updateRunControls } from '../views/topbar.js'
 import { renderWorkflowTree, updateWorkflowStatuses } from '../views/workflow-tree.js'
 import { apiRequest } from '../api.js'
 import { renderEditor, replaceRunPanel } from '../views/editor.js'
 import { refreshEditorNodeContext } from '../views/run-context.js'
+import { syncTerminals } from '../views/terminal.js'
+import { drawEdges } from '../canvas/edges.js'
 
 function runChanged(run, previous) {
   return run?.runId !== previous?.runId || run?.status !== previous?.status ||
     run?.updatedAt !== previous?.updatedAt || run?.callCount !== previous?.callCount
+}
+
+export function trackManualRun(app, runId) {
+  const { state } = app
+  const pending = state.pendingRun = { runId, timer: null }
+  pending.timer = window.setTimeout(() => {
+    if (state.pendingRun !== pending || !app.rootEl) return
+    pending.timer = null
+    // Recheck the host, even when there have been no progress events.
+    void refreshRuns(app, { silent: true })
+  }, LIVE_VIEW_DELAY_MS)
+  void refreshRuns(app, { silent: true })
+}
+
+function canShowLiveView(app) {
+  return !app.state.busy && !app.dragState && !app.connectState && !document.querySelector('.fx-modal[open]') &&
+    !app.rootEl.querySelector('dialog[open], input:focus, textarea:focus, .fx-dropdown:focus, [data-sidebar] .invalid')
+}
+
+function refreshEditorResults(app, options, runListChanged) {
+  const { state } = app
+  const run = state.latestRun
+  const signature = run
+    ? `${run.runId}:${run.status}:${run.updatedAt || ''}:${state.latestEvents.length}`
+    : 'none'
+  const changed = signature !== state.lastRunPanelSignature
+  if (!options.silent || (options.preservePanel !== false && (runListChanged || changed))) replaceRunPanel(app)
+  state.lastRunPanelSignature = signature
+  if (!state.history.open && (changed || options.forceDetail)) {
+    refreshEditorNodeContext(app)
+    if (syncTerminals(app)) drawEdges(app)
+  }
+}
+
+async function refreshManualRun(app, pending, options, runListChanged) {
+  const { state } = app
+  // A request already in flight when the timer fires can contain stale
+  // progress. Only switch on a detail fetched after the delay.
+  const ready = pending.timer === null
+  const detail = await apiRequest(`/runs/${encodeURIComponent(pending.runId)}`)
+  if (!app.rootEl || pending !== state.pendingRun) return
+  const { run } = detail
+  state.runs = [run, ...state.runs.filter(item => item.runId !== run.runId)]
+  state.latestRun = run
+  state.latestEvents = detail.events || []
+  state.latestEventsRunId = run.runId
+  if (!isLiveRun(run)) {
+    clearPendingRun(state)
+    updateRunControls(app)
+    showRunResult(app, run)
+  } else if ((ready || (run.wait && !run.wait.managed)) && canShowLiveView(app)) {
+    return openHistory(app, run.runId, { live: true, detail })
+  }
+  updateActiveRun(app)
+  refreshEditorResults(app, options, runListChanged)
 }
 
 // The workbench stays mounted while Agent or another tab creates workflows.
@@ -43,6 +100,7 @@ export async function refreshRuns(app, options = {}) {
     return
   }
   const workflowId = state.selectedWorkflowId
+  const pending = state.pendingRun
   const enabledBeforeRefresh = state.workflow?.triggersEnabled
   app.refreshRunsInFlight = true
   try {
@@ -69,6 +127,7 @@ export async function refreshRuns(app, options = {}) {
       await discoverWorkflows(app, body.overview)
       if (!app.rootEl || state.selectedWorkflowId !== workflowId) return
     }
+    if (pending !== state.pendingRun) return
     const runs = body.runs || []
     const recent = new Set(runs.map((run) => run.runId))
     for (const run of body.activeRuns || []) {
@@ -77,6 +136,10 @@ export async function refreshRuns(app, options = {}) {
     const runListChanged = runs.length !== state.runs.length ||
       runs.some((run, index) => runChanged(run, state.runs[index]))
     state.runs = runs
+    if (pending) {
+      await refreshManualRun(app, pending, options, runListChanged)
+      return
+    }
     const latest = runs[0] || null
     const latestChanged = runChanged(latest, state.latestRun)
     if (latestChanged) state.latestRun = latest
@@ -86,8 +149,7 @@ export async function refreshRuns(app, options = {}) {
     let viewedDetail
     if (!hist.open) {
       const active = activeRun(runs.filter((run) => !state.dismissedRunIds.has(run.runId)))
-      if (active && !state.busy && !app.dragState && !app.connectState && !document.querySelector('.fx-modal[open]') &&
-          !app.rootEl.querySelector('dialog[open], input:focus, textarea:focus, .fx-dropdown:focus, [data-sidebar] .invalid')) {
+      if (active && canShowLiveView(app)) {
         viewedDetail = await openHistory(app, active.runId, { live: true })
       } else if (runListChanged) {
         updateActiveRun(app)
@@ -114,7 +176,7 @@ export async function refreshRuns(app, options = {}) {
     if (latest) {
       if (latestChanged || state.latestEventsRunId !== latest.runId || options.forceDetail) {
         const detail = await apiRequest(`/runs/${encodeURIComponent(latest.runId)}`)
-        if (!app.rootEl || state.selectedWorkflowId !== workflowId) return
+        if (!app.rootEl || state.selectedWorkflowId !== workflowId || pending !== state.pendingRun) return
         state.latestRun = detail.run
         state.latestEvents = detail.events || []
         state.latestEventsRunId = latest.runId
@@ -123,14 +185,7 @@ export async function refreshRuns(app, options = {}) {
       state.latestEvents = []
       state.latestEventsRunId = null
     }
-    const signature = latest
-      ? `${latest.runId}:${latest.status}:${latest.updatedAt || ''}:${state.latestEvents.length}`
-      : 'none'
-    const contextChanged = signature !== state.lastRunPanelSignature || options.forceDetail
-    if (!options.silent) replaceRunPanel(app)
-    else if (options.preservePanel !== false && (runListChanged || signature !== state.lastRunPanelSignature)) replaceRunPanel(app)
-    state.lastRunPanelSignature = signature
-    if (!state.history.open && contextChanged) refreshEditorNodeContext(app)
+    refreshEditorResults(app, options, runListChanged)
   } catch {
     // A transient polling failure should not disturb editing; the next tick
     // or SSE event retries. Initial load errors are handled by loadAll(app).

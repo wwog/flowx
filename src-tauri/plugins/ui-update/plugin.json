@@ -1,0 +1,6 @@
+{
+  "name": "ui-update",
+  "version": "0.1.0",
+  "description": "桌面应用更新",
+  "client": "./client.js"
+}

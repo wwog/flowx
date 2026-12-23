@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { FlowxError } from '../packages/sdk/src/index.ts'
 import { apply as applyNodeBash } from '../packages/node-bash/src/index.ts'
@@ -89,6 +89,19 @@ test('bash node returns stdout/stderr/exitCode as data (non-zero does not throw)
   }).catch((error: unknown) => error)
   assert.ok(invalidCwd instanceof FlowxError)
   assert.equal(invalidCwd.code, 'BASH_SPAWN_FAILED')
+})
+
+test('bash timeout stops background jobs holding the output pipes after the shell exits', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const cwd = makeTempDir('bash-background-')
+  const harness = createCoreHarness(cwd)
+  t.after(() => harness.cleanup())
+  installOfficialNodes(harness)
+  await assert.rejects(runBash(harness.ctx.nodes.get('bash')!, {
+    command: '(sleep 1; touch finished) & exit 0', cwd, timeoutMs: 250,
+  }), { code: 'BASH_TIMEOUT', kind: 'uncertain' })
+  assert.equal(existsSync(join(cwd, 'finished')), false)
 })
 
 test('bash + flow.if + flow.loop execute a loop and take the matching branch', async (t) => {

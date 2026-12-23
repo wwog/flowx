@@ -20,7 +20,10 @@ import {
   copyRevision, discoverPlugins, pluginNamePattern, probePlugin, readPluginManifest, readPluginState,
   validatePluginDirectory, writePluginState, type HotPlugins,
 } from '@flowx/host'
+import { fingerprint, registrations } from './preview.ts'
+import { isNewer } from './version.ts'
 
+export { isNewer }
 const execFileAsync = promisify(execFile)
 const MAX_UPLOAD_FILES = 4000
 const MAX_UPLOAD_BYTES = 16 * 1024 * 1024
@@ -69,10 +72,24 @@ export interface InstallResult {
   hotReloaded: boolean
 }
 
+interface Preview {
+  plugin: PluginInfo
+  currentVersion?: string
+  registrations: Record<string, string[]>
+  fingerprint: string
+}
+
+interface Review {
+  preview?: boolean
+  fingerprint?: unknown
+}
+
 export interface PluginInstaller {
+  installedVersions(): Map<string, string>
   installDirectory(
     dir: string, expected: { name: string; version?: string }, signal: AbortSignal,
-  ): Promise<InstallResult>
+    review: Review & { updateFrom?: string },
+  ): Promise<InstallResult | Preview>
 }
 
 function errorMessage(error: unknown): string {
@@ -153,6 +170,14 @@ function locatePluginDirectory(root: string): string {
     'INVALID_PLUGIN',
     `folder "${root}" contains multiple plugins; select one plugin folder`,
   )
+}
+
+function copyRepositoryPlugin(source: string, destination: string): void {
+  try {
+    copyRevision(source, destination)
+  } catch (error) {
+    throw new HttpError(400, 'INVALID_PLUGIN', errorMessage(error))
+  }
 }
 
 function copyPluginDir(source: string, destination: string): void {
@@ -414,7 +439,9 @@ export class PluginManager {
     }
   }
 
-  private async finalizeStagedPlugin(stagingRoot: string, stagedDir: string, signal?: AbortSignal): Promise<InstallResult> {
+  private async finalizeStagedPlugin(
+    stagingRoot: string, stagedDir: string, signal?: AbortSignal, review: Review = {},
+  ): Promise<InstallResult | Preview> {
     signal?.throwIfAborted()
     const manifest = validateStagedPlugin(stagedDir)
     if (
@@ -439,10 +466,23 @@ export class PluginManager {
     }
     const conflict = this.installedManifests().find(other => other.name === info.name && other.dir !== target)
     if (conflict) throw new HttpError(409, 'PLUGIN_CONFLICT', '已在其他目录安装同名插件')
+    let currentVersion
     if (existsSync(target)) {
       const old = readPluginManifest(target)
+      currentVersion = old.version
       if (old.name !== info.name || (info.active && (!!old.entry !== !!manifest.entry || !!old.hotReload !== !!manifest.hotReload))) {
         throw new HttpError(409, 'PLUGIN_CONFLICT', '请先停用旧版本，再更换插件类型')
+      }
+    }
+    if (review.preview || review.fingerprint !== undefined) {
+      const digest = await fingerprint(stagedDir, currentVersion, info.enabled, signal)
+      signal?.throwIfAborted()
+      if (review.preview) return {
+        plugin: { ...info, dir: target, updatedAt: undefined }, currentVersion,
+        registrations: registrations(manifest), fingerprint: digest,
+      }
+      if (digest !== review.fingerprint) {
+        throw new HttpError(409, 'PLUGIN_CHANGED', '插件内容或本地状态已变化，请重新核对后再操作')
       }
     }
     const commit = () => this.replaceFiles(stagingRoot, stagedDir, target, manifest.name)
@@ -488,32 +528,38 @@ export class PluginManager {
     }
   }
 
-  async installDirectory(dir: string, expected: { name: string; version?: string }, signal: AbortSignal) {
-    if (this.list().plugins.some(plugin => plugin.name === expected.name)) {
+  async installDirectory(
+    dir: string, expected: { name: string; version?: string }, signal: AbortSignal,
+    review: Review & { updateFrom?: string },
+  ) {
+    const current = this.list().plugins.find(plugin => plugin.name === expected.name)
+    if (review.updateFrom !== undefined) {
+      if (current?.source !== 'installed' || current.version !== review.updateFrom ||
+          !isNewer(expected.version, current.version)) {
+        throw new HttpError(409, 'UPDATE_UNAVAILABLE', '本地版本已变化或没有可更新的安装副本，请刷新市场')
+      }
+      if (!review.preview && !review.fingerprint) throw new HttpError(400, 'BAD_REQUEST', '请先核对并批准更新')
+    } else if (current) {
       throw new HttpError(409, 'PLUGIN_CONFLICT', '已存在同名插件，请先在插件页查看或移除')
     }
     return this.withStaging(async (staging, staged) => {
-      try {
-        copyRevision(dir, staged)
-      } catch (error) {
-        throw new HttpError(400, 'INVALID_PLUGIN', errorMessage(error))
-      }
+      copyRepositoryPlugin(dir, staged)
       const manifest = validateStagedPlugin(staged)
       if (manifest.name !== expected.name || (expected.version !== undefined && manifest.version !== expected.version)) {
         throw new HttpError(400, 'PLUGIN_MISMATCH', 'plugin.json 中的名称或版本与市场索引不一致')
       }
-      return this.finalizeStagedPlugin(staging, staged, signal)
+      return this.finalizeStagedPlugin(staging, staged, signal, review)
     })
   }
 
-  async installLocal(body: unknown, signal?: AbortSignal): Promise<InstallResult> {
+  async installLocal(body: unknown, signal: AbortSignal, preview: boolean) {
     const data = objectBody(body)
     if (typeof data.path === 'string' && data.path.trim().length > 0) {
       const source = resolve(expandHome(data.path.trim()))
       const pluginDir = locatePluginDirectory(source)
       return this.withStaging(async (stagingRoot, stagedDir) => {
         copyPluginDir(pluginDir, stagedDir)
-        return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal)
+        return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal, { preview, fingerprint: data.fingerprint })
       })
     }
     if (Array.isArray(data.files)) {
@@ -528,13 +574,13 @@ export class PluginManager {
           mkdirSync(dirname(target), { recursive: true })
           writeFileSync(target, file.data)
         }
-        return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal)
+        return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal, { preview, fingerprint: data.fingerprint })
       })
     }
     throw new HttpError(400, 'BAD_REQUEST', 'provide a local folder path or a files array')
   }
 
-  async installGit(body: unknown, signal?: AbortSignal): Promise<InstallResult> {
+  async installGit(body: unknown, signal: AbortSignal, preview: boolean) {
     const data = objectBody(body)
     const url = validateGitUrl(data.url)
     const ref = typeof data.ref === 'string' && data.ref.trim().length > 0 ? data.ref.trim() : undefined
@@ -557,8 +603,8 @@ export class PluginManager {
         throw new HttpError(400, 'PLUGIN_GIT_CLONE_FAILED', detail || 'git clone failed')
       }
       const pluginDir = locatePluginDirectory(cloneDir)
-      copyPluginDir(pluginDir, stagedDir)
-      return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal)
+      copyRepositoryPlugin(pluginDir, stagedDir)
+      return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal, { preview, fingerprint: data.fingerprint })
     })
   }
 
@@ -675,9 +721,16 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   const lifetime = new AbortController()
   ctx.effect(() => () => lifetime.abort())
   const operation = (signal: AbortSignal) => AbortSignal.any([signal, lifetime.signal])
+  const activate = (result: Preview | InstallResult) => {
+    if ('fingerprint' in result) return result
+    const installed = hotActivate(result)
+    ctx.emit('flowx/plugins-changed')
+    return installed
+  }
   ctx.provide('pluginInstaller', {
-    installDirectory: (dir, expected, signal) => manager.exclusive(async () =>
-      hotActivate(await manager.installDirectory(dir, expected, operation(signal)))),
+    installedVersions: () => new Map(manager.list().plugins.filter(p => p.source === 'installed').map(p => [p.name, p.version])),
+    installDirectory: (dir, expected, signal, review) => manager.exclusive(async () =>
+      activate(await manager.installDirectory(dir, expected, operation(signal), review))),
   } satisfies PluginInstaller)
   ctx.provide('pluginDev', {
     list: () => manager.developmentCatalog(),
@@ -686,6 +739,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       const result = await manager.develop(action, name, node, input, operation(signal), approve)
       if (!('installedDir' in result)) return result
       const activated = hotActivate(result)
+      ctx.emit('flowx/plugins-changed')
       return { ok: true, plugin: name, active: activated.plugin.active, restartRequired: activated.restartRequired }
     },
   })
@@ -703,10 +757,15 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   ctx.server.route('POST', '/api/plugins/remove', request => manager.exclusive(async () => {
     const plugin = await manager.remove(request.body, operation(request.signal))
     const unloaded = unloadClient(plugin)
+    ctx.emit('flowx/plugins-changed')
     return { ok: true, restartRequired: plugin.active && (plugin.hasHostEntry || !unloaded) }
   }))
   ctx.server.route('POST', '/api/plugins/reload', request =>
-    manager.exclusive(() => manager.reload(request.body, operation(request.signal))))
+    manager.exclusive(async () => {
+      const result = await manager.reload(request.body, operation(request.signal))
+      ctx.emit('flowx/plugins-changed')
+      return result
+    }))
   ctx.server.route('GET', '/api/plugins', () => {
     const catalog = manager.list()
     const services = ctx.kernel.pluginServices()
@@ -719,10 +778,12 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     })
     return { ...catalog, plugins }
   })
-  ctx.server.route('POST', '/api/plugins/install/local', request =>
-    manager.exclusive(async () => hotActivate(await manager.installLocal(request.body, operation(request.signal)))))
-  ctx.server.route('POST', '/api/plugins/install/git', request =>
-    manager.exclusive(async () => hotActivate(await manager.installGit(request.body, operation(request.signal)))))
+  for (const action of ['preview', 'install']) {
+    ctx.server.route('POST', '/api/plugins/' + action + '/local', request => manager.exclusive(async () =>
+      activate(await manager.installLocal(request.body, operation(request.signal), action === 'preview'))))
+    ctx.server.route('POST', '/api/plugins/' + action + '/git', request => manager.exclusive(async () =>
+      activate(await manager.installGit(request.body, operation(request.signal), action === 'preview'))))
+  }
 }
 
 export const inject = ['server']

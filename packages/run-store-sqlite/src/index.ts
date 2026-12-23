@@ -67,6 +67,7 @@ export class SqliteRunStore implements RunStore {
       SELECT first.run_id, first.ts AS created, last.ts AS updated, last.type,
         json_extract(first.data, '$.definitionId') AS workflow,
         json_extract(first.data, '$.revision') AS revision,
+        json_extract(first.data, '$.target') AS target,
         CASE WHEN json_type(first.data, '$.trigger') = 'object' THEN
           coalesce(json_extract(first.data, '$.triggerSummary'), json_extract(first.data, '$.trigger'))
         END AS source,
@@ -86,6 +87,7 @@ export class SqliteRunStore implements RunStore {
         runId: String(row.run_id), definitionId: String(row.workflow), revision: String(row.revision),
         status: statuses[String(row.type)] ?? 'running', callCount: Number(row.calls ?? 0),
         createdAt: String(row.created), updatedAt: String(row.updated), trigger,
+        ...(row.target ? { target: JSON.parse(String(row.target)) } : {}),
       }
     })
   }

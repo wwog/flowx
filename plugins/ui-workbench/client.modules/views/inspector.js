@@ -15,6 +15,7 @@ import { fieldElement } from './fields.js'
 import { originBadge } from './origin.js'
 import { renderPaletteSidebar } from './palette.js'
 import { renderLatestRunContext } from './run-context.js'
+import { syncTerminals } from './terminal.js'
 import { renderZoomBar } from './world.js'
 import { retryFields } from './retry.js'
 
@@ -183,4 +184,5 @@ export function renderSidebarOnly(app) {
     state.fitOnPanelClose = false
     fitView(app)
   }
+  if (app.terminal) syncTerminals(app)
 }

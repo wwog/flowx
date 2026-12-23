@@ -28,7 +28,7 @@ export function renderHistoryTopbar(state) {
     h(
       'div',
       { class: 'fx-history-title' },
-      h('span', { text: isLiveRun(run) ? '实时运行' : '执行历史' }),
+      h('span', { text: hist.closeTimer != null ? '运行结果' : isLiveRun(run) ? '实时运行' : '执行历史' }),
       hist.workflow?.title ? h('span', { class: 'fx-wf-meta', text: hist.workflow.title }) : null,
     ),
     h('button', {
@@ -106,7 +106,7 @@ export function renderHistoryCanvasArea(state) {
 function renderHistoryPlaybar(state) {
   const hist = state.history
   const total = hist.steps.length
-  if (total === 0 || isLiveRun(hist.run)) return null
+  if (total === 0 || isLiveRun(hist.run) || hist.closeTimer != null) return null
   const nodes = historyGraphNodes(state)
   const revealed = Math.max(0, Math.min(total, hist.revealedCount))
   const current = hist.currentStepIndex !== null ? hist.steps[hist.currentStepIndex] : null

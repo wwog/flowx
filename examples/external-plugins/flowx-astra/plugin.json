@@ -1,0 +1,9 @@
+{
+  "name": "flowx-astra",
+  "version": "0.2.0",
+  "description": "三款 3D 开屏动画。看工作台组件从箱中拖着光尾归位，飞越地球晨昏线，或靠近黑洞的引力光环。可在设置中切换和预览。",
+  "client": "./client.js",
+  "registrations": {
+    "views": ["开屏动画", "settings:astra"]
+  }
+}

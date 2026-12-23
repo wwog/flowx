@@ -30,7 +30,7 @@ function checkedPath(root: string, relative: string, fileLimit?: number) {
   return path
 }
 
-interface Snapshot {
+export interface Snapshot {
   revision: string
   plugins: Listing[]
   source: 'git' | 'local-index' | 'local'

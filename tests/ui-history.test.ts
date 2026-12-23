@@ -1,5 +1,7 @@
 /// <reference lib="dom" />
 import { resolveObjectURL } from 'node:buffer'
+import { homedir, hostname, userInfo } from 'node:os'
+import { basename } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
@@ -20,6 +22,10 @@ import { renderEditor } from '../plugins/ui-workbench/client.modules/views/edito
 import { renderEditorPanel } from '../plugins/ui-workbench/client.modules/views/inspector.js'
 // @ts-expect-error -- plain browser JS
 import { refreshRuns } from '../plugins/ui-workbench/client.modules/actions/runs.js'
+// @ts-expect-error -- plain browser JS
+import { runWorkflow } from '../plugins/ui-workbench/client.modules/actions/workflows.js'
+// @ts-expect-error -- plain browser JS
+import { closeHistory, openHistory } from '../plugins/ui-workbench/client.modules/actions/history.js'
 // @ts-expect-error -- plain browser JS
 import { onInput, onChange } from '../plugins/ui-workbench/client.modules/events/forms.js'
 
@@ -395,6 +401,81 @@ test('live canvas pans only for a new obscured call and keeps the zoom and inspe
   assert.deepEqual(pan(), [140, -170], 'historical view stays put')
 })
 
+test('run through a node waits for a fresh detail after two seconds and holds the result for the rest of the minimum', async t => {
+  t.after(installDom('<!doctype html><main></main>'))
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 })
+  const rootEl = document.querySelector('main')!
+  const state = createState()
+  const node = { id: 'task', type: 'delay', config: { durationMs: 2100 } }
+  const graph = { nodes: [node], edges: [] }
+  const workflow = { id: 'example', graph, revision: 'v1' }
+  Object.assign(state, {
+    workflow, workflows: [workflow], draft: graph, selectedWorkflowId: workflow.id, selectedNodeId: node.id,
+    loading: false, fitPending: false, zoom: 1.25, panX: 120, panY: 40,
+  })
+  const app = { rootEl, state }
+  const target = { mode: 'through', nodeId: node.id }
+  const run = { runId: 'quick', definitionId: workflow.id, revision: 'v1', target, status: 'running' }
+  const data = { graph: { nodeId: node.id }, callIndex: 1, attempt: 1, node: node.type }
+  const started = { type: 'step/started', data: { ...data, input: node.config } }
+  const completed = { type: 'step/completed', data: { ...data, output: node.config } }
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/runs') return Response.json({ runId: run.runId })
+    if (url.startsWith('/api/runs?')) {
+      const summary = run.runId === 'quick' ? { ...run, status: 'running' } : run
+      return Response.json({ runs: [summary], overview: [workflow] })
+    }
+    return Response.json({ workflow, run, events: run.status === 'running' ? [started] : [started, completed] })
+  })
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms)
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  renderEditor(app)
+  const canvas = rootEl.querySelector('[data-world]')!
+  await runWorkflow(app, target)
+  await tick(1999)
+  run.status = 'completed'
+  await tick(1)
+  assert.equal(rootEl.querySelector('[data-world]'), canvas, 'a stale running summary did not open a finished run')
+  assert.ok(rootEl.querySelector('[data-targeted] [data-section="output"]'))
+
+  run.runId = 'manual'
+  run.status = 'running'
+  await runWorkflow(app, target)
+  await tick(1999)
+  await refreshRuns(app, { silent: true })
+  assert.equal(rootEl.querySelector('[data-world]'), canvas)
+  assert.ok(rootEl.querySelector('[data-active-run] [data-action="cancel-run"]'))
+  await tick(1)
+  assert.ok(rootEl.querySelector('.fx-history-node.current'))
+  assert.equal(rootEl.querySelector('.fx-empty-canvas'), null)
+  await tick(100)
+  run.status = 'completed'
+  await refreshRuns(app, { silent: true })
+  assert.ok(rootEl.querySelector('.fx-history-topbar .completed'))
+  assert.equal(rootEl.querySelector('[data-playbar], [data-action="cancel-run"]'), null)
+  await tick(1899)
+  assert.equal(state.history.open, true)
+  await tick(1)
+  assert.equal(state.history.open, false)
+  assert.equal(rootEl.querySelector<HTMLElement>('[data-world]')!.style.transform, 'translate(120px, 40px) scale(1.25)')
+  assert.match(rootEl.querySelector('[data-targeted] [data-section="output"]')!.textContent!, /2100/)
+
+  // Explicit navigation takes precedence over both timers.
+  run.status = 'running'
+  run.runId = 'next'
+  await runWorkflow(app, target)
+  await tick(100)
+  await openHistory(app, run.runId)
+  run.status = 'completed'
+  await refreshRuns(app, { silent: true })
+  closeHistory(app)
+  await openHistory(app, run.runId)
+  await tick(2500)
+  assert.ok(rootEl.querySelector('[data-playbar]'))
+})
+
 test('finished live runs restore the editor while completed history stays open', async (t) => {
   const workflowDir = makeTempDir('ui-live-exit-')
   writeSteps(workflowDir, 'approval', ['human.confirm', { question: '继续？' }])
@@ -434,9 +515,11 @@ test('finished live runs restore the editor while completed history stays open',
   }
   for (const [id, status] of [['invalid', 'failed'], ['quick', 'completed']] as const) {
     row(id).click()
+    const canvas = root.querySelector('[data-world]')
     const button = action('run')
     button.click()
     await waitFor(() => !button.isConnected && action('run')?.disabled === false, id + ' returned to editor')
+    assert.equal(root.querySelector('[data-world]'), canvas, 'fast run did not replace the editor')
     assert.equal(root.querySelector('.fx-history-topbar, [data-playbar], [data-run-panel]'), null)
     action('toggle-runpanel').click()
     assert.ok(root.querySelector(`.fx-run-row .${status}`))
@@ -847,13 +930,16 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   previous.click()
   assert.equal(root.querySelector('dialog'), null)
   await waitFor(() => root.querySelectorAll('.fx-history-step').length === 5, 'previous run history')
-  assert.ok(root.querySelector('.fx-history-node[data-node-id="hello"].fx-hstate-completed'))
+  const historyBash = root.querySelector<HTMLElement>('.fx-history-node[data-node-id="hello"].fx-hstate-completed')!
+  assert.equal(historyBash.style.width, '343px')
+  assert.ok(historyBash.matches('.bash-node'))
 
   // Return to the editor and check the selected node's latest-run context.
   ;(root.querySelector('[data-action="close-history"]') as HTMLElement).click()
   await waitFor(() => root.querySelector('.fx-topbar [data-action="run"]'), 'return to editor')
   assert.equal(root.querySelector('.fx-history-topbar'), null)
   const helloNode = root.querySelector('.fx-node[data-node-id="hello"]') as HTMLElement
+  assert.equal(helloNode.style.width, historyBash.style.width)
   helloNode.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
   helloNode.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
   await waitFor(() => root.querySelector('.fx-inspector-title')?.textContent === '打印轮次', 'editor node selected')
@@ -1118,7 +1204,9 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     assert.equal(target(condition, 'true'), 'summary')
     assert.equal(target(condition, 'false'), 'summary')
     const x = (id: string) => nodes.find((n) => n.id === id)!.position.x
-    assert.ok(x('check') < x('bash') && x('bash') < x(condition) && x(condition) < x('summary'))
+    assert.ok(x('bash') >= x('check') + 264 + 80)
+    assert.ok(x(condition) >= x('bash') + 343 + 80)
+    assert.ok(x('summary') >= x(condition) + 264 + 80)
 
     // A new first step must be shared by all triggers, but not by a loop's back-edge.
     showPalette()
@@ -1278,6 +1366,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     root.querySelector<HTMLElement>('[data-action="run"]')!.click()
     await waitFor(() => root.querySelector('[data-node-run-context] .completed'), 'manual run completed')
     assert.match(root.querySelector('[data-node-run-context]')!.textContent!, /just-before-run/)
+    assert.match(root.querySelector('.fx-node .fx-terminal-log')!.textContent!, /just-before-run/)
     assert.equal(root.querySelector('.fx-history-topbar, [data-run-panel], [data-action="cancel-run"]'), null)
   })
 })
@@ -1754,6 +1843,143 @@ test('continuous node edits have a maximum save delay, debounce pauses and flush
   await state.workflow.edit?.saving
   t.mock.timers.tick(2500)
   assert.deepEqual(writes, ['typing-9', 'pause', 'finish'])
+})
+
+test('node run menu saves edits, isolates live terminal events and restores results in the inspector', async t => {
+  const workflowDir = makeTempDir('ui-terminal-')
+  writeSteps(workflowDir, 'commands', ['trigger.manual'], ['delay', { durationMs: 0 }],
+    ['bash', { command: 'echo before' }], ['human.confirm', { question: 'not reached' }])
+  const host = await startExampleHost({ workflowDir })
+  t.after(() => host.host.stop())
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'EventSource')
+  const sources = new Map<string, Source>()
+  class Source extends EventTarget {
+    closed = false
+    constructor(url: string) { super(); sources.set(url, this) }
+    close() { this.closed = true }
+  }
+  Object.defineProperty(globalThis, 'EventSource', { value: Source, configurable: true })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'EventSource', previous)
+    else delete (globalThis as any).EventSource
+  })
+  const { root, domWindow } = mountWorkbench(t, host)
+  const card = (id: string) => root.querySelector<HTMLElement>('[data-node-id="' + id + '"]')!
+  const select = (id: string) => {
+    card(id).dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+    card(id).dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
+  }
+  const toggle = () => root.querySelector<HTMLButtonElement>('.fx-zoom-bar [data-action="run-menu"]')
+  const item = (mode: string) => root.querySelector<HTMLButtonElement>('.fx-run-menu [data-mode="' + mode + '"]')!
+  await waitFor(() => card('step3'), 'canvas')
+  select('step1')
+  assert.equal(toggle(), null)
+  select('step3')
+  toggle()!.click()
+  assert.equal(root.querySelector<HTMLButtonElement>('.fx-run-menu [role="menuitemcheckbox"]')!.disabled, true)
+  assert.equal(document.activeElement, item('through'))
+  item('through').dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  assert.equal(document.activeElement, item('only'))
+  item('only').dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  assert.equal(document.activeElement, toggle())
+  assert.equal(toggle()!.getAttribute('aria-expanded'), 'false')
+
+  const command = root.querySelector<HTMLInputElement>('[data-config-key="command"]')!
+  command.value = 'echo latest; sleep 0.6; echo warning >&2; exit 7'
+  command.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+  toggle()!.click()
+  item('only').click()
+  const log = await waitFor(() => root.querySelector<HTMLElement>('[data-live-terminal] pre'), 'live terminal')
+  const terminal = log.parentElement!
+  const line = terminal.querySelector('.fx-terminal-line')!
+  const folder = homedir() === process.cwd() ? '~' : basename(process.cwd())
+  assert.equal(line.textContent, `${userInfo().username}@${hostname().split('.')[0]} ${folder} % ${command.value}`)
+  assert.equal(terminal.querySelector('input, textarea, [contenteditable], [tabindex], .fx-terminal-head'), null)
+  assert.equal(toggle()!.disabled, true)
+  assert.ok(command.isConnected)
+  assert.match(root.querySelector('[data-targeted]')!.textContent!, /echo latest/)
+  const { workflows } = host.host.ctx
+  const [run] = await workflows.list()
+  assert.deepEqual(run!.target, { nodeId: 'step3', mode: 'only' })
+  const source = sources.get('/api/runs/' + run!.runId + '/terminal')!
+  const push = (attempt: number, chunk: string) => source.dispatchEvent(new MessageEvent('terminal', {
+    data: JSON.stringify({ runId: run!.runId, callIndex: 1, attempt, chunks: [{ stream: 'stderr', chunk }] }),
+  }))
+  push(2, 'wrong attempt')
+  assert.equal(log.textContent, '')
+  push(1, '<b>live')
+  const text = log.querySelector('.stderr')!.firstChild
+  push(1, '<b>live</b>\n')
+  assert.equal(log.querySelector('.stderr')!.firstChild, text, 'stream appends to the existing text node')
+  assert.equal(log.querySelector('b'), null)
+  assert.equal(log.querySelector('.stderr')!.textContent, '<b>live</b>\n')
+  assert.equal(root.querySelector('[data-targeted] [data-live-output]')!.textContent, log.textContent)
+  const zoom = root.querySelector('[data-zoom-value]')!.textContent
+  log.dispatchEvent(new domWindow.WheelEvent('wheel', { deltaY: 100, bubbles: true }))
+  assert.equal(root.querySelector('[data-zoom-value]')!.textContent, zoom)
+  await workflows.waitForIdle()
+  sources.get('/api/events')!.dispatchEvent(new Event('run-event'))
+  const context = await waitFor(() => root.querySelector('[data-targeted] [data-section="output"]'), 'node output')
+  assert.match(context.textContent!, /"exitCode": 7/)
+  assert.ok(command.isConnected)
+  assert.match(card('step3').querySelector('.fx-terminal-log')!.textContent!, /latest\nwarning/)
+  assert.equal(card('step3').querySelector('.fx-terminal-log'), log, 'finishing preserves the terminal and its height')
+  assert.equal(terminal.querySelector('.fx-terminal-line'), line)
+  assert.equal(terminal.hasAttribute('data-live-terminal'), false)
+  assert.equal(terminal.textContent, line.textContent + 'latest\nwarning\n')
+  assert.equal(source.closed, true)
+  assert.equal((await workflows.get(run!.runId))!.callCount, 1)
+  select('step2')
+  const originalCard = card('step2')
+  toggle()!.click()
+  item('through').click()
+  await waitFor(() => root.querySelector('[data-targeted] [data-section="output"]')?.textContent?.includes('durationMs'),
+    'ordinary step result')
+  assert.match(root.querySelector('[data-targeted]')!.textContent!, /运行到此节点/)
+  assert.equal(card('step2'), originalCard)
+  assert.equal(root.querySelector('.fx-terminal'), null)
+  assert.equal((await workflows.list()).length, 2)
+})
+
+test('the node menu opts into reuse for one single step and links back to its source', async t => {
+  const workflowDir = makeTempDir('ui-reuse-')
+  writeSteps(workflowDir, 'reuse', ['bash', { command: 'printf original' }],
+    ['bash', { command: 'echo {{input.tag}}-{{step1.stdout}}-{{prev.stdout}}' }])
+  const host = await startExampleHost({ workflowDir })
+  t.after(() => host.host.stop())
+  const { workflows } = host.host.ctx
+  const source = await workflows.start('reuse', { tag: 'saved' }, { target: { mode: 'through', nodeId: 'step1' } })
+  await workflows.waitForIdle()
+  const { root, domWindow } = mountWorkbench(t, host)
+  const card = await waitFor(() => root.querySelector<HTMLElement>('[data-node-id="step2"]'), 'second node')
+  card.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+  card.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
+  const toggle = root.querySelector<HTMLButtonElement>('[data-action="run-menu"]')!
+  const reuse = root.querySelector<HTMLButtonElement>('.fx-run-menu [role="menuitemcheckbox"]')!
+  const only = root.querySelector<HTMLButtonElement>('.fx-run-menu [data-mode="only"]')!
+  toggle.click()
+  assert.equal(reuse.getAttribute('aria-checked'), 'false')
+  assert.equal(reuse.dataset.source, source.runId)
+  reuse.click()
+  assert.equal(only.dataset.reuseRunId, source.runId)
+  assert.equal(root.querySelector<HTMLElement>('.fx-run-menu [data-mode="through"]')!.dataset.reuseRunId, undefined)
+  reuse.click()
+  assert.equal(only.dataset.reuseRunId, undefined)
+  reuse.click()
+  toggle.click()
+  toggle.click()
+  assert.equal(reuse.getAttribute('aria-checked'), 'false')
+  assert.equal(only.dataset.reuseRunId, undefined)
+  reuse.click()
+  only.click()
+  const output = await waitFor(() => root.querySelector('[data-targeted] [data-section="output"]'), 'reused result')
+  assert.match(output.textContent!, /saved-original-original/)
+  assert.ok(root.querySelector('[data-targeted] [data-action="open-history"][data-run-id="' + source.runId + '"]'))
+  const runs = await workflows.list()
+  assert.equal(runs.length, 2)
+  const single = runs.find(run => run.runId !== source.runId)!
+  assert.deepEqual(single.target, { nodeId: 'step2', mode: 'only', reuseRunId: source.runId })
+  assert.equal(single.callCount, 1)
 })
 
 test('node catalog events update an open palette without replacing the editor or its search', async t => {

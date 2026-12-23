@@ -6,7 +6,7 @@ export function apply(ctx) {
 
 function details({ app, el, icon, button, openChat, manage }) {
   const node = el('section', 'fx-weixin')
-  const head = el('div', 'fx-apps-row')
+  const head = el('header', 'fx-apps-row')
   const title = el('div', 'fx-apps-info')
   title.append(el('h1', '', '微信 · OpenClaw'), el('div', 'fx-apps-state connected', '已连接 · ClawBot'))
   head.append(icon(app.icon), title)

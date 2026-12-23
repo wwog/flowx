@@ -2,7 +2,7 @@ let nextId = 0
 
 // Mount outside the view so polling and React renders cannot replace the dialog.
 // Removing the owning view (e.g. a plugin reload) cancels its pending action.
-export function confirmModal(owner, { title, message, action, danger, input, validate }) {
+export function confirmModal(owner, { title, message, action, danger, input, validate, content }) {
   if (!owner?.isConnected) return Promise.resolve(false)
   const doc = owner.ownerDocument
   const previous = doc.activeElement
@@ -18,6 +18,7 @@ export function confirmModal(owner, { title, message, action, danger, input, val
   dialog.setAttribute('aria-describedby', description.id)
   dialog.setAttribute('aria-modal', 'true')
   dialog.append(heading, description)
+  if (content) dialog.append(content)
   const error = doc.createElement('div')
   if (input) {
     error.id = heading.id + '-error'

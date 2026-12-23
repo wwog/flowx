@@ -17,6 +17,7 @@ struct Desktop {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 enum Action {
+    FirstFrame,
     Open {
         label: String,
         page: Option<String>,
@@ -66,10 +67,7 @@ fn open(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    if label == update::LABEL
-        || !valid_id(label, false)
-        || page.is_some_and(|id| !valid_id(id, true))
-    {
+    if !valid_id(label, false) || page.is_some_and(|id| !valid_id(id, true)) {
         return Err("Invalid window label or page id".into());
     }
     let size = size(width, height)?;
@@ -83,9 +81,12 @@ fn open(
     let origin = base.origin();
     let script = include_str!("desktop.js")
         .replace("__FLOWX_ORIGIN__", &origin.ascii_serialization())
-        .replace("__FLOWX_LABEL__", label);
-    WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+        .replace("__FLOWX_LABEL__", label)
+        .replace("__FLOWX_PLUGINS__", &update::plugins(app));
+    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title("Flowx")
+        .visible(false)
+        .background_color(tauri::window::Color(4, 6, 13, 255))
         .title_bar_style(TitleBarStyle::Overlay)
         .hidden_title(true)
         .traffic_light_position(LogicalPosition::new(16., 20.))
@@ -96,10 +97,25 @@ fn open(
         .on_navigation(move |url| url.origin() == origin && url.path() == "/")
         .build()
         .map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let _ = show_initial_frame(&window);
+    });
+    Ok(())
+}
+
+fn show_initial_frame(window: &WebviewWindow) -> tauri::Result<()> {
+    if !window.is_visible()? && !window.is_minimized()? {
+        window.show()?;
+        window.set_focus()?;
+    }
     Ok(())
 }
 
 fn focus(window: &WebviewWindow) -> tauri::Result<()> {
+    if !window.is_visible()? && !window.is_minimized()? {
+        return Ok(());
+    }
     window.unminimize()?;
     window.show()?;
     window.set_focus()
@@ -112,17 +128,17 @@ async fn window_action(
     action: Action,
 ) -> Result<(), String> {
     let app = window.app_handle();
-    if update::blocked(app) {
+    if !matches!(action, Action::FirstFrame) && update::blocked(app) {
         return Err("Flowx is updating".into());
     }
     let target = |label: Option<String>| match label {
         None => Ok(window.clone()),
-        Some(id) if id == update::LABEL => Err("Reserved window".into()),
         Some(id) => app
             .get_webview_window(&id)
             .ok_or_else(|| format!("Unknown window {id}")),
     };
     match action {
+        Action::FirstFrame => show_initial_frame(&window),
         Action::Open {
             label,
             page,
@@ -161,13 +177,15 @@ async fn window_action(
 
 fn start_workbench(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let (host, base) = Host::launch(app)?;
-    app.add_capability(
-        CapabilityBuilder::new("workbench")
-            .local(false)
-            .remote(base.to_string())
-            .window("*")
-            .permission("allow-workbench-windows"),
-    )?;
+    let mut capability = CapabilityBuilder::new("workbench")
+        .local(false)
+        .remote(base.to_string())
+        .window("*")
+        .permission("allow-workbench-windows");
+    if update::setup(app) {
+        capability = capability.permission("allow-workbench-updates");
+    }
+    app.add_capability(capability)?;
     app.manage(Desktop {
         base: base.clone(),
         host: Mutex::new(Some(host)),
@@ -178,18 +196,29 @@ fn start_workbench(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![window_action])
+        .invoke_handler(tauri::generate_handler![
+            window_action,
+            update::update_action
+        ])
         .setup(|app| {
             app.manage(host::AppDirectory::lock(app.handle())?);
-            update::start(app.handle())
+            start_workbench(app.handle())
         })
         .build(tauri::generate_context!())
         .expect("Could not launch Flowx")
         .run(|app, event| match event {
             RunEvent::ExitRequested {
                 api, code: None, ..
-            } if update::installing(app) => {
+            } if update::defer_exit(app) => {
                 api.prevent_exit();
+            }
+            RunEvent::WindowEvent {
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } if update::blocked(app)
+                || (app.webview_windows().len() == 1 && update::defer_exit(app)) =>
+            {
+                api.prevent_close();
             }
             RunEvent::Exit => {
                 if let Some(desktop) = app.try_state::<Desktop>() {

@@ -1,7 +1,11 @@
 (() => {
   if (window !== window.top || location.origin !== '__FLOWX_ORIGIN__' || location.pathname !== '/') return
   const send = action => window.__TAURI_INTERNALS__.invoke('window_action', { action })
+  const plugins = __FLOWX_PLUGINS__
   const desktop = Object.freeze({
+    plugins: Object.freeze(plugins.map(({ name, source }) => Object.freeze({
+      name, url: 'data:text/javascript;charset=utf-8,' + encodeURIComponent(source),
+    }))),
     label: '__FLOWX_LABEL__',
     page: new URL(location.href).searchParams.get('page'),
     open({ label, page, width, height }) {
@@ -15,4 +19,20 @@
     startDragging: () => send({ type: 'startDragging' }),
   })
   Object.defineProperty(window, '__FLOWX_DESKTOP__', { value: desktop })
+
+  const observer = new MutationObserver(() => {
+    const surface = document.getElementById('flowx-splash') ?? document.getElementById('flowx-root')
+    if (!surface?.hasChildNodes()) return
+    observer.disconnect()
+    let sent = false
+    const show = () => {
+      if (sent) return
+      sent = true
+      clearTimeout(fallback)
+      send({ type: 'firstFrame' }).catch(console.error)
+    }
+    const fallback = setTimeout(show, 100)
+    requestAnimationFrame(() => requestAnimationFrame(show))
+  })
+  observer.observe(document, { childList: true, subtree: true })
 })()

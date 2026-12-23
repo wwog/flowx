@@ -228,3 +228,72 @@ test('client storage orders JSON requests, scopes notifications and refreshes on
   assert.deepEqual(changed, [key, undefined])
   context.dispose()
 })
+
+const covered = '<html data-flowx-opening><body><div id="flowx-splash"></div><div id="flowx-root" inert></div></body></html>'
+const moduleUrl = (source: string) => 'data:text/javascript,' + encodeURIComponent(source)
+
+test('the cover is independent of shell mounting, survives root replacement and only plays once', async t => {
+  t.after(installDom(covered))
+  const started = Promise.withResolvers<void>()
+  const finished = Promise.withResolvers<void>()
+  Object.assign(window, { started, finished })
+  const splash = { value: 'night', url: moduleUrl(`
+    export function play({ container, signal, value }) {
+      container.textContent += value
+      signal.onabort = () => container.textContent = 'disposed'
+      window.started.resolve()
+      return window.finished.promise
+    }
+  `) }
+  const plugin = { name: 'view', url: moduleUrl('export function apply(ctx) { ctx.root.replaceChildren("ready") }') }
+  const kernel = await boot({ splash, plugins: [plugin] })
+  await started.promise
+  const cover = document.getElementById('flowx-splash')!
+  const root = document.getElementById('flowx-root')!
+  assert.equal(cover.textContent, 'night')
+  assert.equal(root.textContent, 'ready')
+  assert.ok(root.hasAttribute('inert'))
+  await kernel.updateModules([{ ...plugin, rev: '2' }])
+  assert.equal(cover.textContent, 'night')
+  finished.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(cover.textContent, 'disposed')
+  assert.equal(cover.isConnected, false)
+  assert.equal(root.hasAttribute('inert'), false)
+  assert.equal(document.documentElement.hasAttribute('data-flowx-opening'), false)
+})
+
+test('skipping a splash waits for the rest of the page to mount', async t => {
+  t.after(installDom(covered))
+  const pending = Promise.withResolvers<void>()
+  Object.assign(window, { pending })
+  const kernel = boot({
+    splash: { url: moduleUrl('export function play() { return new Promise(() => {}) }') },
+    plugins: [{ name: 'slow', url: moduleUrl('export function apply() { return window.pending.promise }') }],
+  })
+  const event = new window.KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+  window.dispatchEvent(event)
+  assert.ok(event.defaultPrevented)
+  assert.ok(document.getElementById('flowx-splash'))
+  pending.resolve()
+  await kernel
+  assert.equal(document.getElementById('flowx-splash'), null)
+})
+
+test('a broken opening cannot block the shell or hide a fatal startup error', async t => {
+  t.after(installDom(covered))
+  const warned = Promise.withResolvers<void>()
+  t.mock.method(console, 'warn', () => warned.resolve())
+  const kernel = await boot({ splash: { url: moduleUrl('throw new Error("broken opening")') }, plugins: [] })
+  await warned.promise
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(document.getElementById('flowx-splash'), null)
+  assert.ok(!kernel.root.hasAttribute('inert'))
+  document.body.innerHTML = covered
+  await assert.rejects(boot({
+    splash: { url: moduleUrl('export function play() { return new Promise(() => {}) }') },
+    plugins: [{ name: 'invalid', url: moduleUrl('export const inject = []') }],
+  }), /does not export apply/)
+  assert.equal(document.getElementById('flowx-splash'), null)
+  assert.ok(document.querySelector('#flowx-root:not([inert]) .flowx-error'))
+})

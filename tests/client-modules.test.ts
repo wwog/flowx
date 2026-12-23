@@ -348,3 +348,37 @@ test('client KV persists JSON by plugin, streams invalidations and keeps host ke
   await h.url(path + key, { method: 'DELETE' })
   assert.deepEqual(await (await h.url(path + key)).json(), {})
 })
+
+test('only enabled splash modules get a preloaded cover and their own opening preference', async t => {
+  const h = await startExampleHost({ enabledPlugins: null })
+  t.after(() => h.host.stop())
+  const html = async () => (await h.url('/')).text()
+  const dir = makeTempDir('splash-client-')
+  const name = 'test-opening'
+  mkdirSync(join(dir, 'client.modules'))
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, version: '1.0.0', client: './client.js' }))
+  writeFileSync(join(dir, 'client.js'), 'export function apply() {}')
+  writeFileSync(join(dir, 'client.modules', 'splash.js'), 'export function play() {}')
+  assert.doesNotMatch(await html(), /id="flowx-splash"|<div id="flowx-root" inert/)
+  const install = await h.url('/api/plugins/install/local', { method: 'POST', body: { path: dir } })
+  assert.equal(install.status, 200, await install.clone().text())
+  const { splash } = h.host.ctx.clientModules.bootManifest()
+  assert.equal(splash?.name, name)
+  assert.match(splash!.url, /^\/flowx\/client\/test-opening\/[a-f0-9]+\/client.modules\/splash\.js$/)
+  assert.equal(await (await h.url(splash!.url)).text(), 'export function play() {}')
+  const value = '</script><script>injected()</script>'
+  const store = '/flowx/storage/' + name + '?key='
+  await h.url(store + 'splash', { method: 'PUT', body: { value } })
+  await h.url(store + 'other', { method: 'PUT', body: { value: 'unrelated' } })
+  const page = await html()
+  assert.match(page, /<html[^>]*data-flowx-opening/)
+  assert.ok(page.includes('<link rel="modulepreload" href="' + splash!.url + '"'))
+  assert.match(page, /id="flowx-splash".*\s*<div id="flowx-root" inert>/)
+  assert.doesNotMatch(page, /<script>injected|unrelated/)
+  assert.equal(JSON.parse(page.match(/window\.__FLOWX_BOOT__ = (.*);/)![1]!).splash.value, value)
+  for (const enabled of [false, true]) {
+    const toggle = await h.url('/api/plugins/enabled', { method: 'POST', body: { name, enabled } })
+    assert.equal(toggle.status, 200)
+    assert.equal((await html()).includes('id="flowx-splash"'), enabled)
+  }
+})

@@ -10,6 +10,11 @@ export function isLoopNodeType(type) {
   return type === 'flow.loop' || type === 'flow.foreach'
 }
 
+export function nodeCardWidth(type) {
+  if (type === 'bash') return 343
+  return type.startsWith('trigger.') ? 226 : 264
+}
+
 export function selectedNode(state) {
   return state.draft?.nodes.find((node) => node.id === state.selectedNodeId) || null
 }
@@ -81,7 +86,7 @@ export function configSummary(node) {
       ? (config.replyTo ? '等待关联回复' : config.filter || '等待新消息') : config.messageType === 'image' ? '图片' : config.text
     return truncate([chat, content].filter(Boolean).join(' · '), 50)
   }
-  if (node.type === 'bash') return `$ ${truncate(config.command || '(command 为空)', 50)}`
+  if (node.type === 'bash') return `$ ${truncate(config.command || '(command 为空)', 512)}`
   if (typeof config.question === 'string') return config.question || '(question 为空)'
   if (typeof config.definitionId === 'string') return `→ ${config.definitionId || '(未选择工作流)'}`
   const keys = Object.keys(config)

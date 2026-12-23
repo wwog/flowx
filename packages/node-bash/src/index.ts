@@ -13,7 +13,7 @@ function errorText(error: unknown): string {
 }
 
 function killProcessTree(child: ChildProcess): void {
-  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return
+  if (child.pid === undefined) return
   if (process.platform === 'win32') {
     try {
       child.kill('SIGTERM')
@@ -22,6 +22,8 @@ function killProcessTree(child: ChildProcess): void {
     }
     return
   }
+  // The shell may already have exited while a background job in its
+  // process group still owns stdout or stderr and keeps the step open.
   try {
     process.kill(-child.pid, 'SIGTERM')
   } catch {
@@ -30,6 +32,7 @@ function killProcessTree(child: ChildProcess): void {
     } catch {
       // process already gone
     }
+    return
   }
   const timer = setTimeout(() => {
     try {
@@ -84,8 +87,6 @@ export function apply(ctx: Context): void {
           let stdout = ''
           let stderr = ''
           let outputBytes = 0
-          let stdoutBytes = 0
-          let stderrBytes = 0
           let settled = false
           let timedOut = false
           let aborted = false
@@ -150,26 +151,22 @@ export function apply(ctx: Context): void {
           exec.signal.addEventListener('abort', onAbort, { once: true })
           if (exec.signal.aborted) onAbort()
 
-          child.stdout?.on('data', (chunk: string) => {
-            stdoutBytes += Buffer.byteLength(chunk)
-            outputBytes = stdoutBytes + stderrBytes
-            if (outputBytes > MAX_OUTPUT_BYTES && !outputLimitExceeded) {
+          const capture = (stream: 'stdout' | 'stderr', chunk: string) => {
+            if (settled || aborted || timedOut || outputLimitExceeded) return
+            outputBytes += Buffer.byteLength(chunk)
+            if (outputBytes > MAX_OUTPUT_BYTES) {
               outputLimitExceeded = true
               killProcessTree(child)
               return
             }
-            if (!outputLimitExceeded) stdout += chunk
-          })
-          child.stderr?.on('data', (chunk: string) => {
-            stderrBytes += Buffer.byteLength(chunk)
-            outputBytes = stdoutBytes + stderrBytes
-            if (outputBytes > MAX_OUTPUT_BYTES && !outputLimitExceeded) {
-              outputLimitExceeded = true
-              killProcessTree(child)
-              return
-            }
-            if (!outputLimitExceeded) stderr += chunk
-          })
+            if (stream === 'stdout') stdout += chunk
+            else stderr += chunk
+            ctx.emit('flowx/terminal-output', {
+              runId: exec.runId, callIndex: exec.callIndex, attempt: exec.attempt, stream, chunk,
+            })
+          }
+          child.stdout?.on('data', (chunk: string) => capture('stdout', chunk))
+          child.stderr?.on('data', (chunk: string) => capture('stderr', chunk))
           child.on('error', (error) => {
             fail(new FlowxError('BASH_SPAWN_FAILED', `bash failed to start: ${errorText(error)}`))
           })

@@ -6,7 +6,8 @@ import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { defaultRepository, parseIndex, repositoryInput } from '../packages/marketplace/src/catalog.ts'
 import { catalog as readCatalog, withRepository } from '../packages/marketplace/src/repository.ts'
-import { makeTempDir } from './helpers.ts'
+import { isNewer } from '../packages/plugin-manager/src/version.ts'
+import { makeTempDir, sleep } from './helpers.ts'
 import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
 
 const base = '/api/marketplace/repositories'
@@ -188,4 +189,151 @@ test('a broken index is not saved, changed revisions, wrong manifests, links and
   }
   assert.deepEqual(readdirSync(join(dataDir, 'plugins')), [])
   assert.ok(!readdirSync(dataDir).some(name => name.startsWith('.plugin-install-')))
+})
+
+test('market versions compare numeric components and prereleases, ignoring build metadata', () => {
+  for (const [candidate, current] of [
+    ['1.10.0', '1.9.9'], ['2', '1.99'], ['v1.2.3', '1.2.3-rc.2'], ['1.2.3-rc.10', '1.2.3-rc.2'],
+    ['1.2.3-beta', '1.2.3-1'], ['2.0.0-alpha.1', '2.0.0-alpha'],
+  ]) {
+    assert.equal(isNewer(candidate, current), true)
+    assert.equal(isNewer(current, candidate), false)
+  }
+  for (const version of [undefined, '1.0.0', '1.0', '1.0.0+build.2', 'latest', '2.01', '2.0.0-01', '2.x']) {
+    assert.equal(isNewer(version, '1'), false)
+  }
+  assert.equal(isNewer('3', 'unknown'), false)
+})
+
+test('market update requires a reviewed newer installation and handles batch failures independently', async t => {
+  const { root, commit, index, input } = repository()
+  const original = commit(index)
+  const { host, url, dataDir } = await startExampleHost({ enabledPlugins: null })
+  t.after(() => host.stop())
+  const post = (path: string, body: unknown) => url(path, { method: 'POST', body })
+  const repo = (await (await post(base, input)).json()).repository
+  const path = base + '/' + repo.id
+  const list = async () => (await (await url(path + '/plugins')).json()).plugins
+  const items = [listing, second]
+  for (const item of items) {
+    const choice = { name: item.name, revision: original }
+    const preview = await (await post(path + '/preview', choice)).json()
+    assert.equal(preview.plugin.version, '1')
+    assert.equal(preview.currentVersion, undefined)
+    const response = await post(path + '/install', { ...choice, fingerprint: preview.fingerprint })
+    assert.equal(response.status, 200, await response.clone().text())
+  }
+  assert.ok((await list()).every((item: any) => !item.updateFrom))
+  assert.equal((await post('/api/plugins/enabled', { name: second.name, enabled: false })).status, 200)
+  const newer = items.map(item => ({ ...item, version: '1.10.0' }))
+  for (const item of newer) {
+    writeFileSync(join(root, item.dir, 'plugin.json'), JSON.stringify({
+      name: item.name, version: item.version, client: 'client.js',
+    }))
+    writeFileSync(join(root, item.dir, 'client.js'), item.name === second.name
+      ? 'export const wrong = true' : "export function apply(ctx) { ctx.slots.register('new-view', () => {}) }")
+  }
+  const revision = commit(newer.map(item => JSON.stringify(item)).join('\n'))
+  assert.deepEqual((await list()).map((item: any) => item.updateFrom), ['1', '1'])
+  const choices = items.map(item => ({ name: item.name, updateFrom: '1' }))
+  assert.equal((await post(path + '/install', { revision, name: listing.name })).status, 409)
+  assert.equal((await post(path + '/update', { revision, ...choices[0] })).status, 400)
+  const preview = await (await post(path + '/preview', { revision, items: choices })).json()
+  assert.deepEqual(preview.results[0].registrations.views, ['new-view'])
+  const approved = choices.map((choice, i) => ({ ...choice, fingerprint: preview.results[i].fingerprint }))
+  const update = (choice: object) => post(path + '/update', { revision, ...choice })
+  assert.equal((await update({ ...approved[0], updateFrom: '0.9' })).status, 409)
+  assert.equal((await update({ ...approved[0], fingerprint: 'changed' })).status, 409)
+  assert.equal(await (await url('/flowx/client/test-page.js')).text(), 'export function apply() {}')
+  const { results } = await (await update({ items: approved.toReversed() })).json()
+  assert.equal(results[0].error.code, 'PLUGIN_CHECK_FAILED')
+  assert.equal(results[1].hotReloaded, true)
+  assert.equal(results[1].plugin.version, '1.10.0')
+  assert.match(await (await url('/flowx/client/test-page.js')).text(), /new-view/)
+  assert.equal((await update(approved[0])).status, 409)
+  assert.deepEqual((await list()).map((item: any) => item.updateFrom), [undefined, '1'])
+  const old = join(dataDir, 'plugins', second.name, 'plugin.json')
+  assert.equal(JSON.parse(readFileSync(old, 'utf8')).version, '1')
+  writeFileSync(join(root, second.dir, 'client.js'), 'export function apply() {}')
+  const fixed = commit()
+  assert.equal((await update(approved[1])).status, 409)
+  const review = await (await post(path + '/preview', { ...choices[1], revision: fixed })).json()
+  const result = await (await post(path + '/update', {
+    ...choices[1], revision: fixed, fingerprint: review.fingerprint,
+  })).json()
+  assert.equal(result.plugin.enabled, false)
+  assert.equal(result.plugin.active, false)
+  assert.equal(result.plugin.version, '1.10.0')
+  assert.ok(!readdirSync(dataDir).some(name => name.startsWith('.plugin-install-')))
+})
+
+test('startup checks all saved markets in the background, deduplicates names and never installs updates', async t => {
+  const builtin = repository(defaultRepository.dir)
+  const originalUrl = defaultRepository.url
+  defaultRepository.url = builtin.input.url
+  t.after(() => { defaultRepository.url = originalUrl })
+  const other = repository()
+  const broken = repository()
+  for (const source of [builtin, other, broken]) source.commit(source.index)
+  const first = await startExampleHost({ enabledPlugins })
+  t.after(() => first.host.stop())
+  const add = async (input: typeof other.input) =>
+    (await (await first.url(base, { method: 'POST', body: input })).json()).repository.id
+  const customId = await add(other.input)
+  const brokenId = await add(broken.input)
+  const { dataDir } = first
+  for (const item of [listing, second]) {
+    const response = await first.url('/api/plugins/install/local', {
+      method: 'POST', body: { path: join(other.root, item.dir) },
+    })
+    assert.equal(response.status, 200)
+  }
+  const updates = '/api/marketplace/updates'
+  assert.deepEqual((await (await first.url(updates)).json()).plugins, [])
+  await first.host.stop()
+  const nextListing = JSON.stringify({ ...listing, version: '2' })
+  const revision = builtin.commit(nextListing)
+  const otherRevision = other.commit([nextListing, JSON.stringify({ ...second, version: '1.1' })].join('\n'))
+  broken.commit('not a valid index')
+  const next = await startExampleHost({ enabledPlugins, dataDir })
+  t.after(() => next.host.stop())
+  const summary = async () => (await next.url(updates)).json()
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline) {
+    const state = await summary()
+    if (!state.checking) break
+    await sleep(20)
+  }
+  const initial = await summary()
+  assert.equal(initial.count, 2)
+  assert.deepEqual(initial.repositories, { flowx: 1, [customId]: 2 })
+  assert.deepEqual(initial.failed, [brokenId])
+  // Equal versions consistently prefer the first configured market.
+  assert.deepEqual(initial.plugins.map((p: any) => [p.name, p.version, p.updateFrom, p.repository.id, p.revision, p.source]), [
+    [second.name, '1.1', '1', customId, otherRevision, 'git'],
+    [listing.name, '2', '1', 'flowx', revision, 'git'],
+  ])
+  builtin.commit(JSON.stringify({ ...listing, version: '2.9.0' }))
+  const newestRevision = other.commit(JSON.stringify({ ...listing, version: '2.10.0' }))
+  assert.equal((await next.url(updates + '/refresh', { method: 'POST' })).status, 200)
+  const refreshedBy = Date.now() + 5000
+  while ((await summary()).checking && Date.now() < refreshedBy) await sleep(20)
+  const refreshed = await summary()
+  assert.equal(refreshed.count, 1)
+  assert.deepEqual(refreshed.repositories, { flowx: 1, [customId]: 1 })
+  assert.equal(refreshed.plugins[0].version, '2.10.0')
+  assert.equal(refreshed.plugins[0].repository.id, customId)
+  assert.equal(refreshed.plugins[0].revision, newestRevision)
+  for (const item of [listing, second]) {
+    const manifest = JSON.parse(readFileSync(join(dataDir, 'plugins', item.name, 'plugin.json'), 'utf8'))
+    assert.equal(manifest.version, '1')
+  }
+  assert.equal((await next.url(base + '/' + customId, { method: 'DELETE' })).status, 200)
+  const remaining = await summary()
+  assert.equal(remaining.count, 1)
+  assert.deepEqual(remaining.repositories, { flowx: 1 })
+  assert.equal(remaining.plugins[0].version, '2.9.0')
+  const remove = await next.url('/api/plugins/remove', { method: 'POST', body: { name: listing.name } })
+  assert.equal(remove.status, 200)
+  assert.deepEqual((await summary()).plugins, [])
 })

@@ -4,7 +4,6 @@
   "version": "../package.json",
   "identifier": "app.flowx.desktop",
   "build": {
-    "frontendDist": "update-view",
     "beforeBuildCommand": "pnpm build:cli"
   },
   "app": {

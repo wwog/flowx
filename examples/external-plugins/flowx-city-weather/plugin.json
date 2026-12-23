@@ -4,5 +4,17 @@
   "description": "按城市查询实时天气与七天预报。页面与工作流共享一小时缓存。",
   "entry": "./index.mjs",
   "hotReload": true,
-  "client": "./client.js"
+  "client": "./client.js",
+  "registrations": {
+    "pages": [
+      "city-weather"
+    ],
+    "nodes": [
+      "weather.query"
+    ],
+    "routes": [
+      "GET /api/city-weather/search",
+      "GET /api/city-weather/forecast"
+    ]
+  }
 }

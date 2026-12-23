@@ -75,7 +75,7 @@ function weatherPage({ sidebar, closeSidebar }, storage) {
     <form><input aria-label="城市名称" placeholder="输入城市名" required minlength="2" maxlength="80"><button>搜索</button></form>
     <div class="cw-results" role="status"></div>
     <small>常用城市</small><div class="cw-choices"></div>
-    <small class="cw-note">所选城市保存在主机，所有窗口共享</small>`
+    `
   sidebar.append(side)
   const results = side.querySelector('.cw-results')
   const choices = side.querySelector('.cw-choices')

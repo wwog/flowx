@@ -145,7 +145,7 @@ export function Agent({ sidebar, shell, state, css }) {
     createPortal(h(Sidebar, { data, project, chatId: chat?.id, section: selection.section, select,
       showQueue: () => select(project?.id, null, provider?.id, 'queue'), open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
     queue ? h(Queue, { data, shell, open: t => select(t.project, { id: t.chat, turn: t.turn }) }) :
-    h('header', { className: 'ag-head' },
+    h('header', { className: 'ag-head fx-titlebar' },
       chat && h('span', null, chat.title),
       chat && button(project.name, settings, [icon('folder', 15), project.name]),
       h('div', { className: 'ag-spacer' }),

@@ -4,5 +4,25 @@
   "description": "关注 GitHub 仓库，在页面和工作流里查看仓库概况、Issue、PR 和发布版本。",
   "entry": "./index.mjs",
   "hotReload": true,
-  "client": "./client.js"
+  "client": "./client.js",
+  "registrations": {
+    "pages": [
+      "github"
+    ],
+    "nodes": [
+      "github.repository",
+      "github.issues",
+      "github.pulls",
+      "github.releases"
+    ],
+    "routes": [
+      "GET /api/github/repository",
+      "GET /api/github/issues",
+      "GET /api/github/pulls",
+      "GET /api/github/releases",
+      "GET /api/github/repositories",
+      "POST /api/github/repositories",
+      "DELETE /api/github/repositories"
+    ]
+  }
 }

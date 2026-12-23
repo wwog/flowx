@@ -18,7 +18,9 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   })
   // Synthetic pointer events have no active hardware pointer in jsdom.
   t.mock.method(window.HTMLInputElement.prototype, 'setPointerCapture', () => {})
-  Object.assign(globalThis, { window, document, Node })
+  Object.assign(globalThis, { window, document, Node, Element: window.Element })
+  let drags = 0
+  Object.assign(window, { __FLOWX_DESKTOP__: { async startDragging() { drags++ } } })
   class Stream extends window.EventTarget {
     closed = false
     constructor() {
@@ -67,7 +69,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
     await sleep(20)
     window.close()
-    for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
+    for (const key of ['window', 'document', 'Node', 'Element']) Reflect.deleteProperty(globalThis, key)
   })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)
   async function wait(selector: string) {
@@ -180,6 +182,14 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await wait('[aria-label="停止"]')
   assert.deepEqual(sent, { text: '测试', provider: 'codex', effort: 'xhigh', model: 'm', project: 'p', mode: 'full-access', images: [] })
   await wait('.ag-nested .ag-chat.selected')
+  const press = (selector: string) => find(selector)!.dispatchEvent(new window.MouseEvent('mousedown', {
+    bubbles: true, cancelable: true, clientY: 20,
+  }))
+  assert.equal(press('.ag-head > span'), false)
+  assert.equal(press('.ag-head .ag-spacer'), false)
+  assert.equal(press('.ag-head button svg'), true)
+  assert.equal(drags, 2)
+  assert.equal(window.getComputedStyle(find('.ag-head')!).userSelect, 'none')
   const selected = () => document.querySelectorAll('.ag-side .selected').length
   assert.equal(selected(), 1)
   find('.ag-tree > .ag-chat .ag-label')!.click()

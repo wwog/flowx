@@ -1,4 +1,5 @@
 import { confirmModal } from '@flowx/client-modules/modal'
+import { approveInstall } from './client.modules/approval.js'
 import { css } from './client.modules/style.js'
 import { h, icon, apiRequest } from './client.modules/ui.js'
 import { details, status } from './client.modules/details.js'
@@ -136,7 +137,8 @@ function render() {
   const notice = state.busy ? { kind: 'info', message: state.busy } : state.notice
   const content = marketOpen
     ? !state.loading && view.marketplace({
-        h, icon, apiRequest, installed, selectPlugin, plugins: state.plugins, signal: view.request.signal,
+        h, icon, apiRequest, installed, approveInstall, selectPlugin, plugins: state.plugins, signal: view.request.signal,
+        updated: refreshAfterUpdate,
       })
     : plugin ? details(plugin, slots.describePlugin?.(plugin.name), refresh.disabled, view.request.signal) : installPage()
   root.replaceChildren(h('div', { class: 'fx-settings-inner' },
@@ -144,6 +146,24 @@ function render() {
     state.error && h('div', { class: 'fx-plugin-notice error', role: 'alert' }, state.error,
       h('button', { class: 'fx-btn', 'data-action': 'reload-plugins', text: '重试' })),
     content))
+}
+
+async function refreshAfterUpdate(results, signal) {
+  // Keep the market open and refresh live services and dependents for the details view.
+  const plugins = state.plugins
+  try {
+    const latest = await apiRequest('/plugins', { signal })
+    if (signal.aborted) return
+    plugins.splice(0, plugins.length, ...latest.plugins)
+  } catch {
+    if (signal.aborted) return
+    for (const { plugin } of results) {
+      const index = plugins.findIndex(item => item.name === plugin.name)
+      if (index < 0) plugins.push(plugin)
+      else plugins[index] = plugin
+    }
+  }
+  renderList()
 }
 
 async function loadPlugins() {
@@ -192,94 +212,70 @@ async function installed(result) {
   await loadPlugins()
 }
 
-async function installFolder(fileList) {
-  const files = [...(fileList || [])]
-  if (files.length === 0 || state.busy) return
+async function install(kind, source, prepare) {
+  if (state.busy || state.loading) return
   state.notice = null
-  state.busy = '正在读取本地文件夹…'
+  state.busy = '正在读取插件信息…'
   render()
+  const { root, request: { signal } } = view
   try {
+    const body = await prepare()
+    const preview = await apiRequest('/plugins/preview/' + kind, { method: 'POST', body, signal })
+    if (signal.aborted) return
+    const approved = await approveInstall(root, source, [preview])
+    if (!approved || signal.aborted) return
+    state.busy = '正在安装到数据目录…'
+    render()
+    const result = await apiRequest('/plugins/install/' + kind, {
+      method: 'POST', body: { ...body, fingerprint: preview.fingerprint }, signal: view.request.signal,
+    })
+    await installed(result)
+  } catch (error) {
+    if (view?.root === root) state.notice = { kind: 'error', message: '安装失败：' + error.message }
+  } finally {
+    if (state.busy) {
+      state.busy = null
+      render()
+    }
+  }
+}
+
+function installFolder(fileList) {
+  const files = [...(fileList || [])]
+  if (files.length === 0) return
+  return install('local', '上传文件夹 · ' + (files[0].webkitRelativePath || files[0].name).split('/')[0], async () => {
     let total = 0
     const payload = []
     for (const file of files) {
       total += file.size
       if (total > MAX_UPLOAD_BYTES) {
-        throw new Error('插件文件夹超过 16 MB 上传上限；较大插件可改用 host 本机路径或 Git 仓库安装')
+        throw new Error('插件文件夹超过 16 MB 上传上限，可改用主机路径或 Git 仓库安装')
       }
       payload.push({
         path: file.webkitRelativePath || file.name,
         contentBase64: await readFileBase64(file),
       })
     }
-    state.busy = '正在安装到数据目录…'
-    render()
-    const result = await apiRequest('/plugins/install/local', {
-      method: 'POST',
-      body: { files: payload },
-    })
-    await installed(result)
-  } catch (error) {
-    state.busy = null
-    state.notice = {
-      kind: 'error',
-      message: `安装失败：${error instanceof Error ? error.message : String(error)}`,
-    }
-    render()
-  }
+    return { files: payload }
+  })
 }
 
-async function installLocalPath() {
-  if (state.busy) return
+function installLocalPath() {
   const path = state.localPath.trim()
-  if (!path) {
-    state.notice = { kind: 'error', message: '请填写插件在主机上的文件夹路径。' }
-    render()
-    return
-  }
-  state.notice = null
-  state.busy = '正在复制插件文件夹…'
+  if (path) return install('local', path, () => ({ path }))
+  state.notice = { kind: 'error', message: '请填写插件在主机上的文件夹路径。' }
   render()
-  try {
-    const result = await apiRequest('/plugins/install/local', {
-      method: 'POST',
-      body: { path },
-    })
-    await installed(result)
-  } catch (error) {
-    state.busy = null
-    state.notice = {
-      kind: 'error',
-      message: `安装失败：${error instanceof Error ? error.message : String(error)}`,
-    }
-    render()
-  }
 }
 
-async function installGit() {
-  if (state.busy) return
+function installGit() {
   const url = state.gitUrl.trim()
-  if (!url) {
-    state.notice = { kind: 'error', message: '请填写 Git 仓库地址。' }
-    render()
-    return
+  const ref = state.gitRef.trim() || undefined
+  if (url) {
+    const source = url.replace(/(\w+:\/\/)[^/]*@/, '$1').split(/[?#]/)[0]
+    return install('git', [source, ref].filter(Boolean).join(' · '), () => ({ url, ref }))
   }
-  state.notice = null
-  state.busy = '正在克隆并安装 Git 仓库…'
+  state.notice = { kind: 'error', message: '请填写 Git 仓库地址。' }
   render()
-  try {
-    const result = await apiRequest('/plugins/install/git', {
-      method: 'POST',
-      body: { url, ref: state.gitRef.trim() || undefined },
-    })
-    await installed(result)
-  } catch (error) {
-    state.busy = null
-    state.notice = {
-      kind: 'error',
-      message: `安装失败：${error instanceof Error ? error.message : String(error)}`,
-    }
-    render()
-  }
 }
 
 function onInput(event) {
@@ -349,11 +345,17 @@ async function onClick(event) {
   else if (action === 'install-git') await installGit()
 }
 
-function createView({ sidebar, closeSidebar }, slots, marketplace) {
+function updateBadge(count) {
+  if (!count) return null
+  const label = count + ' 个插件可更新'
+  return h('span', { class: 'fx-plugin-update-count', role: 'status', 'aria-label': label, title: label, text: count })
+}
+
+function createView({ sidebar, closeSidebar }, slots, marketplace, count) {
   const root = h('div', { class: 'fx-plugins-page fx-settings', 'data-plugins-page': '' })
   const market = marketplace && h('button', {
     class: 'fx-side-row', 'data-action': 'show-marketplace', onClick: () => selectPlugin(null, true),
-  }, icon('market', 18), '插件市场')
+  }, icon('market', 18), '插件市场', updateBadge(count))
   const install = h('button', {
     class: 'fx-side-row', 'data-action': 'show-install', onClick: () => selectPlugin(null),
   }, icon('add', 18), '安装插件')
@@ -385,5 +387,18 @@ export function apply(ctx) {
     document.head.append(style)
     return () => style.remove()
   })
-  ctx.slots.register('plugins', props => createView(props, ctx.slots, ctx.get('pluginMarketplace')))
+  const { shell } = ctx
+  let count = ctx.get('marketplaceUpdates')?.count ?? 0
+  shell.setPageBadge('plugins', updateBadge(count))
+  ctx.effect(() => () => shell.setPageBadge('plugins', null))
+  ctx.on('marketplace/updates', summary => {
+    if (summary.count === count) return
+    count = summary.count
+    shell.setPageBadge('plugins', updateBadge(count))
+    if (view?.market) {
+      view.market.querySelector('.fx-plugin-update-count')?.remove()
+      if (count) view.market.append(updateBadge(count))
+    }
+  })
+  ctx.slots.register('plugins', props => createView(props, ctx.slots, ctx.get('pluginMarketplace'), count))
 }

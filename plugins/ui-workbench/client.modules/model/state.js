@@ -12,6 +12,7 @@ export function createState() {
     selectedEdgeId: null,
     helpNodeId: null,
     runs: [],
+    pendingRun: null,
     dismissedRunIds: new Set(),
     latestRun: null,
     latestEvents: [],
@@ -35,6 +36,8 @@ export function createState() {
     history: {
       open: false,
       live: false,
+      visibleUntil: 0,
+      closeTimer: null,
       query: null,
       runId: null,
       run: null,

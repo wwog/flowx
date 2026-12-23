@@ -1,4 +1,4 @@
-import { activeGraph } from '../model/graph.js'
+import { activeGraph, nodeCardWidth } from '../model/graph.js'
 import { isLiveRun } from '../model/history.js'
 
 export function canvasEl(app) {
@@ -109,7 +109,7 @@ export function fitView(app, fixedZoom) {
     const el = nodeEls.get(node.id)
     const x = node.position?.x ?? 120
     const y = node.position?.y ?? 220
-    const w = el ? el.offsetWidth : node.type.startsWith('trigger.') ? 226 : 264
+    const w = el ? el.offsetWidth : nodeCardWidth(node.type)
     const h = el ? el.offsetHeight : 110
     minX = Math.min(minX, x)
     minY = Math.min(minY, y)

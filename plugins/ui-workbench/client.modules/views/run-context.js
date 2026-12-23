@@ -1,7 +1,7 @@
 import { selectedNode } from '../model/graph.js'
 import { historyLoopLabel, historyStepOutcomeText, stepNodeTitle } from '../model/history.js'
 import { normalizeHistorySteps } from '../model/trace.js'
-import { STATUS_LABELS, formatDuration, pretty } from '../shared/format.js'
+import { STATUS_LABELS, formatDuration, pretty, shortRev, triggerLabel } from '../shared/format.js'
 import { h } from '../ui/dom.js'
 
 // The editor node inspector shows the selected node's latest run context, so
@@ -13,11 +13,12 @@ export function renderLatestRunContext(state, node) {
   const steps = normalizeHistorySteps(events, run.status)
   const nodes = state.draft?.nodes || []
   const occurrences = steps.filter((step) => step.graphNodeId === node.id)
+  const targeted = run.target?.nodeId === node.id
   const children = [
     h(
       'div',
       { class: 'fx-node-run-context-head' },
-      h('span', { class: 'fx-node-run-context-title', text: '最近运行 · 节点上下文' }),
+      h('span', { class: 'fx-node-run-context-title', text: targeted ? triggerLabel(run) : '最近运行 · 节点上下文' }),
       h('span', {
         class: `fx-badge ${run.status}`,
         text: STATUS_LABELS[run.status] || run.status,
@@ -28,18 +29,31 @@ export function renderLatestRunContext(state, node) {
         'data-action': 'open-history',
         'data-run-id': run.runId,
         title: '在画布中查看这次运行',
-        text: '查看回放',
+        text: state.pendingRun?.runId === run.runId ? '查看运行' : '查看回放',
       }),
     ),
   ]
+  if (targeted && run.target.reuseRunId) {
+    children.push(h('button', {
+      class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'open-history',
+      'data-run-id': run.target.reuseRunId, text: '已复用上游数据 · ' + shortRev(run.target.reuseRunId),
+      title: '查看来源运行',
+    }))
+  }
   if (occurrences.length === 0) {
-    children.push(
-      h('div', {
-        class: 'fx-node-run-context-empty',
-        text: '最近这次运行尚未执行到此节点。',
-      }),
-    )
-    return h('div', { class: 'fx-node-run-context', 'data-node-run-context': '' }, children)
+    if (targeted && run.status === 'completed') {
+      children.push(h('div', { class: 'fx-node-run-context-label', text: '输出' }),
+        h('pre', { class: 'fx-run-output fx-node-run-context-pre', 'data-section': 'output', text: pretty(run.output) }))
+    } else if (targeted && run.error) {
+      children.push(h('div', { class: 'fx-danger-text', text: run.error.message }),
+        run.error.code === 'GRAPH_TEMPLATE_ERROR' && run.target.mode === 'only' &&
+          h('div', { class: 'fx-history-note', text: run.target.reuseRunId
+            ? '上次运行缺少所需变量，请检查模板或选择「运行到此节点」。'
+            : '需要上游变量时，可勾选「复用上次运行的上游数据」或选择「运行到此节点」。' }))
+    } else {
+      children.push(h('div', { class: 'fx-node-run-context-empty', text: '最近这次运行尚未执行到此节点。' }))
+    }
+    return h('div', { class: 'fx-node-run-context', 'data-node-run-context': '', 'data-targeted': targeted }, children)
   }
   const step = occurrences.at(-1)
   const previous = steps[step.index - 1] || null
@@ -86,6 +100,10 @@ export function renderLatestRunContext(state, node) {
         }),
       ),
     )
+  } else if (step.status === 'running' && step.nodeType === 'bash' && state.pendingRun?.runId === run.runId) {
+    children.push(h('div', { class: 'fx-node-run-context-block' },
+      h('div', { class: 'fx-node-run-context-label', text: '实时输出' }),
+      h('pre', { class: 'fx-run-output fx-node-run-context-pre', 'data-live-output': '', 'aria-label': '实时输出' })))
   } else if (step.status === 'failed') {
     children.push(
       h(
@@ -127,6 +145,7 @@ export function renderLatestRunContext(state, node) {
   }
   return h('div', {
     class: 'fx-node-run-context', 'data-node-run-context': '',
+    'data-targeted': targeted,
     'data-step-key': JSON.stringify([run.runId, node.id, step.callIndex, step.attempt]),
   }, children)
 }

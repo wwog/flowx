@@ -1,4 +1,5 @@
 import { clone } from './values.js'
+import { clearPendingRun } from './history.js'
 
 export function viewWorkflow(workflow) {
   return {
@@ -20,6 +21,7 @@ export function viewWorkflow(workflow) {
 }
 
 export function applyWorkflow(state, workflow = null) {
+  clearPendingRun(state)
   state.selectedWorkflowId = workflow?.id ?? null
   state.workflow = workflow
   state.draft = workflow ? workflow.edit?.draft ?? clone(workflow.graph) : null

@@ -1,4 +1,4 @@
-name: Flowx Desktop Release
+name: Flowx Desktop and CLI Release
 run-name: Release Flowx ${{ github.ref_name }}
 on:
   push:
@@ -20,6 +20,7 @@ jobs:
       contents: write
     env:
       TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+      CLI_ARCHIVE: dist/release/flowx-cli-${{ github.ref_name }}-darwin-arm64.tar.gz
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -30,10 +31,18 @@ jobs:
           test "$(uname -m)" = arm64
           node scripts/release.ts check "$GITHUB_REF_NAME"
       - run: pnpm typecheck
-      - run: pnpm test
+      - name: Build and archive standalone macOS arm64 CLI
+        run: |
+          set -euo pipefail
+          pnpm build:cli
+          mkdir -p dist/release
+          COPYFILE_DISABLE=1 tar -czf "$CLI_ARCHIVE" -C dist cli
+      - name: Run tests against the extracted CLI release archive
+        run: FLOWX_CLI_ARCHIVE="$CLI_ARCHIVE" pnpm test
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
-      - name: Build signed update, app and DMG
+      - name: Build signed update, app and notarized distribution when configured
+        id: desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -48,21 +57,31 @@ jobs:
           : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater private key}"
           if [[ -n "$APPLE_CERTIFICATE$APPLE_SIGNING_IDENTITY$APPLE_ID$APPLE_PASSWORD$APPLE_TEAM_ID" ]]; then
             : "${APPLE_CERTIFICATE:?}" "${APPLE_SIGNING_IDENTITY:?}" "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
+            bundles=app,dmg
           else
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
             echo "::warning::No Apple credentials configured. The application will be ad-hoc signed and not notarized."
+            bundles=app
+            echo "adhoc=true" >> "$GITHUB_OUTPUT"
           fi
           node scripts/release.ts config "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.json"
-          pnpm tauri build --bundles app,dmg --config "$RUNNER_TEMP/release.json"
+          pnpm tauri build --bundles "$bundles" --config "$RUNNER_TEMP/release.json"
+      - name: Package and verify DMG with first-launch instructions
+        if: steps.desktop.outputs.adhoc == 'true'
+        run: |
+          set -euo pipefail
+          bundle=src-tauri/target/release/bundle
+          python3 -m venv "$RUNNER_TEMP/dmg"
+          "$RUNNER_TEMP/dmg/bin/python" -m pip install --only-binary=:all: --require-hashes -r scripts/dmg/requirements.txt
+          "$RUNNER_TEMP/dmg/bin/python" scripts/dmg/build.py "$bundle/macos/Flowx.app" \
+            "$bundle/dmg/Flowx_${GITHUB_REF_NAME#v}_aarch64.dmg"
       - name: Verify app and prepare downloads
         run: |
           set -euo pipefail
           bundle=src-tauri/target/release/bundle
           codesign --verify --deep --strict "$bundle/macos/Flowx.app"
           test "$(dist/cli/flowx --version)" = "flowx ${GITHUB_REF_NAME#v}"
-          mkdir -p dist/release
           cp "$bundle/macos/Flowx.app.tar.gz" "$bundle/macos/Flowx.app.tar.gz.sig" "$bundle/dmg/"*.dmg dist/release/
-          COPYFILE_DISABLE=1 tar -czf "dist/release/flowx-cli-${GITHUB_REF_NAME}-darwin-arm64.tar.gz" -C dist cli
       - name: Generate release manifest and check version history
         env:
           GH_TOKEN: ${{ github.token }}
@@ -76,10 +95,13 @@ jobs:
           cd dist/release
           shasum -a 256 *.dmg *.tar.gz *.sig latest.json > SHA256SUMS
           shasum -a 256 -c SHA256SUMS
-      - name: Publish to the desktop update feed
+      - name: Publish desktop downloads and standalone CLI to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           title="$(node scripts/release.ts title "$GITHUB_REF_NAME")"
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
-            --title "$title" --notes-file "releases/$GITHUB_REF_NAME.md" dist/release/*
+            --title "$title" --notes-file "releases/$GITHUB_REF_NAME.md" \
+            "$CLI_ARCHIVE" dist/release/*.dmg dist/release/Flowx.app.tar.gz \
+            dist/release/Flowx.app.tar.gz.sig dist/release/latest.json dist/release/SHA256SUMS

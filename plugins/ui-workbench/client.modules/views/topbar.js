@@ -38,7 +38,7 @@ export function renderTriggerSwitch(state) {
 }
 
 function renderActiveRun(state) {
-  const run = activeRun(state.runs)
+  const run = activeRun(state.runs, state.pendingRun?.runId)
   return h('div', { class: 'fx-active-run', 'data-active-run': '' }, run && [
     h('button', {
       class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'open-history',
@@ -50,6 +50,24 @@ function renderActiveRun(state) {
 
 export function updateActiveRun(app) {
   app.rootEl.querySelector('[data-active-run]')?.replaceWith(renderActiveRun(app.state))
+}
+
+function runButton(state) {
+  const running = state.busy === 'run' || !!state.pendingRun
+  return h('button', {
+    class: 'fx-btn fx-btn-primary', 'data-action': 'run',
+    disabled: !state.workflow || state.busy !== null || running,
+    title: '手动执行当前工作流（跳过触发器）',
+  }, icon('play', 14), running ? '运行中…' : '手动运行')
+}
+
+// Keep the mounted canvas, form fields and viewport intact for short runs.
+export function updateRunControls(app) {
+  const { rootEl, state } = app
+  if (!rootEl || state.history.open) return
+  rootEl.querySelector('[data-action="run"]')?.replaceWith(runButton(state))
+  const menu = rootEl.querySelector('[data-action="run-menu"]')
+  if (menu) menu.disabled = !!state.busy || !!state.pendingRun
 }
 
 export function renderTopbar(state) {
@@ -75,14 +93,10 @@ export function renderTopbar(state) {
         class: 'fx-btn fx-btn-ghost', 'data-action': 'toggle-runpanel',
         'aria-expanded': String(state.runPanelOpen), disabled: !state.workflow,
       }, icon('history'), '执行历史'),
-      h('div', { 'data-run-slot': '' }, renderRunPanel(state)),
+      h('div', { 'data-run-slot': '', 'data-no-drag': '' }, renderRunPanel(state)),
       renderTriggerSwitch(state),
       renderActiveRun(state),
-      h('button', {
-        class: 'fx-btn fx-btn-primary', 'data-action': 'run',
-        disabled: !state.workflow || state.busy !== null,
-        title: '手动执行当前工作流（跳过触发器）',
-      }, icon('play', 14), state.busy === 'run' ? '运行中…' : '手动运行'),
+      runButton(state),
     ),
   )
 }

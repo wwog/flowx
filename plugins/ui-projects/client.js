@@ -51,7 +51,7 @@ const CSS = `
 export function explorer({ app, space, el, button, icon, post, authorize, issue, issueTasks }) {
   const node = el('div', 'fx-explorer')
   node.append(el('style', '', CSS))
-  const header = el('div', 'fx-explorer-head')
+  const header = el('header', 'fx-explorer-head')
   const identity = el('div', 'fx-apps-info')
   identity.append(el('h1', '', space.name), el('p', '', [app.name, space.account].filter(Boolean).join(' · ')))
   header.append(icon(app.icon), identity)

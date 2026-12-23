@@ -8,6 +8,8 @@ const TAB_GAP = 2
 const NAV_PADDING = 8
 const MIN_NAV_WIDTH = 2 * NAV_PADDING + 1 + 5 * TAB_SIZE + 4 * TAB_GAP
 const DEFAULT_NAV_WIDTH = MIN_NAV_WIDTH + TAB_GAP + TAB_SIZE / 2
+const TITLE_BAR = '.fx-brand-row, .fx-topbar, .fx-titlebar, .fx-settings-inner > h1, .fx-shell-main header:has(h1)'
+const NAVIGATION = `:is(.fx-shell-nav, .fx-nav-list, ${TITLE_BAR})`
 
 const CSS = `
 :root {
@@ -72,6 +74,10 @@ button { cursor: pointer; }
   height: 100%; width: 100%; display: flex; min-height: 0;
 }
 .fx-shell-main { flex: 1; min-height: 0; display: flex; min-width: 0; }
+${NAVIGATION} { -webkit-user-select: none; user-select: none; }
+${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false"]), dialog, [popover], [data-run-slot]) {
+  -webkit-user-select: text; user-select: text;
+}
 .fx-shell-nav, .fx-settings { color: var(--fx-label); }
 :is(.fx-shell-nav *, .fx-settings, .fx-settings *)::-webkit-scrollbar { width: 6px; height: 6px; }
 :is(.fx-shell-nav *, .fx-settings, .fx-settings *)::-webkit-scrollbar-thumb { background: var(--fx-scroll); border: 0; }
@@ -84,12 +90,11 @@ button { cursor: pointer; }
   cursor: col-resize; touch-action: none; user-select: none;
 }
 .fx-nav-resizer:is(:hover, :focus-visible, .dragging)::after {
-  content: ''; position: absolute; inset: 0 3px; background: var(--fx-focus);
+  content: ''; position: absolute; inset: 0 4px;
+  background: linear-gradient(var(--fx-border), var(--fx-focus) 28% 72%, var(--fx-border));
 }
 .fx-brand-row { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 4px; }
-.fx-desktop .fx-brand-row {
-  padding-inline-start: 84px; user-select: none; -webkit-user-select: none;
-}
+.fx-desktop .fx-brand-row { padding-inline-start: 84px; }
 .fx-theme-picker {
   display: grid; place-items: center; width: 30px; height: 30px; padding: 0; margin: -3px -4px -3px 0;
   background: transparent; color: var(--fx-muted); border: 0; border-radius: 50%;
@@ -155,7 +160,7 @@ button { cursor: pointer; }
 }
 .fx-nav-item {
   position: relative; flex: none; width: ${TAB_SIZE}px; height: ${TAB_SIZE}px; padding-inline: 2px;
-  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  touch-action: none; -webkit-touch-callout: none;
 }
 .fx-nav-highlight {
   position: absolute; inset: 0; z-index: -1; pointer-events: none;
@@ -247,6 +252,9 @@ button { cursor: pointer; }
 .fx-mono { font-family: var(--fx-mono); }
 
 .fx-open-settings { flex:none; order:1; margin:auto 0 10px; color:var(--fx-label); padding:10px; font-weight:500 }
+.fx-desktop-actions { flex:none; order:1; margin-top:auto }
+.fx-desktop-actions:not(:has(> :not([hidden]))) { display:none }
+.fx-desktop-actions:has(> :not([hidden])) + .fx-open-settings { margin-top:0 }
 .fx-pref-group { border:1px solid var(--fx-border); border-radius:14px; background:var(--fx-card); padding:0 20px; margin-top:22px }
 .fx-pref-row { display:flex; align-items:center; justify-content:space-between; gap:22px; padding:20px 0 }
 .fx-pref-row + .fx-pref-row { border-top:1px solid var(--fx-border) }
@@ -382,7 +390,7 @@ button { cursor: pointer; }
 
 
 .fx-node {
-  position: absolute; width: 264px; min-height: 86px; padding: 14px 16px 13px;
+  position: absolute; min-height: 86px; padding: 14px 16px 13px;
   background: var(--fx-card); border: 1px solid var(--fx-border-strong); border-radius: 15px;
   box-shadow: 0 8px 24px var(--fx-shadow); cursor: grab; user-select: none;
   z-index: 2;
@@ -390,7 +398,10 @@ button { cursor: pointer; }
 :where(.fx-editor:not(.is-connecting)) .fx-node:hover { border-color: var(--fx-focus); }
 .fx-node.selected { border-color: var(--fx-edge); box-shadow: 0 0 0 3px #9876ff42; }
 .fx-node.dragging { cursor: grabbing; z-index: 10; box-shadow: 0 22px 50px var(--fx-shadow-deep); }
-.fx-node.trigger-node { width: 226px; min-height: 72px; padding: 13px 15px; }
+.fx-node.trigger-node { min-height: 72px; padding: 13px 15px; }
+.fx-node.bash-node { display: flex; flex-direction: column; }
+.fx-node.bash-node:not(.fx-history-node) { min-height: 228px; }
+.fx-node.bash-node:has(.fx-terminal) { min-height: 315px; }
 .fx-node.invalid { border-color: var(--fx-red); box-shadow: 0 0 0 1px #ff626d55, 0 8px 24px var(--fx-shadow); }
 .fx-node.invalid.selected { box-shadow: 0 0 0 4px #ff626d36; }
 .fx-node-errors { margin-top: 12px; padding: 6px 10px; background: var(--fx-red-bg); color: var(--fx-red); border-radius: 9px; }
@@ -410,6 +421,24 @@ button { cursor: pointer; }
 .fx-node-title { font-size: 15px; font-weight: 650; color: var(--fx-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: .005em; }
 .fx-node-type { margin-top: 2px; font-size: 11px; color: var(--fx-muted); font-family: var(--fx-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fx-node-origin { margin-top: 6px; }
+.fx-terminal {
+  display: flex; flex-direction: column; flex: 1 0 155px; min-height: 0;
+  margin-top: 10px; padding: 12px 10px; border-radius: 9px; background: #2e323e; color: #ebedf2;
+  font: 10px/1.5 var(--fx-mono); overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere;
+  cursor: default; caret-color: transparent; user-select: text;
+}
+.fx-history-node .fx-terminal { padding-block: 8px; }
+.fx-terminal-line {
+  flex: none; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden;
+}
+.fx-terminal-prompt { font-weight: 600; }
+.fx-terminal-log {
+  flex: 1 1 0px; min-height: 0; padding: 0; margin: 0; font: inherit; overflow: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; color-scheme: dark; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.fx-terminal .stderr { color: #ff9d99; }
+[data-live-output] .stderr { color: var(--fx-red); }
+[data-live-output]:empty::before { content: '等待输出…'; color: var(--fx-muted); }
 .fx-origin { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-family: var(--fx-mono); font-size: 9.5px; line-height: 1.35; min-width: 0; }
 .fx-origin-kind { white-space: nowrap; letter-spacing: .01em; }
 .fx-origin-kind.builtin { color: var(--fx-green); }
@@ -426,6 +455,11 @@ button { cursor: pointer; }
   border-radius: 8px; font-family: var(--fx-mono); font-size: 10px; color: var(--fx-muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.bash-node .fx-node-config:not([hidden]) {
+  flex: 1 0 100px; min-height: 0; font-size: 9.5px; line-height: 14px; white-space: pre-wrap; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6;
+}
+.fx-node:has(.fx-terminal) .fx-node-config { display: none; }
 .fx-port {
   position: absolute; top: 50%; width: 15px; height: 15px; margin-top: -7.5px;
   z-index: 4; cursor: crosshair; touch-action: none; transform: scale(var(--port-scale, 1));
@@ -494,6 +528,25 @@ button { cursor: pointer; }
 .fx-zoom-sep { width: 1px; height: 18px; background: var(--fx-border); margin: 0 3px; }
 
 .fx-zoom-bar .fx-btn { margin-left: 2px; }
+.fx-run-group { position: relative; }
+.fx-run-toggle { color: var(--fx-inverse); background: var(--fx-ink); border-color: transparent; }
+.fx-run-toggle:is(:hover, [aria-expanded="true"]) { color: var(--fx-inverse); background: var(--fx-primary-hover); }
+.fx-run-menu {
+  position: absolute; bottom: calc(100% + 13px); left: 50%; transform: translateX(-50%);
+  width: 234px; padding: 5px; background: var(--fx-card); border: 1px solid var(--fx-border);
+  border-radius: 13px; box-shadow: 0 12px 32px var(--fx-shadow-deep);
+}
+.fx-run-menu button {
+  display: flex; align-items: center; width: 100%; gap: 10px; border: 0; background: transparent;
+  color: var(--fx-ink); border-radius: 8px; text-align: left; padding: 9px 10px; font-size: 13px; font-weight: 550;
+}
+.fx-run-menu button:enabled:is(:hover, :focus-visible) { background: var(--fx-hover); }
+.fx-run-menu button:disabled { opacity: .55; cursor: default; }
+.fx-run-menu button svg { color: var(--fx-purple); }
+.fx-run-menu small { display: block; color: var(--fx-muted); margin-top: 3px; font-size: 11px; font-weight: 400; }
+.fx-run-menu .fx-reuse-upstream { font-size: 12px; font-weight: 450; padding-top: 6px; }
+.fx-reuse-upstream svg { border-radius: 4px; border: 1px solid var(--fx-border-strong); stroke: transparent; }
+.fx-reuse-upstream[aria-checked="true"] svg { background: var(--fx-purple); border-color: transparent; stroke: var(--fx-inverse); stroke-width: 3; }
 .fx-zoom-bar { max-width: calc(100% - 24px); flex-wrap: wrap; }
 .fx-canvas-wrap:not(.fx-history-canvas-wrap) .fx-zoom-bar { left: 50%; transform: translateX(-50%); width: max-content; }
 .fx-history-canvas-wrap:has(.fx-playbar) .fx-zoom-bar { bottom: 94px; }
@@ -897,6 +950,9 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
 .fx-history-loop-steps .fx-history-step { background: var(--fx-card-2); }
 
 .fx-node-run-context { display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; border: 1px solid var(--fx-border); border-radius: 11px; background: var(--fx-card-2); }
+.fx-inspector .fx-fields:has(+ [data-node-run-context-slot] [data-targeted]) { order: 1; }
+.fx-node-run-context[data-targeted] .fx-node-run-context-pre { max-height: 175px; font-size: 11px; }
+.fx-node-run-context[data-targeted] { overflow-wrap: anywhere; }
 .fx-node-run-context-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .fx-node-run-context-title { font-size: 11px; font-weight: 650; color: var(--fx-label); }
 .fx-node-run-context-head .fx-btn { margin-left: auto; padding: 4px 6px; font-size: 10.5px; }
@@ -924,6 +980,7 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
   .fx-shell-main, .fx-page-sidebar { grid-area: 2 / 1; }
   .fx-nav-resizer { display: none; }
   .fx-open-settings { width:34px; height:34px; margin:0; padding:8px; justify-content:center; order:0 }
+  .fx-desktop-actions { margin:0 }
   .fx-open-settings span { display:none }
   .fx-brand-row {
     gap: 3px; padding: 6px 8px; background: var(--fx-paper); border-bottom: 1px solid var(--fx-border);
@@ -1175,15 +1232,21 @@ const NO_WINDOW_DRAG = [
 ].join(',')
 
 function windowDrag(desktop, event) {
-  if (event.defaultPrevented || event.button !== 0 || event.clientY < 0 || event.clientY >= 50 ||
+  if (event.defaultPrevented || event.button !== 0 || event.clientY < 0 ||
       event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+  const bar = event.target.closest(TITLE_BAR)
+  if (!bar && event.clientY >= 50) return
+  let aboveBar = false
   for (const node of event.composedPath()) {
     if (node === event.currentTarget) break
     if (!(node instanceof Element)) continue
-    if (node.matches(NO_WINDOW_DRAG) || node.onclick || node.onmousedown || node.onpointerdown ||
-        node.ondblclick || node.isContentEditable) return
+    if (node.matches(NO_WINDOW_DRAG) || node.isContentEditable) return
+    // React installs an onclick on its root even for non-interactive pages.
+    if (aboveBar) continue
+    if (node.onclick || node.onmousedown || node.onpointerdown || node.ondblclick) return
     const cursor = window.getComputedStyle(node).cursor
     if (cursor && cursor !== 'auto' && cursor !== 'default') return
+    if (node === bar) aboveBar = true
   }
   event.preventDefault()
   const action = event.detail === 2 ? desktop.toggleMaximize() : desktop.startDragging()
@@ -1300,15 +1363,19 @@ export function apply(ctx) {
     }
     document.addEventListener('keydown', dismissSidebar)
     const disposeResizer = installNavResizer(nav, compact, ctx, save)
+    const desktopActions = desktop ? el('div', 'fx-desktop-actions') : null
+    if (desktopActions) ctx.slots.define('desktop-actions')
     const layoutNav = () => {
       cancelTabDrag()
       closeSidebar()
       if (compact?.matches) {
         brand.insertBefore(toggle, theme.button)
         brand.append(settings)
+        if (desktopActions) brand.append(desktopActions)
         shell.append(navList)
       } else {
         scrim.before(navList, toggle, settings)
+        if (desktopActions) settings.before(desktopActions)
       }
     }
     layoutNav()
@@ -1442,6 +1509,7 @@ export function apply(ctx) {
           page.id === 'main' || page.id === 'plugins' ? navIcon(page.icon) : page.icon)
         button.appendChild(icon)
         button.appendChild(el('span', 'fx-nav-item-label', page.label))
+        if (page.badge) button.append(page.badge)
         button.classList.toggle('active', page.id === activeView)
         navList.appendChild(button)
         if (page.id === activeView) {
@@ -1585,12 +1653,20 @@ export function apply(ctx) {
       navigate,
       closeSidebar,
       registerPage, registerSettings,
+      setPageBadge(id, badge) {
+        const page = pages.get(id)
+        if (!page || destroyed) return
+        page.badge?.remove()
+        page.badge = badge
+        if (badge) navList.querySelector(`[data-nav="${id}"]`)?.append(badge)
+      },
       pages: () => [...pages.keys()],
     })
 
     renderNav()
     renderMain()
     const off = ctx.slots.onChange((name) => {
+      if (desktopActions && name === 'desktop-actions') ctx.slots.renderInto(desktopActions, name)
       const page = pages.get(activeView)
       if (page && name === page.slot) renderMain()
     })

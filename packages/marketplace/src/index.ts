@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@flowx/kernel'
-import type { PluginInstaller } from '@flowx/plugin-manager'
+import { isNewer, type PluginInstaller } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
 import { openFlowxDatabase } from '@flowx/sqlite'
 import { defaultRepository, repositoryInput, type Repository } from './catalog.ts'
 import { catalog, withRepository } from './repository.ts'
+import { MarketUpdates } from './updates.ts'
 
 function body(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, 'BAD_REQUEST', '请提交 JSON 对象')
@@ -33,6 +34,26 @@ export function apply(ctx: Context, config: unknown) {
     return repo
   }
 
+  const notify = () => ctx.emit('flowx/client-invalidate', 'marketplace')
+  const updates = new MarketUpdates(notify)
+  ctx.on('flowx/plugins-changed', notify)
+  const check = () => { void updates.check(repositories(), configDir, lifetime.signal) }
+  ctx.on('flowx/host-ready', check)
+  ctx.server.route('GET', '/api/marketplace/updates', () => updates.summary(installer.installedVersions(), repositories()))
+  ctx.server.route('POST', '/api/marketplace/updates/refresh', () => {
+    check()
+    return { ok: true }
+  })
+
+  async function listings(repo: Repository, signal: AbortSignal) {
+    const result = await catalog(repo, configDir, signal)
+    const versions = installer.installedVersions()
+    return { ...result, plugins: result.plugins.map(item => {
+      const current = versions.get(item.name)
+      return current && isNewer(item.version, current) ? { ...item, updateFrom: current } : item
+    }) }
+  }
+
   const base = '/api/marketplace/repositories'
   ctx.server.route('GET', base, () => ({ repositories: repositories() }))
   ctx.server.route('POST', base, async request => {
@@ -40,35 +61,74 @@ export function apply(ctx: Context, config: unknown) {
     const duplicate = new HttpError(409, 'MARKET_EXISTS', '该市场仓库已添加')
     if (repositories().some(item => item.url === repo.url && item.ref === repo.ref && item.dir === repo.dir)) throw duplicate
     const signal = operation(request.signal)
-    const result = await catalog(repo, configDir, signal)
+    const result = await listings(repo, signal)
     signal.throwIfAborted()
     const added = db.prepare('INSERT OR IGNORE INTO marketplace_repositories (id, url, ref, dir) VALUES (?, ?, ?, ?)')
       .run(repo.id, repo.url, repo.ref, repo.dir)
     if (!added.changes) throw duplicate
+    updates.remember(repo.id, result)
     return result
   })
   ctx.server.route('DELETE', base + '/:id', request => {
     const repo = find(request.params.id)
     if (repo.id === defaultRepository.id) throw new HttpError(403, 'DEFAULT_MARKET', '默认市场不可移除')
     db.prepare('DELETE FROM marketplace_repositories WHERE id = ?').run(repo.id)
+    updates.remove(repo.id)
     return { ok: true }
   })
-  ctx.server.route('GET', base + '/:id/plugins', request =>
-    catalog(find(request.params.id), configDir, operation(request.signal)))
-  ctx.server.route('POST', base + '/:id/install', async request => {
+  ctx.server.route('GET', base + '/:id/plugins', async request => {
     const repo = find(request.params.id)
-    const { name, revision } = body(request.body)
-    if (typeof name !== 'string' || !name || typeof revision !== 'string' || !revision) {
-      throw new HttpError(400, 'BAD_REQUEST', '请选择插件并提供市场版本')
-    }
     const signal = operation(request.signal)
-    return withRepository(repo, configDir, signal, revision, async snapshot => {
-      const entry = snapshot.plugins.find(plugin => plugin.name === name)
-      if (!entry) throw new HttpError(404, 'MARKET_PLUGIN_NOT_FOUND', '市场中没有这个插件')
-      const dir = await snapshot.pluginDirectory(entry.dir)
-      signal.throwIfAborted()
-      find(repo.id)
-      return installer.installDirectory(dir, entry, signal)
-    })
+    const result = await listings(repo, signal)
+    signal.throwIfAborted()
+    find(repo.id)
+    updates.remember(repo.id, result)
+    return result
   })
+
+  for (const action of ['preview', 'install', 'update']) {
+    ctx.server.route('POST', base + '/:id/' + action, async request => {
+      const repo = find(request.params.id)
+      const data = body(request.body)
+      const { revision } = data
+      const batch = action !== 'install' && Array.isArray(data.items)
+      const items = batch ? data.items as unknown[] : [data]
+      if (typeof revision !== 'string' || !revision || !items.length) {
+        throw new HttpError(400, 'BAD_REQUEST', '请选择插件并提供市场版本')
+      }
+      const seen = new Set<string>()
+      const choices = items.map(value => {
+        const { name, updateFrom, fingerprint } = body(value)
+        if (typeof name !== 'string' || !name || seen.has(name) ||
+            (action === 'update' && (typeof fingerprint !== 'string' || !fingerprint || !updateFrom)) ||
+            (updateFrom !== undefined && (action === 'install' || typeof updateFrom !== 'string' || !updateFrom))) {
+          throw new HttpError(400, 'BAD_REQUEST', '请核对插件名称、本地版本和审批信息')
+        }
+        seen.add(name)
+        return { name, updateFrom, fingerprint }
+      })
+      const signal = operation(request.signal)
+      return withRepository(repo, configDir, signal, revision, async snapshot => {
+        const entries = new Map(snapshot.plugins.map(entry => [entry.name, entry]))
+        const results = []
+        for (const choice of choices) {
+          try {
+            const entry = entries.get(choice.name)
+            if (!entry) throw new HttpError(404, 'MARKET_PLUGIN_NOT_FOUND', '市场中没有这个插件')
+            const dir = await snapshot.pluginDirectory(entry.dir)
+            signal.throwIfAborted()
+            find(repo.id)
+            const result = await installer.installDirectory(dir, entry, signal, { ...choice, preview: action === 'preview' })
+            if (!batch) return result
+            results.push(result)
+          } catch (error) {
+            signal.throwIfAborted()
+            if (!batch || !(error instanceof HttpError)) throw error
+            results.push({ name: choice.name, error: { code: error.code, message: error.message } })
+          }
+        }
+        return { results }
+      })
+    })
+  }
 }

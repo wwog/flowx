@@ -2,3 +2,8 @@
 identifier = "allow-workbench-windows"
 description = "Control local workbench windows"
 commands.allow = ["window_action"]
+
+[[permission]]
+identifier = "allow-workbench-updates"
+description = "Inspect and apply the desktop application's verified release"
+commands.allow = ["update_action"]

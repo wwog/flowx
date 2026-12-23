@@ -340,6 +340,7 @@ class ClientKernel {
       const onSnapshot = (event) => {
         try {
           const data = JSON.parse(event.data)
+          if (event.type === 'hello' || event.type === 'invalidate') this.emit('invalidate', data.key)
           if (data.preferences) this.manifest.preferences = data.preferences
           if (data.preferences || data.plugin) this.emit('storage', data)
           if (!Array.isArray(data.plugins)) return
@@ -351,6 +352,7 @@ class ClientKernel {
         }
       }
       source.addEventListener('hello', onSnapshot)
+      source.addEventListener('invalidate', onSnapshot)
       source.addEventListener('storage', onSnapshot)
       source.addEventListener('modules', onSnapshot)
     } catch (error) {
@@ -385,7 +387,7 @@ class ClientKernel {
   async applyModuleUpdate(modules) {
     if (!Array.isArray(modules)) throw new TypeError('client module list must be an array')
     const next = new Map()
-    for (const raw of modules) {
+    for (const raw of [...modules, ...this.desktopPlugins]) {
       if (
         !raw ||
         typeof raw.name !== 'string' ||
@@ -569,6 +571,7 @@ class ClientKernel {
 }
 
 function withReloadParam(url, generation) {
+  if (url.startsWith('data:')) return url
   const hashIndex = url.indexOf('#')
   const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url
   const hash = hashIndex >= 0 ? url.slice(hashIndex) : ''
@@ -583,15 +586,76 @@ function showFatal(root, error) {
   root.replaceChildren(pre)
 }
 
+// The cover is already in the HTML. Never put the animation on the dependency
+// path of the workbench, or replay it when a module is hot-loaded.
+function startSplash(root, splash) {
+  const container = document.getElementById('flowx-splash')
+  if (!container || !splash) return
+  const controller = new window.AbortController()
+  const { signal } = controller
+  let finish
+  const played = new Promise(resolve => { finish = resolve })
+  const timeout = window.setTimeout(finish, 7000)
+  function dispose() {
+    window.clearTimeout(timeout)
+    controller.abort()
+    document.documentElement.removeAttribute('data-flowx-opening')
+    root.removeAttribute('inert')
+    container.remove()
+    finish()
+  }
+  container.addEventListener('click', finish, { signal })
+  window.addEventListener('keydown', event => {
+    if (!['Escape', 'Enter', ' '].includes(event.key)) return
+    event.stopImmediatePropagation()
+    event.preventDefault()
+    finish()
+  }, { capture: true, signal })
+  window.addEventListener('pagehide', dispose, { signal })
+  import(splash.url).then(module => {
+    if (!signal.aborted) return module.play({ container, value: splash.value, signal })
+  }).catch(error => {
+    console.warn('[flowx client] splash failed:', error)
+  }).then(finish)
+  async function reveal() {
+    await played
+    if (signal.aborted) return
+    document.documentElement.removeAttribute('data-flowx-opening')
+    try {
+      if (container.animate && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        await container.animate([{ opacity: 1 }, { opacity: 0 }], {
+          duration: 420, easing: 'ease-in-out', fill: 'forwards',
+        }).finished
+      }
+    } finally {
+      dispose()
+    }
+  }
+  return { reveal, dispose }
+}
+
 export async function boot(manifest) {
   const root = document.getElementById('flowx-root')
   if (!root) throw new Error('missing #flowx-root mount element')
+  const splash = startSplash(root, manifest.splash)
+  try {
+    const kernel = await loadPlugins(manifest, root)
+    void splash?.reveal().catch(error => console.warn('[flowx client] splash transition failed:', error))
+    return kernel
+  } catch (error) {
+    splash?.dispose()
+    throw error
+  }
+}
+
+async function loadPlugins(manifest, root) {
   const kernel = new ClientKernel(manifest, root)
   window.__FLOWX_CLIENT__ = kernel
   const slots = new SlotRegistry(kernel)
   kernel.slots = slots
   kernel.services.set('slots', slots)
   if (window.__FLOWX_DESKTOP__) kernel.services.set('desktop', window.__FLOWX_DESKTOP__)
+  kernel.desktopPlugins = kernel.get('desktop')?.plugins ?? []
 
   const seen = new Set()
   for (const entry of manifest.plugins || []) {
@@ -657,6 +721,10 @@ export async function boot(manifest) {
     throw new Error(message)
   }
 
+  // Queue desktop additions behind boot and before the first host snapshot.
+  if (kernel.desktopPlugins.length) {
+    void kernel.updateModules(manifest.plugins || []).catch(error => kernel.showReloadError(error))
+  }
   kernel.watch(manifest.events)
   return kernel
 }

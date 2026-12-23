@@ -8,6 +8,7 @@ import { renderHistoryPage } from './history/page.js'
 import { renderEditorPanel } from './inspector.js'
 import { renderRunPanel } from './run-panel.js'
 import { renderTopbar } from './topbar.js'
+import { syncTerminals } from './terminal.js'
 
 function renderWorkflowPage(state) {
   return [
@@ -34,6 +35,8 @@ export function renderEditor(app) {
     rootEl.replaceChildren(...page)
   }
   applyTransform(app)
+  syncTerminals(app)
+  for (const log of rootEl.querySelectorAll('.fx-history-node .fx-terminal-log')) log.scrollTop = log.scrollHeight
   const sidebar = rootEl.querySelector('[data-sidebar]')
   if (sidebar) sidebar.scrollTop = scrollTop
 

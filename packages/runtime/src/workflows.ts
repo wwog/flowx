@@ -5,6 +5,8 @@ import {
   HandledItemFailure,
   retryPolicySchema,
   deserializeError,
+  parseGraphRunTarget,
+  restoreGraphUpstream,
   serializeError,
   runWorkflowGraph,
   z,
@@ -16,6 +18,7 @@ import type {
   NodeEffect,
   NodeExecutionContext,
   SerializedError,
+  WorkflowGraph,
 } from '@flowx/sdk'
 import {
   foldRun,
@@ -169,6 +172,38 @@ export class RuntimeService implements WorkflowsService {
     }
   }
 
+  private previousScope(definitionId: string, graph: WorkflowGraph, nodeId: string, sourceId: string) {
+    const source = this.readFold(sourceId)
+    if (!source || source.definitionId !== definitionId || !TERMINAL.has(source.status)) {
+      throw new FlowxError('UPSTREAM_UNAVAILABLE', '请选择当前工作流已结束的运行')
+    }
+    const record = this.definitions.get(definitionId, source.revision)
+    if (!record) throw new FlowxError('UPSTREAM_UNAVAILABLE', '找不到来源运行的画布版本')
+    // Reuse the last occurrence in a loop. A run stopped just before this
+    // step (including a template error) may also supply its entire prefix.
+    const occurrence = [...source.calls.values()].findLast(call =>
+      (call.latest.data.graph as GraphCallInfo | undefined)?.nodeId === nodeId)
+    const upstream = restoreGraphUpstream(graph, nodeId, {
+      graph: this.loadDefinition(record).graph,
+      input: source.input,
+      target: source.target,
+      upstream: source.upstream,
+      prefixLength: occurrence ? occurrence.callIndex - 1 : source.calls.size,
+      read(index, type, info) {
+        const event = source.calls.get(index)?.latest
+        if (!event?.data.graph || event.data.node !== type || canonicalJson(event.data.graph) !== canonicalJson(info)) {
+          throw new FlowxError('UPSTREAM_UNAVAILABLE', '上游路径已变化，请先选择「运行到此节点」')
+        }
+        if (event.type === 'step/completed') return event.data.output
+        if (event.type === 'step/failed' && event.data.handled && event.data.handled === info.loops?.at(-1)?.onError) {
+          return new HandledItemFailure(index, Number(event.data.attempt), event.data.error as SerializedError)
+        }
+        throw new FlowxError('UPSTREAM_UNAVAILABLE', '上游步骤没有可用的输出，请先选择「运行到此节点」')
+      },
+    })
+    return { upstream, input: source.input }
+  }
+
   async start(
     definitionId: string,
     input?: unknown,
@@ -186,7 +221,10 @@ export class RuntimeService implements WorkflowsService {
     }
     const definition = this.loadDefinition(record)
     if (definition.incompleteReason) throw new FlowxError('INVALID_GRAPH', definition.incompleteReason)
-    const parsedInput = input === undefined ? null : input
+    const target = options?.target === undefined ? undefined : parseGraphRunTarget(options.target, definition.graph)
+    const previous = target?.reuseRunId
+      ? this.previousScope(definitionId, definition.graph, target.nodeId, target.reuseRunId) : undefined
+    const parsedInput = input === undefined ? previous?.input ?? null : input
     try {
       canonicalJson(parsedInput)
     } catch (error) {
@@ -214,6 +252,8 @@ export class RuntimeService implements WorkflowsService {
       input: parsedInput,
     }
     if (options?.trigger !== undefined) data.trigger = options.trigger
+    if (target) data.target = target
+    if (previous) data.upstream = previous.upstream
     this.appendEvent(runId, { type: 'run/created', data })
     this.requestDrive(runId)
     return { runId }
@@ -416,6 +456,7 @@ export class RuntimeService implements WorkflowsService {
     }
     const summary = Object.freeze({
       runId, definitionId, revision, status, createdAt, updatedAt, trigger, callCount: fold.calls.size,
+      ...(fold.target && { target: Object.freeze(fold.target) }),
     })
     if (TERMINAL.has(status)) this.terminalSummaries.set(runId, summary)
     return summary
@@ -532,7 +573,7 @@ export class RuntimeService implements WorkflowsService {
     if (!blobs || this.blobThreshold <= 0) return data
     let encoded: Record<string, unknown> | undefined
     for (const [key, value] of Object.entries(data)) {
-      if (!['input', 'output', 'payload', 'responseSchema', 'trigger', 'error'].includes(key)) continue
+      if (!['input', 'output', 'payload', 'responseSchema', 'trigger', 'error', 'upstream'].includes(key)) continue
       if (value === undefined || isBlobRef(value)) continue
       let text: string
       try {
@@ -866,7 +907,7 @@ export class RuntimeService implements WorkflowsService {
         // Only execution failures can be handled. A rejected input, invalid
         // output, engine error or unconfirmed effect never reaches this path.
         const itemFailure = serialized.kind !== 'internal' && serialized.code !== 'SCHEMA_VALIDATION'
-        const handled = itemFailure ? graph.loops?.at(-1)?.onError : undefined
+        const handled = itemFailure && initialFold.target?.nodeId !== graph.nodeId ? graph.loops?.at(-1)?.onError : undefined
         settle({ type: 'step/failed', data: { ...meta, error: serialized,
           ...(itemFailure && { itemFailure }), ...(handled && { handled }) } })
         if (handled) return new HandledItemFailure(index, attempt, serialized)
@@ -1022,7 +1063,7 @@ export class RuntimeService implements WorkflowsService {
     let failure: unknown
     try {
       output = await runWorkflowGraph({
-        input: initialFold.input, call,
+        input: initialFold.input, upstream: initialFold.upstream, call,
         usesGraphContext: name => {
           const call = initialFold.calls.get(state.callIndex + 1)
           // A finished call must use the input mode it was hashed with, even
@@ -1033,7 +1074,7 @@ export class RuntimeService implements WorkflowsService {
           }
           return installed?.graphContext === true
         },
-      }, workflow.graph)
+      }, workflow.graph, initialFold.target)
     } catch (error) {
       failure = error ?? new Error('graph execution failed')
     }

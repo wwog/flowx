@@ -86,6 +86,8 @@ const ACTION_ICONS = {
   plus: 'M5 12h14M12 5v14',
   fit: 'M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5',
   play: 'M6 4v16l14-8Z',
+  up: 'M6 15l6-6 6 6',
+  check: 'M5 12l5 5L19 7',
   pause: 'M8 5v14M16 5v14',
   history: 'M3 5v5h5M3.4 10a9 9 0 1 1 1 6M12 7v5l3 2',
   close: 'M6 6l12 12M18 6 6 18',

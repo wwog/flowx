@@ -37,5 +37,12 @@ export function applyHistoryDetail(state, body) {
       hist.selectedNodeId = null
     }
   }
+  const tail = hist.steps.at(-1)
+  if (hist.live && hist.run.target?.nodeId === hist.selectedNodeId && hist.currentStepIndex === null &&
+      (hist.run.wait || hist.run.interruption)) hist.selectedNodeId = null
+  if (hist.live && !hist.selectedNodeId && hist.run.status === 'running' &&
+      hist.run.target && tail?.graphNodeId === hist.run.target.nodeId && tail.index >= previousTotal) {
+    hist.selectedNodeId = tail.graphNodeId
+  }
   syncHistoryFlow(state)
 }

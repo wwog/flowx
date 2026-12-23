@@ -70,7 +70,7 @@ function period(minutes, index) {
 
 function details({ app, el, button, icon, post, manage }) {
   const node = el('div', 'fx-codex')
-  const head = el('div', 'fx-codex-head')
+  const head = el('header', 'fx-codex-head')
   const name = el('div', 'fx-apps-info')
   name.append(el('h1', '', app.name), el('div', 'fx-apps-state connected', '已连接'))
   const refresh = button('刷新', '', load)

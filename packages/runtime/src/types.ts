@@ -1,4 +1,4 @@
-import type { SerializedError } from '@flowx/sdk'
+import type { GraphRunTarget, SerializedError } from '@flowx/sdk'
 
 export interface JournalEvent {
   runId: string
@@ -66,6 +66,7 @@ export interface WaitView {
 
 export interface RunView {
   runId: string
+  target?: GraphRunTarget
   definitionId: string
   revision: string
   status: RunStatus
@@ -84,7 +85,7 @@ export interface RunView {
 }
 
 export type RunSummary = Readonly<Pick<RunView,
-  'runId' | 'definitionId' | 'revision' | 'status' | 'createdAt' | 'updatedAt' | 'callCount' | 'trigger'
+  'runId' | 'definitionId' | 'revision' | 'status' | 'createdAt' | 'updatedAt' | 'callCount' | 'trigger' | 'target'
 >>
 
 export interface ListRunsFilter {
@@ -98,6 +99,7 @@ export interface ListWaitsFilter {
 }
 
 export interface StartOptions {
+  target?: GraphRunTarget
   trigger?: unknown
   /**
    * Explicit run id, used by idempotent callers such as a durable subflow

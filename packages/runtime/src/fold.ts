@@ -1,4 +1,4 @@
-import type { SerializedError } from '@flowx/sdk'
+import type { GraphRunTarget, SerializedError } from '@flowx/sdk'
 import type {
   JournalEvent,
   RunStatus,
@@ -21,6 +21,8 @@ export interface RunFold {
   revision: string
   input: unknown
   trigger?: unknown
+  target?: GraphRunTarget
+  upstream?: Record<string, unknown>
   output?: unknown
   error?: SerializedError
   retryAt?: string
@@ -167,6 +169,8 @@ export function foldRun(runId: string, events: readonly JournalEvent[]): RunFold
     waitViews,
   }
   if (created && created.data.trigger !== undefined) fold.trigger = created.data.trigger
+  if (created?.data.target !== undefined) fold.target = created.data.target as GraphRunTarget
+  if (created?.data.upstream !== undefined) fold.upstream = created.data.upstream as Record<string, unknown>
   if (status === 'completed' && terminalEvent) fold.output = terminalEvent.data.output
   if (status === 'failed' && terminalEvent) {
     fold.error = terminalEvent.data.error as SerializedError | undefined
@@ -204,5 +208,6 @@ export function toRunView(fold: RunFold): RunView {
   if (fold.updatedAt !== undefined) view.updatedAt = fold.updatedAt
   if (fold.openWait) view.wait = fold.openWait
   if (fold.trigger !== undefined) view.trigger = fold.trigger
+  if (fold.target !== undefined) view.target = fold.target
   return view
 }

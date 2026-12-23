@@ -21,7 +21,7 @@ const CSS = `
 
 function details({ app, el, button, icon, post, manage, probe }) {
   const node = el('section', 'fx-tmm')
-  const head = el('div', 'fx-tmm-head')
+  const head = el('header', 'fx-tmm-head')
   const title = el('div', 'fx-apps-info')
   title.append(el('h1', '', app.name), el('div', 'fx-apps-state connected', '已连接'))
   const refresh = button('刷新', '', async () => {

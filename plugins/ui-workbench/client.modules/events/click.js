@@ -10,7 +10,7 @@ import {
   selectHistoryNode,
 } from '../actions/playback.js'
 import { refreshRuns } from '../actions/runs.js'
-import { clearSelection } from '../actions/selection.js'
+import { clearSelection, selectNode } from '../actions/selection.js'
 import {
   cancelRun,
   cloneWorkflow,
@@ -28,18 +28,26 @@ import {
   toggleTriggers,
 } from '../actions/workflows.js'
 import { edgePortAnchor, updateSelectionClasses } from '../canvas/edges.js'
-import { fitView, worldEl, zoomBy } from '../canvas/viewport.js'
+import { fitView, revealSelectedNode, worldEl, zoomBy } from '../canvas/viewport.js'
 import { selectedEdge, selectedNode } from '../model/graph.js'
 import { editNode, scheduleAutosave } from '../actions/autosave.js'
 import { replaceRunPanel } from '../views/editor.js'
 import { showRunPicker } from '../views/history/run-picker.js'
 import { renderSidebarOnly } from '../views/inspector.js'
 import { closeWorkflowMenu } from '../views/workflow-tree.js'
+import { closeRunMenu } from '../views/world.js'
 
 export async function onClick(app, event) {
   const { state } = app
   const target = event.target
   if (!(target instanceof Element)) return
+  if (target.closest('.fx-terminal')) {
+    if (window.getSelection()?.type === 'Range') return
+    if (!state.history.open) {
+      selectNode(app, target.closest('.fx-node').dataset.nodeId)
+      return revealSelectedNode(app)
+    }
+  }
   const actionEl = target.closest('[data-action]')
   if (!(actionEl instanceof HTMLElement)) return
   const action = actionEl.dataset.action
@@ -82,6 +90,10 @@ export async function onClick(app, event) {
     historyNext(app)
   } else if (action === 'run') {
     void runWorkflow(app)
+  } else if (action === 'run-node') {
+    closeRunMenu(app)
+    const { node, mode, reuseRunId } = actionEl.dataset
+    if (node === state.selectedNodeId) void runWorkflow(app, { nodeId: node, mode, reuseRunId })
   } else if (action === 'save-draft-copy') {
     await saveDraftCopy(app)
   } else if (action === 'toggle-triggers') {
@@ -109,7 +121,7 @@ export async function onClick(app, event) {
     if (!(card instanceof HTMLElement)) return
     const fromPort = actionEl.dataset.fromPort
     const anchor = edgePortAnchor(card, fromPort ? `out:${fromPort}` : 'out')
-    openNextStep(app, card.dataset.nodeId, fromPort, { x: anchor.x + 96, y: anchor.y - 85 })
+    openNextStep(app, card.dataset.nodeId, fromPort, undefined, anchor)
   } else if (action === 'insert-step') {
     const insert = () => {
       if (!actionEl.isConnected || state.history.open) return

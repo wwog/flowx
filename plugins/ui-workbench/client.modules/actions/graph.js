@@ -24,9 +24,9 @@ export function addNode(app, type, next) {
 function insertStep(app, node, next) {
   const { state } = app
   const result = insertNode(state, node, next, (downstream) =>
-    downstream && next.anchor
-      ? insertionPosition(app, next.fromId, downstream, next.anchor)
-      : defaultPosition(app, next?.position))
+    next?.anchor
+      ? insertionPosition(app, node.type, next.fromId, downstream, next.anchor)
+      : defaultPosition(app, node.type, next?.position))
   if (result.problem) return showToast(app, result.problem, 'error')
   if (next) {
     state.fitPending = true

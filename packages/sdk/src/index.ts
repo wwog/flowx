@@ -153,8 +153,46 @@ export interface GraphCallInfo {
 
 export interface GraphExecutionContext {
   readonly input: unknown
+  /** Captured before the selected step, for a single-node run only. */
+  readonly upstream?: Readonly<Record<string, unknown>>
   usesGraphContext?(name: string): boolean
   call(name: string, input: unknown, graph: GraphCallInfo, context?: Record<string, unknown>): Promise<unknown>
+}
+
+const graphRunTarget = z.strictObject({
+  mode: z.enum(['only', 'through']),
+  nodeId: z.string().min(1),
+  reuseRunId: z.string().min(1).optional(),
+})
+export type GraphRunTarget = z.infer<typeof graphRunTarget>
+
+export function parseGraphRunTarget(value: unknown, graph: WorkflowGraph): GraphRunTarget {
+  const result = graphRunTarget.safeParse(value)
+  if (!result.success) throw new FlowxError('INVALID_TARGET', '请指定运行方式和目标节点')
+  if (result.data.reuseRunId && result.data.mode !== 'only') {
+    throw new FlowxError('INVALID_TARGET', '只有「运行此节点」可以复用上游数据')
+  }
+  const node = graph.nodes.find(node => node.id === result.data.nodeId)
+  if (!node || isTriggerNodeType(node.type)) throw new FlowxError('INVALID_TARGET', '请选择画布中的步骤')
+  if (result.data.mode === 'only' && (node.type === LOOP_NODE_TYPE || node.type === FOREACH_NODE_TYPE)) {
+    throw new FlowxError('INVALID_TARGET', '循环控制节点需要执行循环体，请使用「运行到此节点」')
+  }
+  return result.data
+}
+
+// Never execute an unrelated branch once the requested stop is unreachable.
+function pathsToTarget(graph: WorkflowGraph, nodeId: string, stopAt?: string) {
+  const incoming = new Map<string, string[]>()
+  for (const edge of graph.edges) {
+    if (edge.from === stopAt) continue
+    if (!incoming.has(edge.to)) incoming.set(edge.to, [])
+    incoming.get(edge.to)!.push(edge.from)
+  }
+  const reachable = new Set([nodeId])
+  for (const id of reachable) {
+    for (const parent of incoming.get(id) ?? []) reachable.add(parent)
+  }
+  return reachable
 }
 
 export interface WorkflowTriggerSpec {
@@ -631,30 +669,109 @@ function parseLoopCount(value: unknown): number | undefined {
 export async function runWorkflowGraph(
   ctx: GraphExecutionContext,
   graph: WorkflowGraph,
+  requestedTarget?: GraphRunTarget,
 ): Promise<unknown> {
+  const target = requestedTarget === undefined ? undefined : parseGraphRunTarget(requestedTarget, graph)
+  if (target?.reuseRunId && !ctx.upstream) throw new FlowxError('INVALID_TARGET', '缺少复用的上游数据')
+  const steps = graphSteps(graph, ctx.input, { target, upstream: target?.reuseRunId ? ctx.upstream : undefined })
+  let next = steps.next()
+  while (!next.done) {
+    const { node, info, scope } = next.value
+    const config = node.config ?? {}
+    const result = ctx.usesGraphContext?.(node.type)
+      ? await ctx.call(node.type, config, info, structuredClone(scope))
+      : await ctx.call(node.type, resolveGraphTemplate(config, scope), info)
+    next = steps.next(result)
+  }
+  return next.value
+}
+
+interface GraphStep {
+  node: WorkflowGraphNode
+  info: GraphCallInfo
+  scope: Record<string, unknown>
+}
+
+// Follow the same branches and loop frames as a live run, feeding only saved
+// results. Stop before resolving the edited target's configuration.
+export function restoreGraphUpstream(
+  graph: WorkflowGraph,
+  nodeId: string,
+  source: {
+    graph: WorkflowGraph
+    input: unknown
+    target?: GraphRunTarget
+    upstream?: Record<string, unknown>
+    prefixLength: number
+    read(index: number, type: string, info: GraphCallInfo): unknown
+  },
+): Record<string, unknown> {
+  const fromSingle = source.target?.mode === 'only' ? source.target.nodeId : undefined
+  if (fromSingle === nodeId && !source.upstream) {
+    throw new FlowxError('UPSTREAM_UNAVAILABLE', '上次单步运行没有上游数据，请先选择「运行到此节点」')
+  }
+  const steps = graphSteps(graph, source.input, { fromSingle, upstream: source.upstream, original: source.graph })
+  let next = steps.next()
+  for (let index = 1; index <= source.prefixLength && !next.done; index++) {
+    const { node, info } = next.value
+    next = steps.next(source.read(index, node.type, info))
+  }
+  if (next.done || next.value.node.id !== nodeId) {
+    throw new FlowxError('UPSTREAM_UNAVAILABLE', '上次运行的路径未到达此节点，请先选择「运行到此节点」')
+  }
+  const { input: _input, ...upstream } = next.value.scope
+  return structuredClone(upstream)
+}
+
+function* graphSteps(
+  graph: WorkflowGraph,
+  input: unknown,
+  options: {
+    target?: GraphRunTarget
+    upstream?: Readonly<Record<string, unknown>>
+    fromSingle?: string
+    original?: WorkflowGraph
+  },
+): Generator<GraphStep, unknown, unknown> {
+  const { target, upstream, fromSingle, original } = options
   const { startId } = analyzeWorkflowGraph(graph)
+  let reachable = target?.mode === 'through' ? pathsToTarget(graph, target.nodeId) : undefined
+  const missedTarget = () => new FlowxError('TARGET_NOT_REACHED', `当前路径未到达目标节点「${target?.nodeId}」`)
   const byId = new Map(graph.nodes.map((node) => [node.id, node]))
+  const changedPath = () => new FlowxError('UPSTREAM_UNAVAILABLE', '上游路径已变化，请先选择「运行到此节点」')
+  const previous = original !== graph ? original : undefined
+  if (fromSingle && !byId.has(fromSingle)) throw changedPath()
+  if (previous && !fromSingle && analyzeWorkflowGraph(previous).startId !== startId) throw changedPath()
+  const previousNodes = previous ? new Map(previous.nodes.map(node => [node.id, node])) : byId
+  // The final edge into the target has no corresponding call in a run
+  // stopped just before it. Check the selected ports against the pinned graph.
+  const previousEdges = previous
+    ? new Map(previous.edges.map(edge => [edge.from + ':' + (edge.fromPort ?? ''), edge.to])) : undefined
   const outgoing = new Map<string, WorkflowGraphEdge[]>()
   for (const edge of graph.edges) {
     const list = outgoing.get(edge.from) ?? []
     list.push(edge)
     outgoing.set(edge.from, list)
   }
-  const edgeForPort = (nodeId: string, port: string | undefined): WorkflowGraphEdge | undefined =>
-    (outgoing.get(nodeId) ?? []).find((edge) => edge.fromPort === port)
+  const edgeForPort = (nodeId: string, port?: string): WorkflowGraphEdge | undefined => {
+    const edge = outgoing.get(nodeId)?.find(edge => edge.fromPort === port)
+    if (previousEdges && previousEdges.get(nodeId + ':' + (port ?? '')) !== edge?.to) throw changedPath()
+    return edge
+  }
   const loopFrames = new Map<string, LoopFrame>()
   // Keep the last iteration visible on done, but never on the next entry.
   const written = new Map<string, Set<string>>()
-  const scope: Record<string, unknown> = { input: ctx.input, prev: null }
+  const scope: Record<string, unknown> = { input, prev: null, ...upstream }
   const publish = (id: string, result: unknown) => {
     for (const owner of loopFrames.keys()) written.get(owner)!.add(id)
     scope[id] = scope.prev = result
   }
   const finish = (result: unknown) => {
     if (loopFrames.size) throw new FlowxError('INVALID_GRAPH', 'execution ended inside a loop body')
+    if (target) throw missedTarget()
     return result
   }
-  let pc: string | undefined = startId
+  let pc: string | undefined = target?.mode === 'only' ? target.nodeId : fromSingle ?? startId
   let steps = 0
 
   const graphCallInfo = (nodeId: string): GraphCallInfo => {
@@ -680,6 +797,7 @@ export async function runWorkflowGraph(
   }
 
   while (pc !== undefined) {
+    if (reachable && !reachable.has(pc)) throw missedTarget()
     steps += 1
     if (steps > MAX_GRAPH_STEPS) {
       throw new FlowxError(
@@ -694,6 +812,7 @@ export async function runWorkflowGraph(
     if (isTriggerNodeType(node.type)) {
       throw new FlowxError('INVALID_GRAPH', `graph execution reached trigger node "${node.id}"`)
     }
+    if (previous && previousNodes.get(node.id)?.type !== node.type) throw changedPath()
 
     if (node.type === LOOP_NODE_TYPE || node.type === FOREACH_NODE_TYPE) {
       let frame = loopFrames.get(node.id)
@@ -701,7 +820,12 @@ export async function runWorkflowGraph(
         if (!written.has(node.id)) written.set(node.id, new Set())
         for (const id of written.get(node.id)!) delete scope[id]
         delete scope[node.id]
-        const config = resolveGraphTemplate(node.config ?? {}, scope) as Record<string, unknown>
+        if (fromSingle && pathsToTarget(graph, fromSingle, node.id).has(edgeForPort(node.id, 'body')!.to)) {
+          // A single step has no enclosing control frame to advance on a back edge.
+          throw new FlowxError('UPSTREAM_UNAVAILABLE', '单步记录无法恢复下一轮循环，请先选择「运行到此节点」')
+        }
+        const controller = previousNodes.get(node.id)!
+        const config = resolveGraphTemplate(controller.config ?? {}, scope) as Record<string, unknown>
         const onError = itemErrorPolicy.parse(config.onError ?? 'fail')
         const policy = { onError, failedCount: 0, errors: onError === 'collect' ? [] : undefined }
         const isForEach = node.type === FOREACH_NODE_TYPE
@@ -787,6 +911,7 @@ export async function runWorkflowGraph(
       if (frame.index >= frame.total) {
         loopFrames.delete(node.id)
         const loopResult = loopOutput(frame)
+        if (node.id === target?.nodeId) return loopResult
         publish(node.id, loopResult)
         restoreOuterLoop()
         const doneEdge = edgeForPort(node.id, 'done')
@@ -799,6 +924,14 @@ export async function runWorkflowGraph(
         scope.prev = frame.entryPrev
       }
       scope.loop = loopVariables(frame)
+      if (reachable && target && node.id !== target.nodeId && frame.index + 1 === frame.total) {
+        const done = edgeForPort(node.id, 'done')
+        if (!done || !reachable.has(done.to)) {
+          // The last return exits this loop. The target must be reached
+          // before that return, unless a later path can re-enter the loop.
+          reachable = pathsToTarget(graph, target.nodeId, node.id)
+        }
+      }
       const bodyEdge = edgeForPort(node.id, 'body')
       if (!bodyEdge) {
         // analyzeWorkflowGraph requires a body edge; this is a defensive fallback.
@@ -809,12 +942,10 @@ export async function runWorkflowGraph(
       continue
     }
 
-    const config = node.config ?? {}
     const info = graphCallInfo(node.id)
-    const result = ctx.usesGraphContext?.(node.type)
-      ? await ctx.call(node.type, config, info, structuredClone(scope))
-      : await ctx.call(node.type, resolveGraphTemplate(config, scope), info)
+    const result = yield { node, info, scope }
     if (result instanceof HandledItemFailure) {
+      if (node.id === target?.nodeId) throw deserializeError(result.error)
       const owner = info.loops?.at(-1)
       if (!owner?.onError) throw new FlowxError('INVALID_STATE', 'unexpected handled item failure', { kind: 'internal' })
       const frame = loopFrames.get(owner.nodeId)!
@@ -839,13 +970,15 @@ export async function runWorkflowGraph(
         )
       }
       const wantedPort = conditionResult ? 'true' : 'false'
+      if (node.id === target?.nodeId) return result
       const edge = edgeForPort(node.id, wantedPort)
       if (!edge) return finish(result)
       pc = edge.to
       continue
     }
 
-    const edge = (outgoing.get(node.id) ?? [])[0]
+    if (node.id === target?.nodeId) return result
+    const edge = edgeForPort(node.id)
     if (!edge) return finish(result)
     pc = edge.to
   }
