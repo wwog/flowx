@@ -1,6 +1,16 @@
 const SVG_TAGS = new Set(['svg', 'path', 'defs', 'linearGradient', 'stop'])
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
+export function groupBy(items, keyOf) {
+  const groups = new Map()
+  for (const item of items) {
+    const key = keyOf(item)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(item)
+  }
+  return groups
+}
+
 export function el(tag, className, text) {
   const node = document.createElement(tag)
   if (className) node.className = className
@@ -47,8 +57,8 @@ export function escapeAttr(value) {
 
 export async function apiRequest(path, init = {}) {
   const response = await fetch(`/api${path}`, {
+    ...init,
     method: init.method || 'GET',
-    signal: init.signal,
     headers: init.body === undefined ? init.headers : { 'content-type': 'application/json', ...init.headers },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   })

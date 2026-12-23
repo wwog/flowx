@@ -132,6 +132,53 @@ test('Local checks honor connector ownership, cancellation and disconnect during
   assert.equal(await status(), 'connected')
 })
 
+test('replacing a pending scan with OAuth rejects the late grant without consuming the OAuth ticket', async t => {
+  credentials(t)
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
+  const polling = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const outcomes: boolean[] = []
+  h.host.ctx.plugin({ name: 'mixed-app', inject: ['apps'], apply(ctx) {
+    ctx.apps.register({
+      id: 'mixed', name: 'Mixed', category: 'test', view: 'mixed', description: '', icon: { path: '', color: '' },
+      qr: {
+        async probe() {},
+        async start() {
+          return { image: 'qr', expires: Date.now() + 60_000, async poll() {
+            polling.resolve()
+            await release.promise
+            return {
+              grant: { method: 'qr', sessionId: 'old', fields: {}, label: 'stale', resourceIds: [] },
+              bind() { assert.fail('a stale scan must not commit') },
+              finish(ok) { outcomes.push(ok) },
+            }
+          } }
+        },
+      },
+      oauth: {
+        callbackPort: 0, clientIdEnv: 'FLOWX_JIRA_CLIENT_ID', clientSecretEnv: 'FLOWX_JIRA_CLIENT_SECRET',
+        authorize({ clientId, redirectUri, state }) {
+          return new URL('https://example.org/?' + new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, state }))
+        },
+        async exchange() {
+          return { accessToken: 'new', label: 'current', resourceIds: [], expiresAt: Date.now() + 60_000 }
+        },
+      },
+    })
+  } })
+  const scan = '/api/apps/mixed/scan'
+  const { ticket } = await (await h.url(scan, post)).json()
+  const late = h.url(scan, { ...post, body: { ticket } })
+  await polling.promise
+  const oauth = await begin(h, 'mixed')
+  release.resolve()
+  assert.equal((await late).status, 409)
+  assert.deepEqual(outcomes, [false])
+  assert.equal(await h.host.ctx.apps.connection('mixed'), undefined)
+  assert.match(await oauth.callback(), /授权成功/)
+  assert.equal((await h.host.ctx.apps.connection('mixed'))?.label, 'current')
+})
+
 test('Private Apps distribution supplies credentials without user setup and isolates issuers', async t => {
   credentials(t, false)
   const dir = makeTempDir('apps-release-')

@@ -215,7 +215,7 @@ macOS 桌面版内置 TAPD 登录插件，无需另外安装工具。主机通�
 
 ### 消息会话与等待
 
-**TMM 扫码连接** 由 `flowx-app-tmm` 注册。Apps 通过 `POST /api/apps/:id/scan` 启动扫码或使用 ticket 查询进度，检查来源和 `X-Flowx-Apps`。每个应用只接受最近一次未过期的扫码。刷新、取消、解绑和卸载使在途结果失效。浏览器仅接收二维码和状态。插件用一次性授权码初始化 `im-ffi-node`，成功后才替换 Apps 加密绑定。SDK 按环境、账号和设备使用独立缓存目录。扫码成功后保持 SDK 在线同步，重启后按需恢复。连接插件提供 `ctx.tmm.session()` 和会话选择接口，按 SDK 会话列表分批调用 `getGroups` 和 `getUserListInfo` 补齐名称。切换连接时关闭旧 SDK。
+**TMM 扫码连接** 由 `flowx-app-tmm` 注册。Apps 通过 `POST /api/apps/:id/scan` 启动扫码或使用 ticket 查询进度，检查来源和 `X-Flowx-Apps`。每个应用只接受最近一次未过期的扫码。改用 OAuth 或提交令牌绑定会使先前的扫码票据失效，迟到的扫码结果不会覆盖新连接。刷新、取消、解绑和卸载使在途结果失效。浏览器仅接收二维码和状态。插件用一次性授权码初始化 `im-ffi-node`，成功后才替换 Apps 加密绑定。SDK 按环境、账号和设备使用独立缓存目录。扫码成功后保持 SDK 在线同步，重启后按需恢复。连接插件提供 `ctx.tmm.session()` 和会话选择接口，按 SDK 会话列表分批调用 `getGroups` 和 `getUserListInfo` 补齐名称。切换连接时关闭旧 SDK。
 
 **TMM 账号视图** 由 `apps.view.tmm` 提供。Apps 通过 `qr.profile` 读取登录账号的昵称，插件只在当前绑定有效期间缓存昵称。读取失败时隐藏账号编号。打开视图后，`POST /api/apps/tmm/profile` 检查请求来源和当前连接，返回昵称、环境、TMM 数据根目录和本机会话数量。SDK 暂时不可用时省略数量。切换账号或断开后丢弃在途结果。
 

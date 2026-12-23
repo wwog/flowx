@@ -1,3 +1,4 @@
+import { apiRequest } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { copyModal } from '@flowx/client-modules/modal'
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -17,13 +18,10 @@ export function Dropdown({ label, options, value, onChange }) {
   return h('div', { ref: host })
 }
 
-export async function api(path = '', data) {
-  const response = await fetch('/api/agent' + path, data === undefined ? { cache: 'no-store' } : {
-    method: 'POST', headers: { 'x-flowx-agent': '1', 'content-type': 'application/json' }, body: JSON.stringify(data),
+export function api(path = '', data) {
+  return apiRequest('/agent' + path, data === undefined ? { cache: 'no-store' } : {
+    method: 'POST', headers: { 'x-flowx-agent': '1' }, body: data,
   })
-  const json = await response.json()
-  if (!response.ok) throw new Error(json.error?.message || '操作失败，请重试')
-  return json
 }
 
 const paths = {

@@ -104,73 +104,37 @@ export function historyTriggerMatches(node, run) {
 
 export function historyNodeInfo(state, node) {
   const hist = state.history
-  const revealed = Math.max(0, Math.min(hist.steps.length, hist.revealedCount))
-  const allSteps = hist.steps.filter((step) => step.graphNodeId === node.id)
-  const visibleSteps = allSteps.filter((step) => step.index < revealed)
-  const hiddenSteps = allSteps.filter((step) => step.index >= revealed)
+  const steps = hist.byNode.get(node.id) ?? []
+  const count = steps.findLastIndex(step => step.index < hist.revealedCount) + 1
+  const latest = steps[count - 1]
   const isLoop = isLoopNodeType(node.type)
   const isTrigger = node.type.startsWith('trigger.')
-  const loopSteps = isLoop
-    ? hist.steps
-        .slice(0, revealed)
-        .filter((step) => step.loops.some((frame) => frame.nodeId === node.id))
-    : []
-  let stateKey = 'unexecuted'
-  let loop = null
-  if (isTrigger) {
-    stateKey = historyTriggerMatches(node, hist.run) ? 'entry' : 'unexecuted'
-  } else if (isLoop) {
-    const frames = loopSteps.flatMap((step) =>
-      step.loops.filter((frame) => frame.nodeId === node.id),
-    )
-    const hiddenFrames = hist.steps
-      .slice(revealed)
-      .flatMap((step) => step.loops.filter((frame) => frame.nodeId === node.id))
-    if (frames.length > 0) {
-      const frame = frames.at(-1)
-      const latest = loopSteps.at(-1)
-      const atTail = latest === hist.steps.at(-1)
-      loop = {
-        iterations: frame.index + 1,
-        total: frame.total,
-        kind: frame.kind,
-        active: hiddenFrames.length > 0 || (isLiveRun(hist.run) && atTail),
-      }
-      stateKey = loop.active ? 'running' : 'completed'
-      if (atTail && latest.status !== 'completed' && !latest.handled) {
-        stateKey = hist.run.status === 'cancelled' ? 'cancelled' : latest.status
-      } else if (atTail && loop.iterations < loop.total && ['failed', 'cancelled'].includes(hist.run.status)) {
-        // Graph/template errors can stop an iteration before its next step starts.
-        stateKey = hist.run.status
-      }
-    } else if (hiddenFrames.length > 0) {
-      stateKey = 'future'
-    }
-  } else if (visibleSteps.length > 0) {
-    stateKey = visibleSteps.at(-1).status
-  } else if (hiddenSteps.length > 0) {
-    stateKey = 'future'
-  }
   const currentStep = currentHistoryStep(hist)
-  const markerStep = currentStep || (revealed > 0 ? hist.steps[revealed - 1] : null)
-  const current = isLoop
-    ? Boolean(markerStep?.loops?.some((frame) => frame.nodeId === node.id)) &&
-      loop?.active === true
-    : Boolean(currentStep && currentStep.graphNodeId === node.id)
-  return {
-    node,
-    isLoop,
-    isTrigger,
-    state: stateKey,
-    allSteps,
-    visibleSteps,
-    hiddenSteps,
-    loopSteps,
-    latest: isLoop ? loopSteps.at(-1) || null : visibleSteps.at(-1) || null,
-    count: isLoop ? loop?.iterations || 0 : visibleSteps.length,
-    loop,
-    current,
+  let current = currentStep?.graphNodeId === node.id
+  let stateKey = latest?.status ?? (steps.length ? 'future' : 'unexecuted')
+  let loop = null
+  if (isTrigger && historyTriggerMatches(node, hist.run)) stateKey = 'entry'
+  if (isLoop && latest) {
+    const frame = latest.loops.find(frame => frame.nodeId === node.id)
+    const atTail = latest === hist.steps.at(-1)
+    loop = {
+      iterations: frame.index + 1,
+      total: frame.total,
+      kind: frame.kind,
+      active: count < steps.length || (isLiveRun(hist.run) && atTail),
+    }
+    stateKey = loop.active ? 'running' : 'completed'
+    if (atTail && latest.status !== 'completed' && !latest.handled) {
+      stateKey = hist.run.status === 'cancelled' ? 'cancelled' : latest.status
+    } else if (atTail && loop.iterations < loop.total && ['failed', 'cancelled'].includes(hist.run.status)) {
+      // Graph/template errors can stop an iteration before its next step starts.
+      stateKey = hist.run.status
+    }
+    const marker = currentStep ?? hist.steps[hist.revealedCount - 1]
+    current = loop.active && marker?.loops.some(frame => frame.nodeId === node.id)
   }
+  return { node, isLoop, isTrigger, state: stateKey, steps, visibleCount: count,
+    latest, count: loop?.iterations ?? count, loop, current }
 }
 
 export function historyActiveEdgeIds(state) {
@@ -179,23 +143,18 @@ export function historyActiveEdgeIds(state) {
   if (!graph) return new Set()
   const present = new Set()
   for (const node of graph.nodes) {
-    const info = historyNodeInfo(state, node)
-    if (info.state !== 'unexecuted' && info.state !== 'future') {
-      present.add(node.id)
-    }
+    if (node.type.startsWith('trigger.') ? historyTriggerMatches(node, hist.run)
+        : hist.byNode.get(node.id)?.[0].index < hist.revealedCount) present.add(node.id)
   }
   const active = new Set()
   for (const edge of graph.edges) {
     if (!present.has(edge.from) || !present.has(edge.to)) continue
     const fromNode = graph.nodes.find((node) => node.id === edge.from)
     if (!fromNode) continue
-    if (fromNode.type.startsWith('trigger.') && !historyTriggerMatches(fromNode, hist.run)) continue
     if (fromNode.type === 'flow.if') {
       const wantedPort = edge.fromPort
-      const steps = hist.steps
-        .slice(0, hist.revealedCount)
-        .filter((step) => step.graphNodeId === fromNode.id && step.status === 'completed')
-      const matched = steps.some((step) => {
+      const matched = hist.byNode.get(fromNode.id).some(step => {
+        if (step.index >= hist.revealedCount || step.status !== 'completed') return false
         const result =
           step.output && typeof step.output === 'object' ? step.output.result : step.output
         return typeof result === 'boolean' && (result ? 'true' : 'false') === wantedPort
@@ -236,11 +195,9 @@ function historyEntryNodeId(graph, run) {
 
 function historyFlowPorts(node, targetStep, hist) {
   if (node.type === 'flow.if') {
-    const source = [...hist.steps.slice(0, targetStep.index + 1)]
-      .reverse()
-      .find(
-        (step) => step.graphNodeId === node.id && step.status === 'completed',
-      )
+    const source = hist.byNode.get(node.id)?.findLast(
+      step => step.index < targetStep.index && step.status === 'completed',
+    )
     const result =
       source?.output && typeof source.output === 'object'
         ? source.output.result

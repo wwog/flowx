@@ -33,9 +33,7 @@ export function applyWorkflow(state, workflow = null) {
   state.helpNodeId = null
   state.runs = []
   state.dismissedRunIds.clear()
-  state.latestRun = null
-  state.latestEvents = []
-  state.latestEventsRunId = null
+  state.latest = null
   state.lastRunPanelSignature = null
   state.runPanelOpen = false
   state.resumeWaitId = null

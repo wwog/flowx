@@ -13,7 +13,7 @@ import { messageField } from '../plugins/ui-workbench/client.modules/model/value
 // @ts-expect-error -- plain browser JS without declaration files
 import { historyNodeInfo } from '../plugins/ui-workbench/client.modules/model/history.js'
 // @ts-expect-error -- plain browser JS without declaration files
-import { normalizeHistorySteps } from '../plugins/ui-workbench/client.modules/model/trace.js'
+import { runSnapshot } from '../plugins/ui-workbench/client.modules/model/trace.js'
 // @ts-expect-error -- plain browser JS without declaration files
 import { historyStateLabel } from '../plugins/ui-workbench/client.modules/shared/format.js'
 
@@ -56,8 +56,8 @@ test('a loop reflects the status of a stopped branch and keeps attempt history o
     { type: 'run/retry-scheduled', data: { ...data, retryAt: '2030-06-01T00:00:00Z', error: { kind: 'transient' } } },
   ]
   function info(status: string, journal: unknown[]) {
-    const steps = normalizeHistorySteps(journal, status)
-    return historyNodeInfo({ history: { run: { status }, steps, revealedCount: steps.length } }, node)
+    const snapshot = runSnapshot({ run: { status }, events: journal })
+    return historyNodeInfo({ history: { ...snapshot, revealedCount: snapshot.steps.length } }, node)
   }
   assert.equal(historyStateLabel(info('retry_wait', events)), '迭代等待重试 · 2/3 轮')
   assert.equal(info('cancelled', events).state, 'cancelled')

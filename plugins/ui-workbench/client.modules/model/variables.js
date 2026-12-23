@@ -1,5 +1,4 @@
 import { isLoopNodeType, nodeDisplayTitle, nodeMetaFor } from './graph.js'
-import { normalizeHistorySteps } from './trace.js'
 
 // Stop at the edited node on the forward pass so back edges cannot introduce
 // steps reachable only after this node. Walk the remaining ancestors nearest first.
@@ -32,7 +31,7 @@ export function ancestors(graph, current) {
 
 export function variableOptions(state, current) {
   const options = new Map()
-  const steps = normalizeHistorySteps(state.latestEvents, state.latestRun?.status)
+  const steps = state.latest?.steps ?? []
   const samples = new Map(steps.filter(s => s.output !== undefined).map(s => [s.graphNodeId, s.output]))
   const upstream = ancestors(state.draft, current)
   function outputSchema(node) {
@@ -64,7 +63,7 @@ export function variableOptions(state, current) {
   try { input = JSON.parse(state.runInputText || '{}') } catch { /* Incomplete manual input. */ }
   add('input', '工作流启动时的输入', '上下文')
   visit('input', null, input, '工作流输入')
-  visit('input', null, state.latestRun?.input, '工作流输入')
+  visit('input', null, state.latest?.run?.input, '工作流输入')
   add('prev', '上一执行步骤的完整输出，首步为 null', '上下文')
   const previous = state.draft.edges.filter(edge => edge.to === current.id)
   const direct = previous.length === 1 && upstream.find(({ node }) => node.id === previous[0].from)

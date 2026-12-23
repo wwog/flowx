@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api, button, icon, Menu } from './ui.js'
 import { Sidebar, Dialog } from './projects.js'
@@ -15,17 +15,66 @@ function merge(history, change) {
     turns: history.turns.map(t => t.id === change.turn.id ? { ...t, ...change.turn } : t) }
 }
 
+// The stream belongs to the page. Changing chats replaces only the pending
+// history request, keeping the project list and reconnect timer alive.
+function useChatStream(id, refresh, fail) {
+  const [history, setHistory] = useState(null)
+  const [offline, disconnect] = useState(false)
+  const pending = useRef()
+  const snapshot = useEffectEvent(async () => {
+    if (!id) return
+    const request = pending.current = { id }
+    try {
+      const result = await api('/chats/' + id)
+      if (pending.current === request) setHistory(merge({ ...result, id }, request.latest))
+    } catch (e) {
+      if (pending.current === request) fail(e.message)
+    } finally {
+      if (pending.current === request) pending.current = null
+    }
+  })
+  const sync = useEffectEvent(event => {
+    refresh()
+    if (!event || event.type === 'hello' || JSON.parse(event.data).started === id) snapshot()
+  })
+  const update = useEffectEvent(event => {
+    const change = JSON.parse(event.data)
+    if (change.turn.chat !== id) return
+    // A full turn can arrive while the HTTP history is still downloading.
+    if (pending.current?.id === id) pending.current.latest = change
+    setHistory(old => merge(old, change))
+  })
+  useEffect(() => {
+    snapshot()
+    return () => { pending.current = null }
+  }, [id])
+  useEffect(() => {
+    refresh()
+    if (!window.EventSource) return
+    const events = new window.EventSource('/api/agent/events')
+    events.addEventListener('hello', event => { disconnect(false); sync(event) })
+    events.addEventListener('refresh', sync)
+    events.addEventListener('turn', update)
+    events.onerror = () => disconnect(true)
+    return () => events.close()
+  }, [])
+  useEffect(() => {
+    if (window.EventSource && !offline) return
+    const timer = setInterval(sync, 2500)
+    return () => clearInterval(timer)
+  }, [offline])
+  return { history, offline }
+}
+
 export function Agent({ sidebar, shell, state, css, FilePicker }) {
   const [data, setData] = useState(empty)
   const [selection, setSelection] = useState(state.selection || {})
   const [models, setModels] = useState([])
   const [modelError, setModelError] = useState('')
   const [retry, setRetry] = useState(0)
-  const [history, setHistory] = useState(null)
   const [dialog, open] = useState(null)
   const [busy, wait] = useState(false)
   const [error, fail] = useState('')
-  const [offline, disconnect] = useState(false)
   const [, edit] = useState(0)
   const input = useRef(null)
   const version = useRef(0)
@@ -37,6 +86,7 @@ export function Agent({ sidebar, shell, state, css, FilePicker }) {
     data.providers.find(p => p.id === selection.provider) ?? data.providers[0]
   const key = chat?.id || project?.id
   const draft = state.drafts.get(key) ?? chat ?? {}
+  const { history, offline } = useChatStream(chat?.id, refresh, fail)
   const turns = chat && history?.id === chat.id ? history.turns : []
   const running = ['queued', 'running'].includes(turns.at(-1)?.status)
   const queue = selection.section === 'queue'
@@ -58,62 +108,9 @@ export function Agent({ sidebar, shell, state, css, FilePicker }) {
     try {
       const result = await api()
       if (rev === version.current) setData(result)
-    } catch (e) { fail(e.message) }
+    } catch (e) { if (rev === version.current) fail(e.message) }
   }
 
-  useEffect(() => {
-    let live = true
-    let generation = 0
-    let latest
-    const id = chat?.id
-    async function snapshot() {
-      if (!id) return
-      const rev = ++generation
-      try {
-        const result = await api('/chats/' + id)
-        if (live && rev === generation) setHistory(merge({ ...result, id }, latest))
-      } catch (e) { if (live) fail(e.message) }
-    }
-    function sync() {
-      latest = null
-      refresh()
-      snapshot()
-    }
-    sync()
-    let fallback
-    const events = window.EventSource ? new window.EventSource('/api/agent/events') : null
-    if (events) {
-      events.addEventListener('hello', () => {
-        clearInterval(fallback)
-        fallback = null
-        disconnect(false)
-        sync()
-      })
-      events.onerror = () => {
-        disconnect(true)
-        fallback ??= setInterval(sync, 2500)
-      }
-      events.addEventListener('refresh', e => {
-        refresh()
-        if (id && JSON.parse(e.data).started === id) {
-          latest = null
-          snapshot()
-        }
-      })
-      events.addEventListener('turn', e => {
-        const change = JSON.parse(e.data)
-        if (!live || id !== change.turn.chat) return
-        // A stream update may arrive while the initial history is still downloading.
-        latest = change
-        setHistory(old => merge(old, change))
-      })
-    } else fallback = setInterval(sync, 2500)
-    return () => {
-      live = false
-      clearInterval(fallback)
-      events?.close()
-    }
-  }, [chat?.id])
   useEffect(() => {
     let live = true
     setModels([])

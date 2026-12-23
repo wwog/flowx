@@ -106,6 +106,9 @@ export function taskStore(db: FlowxDatabase) {
       return tasks('w.run_id=? AND w.call_index=? AND a.attempt=? AND a.undo_of IS NULL AND a.followup=0',
         runId, callIndex, attempt)[0]
     },
+    latest(chat: string): Task | undefined {
+      return tasks('c.id=? ORDER BY a.rowid DESC LIMIT 1', chat)[0]
+    },
     forChat(chat: string) {
       return tasks('c.id=? ORDER BY a.rowid DESC', chat)
     },

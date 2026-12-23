@@ -47,12 +47,14 @@ export type Connection = OAuthConnection | ScanGrant | (Grant & {
 export interface Scan {
   image: string
   expires: number
-  poll(signal: AbortSignal, pin?: string): Promise<0 | 1 | 3 | {
-    grant: ScanGrant
-    /** Called inside the binding transaction, after the final ticket check. */
-    bind?(): void
-    finish(connected: boolean): void
-  }>
+  poll(signal: AbortSignal, pin?: string): Promise<0 | 1 | 3 | ScanApproval>
+}
+
+interface ScanApproval {
+  grant: ScanGrant
+  /** Called inside the binding transaction, after the final ticket check. */
+  bind?(): void
+  finish(connected: boolean): void
 }
 
 export interface Connector {
@@ -133,8 +135,7 @@ interface Registration {
   probeFailed?: boolean
   localEpoch?: symbol
   verifying?: symbol
-  scan?: { ticket: string; controller: AbortController; timer?: NodeJS.Timeout; code?: Scan; polling?: boolean }
-  pending?: Attempt
+  pending?: ScanAttempt | OAuthAttempt
   refreshing?: Promise<Connection | undefined>
 }
 
@@ -142,20 +143,24 @@ type Outcome = 'connected' | 'cancelled' | 'failed' | 'invalid'
 
 interface Attempt {
   ticket: string
+  timer?: NodeJS.Timeout
+}
+
+interface ScanAttempt extends Attempt {
+  method: 'qr'
+  controller: AbortController
+  code?: Scan
+  polling?: boolean
+}
+
+interface OAuthAttempt extends Attempt {
+  method: 'oauth'
   launch?: { key: string; url: string }
   state: string
   nonce: string
   until: number
   redirectUri: string
   close?: () => void
-  timer?: NodeJS.Timeout
-}
-
-function stopScan(app: Registration) {
-  const scan = app.scan
-  app.scan = undefined
-  clearTimeout(scan?.timer)
-  scan?.controller.abort()
 }
 
 function matches(current: Connection | undefined, grant: Connection) {
@@ -164,19 +169,26 @@ function matches(current: Connection | undefined, grant: Connection) {
     : current.accessToken === grant.accessToken
 }
 
+// An app has at most one interactive authorization. Drop its identity before
+// closing resources, so a late callback cannot affect the next attempt.
 function finish(app: Registration, status: Outcome = 'invalid') {
   const pending = app.pending
   if (!pending) return
-  app.receipt = { ticket: pending.ticket, status }
   app.pending = undefined
   clearTimeout(pending.timer)
-  pending.close?.()
+  if (pending.method === 'qr') {
+    if (status !== 'connected') pending.controller.abort()
+  } else {
+    app.receipt = { ticket: pending.ticket, status }
+    pending.close?.()
+  }
 }
 
-function cancelPending(app: Registration) {
-  stopScan(app)
+function begin<T extends ScanAttempt | OAuthAttempt>(app: Registration, attempt: T): T {
   finish(app)
   app.verifying = undefined
+  app.pending = attempt
+  return attempt
 }
 
 export const inject = ['server']
@@ -219,6 +231,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       app.clearData?.()
       app.connector.onReset?.()
     })
+    app.refreshing = app.verifying = undefined
+    app.probeFailed = false
   }
   const apps = new Map<string, Registration>()
   function origin() {
@@ -242,11 +256,13 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     }
   }
 
-  function resolveApp(req: FlowxRequest) {
-    const app = apps.get(req.params.id)
-    if (!app) throw new HttpError(404, 'UNKNOWN_APP', '未找到该应用')
-    checkRequest(req)
-    return app
+  function post(action: string, handler: (app: Registration, req: FlowxRequest) => unknown) {
+    ctx.server.route('POST', '/api/apps/:id/' + action, req => {
+      const app = apps.get(req.params.id)
+      if (!app) throw new HttpError(404, 'UNKNOWN_APP', '未找到该应用')
+      checkRequest(req)
+      return handler(app, req)
+    })
   }
 
   async function connection(id: string) {
@@ -275,33 +291,42 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     return app.refreshing
   }
 
-  async function checkLocal<T>(connector: Connector, check: () => Promise<T>, reconnect: boolean, signal?: AbortSignal) {
-    const app = apps.get(connector.id)
-    if (!connector.local || app?.connector !== connector) throw new HttpError(409, 'NO_LOCAL_APP', '未找到本机应用')
-    // First use may verify automatically. An explicit disconnect survives restarts.
-    if (!reconnect && store.local(app.owner) === false) {
-      throw new HttpError(409, 'LOCAL_DISCONNECTED', app.connector.name + ' 已断开，请在 Apps 中重新连接')
-    }
-    if (reconnect) app.localEpoch = Symbol()
+  // Independent local callers may share a connection. Only the newest check
+  // publishes status. A rebind or disconnect invalidates every prior caller.
+  async function checked<T>(app: Registration, check: () => Promise<T>, commit: (result: T) => void,
+    probe: boolean, signal?: AbortSignal) {
     const epoch = app.localEpoch
-    const current = () => apps.get(connector.id) === app && app.localEpoch === epoch
-    const attempt = Symbol()
-    app.verifying = attempt
+    const attempt = app.verifying = Symbol()
     try {
       const result = await check()
       signal?.throwIfAborted()
-      if (!current()) throw new HttpError(409, 'SUPERSEDED', '连接已变更，请重试')
+      if (app.localEpoch !== epoch || apps.get(app.connector.id) !== app ||
+          (!app.connector.local && app.verifying !== attempt)) {
+        throw new HttpError(409, 'SUPERSEDED', '连接已变更，请重试')
+      }
       if (app.verifying === attempt) {
-        if (!store.local(app.owner)) store.setLocal(app.owner, true)
+        commit(result)
         app.probeFailed = false
       }
       return result
     } catch (error) {
-      if (!signal?.aborted && current() && app.verifying === attempt) app.probeFailed = true
+      if (probe && !signal?.aborted && app.verifying === attempt) app.probeFailed = true
       throw error
     } finally {
       if (app.verifying === attempt) app.verifying = undefined
     }
+  }
+
+  async function checkLocal<T>(connector: Connector, check: () => Promise<T>, reconnect: boolean, signal?: AbortSignal) {
+    const app = apps.get(connector.id)
+    if (!connector.local || app?.connector !== connector) throw new HttpError(409, 'NO_LOCAL_APP', '未找到本机应用')
+    if (!reconnect && store.local(app.owner) === false) {
+      throw new HttpError(409, 'LOCAL_DISCONNECTED', connector.name + ' 已断开，请在 Apps 中重新连接')
+    }
+    if (reconnect) app.localEpoch = Symbol()
+    return checked(app, check, () => {
+      if (!store.local(app.owner)) store.setLocal(app.owner, true)
+    }, true, signal)
   }
 
   async function verifyLocal(app: Registration, reconnect: boolean) {
@@ -359,8 +384,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       return caller.ctx.effect(() => {
         apps.set(id, app)
         return () => {
-          cancelPending(app)
-          app.refreshing = undefined
+          finish(app)
+          app.refreshing = app.verifying = undefined
           apps.delete(id)
         }
       })
@@ -416,8 +441,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     }))
   })
 
-  ctx.server.route('POST', '/api/apps/:id/details', async req => {
-    const app = resolveApp(req)
+  post('details', async app => {
     if (!app.connector.localDetails) throw new HttpError(404, 'NO_DETAILS', '此应用未提供本机详情')
     if (!store.local(app.owner) || app.probeFailed) throw new HttpError(409, 'NOT_CONNECTED', '请先连接并验证本机应用')
     const epoch = app.localEpoch
@@ -430,8 +454,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     return result
   })
 
-  ctx.server.route('POST', '/api/apps/:id/scan', async req => {
-    const app = resolveApp(req)
+  post('scan', async (app, req) => {
     const qr = app.connector.qr
     if (!qr) throw new HttpError(409, 'NO_SCAN', '此应用不支持扫码')
     req.response.setHeader('cache-control', 'no-store')
@@ -439,10 +462,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     const expired = () => new HttpError(409, 'SCAN_EXPIRED', '二维码已失效，请刷新')
     try {
       if (!body?.ticket) {
-        cancelPending(app)
-        const scan: NonNullable<Registration['scan']> = { ticket: random(), controller: new AbortController() }
-        app.scan = scan
-        const abandoned = () => { if (app.scan === scan) stopScan(app) }
+        const scan = begin<ScanAttempt>(app, { method: 'qr', ticket: random(), controller: new AbortController() })
+        const abandoned = () => { if (app.pending === scan) finish(app) }
         req.response.once('close', abandoned)
         try {
           scan.code = await qr.start({ dev: body?.dev === true, project: body?.project, signal: scan.controller.signal })
@@ -456,38 +477,34 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         }
         return { ticket: scan.ticket, image: scan.code.image, expires: scan.code.expires }
       }
-      const scan = app.scan
-      if (!scan?.code || scan.ticket !== body.ticket || Date.now() >= scan.code.expires) throw expired()
+      const scan = app.pending
+      if (scan?.method !== 'qr' || !scan.code || scan.ticket !== body.ticket || Date.now() >= scan.code.expires) throw expired()
       if (body.cancel) {
-        stopScan(app)
+        finish(app)
         return { ok: true }
       }
       if (scan.polling) throw new HttpError(409, 'SCAN_BUSY', '正在检查扫码结果')
+      if (body.pin !== undefined && (typeof body.pin !== 'string' || !/^\d{1,12}$/.test(body.pin))) {
+        throw new HttpError(400, 'INVALID_PIN', '请输入手机显示的数字验证码')
+      }
       scan.polling = true
+      let approval: ScanApproval | undefined
+      let connected = false
       try {
-        if (body.pin !== undefined && (typeof body.pin !== 'string' || !/^\d{1,12}$/.test(body.pin))) {
-          throw new HttpError(400, 'INVALID_PIN', '请输入手机显示的数字验证码')
-        }
-        const result = await scan.code.poll(scan.controller.signal, body.pin).catch(error => {
-          if (app.scan === scan) stopScan(app)
-          throw error
-        })
-        let connected = false
-        try {
-          if (scan.controller.signal.aborted || Date.now() >= scan.code.expires) throw expired()
-          if (typeof result === 'number') return { status: result }
-          clearTimeout(scan.timer)
-          app.scan = undefined
-          app.refreshing = app.verifying = undefined
-          replace(app, result.grant, result.bind)
-          app.probeFailed = false
-          connected = true
-          return { status: 2 }
-        } finally {
-          if (typeof result !== 'number') result.finish(connected)
-        }
+        const result = await scan.code.poll(scan.controller.signal, body.pin)
+        if (typeof result !== 'number') approval = result
+        if (app.pending !== scan || Date.now() >= scan.code.expires) throw expired()
+        if (typeof result === 'number') return { status: result }
+        replace(app, result.grant, result.bind)
+        finish(app, 'connected')
+        connected = true
+        return { status: 2 }
+      } catch (error) {
+        if (app.pending === scan) finish(app)
+        throw error
       } finally {
         scan.polling = false
+        approval?.finish(connected)
       }
     } catch (error) {
       if (error instanceof HttpError) throw error
@@ -495,8 +512,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     }
   })
 
-  async function verify(req: FlowxRequest, probe: boolean) {
-    const app = resolveApp(req)
+  async function verify(app: Registration, req: FlowxRequest, probe: boolean) {
     if (probe && app.connector.local) return verifyLocal(app, false)
     const saved = probe ? store.read(app.owner) : undefined
     let check: () => Promise<Connection | void>
@@ -513,30 +529,19 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       const { token, fields } = saved?.method === 'token'
         ? { token: saved.accessToken, fields: saved.fields }
         : parseBinding(method, req.body)
-      if (!probe) cancelPending(app)
+      if (!probe) finish(app)
       check = () => verifyBinding(method, token, fields)
     }
-    const attempt = app.verifying = Symbol()
-    try {
-      const grant = await check()
-      if (app.verifying !== attempt) throw new HttpError(409, 'SUPERSEDED', '连接已变更，请刷新后重试')
-      if (grant) {
-        if (saved?.label === grant.label) store.save(app.owner, grant)
-        else replace(app, grant)
-        app.refreshing = undefined
-      }
-      app.probeFailed = false
-      return { ok: true }
-    } catch (error) {
-      if (probe && app.verifying === attempt) app.probeFailed = true
-      throw error
-    } finally {
-      if (app.verifying === attempt) app.verifying = undefined
-    }
+    await checked(app, check, grant => {
+      if (!grant) return
+      if (saved?.label === grant.label) store.save(app.owner, grant)
+      else replace(app, grant)
+    }, probe)
+    return { ok: true }
   }
 
-  ctx.server.route('POST', '/api/apps/:id/bind', req => verify(req, false))
-  ctx.server.route('POST', '/api/apps/:id/probe', req => verify(req, true))
+  post('bind', (app, req) => verify(app, req, false))
+  post('probe', (app, req) => verify(app, req, true))
 
   function checkBrowserLaunch(req: FlowxRequest) {
     if (publicOrigin || !isLoopbackHost(ctx.server.host) || req.headers.host !== new URL(origin()).host) {
@@ -544,8 +549,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     }
   }
 
-  ctx.server.route('POST', '/api/apps/:id/token-help', async req => {
-    const app = resolveApp(req)
+  post('token-help', async (app, req) => {
     checkBrowserLaunch(req)
     const url = URL.parse(app.tokenMethod?.help?.url ?? '')
     if (url?.protocol !== 'https:') throw new HttpError(404, 'NO_TOKEN_HELP', '找不到令牌帮助页面')
@@ -553,7 +557,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     return { ok: true }
   })
 
-  async function complete(app: Registration, pending: Attempt, query: URLSearchParams, header?: string) {
+  async function complete(app: Registration, pending: OAuthAttempt, query: URLSearchParams, header?: string) {
     const { id, oauth } = app.connector
     if (!app.credentials || !oauth || app.pending !== pending || pending.until <= Date.now()) {
       return landing('invalid')
@@ -595,29 +599,24 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         ...grant, method: 'oauth', clientId: app.credentials.clientId,
         issuer: oauth.issuer, redirectUri: pending.redirectUri,
       })
-      app.verifying = app.refreshing = undefined
-      app.probeFailed = false
       return respond('connected')
     } catch {
       return respond('failed')
     }
   }
 
-  ctx.server.route('POST', '/api/apps/:id/connect', async req => {
-    const app = resolveApp(req)
+  post('connect', async (app, req) => {
     if (app.connector.local) return verifyLocal(app, true)
     const { id, oauth } = app.connector
     if (!app.credentials || !oauth) throw new HttpError(409, 'NOT_CONFIGURED', '当前 Apps 插件未提供此应用的授权，请联系发布方')
     const uri = callbackUri(app)
     const external = (req.body as { openBrowser?: boolean })?.openBrowser === true
     if (external) checkBrowserLaunch(req)
-    const pending: Attempt = {
-      ticket: random(),
-      state: random(), nonce: random(), until: Date.now() + ttl * 1000, redirectUri: '',
-    }
-    cancelPending(app)
+    const pending = begin<OAuthAttempt>(app, {
+      method: 'oauth', ticket: random(), state: random(), nonce: random(),
+      until: Date.now() + ttl * 1000, redirectUri: '',
+    })
     app.receipt = undefined
-    app.pending = pending
     try {
       if (uri.origin !== origin()) {
         const close = await listenCallback(uri, (query, header) => complete(app, pending, query, header))
@@ -651,11 +650,10 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   })
 
   // Only the initiating page knows the ticket. It never enters the provider URL.
-  ctx.server.route('POST', '/api/apps/:id/authorization', req => {
-    const app = resolveApp(req)
+  post('authorization', (app, req) => {
     const body = req.body as { ticket?: string; cancel?: boolean }
     const ticket = body?.ticket
-    if (ticket && app.pending?.ticket === ticket) {
+    if (ticket && app.pending?.method === 'oauth' && app.pending.ticket === ticket) {
       if (body.cancel !== true) return { status: 'pending' }
       finish(app, 'cancelled')
     }
@@ -667,22 +665,21 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   ctx.server.route('GET', '/api/apps/:id/callback', req => {
     const app = apps.get(req.params.id)
     const pending = app?.pending
-    if (!app || !pending || pending.redirectUri !== origin() + callbackPath(req.params.id)) {
+    if (!app || pending?.method !== 'oauth' || pending.redirectUri !== origin() + callbackPath(req.params.id)) {
       return landing('invalid')
     }
     return complete(app, pending, req.query, req.headers.cookie)
   }, { public: true })
 
-  ctx.server.route('POST', '/api/apps/:id/disconnect', req => {
-    const app = resolveApp(req)
-    cancelPending(app)
-    app.refreshing = undefined
+  post('disconnect', app => {
+    finish(app)
     if (app.connector.local) {
       app.localEpoch = Symbol()
+      app.verifying = undefined
+      app.probeFailed = false
       store.setLocal(app.owner, false)
       app.connector.onReset?.()
     } else replace(app)
-    app.probeFailed = false
     return { ok: true }
   })
 }

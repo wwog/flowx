@@ -65,7 +65,7 @@ function renderNodeActions(node) {
 
 function upstreamSource(state, node) {
   const upstream = new Set(ancestors(state.draft, node).map(({ node }) => node.id))
-  return [state.latestRun, ...state.runs].find(run => {
+  return [state.latest?.run, ...state.runs].find(run => {
     if (!run || !['completed', 'failed', 'cancelled'].includes(run.status)) return false
     if (run.target?.mode !== 'only') return true
     if (run.target.nodeId === node.id) return !!run.target.reuseRunId

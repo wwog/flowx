@@ -1,4 +1,4 @@
-import { el, h } from '@flowx/client-modules/ui'
+import { el, groupBy, h } from '@flowx/client-modules/ui'
 export const inject = ['slots', 'shell']
 
 const CSS = `
@@ -63,6 +63,10 @@ function button(text, style, onClick) {
   return h('button', { type: 'button', class: 'fx-btn ' + style, text, onClick })
 }
 
+function externalLink(href, label, style = '') {
+  return h('a', { href, target: '_blank', rel: 'noopener noreferrer', class: style, text: label + ' ↗' })
+}
+
 function icon({ path, color }) {
   return h('svg', {
     viewBox: '0 0 24 24', 'aria-hidden': 'true',
@@ -83,26 +87,20 @@ function page(ctx, { sidebar, closeSidebar, target }) {
   const inner = el('div', 'fx-settings-inner')
   const search = el('label', 'fx-apps-search')
   search.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>'
-  const input = el('input')
-  input.type = 'search'
-  input.placeholder = '搜索应用'
-  input.setAttribute('aria-label', input.placeholder)
+  const input = h('input', { type: 'search', placeholder: '搜索应用', 'aria-label': '搜索应用', disabled: true })
   search.append(input)
-  const message = el('div', 'fx-apps-message')
-  message.setAttribute('role', 'status')
+  const message = h('div', { class: 'fx-apps-message', role: 'status' })
   const list = el('div', '', '正在加载应用…')
-  const dialog = el('dialog')
-  dialog.setAttribute('aria-labelledby', 'fx-apps-dialog-title')
+  const dialog = h('dialog', { 'aria-labelledby': 'fx-apps-dialog-title' })
   const title = el('h1', '', '全部应用')
   const intro = el('p', '', '管理保存在本机的应用连接。')
   inner.append(title, intro, search, message, list, dialog)
   let view
   root.append(el('style', '', CSS), inner)
-  let apps = []
-  input.disabled = true
+  let catalog
   let disposed = false
   let busy = false
-  let expiryTimer
+  let expiryTimer, loading
 
   function notice(text, error = false) {
     message.textContent = text
@@ -111,113 +109,100 @@ function page(ctx, { sidebar, closeSidebar, target }) {
 
   let stopScan
   function scanForm(app, form, actions) {
-    const env = el('select', 'fx-input')
+    const env = h('select', { class: 'fx-input', 'aria-label': app.projects ? 'Agent 项目' : '环境' })
     if (app.projects) {
-      env.setAttribute('aria-label', 'Agent 项目')
-      for (const project of app.projects) {
-        const option = el('option', '', project.name + ' · ' + project.cwd)
-        option.value = project.id
-        option.selected = project.id === app.agentChat?.project
-        env.append(option)
-      }
+      env.append(...app.projects.map(project => h('option', {
+        value: project.id, selected: project.id === app.agentChat?.project, text: project.name + ' · ' + project.cwd,
+      })))
       env.style.width = '100%'
       form.append(el('p', '', app.description))
     } else if (app.scanEnvironment) {
-      env.setAttribute('aria-label', '环境')
       for (const name of ['生产环境', '开发环境']) env.append(el('option', '', name))
     }
-    const image = el('img')
-    image.alt = app.name + ' 登录二维码'
-    image.width = 220
-    image.style.cssText = 'display:block;margin:16px auto;max-width:100%'
-    const status = el('p')
-    status.setAttribute('role', 'status')
-    const pin = el('input')
-    pin.type = 'password'
-    pin.inputMode = 'numeric'
-    pin.autocomplete = 'one-time-code'
-    pin.maxLength = 12
-    pin.pattern = '[0-9]+'
-    pin.placeholder = '手机上显示的验证码'
-    pin.setAttribute('aria-label', pin.placeholder)
+    const image = h('img', { alt: app.name + ' 登录二维码', width: 220,
+      style: { display: 'block', margin: '16px auto', maxWidth: '100%' } })
+    const status = h('p', { role: 'status' })
+    const pin = h('input', { type: 'password', inputmode: 'numeric', autocomplete: 'one-time-code',
+      maxlength: 12, pattern: '[0-9]+', placeholder: '手机上显示的验证码', 'aria-label': '手机上显示的验证码' })
     const verify = button('提交验证码', 'fx-btn-primary')
     verify.type = 'submit'
     if (app.scanHint) form.append(el('p', '', app.scanHint))
     if (app.projects || app.scanEnvironment) form.append(env)
     form.append(image, status, pin)
+    // One controller owns the QR request, polling timer and ticket. Switching
+    // methods cannot leave an old poll able to submit the next form.
     async function refresh() {
       stopScan?.()
-      pin.hidden = verify.hidden = true
+      pin.hidden = verify.hidden = image.hidden = true
       pin.value = ''
-      form.onsubmit = e => e.preventDefault()
-      const controller = new AbortController()
-      let active = true, ticket, timer
-      const cancel = () => post(app, 'scan', { ticket, cancel: true }).catch(() => {})
-      stopScan = () => {
-        active = false
-        controller.abort()
-        clearTimeout(timer)
-        if (ticket) cancel()
-        stopScan = undefined
-      }
-      image.hidden = true
       image.removeAttribute('src')
+      form.onsubmit = event => event.preventDefault()
       if (app.projects && !env.value) {
         status.textContent = '请先在 Agent 中添加项目，再重新打开连接。'
         return
       }
+      const controller = new AbortController()
+      const { signal } = controller
+      let qr, timer
+      const cancel = () => post(app, 'scan', { ticket: qr.ticket, cancel: true }).catch(() => {})
+      stopScan = () => {
+        controller.abort()
+        clearTimeout(timer)
+        if (qr) cancel()
+        stopScan = undefined
+      }
       status.textContent = '正在获取二维码…'
+      try {
+        const options = app.projects ? { project: env.value } : app.scanEnvironment ? { dev: env.selectedIndex === 1 } : {}
+        qr = await request(options)
+        if (signal.aborted) return cancel()
+        image.src = qr.image
+        image.hidden = false
+        status.textContent = '请使用' + (app.scanner || app.name + ' 手机端') + '扫码并确认'
+        timer = setTimeout(poll, 2000)
+      } catch (error) { failed(error) }
+
       async function request(data) {
-        const { ok, result } = await post(app, 'scan', data, controller.signal)
+        const { ok, result } = await post(app, 'scan', data, signal)
         if (!ok) throw Error(result.error?.message || '连接失败，请刷新二维码')
         return result
       }
       function failed(error) {
-        if (!active) return
+        if (signal.aborted) return
         stopScan()
         image.hidden = true
         status.textContent = error.message
       }
-      try {
-        const qr = await request(app.projects ? { project: env.value } : app.scanEnvironment ? { dev: env.selectedIndex === 1 } : {})
-        ticket = qr.ticket
-        if (!active) return cancel()
-        image.src = qr.image
-        image.hidden = false
-        status.textContent = '请使用' + (app.scanner || app.name + ' 手机端') + '扫码并确认'
-        async function poll(code) {
-          try {
-            if (Date.now() >= qr.expires) throw Error('二维码已过期，请刷新')
-            const result = await request({ ticket, pin: code })
-            if (!active) return
-            if (result.status === 2) {
-              ticket = undefined
-              dialog.close()
-              notice(app.name + ' 已连接。')
-              await load()
-              return
+      async function poll(code) {
+        if (signal.aborted) return
+        try {
+          if (Date.now() >= qr.expires) throw Error('二维码已过期，请刷新')
+          const result = await request({ ticket: qr.ticket, pin: code })
+          if (signal.aborted) return
+          if (result.status === 2) {
+            qr = undefined
+            dialog.close()
+            notice(app.name + ' 已连接。')
+            return load()
+          }
+          if (result.status === 3) {
+            status.textContent = code ? '验证码不正确，请重新输入' : '请在下方输入手机上显示的数字验证码'
+            pin.hidden = verify.hidden = false
+            pin.focus()
+            form.onsubmit = event => {
+              event.preventDefault()
+              if (pin.hidden || !pin.value || signal.aborted) return
+              pin.hidden = verify.hidden = true
+              status.textContent = '正在验证…'
+              poll(pin.value)
+              pin.value = ''
             }
-            if (result.status === 3) {
-              status.textContent = code ? '验证码不正确，请重新输入' : '请在下方输入手机上显示的数字验证码'
-              pin.hidden = verify.hidden = false
-              pin.focus()
-              return
-            }
-            if (result.status === 1) status.textContent = '已扫码，请在手机上确认'
-            timer = setTimeout(poll, 2000)
-          } catch (error) { failed(error) }
-        }
-        form.onsubmit = e => {
-          e.preventDefault()
-          if (pin.hidden || !pin.value || !active) return
-          const value = pin.value
-          pin.hidden = verify.hidden = true
-          pin.value = ''
-          status.textContent = '正在验证…'
-          poll(value)
-        }
-        timer = setTimeout(poll, 2000)
-      } catch (error) { failed(error) }
+            return
+          }
+          if (result.status === 1) status.textContent = '已扫码，请在手机上确认'
+          timer = setTimeout(poll, 2000)
+        } catch (error) { failed(error) }
+      }
     }
     actions.append(button('刷新二维码', '', refresh), verify)
     env.onchange = refresh
@@ -233,12 +218,10 @@ function page(ctx, { sidebar, closeSidebar, target }) {
 
   function showDialog(app, mode) {
     stopScan?.()
-    const title = el('h2', '', mode === 'disconnect' ? '断开 ' + app.name + '？' : app.name)
-    title.id = 'fx-apps-dialog-title'
+    const title = h('h2', { id: 'fx-apps-dialog-title', text: mode === 'disconnect' ? '断开 ' + app.name + '？' : app.name })
     const form = el('form')
     const actions = el('div', 'fx-apps-actions')
-    const feedback = el('p', 'fx-apps-feedback')
-    feedback.setAttribute('role', 'status')
+    const feedback = h('p', { class: 'fx-apps-feedback', role: 'status' })
     const close = () => dialog.close()
     dialog.replaceChildren(title, form)
     if (mode === 'disconnect') {
@@ -268,23 +251,12 @@ function page(ctx, { sidebar, closeSidebar, target }) {
         const { fields, hint, help } = app.token
         form.append(el('p', '', hint))
         for (const field of [...fields, { name: 'token', label: '访问令牌', required: true, type: 'password' }]) {
-          const label = el('label', '', field.label)
-          if (!field.required) label.append(el('span', '', '选填'))
-          const input = el('input')
-          input.name = field.name
-          input.type = field.type || 'text'
-          input.autocomplete = 'off'
-          input.spellcheck = false
-          input.required = !!field.required
-          input.placeholder = field.placeholder || '粘贴 Token'
-          label.append(input)
-          form.append(label)
+          form.append(h('label', {}, field.label, !field.required && el('span', '', '选填'),
+            h('input', { name: field.name, type: field.type || 'text', autocomplete: 'off', spellcheck: 'false',
+              required: field.required, placeholder: field.placeholder || '粘贴 Token' })))
         }
         if (help?.url.startsWith('https://')) {
-          const link = el('a', '', help.label + ' ↗')
-          link.href = help.url
-          link.target = '_blank'
-          link.rel = 'noopener noreferrer'
+          const link = externalLink(help.url, help.label)
           if (ctx.get('desktop')) link.onclick = async event => {
             event.preventDefault()
             try {
@@ -352,82 +324,62 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     attention: 'M12 8v5m0 3v.1M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
     category: 'M3 8V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
   }
-  function renderFilters() {
-    const categories = new Map()
-    const counts = { connected: 0, attention: 0 }
-    for (const app of apps) {
-      const key = statusFilter(app)
-      if (key) counts[key]++
-      categories.set(app.category, (categories.get(app.category) || 0) + 1)
-    }
-    if ((filter === 'attention' && !counts.attention) ||
-        (filter.startsWith('category:') && !categories.has(filter.slice(9)))) filter = 'all'
-    const spaces = new Map()
-    for (const app of apps) {
-      if (app.status !== 'connected') continue
-      if (app.method === 'local') {
-        spaces.set('local:' + app.id, { app })
-        continue
-      }
-      const accounts = app.workspaces?.length ? app.workspaces : [{ site: '', name: app.label }]
-      for (const space of accounts) {
-        spaces.set('workspace:' + JSON.stringify([app.id, space.site]), { app, space })
-      }
-    }
-    if ((filter.startsWith('workspace:') || filter.startsWith('local:')) && !spaces.has(filter)) filter = 'all'
-    function option(key, label, count, path = paths[key]) {
-      const row = el('button', 'fx-side-row fx-apps-filter')
-      row.onclick = () => select(key)
-      row.dataset.filter = key
-      const glyph = icon({ path })
-      glyph.setAttribute('width', '17')
-      glyph.setAttribute('height', '17')
-      glyph.setAttribute('fill', 'none')
-      glyph.setAttribute('stroke', 'currentColor')
-      glyph.setAttribute('stroke-width', '1.7')
-      glyph.setAttribute('stroke-linejoin', 'round')
-      glyph.setAttribute('stroke-linecap', 'round')
-      const entry = spaces.get(key)
-      row.append(entry ? icon(entry.app.icon) : glyph, el('span', '', label))
-      if (entry) {
-        row.classList.add('fx-apps-account')
-        row.title = label
-      } else row.append(el('span', 'fx-side-count', String(count)))
-      if (filter === key) {
-        row.setAttribute('aria-current', 'page')
-        title.textContent = label
-      }
-      return row
-    }
-    const focused = sidebar.contains(document.activeElement)
-    sidebar.replaceChildren(option('all', '全部应用', apps.length),
-      option('connected', '已连接', counts.connected))
-    if (counts.attention) sidebar.append(option('attention', '需要处理', counts.attention))
-    if (categories.size) sidebar.append(el('div', 'fx-side-heading', '应用分类'))
-    for (const [name, count] of categories) {
-      sidebar.append(option('category:' + name, name, count, paths.category))
-      for (const [key, { app, space }] of spaces) {
-        if (app.category !== name) continue
-        const account = [space?.name, space?.account].filter(Boolean).join(' · ')
-        const label = account ? app.name + ' - ' + account : app.name
-        sidebar.append(option(key, label, undefined, paths.category))
+  function buildCatalog(apps) {
+    const filters = new Map()
+    const connected = apps.filter(app => app.status === 'connected')
+    const attention = apps.filter(app => !['connected', 'disconnected'].includes(app.status))
+    filters.set('all', { label: '全部应用', items: apps })
+    filters.set('connected', { label: '已连接', items: connected })
+    if (attention.length) filters.set('attention', { label: '需要处理', items: attention })
+    for (const [label, items] of groupBy(apps, app => app.category)) {
+      filters.set('category:' + label, { label, items })
+      for (const app of items) {
+        if (app.status !== 'connected') continue
+        if (app.method === 'local') {
+          filters.set('local:' + app.id, { label: app.name, app })
+          continue
+        }
+        const spaces = app.workspaces?.length ? app.workspaces : [{ site: '', name: app.label }]
+        for (const space of spaces) {
+          const account = [space.name, space.account].filter(Boolean).join(' · ')
+          const label = account ? app.name + ' - ' + account : app.name
+          filters.set('workspace:' + JSON.stringify([app.id, space.site]), { label, app, space })
+        }
       }
     }
-    if (focused) sidebar.querySelector('[aria-current]')?.focus({ preventScroll: true })
-    return spaces.get(filter)
+    return filters
   }
 
-  function statusFilter(app) {
-    if (app.status === 'disconnected') return
-    return app.status === 'connected' ? 'connected' : 'attention'
+  function renderFilters() {
+    if (!catalog.has(filter)) filter = 'all'
+    const focused = sidebar.contains(document.activeElement)
+    const rows = []
+    let heading = false
+    for (const [key, { label, items, app }] of catalog) {
+      if (!heading && key.startsWith('category:')) {
+        rows.push(el('div', 'fx-side-heading', '应用分类'))
+        heading = true
+      }
+      const glyph = app ? icon(app.icon) : h('svg', { width: 17, height: 17, viewBox: '0 0 24 24',
+        fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linejoin': 'round',
+        'stroke-linecap': 'round', 'aria-hidden': 'true' }, h('path', { d: paths[key] || paths.category }))
+      rows.push(h('button', {
+        class: 'fx-side-row fx-apps-filter' + (app ? ' fx-apps-account' : ''), 'data-filter': key,
+        title: app && label, 'aria-current': filter === key && 'page', onclick: () => select(key),
+      }, glyph, el('span', '', label), items && el('span', 'fx-side-count', items.length)))
+    }
+    sidebar.replaceChildren(...rows)
+    if (focused) sidebar.querySelector('[aria-current]')?.focus({ preventScroll: true })
+    title.textContent = catalog.get(filter).label
   }
 
   function render() {
-    const entry = renderFilters()
+    renderFilters()
+    const entry = catalog.get(filter)
     view?.dispose()
     view = undefined
-    for (const item of [title, intro, search, list]) item.hidden = !!entry
-    if (entry) {
+    for (const item of [title, intro, search, list]) item.hidden = !!entry.app
+    if (entry.app) {
       const show = renderer(entry.app)
       const manage = () => showDialog(entry.app, 'manage')
       if (!show) {
@@ -450,11 +402,12 @@ function page(ctx, { sidebar, closeSidebar, target }) {
   }
 
   function renderList() {
+    if (!catalog) return
     const groups = new Map()
     list.replaceChildren()
     const query = input.value.trim().toLowerCase()
-    for (const app of apps) {
-      if (filter !== 'all' && filter !== statusFilter(app) && filter !== 'category:' + app.category) continue
+    const items = catalog.get(filter)?.items ?? []
+    for (const app of items) {
       if (![app.name, app.description, app.category, app.label].join(' ').toLowerCase().includes(query)) continue
       if (!groups.has(app.category)) {
         const group = el('div', 'fx-apps-group')
@@ -498,23 +451,27 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     }
     if (!groups.size) {
       const empty = input.value.trim() ? '没有匹配的应用' : filter === 'connected' ? '还没有已连接的应用' : '所有应用都已添加'
-      list.append(el('div', 'fx-empty', apps.length ? empty : '暂未安装连接插件'))
+      list.append(el('div', 'fx-empty', catalog.get('all').items.length ? empty : '暂未安装连接插件'))
     }
   }
 
   async function load() {
+    if (disposed) return
     clearTimeout(expiryTimer)
+    loading?.abort()
+    const request = loading = new AbortController()
     try {
-      const response = await fetch('/api/apps')
+      const response = await fetch('/api/apps', { signal: request.signal })
       if (!response.ok) throw new Error()
-      apps = await response.json()
-      if (disposed) return
+      const apps = await response.json()
+      if (request.signal.aborted) return
+      catalog = buildCatalog(apps)
       input.disabled = false
       render()
       const next = Math.min(...apps.filter(a => a.status === 'connected' && a.expiresAt).map(a => a.expiresAt))
       if (Number.isFinite(next)) expiryTimer = setTimeout(load, Math.min(2147483647, Math.max(1000, next - Date.now())))
     } catch {
-      if (disposed) return
+      if (request.signal.aborted) return
       sidebar.replaceChildren()
       input.disabled = true
       list.replaceChildren(el('p', '', '无法加载应用。'), button('重试', '', load))
@@ -531,8 +488,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
   }
 
   async function waitForAuthorization(app, { ticket, url }) {
-    const title = el('h2', '', '连接 ' + app.name)
-    title.id = 'fx-apps-dialog-title'
+    const title = h('h2', { id: 'fx-apps-dialog-title', text: '连接 ' + app.name })
     const hint = el('p', '', (url ? '请登录 ' : '请在系统默认浏览器中登录 ') + app.name
       + ' 并确认授权。完成后，连接状态会自动更新。')
     const actions = el('div', 'fx-apps-actions')
@@ -546,13 +502,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       wake?.()
     }
     actions.append(button('取消授权', '', cancelAuthorization))
-    if (url) {
-      const link = el('a', 'fx-btn fx-btn-primary', '前往授权 ↗')
-      link.href = url
-      link.target = '_blank'
-      link.rel = 'noopener noreferrer'
-      actions.append(link)
-    }
+    if (url) actions.append(externalLink(url, '前往授权', 'fx-btn fx-btn-primary'))
     notice('')
     dialog.replaceChildren(title, hint, actions)
     dialog.showModal()
@@ -636,6 +586,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
   load()
   return { node: root, dispose() {
     disposed = true
+    loading?.abort()
     cancelAuthorization?.()
     stopScan?.()
     view?.dispose()

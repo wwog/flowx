@@ -1,16 +1,12 @@
 import { historySetStep } from './playback.js'
 import { historyNodeById, isLiveRun, syncHistoryFlow } from '../model/history.js'
-import { normalizeHistorySteps } from '../model/trace.js'
 
 export function applyHistoryDetail(state, body) {
   const hist = state.history
   const firstLoad = hist.run === null
   const previousTotal = hist.steps.length
   const wasOverview = isLiveRun(hist.run) || (hist.revealedCount >= previousTotal && hist.currentStepIndex === null)
-  hist.run = body.run
-  hist.events = body.events || []
-  hist.workflow = body.workflow || null
-  hist.steps = normalizeHistorySteps(hist.events, hist.run?.status)
+  Object.assign(hist, body)
   hist.loading = false
   hist.error = null
   if (firstLoad) {

@@ -1,6 +1,8 @@
 /// <reference lib="dom" />
 import test from 'node:test'
 import assert from 'node:assert/strict'
+// @ts-expect-error browser JS
+import { runSnapshot } from '../plugins/ui-workbench/client.modules/model/trace.js'
 import { installDom } from './dom.ts'
 import type { Context } from '@flowx/kernel'
 import type { WorkflowGraphNode } from '@flowx/sdk'
@@ -151,9 +153,9 @@ test('variable chooser expands nested upstream schema and run samples, and exclu
     { id: 'edit', type: 'js' }, { id: 'next', type: 'js' }, { id: 'end', type: 'js' }]
   const edges = [{ from: 'list', to: 'each' }, { from: 'each', fromPort: 'body', to: 'edit' },
     { from: 'edit', to: 'next' }, { from: 'next', to: 'each' }, { from: 'each', fromPort: 'done', to: 'end' }]
-  const state = { nodeMeta, draft: { nodes, edges }, runInputText: '{"note":"ok"}', latestEvents: [
+  const state = { nodeMeta, draft: { nodes, edges }, runInputText: '{"note":"ok"}', latest: runSnapshot({ run: { status: 'completed' }, events: [
     { type: 'step/completed', data: { callIndex: 1, attempt: 1, node: 'list', graph: { nodeId: 'list' }, output: { extra: { name: 'data' } } } },
-  ] }
+  ] }) }
   const paths = variableOptions(state, nodes[2]).map((item: { path: string }) => item.path)
   for (const path of ['loop.item.id', 'loop.index', 'list.items.0.title', 'list.extra.name', 'input.note']) assert.ok(paths.includes(path), path)
   for (const path of ['next', 'each', 'end', 'edit']) assert.ok(!paths.includes(path), path)

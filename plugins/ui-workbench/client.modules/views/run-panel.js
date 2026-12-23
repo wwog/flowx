@@ -4,7 +4,7 @@ import { icon } from '../ui/icons.js'
 import { STATUS_LABELS, formatDateTime, pretty, summarizeEvent, triggerLabel } from '../shared/format.js'
 
 function renderRunEvents(state) {
-  const events = state.latestEvents || []
+  const events = state.latest?.events || []
   if (events.length === 0) return h('div', { class: 'fx-run-empty', text: '等待事件…' })
   const list = h('div', { class: 'fx-run-events' })
   for (const event of events.slice(-26)) {
@@ -97,7 +97,7 @@ function renderLatestDetails(state, run) {
 
 export function renderRunPanel(state) {
   if (!state.runPanelOpen) return null
-  const latest = state.latestRun
+  const latest = state.latest?.run
   const runs = latest ? [latest, ...state.runs.filter((run) => run.runId !== latest.runId)].slice(0, RECENT_RUNS) : []
   return h('section', { class: 'fx-runpanel', 'data-run-panel': '', 'aria-label': '执行历史' },
     h('div', { class: 'fx-run-head' },

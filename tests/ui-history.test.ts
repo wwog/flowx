@@ -4,7 +4,7 @@ import { homedir, hostname, userInfo } from 'node:os'
 import { basename } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { boot, installDom } from './dom.ts'
+import { boot, installDom, withoutMapGroupBy } from './dom.ts'
 import { z } from '@flowx/sdk'
 import { hostFor, type TestHost } from './host-helpers.ts'
 import { waitFor, makeTempDir, sleep, writeConfirmation, writeLoopWorkflow, writeSteps } from './helpers.ts'
@@ -322,6 +322,7 @@ test('live canvas pans only for a new obscured call and keeps the zoom and inspe
     const graphNodeId = callIndex === 1 ? 'first' : 'second'
     const step = { callIndex, graphNodeId, index: 0, status: hist.run.status, nodeType: 'delay', loops: [] }
     hist.steps = [step]
+    hist.byNode = new Map([[graphNodeId, hist.steps]])
     hist.revealedCount = 1
     renderEditor({ state, rootEl })
     rootEl.querySelector('[data-canvas]')!.getBoundingClientRect = () => view
@@ -877,6 +878,12 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   const historyBash = root.querySelector<HTMLElement>('.fx-history-node[data-node-id="hello"].fx-hstate-completed')!
   assert.equal(historyBash.style.width, '343px')
   assert.ok(historyBash.matches('.bash-node'))
+
+  withoutMapGroupBy(t)
+  root.querySelector<HTMLElement>('.fx-history-node[data-node-id="repeat"]')!.click()
+  await waitFor(() => root.querySelectorAll('.fx-history-loop-iteration').length === 3, 'loop inspector')
+  assert.deepEqual([...root.querySelectorAll('.fx-history-loop-iteration-head > span:first-child')]
+    .map(label => label.textContent), ['第 1 / 3 轮', '第 2 / 3 轮', '第 3 / 3 轮'])
 
   // Return to the editor and check the selected node's latest-run context.
   ;(root.querySelector('[data-action="close-history"]') as HTMLElement).click()
@@ -1749,8 +1756,12 @@ test('node inspector preserves scrolled input and output across polls until the 
     { type: 'step/started', data: { ...data, input: node.config } },
     { type: 'step/completed', data: { ...data, output: { stdout: 'line\n'.repeat(30) } } },
   ]
-  t.mock.method(globalThis, 'fetch', async (url: string) =>
-    Response.json(url.startsWith('/api/runs?') ? { runs: [run] } : { run, events }))
+  let failDetail = false
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [run] })
+    if (failDetail) throw new Error('temporary failure')
+    return Response.json({ run, events })
+  })
   const poll = (forceDetail = false) => refreshRuns(app, { silent: true, preservePanel: false, forceDetail })
   const pre = (section: string) => rootEl.querySelector<HTMLElement>('pre[data-section="' + section + '"]')!
   await poll()
@@ -1762,6 +1773,11 @@ test('node inspector preserves scrolled input and output across polls until the 
   await poll(true)
   assert.equal(pre('output'), output)
   run.status = 'completed'
+  failDetail = true
+  await poll()
+  assert.ok(rootEl.querySelector('.fx-node-run-context-head .running'))
+  assert.equal(pre('output'), output)
+  failDetail = false
   await poll()
   assert.ok(rootEl.querySelector('.fx-node-run-context-head .completed'))
   assert.equal(pre('input').scrollTop, 10)

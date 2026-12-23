@@ -52,25 +52,18 @@ export function renderTerminal(step, run) {
 // Keep streaming on the editor card while a manual run is below the
 // threshold for switching to the read-only canvas.
 function editorBashStep(state) {
-  const run = state.latestRun
-  if (!run || !state.workflow || run.revision !== state.workflow.revision ||
-      state.workflow.edit || run.runId !== state.latestEventsRunId) return
-  const last = state.latestEvents.findLast(event => event.type.startsWith('step/'))
-  if (last?.data.node !== 'bash') return
-  if (state.pendingRun?.runId === run.runId && run.status === 'running' && last.type === 'step/started') {
-    const { graph, input, callIndex, attempt } = last.data
-    return { graphNodeId: graph.nodeId, nodeType: 'bash', input, callIndex, attempt, status: 'running' }
-  }
-  if (last.type !== 'step/completed') return
-  if (run.target && last.data.graph.nodeId !== run.target.nodeId) return
-  const { graph, output, callIndex, attempt } = last.data
-  return { graphNodeId: graph.nodeId, output, callIndex, attempt, status: 'completed' }
+  if (!state.latest || !state.workflow || state.workflow.edit) return
+  const { run, steps } = state.latest
+  const step = steps.at(-1)
+  if (run.revision !== state.workflow.revision || step?.nodeType !== 'bash') return
+  if (state.pendingRun?.runId === run.runId && run.status === 'running' && step.status === 'running') return step
+  if (step.status === 'completed' && (!run.target || step.graphNodeId === run.target.nodeId)) return step
 }
 
 function syncEditorTerminal(app, step) {
   const { state, rootEl } = app
   const existing = rootEl.querySelector('.fx-terminal')
-  const key = step && JSON.stringify([state.latestRun.runId, step.callIndex, step.attempt])
+  const key = step && JSON.stringify([state.latest.run.runId, step.callIndex, step.attempt])
   if (step && existing?.dataset.stepKey === key) {
     if (existing.hasAttribute('data-live-terminal') && step.status === 'completed') showResult(existing, step)
     return
@@ -78,7 +71,7 @@ function syncEditorTerminal(app, step) {
   existing?.remove()
   const card = step && [...rootEl.querySelectorAll('.fx-node')].find(el => el.dataset.nodeId === step.graphNodeId)
   if (!card) return !!existing
-  const terminal = renderTerminal(step, state.latestRun)
+  const terminal = renderTerminal(step, state.latest.run)
   terminal.dataset.stepKey = key
   card.append(terminal)
   const log = terminal.querySelector('pre')
@@ -91,7 +84,7 @@ export function syncTerminals(app) {
   const hist = state.history
   const step = hist.open ? hist.steps.at(-1) : editorBashStep(state)
   const changed = !hist.open && syncEditorTerminal(app, step)
-  syncLiveTerminal(app, hist.open ? hist.runId : state.latestRun?.runId, step)
+  syncLiveTerminal(app, hist.open ? hist.runId : state.latest?.run.runId, step)
   return changed
 }
 

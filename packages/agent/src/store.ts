@@ -31,6 +31,13 @@ export interface Chat {
   updated: number
 }
 
+export interface TurnInput {
+  text: string
+  images: string[]
+  to?: string
+  localOnly?: boolean
+}
+
 export interface Turn {
   id: string
   chat: string
@@ -117,8 +124,10 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     bind(project: Project) {
       db.prepare('UPDATE agent_projects SET bindings=? WHERE id=?').run(JSON.stringify(project.bindings), project.id)
     },
-    projects(): Project[] {
-      return db.prepare('SELECT id,cwd,name,bindings FROM agent_projects WHERE hidden=0 ORDER BY rowid').all()
+    projects(id?: string): Project[] {
+      const where = id === undefined ? 'ORDER BY rowid' : 'AND id=?'
+      return db.prepare('SELECT id,cwd,name,bindings FROM agent_projects WHERE hidden=0 ' + where)
+        .all(...(id === undefined ? [] : [id]))
         .map(row => ({ ...row, self: row.cwd === selfCwd, name: row.cwd === selfCwd ? 'flowx' : row.name,
           bindings: JSON.parse(String(row.bindings)) }) as Project)
     },
@@ -158,7 +167,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         GROUP BY c.id ORDER BY MAX(w.rowid) DESC LIMIT 50`)
         .all(query.taskKey, query.project, query.provider, owner, Number(messages)) as unknown as { chat: string; title: string; updated: number }[]
     },
-    start(chat: Chat, turn: Turn, input: { text: string; images: string[]; to?: string; localOnly?: boolean }, origin?: TaskOrigin, message?: string) {
+    start(chat: Chat, turn: Turn, input: TurnInput, origin?: TaskOrigin, message?: string) {
       withTransaction(db, () => {
         saveChat(chat)
         db.prepare("INSERT INTO agent_turns(id,chat,input,status,items) VALUES (?,?,?,?,'[]')")

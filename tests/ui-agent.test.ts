@@ -98,6 +98,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(find('[data-nav]')?.dataset.nav, 'agent')
   find('[data-nav="agent"]')!.click()
   assert.match((await wait('.ag-empty p')).textContent!, /创建工作流.*创建插件.*flowx/)
+  const initialStream = stream
   const click = async (selector: string) => (await wait(selector)).click()
   assert.equal(find('[aria-label="项目设置"]'), null)
   assert.equal(find('[aria-label="项目设置与绑定"]'), null)
@@ -260,6 +261,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(selected(), 1)
   assert.equal(window.getComputedStyle(find('.ag-nested .ag-chat .ag-label')!).paddingLeft, '24px')
   assert.equal((await wait('.ag-working .ag-shimmer')).textContent, '正在思考')
+  assert.equal(stream, initialStream, 'moving from project selection into a chat keeps the page connection')
+  assert.equal(stream.closed, false)
   stream.send('turn', { turn: { ...turn, items: [{ id: 'i', type: 'message', text: '**你好** <iframe>' }] }, requests: [] })
   assert.equal((await wait('.ag-message strong')).textContent, '你好')
   assert.equal(find('iframe'), null)

@@ -1,4 +1,5 @@
 import { apiRequest } from '@flowx/client-modules/ui'
+import { runSnapshot } from '../model/trace.js'
 import { activeRun, clearPendingRun, isLiveRun, LIVE_VIEW_DELAY_MS, RECENT_RUNS } from '../model/history.js'
 import { applyWorkflow, viewWorkflow } from '../model/workflow.js'
 import { openHistory, refreshHistoryDetail, showRunResult } from './history.js'
@@ -33,9 +34,9 @@ function canShowLiveView(app) {
 
 function refreshEditorResults(app, options, runListChanged) {
   const { state } = app
-  const run = state.latestRun
+  const run = state.latest?.run
   const signature = run
-    ? `${run.runId}:${run.status}:${run.updatedAt || ''}:${state.latestEvents.length}`
+    ? `${run.runId}:${run.status}:${run.updatedAt || ''}:${state.latest.events.length}`
     : 'none'
   const changed = signature !== state.lastRunPanelSignature
   if (!options.silent || (options.preservePanel !== false && (runListChanged || changed))) replaceRunPanel(app)
@@ -51,13 +52,11 @@ async function refreshManualRun(app, pending, options, runListChanged) {
   // A request already in flight when the timer fires can contain stale
   // progress. Only switch on a detail fetched after the delay.
   const ready = pending.timer === null
-  const detail = await apiRequest(`/runs/${encodeURIComponent(pending.runId)}`)
+  const detail = runSnapshot(await apiRequest(`/runs/${encodeURIComponent(pending.runId)}`))
   if (!app.rootEl || pending !== state.pendingRun) return
   const { run } = detail
   state.runs = [run, ...state.runs.filter(item => item.runId !== run.runId)]
-  state.latestRun = run
-  state.latestEvents = detail.events || []
-  state.latestEventsRunId = run.runId
+  state.latest = detail
   if (!isLiveRun(run)) {
     clearPendingRun(state)
     updateRunControls(app)
@@ -141,8 +140,6 @@ export async function refreshRuns(app, options = {}) {
       return
     }
     const latest = runs[0] || null
-    const latestChanged = runChanged(latest, state.latestRun)
-    if (latestChanged) state.latestRun = latest
     // Keep an explicitly selected run pinned, including when a different
     // run of this workflow is updated more recently.
     const hist = state.history
@@ -164,26 +161,15 @@ export async function refreshRuns(app, options = {}) {
         viewedDetail = await refreshHistoryDetail(app)
       }
     }
-    if (!app.rootEl || state.selectedWorkflowId !== workflowId) return
-    // Closing a finished live view already refreshed the editor with this response.
-    if (!hist.open && latest && viewedDetail?.run.runId === latest.runId) return
-    if (latest && hist.run?.runId === latest.runId) {
-      state.latestRun = hist.run
-      state.latestEvents = hist.events
-      state.latestEventsRunId = hist.runId
-      return
-    }
-    if (latest) {
-      if (latestChanged || state.latestEventsRunId !== latest.runId || options.forceDetail) {
-        const detail = await apiRequest(`/runs/${encodeURIComponent(latest.runId)}`)
-        if (!app.rootEl || state.selectedWorkflowId !== workflowId || pending !== state.pendingRun) return
-        state.latestRun = detail.run
-        state.latestEvents = detail.events || []
-        state.latestEventsRunId = latest.runId
-      }
-    } else {
-      state.latestEvents = []
-      state.latestEventsRunId = null
+    if (!app.rootEl || state.selectedWorkflowId !== workflowId || pending !== state.pendingRun) return
+    // Install details atomically. If a request fails, the previous snapshot
+    // remains consistent and the next poll still detects the changed run.
+    if (!latest) state.latest = null
+    else if (viewedDetail?.run.runId === latest.runId) state.latest = viewedDetail
+    else if (runChanged(latest, state.latest?.run) || options.forceDetail) {
+      const detail = await apiRequest(`/runs/${encodeURIComponent(latest.runId)}`)
+      if (!app.rootEl || state.selectedWorkflowId !== workflowId || pending !== state.pendingRun) return
+      state.latest = runSnapshot(detail)
     }
     refreshEditorResults(app, options, runListChanged)
   } catch {

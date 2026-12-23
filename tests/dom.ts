@@ -7,6 +7,13 @@ import { boot } from '../packages/client-kernel/src/kernel.js'
 
 export { boot }
 
+// WebKit on macOS 14.0 lacks the grouping API provided by the Node test runner.
+export function withoutMapGroupBy(t: TestContext) {
+  const descriptor = Object.getOwnPropertyDescriptor(Map, 'groupBy')!
+  Reflect.deleteProperty(Map, 'groupBy')
+  t.after(() => { Object.defineProperty(Map, 'groupBy', descriptor) })
+}
+
 const root = '<!doctype html><div id="flowx-root"></div>'
 
 export function installDom(html = root, visual = false) {

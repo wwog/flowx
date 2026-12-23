@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { setupClient } from './dom.ts'
+import { setupClient, withoutMapGroupBy } from './dom.ts'
 
 function appsClient(t: TestContext) {
   const start = setupClient(t)
@@ -17,6 +17,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve))
 const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
 
 test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a dialog without opening popups', async t => {
+  withoutMapGroupBy(t)
   const start = appsClient(t)
   let granted = false
   let cancelled = 0
@@ -283,6 +284,24 @@ test('Desktop Apps opens OAuth in the default browser immediately and updates in
   await flush()
   assert.equal(help, 1)
   assert.equal(window.location.href, 'http://localhost/')
+})
+
+test('a late Apps list cannot restore a stale account after the page refreshes', async t => {
+  const start = appsClient(t)
+  const stale = Promise.withResolvers<Response>()
+  let loads = 0
+  const app = { id: 'one', name: 'Tool', category: '项目管理', view: 'projects', icon: { path: '', color: '' } }
+  t.mock.method(globalThis, 'fetch', async () => ++loads === 1 ? stale.promise
+    : Response.json([{ ...app, status: 'disconnected', oauth: true }]))
+  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await flush()
+  window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }))
+  await flush()
+  assert.match(find('.fx-apps-row').textContent, /＋ 连接/)
+  stale.resolve(Response.json([{ ...app, status: 'connected', label: 'Old' }]))
+  await flush()
+  assert.equal(find('[data-filter="connected"] .fx-side-count').textContent, '0')
+  assert.doesNotMatch(find('.fx-apps-row').textContent, /Old/)
 })
 
 test('Apps reports missing category renderers and keeps existing connections manageable', async t => {

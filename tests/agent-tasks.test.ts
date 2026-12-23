@@ -75,6 +75,37 @@ test('Workflow queue reserves chats, cancels pending calls, separates projects a
   assert.equal((await read(h, '/chats/' + tasks[2].chat)).turns[0].status, 'interrupted')
 })
 
+test('cancelled providers cannot send late updates and queued prompts read current bindings', async t => {
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const store = agentStore(h.dataDir)
+  const project = store.projects()[0]
+  const entered = Promise.withResolvers<void>()
+  const prompts: string[] = []
+  register(h, async ({ text }, sink) => {
+    prompts.push(text)
+    if (text !== 'first') return
+    sink.item({ id: 'a', type: 'message', text: 'before' })
+    entered.resolve()
+    await new Promise(resolve => sink.signal.addEventListener('abort', resolve, { once: true }))
+    sink.item({ id: 'a', type: 'message', text: 'late' })
+    sink.session('late')
+  })
+  const run = (text: string, signal: AbortSignal) => h.host.ctx.agents.call(
+    { project: project.id, provider: 'fixture', text, strategy: 'new' }, { runId: text, callIndex: 0 }, signal)
+  const controller = new AbortController()
+  const first = run('first', controller.signal)
+  await entered.promise
+  const second = run('second', AbortSignal.timeout(5000))
+  project.bindings.jira = { site: 'example', key: 'NEW', name: 'project' }
+  store.bind(project)
+  controller.abort()
+  await assert.rejects(first, { name: 'AbortError' })
+  await second
+  const chat = store.tasks.step('first', 0, 1)!.chat
+  assert.deepEqual([store.history(chat)[0].items[0].text, store.chat(chat)?.session, prompts[1]],
+    ['before', null, '项目绑定 [{"app":"jira","key":"NEW"}]\n\nsecond'])
+})
+
 test('Automatic archive uses first turn ownership, respects active chats and resets on restoration', async t => {
   const dir = makeTempDir('agent-archive-')
   const store = agentStore(dir)
@@ -128,7 +159,6 @@ async function gitProject(h: TestHost) {
 test('Independent worktrees can share two slots but the same issue stays serialized', async t => {
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
   const { project } = await gitProject(h)
-  await read(h, '/settings', { concurrency: 2, archiveDays: 3 })
   const release = Promise.withResolvers<void>()
   const entered = new Map<string, string>()
   register(h, async ({ text, cwd }) => {
@@ -143,7 +173,10 @@ test('Independent worktrees can share two slots but the same issue stays seriali
   const other = run('other', '20')
   const repeat = run('repeat', '19')
   try {
-    await until(async () => entered.has('first') && entered.has('other'))
+    await until(async () => entered.has('first'))
+    assert.equal((await read(h)).tasks.find((task: any) => task.runId === 'other').status, 'queued')
+    await read(h, '/settings', { concurrency: 2, archiveDays: 3 })
+    await until(async () => entered.has('other'))
     await other
     assert.notEqual(entered.get('first'), entered.get('other'))
     assert.equal(entered.has('repeat'), false)
