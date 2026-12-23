@@ -190,6 +190,35 @@ test('unfinished canvases persist across restarts and cannot start runs until re
   assert.equal((await workflows.get(runId))?.status, 'completed')
 })
 
+test('revision checks cover the gap between planning and committing a confirmed save', async t => {
+  const workflowDir = makeTempDir('revision-guard-')
+  writeConfirmation(workflowDir)
+  const host = await startExampleHost({ workflowDir })
+  t.after(() => host.host.stop())
+  const { definitions, workflows } = host.host.ctx
+  const id = 'confirmation'
+  const current = definitions.get(id)!
+  const headers = { 'If-Match': `"${current.revision}"` }
+  const path = '/api/workflows/' + id
+  const { runId } = await workflows.start(id, { question: 'continue?' })
+  await workflows.waitForIdle()
+  const list = workflows.listSummaries.bind(workflows)
+  const newer = { id, nodes: [{ id: 'other', type: 'delay', config: { durationMs: 1 } }], edges: [] }
+  t.mock.method(workflows, 'listSummaries', async () => {
+    definitions.saveGraph(newer)
+    return list({ definitionId: id })
+  }, { times: 1 })
+  const result = await host.url(path + '/graph', {
+    method: 'PUT', headers, body: { nodes: [{ id: 'changed', type: 'delay' }], edges: [], confirmStop: true },
+  })
+  assert.equal(result.status, 412)
+  assert.equal((await result.json()).error.code, 'REVISION_CHANGED')
+  assert.equal((await workflows.get(runId))!.status, 'waiting')
+  assert.deepEqual(definitions.load(definitions.get(id)!).graph.nodes, newer.nodes)
+  assert.equal((await host.url(path + '/triggers', { method: 'PUT', headers, body: { enabled: false } })).status, 412)
+  assert.equal(definitions.triggersEnabled(id), true)
+})
+
 test('editing nodes requires confirmation and stops only live runs of the edited workflow', async t => {
   const workflowDir = makeTempDir('edit-running-')
   writeConfirmation(workflowDir)

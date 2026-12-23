@@ -26,7 +26,7 @@
 | DELETE | `/api/workflows/:id` | 删除画布文件和当前登记，保留版本快照与运行记录，返回 `{ ok: true }`。文件已被外部修改时返回 409 |
 | PUT | `/api/workflows/:id/title` | 用 `{ title: string }` 更新工作流显示名称，返回 `{ ok, title }` |
 | PUT | `/api/workflows/:id/triggers` | 用 `{ enabled: boolean }` 切换当前工作流的自动触发，返回 `{ ok, enabled }` |
-| PUT | `/api/workflows/:id/graph` | 接收 `{ title?, description?, nodes, edges, confirmStop? }`。需要确认停止时返回 409（`TRIGGERS_ENABLED` 或 `RUN_ACTIVE`），用户同意后带 `confirmStop: true` 重提。校验后写入画布文件并返回 `{ ok, workflow }`。允许连线未完成。重复 ID、无效端口或非法连线返回 400 `INVALID_GRAPH`。带 `If-Match: *` 时仅更新已有工作流，目标不存在返回 412 |
+| PUT | `/api/workflows/:id/graph` | 接收 `{ title?, description?, nodes, edges, confirmStop? }`。需要确认停止时返回 409（`TRIGGERS_ENABLED` 或 `RUN_ACTIVE`），用户同意后带 `confirmStop: true` 重提。校验后写入画布文件并返回 `{ ok, workflow }`。允许连线未完成。重复 ID、无效端口或非法连线返回 400 `INVALID_GRAPH`。画布保存、删除和触发开关可带 `If-Match: "当前 revision"`，版本不匹配返回 412 `REVISION_CHANGED`。`If-Match: *` 仅要求工作流存在。带条件且目标不存在返回 412 `DEFINITION_NOT_FOUND` |
 | GET | `/api/nodes` | 节点面板元数据：已注册节点的 `name/title/description/effect/builtin/plugin/help/inputSchema/outputSchema`、重试配置 `retrySchema`，以及 `trigger.schedule`/`trigger.manual` 的配置 schema（同样带 `builtin/plugin`） |
 | GET | `/api/triggers` | 触发器描述列表（没有 triggers 服务时为空数组） |
 
@@ -35,7 +35,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/events` | SSE 流：`hello`、`run-event`、`nodes-changed`。15s 注释心跳 |
-| POST | `/api/runs` | body `{ definitionId, input? }` → `{ runId }`。手动执行，跳过触发器 |
+| POST | `/api/runs` | body `{ definitionId, revision?, input? }` → `{ runId }`。手动执行，跳过触发器。指定 revision 时仅允许启动匹配的当前版本，版本已变更或删除返回 412 |
 | GET | `/api/runs?status=&definitionId=` | run 快照列表。指定 `definitionId` 且不按状态筛选时，加 `overview=1` 可同时获取所有工作流的启用状态、在途状态和下次定时时间 |
 | GET | `/api/runs?definitionId=demo&page=1&pageSize=10` | 提供任一分页参数即返回运行摘要和 `total`、`page`、`pageSize`。页码从 1 开始，每页默认 10 条，最多 100 条。可选 `status`、`trigger`（如 `manual`、`schedule`、`workflow`、`webhook`）和 `q`（运行 ID 片段，忽略大小写）。分页时 `overview=1` 还返回当前工作流的在途运行 `activeRuns` |
 | GET | `/api/runs/:runId` | 返回 `{ run, events, workflow }`，其中 `workflow` 包含运行固定版本的 `id/title/description/revision/triggers/graph`，快照缺失时为 `null` |

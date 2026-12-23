@@ -98,6 +98,15 @@ export function apply(ctx: Context): void {
     return record
   }
 
+  function checkRevision(id: string, match: string | undefined) {
+    if (match === undefined) return
+    const current = definitions.get(id)
+    if (!current) throw new HttpError(412, 'DEFINITION_NOT_FOUND', '工作流已删除，请刷新页面')
+    if (match !== '*' && match !== `"${current.revision}"`) {
+      throw new HttpError(412, 'REVISION_CHANGED', '工作流版本已变化，请刷新后核对最新画布')
+    }
+  }
+
   add('GET', '/api/workflows/:id', (request) => ({ workflow: editorView(currentWorkflow(request)) }))
 
   add('GET', '/api/workflows/:id/export', (request) => {
@@ -124,6 +133,7 @@ export function apply(ctx: Context): void {
   })
 
   add('DELETE', '/api/workflows/:id', (request) => {
+    checkRevision(request.params.id, request.headers['if-match'])
     definitions.deleteGraph(request.params.id ?? '')
     return { ok: true }
   })
@@ -136,6 +146,7 @@ export function apply(ctx: Context): void {
   })
 
   add('PUT', '/api/workflows/:id/triggers', (request) => {
+    checkRevision(request.params.id, request.headers['if-match'])
     const { enabled } = objectBody(request)
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled must be a boolean')
     definitions.setTriggersEnabled(request.params.id ?? '', enabled)
@@ -146,11 +157,8 @@ export function apply(ctx: Context): void {
   add('PUT', '/api/workflows/:id/graph', async (request) => {
     const id = request.params.id ?? ''
     const body = objectBody(request)
-    // A delayed autosave from another tab must not recreate a deleted workflow.
-    const current = definitions.get(id)
-    if (request.headers['if-match'] === '*' && !current) {
-      throw new HttpError(412, 'DEFINITION_NOT_FOUND', `workflow "${id}" no longer exists`)
-    }
+    const match = request.headers['if-match']
+    checkRevision(id, match)
     if (body.id !== undefined && body.id !== id) {
       throw new HttpError(400, 'BAD_REQUEST', 'body id does not match the URL id')
     }
@@ -171,6 +179,8 @@ export function apply(ctx: Context): void {
       edges: body.edges as WorkflowGraphEdge[],
     }
     const plan = await planGraphSave(ctx, spec)
+    // Planning can yield while another editor saves or deletes this workflow.
+    checkRevision(id, match)
     if ((plan.disableTriggers || plan.stop.length) && body.confirmStop !== true) {
       throw new HttpError(409, plan.disableTriggers ? 'TRIGGERS_ENABLED' : 'RUN_ACTIVE',
         'Saving these node edits requires confirmation to stop the workflow')
@@ -226,6 +236,10 @@ export function apply(ctx: Context): void {
     const body = objectBody(request)
     if (typeof body.definitionId !== 'string' || body.definitionId.length === 0) {
       throw new HttpError(400, 'BAD_REQUEST', 'definitionId is required')
+    }
+    if (body.revision !== undefined) {
+      if (typeof body.revision !== 'string') throw new HttpError(400, 'BAD_REQUEST', 'revision must be a string')
+      checkRevision(body.definitionId, `"${body.revision}"`)
     }
     return workflows.start(body.definitionId, body.input, {
       trigger: { type: 'manual', source: 'http' },

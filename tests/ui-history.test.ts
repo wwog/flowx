@@ -1532,6 +1532,36 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
   })
 })
 
+test('a stale workbench cannot run, overwrite or delete a newer canvas and can save its own copy', async t => {
+  const workflowDir = makeTempDir('ui-stale-canvas-')
+  writeSteps(workflowDir, 'editing', ['delay', { durationMs: 0 }])
+  const host = await startExampleHost({ workflowDir })
+  t.after(() => host.host.stop())
+  const { definitions, workflows } = host.host.ctx
+  const { root, domWindow, choose } = mountWorkbench(t, host)
+  await waitFor(() => root.querySelector('[data-node-id="step1"]'), 'original canvas')
+  const newer = definitions.saveGraph({
+    id: 'editing', nodes: [{ id: 'other', type: 'delay', config: { durationMs: 1 } }], edges: [],
+  })
+  root.querySelector<HTMLElement>('[data-action="run"]')!.click()
+  await waitFor(() => root.querySelector('.fx-toast')?.textContent?.includes('版本'), 'stale run rejected', 1500)
+  assert.deepEqual(await workflows.list(), [])
+  const card = root.querySelector('[data-node-id="step1"]')!
+  for (const type of ['pointerdown', 'pointerup']) card.dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true }))
+  const field = root.querySelector<HTMLInputElement>('[data-config-key="durationMs"]')!
+  field.value = '50'
+  field.dispatchEvent(new domWindow.Event('change', { bubbles: true }))
+  const saveCopy = await waitFor(() => root.querySelector<HTMLElement>('[data-action="save-draft-copy"]'), 'conflict')
+  assert.equal(definitions.get('editing')!.revision, newer.revision)
+  saveCopy.click()
+  const copy = await waitFor(() => definitions.list().find(w => w.id !== 'editing'), 'draft copied')
+  assert.equal(definitions.load(definitions.get(copy.id)!).graph.nodes[0]!.config?.durationMs, 50)
+  choose('editing', 'delete-workflow')
+  answerModal('确认删除')
+  await waitFor(() => root.querySelector('.fx-toast')?.textContent?.includes('删除失败'), 'stale delete rejected')
+  assert.equal(definitions.get('editing')!.revision, newer.revision)
+})
+
 test('reopening a pending draft after a temporary save failure retries the save', async (t) => {
   const workflowDir = makeTempDir('ui-restore-canvas-')
   writeSteps(workflowDir, 'editing', ['delay', { durationMs: 0 }])

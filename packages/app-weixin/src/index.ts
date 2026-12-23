@@ -58,7 +58,7 @@ export function apply(ctx: Context, config: unknown) {
   let disposed = false
   let warning = ''
   let session: Fiber | undefined
-  let probeFailed = false
+  let latestProbe: symbol | undefined
   let ready = false
 
   function stop() {
@@ -67,7 +67,7 @@ export function apply(ctx: Context, config: unknown) {
     session = undefined
     active = undefined
     warning = ''
-    probeFailed = false
+    latestProbe = undefined
   }
 
   function connect(grant: Grant) {
@@ -109,7 +109,7 @@ export function apply(ctx: Context, config: unknown) {
       },
     }
     function status(problem = '') {
-      if (signal.aborted || probeFailed) return
+      if (signal.aborted) return
       warning = problem
       if (warning) {
         session?.dispose()
@@ -216,19 +216,18 @@ export function apply(ctx: Context, config: unknown) {
       },
       async probe(grant) {
         if (grant.method !== 'token') throw new Error('Invalid Weixin grant')
-        const before = active
+        const attempt = latestProbe = Symbol()
         try {
           await client(grant).probe()
         } catch (error) {
-          if (!disposed && before === active) {
-            probeFailed = true
+          if (attempt === latestProbe) {
+            // Without the workflow receiver, a late poll would route its messages to Agent.
+            stop()
             warning = '无法验证微信连接，请重新检测'
-            session?.dispose()
-            session = undefined
           }
           throw error
         }
-        if (disposed || before !== active || (!warning && active)) return
+        if (attempt !== latestProbe || (!warning && active)) return
         const latest = ctx.apps.savedScan(connector)
         if (latest?.fields.chat === grant.fields.chat) connect(latest)
       },

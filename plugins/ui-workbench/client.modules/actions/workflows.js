@@ -80,7 +80,7 @@ export async function toggleTriggers(app) {
   button.disabled = true
   try {
     const { enabled } = await apiRequest(`/workflows/${encodeURIComponent(workflow.id)}/triggers`, {
-      method: 'PUT', body: { enabled: !workflow.triggersEnabled },
+      method: 'PUT', headers: { 'If-Match': `"${workflow.revision}"` }, body: { enabled: !workflow.triggersEnabled },
     })
     workflow.triggersEnabled = enabled
     void refreshRuns(app, { silent: true })
@@ -129,7 +129,7 @@ export async function runWorkflow(app) {
     }
     const result = await apiRequest('/runs', {
       method: 'POST',
-      body: { definitionId: state.selectedWorkflowId, input },
+      body: { definitionId: state.selectedWorkflowId, revision: state.workflow.revision, input },
     })
     state.busy = null
     renderWorkflowTree(app)
@@ -300,6 +300,30 @@ export async function importWorkflow(app, file) {
   }
 }
 
+export async function saveDraftCopy(app) {
+  const { state } = app
+  const source = state.workflow
+  if (state.busy || !source?.edit?.error?.conflict) return
+  state.busy = 'copy-draft'
+  app.rootEl.inert = true
+  try {
+    const { workflow } = await apiRequest('/workflows/import', {
+      method: 'POST', body: {
+        id: source.id, title: source.title + '（副本）', description: source.description, graph: source.edit.draft,
+      },
+    })
+    if (!app.rootEl) return
+    source.edit = null
+    openNewWorkflow(app, workflow)
+    showToast(app, '已另存为副本，刷新页面可查看原工作流的最新版本', 'success')
+  } catch (error) {
+    showToast(app, `另存失败：${error.message}`, 'error')
+  } finally {
+    state.busy = null
+    if (app.rootEl) app.rootEl.inert = false
+  }
+}
+
 export async function deleteWorkflow(app, id) {
   const { state } = app
   const workflow = state.workflows.find((item) => item.id === id)
@@ -316,7 +340,9 @@ export async function deleteWorkflow(app, id) {
   if (active) app.rootEl.inert = true
   renderWorkflowTree(app)
   try {
-    await apiRequest(`/workflows/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    await apiRequest(`/workflows/${encodeURIComponent(id)}`, {
+      method: 'DELETE', headers: { 'If-Match': `"${workflow.revision}"` },
+    })
     discardDraft(app, workflow)
     state.workflows.splice(index, 1)
     state.overview.delete(id)

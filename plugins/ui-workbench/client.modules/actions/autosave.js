@@ -20,6 +20,8 @@ function clearSaveTimers(edit) {
 // Keep a recovery copy only until the server acknowledges the edit.
 function rememberDraft(app, workflow) {
   const { edit } = workflow
+  // A stale window must not replace the recovery copy for the newer revision.
+  if (edit?.error?.conflict) return
   if (!edit && !workflow.hasDraft) return
   const key = `draft:${workflow.id}`
   workflow.hasDraft = !!edit
@@ -84,6 +86,7 @@ export function scheduleAutosave(app, { defer = false } = {}) {
   const { workflow, draft } = app.state
   if (!draft || app.state.history.open) return
   const edit = workflow.edit ??= { draft }
+  if (edit.error?.conflict) return
   edit.pending = true
   edit.error = null
   updateSaveStatus(app)
@@ -116,7 +119,7 @@ async function writeGraph(app, workflow, edit) {
     }
     try {
       const { workflow: saved } = await apiRequest(`/workflows/${encodeURIComponent(workflow.id)}/graph`, {
-        method: 'PUT', headers: { 'If-Match': '*' },
+        method: 'PUT', headers: { 'If-Match': `"${workflow.revision}"` },
         body: { nodes: edit.draft.nodes, edges: edit.draft.edges, confirmStop: confirmed },
       })
       if (workflow.edit !== edit) return
@@ -135,7 +138,11 @@ async function writeGraph(app, workflow, edit) {
       if (workflow.edit !== edit) return
       if (confirmed) edit.confirmStop = false
       // A run can start between polls, or another tab can re-enable triggers.
-      if (error.code === 'TRIGGERS_ENABLED' || error.code === 'RUN_ACTIVE') {
+      if (error.status === 412) {
+        clearSaveTimers(edit)
+        edit.pending = false
+        edit.error = { code: error.code, message: error.message, conflict: true }
+      } else if (error.code === 'TRIGGERS_ENABLED' || error.code === 'RUN_ACTIVE') {
         const accepted = edit.confirmStop || await confirmStop(app, workflow, error.code === 'TRIGGERS_ENABLED', true)
         if (workflow.edit !== edit) return
         if (!app.rootEl?.isConnected) {

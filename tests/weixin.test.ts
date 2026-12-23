@@ -49,6 +49,7 @@ async function fixture(t: TestContext, workflowDir?: string) {
   const downloads: ((signal: AbortSignal) => Response | Promise<Response>)[] = []
   const upload: { upload_param: string; upload_full_url?: string } = { upload_param: 'private-upload+/=' }
   let sendFailure: number | 'network' | undefined
+  let probeFailure = false
   t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
     if (input.startsWith('http://127.0.0.1:')) return original(input, init)
     const url = new URL(input)
@@ -64,6 +65,7 @@ async function fixture(t: TestContext, workflowDir?: string) {
       return downloads.shift()!(init.signal!)
     }
     if (url.pathname.endsWith('/getuploadurl')) return Response.json(upload)
+    if (url.pathname.endsWith('/getconfig') && probeFailure) return Response.json({ ret: -14 })
     if (url.pathname.endsWith('/get_bot_qrcode')) return Response.json({ qrcode: 'hidden-qr', qrcode_img_content: 'weixin://scan' })
     if (url.pathname.endsWith('/get_qrcode_status')) return Response.json(statuses.shift())
     if (url.pathname.endsWith('/getupdates')) {
@@ -117,6 +119,7 @@ async function fixture(t: TestContext, workflowDir?: string) {
   }
   return { get host() { return host }, scan, meta, chats, statuses, confirmed, bind, polls, prompts, sent, requests, downloads, upload,
     failSend(error: number | 'network') { sendFailure = error },
+    failProbe(failed: boolean) { probeFailure = failed },
     async restart() {
       await host.host.stop()
       host = await start(host.dataDir)
@@ -184,6 +187,34 @@ test('Weixin exposes only send and receive while bound and never sends without a
   assert.deepEqual(changes, [2, 0])
   assert.equal((await send('断开后')).status, 'failed')
   assert.equal(f.sent.length, 2)
+})
+
+test('a failed Weixin probe stops polling before workflow messages can fall through to Agent', async t => {
+  const dir = makeTempDir()
+  writeSteps(dir, 'wait', ['weixin.receive', { filter: '确认' }])
+  const f = await fixture(t, dir)
+  const { chat } = await f.bind()
+  const { workflows, nodes } = f.host.host.ctx
+  const { runId } = await workflows.start('wait')
+  await workflows.waitForIdle()
+  await until(() => f.polls.length === 1)
+  const probe = () => f.host.url('/api/apps/weixin/probe', post)
+  f.failProbe(true)
+  assert.equal((await probe()).status, 502)
+  assert.ok(f.polls[0].signal.aborted)
+  assert.equal(nodes.get('weixin.receive'), undefined)
+  assert.equal((await f.chats())[0].connected, false)
+  const batch = { msgs: [message('82', '确认')], get_updates_buf: 'consumed' }
+  f.polls[0].answer(batch)
+  f.failProbe(false)
+  assert.ok((await probe()).ok)
+  await until(() => f.polls.length === 2)
+  assert.equal(f.polls[1].cursor, '')
+  f.polls[1].answer(batch)
+  await until(() => f.polls.length === 3)
+  await workflows.waitForIdle()
+  assert.equal((await workflows.get(runId))!.status, 'completed')
+  assert.deepEqual((await history(f.host, chat)).turns, [])
 })
 
 test('Weixin removes nodes on expiry and cancels a download when the receiving run stops', async t => {

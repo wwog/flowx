@@ -8,6 +8,12 @@ function setSaveStatus(status, edit) {
   const error = edit?.error
   status.classList.toggle('error', Boolean(error))
   status.title = error?.message || ''
+  if (error?.conflict) {
+    status.replaceChildren('版本冲突，', h('button', {
+      class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'save-draft-copy', text: '另存为副本',
+    }))
+    return
+  }
   status.textContent = error ? '自动保存失败' : edit ? '正在保存…' : ''
 }
 

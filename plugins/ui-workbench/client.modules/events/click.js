@@ -23,6 +23,7 @@ import {
   resumeWait,
   recoverRun,
   runWorkflow,
+  saveDraftCopy,
   selectWorkflow,
   toggleTriggers,
 } from '../actions/workflows.js'
@@ -81,6 +82,8 @@ export async function onClick(app, event) {
     historyNext(app)
   } else if (action === 'run') {
     void runWorkflow(app)
+  } else if (action === 'save-draft-copy') {
+    await saveDraftCopy(app)
   } else if (action === 'toggle-triggers') {
     await toggleTriggers(app)
   } else if (action === 'select-workflow') {

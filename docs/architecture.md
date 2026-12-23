@@ -69,7 +69,7 @@ flowchart TB
 
 [TMM 接入](apps.md#tmm-消息与回复)沿用这项分工。`flowx-app-tmm` 在 Node 进程内按需加载其 `native/` 目录中匹配当前平台和架构的 release 版 SDK，维护扫码会话并查询群名和用户资料。它通过 Apps 的账号视图展示昵称，打开详情时再读取本机会话数量和 TMM 数据根目录。`flowx-node-tmm` 分别注册普通消息、22 型 HTML 卡片和收取消息节点。两个发送节点都在收到发送回执后完成。收取节点通过运行时的持久等待关联回执和可选按钮。
 
-[微信 ClawBot](apps.md#微信-clawbot) 由 [flowx-app-weixin](../packages/app-weixin/src/index.ts) 直接连接微信 iLink。扫码确认后，Apps 在同一 SQLite 事务中保存加密授权并通过 `agents.prepareChannel` 返回的函数创建专属会话。`agent_channels` 标记用途，`agents.attachChannel` 挂接该会话的发送函数。启动时连接插件用 `apps.savedScan` 在运行恢复前同步恢复绑定，主机就绪后开始长轮询。更换绑定、断开或卸载时中止长轮询和在途轮次。新授权创建新会话，重启沿用原会话。
+[微信 ClawBot](apps.md#微信-clawbot) 由 [flowx-app-weixin](../packages/app-weixin/src/index.ts) 直接连接微信 iLink。扫码确认后，Apps 在同一 SQLite 事务中保存加密授权并通过 `agents.prepareChannel` 返回的函数创建专属会话。`agent_channels` 标记用途，`agents.attachChannel` 挂接该会话的发送函数。启动时连接插件用 `apps.savedScan` 在运行恢复前同步恢复绑定，主机就绪后开始长轮询。更换绑定、断开、卸载或主动检测失败时中止长轮询和在途轮次。检测失败保留授权、游标和工作流等待，只有最新一次检测可改变连接状态，避免接收节点撤下后把消息误交给 Agent。新授权创建新会话，重启沿用原会话。
 
 连接有效期间，连接插件通过子插件提供 `weixin` 服务。[flowx-node-weixin](../packages/node-weixin/src/index.ts) 依赖该服务，注册 `weixin.send` 和 `weixin.receive`。服务撤下时内核清理节点和监听器，节点目录变化通过 `flowx/nodes-changed` 通知工作台。发送节点是 `external`，使用当前绑定的私聊地址和回复凭据。图片按 [iLink 媒体协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md#cdn-媒体流程) 加密上传，凭据、上传地址和媒体密钥不写入 journal。
 
@@ -150,7 +150,7 @@ RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保
 
 ## 浏览器如何同步
 
-[客户端模块服务](../packages/client-modules/src/index.ts)返回 HTML、模块清单和共享库映射。浏览器按依赖加载视图插件，`ui-shell` 提供导航，`ui-workbench` 实现画布。工作流的编辑、执行和历史查询都经过主机接口。左侧列表的右键菜单使用目标行的工作流 ID，打开菜单时保留当前画布和选择。
+[客户端模块服务](../packages/client-modules/src/index.ts)返回 HTML、模块清单和共享库映射。浏览器按依赖加载视图插件，`ui-shell` 提供导航，`ui-workbench` 实现画布。工作流的编辑、执行和历史查询都经过主机接口。工作台用当前 revision 限定自动保存、删除、触发开关和手动运行。主机在异步准备保存前后各检查一次版本，冲突时返回 412，不写图也不停止运行。冲突草稿可经导入接口另存为新工作流。左侧列表的右键菜单使用目标行的工作流 ID，打开菜单时保留当前画布和选择。
 
 工作台、插件管理、插件市场和 Agent 通过 [共享弹窗模块](../packages/client-modules/src/modal.js) 展示确认、输入和手动复制界面。`ui-shell` 提供主题样式。弹窗挂在页面顶层，视图刷新时保留输入，发起操作的视图卸载时取消操作。工作台等待确认时仍可接收更新，删除前按原工作流重新定位列表项，编辑前检查草稿是否仍是同一份。Apps 的 [OAuth 授权](apps.md#连接方式和凭据存储) 弹窗提供前往服务商的链接和当前页授权选项。
 
@@ -176,7 +176,7 @@ RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保
 
 - **开发** 在仓库根目录执行 `pnpm dev` 或 `pnpm tauri dev`。如果 PATH 中已有 Tauri CLI，也可直接运行 `tauri dev`。开发版使用本机 Node 执行 `packages/host/src/cli.ts`，读取根目录配置和插件源码，无需预先构建 CLI 或另起 Web 服务。终端会显示访问地址、配置文件和数据目录。默认与 `pnpm flowx` 共用仓库的 `data/`。客户端插件文件变更会热更新，修改主机 TS 或插件清单后需重新运行命令。
 - **打包** `pnpm build:mac` 先运行 `pnpm build:cli`，再将完整分发目录打包进 `src-tauri/target/release/bundle/macos/Flowx.app`。本机构建使用临时签名，未公证。
-- **正式发布** [CI](../.github/workflows/ci.yml) 校验版本标签并打包带有更新公钥的应用。正式版在启动主机前和运行期间每 6 小时检查一次更新。客户端通过 GitHub Release 正文和 `latest.json` 判断最低可用版本，记录到应用数据根目录的 `minimum-version` 文件。强制更新期间，工作台无法打开或操作。应用在安装前验证更新包签名与版本，重启时关闭原主机。更新操作仅由原生进程发起，工作台和插件没有安装权限。详见[发布和更新](release.md)。
+- **正式发布** [CI](../.github/workflows/ci.yml) 校验版本标签并打包带有更新公钥的应用。RC 只写在发布标题和说明中，标签和更新清单沿用同一组数字版本号。发行版在启动主机前和运行期间每 6 小时检查一次更新。客户端通过 GitHub Release 正文和 `latest.json` 判断最低可用版本，记录到应用数据根目录的 `minimum-version` 文件。强制更新期间，工作台无法打开或操作。应用在安装前验证更新包签名与版本，重启时关闭原主机。更新操作仅由原生进程发起，工作台和插件没有安装权限。详见[发布和更新](release.md)。
 
 桌面端锁定应用数据目录后，以 `--managed` 启动或复用主机。正式版与独立 CLI 默认共用 `~/Library/Application Support/Flowx-App/data/`。新启动的托管主机仅监听 `127.0.0.1`，优先复用上次的端口。首次启动或端口已占用时由系统分配端口。应用等待子进程发出 `FLOWX_READY`，所有窗口共用该地址和同一份工作台。最先启动的入口负责主机生命周期。关闭复用该主机的窗口不会停止原主机。客户端可通过[窗口服务](extensions.md#桌面窗口)打开指定页面和调整窗口。
 
