@@ -155,9 +155,10 @@
 | POST | `/api/apps/:id/bind` | 启用令牌方式后，JSON 提交 `token` 和插件声明的表单字段，验证后绑定，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/details` | 按需读取已连接本机应用的详情，内容由插件提供，无请求体，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/probe` | 重新检测本机应用、已绑定的扫码会话或原地址和原凭据对应的令牌，无请求体，需 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/connect` | 本机应用检测成功返回 `{"ok":true}`。OAuth 返回授权 URL，传入 `{"popup":true}` 时另返回查询用的 `ticket`，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/connect` | 本机应用检测成功返回 `{"ok":true}`。OAuth 返回 `url` 和查询用的 `ticket`。本机桌面端传入 `{"openBrowser":true}` 时，由主机自动打开系统默认浏览器，只返回 `ticket`。需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/token-help` | 本机主机打开连接插件声明的 HTTPS 令牌帮助地址，无请求体，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/authorization` | 传入 `ticket` 获取授权进度，附加 `cancel: true` 可取消，需 `X-Flowx-Apps: 1` |
-| GET | `/api/apps/:id/callback` | 服务商回调，校验一次性 state 和浏览器 cookie 后关闭弹窗或返回 Apps |
+| GET | `/api/apps/:id/callback` | 桌面端首次访问携带一次性 `start`，取得临时 Cookie 后跳转到服务商。服务商回调时校验 state 和 Cookie，返回授权结果并尝试关闭页面 |
 | POST | `/api/apps/:id/disconnect` | 禁用本机应用连接或删除远端绑定，使未完成的连接尝试失效，需 `X-Flowx-Apps: 1` |
 
 ## 客户端路由

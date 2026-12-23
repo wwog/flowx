@@ -46,7 +46,7 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
               collapse({ ...fold, [p.id]: current && !chatId ? expanded : false })
               if (!current || chatId || section === 'queue') select(p.id)
             }, [icon(expanded ? 'open' : 'folder'), h('span', null, p.name)], { className: 'ag-label', 'aria-expanded': !!expanded }),
-            button('项目设置', () => open({ type: 'project', project: p }), icon('more'), { className: 'ag-hover' }),
+            !p.self && button('项目设置', () => open({ type: 'project', project: p }), icon('more'), { className: 'ag-hover' }),
             button('在 ' + p.name + ' 新建聊天', () => { collapse({ ...fold, [p.id]: false }); select(p.id) },
               icon('new', 15), { className: 'ag-hover' })),
           expanded && h('div', { className: 'ag-nested' },

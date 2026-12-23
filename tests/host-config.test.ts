@@ -65,6 +65,7 @@ test('distributed host keeps installed plugins and the initial Agent project sep
   const data = join(app, 'custom/data')
   const { projects } = await (await fetch(host.url + '/api/agent')).json()
   assert.equal(projects[0].cwd, realpathSync(join(data, 'plugin-dev')))
+  assert.equal(projects[0].self, true)
   assert.ok(existsSync(join(data, 'plugins')))
   assert.ok(existsSync(join(data, 'flowx.db')))
   assert.equal(existsSync(join(dir, 'custom')), false)

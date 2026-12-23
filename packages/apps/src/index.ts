@@ -543,6 +543,21 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   ctx.server.route('POST', '/api/apps/:id/bind', req => verify(req, false))
   ctx.server.route('POST', '/api/apps/:id/probe', req => verify(req, true))
 
+  function checkBrowserLaunch(req: FlowxRequest) {
+    if (publicOrigin || !isLoopbackHost(ctx.server.host) || req.headers.host !== new URL(origin()).host) {
+      throw new HttpError(403, 'INVALID_ORIGIN', '只能在本机打开授权页面')
+    }
+  }
+
+  ctx.server.route('POST', '/api/apps/:id/token-help', async req => {
+    const app = resolveApp(req)
+    checkBrowserLaunch(req)
+    const url = URL.parse(app.tokenMethod?.help?.url ?? '')
+    if (url?.protocol !== 'https:') throw new HttpError(404, 'NO_TOKEN_HELP', '找不到令牌帮助页面')
+    await openBrowser(url)
+    return { ok: true }
+  })
+
   async function complete(app: Registration, pending: Attempt, query: URLSearchParams, header?: string) {
     const { id, oauth } = app.connector
     if (!app.credentials || !oauth || app.pending !== pending || pending.until <= Date.now()) {
@@ -600,9 +615,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     if (!app.credentials || !oauth) throw new HttpError(409, 'NOT_CONFIGURED', '当前 Apps 插件未提供此应用的授权，请联系发布方')
     const uri = callbackUri(app)
     const external = (req.body as { openBrowser?: boolean })?.openBrowser === true
-    if (external && (publicOrigin || !isLoopbackHost(ctx.server.host) || req.headers.host !== new URL(origin()).host)) {
-      throw new HttpError(403, 'INVALID_ORIGIN', '只能在本机打开授权页面')
-    }
+    if (external) checkBrowserLaunch(req)
     const pending: Attempt = {
       ticket: random(),
       state: random(), nonce: random(), until: Date.now() + ttl * 1000, redirectUri: '',
@@ -629,7 +642,6 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         clientId: app.credentials.clientId, state: pending.state, redirectUri: pending.redirectUri,
       })
       if (url.protocol !== 'https:') throw new HttpError(400, 'INVALID_URL', '授权地址必须使用 HTTPS')
-      req.response.setHeader('cache-control', 'no-store')
       if (external) {
         pending.launch = { key: random(), url: url.href }
         const start = new URL(pending.redirectUri)

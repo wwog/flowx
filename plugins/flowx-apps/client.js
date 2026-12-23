@@ -302,6 +302,15 @@ function page(ctx, { sidebar, closeSidebar, target }) {
           link.href = help.url
           link.target = '_blank'
           link.rel = 'noopener noreferrer'
+          if (ctx.get('desktop')) link.onclick = async event => {
+            event.preventDefault()
+            try {
+              const { ok, result } = await post(app, 'token-help')
+              feedback.textContent = ok ? '' : result.error?.message || '无法打开系统默认浏览器'
+            } catch {
+              feedback.textContent = '无法打开系统默认浏览器，请重试。'
+            }
+          }
           form.append(link)
         }
         form.append(el('p', '', '验证通过后，凭据将加密保存在本机。'))
@@ -541,7 +550,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
   async function waitForAuthorization(app, { ticket, url }) {
     const title = el('h2', '', '连接 ' + app.name)
     title.id = 'fx-apps-dialog-title'
-    const hint = el('p', '', (url ? '请前往 ' : '请在系统默认浏览器中登录 ') + app.name
+    const hint = el('p', '', (url ? '请登录 ' : '请在系统默认浏览器中登录 ') + app.name
       + ' 并确认授权。完成后，连接状态会自动更新。')
     const actions = el('div', 'fx-apps-actions')
     let cancel = false

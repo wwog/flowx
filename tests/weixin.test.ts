@@ -651,6 +651,7 @@ test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with 
   assert.equal(find('.fx-weixin'), null)
   assert.match(find('.ag-head').textContent, /微信 · OpenClaw/)
   assert.match(find('.ag-head').textContent, /wechat_claw/)
+  assert.equal(find('.ag-head [aria-label="新建聊天"]'), null)
   await until(() => !!find('.ag-model')?.textContent.includes('Claw model'))
   assert.match(find('.ag-model').textContent, /中/)
   assert.equal(document.querySelectorAll('.ag-side [aria-label="微信 · OpenClaw"]').length, 1)

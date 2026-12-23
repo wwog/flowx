@@ -2,10 +2,11 @@ import childProcess from 'node:child_process'
 import { createServer } from 'node:http'
 import { HttpError, isLoopbackHost, type HttpResult } from '@flowx/server'
 
-/** Launch only a host-generated loopback URL, never a URL supplied by the page. */
+/** Only accept host-generated loopback URLs or HTTPS links from registered connectors. */
 export async function openBrowser(uri: URL) {
-  if (uri.protocol !== 'http:' || !isLoopbackHost(uri.hostname.replace(/^\[|\]$/g, ''))) {
-    throw new HttpError(403, 'INVALID_ORIGIN', '只能在本机打开授权页面')
+  const loopback = uri.protocol === 'http:' && isLoopbackHost(uri.hostname.replace(/^\[|\]$/g, ''))
+  if (uri.username || uri.password || (!loopback && uri.protocol !== 'https:')) {
+    throw new HttpError(400, 'INVALID_URL', '无法打开此地址')
   }
   const command = process.platform === 'darwin' ? '/usr/bin/open'
     : process.platform === 'win32' ? 'rundll32.exe' : 'xdg-open'

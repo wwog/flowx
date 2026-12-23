@@ -140,12 +140,11 @@ export function Agent({ sidebar, shell, state, css, FilePicker }) {
     finally { wait(false) }
   }
 
-  const settings = () => open({ type: 'project', project })
+  const settings = project && !project.self ? () => open({ type: 'project', project }) : null
   function suggest(text) {
     change({ text: text + (draft.text || '') })
     input.current?.focus()
   }
-  const newChat = () => project ? select(project.id) : open({ type: 'add' })
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   return h('div', { className: 'ag-main' },
     h('style', null, css),
@@ -155,10 +154,10 @@ export function Agent({ sidebar, shell, state, css, FilePicker }) {
     h('header', { className: 'ag-head fx-titlebar' },
       chat && h('span', null, chat.title),
       chat?.channel ? h('small', { title: chat.projectName }, chat.space || chat.projectName)
-        : chat && button(project.name, settings, [icon('folder', 15), project.name]),
+        : chat && (settings ? button(project.name, settings, [icon('folder', 15), project.name])
+          : h('small', { title: project.cwd }, project.name)),
       h('div', { className: 'ag-spacer' }),
-      offline && h('small', null, '正在重新连接…'),
-      chat && button('新建聊天', newChat, icon('new'))),
+      offline && h('small', null, '正在重新连接…')),
     queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, target: selection.turn, tasks: data.tasks,
       connected: chat.connected, restoreText: chat.connected && !draft.text && !draft.images?.length ? text => {
         change({ text })
@@ -169,7 +168,7 @@ export function Agent({ sidebar, shell, state, css, FilePicker }) {
           h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },
             data.projects.map(p => button(p.name, () => select(p.id), undefined, { key: p.id })),
             button('添加项目', () => open({ type: 'add' }))), project.self ? '？' : ' 中做什么？')
-        : data !== empty && button('添加项目', newChat, undefined, { className: 'ag-primary' }),
+        : data !== empty && button('添加项目', () => open({ type: 'add' }), undefined, { className: 'ag-primary' }),
         project && (project.self ? h('p', null, '你可以',
           button('创建工作流', () => suggest('帮我创建一个工作流，')), '、',
           button('创建插件', () => suggest('/创建插件 ')), '，或排查并修复 flowx 自身的问题。')

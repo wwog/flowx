@@ -249,13 +249,22 @@ test('Desktop Apps opens OAuth in the default browser immediately and updates in
   window.HTMLDialogElement.prototype.close = function () { this.open = false }
   const open = t.mock.method(window, 'open', () => null)
   let attempts = 0
+  let help = 0
   let connected = false
   const response = Promise.withResolvers<Response>()
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/apps') return Response.json([{
       id: 'jira', name: 'Jira', category: '项目管理', view: 'projects', icon: { path: '', color: '#888' },
       oauth: true, status: connected ? 'connected' : 'disconnected',
+    }, {
+      id: 'token', name: 'Token', category: '项目管理', view: 'projects', icon: { path: '', color: '#888' },
+      token: { fields: [], help: { url: 'https://example.org/tokens', label: '获取令牌' } }, status: 'disconnected',
     }])
+    if (url === '/api/apps/token/token-help') {
+      assert.equal(init.body, undefined)
+      help++
+      return Response.json({ ok: true })
+    }
     if (url === '/api/apps/jira/connect') {
       assert.deepEqual(JSON.parse(String(init.body)), { openBrowser: true })
       if (++attempts === 1) return Response.json({ error: { message: '无法打开系统默认浏览器' } }, { status: 503 })
@@ -292,6 +301,11 @@ test('Desktop Apps opens OAuth in the default browser immediately and updates in
   await flush()
   assert.equal(document.querySelector('dialog[open]'), null)
   assert.match(document.querySelector('.fx-apps-row')!.textContent, /已连接/)
+  assert.equal(window.location.href, 'http://localhost/')
+  document.querySelector<HTMLButtonElement>('[aria-label="＋ 连接 Token"]')!.click()
+  document.querySelector<HTMLAnchorElement>('dialog[open] a')!.click()
+  await flush()
+  assert.equal(help, 1)
   assert.equal(window.location.href, 'http://localhost/')
 })
 

@@ -46,7 +46,7 @@ export function AgentSettings({ shell, css, FilePicker }) {
       h('div', { className: 'fx-pref-group' },
         data.projects.map(project => h('div', { key: project.id, className: 'fx-pref-row' },
           h('div', null, h('strong', null, project.name), h('p', { style: { overflowWrap: 'anywhere' } }, project.cwd)),
-          h('button', { className: 'fx-btn', onClick: () => open({ type: 'project', project }) }, '项目设置')))),
+          !project.self && h('button', { className: 'fx-btn', onClick: () => open({ type: 'project', project }) }, '项目设置')))),
       h('div', { className: 'fx-pref-actions' },
         data.channels.some(c => !c.connected) &&
           h('button', { className: 'fx-btn', onClick: () => open({ type: 'channels' }) }, '通讯会话历史'),

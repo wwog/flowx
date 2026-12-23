@@ -262,6 +262,21 @@ test('Desktop Jira starts once in the system browser and requires that browserâ€
   assert.deepEqual(await check(), { status: 'cancelled' })
 })
 
+test('Desktop token help opens only the registered HTTPS destination', async t => {
+  credentials(t, false)
+  const h = await startExampleHost({ enabledPlugins })
+  t.after(() => h.host.stop())
+  const opened: string[] = []
+  t.mock.method(childProcess, 'execFile', (_command: string, args: string[], _opts: unknown, done: () => void) => {
+    opened.push(args.at(-1)!)
+    done()
+  })
+  const path = '/api/apps/jira/token-help'
+  assert.equal((await h.url(path, { method: 'POST' })).status, 403)
+  assert.ok((await h.url(path, { ...post, body: { url: 'https://untrusted.invalid' } })).ok)
+  assert.deepEqual(opened, ['https://id.atlassian.com/manage-profile/security/api-tokens'])
+})
+
 test('Browser authorization reports only the matching outcome after a verified callback', async t => {
   credentials(t)
   const h = await startExampleHost(local)

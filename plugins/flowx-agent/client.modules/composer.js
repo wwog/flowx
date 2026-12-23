@@ -117,7 +117,7 @@ export function Composer({ project, projects, commands = [], select, settings, o
       h(Menu, { title: '选择项目', trigger: [icon('folder'), h('span', null, project.name)] },
         projects.map(p => button(p.cwd, () => select(p.id), [p.name, p.id === project.id && icon('check')], { key: p.id })),
         button('添加项目', () => open({ type: 'add' }))),
-      button('项目设置与绑定', settings, icon('more')),
+      settings && button('项目设置与绑定', settings, icon('more')),
       bound && h('span', { className: 'ag-bound' }, Object.values(project.bindings).map(b => b.key).join(' · '))),
     h('div', { className: 'ag-box', onDragOver: e => e.preventDefault(), onDrop: e => {
       e.preventDefault()
@@ -151,7 +151,8 @@ export function Composer({ project, projects, commands = [], select, settings, o
           commands.map(c => button(c.name, () => insert(c.name), undefined, { key: c.name })),
           FilePicker && button('引用主机文件', () => browse(true), [icon('open'), '引用主机文件']),
           button('添加图片或文本文件', () => files.current.click(), [icon('clip'), '添加图片或文本文件']),
-          button(bound ? '引用工作项' : '绑定项目', () => bound ? open({ type: 'issue', project }) : settings(), [icon('folder'), bound ? '引用工作项' : '绑定项目'])),
+          bound ? button('引用工作项', () => open({ type: 'issue', project }), [icon('folder'), '引用工作项'])
+            : settings && button('绑定项目', settings, [icon('folder'), '绑定项目'])),
         mode && (chat?.channel ? h('small', null, mode.name) : h(ModePicker, { mode, provider, change })),
         h('div', { className: 'ag-spacer' }),
         provider && !model && h('small', null, provider.name),

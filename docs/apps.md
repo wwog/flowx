@@ -21,7 +21,7 @@
 **Jira** 在 **Apps → 项目管理 → Jira** 点 **连接**。
 
 - 公开发行版默认显示令牌表单。填写可信的 HTTPS 站点地址，如 `https://team.atlassian.net`。Jira Cloud 用户填写账号邮箱和 [API Token](https://id.atlassian.com/manage-profile/security/api-tokens)。自建 Jira 使用个人访问令牌时，账号留空。点 **验证并绑定**，验证通过后连接会加密保存在本机。
-- 主机已配置匹配的 OAuth 应用凭据时，默认直接打开网页授权弹窗。点 **前往授权**，在服务商页面登录并确认。无法打开新标签页时，可选择 **在当前页授权**，完成后会返回 Apps。
+- 主机已配置匹配的 OAuth 应用凭据时，桌面版会自动用系统默认浏览器打开 Jira 授权页。网页版点 **前往授权** 后在新标签页打开。登录并确认后，Apps 自动刷新连接状态。等待期间可点 **取消授权**。
 
 连接后，在 **Apps → 项目管理** 下点击 **Jira - 站点名 · 用户名** 或 **TAPD - 账户名**，选择项目即可浏览事项。两端都显示编号、标题、类型、状态、处理人和更新时间。TAPD 使用个人令牌时将需求、任务和缺陷合并展示，保留项目自定义状态。有单项权限限制时会单独提示。Jira 站点缺少写入权限时需要重新授权。
 
@@ -234,7 +234,9 @@ macOS 桌面版内置 TAPD 登录插件，无需另外安装工具。主机通�
 - 发布方通过 [bundle:apps](../scripts/bundle-apps.ts) 将 OAuth 应用凭据放入私有 `flowx-apps` 插件目录。host 入口相对自身读取 `oauth-clients.json`。设置 `useBundledClients: false` 后跳过该文件，测试 host 默认使用此选项。Apps 按注册方插件名、应用 ID 和可选的签发实例精确匹配，匹配失败时兼容连接插件声明的环境变量对。新增应用沿用同一分发结构。用户界面没有应用密钥的读写入口，客户端模块只发布浏览器入口和其专用模块目录。分发文件包含明文密钥，发行包和宿主机均须可信。未分发有效凭据且没有其他连接方式时显示「暂不可用」。
 - `POST /api/apps/:id/connect` 通过访问检查后，Apps 在回环地址启动[临时 HTTP 监听器](../packages/apps/src/callback.ts)，只接受目标端口和路径上的 GET 请求。监听成功后才生成授权地址。端口冲突返回 409，不自动改用其他端口。插件未声明独立端口、端口与主服务相同或显式配置 `publicOrigin` 时，通过主服务接收回调。代理部署使用固定 HTTPS 源，不从请求头推断跳转目标。
 - 每个应用只保留最新的一次尝试，有效期 10 分钟。`GET /api/apps/:id/callback` 检查一次性 state 和仅限回调路径的 HttpOnly、SameSite=Lax 随机 cookie。收到有效回调后立即停止监听，再用原回调地址交换授权码。成功后才替换旧绑定。超时、取消、解绑、重新发起、插件卸载均释放端口并阻止旧请求写回。
-- Apps 在应用内弹窗中提供带 `noopener noreferrer` 的授权链接，点击后在新标签页打开服务商页面。host 生成与 OAuth state 独立的随机 `ticket`，只返回给发起页。主页面凭该值轮询 `POST /api/apps/:id/authorization`，可取消匹配的尝试。host 仅在内存保存每个应用最近一次结果。回调页尝试关闭，主页面按 host 的结果刷新连接列表。选择「在当前页授权」时，Apps 先取消原尝试，再申请当前页跳转地址，回调页带结果标志返回 Apps。
+- 桌面端请求 `openBrowser: true` 时，主机在系统默认浏览器中打开带一次性 `start` 参数的本机回调地址。浏览器首次访问时取得回调 Cookie 并跳转到插件生成的 HTTPS 授权地址。授权链接不包含启动参数。网页版通过带 `noopener noreferrer` 的链接在新标签页打开服务商页面。
+- 主机生成与 OAuth state 和启动参数相互独立的随机 `ticket`，只返回给发起页。Apps 凭该值轮询 `POST /api/apps/:id/authorization`，也可取消匹配的尝试。主机仅在内存保存每个应用最近一次结果。回调页显示结果并尝试关闭，Apps 按主机返回的结果刷新连接列表。
+- 打开默认浏览器的操作仅适用于监听回环地址且未设置 `publicOrigin` 的主机。桌面端点击获取令牌的链接时，主机只打开连接插件预先声明的 HTTPS 帮助地址。两种操作均不接受页面提供的目标网址。
 - Jira Cloud 申请 `read:jira-work`、`read:jira-user`、`write:jira-work` 和 `offline_access`，Data Center 申请 `WRITE`。可写站点随授权加密持久化。旧 OAuth 授权缺少可写站点记录时拒绝写入。
 - Jira 未设置 `baseUrl` 时使用 Atlassian Cloud 的 3LO 和站点列表。配置了可信 HTTPS `baseUrl` 时，Data Center 插件逻辑在该实例上完成授权、凭据刷新和项目读取。持久化的授权记录包含签发实例与原回调地址，切换实例后旧授权不会发往新实例。Jira 刷新请求按应用合并，TAPD OAuth 到期需重新授权。
 
