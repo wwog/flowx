@@ -14,3 +14,4 @@ node_modules/
 /dist/cli/
 /src-tauri/target/
 /src-tauri/gen/
+.pnpm-store/
