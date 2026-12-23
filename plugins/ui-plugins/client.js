@@ -137,8 +137,8 @@ function render() {
   const notice = state.busy ? { kind: 'info', message: state.busy } : state.notice
   const content = marketOpen
     ? !state.loading && view.marketplace({
-        h, icon, apiRequest, installed, approveInstall, selectPlugin, plugins: state.plugins, signal: view.request.signal,
-        updated: refreshAfterUpdate,
+        h, icon, apiRequest, approveInstall, selectPlugin, plugins: state.plugins, signal: view.request.signal,
+        refreshPlugins: refreshAfterMarketChange, scrollContainer: root,
       })
     : plugin ? details(plugin, slots.describePlugin?.(plugin.name), refresh.disabled, view.request.signal) : installPage()
   root.replaceChildren(h('div', { class: 'fx-settings-inner' },
@@ -148,22 +148,26 @@ function render() {
     content))
 }
 
-async function refreshAfterUpdate(results, signal) {
-  // Keep the market open and refresh live services and dependents for the details view.
+async function refreshAfterMarketChange(results, signal) {
+  // Keep the view (and other approvals) mounted. Apply each result even if
+  // refreshing live services fails, and ignore out-of-order list responses.
   const plugins = state.plugins
-  try {
-    const latest = await apiRequest('/plugins', { signal })
-    if (signal.aborted) return
-    plugins.splice(0, plugins.length, ...latest.plugins)
-  } catch {
-    if (signal.aborted) return
-    for (const { plugin } of results) {
-      const index = plugins.findIndex(item => item.name === plugin.name)
-      if (index < 0) plugins.push(plugin)
-      else plugins[index] = plugin
-    }
+  for (const { plugin } of results) {
+    const index = plugins.findIndex(item => item.name === plugin.name)
+    if (index < 0) plugins.push(plugin)
+    else plugins[index] = plugin
   }
   renderList()
+  const request = apiRequest('/plugins', { signal })
+  view.marketRefresh = request
+  try {
+    const latest = await request
+    if (signal.aborted || view.marketRefresh !== request) return
+    plugins.splice(0, plugins.length, ...latest.plugins)
+    renderList()
+  } catch {
+    // The install response already populated the sidebar.
+  }
 }
 
 async function loadPlugins() {
@@ -364,7 +368,7 @@ function createView({ sidebar, closeSidebar }, slots, marketplace, count) {
     'data-action': 'reload-plugins', onClick: loadPlugins,
   }, icon('refresh'))
   const search = h('input', { type: 'search', placeholder: '搜索已安装插件', 'aria-label': '搜索已安装插件', onInput: renderList })
-  const list = h('div', { class: 'fx-plugin-list', role: 'group', 'aria-label': '已安装插件' })
+  const list = h('div', { class: 'fx-plugin-list fx-scroll', role: 'group', 'aria-label': '已安装插件' })
   sidebar.append(h('div', { class: 'fx-plugin-sidebar' }, market,
     h('div', { class: 'fx-plugin-toolbar' }, install, refresh),
     h('label', { class: 'fx-plugin-search' }, icon('search'), search), list))

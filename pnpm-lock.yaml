@@ -363,6 +363,15 @@ importers:
         specifier: workspace:*
         version: link:../server
 
+  packages/file-picker:
+    dependencies:
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/server':
+        specifier: workspace:*
+        version: link:../server
+
   packages/host:
     dependencies:
       '@flowx/client-modules':
@@ -696,6 +705,12 @@ importers:
       '@flowx/sqlite':
         specifier: workspace:*
         version: link:../../packages/sqlite
+
+  plugins/flowx-file-picker:
+    dependencies:
+      '@flowx/file-picker':
+        specifier: workspace:*
+        version: link:../../packages/file-picker
 
   plugins/flowx-marketplace:
     dependencies:

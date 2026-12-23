@@ -1,0 +1,7 @@
+{
+  "name": "flowx-file-picker",
+  "version": "0.1.0",
+  "description": "浏览主机目录，选择文件夹或文件路径",
+  "entry": "./src/index.ts",
+  "client": "./client.js"
+}

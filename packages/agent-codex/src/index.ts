@@ -1,9 +1,11 @@
 import type { Context } from '@flowx/kernel'
 import type { AppsService, Connector } from '@flowx/apps'
-import type { Model, Prompt, TurnSink } from '@flowx/agent'
+import type { ChannelBinding, Model, Prompt, TurnSink } from '@flowx/agent'
 import { connect, type Connection, type Event, type Payload } from './rpc.ts'
 import { reverse, transcript } from './events.ts'
 import { subscription } from './subscription.ts'
+import { channelHome, channelModels, channelProject, type ChannelOptions } from './channel.ts'
+import { privateServer } from './login.ts'
 
 export const inject = ['agents']
 
@@ -22,10 +24,16 @@ async function checkAccount(rpc: Connection) {
 
 async function models(rpc: Connection) {
   await checkAccount(rpc)
-  const page = await rpc.call('model/list').catch(() => {
-    throw new Error('无法读取 Codex 模型，请检查本机 Codex 后重试')
-  })
-  const available: Model[] = page.data.filter((m: Payload) => !m.hidden).map((m: Payload): Model => ({
+  const catalog: Payload[] = []
+  let cursor: string | undefined
+  do {
+    const page = await rpc.call('model/list', { cursor }).catch(() => {
+      throw new Error('无法读取 Codex 模型，请检查本机 Codex 后重试')
+    })
+    catalog.push(...page.data)
+    cursor = page.nextCursor
+  } while (cursor)
+  const available = catalog.filter(m => !m.hidden).map((m): Model => ({
     id: m.model, name: m.displayName || m.model, default: m.isDefault,
     efforts: m.supportedReasoningEfforts.map((e: Payload) => e.reasoningEffort),
     defaultEffort: m.defaultReasoningEffort, images: m.inputModalities?.includes('image') ?? true,
@@ -34,9 +42,9 @@ async function models(rpc: Connection) {
   return available
 }
 
-async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
+async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context, options: ChannelOptions) {
   const { signal } = sink
-  const done = Promise.withResolvers<Payload>()
+  const done = Promise.withResolvers<Payload | Error>()
   const approvals = new Map<string | number, AbortController>()
   const { record, items } = transcript(sink, input.mcp)
   let threadId: string | undefined
@@ -81,7 +89,7 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
       done.resolve(p.turn)
     } else record(event)
   }
-  rpc.listen(receive)
+  const unlisten = rpc.listen(receive, done.resolve)
   signal.addEventListener('abort', stop, { once: true })
   try {
     signal.throwIfAborted()
@@ -92,20 +100,28 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
     const expected = full ? 'dangerFullAccess' : readOnly ? 'readOnly' : 'workspaceWrite'
     const policy = full ? 'never' : 'on-request'
     const mcp = input.mcp
-    const config = {
-      cwd: input.cwd, model: input.model,
-      approvalPolicy: policy, approvalsReviewer: reviewer, sandbox,
-      config: mcp ? { ['mcp_servers.' + mcp.name]: {
-        url: mcp.url, http_headers: mcp.headers, required: true, startup_timeout_sec: 10,
-        // Flowx checks each action and asks before mutations. Codex sees only
-        // the whole tool, so its write prompt would also block node lookups.
-        tools: Object.fromEntries(Object.keys(mcp.labels).map(name => [name, { approval_mode: 'approve' }])),
-        tool_timeout_sec: 600, // Allow time to review the pending Flowx action.
-      } } : undefined,
+    const project = input.channel?.space
+      ? await channelProject(rpc, ctx.storage, input.channel, input.cwd, options) : undefined
+    signal.throwIfAborted()
+    const overrides: Payload = {}
+    if (project) overrides['features.memories'] = true
+    if (mcp) overrides['mcp_servers.' + mcp.name] = {
+      url: mcp.url, http_headers: mcp.headers, required: true, startup_timeout_sec: 10,
+      // Flowx checks each action and asks before mutations. Codex sees only
+      // the whole tool, so its write prompt would also block node lookups.
+      tools: Object.fromEntries(Object.keys(mcp.labels).map(name => [name, { approval_mode: 'approve' }])),
+      tool_timeout_sec: 600, // Allow time to review the pending Flowx action.
     }
-    const result = await rpc.call('thread/start', { ...config, ephemeral: true, allowProviderModelFallback: false })
+    const config = {
+      cwd: input.cwd, model: input.model, approvalPolicy: policy, approvalsReviewer: reviewer, sandbox,
+      config: project || mcp ? overrides : undefined,
+    }
+    const result = project?.resume
+      ? await rpc.call('thread/resume', { ...config, threadId: project.resume, excludeTurns: true })
+      : await rpc.call('thread/start', { ...config, ephemeral: !project,
+        projectId: project?.projectId, allowProviderModelFallback: false })
     threadId = result.thread.id
-    if (result.thread.ephemeral !== true || result.thread.path != null) {
+    if (!project && (result.thread.ephemeral !== true || result.thread.path != null)) {
       throw new Error('Codex 未确认临时会话，已停止发送。请检查本机 Codex 版本')
     }
     if (!threadId || result.cwd !== input.cwd ||
@@ -115,7 +131,9 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
       throw new Error('Codex 返回的会话、工作目录、模型或权限不匹配，已停止发送')
     }
     signal.throwIfAborted()
-    if (input.history?.length) {
+    await project?.begin(result.thread)
+    signal.throwIfAborted()
+    if (!project?.resume && input.history?.length) {
       const items = input.history.map(({ role, text }) => ({
         type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }],
       }))
@@ -133,31 +151,69 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
     if (signal.aborted) stop()
     for (const event of queued) receive(event)
     queued.length = 0
-    const end = await Promise.race([done.promise, rpc.ended])
+    const end = await done.promise
     if (end instanceof Error) throw end
     for (const item of end.items ?? []) record({ method: 'item/completed', params: { item } })
     if (end.status !== 'completed') throw new Error(String(end.error?.message || 'Codex 已中断').slice(0, 1600))
+    signal.throwIfAborted()
+    await project?.complete(threadId, turnId)
   } finally {
+    unlisten()
     clearTimeout(timeout)
     for (const request of approvals.values()) request.abort()
     signal.removeEventListener('abort', stop)
   }
+  if (input.channel) {
+    // Release the loaded thread so resume can install the next turn's MCP credentials.
+    const result = await rpc.call('thread/unsubscribe', { threadId }, 2500).catch(() => undefined)
+    if (result?.status !== 'unsubscribed') rpc.close()
+  }
+}
+
+interface ChannelServer {
+  rpc: Connection
+  login?(): Promise<void>
+  checking?: Promise<Model[]>
+  catalog?: Model[]
 }
 
 export function apply(ctx: Context, raw: unknown) {
-  const { binary } = raw as { binary?: string }
+  const options = raw as ChannelOptions & { binary?: string; dataDir: string }
+  const { binary, dataDir } = options
   const open = new Set<Connection>()
+  const channelServers = new Map<ChannelBinding, ChannelServer>()
   function create() {
     const rpc = connect(binary)
     open.add(rpc)
     void rpc.ended.then(() => open.delete(rpc))
     return rpc
   }
+  function channelServer(binding: ChannelBinding): ChannelServer {
+    binding.signal.throwIfAborted()
+    const home = binding.space ? channelHome(dataDir, binding) : undefined
+    const existing = channelServers.get(binding)
+    if (existing) return existing
+    const server = home ? privateServer(binary, home) : { rpc: connect(binary) }
+    const { rpc } = server
+    open.add(rpc)
+    const stop = () => rpc.close()
+    channelServers.set(binding, server)
+    binding.signal.addEventListener('abort', stop, { once: true })
+    void rpc.ended.then(() => {
+      open.delete(rpc)
+      binding.signal.removeEventListener('abort', stop)
+      channelServers.delete(binding)
+    })
+    return server
+  }
   ctx.effect(() => () => { for (const rpc of open) rpc.close() })
   const connector: Connector = {
     id: appId, name: 'ChatGPT-Codex', category: 'AI 助手', view: 'codex',
     description: '沿用本机 Codex 登录。聊天和工作流使用独立的 Flowx 会话。',
     icon: { color: '#202123', path: 'M5 3h14a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3zm1 5 4 4-4 4 1.5 1.5L13 12 7.5 6.5zM13 15v2h5v-2z' },
+    onReset() {
+      for (const { rpc } of channelServers.values()) rpc.close()
+    },
     async local() {
       const rpc = create()
       try { await models(rpc) } finally { rpc.close() }
@@ -176,21 +232,35 @@ export function apply(ctx: Context, raw: unknown) {
     apply(child) { child.apps.register(connector) },
   })
 
-  async function withCodex<T>(action: (rpc: Connection, list: Model[]) => Promise<T>, signal?: AbortSignal) {
+  async function withCodex<T>(action: (rpc: Connection, list: Model[]) => Promise<T>, signal?: AbortSignal, channel?: ChannelBinding) {
     let rpc: Connection | undefined
+    let reusable = false
     const stop = () => rpc?.close()
     async function verify() {
       signal?.throwIfAborted()
-      rpc = create()
+      const server = channel && channelServer(channel)
+      rpc = server?.rpc ?? create()
       signal?.addEventListener('abort', stop, { once: true })
-      try { return await models(rpc) } finally { signal?.removeEventListener('abort', stop) }
+      try {
+        if (!server) return await models(rpc)
+        // Opening the model picker must not switch credentials mid-turn.
+        if (!signal && server.catalog) return server.catalog
+        server.checking ??= (async () => {
+          await server.login?.()
+          server.catalog = await models(server.rpc)
+          return server.catalog
+        })().finally(() => { server.checking = undefined })
+        return await server.checking
+      } finally { signal?.removeEventListener('abort', stop) }
     }
     try {
       const apps = ctx.get<AppsService>('apps')
       const list = await (apps ? apps.checkLocal(connector, verify, signal) : verify())
-      return await action(rpc!, list)
+      const result = await action(rpc!, list)
+      reusable = !!channel && !signal?.aborted
+      return result
     } finally {
-      rpc?.close()
+      if (!reusable) rpc?.close()
     }
   }
   ctx.agents.register({
@@ -202,13 +272,17 @@ export function apply(ctx: Context, raw: unknown) {
       { id: 'full-access', name: '完全访问', hint: '不受工作区限制，无需批准',
         confirmation: 'Codex 可以在这台计算机上读写工作区以外的文件、运行命令和访问网络，无需逐次批准。此设置会在当前对话中保留，直到你切换权限。' },
     ],
-    models: () => withCodex(async (_, list) => list),
+    models: channel => withCodex(async (_, list) => channel?.space ? channelModels(list) : list,
+      undefined, channel?.space ? channel : undefined),
     run: (input, sink) => withCodex((rpc, available) => {
-      if (input.images.length) {
-        const model = input.model ? available.find(m => m.id === input.model) : available.find(m => m.default)
-        if (model && !model.images) throw new Error('当前模型不支持图片，请切换到支持图片的模型。')
+      const list = input.channel?.space ? channelModels(available) : available
+      const model = input.model ? list.find(m => m.id === input.model) : list.find(m => m.default)
+      if (input.images.length && model && !model.images) throw new Error('当前模型不支持图片，请切换到支持图片的模型。')
+      if (input.channel?.space && model) {
+        input = { ...input, model: model.id,
+          effort: input.effort && model.efforts.includes(input.effort) ? input.effort : model.defaultEffort }
       }
-      return run(rpc, input, sink)
-    }, sink.signal),
+      return run(rpc, input, sink, ctx, options)
+    }, sink.signal, input.channel),
   })
 }

@@ -202,6 +202,48 @@ test('a failed startup refresh keeps the last full catalog and thumbnails until 
   assert.equal((await list()).plugins[0].title, '新标题')
 })
 
+test('concurrent previews adopt the downloaded index and install the reviewed revisions without a manual refresh', async t => {
+  const source = repository(defaultRepository.dir)
+  execFileSync('git', ['config', 'uploadpack.allowFilter', 'true'], { cwd: source.root })
+  const originalUrl = defaultRepository.url
+  defaultRepository.url = source.input.url
+  t.after(() => { defaultRepository.url = originalUrl })
+  const old = source.commit(source.index)
+  const { host, url, dataDir } = await startExampleHost({ enabledPlugins })
+  t.after(() => host.stop())
+  const path = base + '/flowx'
+  const list = async () => (await url(path + '/plugins')).json()
+  const post = (action: string, body: unknown) => url(path + '/' + action, { method: 'POST', body })
+  assert.equal((await list()).revision, old)
+
+  const moved = { ...listing, dir: 'moved/plugin', title: '新位置' }
+  const folder = source.plugin(moved.dir, moved.name)
+  writeFileSync(join(folder, 'asset.txt'), 'from the new directory')
+  writeFileSync(join(source.root, 'icon.svg'), '<svg id="latest"/>')
+  const revision = source.commit([moved, second].map(item => JSON.stringify(item)).join('\n'))
+  const [batch, single] = await Promise.all([
+    post('preview', { revision: old, items: [{ name: moved.name }] }),
+    post('preview', { revision: old, name: second.name }),
+  ])
+  const first = await batch.json()
+  const other = await single.json()
+  for (const preview of [first, other]) {
+    assert.equal(preview.revision, revision)
+    assert.equal(preview.source, 'git')
+  }
+  const saved = await list()
+  assert.equal(saved.revision, revision)
+  assert.equal(saved.plugins[0].title, moved.title)
+  assert.equal(saved.plugins[0].image, 'data:image/svg+xml;base64,' + Buffer.from('<svg id="latest"/>').toString('base64'))
+  assert.equal((await (await url(updates)).json()).catalogs[0].revision, revision)
+  assert.deepEqual(readdirSync(join(dataDir, 'plugins')), [])
+  const responses = await Promise.all([first.results[0], other].map(({ plugin, fingerprint }) =>
+    post('install', { name: plugin.name, revision, fingerprint })))
+  for (const response of responses) assert.equal(response.status, 200, await response.text())
+  assert.deepEqual(readdirSync(join(dataDir, 'plugins')).sort(), [second.name, moved.name])
+  assert.equal(readFileSync(join(dataDir, 'plugins', moved.name, 'asset.txt'), 'utf8'), 'from the new directory')
+})
+
 test('market reads share a pending refresh and removal discards its result', async () => {
   const saved = new Map<string, unknown>()
   const repo = { ...defaultRepository, id: 'custom' }
@@ -228,6 +270,34 @@ test('market reads share a pending refresh and removal discards its result', asy
   await sleep(0)
   assert.equal(saved.size, 0)
   assert.equal(market.summary(new Map(), []).checking, false)
+})
+
+test('a late background check cannot replace a previewed catalog or mark it as failed', async () => {
+  const saved = new Map<string, unknown>()
+  const repo = defaultRepository
+  const before = { repository: repo, revision: 'old', source: 'git' as const, plugins: [] }
+  const current = { ...before, revision: 'previewed' }
+  for (const fails of [false, true]) {
+    const finish = Promise.withResolvers<void>()
+    const market = new MarketUpdates({
+      get: key => saved.get(key), set: (key, value) => saved.set(key, value),
+      delete: key => saved.delete(key), entries: () => [...saved],
+    }, async () => {
+      await finish.promise
+      if (fails) throw new Error('offline')
+      return { ...before, revision: 'intermediate' }
+    }, () => {})
+    market.remember(before)
+    market.check([repo], new AbortController().signal)
+    market.remember(current)
+    finish.resolve()
+    await sleep(0)
+    const summary = market.summary(new Map(), [repo])
+    assert.equal(summary.checking, false)
+    assert.deepEqual(summary.failed, [])
+    assert.equal(summary.catalogs[0].revision, current.revision)
+    assert.deepEqual(await market.getCatalog(repo.id), current)
+  }
 })
 
 test('a broken index is not saved, changed revisions, wrong manifests, links and invalid clients are rejected', async t => {
@@ -336,8 +406,12 @@ test('market update requires a reviewed newer installation and handles batch fai
   assert.equal(JSON.parse(readFileSync(old, 'utf8')).version, '1')
   writeFileSync(join(root, second.dir, 'client.js'), 'export function apply() {}')
   const fixed = commit()
-  assert.equal((await update(approved[1])).status, 409)
-  const review = await (await post(path + '/preview', { ...choices[1], revision: fixed })).json()
+  const stale = await update(approved[1])
+  assert.equal(stale.status, 409)
+  assert.equal((await stale.json()).error.code, 'MARKET_CHANGED')
+  assert.equal((await (await url(path + '/plugins')).json()).revision, fixed)
+  const review = await (await post(path + '/preview', { ...choices[1], revision })).json()
+  assert.equal(review.revision, fixed)
   const result = await (await post(path + '/update', {
     ...choices[1], revision: fixed, fingerprint: review.fingerprint,
   })).json()

@@ -55,6 +55,10 @@ export class MarketUpdates {
     return cached
   }
 
+  revision(id: string) {
+    return this.indexes.get(id)?.revision
+  }
+
   remember(result: Catalog) {
     const id = result.repository.id
     this.storage.set('catalog:' + id, result)
@@ -122,15 +126,17 @@ export class MarketUpdates {
         const job = this.pending.get(repo.id)
         if (!job) continue
         const request = AbortSignal.any([signal, job.controller.signal])
+        let previous: Catalog | undefined
         try {
           request.throwIfAborted()
-          const previous = this.restore(repo.id)
+          previous = this.restore(repo.id)
           const result = await this.read(repo, request, previous)
-          if (request.aborted) continue
+          // A concurrent preview may already have saved a newer snapshot.
+          if (request.aborted || this.revision(repo.id) !== previous?.revision) continue
           if (result === previous) this.failed.delete(repo.id)
           else this.remember(result)
         } catch {
-          if (!request.aborted) this.failed.add(repo.id)
+          if (!request.aborted && this.revision(repo.id) === previous?.revision) this.failed.add(repo.id)
         } finally {
           this.pending.delete(repo.id)
           job.done.resolve()

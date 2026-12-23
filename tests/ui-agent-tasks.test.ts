@@ -55,7 +55,7 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
     }
     if (path === '/api/agent') return Response.json({
       tasks: [task], settings, providers: [], sources: [], projects: [{ id: 'p', name: 'Demo', bindings: {} }],
-      chats: task.archived ? [] : [{ id: task.chat, title: task.title, project: 'p', provider: 'test' }],
+      channels: [], chats: task.archived ? [] : [{ id: task.chat, title: task.title, project: 'p', provider: 'test' }],
     })
     if (path === '/api/agent/chats/chat') return Response.json({ requests: [], turns: [
       { id: task.turn, status: 'completed', input: { images: [], text: '原会话内容' }, items: [], task },

@@ -36,7 +36,7 @@ export function approveInstall(owner, source, previews, failures = []) {
     title: '确认' + action + count + '插件', action: '批准' + action,
     message: (update ? '将替换同名安装副本，保留插件数据和启用设置。' : '') +
       '插件可能立即运行并访问本机文件和网络。请仅批准可信来源。',
-    content: h('div', { class: 'fx-plugin-review', tabindex: 0, role: 'region', 'aria-label': '插件信息和注册内容' },
+    content: h('div', { class: 'fx-plugin-review fx-scroll', tabindex: 0, role: 'region', 'aria-label': '插件信息和注册内容' },
       source && h('dl', {}, fact('来源', source)),
       failures.length > 0 && h('p', { role: 'alert', text: '以下插件将跳过：' + failures.join('；') }),
       previews.map(summary),

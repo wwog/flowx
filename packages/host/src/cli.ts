@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { Socket } from 'node:net'
 import manifest from '../../../package.json' with { type: 'json' }
 import { loadHostConfig, startHost } from './index.ts'
 import { claimHost } from './host-lock.ts'
@@ -65,8 +66,15 @@ async function start(args: string[]) {
     const config = loadHostConfig(args[0], process.env.FLOWX_APP_DATA_DIR)
     const publish = await claimHost(config.dataDir, managed)
     if (!publish) return
-    config.managed = managed
     if (managed) {
+      const fd = Number(process.env.FLOWX_DESKTOP_TAPD_FD)
+      delete process.env.FLOWX_DESKTOP_TAPD_FD
+      if (Number.isSafeInteger(fd) && fd >= 3) {
+        const tapd = new Socket({ fd, readable: true, writable: true })
+        tapd.on('error', () => tapd.destroy())
+        tapd.unref()
+        config.desktop = Object.freeze({ tapd })
+      }
       portFile = join(config.dataDir, 'managed-port')
       const saved = existsSync(portFile) ? Number(readFileSync(portFile, 'utf8')) : 0
       config.pluginConfigs['flowx-server'] = {

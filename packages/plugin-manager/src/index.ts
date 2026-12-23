@@ -536,7 +536,7 @@ export class PluginManager {
     if (review.updateFrom !== undefined) {
       if (current?.source !== 'installed' || current.version !== review.updateFrom ||
           !isNewer(expected.version, current.version)) {
-        throw new HttpError(409, 'UPDATE_UNAVAILABLE', '本地版本已变化或没有可更新的安装副本，请刷新市场')
+        throw new HttpError(409, 'UPDATE_UNAVAILABLE', '本地版本已变化或没有可更新的安装副本')
       }
       if (!review.preview && !review.fingerprint) throw new HttpError(400, 'BAD_REQUEST', '请先核对并批准更新')
     } else if (current) {

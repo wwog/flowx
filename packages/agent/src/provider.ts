@@ -14,8 +14,20 @@ export interface HistoryMessage {
   text: string
 }
 
+/** Stable only while this channel is attached. A reconnect creates a new binding. */
+export interface ChannelBinding {
+  readonly name: string
+  readonly chat: string
+  readonly project: string
+  readonly space?: string
+  readonly spaceOwner?: string
+  readonly signal: AbortSignal
+}
+
 export interface Prompt {
   cwd: string
+  /** Set by the host for both local and incoming turns on a communication channel. */
+  channel?: ChannelBinding
   session?: string
   /** Completed messages from this Flowx chat only. Never accepted from HTTP or graph inputs. */
   history?: HistoryMessage[]
@@ -92,7 +104,7 @@ export interface AgentProvider {
   history?: 'messages'
   canResume?(session: string): boolean
   modes: { id: string; name: string; hint?: string; confirmation?: string }[]
-  models(): Promise<Model[]>
+  models(channel?: ChannelBinding): Promise<Model[]>
   /** Resolve after the terminal provider event. Reject on failure, including lost connections. */
   run(input: Prompt, sink: TurnSink): Promise<void>
 }
@@ -136,6 +148,10 @@ export interface WorkflowOrigin {
 }
 
 export interface AgentChannel {
+  /** Opt in to a durable provider project rooted in the selected Flowx directory. */
+  space?: string
+  /** Opaque, stable identifier for a channel account. Never exposed to clients. */
+  spaceOwner?: string
   /** A display-safe reason the connected channel cannot send yet. */
   sendBlocked?(): string | undefined
   send(text: string, signal: AbortSignal): Promise<void>

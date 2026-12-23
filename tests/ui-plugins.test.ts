@@ -911,7 +911,7 @@ test('the marketplace switches Git sources, filters listings and opens installed
     if (url === base + '/custom/preview') {
       const data = JSON.parse(String(init.body))
       assert.equal(data.revision, remote.revision)
-      return jsonResponse({ results: data.items.map(({ name, updateFrom }: any) => ({
+      return jsonResponse({ revision: remote.revision, source: remote.source, results: data.items.map(({ name, updateFrom }: any) => ({
         plugin: { ...plugin, name, version: updateFrom ? '3' : '2' }, currentVersion: updateFrom,
         registrations: { pages: ['demo-page'], nodes: ['demo.query'] }, fingerprint: 'digest-' + name,
       })) })
@@ -962,7 +962,7 @@ test('the marketplace switches Git sources, filters listings and opens installed
   input('市场分支或标签').value = custom.ref
   input('市场根目录').value = custom.dir
   button('.fx-market-form button').click()
-  await waitFor(() => result()?.textContent === '下载并安装', 'custom repository')
+  await waitFor(() => result()?.textContent === '安装', 'custom repository')
   assert.equal(input('市场仓库').value, 'custom')
   assert.equal(document.querySelector('.fx-market-item img')?.getAttribute('src'), item.image)
   const search = input('搜索市场插件')
@@ -981,11 +981,10 @@ test('the marketplace switches Git sources, filters listings and opens installed
   result().click()
   await waitFor(() => button('dialog.fx-modal'), 'confirm market approval')
   button('dialog.fx-modal .fx-btn-primary').click()
-  await waitFor(() => document.querySelector('.fx-plugin-details'), 'installed market plugin')
+  await waitFor(() => result()?.textContent === '已安装 · 查看', 'installed market plugin')
   assert.ok(installed)
-  assert.match(document.querySelector('.fx-plugin-notice')!.textContent!, /已热加载/)
-  market().click()
-  await waitFor(() => result()?.textContent === '已安装 · 查看', 'remembered market')
+  assert.equal(input('搜索市场插件').value, '查询')
+  assert.equal(document.querySelector('.fx-plugin-notice:not([hidden])'), null)
   assert.ok(button('[data-action="update-all"]').hidden)
   const newer = { ...item, version: '3', updateFrom: '2' }
   remote.plugins = [newer, { ...newer, name: 'extra' }]
@@ -1027,6 +1026,124 @@ test('the marketplace switches Git sources, filters listings and opens installed
   assert.equal(added, false)
   assert.equal(input('市场仓库').value, 'flowx')
   assert.ok(document.querySelector('[data-plugin-name="demo-market"]'))
+})
+
+test('market downloads have independent spinners, stacked approvals and inline errors across live catalog changes', async t => {
+  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
+  t.after(() => {
+    for (const record of (window as any).__FLOWX_CLIENT__?.plugins.values() ?? []) record.context.dispose()
+    restore()
+  })
+  const repository = { id: 'flowx', url: 'https://example.org/market.git', ref: 'main' }
+  const base = '/api/marketplace/repositories/flowx'
+  const plugins = ['alpha', 'beta', 'broken'].map(name => ({
+    name, version: '1', source: 'installed', enabled: true, dir: '/plugins/' + name,
+  }))
+  const previews: string[] = []
+  const installed: string[] = []
+  const download = Promise.withResolvers<void>()
+  const firstList = Promise.withResolvers<void>()
+  let revision = 'original'
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/plugins') {
+      const result = jsonResponse({ plugins: plugins.filter(item => installed.includes(item.name)) })
+      if (installed.length === 1) await firstList.promise
+      return result
+    }
+    if (url === '/api/marketplace/updates') return Response.json({
+      count: 0, repositories: {}, catalogs: [{ repository, revision, updateFrom: {} }],
+    })
+    if (url === base + '/plugins') return jsonResponse({ repository, revision, source: 'git', plugins })
+    const data = JSON.parse(String(init.body))
+    if (url === base + '/preview') {
+      const name = data.items[0].name
+      previews.push(name)
+      assert.equal(data.revision, 'original')
+      if (name === 'broken') return jsonResponse({
+        revision, source: 'git', results: [{ name, error: { message: '无法下载插件目录' } }],
+      })
+      await download.promise
+      revision = 'reviewed'
+      return jsonResponse({ revision, source: 'git', results: [{
+        plugin: plugins.find(item => item.name === name), registrations: {}, fingerprint: 'digest-' + name,
+      }] })
+    }
+    if (url === base + '/install') {
+      assert.deepEqual(data, { name: data.name, revision: 'reviewed', fingerprint: 'digest-' + data.name })
+      installed.push(data.name)
+      return jsonResponse({ plugin: plugins.find(item => item.name === data.name), restartRequired: false })
+    }
+    throw new Error('Unexpected request ' + url)
+  })
+  const kernel = await boot({
+    events: '',
+    plugins: ['flowx-marketplace', 'ui-plugins', 'ui-shell'].map(name => ({
+      name, url: pathToFileURL(join(process.cwd(), 'plugins', name, 'client.js')).href + '?parallel-market',
+    })),
+  })
+  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
+  const action = (index: number) => button('.fx-market-item:nth-child(' + index + ') button')
+  const dialogs = () => [...document.querySelectorAll<HTMLDialogElement>('dialog.fx-modal[open]')]
+  const approveTop = () => dialogs().at(-1)!.querySelector<HTMLButtonElement>('.fx-btn-primary')!.click()
+  button('[data-nav="plugins"]').click()
+  await waitFor(() => !button('[data-action="show-marketplace"]').disabled, 'plugin sidebar')
+  button('[data-action="show-marketplace"]').click()
+  await waitFor(() => action(1), 'catalog')
+  const page = document.querySelector<HTMLElement>('[data-plugins-page]')!
+  const list = document.querySelector<HTMLElement>('.fx-market-list')!
+  const gutter = (element: Element) => window.getComputedStyle(element).getPropertyValue('scrollbar-gutter')
+  assert.equal(gutter(page), 'stable')
+  assert.equal(gutter(button('.fx-plugin-list')), 'stable')
+  assert.notEqual(gutter(button('.fx-page-sidebar')), 'stable')
+  button('[data-action="show-updates"]').click()
+  assert.match(list.textContent, /暂无可更新/)
+  assert.equal(gutter(page), 'stable')
+  button('.fx-market-tabs button').click()
+  // jsdom doesn't perform layout. Simulate a scroll offset clamped by a DOM replacement.
+  const replace = list.replaceChildren.bind(list)
+  t.mock.method(list, 'replaceChildren', (...rows: Node[]) => {
+    page.scrollTop = 0
+    replace(...rows)
+  })
+  page.scrollTop = 290
+  const first = action(1)
+  assert.equal(first.textContent, '安装')
+  first.click()
+  assert.equal(page.scrollTop, 290)
+  first.click()
+  assert.equal(action(1).disabled, true)
+  assert.equal(action(2).disabled, false)
+  action(2).click()
+  action(3).click()
+  await waitFor(() => document.querySelector('.fx-market-item:nth-child(3) [role=alert]'), 'row error')
+  assert.equal(action(3).disabled, false)
+  assert.deepEqual(previews, ['alpha', 'beta', 'broken'])
+  assert.equal(document.querySelectorAll('.fx-market-item button[aria-busy=true] .fx-market-spinner').length, 2)
+  assert.equal(document.querySelector('.fx-plugin-notice:not([hidden])'), null)
+  assert.equal(page.scrollTop, 290)
+  page.scrollTop = 175
+  download.resolve()
+  await waitFor(() => dialogs().length === 2, 'stacked approvals')
+  assert.equal(page.scrollTop, 175)
+  assert.match(dialogs()[0].textContent, /reviewed.*alpha/)
+  assert.match(dialogs()[1].textContent, /reviewed.*beta/)
+  revision = 'new-head'
+  kernel.emit('invalidate', 'marketplace')
+  await waitFor(() => button('.fx-market-source').textContent.includes(revision), 'live catalog change')
+  approveTop()
+  await waitFor(() => installed.length === 1, 'top approval')
+  assert.match(action(2).textContent, /安装中/)
+  assert.equal(dialogs().length, 1)
+  approveTop()
+  await waitFor(() => action(1).textContent === '已安装 · 查看', 'second install')
+  firstList.resolve()
+  await waitFor(() => action(2).textContent === '已安装 · 查看', 'late sidebar response')
+  assert.deepEqual(installed, ['beta', 'alpha'])
+  assert.equal(action(1).textContent, '已安装 · 查看')
+  assert.equal(dialogs().length, 0)
+  assert.equal(document.querySelector('.fx-plugin-notice:not([hidden])'), null)
+  assert.equal(document.querySelector('.fx-market-spinner'), null)
+  assert.equal(page.scrollTop, 175)
 })
 
 test('market navigation reuses pending and rendered catalogs and only reads changed revisions', async t => {
@@ -1207,7 +1324,7 @@ test('combined updates group by pinned market, require one approval and keep fai
     const names = id === 'one' ? ['alpha', 'gamma'] : ['beta']
     assert.deepEqual(items, names.map(name => action === 'preview'
       ? { name, updateFrom: '1' } : { name, updateFrom: '1', fingerprint: name + '-digest' }))
-    if (action === 'preview') return jsonResponse({ results: names.map(name => ({
+    if (action === 'preview') return jsonResponse({ revision, source: 'git', results: names.map(name => ({
       plugin: { name, version: '2', dir: '/plugins/' + name, enabled: true }, currentVersion: '1',
       registrations: { nodes: [name + '.query'] }, fingerprint: name + '-digest',
     })) })

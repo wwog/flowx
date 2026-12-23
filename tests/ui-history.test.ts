@@ -343,16 +343,17 @@ test('live runs open at 100% even for wide graphs, while replay fits the whole g
       clientWidth: { value: 600 }, clientHeight: { value: 500 },
     })
     await new Promise(requestAnimationFrame)
-    return rootEl.querySelector('[data-zoom-value]')!.textContent
+    assert.deepEqual([...rootEl.querySelectorAll('.fx-zoom-bar button')].map(button => button.getAttribute('data-action')), ['fit'])
+    return state.zoom
   }
   for (const status of ['running', 'waiting']) {
     state.zoom = 0.7
-    assert.equal(await render(status, true), '100%')
+    assert.equal(await render(status, true), 1)
     assert.match(rootEl.querySelector<HTMLElement>('[data-world]')!.style.transform, /scale\(1\)$/)
     state.zoom = 1.25
-    assert.equal(await render(status, false), '125%')
+    assert.equal(await render(status, false), 1.25)
   }
-  assert.equal(await render('completed', true), '35%')
+  assert.equal(await render('completed', true), 0.35)
 })
 
 test('live canvas pans only for a new obscured call and keeps the zoom and inspector selection', async (t) => {
@@ -483,16 +484,18 @@ test('finished live runs restore the editor while completed history stays open',
   writeSteps(workflowDir, 'invalid', ['delay', { durationMs: -1 }])
   const host = await startExampleHost({ workflowDir })
   t.after(() => host.host.stop())
-  const { root, row } = mountWorkbench(t, host)
+  const { root, row, domWindow } = mountWorkbench(t, host)
   const action = (name: string) => root.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!
   const transform = () => root.querySelector<HTMLElement>('[data-world]')!.style.transform
+  const zoom = (deltaY: number) => root.querySelector('[data-canvas]')!.dispatchEvent(
+    new domWindow.WheelEvent('wheel', { bubbles: true, deltaY }))
   await waitFor(() => row('approval'), 'workflows loaded')
   row('approval').click()
-  action('zoom-in').click()
+  zoom(-100)
   const before = transform()
   action('run').click()
   await waitFor(() => action('resume-wait'), 'live view stays open for a human response')
-  action('zoom-out').click()
+  zoom(100)
   assert.notEqual(transform(), before)
   action('resume-wait').click()
   await waitFor(() => action('run'), 'editing restored after resume')
@@ -1680,8 +1683,9 @@ test('toolbar deletes the selection and context menu deletes only the clicked no
   const original = saved()
   const { root, domWindow } = mountWorkbench(t, host)
   const card = (id: string) => root.querySelector<HTMLElement>(`.fx-node[data-node-id="${id}"]`)!
-  const toolbarDelete = () => root.querySelector<HTMLButtonElement>(
-    '.fx-zoom-bar [data-action="add-node-focus"] + [data-action="delete-node"]')
+  const more = () => root.querySelector<HTMLButtonElement>('.fx-zoom-bar [data-action="more-menu"]')
+  const actions = () => root.querySelector<HTMLElement>('.fx-more-menu')!
+  const toolbarDelete = () => root.querySelector<HTMLButtonElement>('.fx-more-menu [data-action="delete-node"]')
   const menuDelete = () => root.querySelector<HTMLButtonElement>('.fx-node-menu [data-action="delete-node"]')
   const select = (id: string) => {
     card(id).dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
@@ -1698,9 +1702,30 @@ test('toolbar deletes the selection and context menu deletes only the clicked no
     assert.equal(root.querySelector('.dragging'), null)
   }
   await waitFor(() => card('manual'), 'loop workflow')
-  assert.equal(toolbarDelete(), null)
+  const toolbar = root.querySelector('.fx-zoom-bar')!
+  assert.equal(toolbar.textContent, '添加节点')
+  assert.deepEqual([...toolbar.querySelectorAll('button')].map(button => button.dataset.action), ['fit', 'add-node-focus'])
+  assert.equal(more(), null)
   select('manual')
+  assert.equal(more()?.textContent, '更多')
+  assert.equal(actions().hidden, true)
+  more()!.click()
+  assert.equal(actions().hidden, false)
+  const add = actions().querySelector<HTMLButtonElement>('[data-action="add-node-focus"]')!
+  assert.equal(add.textContent, '添加节点')
+  assert.equal(document.activeElement, add)
   assert.equal(toolbarDelete()?.textContent, '删除节点')
+  add.dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  assert.equal(document.activeElement, toolbarDelete())
+  toolbarDelete()!.dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  assert.equal(document.activeElement, more())
+  assert.equal(more()!.getAttribute('aria-expanded'), 'false')
+  assert.ok(card('manual').classList.contains('selected'))
+  more()!.click()
+  add.click()
+  assert.ok(root.querySelector('[data-palette-search]'))
+  assert.equal(more(), null)
+  select('manual')
   root.querySelector<HTMLButtonElement>('.fx-inspector-head [data-action="back"]')!.click()
   assert.equal(toolbarDelete(), null)
   rightClick('repeat')
@@ -1722,6 +1747,13 @@ test('toolbar deletes the selection and context menu deletes only the clicked no
   const remaining = original.edges.filter(edge => edge.from !== 'repeat' && edge.to !== 'repeat')
   assert.deepEqual(saved().edges, remaining)
   select('check')
+  const run = root.querySelector<HTMLButtonElement>('.fx-zoom-bar [data-action="run-menu"]')!
+  run.click()
+  more()!.click()
+  assert.equal(run.getAttribute('aria-expanded'), 'false')
+  document.body.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+  assert.equal(actions().hidden, true)
+  more()!.click()
   toolbarDelete()!.click()
   assert.equal(toolbarDelete(), null)
   assert.equal(root.querySelector('.fx-sidebar'), null)
@@ -1914,9 +1946,10 @@ test('node run menu saves edits, isolates live terminal events and restores resu
   assert.equal(log.querySelector('b'), null)
   assert.equal(log.querySelector('.stderr')!.textContent, '<b>live</b>\n')
   assert.equal(root.querySelector('[data-targeted] [data-live-output]')!.textContent, log.textContent)
-  const zoom = root.querySelector('[data-zoom-value]')!.textContent
+  const transform = () => root.querySelector<HTMLElement>('[data-world]')!.style.transform
+  const beforeScroll = transform()
   log.dispatchEvent(new domWindow.WheelEvent('wheel', { deltaY: 100, bubbles: true }))
-  assert.equal(root.querySelector('[data-zoom-value]')!.textContent, zoom)
+  assert.equal(transform(), beforeScroll)
   await workflows.waitForIdle()
   sources.get('/api/events')!.dispatchEvent(new Event('run-event'))
   const context = await waitFor(() => root.querySelector('[data-targeted] [data-section="output"]'), 'node output')

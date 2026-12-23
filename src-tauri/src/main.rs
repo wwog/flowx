@@ -1,4 +1,6 @@
 mod host;
+#[cfg(target_os = "macos")]
+mod tapd;
 mod update;
 
 use host::Host;
@@ -128,11 +130,15 @@ async fn window_action(
     action: Action,
 ) -> Result<(), String> {
     let app = window.app_handle();
+    if !valid_id(window.label(), false) {
+        return Err("Not a workbench window".into());
+    }
     if !matches!(action, Action::FirstFrame) && update::blocked(app) {
         return Err("Flowx is updating".into());
     }
     let target = |label: Option<String>| match label {
         None => Ok(window.clone()),
+        Some(id) if !valid_id(&id, false) => Err("Invalid window label".into()),
         Some(id) => app
             .get_webview_window(&id)
             .ok_or_else(|| format!("Unknown window {id}")),
@@ -194,8 +200,18 @@ fn start_workbench(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn workbench_count(app: &AppHandle) -> usize {
+    app.webview_windows()
+        .keys()
+        .filter(|label| valid_id(label, false))
+        .count()
+}
+
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tapd::init());
+    builder
         .invoke_handler(tauri::generate_handler![
             window_action,
             update::update_action
@@ -215,10 +231,18 @@ fn main() {
             RunEvent::WindowEvent {
                 event: tauri::WindowEvent::CloseRequested { api, .. },
                 ..
-            } if update::blocked(app)
-                || (app.webview_windows().len() == 1 && update::defer_exit(app)) =>
-            {
+            } if update::blocked(app) || (workbench_count(app) == 1 && update::defer_exit(app)) => {
                 api.prevent_close();
+            }
+            RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } if valid_id(&label, false)
+                && workbench_count(app) == 0
+                && !app.webview_windows().is_empty() =>
+            {
+                app.exit(0);
             }
             RunEvent::Exit => {
                 if let Some(desktop) = app.try_state::<Desktop>() {
@@ -239,6 +263,7 @@ mod tests {
     #[test]
     fn window_arguments_are_bounded_and_do_not_accept_urls() {
         assert!(valid_id("chat_2", false));
+        assert!(!valid_id("__tapd-private", false));
         assert!(!valid_id("my-plugin.chat_2", false));
         assert!(valid_id("my-plugin.chat_2", true));
         for value in ["", "https://example.com", "../other", "a'b", "a?b"] {

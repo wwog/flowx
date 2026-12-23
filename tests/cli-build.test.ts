@@ -82,8 +82,11 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   const data = join(options.env.FLOWX_APP_DATA_DIR, 'data')
   mkdirSync(join(data, 'workflows'), { recursive: true })
   writeSteps(join(data, 'workflows'), 'run', ['js', { code: 'return { value: 42 }' }])
-  async function start() {
-    const child = spawn(cli, ['start', '--managed'], options)
+  async function start(withDesktop = false) {
+    const child = spawn(cli, ['start', '--managed'], {
+      ...options, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+      env: { ...options.env, ...(withDesktop && { FLOWX_DESKTOP_TAPD_FD: '3' }) },
+    })
     const done = once(child, 'exit')
     t.after(() => { if (child.exitCode === null) child.kill() })
     let log = ''
@@ -106,8 +109,8 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     return apps.find((app: { id: string }) => app.id === 'jira')
   }
   const tapd = (await (await fetch(first.url + '/api/apps')).json()).find((app: { id: string }) => app.id === 'tapd')
-  assert.ok(tapd.qr && tapd.token)
-  assert.ok(existsSync(join(bundle, 'node_modules/@flowx/app-tapd/src/tapd-session')))
+  assert.ok(!tapd.qr && tapd.token, 'Managed CLI alone has no desktop plugin channel')
+  assert.ok(!existsSync(join(bundle, 'plugins/flowx-app-tapd/native')))
   const jira = await getJira(first.url)
   assert.equal(jira.status, 'disconnected')
   assert.equal(jira.view, 'projects')
@@ -133,7 +136,10 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   for (let i = 0; i < 100 && (await get(first.url)).status === 'running'; i++) await sleep(20)
   assert.deepEqual((await get(first.url)).output, { value: 42 })
   await first.stop()
-  const second = await start()
+  const second = await start(true)
+  const apps = await (await fetch(second.url + '/api/apps')).json()
+  const connectedDesktop = apps.find((app: { id: string }) => app.id === 'tapd')
+  assert.ok(connectedDesktop.qr && connectedDesktop.token)
   assert.equal(second.url, first.url)
   assert.equal((await getJira(second.url)).workspaces[0].account, 'Jira tester')
   assert.equal((await get(second.url)).status, 'completed')

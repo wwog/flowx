@@ -16,7 +16,7 @@ export interface HostConfigFile {
 }
 
 export interface ResolvedHostConfig {
-  managed?: boolean
+  desktop?: Readonly<Record<string, import('node:stream').Duplex>>
   configPath: string
   configDir: string
   appDataDir?: string

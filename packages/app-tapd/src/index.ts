@@ -1,6 +1,6 @@
 import { webSession } from './session.ts'
 import { webProjects } from './web.ts'
-import { openBrowser, type OpenBrowser } from './browser.ts'
+import { desktopBrowser, type OpenBrowser } from './browser.ts'
 import { options, tapdService } from './service.ts'
 import { registerProjects } from '@flowx/projects'
 import { profile } from './discovery.ts'
@@ -65,9 +65,7 @@ const tapd = {
 } satisfies Connector
 
 export function apply(ctx: Context, raw?: unknown) {
-  const desktop = ctx.get<{ helper(plugin: string, name: string): string | undefined }>('desktop')
-  const helper = desktop?.helper(ctx.fiber.name, 'tapd-session')
-  registerTapd(ctx, raw, helper ? openBrowser.bind(null, helper) : undefined)
+  registerTapd(ctx, raw, desktopBrowser(ctx))
 }
 
 export function registerTapd(ctx: Context, raw: unknown, open?: OpenBrowser) {

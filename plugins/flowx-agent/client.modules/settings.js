@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useState } from 'react'
 import { api } from './ui.js'
 import { Dialog } from './projects.js'
 
-export function AgentSettings({ shell, css }) {
+export function AgentSettings({ shell, css, FilePicker }) {
   const [data, setData] = useState()
   const [dialog, open] = useState(null)
   const [values, set] = useState()
@@ -48,10 +48,12 @@ export function AgentSettings({ shell, css }) {
           h('div', null, h('strong', null, project.name), h('p', { style: { overflowWrap: 'anywhere' } }, project.cwd)),
           h('button', { className: 'fx-btn', onClick: () => open({ type: 'project', project }) }, '项目设置')))),
       h('div', { className: 'fx-pref-actions' },
+        data.channels.some(c => !c.connected) &&
+          h('button', { className: 'fx-btn', onClick: () => open({ type: 'channels' }) }, '通讯会话历史'),
         h('button', { className: 'fx-btn', onClick: () => open({ type: 'archive' }) }, '已归档对话'),
         h('button', { className: 'fx-btn', onClick: () => open({ type: 'add' }) }, '添加项目'))),
     dialog && h('div', { className: 'fx-agent', style: { height: 0 } }, h('style', null, css),
-      h(Dialog, { dialog, data, shell, update: refresh, close: () => open(null),
+      h(Dialog, { dialog, data, shell, FilePicker, update: refresh, close: () => open(null),
         select: (project, chat) => shell.navigate('agent', { project, chat: chat?.id }) })),
     error && h('div', { className: 'fx-error', role: 'alert' }, error)))
 }

@@ -653,6 +653,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     if (app.connector.local) {
       app.localEpoch = Symbol()
       store.setLocal(app.owner, false)
+      app.connector.onReset?.()
     } else replace(app)
     app.probeFailed = false
     return { ok: true }

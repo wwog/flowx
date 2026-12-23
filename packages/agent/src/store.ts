@@ -10,6 +10,7 @@ import { taskStore, type TaskOrigin } from './tasks.ts'
 
 export interface Project {
   id: string
+  self: boolean
   cwd: string
   name: string
   bindings: Record<string, AppProject>
@@ -86,11 +87,10 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       ON CONFLICT(cwd) DO UPDATE SET hidden=0 RETURNING id`).get(randomUUID(), cwd, basename(cwd) || cwd)!
     return row.id as string
   }
-  if (!db.prepare('SELECT 1 FROM agent_projects LIMIT 1').get()) {
-    const initial = defaultProjectDir ?? pluginSourceDir(dataDir)
-    if (!defaultProjectDir) mkdirSync(initial, { recursive: true })
-    add(initial)
-  }
+  const initial = defaultProjectDir ?? pluginSourceDir(dataDir)
+  if (!defaultProjectDir) mkdirSync(initial, { recursive: true })
+  const selfCwd = directory(initial)
+  if (!db.prepare('SELECT 1 FROM agent_projects LIMIT 1').get()) add(selfCwd)
   const completed = `EXISTS (SELECT 1 FROM agent_turns WHERE chat=agent_chats.id AND status='completed') AS completed`
   const channel = '(SELECT name FROM agent_channels WHERE chat=agent_chats.id) AS channel'
   function saveChat(chat: Chat) {
@@ -101,7 +101,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         chat.mode, chat.updated)
   }
   return {
-    add, tasks,
+    add, tasks, selfCwd,
     createChannel(chat: Chat, name: string) {
       withTransaction(db, () => {
         saveChat(chat)
@@ -119,21 +119,32 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     },
     projects(): Project[] {
       return db.prepare('SELECT id,cwd,name,bindings FROM agent_projects WHERE hidden=0 ORDER BY rowid').all()
-        .map(row => ({ ...row, bindings: JSON.parse(String(row.bindings)) }) as Project)
+        .map(row => ({ ...row, self: row.cwd === selfCwd, name: row.cwd === selfCwd ? 'flowx' : row.name,
+          bindings: JSON.parse(String(row.bindings)) }) as Project)
     },
     chats(archived = false, canResume?: (chat: Chat) => boolean) {
-      return db.prepare(`SELECT id,project,provider,title,model,effort,mode,updated,owner,session,${completed},${channel} FROM agent_chats
-        WHERE archived=? AND project IN (SELECT id FROM agent_projects WHERE hidden=0) ORDER BY updated DESC`).all(Number(archived))
+      return db.prepare(`SELECT id,project,provider,title,model,effort,mode,updated,owner,session,${completed} FROM agent_chats
+        WHERE archived=? AND id NOT IN (SELECT chat FROM agent_channels)
+          AND project IN (SELECT id FROM agent_projects WHERE hidden=0) ORDER BY updated DESC`).all(Number(archived))
         .map(row => {
           const { owner, session, completed, ...summary } = row
-          return { ...summary, channel: row.channel || undefined, id: String(row.id), resumable: !!canResume?.(row as unknown as Chat) }
+          return { ...summary, id: String(row.id), resumable: !!canResume?.(row as unknown as Chat) }
         })
     },
+    channels() {
+      // Channel history belongs to the binding even after the project is hidden.
+      return db.prepare(`SELECT c.id,c.project,p.name AS projectName,c.provider,c.title,c.model,c.effort,c.mode,c.updated,
+          a.name AS channel FROM agent_channels a JOIN agent_chats c ON c.id=a.chat
+          JOIN agent_projects p ON p.id=c.project ORDER BY c.updated DESC, c.rowid DESC`).all()
+        .map(row => ({ ...row, id: String(row.id) }))
+    },
     restore(id: string) {
-      return db.prepare('UPDATE agent_chats SET archived=0,updated=? WHERE id=? AND archived=1').run(Date.now(), id).changes
+      return db.prepare(`UPDATE agent_chats SET archived=0,updated=? WHERE id=? AND archived=1
+        AND id NOT IN (SELECT chat FROM agent_channels)`).run(Date.now(), id).changes
     },
     chat(id: string, includeArchived = false) {
-      return db.prepare(`SELECT *,${completed},${channel} FROM agent_chats WHERE id=? AND (archived=0 OR ?)`).get(id, Number(includeArchived)) as unknown as Chat | undefined
+      return db.prepare(`SELECT *,${completed},${channel} FROM agent_chats
+        WHERE id=? AND (archived=0 OR ? OR id IN (SELECT chat FROM agent_channels))`).get(id, Number(includeArchived)) as unknown as Chat | undefined
     },
     edit(id: string, title: string, archive: boolean) {
       db.prepare('UPDATE agent_chats SET title=?, archived=? WHERE id=?').run(title, Number(archive), id)

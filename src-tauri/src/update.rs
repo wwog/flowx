@@ -225,7 +225,11 @@ fn change<T>(app: &AppHandle, apply: impl FnOnce(&mut Session) -> T) -> T {
     }
     session.view.revision += 1;
     drop(session);
-    for window in app.webview_windows().values() {
+    for window in app
+        .webview_windows()
+        .values()
+        .filter(|w| crate::valid_id(w.label(), false))
+    {
         let _ = window.eval("window.dispatchEvent(new Event('flowx-update'))");
     }
     result
@@ -445,7 +449,7 @@ fn install(app: &AppHandle, job: Installation) {
         Err(e) => {
             eprintln!("Update installation failed: {e}");
             change(&app, |s| s.view.phase = Phase::InstallFailed);
-            if app.webview_windows().is_empty() {
+            if crate::workbench_count(&app) == 0 {
                 app.exit(1);
             }
         }

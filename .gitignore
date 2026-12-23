@@ -12,7 +12,6 @@ node_modules/
 /plugins/flowx-apps/oauth-clients.json
 
 /dist/cli/
-/plugins/flowx-app-tapd/native/
 /src-tauri/target/
 /src-tauri/gen/
 .pnpm-store/

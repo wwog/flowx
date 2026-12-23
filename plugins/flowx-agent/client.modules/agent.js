@@ -7,7 +7,7 @@ import { Messages } from './messages.js'
 import { Request } from './request.js'
 import { Composer } from './composer.js'
 
-const empty = { projects: [], providers: [], chats: [], sources: [] }
+const empty = { projects: [], providers: [], chats: [], channels: [], sources: [] }
 
 function merge(history, change) {
   if (!change || history?.id !== change.turn.chat || !history.turns.some(t => t.id === change.turn.id)) return history
@@ -15,7 +15,7 @@ function merge(history, change) {
     turns: history.turns.map(t => t.id === change.turn.id ? { ...t, ...change.turn } : t) }
 }
 
-export function Agent({ sidebar, shell, state, css }) {
+export function Agent({ sidebar, shell, state, css, FilePicker }) {
   const [data, setData] = useState(empty)
   const [selection, setSelection] = useState(state.selection || {})
   const [models, setModels] = useState([])
@@ -29,7 +29,9 @@ export function Agent({ sidebar, shell, state, css }) {
   const [, edit] = useState(0)
   const input = useRef(null)
   const version = useRef(0)
-  const chat = data.chats.find(c => c.id === selection.chat)
+  const chat = data.chats.find(c => c.id === selection.chat) ?? data.channels.find(c => c.id === selection.chat)
+  const disconnected = chat?.connected === false
+  const channelId = chat?.channel && chat.id
   const project = data.projects.find(p => p.id === (chat?.project || selection.project)) ?? data.projects[0]
   const provider = chat ? data.providers.find(p => p.id === chat.provider) :
     data.providers.find(p => p.id === selection.provider) ?? data.providers[0]
@@ -116,13 +118,14 @@ export function Agent({ sidebar, shell, state, css }) {
     let live = true
     setModels([])
     setModelError('')
-    if (provider && !queue) api('/models/' + provider.id).then(result => {
+    const query = channelId ? '?channel=' + encodeURIComponent(channelId) : ''
+    if (provider && !queue && !disconnected) api('/models/' + provider.id + query).then(result => {
       if (!live) return
       setModels(result)
       if (!result.length) setModelError('没有可用模型')
     }).catch(e => { if (live) setModelError(e.message) })
     return () => { live = false }
-  }, [provider?.id, retry, queue])
+  }, [provider?.id, retry, queue, disconnected, channelId])
 
   async function submit(payload) {
     const initial = state.selection
@@ -147,7 +150,8 @@ export function Agent({ sidebar, shell, state, css }) {
     queue ? h(Queue, { data, shell, open: t => select(t.project, { id: t.chat, turn: t.turn }) }) :
     h('header', { className: 'ag-head fx-titlebar' },
       chat && h('span', null, chat.title),
-      chat && button(project.name, settings, [icon('folder', 15), project.name]),
+      chat?.channel ? h('small', { title: chat.projectName }, chat.space || chat.projectName)
+        : chat && button(project.name, settings, [icon('folder', 15), project.name]),
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…'),
       chat && button('新建聊天', newChat, icon('new'))),
@@ -157,21 +161,26 @@ export function Agent({ sidebar, shell, state, css }) {
         input.current?.focus()
       } : undefined }) :
       h('div', { className: 'ag-empty' }, icon('agent', 51),
-        project ? h('h1', null, '你想让我们在 ',
+        project ? h('h1', null, project.self ? '想怎样改进 ' : '想在 ',
           h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },
             data.projects.map(p => button(p.name, () => select(p.id), undefined, { key: p.id })),
-            button('添加项目', () => open({ type: 'add' }))), ' 中构建什么？')
-        : data !== empty && button('添加项目', newChat, undefined, { className: 'ag-primary' })),
+            button('添加项目', () => open({ type: 'add' }))), project.self ? '？' : ' 中做什么？')
+        : data !== empty && button('添加项目', newChat, undefined, { className: 'ag-primary' }),
+        project && h('p', null, project.self
+          ? '可以创建工作流、用 /创建插件 开发新插件，或排查并修复 flowx 自身的问题。'
+          : '可以了解项目代码、实现新功能、修复问题或运行测试。')),
     (error || modelError) && h('div', { className: 'ag-error', role: 'alert' }, error || modelError,
       !error && shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps')),
       error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', () => setRetry(retry + 1))),
-    data !== empty && !provider && h('div', { className: 'ag-error' }, '未找到可用的 Agent，请启用对应插件并重启 host。'),
+    data !== empty && !provider && !disconnected && h('div', { className: 'ag-error' }, '未找到可用的 Agent，请启用对应插件并重启 host。'),
     pending && h(Request, { key: pending.id, request: pending, chat: chat.id, fail }),
-    !queue && chat?.connected === false && h('div', { className: 'ag-error' }, '此会话已断开，仅可查看历史。'),
-    !queue && project && chat?.connected !== false && h(Composer, { key, project, projects: data.projects,
-      commands: chat?.channel ? [] : data.commands, settings, select, open, draft, change, provider, models,
+    !queue && disconnected && h('div', { className: 'ag-hint ag-channel ag-disconnected' }, icon('chat', 15),
+      h('span', null, chat.channel + '已断开，仅可查看历史。'),
+      shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),
+    !queue && project && !disconnected && h(Composer, { key, project, projects: data.projects, FilePicker,
+      commands: project.self && !chat?.channel ? data.commands : [], settings, select, open, draft, change, provider, models,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null }); select(project.id, null, id) },
       busy: busy || chat?.running || (chat && history?.id !== chat.id), running, submit, stop, fail, chat, input }),
-    dialog && h(Dialog, { dialog, close: () => open(null), data, update: refresh, select, shell,
+    dialog && h(Dialog, { dialog, close: () => open(null), data, update: refresh, select, shell, FilePicker,
       insert: text => change({ text: (draft.text ? draft.text + '\n' : '') + text }) }))
 }

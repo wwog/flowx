@@ -19,18 +19,18 @@ export function apply(ctx) {
     const node = document.createElement('div')
     node.style.width = '100%'
     const root = createRoot(node)
-    root.render(h(AgentSettings, { shell: ctx.shell, css }))
+    root.render(h(AgentSettings, { shell: ctx.shell, css, FilePicker: ctx.get('filePicker') }))
     return { node, dispose: () => root.unmount() }
   })
   ctx.shell.registerPage({
-    id: 'agent', label: 'Agent', order: 3, sidebar: true,
+    id: 'agent', label: 'Agent', order: -1, sidebar: true,
     iconPath: 'M8 9l3 3-3 3m5 0h3M8 3h8a5 5 0 0 1 5 5v7a5 5 0 0 1-5 5H8l-5 2V8a5 5 0 0 1 5-5Z',
   }, ({ sidebar, target }) => {
     if (target?.project) state.selection = { project: target.project, chat: target.chat, turn: target.turn, section: 'project' }
     const node = document.createElement('div')
     node.className = 'fx-agent'
     const root = createRoot(node)
-    root.render(h(Agent, { sidebar, shell: ctx.shell, state, css }))
+    root.render(h(Agent, { sidebar, shell: ctx.shell, state, css, FilePicker: ctx.get('filePicker') }))
     return { node, dispose: () => root.unmount() }
   })
 }

@@ -6,7 +6,7 @@ import { agentStore, directory, type Chat, type Turn } from './store.ts'
 import { commands, expandCommand, runtimeTools } from './context.ts'
 import { managementTools } from './management.ts'
 import { withRuntimeMcp } from './mcp.ts'
-import type { AgentChannel, AgentProvider, AgentsService, Answer, Approval, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
+import type { AgentChannel, AgentProvider, AgentsService, Answer, Approval, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
 import { checkBinding, issueKey, type TaskOrigin, type Task } from './tasks.ts'
 import { prepare, review } from './worktree.ts'
 export type * from './provider.ts'
@@ -52,7 +52,7 @@ export function apply(ctx: Context, raw: unknown) {
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
   const streams = new Set<SseStream>()
   const active = new Map<string, Active>()
-  const channels = new Map<string, AgentChannel>()
+  const channels = new Map<string, AgentChannel & { binding: ChannelBinding }>()
   // Providers can start a fresh process per turn. Keep grants local to this live chat.
   const grants = new Map<string, { provider: string; project: string; keys: Set<string> }>()
   const verifying = new Map<string, symbol>()
@@ -147,6 +147,8 @@ export function apply(ctx: Context, raw: unknown) {
       if (!entry.channel || channels.has(id)) invalid('无法关联此对话')
       project(entry.project)
       channels.set(id, {
+        binding: { name: entry.channel, chat: id, project: entry.project, space: channel.space,
+          spaceOwner: channel.spaceOwner, signal },
         sendBlocked: () => channel.sendBlocked?.(),
         send: (text, turn) => channel.send(text, AbortSignal.any([signal, turn])),
       })
@@ -308,6 +310,10 @@ export function apply(ctx: Context, raw: unknown) {
       workflowTitle: task.workflowTitle, attempt: task.attempt, issue: task.issue, undoOf: task.turn, worktree: true })
     return { chat: turn.chat, turn: turn.id, project: task.project }
   })
+  function activity(id: string) {
+    const job = active.get(id)
+    return { running: !!job, queued: job?.turn.status === 'queued', waiting: !!job?.pending.size }
+  }
   ctx.server.route('GET', '/api/agent', () => ({
     tasks: store.tasks.queue().map(summary),
     settings: store.tasks.settings(),
@@ -315,11 +321,11 @@ export function apply(ctx: Context, raw: unknown) {
     providers: Array.from(providers.values(), ({ provider: { id, name, modes } }) => ({ id, name, modes })),
     sources: projectSources(ctx),
     projects: store.projects(),
-    chats: store.chats(false, canResume).map(row => {
-      const job = active.get(String(row.id))
+    chats: store.chats(false, canResume).map(row => ({ ...row, ...activity(row.id) })),
+    channels: store.channels().map(row => {
       const channel = channels.get(row.id)
-      return { ...row, connected: row.channel ? !!channel : undefined, sendBlocked: channel?.sendBlocked?.(),
-        running: !!job, queued: job?.turn.status === 'queued', waiting: !!job?.pending.size }
+      return { ...row, ...activity(row.id), connected: !!channel, space: channel?.binding.space,
+        sendBlocked: channel?.sendBlocked?.(), resumable: false }
     }),
   }))
   ctx.server.route('GET', '/api/agent/events', req => {
@@ -330,8 +336,11 @@ export function apply(ctx: Context, raw: unknown) {
   })
   ctx.server.route('GET', '/api/agent/models/:provider', async req => {
     const entry = provider(req.params.provider)
+    const id = req.query.get('channel')
+    const binding = id && channels.get(id)?.binding
+    if (id !== null && (!binding || chat(id).provider !== entry.provider.id)) invalid('请选择已连接的通讯会话')
     try {
-      return await entry.provider.models()
+      return await entry.provider.models(binding || undefined)
     } catch (e) {
       throw new HttpError(503, 'AGENT_UNAVAILABLE', e instanceof Error ? e.message : '连接失败')
     }
@@ -400,7 +409,7 @@ export function apply(ctx: Context, raw: unknown) {
     const data = body(req)
     const entry = chat(req.params.id)
     idle(entry.id)
-    if (channels.has(entry.id)) invalid('请先在 Apps 断开此会话')
+    if (entry.channel) invalid('通讯会话由对应应用管理，不能改名或归档')
     store.edit(entry.id, data.archive ? entry.title : string(data.title, 100), data.archive === true)
     if (data.archive === true) grants.delete(entry.id)
     send('refresh')
@@ -435,6 +444,7 @@ export function apply(ctx: Context, raw: unknown) {
   function run(entry: Chat, input: Prompt, agent: AgentProvider, bindings: string, origin?: TaskOrigin, action?: ChannelAction) {
     const done = Promise.withResolvers<void>()
     const channel = channels.get(entry.id)
+    const ordinaryProject = !origin && !channel && input.cwd !== store.selfCwd
     const message = action && 'message' in action ? action.message : undefined
     const direct = action && 'direct' in action
     const blocked = channel?.sendBlocked?.()
@@ -527,7 +537,7 @@ export function apply(ctx: Context, raw: unknown) {
     }
     const invoke = async (prompt: Prompt) => {
       controller.signal.throwIfAborted()
-      if (!agent.supportsMcp) return agent.run(prompt, sink)
+      if (!agent.supportsMcp || ordinaryProject) return agent.run(prompt, sink)
       const tools = [
         ...runtimeTools(ctx, () => turn.status === 'running' && !controller.signal.aborted),
         ...(!origin && !channel ? managementTools(ctx, input, sink) : []),
@@ -538,7 +548,7 @@ export function apply(ctx: Context, raw: unknown) {
     async function execute() {
       controller.signal.throwIfAborted()
       if (origin?.issue) checkBinding(project(entry.project), origin.issue)
-      let text = channel ? input.text : expandCommand(input.text, dataDir)
+      let text = channel || ordinaryProject ? input.text : expandCommand(input.text, dataDir)
       if (message?.loadImages) {
         try {
           const images = await message.loadImages(controller.signal)
@@ -556,7 +566,7 @@ export function apply(ctx: Context, raw: unknown) {
           throw new Error(hint)
         }
       }
-      const prompt = { ...input, text: bindings + text }
+      const prompt = { ...input, text: bindings + text, channel: channel?.binding }
       if (deliver) {
         if (direct) {
           try {

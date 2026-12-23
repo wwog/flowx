@@ -102,7 +102,7 @@ export const Messages = memo(function Messages({ turns, pending, shell, tasks, t
     if (following && el.scrollHeight - el.clientHeight - el.scrollTop > 1) el.scrollTop = el.scrollHeight
   }, [turns, following, pending])
   return h('div', { className: 'ag-thread' },
-    h('div', { className: 'ag-messages', ref: list, onScroll: e => {
+    h('div', { className: 'ag-messages fx-scroll', ref: list, onScroll: e => {
       const el = e.currentTarget
       follow(el.scrollHeight - el.scrollTop - el.clientHeight < 40)
     } }, h('div', null, turns.map(t => h(Message, { key: t.id, turn: t, pending, shell, connected, restoreText,

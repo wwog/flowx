@@ -28,14 +28,14 @@ import {
   toggleTriggers,
 } from '../actions/workflows.js'
 import { edgePortAnchor, updateSelectionClasses } from '../canvas/edges.js'
-import { fitView, revealSelectedNode, worldEl, zoomBy } from '../canvas/viewport.js'
+import { fitView, revealSelectedNode, worldEl } from '../canvas/viewport.js'
 import { selectedEdge, selectedNode } from '../model/graph.js'
 import { editNode, scheduleAutosave } from '../actions/autosave.js'
 import { replaceRunPanel } from '../views/editor.js'
 import { showRunPicker } from '../views/history/run-picker.js'
 import { renderSidebarOnly } from '../views/inspector.js'
 import { closeWorkflowMenu } from '../views/workflow-tree.js'
-import { closeRunMenu } from '../views/world.js'
+import { closeToolbarMenu } from '../views/world.js'
 
 export async function onClick(app, event) {
   const { state } = app
@@ -91,7 +91,7 @@ export async function onClick(app, event) {
   } else if (action === 'run') {
     void runWorkflow(app)
   } else if (action === 'run-node') {
-    closeRunMenu(app)
+    closeToolbarMenu(app)
     const { node, mode, reuseRunId } = actionEl.dataset
     if (node === state.selectedNodeId) void runWorkflow(app, { nodeId: node, mode, reuseRunId })
   } else if (action === 'save-draft-copy') {
@@ -154,10 +154,6 @@ export async function onClick(app, event) {
     if (!id) return
     state.helpNodeId = state.helpNodeId === id ? null : id
     renderSidebarOnly(app)
-  } else if (action === 'zoom-in') {
-    zoomBy(app, 1.18)
-  } else if (action === 'zoom-out') {
-    zoomBy(app, 1 / 1.18)
   } else if (action === 'fit') {
     fitView(app)
   } else if (action === 'toggle-runpanel') {

@@ -8,6 +8,7 @@ const advanced = value => ['max', 'ultra', 'persistent'].includes(value)
 
 function EffortSlider({ steps, effort, change }) {
   const [drag, setDrag] = useState(null)
+  const pointer = useRef(null)
   const last = steps.length - 1
   const index = Math.max(0, steps.indexOf(effort))
   const position = drag ?? index
@@ -20,29 +21,48 @@ function EffortSlider({ steps, effort, change }) {
       ArrowRight: index + 1, ArrowUp: index + 1, PageDown: index - 1, PageUp: index + 1 }
     if (!Object.hasOwn(keys, e.key)) return
     e.preventDefault()
-    setDrag(null)
+    settle()
     select(keys[e.key])
   }
-  const settle = () => setDrag(null)
+  function move(e) {
+    const grip = pointer.current
+    if (!grip || grip.id !== e.pointerId) return
+    const value = Math.max(0, Math.min(last, (e.clientX - grip.start) * last / grip.width))
+    setDrag(value)
+    select(value)
+  }
+  function settle(e) {
+    if (e?.pointerId != null && pointer.current?.id !== e.pointerId) return
+    pointer.current = null
+    setDrag(null)
+  }
   return h('div', { className: 'ag-effort' + (drag === null ? '' : ' dragging'), style: { '--level': position / last } },
     h('div', { 'aria-hidden': true }, steps.map((v, i) => h('i', { key: v, className: i < position ? 'lit' : '' }))),
     h('input', { type: 'range', min: 0, max: last, step: 'any', value: position,
       'aria-label': '推理强度', 'aria-valuetext': label(steps[index]), onKeyDown: keydown,
       onPointerDown: e => {
-        if (e.button !== 0) return
-        e.currentTarget.setPointerCapture?.(e.pointerId)
-        setDrag(index)
+        if (e.button !== 0 || pointer.current) return
+        const input = e.currentTarget
+        const { left, width, height } = input.getBoundingClientRect()
+        // The thumb is square. Keep the point grabbed on it under the pointer.
+        const travel = width - height
+        if (travel <= 0) return
+        e.preventDefault()
+        input.focus({ preventScroll: true })
+        input.setPointerCapture(e.pointerId)
+        const start = left + height / 2
+        const offset = e.clientX - (start + travel * index / last)
+        pointer.current = { id: e.pointerId, width: travel,
+          start: start + (Math.abs(offset) <= height / 2 ? offset : 0) }
+        move(e)
       },
-      onChange: e => {
-        const value = e.currentTarget.valueAsNumber
-        if (drag !== null) setDrag(value)
-        select(value)
-      },
+      onPointerMove: move,
+      onChange: e => { if (!pointer.current) select(e.currentTarget.valueAsNumber) },
       onPointerUp: settle, onPointerCancel: settle, onLostPointerCapture: settle, onBlur: settle,
     }))
 }
 
-function ModelPanel({ models, model, effort, change }) {
+function ModelPanel({ models, model, effort, change, automatic }) {
   const [list, show] = useState(false)
   // Keep the same scale while dragging from an extended effort back to a standard one.
   const [expanded, expand] = useState(advanced(effort))
@@ -64,7 +84,10 @@ function ModelPanel({ models, model, effort, change }) {
   return h('div', { className: 'ag-tuning' },
     h('div', { className: 'ag-tuning-head' },
       h('strong', { 'aria-live': 'polite' }, label(effort) || '模型'),
-      button('恢复默认设置', () => choose(models.find(m => m.default) || models[0]), icon('reset', 15))),
+      button('恢复默认设置', () => {
+        if (automatic) { change({ model: null, effort: null }); expand(false) }
+        else choose(models.find(m => m.default) || models[0])
+      }, icon('reset', 15))),
     button('选择模型', () => show(true), [h('span', null, name(model)), icon('right', 10)], { className: 'ag-model-name' }),
     steps.length > 1 && h(EffortSlider, { steps, effort, change }))
 }

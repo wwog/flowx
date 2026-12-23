@@ -68,14 +68,27 @@ async function gitSnapshot(repo: Repository, root: string, signal: AbortSignal, 
   } catch {
     throw new HttpError(502, 'MARKET_FETCH_FAILED', '无法下载市场仓库，请检查 Git、网络、仓库地址和分支')
   }
+  let nextDirectory = 0
   async function pluginDirectory(dir: string) {
     const path = posix.join(repo.dir, dir)
-    try {
-      await git(['checkout', '--quiet', 'HEAD', '--', path])
-    } catch {
-      throw new HttpError(400, 'MARKET_DOWNLOAD_FAILED', '无法下载插件目录：' + path)
+    const entry = await git(['ls-tree', '-z', 'HEAD', '--', path])
+    if (!entry.toString().startsWith('040000 tree ')) {
+      throw new HttpError(400, 'INVALID_MARKET_PATH', '市场目录不存在或不是普通目录：' + path)
     }
-    return checkedPath(root, path)
+    // A path checkout lazy-fetches one blob at a time. read-tree -u fetches
+    // the whole subtree in one request, isolated from other items in a batch.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const folder = 'plugin-' + ++nextDirectory
+      try {
+        await git(['read-tree', '-u', '--prefix=' + folder + '/', 'HEAD:' + path])
+      } catch {
+        // Retry a failed lazy fetch once, without mixing in partial files.
+        if (signal.aborted) break
+        continue
+      }
+      return checkedPath(root, folder)
+    }
+    throw new HttpError(502, 'MARKET_DOWNLOAD_FAILED', '无法下载插件目录：' + path)
   }
   let index
   try {
@@ -98,7 +111,8 @@ async function gitSnapshot(repo: Repository, root: string, signal: AbortSignal, 
 
 export async function withRepository<T>(
   repo: Repository, configDir: string, signal: AbortSignal, revision: string | undefined,
-  work: (snapshot: Snapshot) => Promise<T>, allowOffline = true,
+  work: (snapshot: Snapshot) => Promise<T>,
+  options: { allowOffline?: boolean; preview?: boolean; changed?: (snapshot: Snapshot) => Promise<void> } = {},
 ): Promise<T> {
   const root = mkdtempSync(join(tmpdir(), 'flowx-market-'))
   const builtin = repo.id === defaultRepository.id
@@ -113,7 +127,7 @@ export async function withRepository<T>(
         snapshot = await gitSnapshot(repo, root, AbortSignal.any([signal, deadline]), fallback)
       } catch (error) {
         signal.throwIfAborted()
-        if (!allowOffline || !fallback || revision || !(error instanceof HttpError) || error.code !== 'MARKET_FETCH_FAILED') throw error
+        if (options.allowOffline === false || !fallback || revision || !(error instanceof HttpError) || error.code !== 'MARKET_FETCH_FAILED') throw error
         snapshot = fallback()
       }
     }
@@ -122,7 +136,13 @@ export async function withRepository<T>(
       throw new HttpError(502, 'MARKET_FETCH_FAILED', '无法读取完整的默认市场，请检查网络或稍后刷新')
     }
     if (revision && revision !== snapshot.revision) {
-      throw new HttpError(409, 'MARKET_CHANGED', '仓库已更新，请刷新市场后重新选择插件')
+      await options.changed?.(snapshot)
+      signal.throwIfAborted()
+      // A preview can follow the branch. Never switch between local and
+      // remote files, or substitute a different revision after approval.
+      if (!options.preview || revision.startsWith('local-') !== (snapshot.source === 'local')) {
+        throw new HttpError(409, 'MARKET_CHANGED', '仓库已更新，请重新核对插件')
+      }
     }
     return await work(snapshot)
   } finally {
@@ -136,24 +156,28 @@ export function catalog(repo: Repository, configDir: string, signal: AbortSignal
   return withRepository(repo, configDir, signal, undefined, async snapshot => {
     // Only Git revisions cover both the index and its thumbnail files.
     if (previous?.source === 'git' && previous.revision === snapshot.revision) return previous
-    let budget = 4 * 1024 * 1024
-    for (const plugin of snapshot.plugins) {
-      if (!plugin.image || plugin.image.startsWith('https://')) continue
-      const path = plugin.image
-      const type = imageTypes.get(extname(path).toLowerCase())
-      delete plugin.image
-      if (!type || !budget) continue
-      try {
-        const bytes = await snapshot.readImage(path)
-        if (bytes.length <= budget) {
-          plugin.image = 'data:' + type + ';base64,' + bytes.toString('base64')
-          budget -= bytes.length
-        }
-      } catch {
-        // An unavailable thumbnail should not hide a usable plugin.
-        signal.throwIfAborted()
+    return snapshotCatalog(repo, snapshot, signal)
+  }, { allowOffline: !previous || previous.source === 'local' })
+}
+
+export async function snapshotCatalog(repo: Repository, snapshot: Snapshot, signal: AbortSignal): Promise<Catalog> {
+  let budget = 4 * 1024 * 1024
+  for (const plugin of snapshot.plugins) {
+    if (!plugin.image || plugin.image.startsWith('https://')) continue
+    const path = plugin.image
+    const type = imageTypes.get(extname(path).toLowerCase())
+    delete plugin.image
+    if (!type || !budget) continue
+    try {
+      const bytes = await snapshot.readImage(path)
+      if (bytes.length <= budget) {
+        plugin.image = 'data:' + type + ';base64,' + bytes.toString('base64')
+        budget -= bytes.length
       }
+    } catch {
+      // An unavailable thumbnail should not hide a usable plugin.
+      signal.throwIfAborted()
     }
-    return { repository: repo, revision: snapshot.revision, source: snapshot.source, plugins: snapshot.plugins }
-  }, !previous || previous.source === 'local')
+  }
+  return { repository: repo, revision: snapshot.revision, source: snapshot.source, plugins: snapshot.plugins }
 }

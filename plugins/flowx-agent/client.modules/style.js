@@ -48,6 +48,7 @@ export const css = `
 .ag-empty { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:26px; padding:0 18px 27px }
 .ag-empty > svg { color:light-dark(#c5c5c6, #656872) }
 .ag-empty h1 { margin:0; font-size:28px; font-weight:400; line-height:1.36; text-align:center; text-wrap:balance }
+.ag-empty p { margin:-12px 0 0; color:var(--fx-muted); text-align:center; text-wrap:balance; line-height:1.7 }
 .ag-title { display:inline-block; vertical-align:baseline }
 .ag-title > button { display:inline-block; padding:0; line-height:1.1; max-width:35vw; border-radius:0; border-bottom:1px dotted var(--fx-faint); vertical-align:bottom }
 .ag-compose { width:var(--ag-width); margin:0 auto 15px; flex:none; position:relative; filter:drop-shadow(0px 1px 20px #00000007) }
@@ -117,6 +118,7 @@ export const css = `
 .ag-hint { display:flex; align-items:center; padding:0 5px 7px; gap:4px }
 .ag-hint button { padding:1px }
 .ag-channel button { margin-left:auto; color:var(--fx-blue); flex:none; padding:3px 6px }
+.ag-disconnected { width:var(--ag-width); margin:0 auto 15px; padding:12px 0 0; border-top:1px solid var(--ag-line) }
 .ag-images { gap:5px; overflow:auto }
 .ag-images img { height:54px; width:54px; object-fit:cover; border-radius:9px }
 .ag-thread { min-height:0; flex:1; position:relative; --ag-subtle:color-mix(in srgb,var(--ag-ink) 44%,var(--fx-bg)) }
@@ -245,6 +247,7 @@ export const css = `
 }
 @media(max-height:500px){
   .ag-empty { gap:6px; padding:0 }
+  .ag-empty p { margin:0; font-size:12px }
   .ag-empty > svg { display:none }
   .ag-box textarea { max-height:14vh }
 }

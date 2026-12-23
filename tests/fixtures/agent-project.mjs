@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+
+const file = process.argv[1] + '.json'
+const home = process.env.CODEX_HOME
+const isolated = process.argv.includes('cli_auth_credentials_store="ephemeral"')
+if (isolated) {
+  assert.equal(process.cwd(), home)
+  assert.ok(process.argv.includes('sqlite_home=' + JSON.stringify(home)))
+  assert.ok(process.argv.includes('memories'))
+  for (const option of ['generate_memories=true', 'use_memories=true', 'disable_on_external_context=false']) {
+    assert.ok(process.argv.includes('memories.' + option))
+  }
+  assert.equal(process.env.OPENAI_API_KEY, undefined)
+  assert.equal(process.env.CODEX_SQLITE_HOME, undefined)
+}
+const model = (model, isDefault = false, hidden = false) => ({
+  model, isDefault, hidden, defaultReasoningEffort: 'low',
+  supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort })),
+})
+let config, current, loggedIn, waiting
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params: p, result } = JSON.parse(line)
+  const state = existsSync(file) ? JSON.parse(readFileSync(file)) : { threads: [], archives: [] }
+  const save = () => writeFileSync(file, JSON.stringify(state))
+  const send = data => console.log(JSON.stringify(data))
+  const reply = result => send({ id, result })
+  const fail = message => send({ id, error: { message } })
+  const thread = state.threads.find(t => t.id === p?.threadId)
+  if (method?.startsWith('project/') || method?.startsWith('thread/') || method === 'turn/start') {
+    assert.ok(isolated && loggedIn)
+  }
+  if (id === 'refresh') {
+    assert.equal(result.accessToken, 'fixture-secret-refreshed')
+    assert.equal(result.chatgptAccountId, 'workspace')
+    state.refreshed = true
+    save()
+    send({ id: waiting, result: { account: { type: 'chatgpt' } } })
+    continue
+  }
+  switch (method) {
+    case 'initialize': reply({ codexHome: state.wrongHome ? '/other' : home }); break
+    case 'initialized': break
+    case 'config/read':
+      assert.ok(isolated)
+      reply({ config: { cli_auth_credentials_store: state.fileAuth ? 'file' : 'ephemeral',
+        sqlite_home: home, features: { memories: !state.noMemory },
+        memories: { use_memories: true, generate_memories: true, disable_on_external_context: false } } })
+      break
+    case 'getAuthStatus':
+      assert.ok(!isolated && p.includeToken)
+      reply(state.loggedOut ? {} : { authMethod: state.apiKey ? 'apikey' : 'chatgpt',
+        authToken: p.refreshToken ? 'fixture-secret-refreshed' : 'fixture-secret' })
+      break
+    case 'accountSession/list':
+      assert.equal(isolated, false)
+      reply({ sessions: [{ isActive: false, selectedWorkspaceAccountId: 'wrong' },
+        { isActive: true, selectedWorkspaceAccountId: 'workspace' }] })
+      break
+    case 'account/login/start':
+      assert.ok(isolated)
+      assert.deepEqual(p, state.apiKey ? { type: 'apiKey', apiKey: 'fixture-secret' }
+        : { type: 'chatgptAuthTokens', accessToken: 'fixture-secret', chatgptAccountId: 'workspace' })
+      if (state.loginError) { fail(JSON.stringify(p)); break }
+      loggedIn = true
+      state.home = home
+      save()
+      reply({ type: p.type })
+      break
+    case 'account/read':
+      if (isolated) assert.ok(loggedIn)
+      if (isolated && state.refresh && !state.refreshed) {
+        waiting = id
+        send({ id: 'refresh', method: 'account/chatgptAuthTokens/refresh',
+          params: { reason: 'unauthorized', previousAccountId: state.refresh } })
+      } else reply({ account: { type: 'chatgpt' } })
+      break
+    case 'model/list':
+      reply(p.cursor
+        ? { data: [model('gpt-6.10-mini'), model('gpt-6.10-astra'), model('gpt-7', false, true)] }
+        : { data: [model('gpt-6.9', true)], nextCursor: 'page2' })
+      break
+    case 'project/create':
+      assert.equal(p.name, 'wechat_claw')
+      assert.equal(p.idempotencyKey, p.metadata.flowx)
+      assert.equal(state.project, undefined)
+      state.project = { ...p, id: 'native-project' }
+      save()
+      reply({ project: state.project })
+      break
+    case 'project/read':
+      assert.equal(p.projectId, state.project.id)
+      reply({ project: state.project })
+      break
+    case 'thread/list':
+      assert.equal(p.projectId, state.project.id)
+      assert.equal(p.archived, false)
+      assert.equal(p.cwd, state.project.roots[0].path)
+      assert.ok(p.includedThreadIds.length && p.includedThreadIds.length <= 100)
+      // Include an unexpected thread to ensure a remote response cannot claim ownership.
+      reply({ data: [...state.threads.filter(t => !t.archived && p.includedThreadIds.includes(t.id)),
+        { ...state.threads[0], id: 'foreign' }] })
+      break
+    case 'thread/turns/list':
+      assert.equal(p.limit, 1)
+      assert.equal(p.itemsView, 'notLoaded')
+      reply({ data: thread.turns.slice(-1) })
+      break
+    case 'thread/start':
+    case 'thread/resume': {
+      assert.equal(p.cwd, state.project.roots[0].path)
+      assert.equal(p.sandbox, 'read-only')
+      assert.equal(p.approvalPolicy, 'on-request')
+      assert.equal(p.config['features.memories'], true)
+      assert.equal(current, undefined)
+      config = p
+      if (method === 'thread/start') {
+        assert.equal(p.ephemeral, false)
+        assert.equal(p.projectId, state.project.id)
+        current = 'thread-' + state.threads.length
+        state.threads.push({ id: current, ephemeral: false, projectId: p.projectId, cwd: p.cwd,
+          status: { type: 'idle' }, turns: [], history: [] })
+        save()
+      } else {
+        assert.equal(p.excludeTurns, true)
+        assert.equal(thread.memory, 'enabled')
+        assert.ok(!thread.archived)
+        current = thread.id
+      }
+      const result = state.threads.find(t => t.id === current)
+      reply({ thread: state.mismatch ? { ...result, projectId: 'other' } : result,
+        model: p.model, cwd: p.cwd, sandbox: { type: 'readOnly' }, approvalPolicy: p.approvalPolicy })
+      break
+    }
+    case 'thread/memoryMode/set':
+      assert.equal(p.mode, 'enabled')
+      thread.memory = p.mode
+      save()
+      reply({})
+      break
+    case 'thread/inject_items':
+      assert.equal(thread.turns.length, 0)
+      thread.history = p.items.map(i => i.content[0].text)
+      save()
+      reply({})
+      break
+    case 'turn/start': {
+      assert.equal(current, thread.id)
+      assert.equal(p.model, config.model)
+      assert.equal(thread.memory, 'enabled')
+      const text = p.input[0].text
+      const turnId = 'turn-' + thread.turns.length
+      const status = text === 'fail' ? 'failed' : 'completed'
+      const turn = { id: turnId, status, model: p.model, effort: p.effort, text }
+      thread.turns.push(turn)
+      save()
+      reply({ turn: { id: turnId } })
+      const params = { threadId: thread.id, turnId }
+      send({ method: 'item/completed', params: { ...params, item: {
+        type: 'agentMessage', id: 'a', text: 'answer ' + text,
+      } } })
+      send({ method: 'turn/completed', params: { ...params, turn } })
+      break
+    }
+    case 'thread/archive':
+      assert.notEqual(current, p.threadId)
+      assert.equal(thread.status.type, 'idle')
+      if (state.failArchive) { fail('archive unavailable'); break }
+      state.archives.push(thread.id)
+      thread.archived = true
+      save()
+      reply({})
+      break
+    case 'thread/unsubscribe':
+      assert.equal(current, thread.id)
+      current = undefined
+      reply({ status: 'unsubscribed' })
+      break
+    default: assert.fail(method)
+  }
+}

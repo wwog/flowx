@@ -93,7 +93,7 @@
 | DELETE | `/api/marketplace/repositories/:id` | 移除自定义仓库及其缓存，保留已安装插件。默认仓库不可移除 |
 | GET | `/api/marketplace/repositories/:id/plugins` | 从数据库返回 `{ repository, revision, source, plugins }`。仅在无缓存时等待正在进行的检测，仍无结果时返回 503。相对路径图片转为 data URL。高于本地安装副本版本的项带 `updateFrom`（本地版本） |
 | POST | `/api/marketplace/repositories/:id/refresh` | 异步刷新指定仓库，返回 `{ ok: true }`。同一仓库复用正在进行的检测 |
-| POST | `/api/marketplace/repositories/:id/preview` | 提交 `{ name, revision, updateFrom? }`，新装省略 `updateFrom`。返回与本地预览相同的字段 |
+| POST | `/api/marketplace/repositories/:id/preview` | 提交 `{ name, revision, updateFrom? }`，新装省略 `updateFrom`。返回本地预览字段及实际预览的 `revision`、`source` |
 | POST | `/api/marketplace/repositories/:id/update` | 提交 `{ name, revision, updateFrom, fingerprint }`。只接受版本更高的同名安装副本，返回格式同安装 |
 | POST | `/api/marketplace/repositories/:id/install` | 提交 `{ name, revision, fingerprint? }`。成功返回 `{ ok, plugin, installedDir, restartRequired, hotReloaded }`。仓库更新或同名冲突返回 409 |
 
@@ -101,9 +101,9 @@
 
 更新列表 `plugins` 按插件名排序，同名取最高版本，版本相等时按仓库配置顺序选取。每项包含 `name`、`title?`、`description`、`updateFrom`、`version`、`repository`、`revision`、`source`。跨市场更新按仓库分组预览，在一次审批中展示所有成功的预览及其来源，再按原仓库和 revision 分组提交更新。
 
-市场预览和更新也接受批量请求 `{ revision, items: [...] }`，每个元素包含单项参数中除 `revision` 外的字段，名称不可重复。返回 `{ results: [...] }`，按请求顺序逐项返回结果或 `{ name, error: { code, message } }`。仓库版本不一致时整批拒绝。页面从预览中取得指纹，用户批准后才提交安装或更新。直接调用安装接口可省略指纹，此时调用方自行确认来源。
+市场预览和更新也接受批量请求 `{ revision, items: [...] }`，每个元素包含单项参数中除 `revision` 外的字段，名称不可重复。批量预览返回 `{ revision, source, results }`，批量更新返回 `{ results }`，按请求顺序逐项返回结果或 `{ name, error: { code, message } }`。
 
-列表的 `source` 表示取用的内容。`git` 表示索引和插件均来自仓库，`local-index` 表示随附索引与远端插件，`local` 表示源码中的本地示例。安装时须原样传回列表的 `revision`，由主机根据索引确定插件目录。
+列表的 `source` 表示取用的内容。`git` 表示索引和插件均来自仓库，`local-index` 表示随附索引与远端插件，`local` 表示源码中的本地示例。预览传入列表的 `revision`。若仓库有新提交，主机用本次快照更新缓存并继续预览同名插件。用户批准后，安装和更新须提交**预览返回的** `revision` 和每个插件的 `fingerprint`。若仓库再次变化，主机同步缓存并返回 409 `MARKET_CHANGED`，整组须重新预览。直接调用安装接口可省略指纹，此时调用方自行确认来源。
 
 ## 市场插件的接口
 
@@ -124,11 +124,11 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目、会话、设置和任务（全部在途及最近 50 个未归档的已结束任务），后者返回可用模型。通讯会话已连接但暂不能发送时，`sendBlocked` 给出原因 |
+| GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目、项目对话 `chats`、通讯会话 `channels`、设置和任务（全部在途及最近 50 个未归档的已结束任务）。通讯会话带有 `projectName`、`connected` 和在线时可选的 `space`，暂不能发送时由 `sendBlocked` 给出原因。断开后只可查阅历史。模型接口可带 `?channel=<已连接的通讯会话 ID>` 获取该会话的默认模型和推理强度 |
 | GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新 |
 | GET | `/api/agent/sources/:app` | 已连接应用的候选项目 |
 | POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |
-| GET | `/api/agent/archive` | 已归档对话 |
+| GET | `/api/agent/archive` | 已归档项目对话。通讯会话不参与普通改名、归档和恢复 |
 | GET、POST | `/api/agent/settings` | 读取或保存完整设置。整数 `archiveDays` 为 0 到 3650，默认 3，0 关闭归档。整数 `concurrency` 为 1 到 8，默认 1 |
 | POST | `/api/agent/tasks/issue` | 传 `app`、`site`、`project`、`id` 和 TAPD 的 `kind`，列出对应事项的任务，含已归档会话。TAPD 的 `site` 可省略 |
 | POST | `/api/agent/tasks/:id/open`、`/api/agent/tasks/step` | 前者按轮次 ID 传空对象，后者传 `runId`、`callIndex`、`attempt`。必要时恢复原会话，返回 `project`、`chat`、`turn` |
@@ -143,7 +143,7 @@
 | POST | `/api/apps/:id/projects`、`/issues`、`/issue`（同一应用前缀） | 按 `site` 查询项目，传 `project` 和可选 `cursor` 分页读取事项，传 `project` 和 `id` 读取详情。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/catalog` | Jira、TAPD 本地目录。`mode` 可选 `local`、`sync` 或 `full`，需要 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/options` | 读取 Jira、TAPD 节点字段候选项，需要 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/scan` | macOS 托管主机的 TAPD 传 `{}`，TMM 传 `{ dev }`，微信（`weixin`）传 `{ project }` 获取二维码、过期时间和 ticket。传 `{ ticket }` 查询状态，0 等待扫码、1 等待手机确认、2 已连接、3 需提交 `{ ticket, pin }`（数字字符串）。附加 `cancel: true` 取消。需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/scan` | 启用桌面扫码插件的 TAPD 传 `{}`，TMM 传 `{ dev }`，微信（`weixin`）传 `{ project }` 获取二维码、过期时间和 ticket。传 `{ ticket }` 查询状态，0 等待扫码、1 等待手机确认、2 已连接、3 需提交 `{ ticket, pin }`（数字字符串）。附加 `cancel: true` 取消。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/tmm/profile` | 读取当前登录昵称、环境、TMM 数据根目录和本机会话数量，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/tmm/options` | 从已连接账号读取会话选项，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/bind` | 启用令牌方式后，JSON 提交 `token` 和插件声明的表单字段，验证后绑定，需 `X-Flowx-Apps: 1` |

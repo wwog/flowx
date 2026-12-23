@@ -190,6 +190,7 @@ export function resolvePluginConfig(
     case 'flowx-marketplace':
       return { dataDir: host.dataDir, configDir: host.configDir }
     case 'flowx-apps':
+    case 'flowx-agent-codex':
     case 'flowx-app-jira':
     case 'flowx-app-tapd':
     case 'flowx-app-weixin':

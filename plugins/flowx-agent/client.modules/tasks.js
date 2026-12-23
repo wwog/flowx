@@ -108,7 +108,7 @@ export function Queue({ data, shell, open }) {
     ['排队中', tasks.filter(t => t.status === 'queued')],
     ['最近结束', tasks.filter(t => !['queued', 'running'].includes(t.status))],
   ]
-  return h('section', { className: 'ag-queue' }, h('style', null, css),
+  return h('section', { className: 'ag-queue fx-scroll' }, h('style', null, css),
     h('div', null,
       h('header', null, h('h1', null, 'Agent 队列'),
         h(Dropdown, { label: '筛选项目', options: [['', '全部项目'], ...data.projects.map(p => [p.id, p.name])],

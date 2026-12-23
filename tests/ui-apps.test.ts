@@ -378,7 +378,7 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
   assert.deepEqual(actions, ['connect', 'probe', 'disconnect', 'connect'].map(a => '/api/apps/codex/' + a))
 })
 
-test('TAPD opens a WeCom QR by default, cancels on method switches and keeps the token form independent', async t => {
+test('TAPD cancels on method switches and closes the dialog after a confirmed WeCom scan', async t => {
   const { window } = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/#apps/connected' })
   const { document, Node } = window
   Object.assign(globalThis, { window, document, Node })
@@ -387,17 +387,19 @@ test('TAPD opens a WeCom QR by default, cancels on method switches and keeps the
     close(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new window.Event('close')) },
   })
   const scans: unknown[] = []
+  let scanStatus = 0
   let binding: unknown
   let aborted = false
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/apps') return Response.json([{
       id: 'tapd', name: 'TAPD', view: 'projects', category: '项目管理', icon: { path: '', color: '#888' },
       qr: true, scanner: '企业微信', token: { fields: [] }, status: binding ? 'connected' : 'disconnected',
-      method: binding ? 'token' : undefined,
+      method: scanStatus === 2 ? 'qr' : binding ? 'token' : undefined,
     }])
     const data = JSON.parse(String(init.body))
     if (url === '/api/apps/tapd/scan') {
       scans.push(data)
+      if (data.ticket && !data.cancel) return Response.json({ status: ++scanStatus })
       if (scans.length === 3) return new Promise<Response>((_, reject) => {
         init.signal?.addEventListener('abort', () => { aborted = true; reject(new Error()) })
       })
@@ -437,4 +439,17 @@ test('TAPD opens a WeCom QR by default, cancels on method switches and keeps the
   assert.deepEqual(binding, { token: 'my-token' })
   click('管理')
   assert.match(document.querySelector('dialog')!.textContent, /访问令牌/)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  click('重新绑定')
+  await flush()
+  t.mock.timers.tick(2000)
+  await flush()
+  assert.match(document.querySelector('dialog')!.textContent, /已扫码，请在手机上确认/)
+  t.mock.timers.tick(2000)
+  await flush()
+  assert.equal(document.querySelector('dialog')!.open, false)
+  assert.match(document.querySelector('.fx-apps-message')!.textContent, /TAPD 已连接/)
+  assert.deepEqual(scans.slice(3), [{}, { ticket: 'first' }, { ticket: 'first' }])
+  click('管理')
+  assert.match(document.querySelector('dialog')!.textContent, /连接方式 · 扫码/)
 })

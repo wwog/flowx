@@ -18,8 +18,6 @@ export function applyTransform(app, animate = false) {
     world.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`
     world.style.setProperty('--port-scale', String(clamp(1 / state.zoom, 1, 2)))
   }
-  const label = app.rootEl && app.rootEl.querySelector('[data-zoom-value]')
-  if (label) label.textContent = `${Math.round(state.zoom * 100)}%`
 }
 
 export function clamp(value, min, max) {
@@ -40,11 +38,6 @@ export function setZoom(app, nextZoom, anchorX, anchorY) {
   state.panX = px - worldX * zoom
   state.panY = py - worldY * zoom
   applyTransform(app)
-}
-
-export function zoomBy(app, factor) {
-  const { state } = app
-  setZoom(app, state.zoom * factor)
 }
 
 export function revealSelectedNode(app) {

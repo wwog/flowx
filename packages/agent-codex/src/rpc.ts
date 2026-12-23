@@ -45,20 +45,35 @@ export function codexEnvironment(source: NodeJS.ProcessEnv) {
   return env
 }
 
-export function connect(binary?: string) {
+interface PrivateServer {
+  home: string
+  refresh(params: Payload): Promise<Payload>
+}
+
+export function connect(binary?: string, isolated?: PrivateServer) {
   const env = codexEnvironment(process.env)
   const file = executable(binary)
-  const child = spawn(file, ['app-server', '--stdio'], { env, stdio: ['pipe', 'pipe', 'ignore'] })
+  const args = ['app-server', '--stdio']
+  if (isolated) {
+    for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY', 'CODEX_SQLITE_HOME',
+      'CODEX_LOG_DIR', 'CODEX_SESSION_ID', 'CODEX_MCP_PARENT_BINDING', 'CODEX_MCP_PARENT_PID']) delete env[key]
+    env.CODEX_HOME = isolated.home
+    args.push('-c', 'cli_auth_credentials_store="ephemeral"', '-c', 'sqlite_home=' + JSON.stringify(isolated.home),
+      '--enable', 'memories', '-c', 'memories.generate_memories=true', '-c', 'memories.use_memories=true',
+      '-c', 'memories.disable_on_external_context=false')
+  }
+  const child = spawn(file, args, { env, cwd: isolated?.home, stdio: ['pipe', 'pipe', 'ignore'] })
   const pending = new Map<number, { resolve(value: Payload): void; reject(error: Error): void }>()
   let sequence = 0
   let failure: Error | undefined
-  let listener: ((event: Event) => void) | undefined
+  let listener: { receive(event: Event): void; disconnect(error: Error): void } | undefined
   const ended = Promise.withResolvers<Error>()
 
   function close(error = new Error('Codex 已断开，请在 Apps 中重新检测 ChatGPT-Codex')) {
     if (failure) return
     failure = error
     ended.resolve(error)
+    listener?.disconnect(error)
     for (const job of pending.values()) job.reject(error)
     pending.clear()
     child.stdin.end()
@@ -81,8 +96,14 @@ export function connect(binary?: string) {
     if (failure) return
     try {
       const data = JSON.parse(line)
+      // Auth refresh can arrive before a thread is loaded or between turns.
+      if (isolated && data.method === 'account/chatgptAuthTokens/refresh' && data.id != null) {
+        void isolated.refresh(data.params).then(result => write({ id: data.id, result }))
+          .catch(() => close(new Error('无法刷新微信会话的 Codex 登录，请在 Apps 中重新检测')))
+        return
+      }
       if (data.method) {
-        if (listener) listener(data)
+        if (listener) listener.receive(data)
         else if (data.id != null) unsupported(data.id)
         return
       }
@@ -98,11 +119,11 @@ export function connect(binary?: string) {
   function unsupported(id: number | string) {
     write({ id, error: { code: -32601, message: 'Unsupported request' } })
   }
-  async function call(method: string, params: Payload = {}) {
+  async function call(method: string, params: Payload = {}, timeoutMs = 45000) {
     if (failure) throw failure
     const id = ++sequence
     const result = Promise.withResolvers<Payload>()
-    const timer = setTimeout(() => close(new Error('Codex ' + method + ' 超时')), 45000)
+    const timer = setTimeout(() => close(new Error('Codex ' + method + ' 超时')), timeoutMs)
     pending.set(id, result)
     write({ id, method, params })
     try {
@@ -114,13 +135,21 @@ export function connect(binary?: string) {
   const ready = call('initialize', {
     clientInfo: { name: 'flowx', version: '0.1.0' }, capabilities: { experimentalApi: true },
   }).then(result => {
+    if (isolated && result.codexHome !== isolated.home) {
+      throw new Error('Codex 未确认独立的通讯记忆目录，已停止发送')
+    }
     write({ method: 'initialized' })
     const version = /\/(\d+\.\d+\.\d+[\w.+-]*)\b/.exec(result.userAgent)?.[1]
     return { version, location: isAbsolute(file) ? file : undefined }
   })
   return {
     ready, call, close, write, unsupported, ended: ended.promise,
-    listen(fn: (event: Event) => void) { listener = fn },
+    listen(receive: (event: Event) => void, disconnect: (error: Error) => void) {
+      if (failure) throw failure
+      if (listener) throw new Error('Codex 已有正在执行的轮次')
+      listener = { receive, disconnect }
+      return () => { listener = undefined }
+    },
   }
 }
 

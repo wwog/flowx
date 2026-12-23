@@ -7,11 +7,11 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
   const [more, expand] = useState({})
   const matches = text => !search || text.toLowerCase().includes(search.trim().toLowerCase())
   const queued = (data.tasks || []).filter(t => ['queued', 'running'].includes(t.status))
-  const channels = data.chats.filter(c => c.connected && matches(c.title))
-  const recent = data.chats.filter(c => !c.connected && matches(c.title)).slice(0, search ? undefined : 20)
+  const channels = data.channels
+  const recent = data.chats.filter(c => matches(c.title)).slice(0, search ? undefined : 20)
   const groups = data.projects.map(p => {
     const current = project?.id === p.id
-    const chats = data.chats.filter(c => !c.connected && c.project === p.id && (matches(p.name) || matches(c.title)))
+    const chats = data.chats.filter(c => c.project === p.id && (matches(p.name) || matches(c.title)))
     const expanded = !!search || !(fold[p.id] ?? !current)
     const visible = expanded ? chats.slice(0, more[p.id] || search ? undefined : 5) : []
     return { p, current, chats, expanded, visible }
@@ -19,12 +19,12 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
   const inProject = groups.some(group => group.visible.some(c => c.id === chatId))
   const selected = !inProject || (section === 'recent' && recent.some(c => c.id === chatId)) ? 'recent' : 'project'
   const row = source => chat => h('div', { key: chat.id, className: 'ag-row ag-chat' +
-    (chatId === chat.id && (chat.connected || source === selected) ? ' selected' : '') },
+    (chatId === chat.id && (source === 'channel' || source === selected) ? ' selected' : '') },
     button(chat.title, () => select(chat.project, chat, chat.provider, source),
-      [chat.connected && icon('chat'), h('span', null, chat.title + (chat.connected === false ? ' · 已断开' : ''))], { className: 'ag-label' }),
+      [chat.channel && icon('chat'), h('span', null, chat.title)], { className: 'ag-label' }),
     chat.queued ? h('small', { className: 'fx-side-count' }, '排队中')
     : chat.running ? h('i', { className: chat.waiting ? 'ag-wait' : 'ag-spin', title: chat.waiting ? '等待确认' : '进行中' })
-      : !chat.connected && button('管理对话', () => open({ type: 'chat', chat }), icon('more'), { className: 'ag-hover' }))
+      : !chat.channel && button('管理对话', () => open({ type: 'chat', chat }), icon('more'), { className: 'ag-hover' }))
   return h('aside', { className: 'ag-side' },
     h('div', { className: 'ag-tools' },
       button('新聊天', () => project ? select(project.id) : open({ type: 'add' }), [icon('new'), '新聊天']),
@@ -33,10 +33,10 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
       button('Agent 队列', showQueue, [icon('menu'), 'Agent 队列'], { className: 'ag-label' }),
       queued.some(t => t.waiting) && h('i', { className: 'ag-wait', title: '等待确认' }),
       queued.length > 0 && h('span', { className: 'fx-side-count' }, queued.length)),
-    channels.map(row('channel')),
+    channels.filter(c => c.connected && matches(c.title)).map(row('channel')),
     search !== null && h('input', { autoFocus: true, type: 'search', value: search, placeholder: '搜索项目或聊天',
       onChange: e => filter(e.target.value), onKeyDown: e => { if (e.key === 'Escape') filter(null) } }),
-    h('div', { className: 'ag-tree' },
+    h('div', { className: 'ag-tree fx-scroll' },
       h('div', { className: 'ag-section' }, '项目', button('添加项目', () => open({ type: 'add' }), icon('plus'))),
       groups.map(({ p, current, chats, expanded, visible }) => {
         if (!matches(p.name) && !chats.length) return null
@@ -56,6 +56,7 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
       }),
       !!recent.length && h('div', { className: 'ag-section' }, '最近'),
       recent.map(row('recent')),
+      search !== null && channels.some(c => !c.connected) && button('通讯会话历史', () => open({ type: 'channels' })),
       search !== null && button('已归档对话', () => open({ type: 'archive' }))))
 }
 
@@ -105,11 +106,12 @@ function Binding({ source, project, update, connect }) {
     error && h('div', { className: 'ag-error' }, error, connect && button('前往 Apps', connect)))
 }
 
-export function Dialog({ dialog, close, data, update, select, shell, insert }) {
+export function Dialog({ dialog, close, data, update, select, shell, insert, FilePicker }) {
   const ref = useRef(null)
   const { type, chat } = dialog
   const [project, setProject] = useState(dialog.project)
   const [value, set] = useState(chat?.title ?? '')
+  const [browsing, browse] = useState(false)
   const [error, fail] = useState('')
   const [busy, wait] = useState(false)
   const bindings = Object.keys(project?.bindings ?? {})
@@ -135,7 +137,7 @@ export function Dialog({ dialog, close, data, update, select, shell, insert }) {
   }, [])
   const labels = {
     add: ['添加项目', '项目目录绝对路径', '添加'],
-    project: ['项目设置'], chat: ['管理对话', '对话标题', '保存'], archive: ['已归档对话'],
+    project: ['项目设置'], chat: ['管理对话', '对话标题', '保存'], archive: ['已归档对话'], channels: ['通讯会话历史'],
     issue: ['引用工作项', source === 'tapd' ? '缺陷 ID' : '工作项键，如 FLOW-123', '插入输入框'],
   }[type]
   async function submit(remove) {
@@ -162,7 +164,12 @@ export function Dialog({ dialog, close, data, update, select, shell, insert }) {
   }
   return h('dialog', { className: 'ag-dialog', ref, onCancel: close },
     h('header', null, labels[0], button('关闭', close, icon('close'))),
-    type === 'archive' ? h('div', null,
+    type === 'channels' ? h('div', null,
+      h('p', null, '已断开的会话仅供查看。重新扫码会创建独立的新会话。'),
+      data.channels.filter(c => !c.connected).map(entry => h('div', { key: entry.id, className: 'ag-line' },
+        h('span', null, entry.title + ' · ' + entry.projectName), h('small', null, new Date(entry.updated).toLocaleString()),
+        button('查看', () => { select(entry.project, entry); close() }))))
+    : type === 'archive' ? h('div', null,
       archive?.length === 0 && h('p', null, '暂无已归档对话'),
       archive?.map(entry => h('div', { key: entry.id, className: 'ag-line' }, h('span', null, entry.title),
         button('恢复', () => restore(entry), undefined, { disabled: busy }))))
@@ -179,10 +186,15 @@ export function Dialog({ dialog, close, data, update, select, shell, insert }) {
         label: '工作项来源', value: source, onChange: setSource,
         options: bindings.map(id => [id, id + ' · ' + project.bindings[id].key]),
       }),
-      h('label', null, labels[1], h('input', { autoFocus: true, required: true, value, onChange: e => set(e.target.value),
-        placeholder: type === 'add' ? '/Users/me/projects/my-app' : labels[1] })),
+      h('label', { htmlFor: 'ag-dialog-value' }, labels[1]),
+      h('div', { className: 'ag-line' },
+        h('input', { id: 'ag-dialog-value', autoFocus: true, required: true, value, onChange: e => set(e.target.value),
+          placeholder: type === 'add' ? '/Users/me/projects/my-app' : labels[1] }),
+        type === 'add' && FilePicker && button('选择文件夹', () => browse(true), [icon('open'), '浏览'], { disabled: busy })),
       type === 'add' && h('small', null, '使用运行 flowx 的计算机上的目录。Agent 将在这里工作。'),
       h('footer', null, chat && button('归档对话', () => submit(true), undefined, { className: 'ag-danger', disabled: busy }),
         h('button', { className: 'ag-primary', disabled: busy || !value.trim() }, busy ? '处理中…' : labels[2]))),
+    browsing && h(FilePicker, { mode: 'directory', initial: value.trim() || undefined,
+      onClose: path => { browse(false); if (path) { set(path); fail('') } } }),
     error && h('div', { className: 'ag-error' }, error))
 }

@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { runtimeTools } from '../packages/agent/src/context.ts'
 import type { Prompt } from '../packages/agent/src/provider.ts'
 import { codexEnvironment } from '../packages/agent-codex/src/rpc.ts'
+import { channelHome } from '../packages/agent-codex/src/channel.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
 
-function options() {
+function options(fixture = 'agent-server') {
   const binary = join(makeTempDir('codex-'), 'codex.mjs')
-  writeFileSync(binary, readFileSync('tests/fixtures/agent-server.mjs'), { mode: 0o700 })
+  writeFileSync(binary, readFileSync('tests/fixtures/' + fixture + '.mjs'), { mode: 0o700 })
   return {
     enabledPlugins: ['flowx-server', 'flowx-agent', 'flowx-agent-codex'],
     plugins: { 'flowx-agent-codex': { binary } },
@@ -393,6 +394,228 @@ test('Codex checks full access on resume and ignores legacy speed settings', asy
   const mismatch = await json(host, '/turns', { ...full, model: 'restricted' })
   const failed = await until(host, mismatch.chat, s => s.turns[0].status === 'failed')
   assert.match(failed.turns[0].error, /权限不匹配/)
+})
+
+test('a channel owns a dedicated Codex server across local and incoming turns, isolated from ordinary chats', async t => {
+  const config = options()
+  const host = await startExampleHost({ ...config, workflowDir: makeTempDir(),
+    enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-apps'] })
+  t.after(() => host.host.stop())
+  const project = (await json(host)).projects[0].id
+  const { agents } = host.host.ctx
+  const chat = agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw', project, provider: 'codex', mode: 'read-only' })()
+  const sent: string[] = []
+  function attach() {
+    const connection = new AbortController()
+    const channel = agents.attachChannel(chat, connection.signal, { async send(text) { sent.push(text) } })
+    return { connection, channel }
+  }
+  async function closed(pid: number) {
+    const path = config.plugins['flowx-agent-codex'].binary + '.closed-' + pid
+    for (let i = 0; i < 200 && !existsSync(path); i++) await sleep(15)
+    assert.ok(existsSync(path), 'server did not exit')
+  }
+  const info = async (id?: string) => {
+    const result = await json(host, '/turns', { ...prompt, project, chat: id, text: 'process info', channel: { name: 'forged' } })
+    const state = await until(host, result.chat, s => s.turns.at(-1).status !== 'running')
+    const turn = state.turns.at(-1)
+    assert.equal(turn.status, 'completed', turn.error)
+    assert.equal(turn.items.length, 1)
+    return JSON.parse(turn.items[0].text)
+  }
+  const { connection, channel } = attach()
+  const first = await info(chat)
+  assert.equal(first.sandbox, 'read-only')
+  assert.deepEqual(first.tools, ['flowx_workflows', 'flowx_run_history'])
+  const ordinary = await info()
+  assert.notEqual(ordinary.pid, first.pid)
+  assert.equal(ordinary.sandbox, 'workspace-write')
+  assert.ok(ordinary.tools.includes('flowx_workflow'))
+  await closed(ordinary.pid)
+  await channel.receive({ id: 'from-phone', text: 'process info' })
+  assert.equal(sent.length, 2)
+  assert.deepEqual(JSON.parse(sent[1]), { ...first, threads: 2, released: 1, previous: ['process info'] })
+  const pending = await json(host, '/turns', { ...prompt, project, text: 'approve' })
+  const request = (await until(host, pending.chat, s => s.requests.length)).requests[0]
+  connection.abort()
+  await closed(first.pid)
+  assert.equal((await json(host, '/chats/' + pending.chat)).requests[0].id, request.id)
+  await json(host, '/chats/' + pending.chat + '/interrupt', { turn: pending.turn })
+
+  const next = attach()
+  const resumed = await info(chat)
+  assert.notEqual(resumed.pid, first.pid)
+  assert.equal(resumed.threads, 1)
+  assert.deepEqual(resumed.previous, ['process info', 'process info'])
+  await next.channel.receive({ id: 'crash', text: 'disconnect' })
+  await closed(resumed.pid)
+  const recovered = await info(chat)
+  assert.notEqual(recovered.pid, resumed.pid)
+  assert.equal(recovered.previous.length, 3)
+  assert.equal((await host.url('/api/apps/codex/disconnect', { method: 'POST', headers: { 'x-flowx-apps': '1' } })).status, 200)
+  await closed(recovered.pid)
+  next.connection.abort()
+})
+
+async function clawProject(t: test.TestContext, turns = 2) {
+  const config = options('agent-project')
+  const plugin = config.plugins['flowx-agent-codex']
+  const file = plugin.binary + '.json'
+  writeFileSync(file, JSON.stringify({ threads: [], archives: [] }))
+  const state = () => JSON.parse(readFileSync(file, 'utf8'))
+  const update = (change: object) => writeFileSync(file, JSON.stringify({ ...state(), ...change }))
+  const start = (dataDir?: string) => startExampleHost({ ...config, dataDir, plugins: {
+    'flowx-agent-codex': { ...plugin, channelThreadTurns: turns, channelThreadKeep: 1 },
+  } })
+  let host = await start()
+  const project = (await json(host)).projects[0].id
+  const create = () => host.host.ctx.agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw',
+    project, provider: 'codex', mode: 'read-only' })()
+  let controller: AbortController
+  function attach(chat: string) {
+    controller = new AbortController()
+    return host.host.ctx.agents.attachChannel(chat, controller.signal, { space: 'wechat_claw', async send() {} })
+  }
+  let chat = create()
+  let channel = attach(chat)
+  t.after(() => { controller.abort(); return host.host.stop() })
+  return {
+    state, update, project, get host() { return host }, get chat() { return chat },
+    async receive(text: string, expected = 'completed') {
+      await channel.receive({ id: text, text })
+      const last = (await json(host, '/chats/' + chat)).turns.at(-1)
+      assert.equal(last.status, expected, last.error)
+      return last
+    },
+    async restart() {
+      controller.abort()
+      await host.host.stop()
+      host = await start(host.dataDir)
+      channel = attach(chat)
+    },
+    rebind() { controller.abort(); chat = create(); channel = attach(chat) },
+  }
+}
+
+test('ClawBot resumes its native project after restart, rotates with context and archives only old owned threads', async t => {
+  const f = await clawProject(t)
+  const list = await json(f.host, '/models/codex?channel=' + f.chat)
+  assert.equal(list.length, 3)
+  assert.equal(list.find((m: any) => m.default).id, 'gpt-6.10-astra')
+  assert.equal(list.find((m: any) => m.default).defaultEffort, 'medium')
+  const normal = (await json(f.host, '/models/codex')).find((m: any) => m.default)
+  assert.equal(normal.id, 'gpt-6.9')
+  assert.equal(normal.defaultEffort, 'low')
+  assert.equal((await api(f.host, '/models/codex?channel=foreign')).status, 400)
+  await f.receive('first')
+  assert.equal(f.state().project.name, 'wechat_claw')
+  assert.equal(f.state().threads[0].memory, 'enabled')
+  assert.equal(f.state().threads[0].turns[0].model, 'gpt-6.10-astra')
+  assert.equal(f.state().threads[0].turns[0].effort, 'medium')
+  await f.restart()
+  await json(f.host, '/turns', { project: f.project, chat: f.chat, provider: 'codex', text: 'second',
+    model: 'gpt-6.9', effort: 'high', threadId: 'foreign', channel: { space: 'forged' } })
+  const local = await until(f.host, f.chat, s => s.turns.at(-1).status !== 'running')
+  assert.equal(local.turns.at(-1).status, 'completed', local.turns.at(-1).error)
+  assert.equal(f.state().threads.length, 1)
+  assert.equal(f.state().threads[0].turns.length, 2)
+  assert.deepEqual(f.state().threads[0].history, [])
+  f.update({ failArchive: true })
+  await f.receive('third')
+  assert.deepEqual(f.state().threads[1].history, ['first', 'answer first', 'second', 'answer second'])
+  assert.equal(f.state().threads[1].turns[0].model, 'gpt-6.9')
+  assert.equal(f.state().threads[1].turns[0].effort, 'high')
+  assert.deepEqual(f.state().archives, [])
+  f.update({ failArchive: false })
+  await f.receive('fourth')
+  assert.deepEqual(f.state().archives, ['thread-0'])
+  assert.equal((await json(f.host, '/chats/' + f.chat)).turns.length, 4)
+  assert.deepEqual((await json(f.host)).chats, [])
+  f.rebind()
+  await f.receive('new phone')
+  assert.deepEqual(f.state().threads[2].history, [])
+  assert.deepEqual(f.state().archives, ['thread-0', 'thread-1'])
+  assert.equal(f.state().threads[2].turns[0].effort, 'medium')
+})
+
+test('ClawBot uses a private home, refreshes through local Codex and refuses a stale login', async t => {
+  const f = await clawProject(t)
+  await f.receive('first')
+  const { home } = f.state()
+  assert.ok(home.startsWith(join(realpathSync(f.host.dataDir), 'codex', 'wechat_claw')))
+  assert.notEqual(home, process.env.CODEX_HOME)
+  assert.equal(existsSync(join(home, 'auth.json')), false)
+  f.update({ refresh: 'workspace' })
+  await f.receive('second')
+  assert.ok(f.state().refreshed)
+  f.update({ loggedOut: true })
+  assert.match((await f.receive('logged out', 'failed')).error, /复用本机 Codex 登录/)
+  f.update({ loggedOut: false, refresh: 'wrong-account', refreshed: false })
+  assert.match((await f.receive('wrong account', 'failed')).error, /登录状态/)
+  assert.equal(f.state().refreshed, false)
+  f.update({ refresh: null, loginError: true })
+  assert.match((await f.receive('login error', 'failed')).error, /内存登录/)
+  assert.doesNotMatch(JSON.stringify(await json(f.host, '/chats/' + f.chat)), /fixture-secret|accessToken/)
+  f.update({ loginError: false, apiKey: true })
+  await f.receive('restored')
+  assert.equal(f.state().home, home)
+  assert.equal(f.state().threads[1].memory, 'enabled')
+  assert.deepEqual(f.state().threads[1].history, ['first', 'answer first', 'second', 'answer second'])
+})
+
+test('ClawBot fails closed before login if isolation or memory cannot be verified', async t => {
+  const f = await clawProject(t)
+  for (const field of ['wrongHome', 'fileAuth', 'noMemory']) {
+    f.update({ [field]: true })
+    assert.match((await f.receive(field, 'failed')).error, /已停止发送/)
+    assert.equal(f.state().home, undefined)
+    assert.equal(f.state().project, undefined)
+    f.update({ [field]: false })
+  }
+  await f.receive('ready')
+  assert.equal(f.state().threads.length, 1)
+  assert.equal(f.state().threads[0].turns.length, 1)
+})
+
+test('channel memory directories follow the project and account and reject redirected storage', () => {
+  const data = makeTempDir()
+  const binding = { signal: new AbortController().signal, name: '微信', chat: 'first',
+    space: 'wechat_claw', project: 'one', spaceOwner: 'private-account' }
+  const home = channelHome(data, binding)
+  assert.equal(home, channelHome(data, { ...binding, chat: 'new-scan' }))
+  assert.notEqual(home, channelHome(data, { ...binding, project: 'two' }))
+  assert.notEqual(home, channelHome(data, { ...binding, spaceOwner: 'other-account' }))
+  assert.doesNotMatch(home, /private-account/)
+  assert.throws(() => channelHome(data, { ...binding, space: '../bad' }))
+  symlinkSync(makeTempDir(), join(home, 'memories_v2'), 'dir')
+  assert.throws(() => channelHome(data, binding), /不能共用/)
+  const redirected = makeTempDir()
+  symlinkSync(data, join(redirected, 'codex'), 'dir')
+  assert.throws(() => channelHome(redirected, binding), /独立/)
+})
+
+test('ClawBot skips moved or busy threads, rejects a wrong project and never resumes failed messages', async t => {
+  const f = await clawProject(t, 8)
+  await f.receive('one')
+  const [first] = f.state().threads
+  f.update({ threads: [{ ...first, projectId: 'elsewhere' }] })
+  await f.receive('two')
+  assert.deepEqual(f.state().archives, [])
+  const threads = f.state().threads
+  threads[1].status.type = 'active'
+  f.update({ threads })
+  await f.receive('three')
+  assert.deepEqual(f.state().archives, [])
+  f.update({ mismatch: true })
+  assert.match((await f.receive('wrong', 'failed')).error, /持久线程/)
+  f.update({ mismatch: false })
+  await f.receive('fail', 'failed')
+  await f.receive('recover')
+  const stored = f.state()
+  assert.equal(stored.threads.length, 4)
+  assert.deepEqual(stored.threads[3].history, ['one', 'answer one', 'two', 'answer two', 'three', 'answer three'])
+  assert.deepEqual(stored.archives, ['thread-2'])
+  assert.doesNotMatch(JSON.stringify(stored.threads), /wrong/)
 })
 
 test('Codex discovers and calls read-only runtime MCP tools on new and resumed threads', async t => {

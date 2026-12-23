@@ -45,7 +45,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push(url)
     if (url === '/api/agent') return Response.json({ commands, providers: [provider], sources: [{ id: 'jira', name: 'Jira' }], projects: [project],
-      chats: sent ? [{ id: 'c', title: '测试', running: true, ...sent }] : [] })
+      channels: [], chats: sent ? [{ id: 'c', title: '测试', running: true, ...sent }] : [] })
     if (url === '/api/agent/sources/jira') return Response.json([{ name: 'Flow', key: 'FLOW', site: 'Team' }])
     if (url === '/api/agent/models/codex') return Response.json([
       { id: 'm', name: 'M', default: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'low' },

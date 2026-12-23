@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { Kernel } from '@flowx/kernel'
 import { createKernel } from '@flowx/kernel'
@@ -103,19 +103,7 @@ export async function startHost(
   const revisions = new HotPlugins(kernel, config, manifests)
   const ctx = kernel.rootContext
   ctx.provide('hostLifecycle', Object.freeze({ get ready() { return revisions.writable } }))
-  if (config.managed) {
-    ctx.provide('desktop', Object.freeze({
-      helper(plugin: string, name: string) {
-        const manifest = manifests.find(item => item.name === plugin && isSystem(item.dir))
-        if (!manifest || !/^[a-z0-9][a-z0-9_-]*$/.test(name)) return
-        const file = join(manifest.dir, 'native', name)
-        try {
-          accessSync(file, constants.X_OK)
-          return file
-        } catch { return undefined }
-      },
-    }))
-  }
+  if (config.desktop) ctx.provide('desktop', config.desktop)
   let server: ServerService | undefined
   let stopped = false
 

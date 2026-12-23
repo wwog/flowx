@@ -1,0 +1,9 @@
+{
+  "name": "@flowx/plugin-file-picker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@flowx/file-picker": "workspace:*"
+  }
+}

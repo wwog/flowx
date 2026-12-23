@@ -82,10 +82,14 @@ impl Host {
                 .env("FLOWX_APP_DATA_DIR", data);
             command
         };
+        #[cfg(target_os = "macos")]
+        let channel = crate::tapd::connect(app, &mut command);
         let child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
+        #[cfg(target_os = "macos")]
+        drop(channel);
         let mut host = Self { child };
         let stdout = host.child.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel();

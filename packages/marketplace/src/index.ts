@@ -4,7 +4,7 @@ import { isNewer, type PluginInstaller } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { defaultRepository, repositoryInput, type Repository } from './catalog.ts'
-import { catalog, withRepository, type Catalog } from './repository.ts'
+import { catalog, snapshotCatalog, withRepository, type Catalog } from './repository.ts'
 import { MarketUpdates } from './updates.ts'
 
 function body(value: unknown) {
@@ -91,6 +91,9 @@ export function apply(ctx: Context, config: unknown) {
     return listings(await updates.getCatalog(repo.id))
   })
 
+  // Downloads run independently. Queue only the operations that share the
+  // plugin manager's exclusive lock, never the wait for user approval.
+  let installing = Promise.resolve()
   for (const action of ['preview', 'install', 'update']) {
     ctx.server.route('POST', base + '/:id/' + action, async request => {
       const repo = find(request.params.id)
@@ -113,7 +116,10 @@ export function apply(ctx: Context, config: unknown) {
         return { name, updateFrom, fingerprint }
       })
       const signal = operation(request.signal)
+      const previous = updates.revision(repo.id)
+      const preview = action === 'preview'
       return withRepository(repo, configDir, signal, revision, async snapshot => {
+        const reviewed = preview ? { revision: snapshot.revision, source: snapshot.source } : {}
         const entries = new Map(snapshot.plugins.map(entry => [entry.name, entry]))
         const results = []
         for (const choice of choices) {
@@ -121,10 +127,14 @@ export function apply(ctx: Context, config: unknown) {
             const entry = entries.get(choice.name)
             if (!entry) throw new HttpError(404, 'MARKET_PLUGIN_NOT_FOUND', '市场中没有这个插件')
             const dir = await snapshot.pluginDirectory(entry.dir)
-            signal.throwIfAborted()
-            find(repo.id)
-            const result = await installer.installDirectory(dir, entry, signal, { ...choice, preview: action === 'preview' })
-            if (!batch) return result
+            const task = installing.then(() => {
+              signal.throwIfAborted()
+              find(repo.id)
+              return installer.installDirectory(dir, entry, signal, { ...choice, preview })
+            })
+            installing = task.then(() => {}, () => {})
+            const result = await task
+            if (!batch) return { ...result, ...reviewed }
             results.push(result)
           } catch (error) {
             signal.throwIfAborted()
@@ -132,7 +142,18 @@ export function apply(ctx: Context, config: unknown) {
             results.push({ name: choice.name, error: { code: error.code, message: error.message } })
           }
         }
-        return { results }
+        return { results, ...reviewed }
+      }, {
+        preview,
+        async changed(snapshot) {
+          if (previous === snapshot.revision || updates.revision(repo.id) !== previous) return
+          const result = await snapshotCatalog(repo, snapshot, signal)
+          signal.throwIfAborted()
+          find(repo.id)
+          if (updates.revision(repo.id) !== previous) return
+          updates.remember(result)
+          notify()
+        },
       })
     })
   }

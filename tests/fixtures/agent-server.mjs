@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 
 const option = name => existsSync(process.argv[1] + '.' + name)
 assert.equal(process.env.CODEX_THREAD_ID, undefined)
@@ -11,6 +11,8 @@ const session = { threadId: 'remote-thread', turnId: 'remote-turn' }
 const send = (method, params, id) => write({ id, method, params: { ...session, ...params } })
 const complete = status => send('turn/completed', { turn: { status, id: session.turnId } })
 let initialized = false
+let threads = 0
+let released = 0
 let history = []
 let config
 async function runtimeClient(mcp) {
@@ -116,8 +118,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === 'model/list') reply({ data: option('empty') ? [] : [{ model: 'test', displayName: 'Test', isDefault: true,
     inputModalities: option('text-only') ? ['text'] : ['text', 'image'],
     serviceTiers: [{ id: 'priority' }], supportedReasoningEfforts: [{ reasoningEffort: 'high' }], defaultReasoningEffort: 'high' }] })
-  if (method?.startsWith('thread/')) assert.ok(['thread/start', 'thread/inject_items'].includes(method))
+  if (method?.startsWith('thread/')) assert.ok(['thread/start', 'thread/inject_items', 'thread/unsubscribe'].includes(method))
   if (method === 'thread/start') {
+    assert.equal(released, threads)
+    if (++threads > 1) {
+      session.threadId = 'remote-thread-' + threads
+      send('item/completed', { threadId: 'remote-thread', item: { type: 'agentMessage', id: 'old', text: 'stale' } })
+    }
+    history = []
     assert.equal(p.ephemeral, true)
     assert.equal(p.threadId, undefined)
     assert.equal(p.dynamicTools, undefined)
@@ -129,6 +137,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({ thread: { id: session.threadId, ephemeral: p.model !== 'persistent', path: null }, cwd: p.cwd, model: p.model, approvalPolicy: p.approvalPolicy,
       approvalsReviewer: p.approvalsReviewer,
       sandbox: { type: p.model === 'bad' ? 'dangerFullAccess' : p.model === 'restricted' ? 'workspaceWrite' : type } })
+  }
+  if (method === 'thread/unsubscribe') {
+    assert.equal(p.threadId, session.threadId)
+    assert.equal(config.sandbox, 'read-only')
+    released++
+    reply({ status: 'unsubscribed' })
   }
   if (method === 'thread/inject_items') {
     assert.equal(p.threadId, session.threadId)
@@ -153,7 +167,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     send('item/agentMessage/delta', { itemId: 'a', delta: 'hello' })
     reply({ turn: { id: session.turnId } })
     send('item/agentMessage/delta', { itemId: 'a', delta: ' world' })
-    if (text === 'inspect-image') {
+    if (text === 'process info') {
+      if (threads === 1) process.once('exit', () => writeFileSync(process.argv[1] + '.closed-' + process.pid, ''))
+      const mcp = config.config['mcp_servers.flowx_runtime']
+      const { tools } = await runtimeClient(mcp)
+      const info = { pid: process.pid, threads, released, sandbox: config.sandbox,
+        tools: tools.map(t => t.name), previous: history.filter(([role]) => role === 'user').map(([,text]) => text) }
+      send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(info) } })
+      complete('completed')
+    } else if (text === 'inspect-image') {
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(p.input.slice(1)) } })
       complete('completed')
     } else if (text === 'show-history') {

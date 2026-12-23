@@ -5,7 +5,8 @@ const versionLabel = version => version.startsWith('v') ? version : 'v' + versio
 
 function origin({ repository, source, revision }) {
   if (source === 'local') return 'Flowx 本地示例'
-  return [repository.url, repository.ref, repository.dir, revision.slice(0, 8)].filter(Boolean).join(' · ')
+  return [repository.url, repository.ref, repository.dir, revision.slice(0, 8), source === 'local-index' && '随附索引']
+    .filter(Boolean).join(' · ')
 }
 
 export function apply(ctx) {
@@ -69,9 +70,13 @@ export function apply(ctx) {
       ctx.emit('marketplace/updates', { count: 0, repositories: {} })
     }
   })
-  ctx.provide('pluginMarketplace', ({ h, icon, apiRequest, approveInstall, installed, updated, selectPlugin, plugins, signal }) => {
+  ctx.provide('pluginMarketplace', ({
+    h, icon, apiRequest, approveInstall, refreshPlugins, selectPlugin, plugins, signal, scrollContainer,
+  }) => {
     let catalog
     let busy = false
+    const pending = new Map()
+    const messages = new Map()
     const source = h('select', { class: 'fx-plugin-input', 'aria-label': '市场仓库', onChange: () => {
       selected = source.value
       search.value = ''
@@ -108,7 +113,7 @@ export function apply(ctx) {
     })
     const count = h('span', { class: 'fx-plugin-hint' })
     const updateAll = h('button', {
-      class: 'fx-btn fx-btn-primary', 'data-action': 'update-all', onClick: () => install(updates()),
+      class: 'fx-btn fx-btn-primary', 'data-action': 'update-all', onClick: () => install(updates(), true),
     })
     const filters = h('div', { class: 'fx-plugin-install-row', hidden: true }, search, count, updateAll)
     const field = (label, placeholder, required = false) => h('input', {
@@ -136,7 +141,8 @@ export function apply(ctx) {
     }
 
     function updates() {
-      return showingUpdates ? summary.plugins : catalog.plugins.filter(item => item.updateFrom)
+      const items = showingUpdates ? summary.plugins : catalog.plugins.filter(item => item.updateFrom)
+      return items.filter(item => !pending.has(item.name))
     }
 
     function switchList(show) {
@@ -154,9 +160,11 @@ export function apply(ctx) {
     }
 
     function renderList() {
+      // Capture each render separately so a pending download never undoes a user's scroll.
+      const scrollTop = scrollContainer.scrollTop
+      const rows = []
       const entries = showingUpdates ? summary.plugins : catalog?.plugins
       filters.hidden = !entries?.length
-      list.replaceChildren()
       available.textContent = '可更新（' + summary.count + '）'
       browse.disabled = available.disabled = busy
       recheck.disabled = busy || summary.checking
@@ -166,21 +174,24 @@ export function apply(ctx) {
           : '汇总所有市场，每个插件只显示最高版本。' +
             (summary.failed.length ? '有 ' + summary.failed.length + ' 个市场刷新失败，列表可能不是最新的。' : '')
       }
-      if (!entries) return
+      if (!entries) return list.replaceChildren()
       const total = updates().length
       const locked = busy || (showingUpdates && (summary.checking || summary.unavailable))
       updateAll.hidden = !total
-      updateAll.disabled = locked
+      updateAll.disabled = locked || !total
       updateAll.textContent = '一键更新全部（' + total + '）'
       const query = search.value.trim().toLowerCase()
       const results = entries.filter(item =>
         [item.title, item.name, item.description].join(' ').toLowerCase().includes(query))
       count.textContent = results.length + ' 个插件'
       if (!results.length && (!showingUpdates || !locked)) {
-        list.append(h('p', { text: query ? '没有匹配的插件' : showingUpdates ? '暂无可更新的插件' : '仓库中还没有插件' }))
+        rows.push(h('p', { text: query ? '没有匹配的插件' : showingUpdates ? '暂无可更新的插件' : '仓库中还没有插件' }))
       }
       for (const item of results) {
         const current = plugins.find(plugin => plugin.name === item.name)
+        const phase = pending.get(item.name)
+        const message = messages.get(item.name)
+        const market = showingUpdates ? item : catalog
         const version = item.updateFrom ? '可更新 · ' + versionLabel(item.updateFrom) + ' → ' + versionLabel(item.version)
           : item.version && versionLabel(item.version)
         const logo = h('div', { class: 'fx-market-icon' }, icon('box', 24))
@@ -188,22 +199,30 @@ export function apply(ctx) {
           alt: '', referrerpolicy: 'no-referrer', loading: 'lazy', onError: () => logo.replaceChildren(icon('box', 24)),
           src: item.image,
         }))
-        list.append(h('article', { class: 'fx-market-item' }, logo,
+        rows.push(h('article', { class: 'fx-market-item' }, logo,
           h('div', { class: 'fx-market-text' },
             h('h2', { text: item.title || item.name }),
             h('div', { class: item.updateFrom ? 'fx-market-new' : 'fx-plugin-hint',
               text: [item.title && item.name, version].filter(Boolean).join(' · ') }),
             h('p', { text: item.description }),
-            showingUpdates && h('div', { class: 'fx-plugin-hint', text: '来源 · ' + origin(item) })),
+            showingUpdates && h('div', { class: 'fx-plugin-hint', text: '来源 · ' + origin(item) }),
+            message?.repository === market.repository.id && h('div', {
+              class: 'fx-market-message', role: message.error ? 'alert' : 'status', text: message.text,
+            })),
           h('div', { class: 'fx-plugin-actions' },
-            item.updateFrom && h('button', {
+            phase && h('button', {
+              class: 'fx-btn fx-btn-primary', disabled: true, 'aria-busy': 'true', 'aria-label': item.name + ' ' + phase,
+            }, h('span', { class: 'fx-market-spinner', 'aria-hidden': 'true' }), phase),
+            !phase && item.updateFrom && h('button', {
               class: 'fx-btn fx-btn-primary', disabled: locked, onClick: () => install([item]), text: '更新',
             }),
-            current ? h('button', { class: 'fx-btn', disabled: busy, onClick: () => selectPlugin(item.name) },
+            !phase && (current ? h('button', { class: 'fx-btn', disabled: busy, onClick: () => selectPlugin(item.name) },
               current.source === 'installed' ? '已安装 · 查看' : '查看已有插件')
               : !item.updateFrom && h('button', { class: 'fx-btn fx-btn-primary', disabled: busy, onClick: () => install([item]) },
-                catalog.source === 'local' ? '安装本地示例' : '下载并安装'))))
+                catalog.source === 'local' ? '安装本地示例' : '安装')))))
       }
+      list.replaceChildren(...rows)
+      scrollContainer.scrollTop = scrollTop
     }
 
     function catalogHint(current, entry) {
@@ -300,34 +319,51 @@ export function apply(ctx) {
       })
     }
 
-    function install(items) {
-      if (!items.length || busy) return
+    async function install(items, all = false) {
+      if (!items.length || busy || items.some(item => pending.has(item.name))) return
       const combined = showingUpdates
       const update = !!items[0].updateFrom
-      // Freeze the chosen sources before preview. Live changes must not retarget an approval.
       const groups = new Map()
       for (const item of items) {
-        const market = combined ? item : catalog
-        const id = market.repository.id
-        if (!groups.has(id)) groups.set(id, { market, choices: [], approved: [] })
-        groups.get(id).choices.push({ name: item.name, updateFrom: item.updateFrom })
+        const { repository, revision, source } = combined ? item : catalog
+        if (!groups.has(repository.id)) {
+          groups.set(repository.id, { market: { repository, revision, source }, choices: [], approved: [] })
+        }
+        groups.get(repository.id).choices.push({ name: item.name, updateFrom: item.updateFrom })
+        pending.set(item.name, source === 'local' ? '读取中' : '下载中')
+        messages.delete(item.name)
       }
+      const first = groups.values().next().value
+      const failures = []
       const post = (market, action, data) => apiRequest(base + '/' + market.repository.id + '/' + action, {
         method: 'POST', signal, body: { revision: market.revision, ...data },
       })
-      return change('正在读取插件信息…', async () => {
-        const failures = []
-        async function batch(group, action, choices) {
-          try {
-            const { results } = await post(group.market, action, { items: choices })
-            for (const row of results) if (row.error) failures.push(row.name + '：' + row.error.message)
-            return results.filter(row => !row.error)
-          } catch (error) {
-            if (signal.aborted) throw error
-            failures.push(choices.map(item => item.name).join('、') + '：' + error.message)
-            return []
-          }
+      function failed(group, choices, error) {
+        failures.push(choices.map(item => item.name).join('、') + '：' + error.message)
+        for (const { name } of choices) {
+          messages.set(name, { repository: group.market.repository.id, error: true, text: error.message })
         }
+      }
+      async function batch(group, action, choices) {
+        try {
+          const response = await post(group.market, action, { items: choices })
+          if (action === 'preview') {
+            // Pin the revision actually reviewed, independent of later list changes.
+            const { revision, source } = response
+            if (revision !== group.market.revision) void refreshUpdates()
+            group.market = { ...group.market, revision, source }
+          }
+          for (const row of response.results) if (row.error) failed(group, [row], row.error)
+          return response.results.filter(row => !row.error)
+        } catch (error) {
+          if (signal.aborted) throw error
+          failed(group, choices, error)
+          return []
+        }
+      }
+      notice('')
+      renderList()
+      try {
         const previews = []
         for (const group of groups.values()) {
           const rows = await batch(group, 'preview', group.choices)
@@ -335,28 +371,37 @@ export function apply(ctx) {
           for (const row of rows) {
             previews.push(combined ? { ...row, origin: origin(group.market) } : row)
             group.approved.push({ name: row.plugin.name, updateFrom: row.currentVersion, fingerprint: row.fingerprint })
+            pending.set(row.plugin.name, '待批准')
           }
         }
-        if (!previews.length) return notice(failures.join('；'), true)
-        notice('等待审批…')
-        const approved = await approveInstall(list, combined ? null : origin(catalog), previews, failures)
-        if (!approved || signal.aborted) return notice('')
-        if (!update) {
-          notice('正在安装 ' + items[0].name + '…')
-          const result = await post(catalog, 'install', { name: items[0].name, fingerprint: previews[0].fingerprint })
-          if (!signal.aborted) await installed(result)
+        if (!previews.length) {
+          if (all) notice(failures.join('；'), true)
+          await refreshUpdates()
           return
         }
-        notice('正在更新 ' + previews.length + ' 个插件…')
+        renderList()
+        const approved = await approveInstall(list, combined ? null : origin(first.market), previews, failures)
+        if (!approved || signal.aborted) return
+        for (const { plugin } of previews) pending.set(plugin.name, update ? '更新中' : '安装中')
+        renderList()
         const done = []
         for (const group of groups.values()) {
           if (!group.approved.length) continue
-          done.push(...await batch(group, 'update', group.approved))
+          if (update) done.push(...await batch(group, 'update', group.approved))
+          else done.push(await post(group.market, 'install', group.approved[0]))
           if (signal.aborted) return
         }
-        if (done.length) await updated(done, signal)
+        if (done.length) await refreshPlugins(done, signal)
         if (!signal.aborted) await refreshUpdates()
         if (signal.aborted) return
+        if (!all) {
+          const result = done[0]
+          if (result?.restartRequired) messages.set(result.plugin.name, {
+            repository: first.market.repository.id,
+            text: result.plugin.enabled ? '重启 Flowx 后生效' : '插件已停用',
+          })
+          return
+        }
         const restart = done.filter(row => row.restartRequired && row.plugin.enabled).map(row => row.plugin.name)
         const disabled = done.filter(row => !row.plugin.enabled).map(row => row.plugin.name)
         notice([
@@ -365,7 +410,15 @@ export function apply(ctx) {
           disabled.length && '保持停用：' + disabled.join('、') + '。',
           failures.length && '未更新：' + failures.join('；'),
         ].filter(Boolean).join(''), !!failures.length)
-      })
+      } catch (error) {
+        if (signal.aborted) return
+        if (all) notice(error.message, true)
+        else failed(first, items, error)
+        if (error.code === 'MARKET_CHANGED') await refreshUpdates()
+      } finally {
+        for (const item of items) pending.delete(item.name)
+        if (!signal.aborted) renderList()
+      }
     }
 
     switchList(showingUpdates)
@@ -392,6 +445,15 @@ const styles = `
 .fx-market-list { margin-top: 15px; }
 .fx-market-item { display: flex; gap: 16px; align-items: center; padding: 19px 0; border-top: 1px solid var(--fx-border); }
 .fx-market-text { flex: 1; min-width: 0; }
+.fx-market-message { margin-top: 6px; font-size: 12px; color: var(--fx-muted); }
+.fx-market-message[role=alert] { color: var(--fx-red); }
+.fx-market-item button[aria-busy=true] { cursor: progress; opacity: .8; }
+.fx-market-spinner {
+  width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent;
+  border-radius: 50%; animation: fx-market-spin .75s linear infinite;
+}
+@keyframes fx-market-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .fx-market-spinner { animation: none; } }
 .fx-market-new { font-size: 12px; font-weight: 600; color: var(--fx-green); }
 .fx-market-text h2 { margin: 0 0 3px; font-size: 16px; }
 .fx-market-text p, .fx-market-form p { font-size: 13px; }

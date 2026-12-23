@@ -21,7 +21,7 @@ import { showToast } from './ui/toast.js'
 import { h } from './ui/dom.js'
 import { replaceRunPanel } from './views/editor.js'
 import { closeNodeMenu, openNodeMenu } from './views/node-menu.js'
-import { closeRunMenu } from './views/world.js'
+import { closeToolbarMenu } from './views/world.js'
 import { closeWorkflowMenu, onWorkflowMenuKey, openWorkflowMenu } from './views/workflow-tree.js'
 
 const POLL_MS = 2000
@@ -29,7 +29,7 @@ const POLL_MS = 2000
 function onEditorKeyDown(app, event) {
   const { state } = app
   if (event.key !== 'Escape' || event.isComposing || !app.rootEl?.isConnected) return
-  if (closeRunMenu(app) || closeNodeMenu(app) || closeWorkflowMenu(app, true) || state.history.open || app.rootEl.querySelector('dialog[open]')) return
+  if (closeToolbarMenu(app) || closeNodeMenu(app) || closeWorkflowMenu(app, true) || state.history.open || app.rootEl.querySelector('dialog[open]')) return
   if (state.runPanelOpen) {
     state.runPanelOpen = false
     replaceRunPanel(app)
@@ -99,7 +99,7 @@ export function createWorkbench(agentLink, storage) {
     const root = h('div', { class: 'fx-editor' })
     app.rootEl = root
     const dismissMenu = (app, event) => {
-      if (!event.target.closest?.('.fx-run-group')) closeRunMenu(app)
+      closeToolbarMenu(app, event.target.closest?.('.fx-toolbar-group'))
       if (!event.target.closest?.('.fx-node-menu')) closeNodeMenu(app)
       if (!event.target.closest?.('.fx-workflow-menu')) closeWorkflowMenu(app)
     }
@@ -115,7 +115,7 @@ export function createWorkbench(agentLink, storage) {
     })
     listen(window, 'resize', closeNodeMenu)
     listen(window, 'blur', closeNodeMenu)
-    listen(window, 'blur', closeRunMenu)
+    listen(window, 'blur', closeToolbarMenu)
     listen(root, 'wheel', closeNodeMenu, { passive: true })
     listen(root, 'contextmenu', openNodeMenu)
     listen(root, 'pointerdown', onPointerDown)

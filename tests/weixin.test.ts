@@ -91,7 +91,8 @@ async function fixture(t: TestContext, workflowDir?: string) {
     h.host.ctx.plugin({ name: 'test-channel-agent', inject: ['agents'], apply(ctx) {
       ctx.agents.register({ id: 'codex', name: 'Test', history: 'messages',
         modes: [{ id: 'ask', name: 'Ask' }, { id: 'read-only', name: '只读' }],
-        models: async () => [{ id: 'test', name: 'Test', default: true, efforts: [], images: true }],
+        models: async channel => [{ id: 'test', name: channel?.space ? 'Claw model' : 'Test',
+          default: true, defaultEffort: 'medium', efforts: ['low', 'medium'], images: true }],
         async run(input, sink) {
           prompts.push(input)
           if (input.text === 'approve') await sink.ask({ title: 'approve?', detail: 'private-tool',
@@ -108,7 +109,7 @@ async function fixture(t: TestContext, workflowDir?: string) {
   t.after(() => host.host.stop())
   const scan = (body: unknown) => host.url('/api/apps/weixin/scan', { ...post, body })
   const meta = async () => (await (await host.url('/api/apps')).json())[0]
-  const chats = async () => (await (await host.url('/api/agent')).json()).chats
+  const channels = async () => (await (await host.url('/api/agent')).json()).channels
   const confirmed = { status: 'confirmed', bot_token: 'private-token', ilink_user_id: 'private-user',
     ilink_bot_id: 'private-bot', baseurl: 'https://regional.weixin.qq.com' }
   async function bind() {
@@ -117,7 +118,7 @@ async function fixture(t: TestContext, workflowDir?: string) {
     assert.deepEqual(await (await scan({ ticket })).json(), { status: 2 })
     return (await meta()).agentChat
   }
-  return { get host() { return host }, scan, meta, chats, statuses, confirmed, bind, polls, prompts, sent, requests, downloads, upload,
+  return { get host() { return host }, scan, meta, channels, statuses, confirmed, bind, polls, prompts, sent, requests, downloads, upload,
     failSend(error: number | 'network') { sendFailure = error },
     failProbe(failed: boolean) { probeFailure = failed },
     async restart() {
@@ -175,7 +176,7 @@ test('Weixin exposes only send and receive while bound and never sends without a
   assert.equal(f.sent[0].item_list[0].text_item.text, '收到 签到成功')
   assert.equal(f.sent[0].context_token, msg.context_token)
   assert.equal(f.prompts.length, 0)
-  assert.equal((await f.chats())[0].sendBlocked, undefined)
+  assert.equal((await f.channels())[0].sendBlocked, undefined)
   assert.doesNotMatch(JSON.stringify(await workflows.getEvents(runId)), /private-/)
   f.failSend('network')
   const failed = await send('通知')
@@ -203,7 +204,7 @@ test('a failed Weixin probe stops polling before workflow messages can fall thro
   assert.equal((await probe()).status, 502)
   assert.ok(f.polls[0].signal.aborted)
   assert.equal(nodes.get('weixin.receive'), undefined)
-  assert.equal((await f.chats())[0].connected, false)
+  assert.equal((await f.channels())[0].connected, false)
   const batch = { msgs: [message('82', '确认')], get_updates_buf: 'consumed' }
   f.polls[0].answer(batch)
   f.failProbe(false)
@@ -373,7 +374,7 @@ test('Weixin accepts photo-only messages and captions, attaches decrypted images
   assert.doesNotMatch(JSON.stringify(f.prompts[1].history), /data:image/)
   assert.equal(f.sent[0].context_token, first.context_token)
   assert.equal(f.sent[1].context_token, next.context_token)
-  assert.equal((await f.chats())[0].sendBlocked, undefined)
+  assert.equal((await f.channels())[0].sendBlocked, undefined)
   assert.equal(f.polls[1].cursor, 'after-images')
   await f.restart()
   const { turns } = await history(f.host, chat)
@@ -464,10 +465,12 @@ test('Weixin QR binds a selected project, checks PIN and origins, and isolates a
   assert.equal(app.view, 'weixin')
   const { chat } = app.agentChat
   assert.equal(app.agentChat.project, project)
-  const [entry] = await f.chats()
+  const [entry] = await f.channels()
+  assert.deepEqual((await (await h.url('/api/agent')).json()).chats, [])
   assert.equal(entry.id, chat)
   assert.equal(entry.connected, true)
   assert.equal(entry.title, '微信 · OpenClaw')
+  assert.equal(entry.space, 'wechat_claw')
   assert.equal(entry.mode, 'read-only')
   assert.match(entry.sendBlocked, /先在微信里给 ClawBot/)
   const input = { chat, project, provider: 'codex', text: 'local' }
@@ -487,6 +490,13 @@ test('Weixin QR binds a selected project, checks PIN and origins, and isolates a
   await until(() => f.polls.length === 2)
   assert.deepEqual(f.prompts.map(p => [p.cwd, p.mode, p.text]), [[cwd, 'read-only', '你好'], [cwd, 'read-only', '继续']])
   assert.equal(f.prompts[1].history?.[0].text, '你好')
+  assert.equal(f.prompts[0].channel?.name, '微信')
+  assert.equal(f.prompts[0].channel?.space, 'wechat_claw')
+  assert.match(f.prompts[0].channel?.spaceOwner ?? '', /^[a-f0-9]{64}$/)
+  assert.equal('spaceOwner' in entry, false)
+  assert.equal(f.prompts[0].channel?.chat, chat)
+  assert.equal(f.prompts[0].channel?.project, project)
+  assert.equal(f.prompts[0].channel, f.prompts[1].channel)
   assert.deepEqual(f.sent.map(m => [m.to_user_id, m.context_token, m.item_list[0].text_item.text]), [
     ['private-user', first.context_token, '答复 你好'], ['private-user', next.context_token, '答复 继续'],
   ])
@@ -497,8 +507,8 @@ test('Weixin QR binds a selected project, checks PIN and origins, and isolates a
   const db = openFlowxDatabase(h.dataDir)
   const payload = db.prepare('SELECT payload FROM app_connections').get()!.payload as Uint8Array
   assert.equal(Buffer.from(payload).includes('private-'), false)
-  assert.equal((await f.chats())[0].resumable, false)
-  assert.equal((await f.chats())[0].sendBlocked, undefined)
+  assert.equal((await f.channels())[0].resumable, false)
+  assert.equal((await f.channels())[0].sendBlocked, undefined)
   await assert.rejects(h.host.ctx.agents.call({ ...input, strategy: 'resume' }, { runId: 'r', callIndex: 0 },
     new AbortController().signal), /不可|没有可复用/)
   assert.equal((await h.url('/api/agent/projects/' + project + '/hide', { ...agent, body: {} })).status, 400)
@@ -515,16 +525,20 @@ test('Weixin QR binds a selected project, checks PIN and origins, and isolates a
   assert.equal(f.sent[3].item_list[0].text_item.text, '只发到手机')
   assert.equal(f.sent[3].context_token, next.context_token)
   assert.equal(f.prompts.length, 4)
+  assert.equal(f.prompts.find(p => p.text === 'ordinary')?.channel, undefined)
+  assert.equal(f.prompts.find(p => p.text === 'local')?.channel, f.prompts[0].channel)
   await f.restart()
+  assert.equal(f.prompts[0].channel?.signal.aborted, true)
   assert.ok(f.polls[1].signal.aborted)
   await until(() => f.polls.length === 3)
   assert.equal(f.polls[2].cursor, 'private-cursor')
   assert.equal((await f.meta()).agentChat.chat, chat)
-  assert.equal((await f.chats()).find((c: any) => c.id === chat).sendBlocked, undefined)
+  assert.equal((await f.channels()).find((c: any) => c.id === chat).sendBlocked, undefined)
   f.polls[2].answer({ msgs: [next, message('3', '重启后')] })
   await until(() => f.polls.length === 4)
   assert.equal(f.sent.length, 5)
   assert.equal(f.sent[4].item_list[0].text_item.text, '答复 重启后')
+  assert.notEqual(f.prompts.at(-1)?.channel, f.prompts[0].channel)
   assert.doesNotMatch(JSON.stringify(f.prompts.at(-1)?.history), /只发到手机|ordinary/)
   assert.equal((await history(f.host, chat)).turns.length, 5)
 })
@@ -540,7 +554,7 @@ test('Weixin rejects untrusted QR destinations and cancels old approvals on repl
     assert.equal((await f.scan({ ticket })).status, 502)
     assert.equal((await f.meta()).agentChat.chat, chat)
   }
-  assert.equal((await f.chats()).length, 1)
+  assert.equal((await f.channels()).length, 1)
   f.polls[0].answer({ msgs: [message('1', 'approve'), message('2', 'must not run')] })
   await until(() => f.sent.length === 1)
   assert.match(f.sent[0].item_list[0].text_item.text, /确认/)
@@ -553,7 +567,7 @@ test('Weixin rejects untrusted QR destinations and cancels old approvals on repl
   assert.equal((await history(f.host, chat)).turns[0].status, 'interrupted')
   assert.equal(f.sent.length, 1)
   assert.equal(f.prompts.length, 1)
-  assert.match((await f.chats()).find((c: any) => c.id === second.chat).sendBlocked, /ClawBot/)
+  assert.match((await f.channels()).find((c: any) => c.id === second.chat).sendBlocked, /ClawBot/)
   f.failSend('network')
   f.polls[1].answer({ msgs: [message('1', '新会话')] })
   await until(() => f.polls.length === 3)
@@ -567,8 +581,24 @@ test('Weixin rejects untrusted QR destinations and cancels old approvals on repl
   assert.equal((await f.meta()).status, 'disconnected')
   assert.ok(f.polls[2].signal.aborted)
   assert.equal(await f.host.host.ctx.apps.connection('weixin'), undefined)
-  assert.equal((await f.chats()).filter((c: any) => c.connected).length, 0)
+  assert.equal((await f.channels()).filter((c: any) => c.connected).length, 0)
   assert.equal((await f.host.url('/api/agent/turns', { ...agent, body: { ...second, provider: 'codex', text: 'stale' } })).status, 400)
+  const path = '/api/agent/chats/' + second.chat
+  for (const body of [{ title: 'ordinary' }, { archive: true }]) {
+    assert.equal((await f.host.url(path + '/edit', { ...agent, body })).status, 400)
+  }
+  // Neither an archive flag nor removal of the working directory changes channel ownership.
+  openFlowxDatabase(f.host.dataDir).prepare('UPDATE agent_chats SET archived=1 WHERE id=?').run(second.chat)
+  assert.deepEqual(await (await f.host.url('/api/agent/archive')).json(), [])
+  assert.equal((await f.host.url(path + '/restore', { ...agent, body: {} })).status, 404)
+  assert.equal((await f.host.url('/api/agent/projects/' + second.project + '/hide', { ...agent, body: {} })).status, 200)
+  await f.restart()
+  const meta = await (await f.host.url('/api/agent')).json()
+  assert.deepEqual(meta.chats, [])
+  assert.deepEqual(meta.projects, [])
+  assert.equal(meta.channels.length, 2)
+  assert.ok(meta.channels.every((c: any) => !c.connected && !c.resumable && c.projectName))
+  assert.equal((await history(f.host, second.chat)).turns[0].input.text, '新会话')
 })
 
 test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with direct text delivery', async t => {
@@ -613,12 +643,16 @@ test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with 
   assert.equal(account.textContent, '微信 - ' + app.label)
   account.click()
   assert.equal(find('.fx-weixin h1').textContent, '微信 · OpenClaw')
+  assert.match(find('.fx-weixin').textContent, /wechat_claw/)
   assert.ok(find('.fx-weixin').textContent.includes(app.projects[0].cwd))
   assert.doesNotMatch(find('.fx-weixin').textContent, /private-|hidden-qr/)
   find('.fx-weixin .fx-btn-primary').click()
   await until(() => !!find('.ag-channel'))
   assert.equal(find('.fx-weixin'), null)
   assert.match(find('.ag-head').textContent, /微信 · OpenClaw/)
+  assert.match(find('.ag-head').textContent, /wechat_claw/)
+  await until(() => !!find('.ag-model')?.textContent.includes('Claw model'))
+  assert.match(find('.ag-model').textContent, /中/)
   assert.equal(document.querySelectorAll('.ag-side [aria-label="微信 · OpenClaw"]').length, 1)
   assert.match(find('.ag-bottom').textContent, /只读/)
   const input = find('.ag-compose textarea') as HTMLTextAreaElement
@@ -663,6 +697,23 @@ test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with 
   await until(() => input.value === '来自工作台')
   assert.equal(f.sent.length, 2)
   assert.equal(f.prompts.length, 1)
+  assert.ok((await f.host.url('/api/apps/weixin/disconnect', post)).ok)
+  await until(() => !!find('.ag-disconnected'))
+  assert.equal(find('.ag-compose'), null)
+  assert.equal(find('.ag-side [aria-label="微信 · OpenClaw"]'), null)
+  assert.equal(find('[aria-label="管理对话"]'), null)
+  find('[aria-label="新聊天"]').click()
+  await until(() => !!find('.ag-empty'))
+  find('[aria-label="搜索对话"]').click()
+  await until(() => !!find('[aria-label="通讯会话历史"]'))
+  find('[aria-label="通讯会话历史"]').click()
+  await until(() => !!find('.ag-dialog [aria-label="查看"]'))
+  assert.match(find('.ag-dialog').textContent, /微信 · OpenClaw/)
+  assert.equal(find('.ag-dialog [aria-label="恢复"]'), null)
+  find('.ag-dialog [aria-label="查看"]').click()
+  await until(() => !!find('.ag-disconnected') && !!find('.ag-user img'))
+  assert.equal(find('.ag-compose'), null)
+  assert.equal(find('.ag-side [aria-label="微信 · OpenClaw"]'), null)
 })
 
 test('Weixin waits for local approval, keeps the latest context and recovers a paused monitor on probe', async t => {
@@ -696,9 +747,14 @@ test('Weixin waits for local approval, keeps the latest context and recovers a p
   f.polls[1].answer({ errcode: -14 })
   await until(async () => (await f.meta()).status === 'unverified')
   assert.match((await f.meta()).label, /失效/)
+  assert.equal((await f.meta()).agentChat, undefined)
+  assert.equal((await f.channels())[0].connected, false)
+  assert.equal(f.prompts.at(-1)?.channel?.signal.aborted, true)
+  assert.equal((await local('expired')).status, 400)
   assert.ok((await f.host.url('/api/apps/weixin/probe', post)).ok)
   await until(() => f.polls.length === 3)
   assert.equal(f.polls[2].cursor, 'after-approval')
   assert.equal((await f.meta()).status, 'connected')
   assert.equal((await f.meta()).agentChat.chat, chat)
+  assert.equal((await f.channels())[0].connected, true)
 })

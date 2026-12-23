@@ -11,10 +11,11 @@ const read = file => new Promise((resolve, reject) => {
 })
 
 export function Composer({ project, projects, commands = [], select, settings, open, draft, change, models, provider, providers,
-  chooseProvider, busy, running, submit, stop, fail, chat, input }) {
+  chooseProvider, busy, running, submit, stop, fail, chat, input, FilePicker }) {
   const files = useRef(null)
   const speech = useRef(null)
   const [recording, record] = useState(false)
+  const [browsing, browse] = useState(false)
   const [highlight, setHighlight] = useState(0)
   const [dismissed, dismiss] = useState(false)
   const text = draft.text || ''
@@ -54,7 +55,10 @@ export function Composer({ project, projects, commands = [], select, settings, o
   const send = () => {
     if (running || disabled) return
     if (images.length && !model.images) return fail('此模型不支持图片，请移除附件或切换模型')
-    submit({ text: draft.text.trim(), images, mode: mode.id, model: model.id, effort })
+    // Leave automatic channel choices unset so future messages follow the live catalog.
+    submit({ text: draft.text.trim(), images, mode: mode.id,
+      model: !chat?.channel || draft.model === model.id ? model.id : undefined,
+      effort: !chat?.channel || draft.effort === effort ? effort : undefined })
   }
   useEffect(() => () => {
     if (speech.current) {
@@ -96,6 +100,11 @@ export function Composer({ project, projects, commands = [], select, settings, o
     } catch (e) { fail(e.message) }
   }
   return h('div', { className: 'ag-compose' },
+    browsing && h(FilePicker, { mode: 'file', initial: project.cwd, onClose: path => {
+      browse(false)
+      if (path) change({ text: (text ? text + '\n' : '') + '文件路径 ' + JSON.stringify(path) + '\n' })
+      input.current?.focus()
+    } }),
     chat?.connected && h('div', { className: 'ag-hint ag-channel' }, icon('chat', 15),
       h('span', { role: 'status' }, chat.sendBlocked || 'Agent 的最终回复会同步到' + chat.channel + '。'),
       button('直发' + chat.channel, () => submit({ direct: true, text: text.trim() }), undefined, {
@@ -124,8 +133,8 @@ export function Composer({ project, projects, commands = [], select, settings, o
         images.map((src, i) => button('移除图片 ' + (i + 1), () => change({ images: images.filter((_, n) => i !== n) }),
           [h('img', { src, alt: '附件' }), icon('close', 14)], { key: i }))),
       h('textarea', { ref: input, rows: 2, value: draft.text || '', 'aria-label': '发送消息', autoFocus: true,
-        placeholder: chat ? '和 Flowx 一起工作' : '向 ' + (provider?.name || 'Agent') + ' 提问，输入 / 使用指令',
-        title: chat?.channel ? '向 Agent 提问' : '输入 / 使用指令',
+        placeholder: '向 ' + (provider?.name || 'Agent') + ' 提问' + (commands.length ? '，输入 / 使用指令' : ''),
+        title: commands.length ? '输入 / 使用指令' : '向 Agent 提问',
         'aria-controls': matches.length ? 'ag-commands' : undefined,
         'aria-activedescendant': matches.length ? 'ag-command-' + (highlight % matches.length) : undefined,
         onChange: e => { setHighlight(0); dismiss(false); change({ text: e.target.value }) },
@@ -140,12 +149,13 @@ export function Composer({ project, projects, commands = [], select, settings, o
           onChange: e => { attach([...e.target.files]); e.target.value = '' } }),
         h(Menu, { title: '添加内容', trigger: icon('plus', 20) },
           commands.map(c => button(c.name, () => insert(c.name), undefined, { key: c.name })),
+          FilePicker && button('引用主机文件', () => browse(true), [icon('open'), '引用主机文件']),
           button('添加图片或文本文件', () => files.current.click(), [icon('clip'), '添加图片或文本文件']),
           button(bound ? '引用工作项' : '绑定项目', () => bound ? open({ type: 'issue', project }) : settings(), [icon('folder'), bound ? '引用工作项' : '绑定项目'])),
         mode && (chat?.channel ? h('small', null, mode.name) : h(ModePicker, { mode, provider, change })),
         h('div', { className: 'ag-spacer' }),
         provider && !model && h('small', null, provider.name),
-        model && h(ModelPicker, { model, models, effort, change }),
+        model && h(ModelPicker, { model, models, effort, change, automatic: !!chat?.channel }),
         button(recording ? '停止听写' : '语音输入', dictate, icon('mic', 17), { className: recording ? 'ag-danger' : 'ag-mic' }),
         button(running ? '停止' : '发送', running ? stop : send, icon(running ? 'stop' : 'send', 17),
           { className: 'ag-send', disabled: !running && disabled }))))

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import { duplexPair } from 'node:stream'
+import { createInterface } from 'node:readline'
+import { JSDOM } from 'jsdom'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { registerTapd } from '../packages/app-tapd/src/index.ts'
+import { apply, registerTapd } from '../packages/app-tapd/src/index.ts'
 import type { Browser, Command } from '../packages/app-tapd/src/browser.ts'
 import type { ProjectService } from '../packages/projects/src/index.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
@@ -12,6 +16,84 @@ const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
 const id = '1145336192001010606'
 const bug = { id, project_id: '42', title: '缺陷', status: 'new', current_owner: '小李;', description: '详情' }
 const signal = new AbortController().signal
+
+test('TAPD login only accepts the current WeCom frame and detects a short confirmation before the next poll', async t => {
+  const source = readFileSync('src-tauri/src/tapd/login.js', 'utf8')
+  const origin = 'https://login.work.weixin.qq.com'
+  const { window } = new JSDOM('<div id="ww-login-container"><iframe></iframe></div>', {
+    url: 'https://www.tapd.cn/cloud_logins/login?', runScripts: 'outside-only',
+  })
+  const child = new JSDOM('<img class="wwLogin_qrcode_img" src="scan"><div class="wwLogin_qrcode_tips_cnt"><h4></h4></div>', {
+    url: origin, runScripts: 'outside-only',
+  })
+  t.after(() => { child.window.close(); window.close() })
+  const frame = window.document.querySelector('iframe')!.contentWindow
+  const send = (data: unknown, sender = origin, source = frame) =>
+    window.dispatchEvent(new window.MessageEvent('message', { origin: sender, source, data }))
+  window.eval(source)
+  send({ flowxScan: { scanned: true } }, 'https://other.invalid')
+  send({ flowxScan: { scanned: true } }, origin, null)
+  assert.equal(window.__flowxScan.status, 0)
+  child.reconfigure({ windowTop: { postMessage(data: unknown, target: string) {
+    assert.equal(target, window.location.origin)
+    send(data)
+  } } as unknown as typeof window })
+  const img = child.window.document.querySelector('img')!
+  Object.defineProperties(img, { complete: { value: true }, naturalWidth: { value: 32 },
+    naturalHeight: { value: 32 }, getClientRects: { value: () => [1] } })
+  Object.assign(child.window.HTMLCanvasElement.prototype, {
+    getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/png;base64,fixture',
+  })
+  child.window.eval(source)
+  assert.equal(window.__flowxScan.image, 'data:image/png;base64,fixture')
+  child.window.document.querySelector('h4')!.textContent = '扫码成功'
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(window.__flowxScan.status, 1)
+  send({ flowxScan: { expired: true } })
+  assert.equal(window.__flowxScan.status, -1)
+})
+
+test('TAPD desktop channel separates rebinding, cancellation and the current account', async t => {
+  const h = await startExampleHost({ enabledPlugins })
+  const [tapd, peer] = duplexPair()
+  const lines = createInterface({ input: peer })[Symbol.asyncIterator]()
+  async function next() { return JSON.parse((await lines.next()).value!) }
+  function reply(msg: any, result: unknown, cookies?: string) {
+    peer.write(JSON.stringify({ session: msg.session, id: msg.id, result, cookies }) + '\n')
+  }
+  t.after(async () => { await h.host.stop(); tapd.destroy(); peer.destroy() })
+  h.host.ctx.provide('desktop', { tapd })
+  h.host.ctx.plugin({ name: 'flowx-app-tapd', inject: ['apps', 'server'], apply }, { dataDir: h.dataDir })
+  const scan = (body = {}) => h.url('/api/apps/tapd/scan', { ...post, body })
+  const first = scan()
+  const start = await next()
+  assert.equal(start.op, 'scan')
+  reply(start, 'data:image/png;base64,fixture')
+  const { ticket } = await (await first).json()
+  const bind = scan({ ticket })
+  const poll = await next()
+  assert.equal(poll.op, 'poll')
+  reply(poll, 2)
+  const profile = await next()
+  assert.equal(profile.op, 'request')
+  const user = { get_current_user_ret: { data: { user_id: '1', user_nick: 'A' } }, my_workspaces: { data: [] } }
+  reply(profile, user, 'private-state')
+  assert.deepEqual(await (await bind).json(), { status: 2 })
+  const second = scan()
+  const other = await next()
+  assert.notEqual(other.session, start.session)
+  reply(other, 'data:image/png;base64,other')
+  const otherTicket = (await (await second).json()).ticket
+  assert.ok((await scan({ ticket: otherTicket, cancel: true })).ok)
+  assert.deepEqual(await next(), { session: other.session, op: 'close' })
+  const probe = h.url('/api/apps/tapd/probe', post)
+  const current = await next()
+  assert.equal(current.session, start.session)
+  reply(current, user)
+  assert.ok((await probe).ok)
+  assert.ok((await h.url('/api/apps/tapd/disconnect', post)).ok)
+  assert.deepEqual(await next(), { session: start.session, op: 'close' })
+})
 
 function fixture() {
   const browsers: { cookies?: string; closed: boolean }[] = []
