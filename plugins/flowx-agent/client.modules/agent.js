@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api, button, icon, Menu } from './ui.js'
 import { Sidebar, Dialog } from './projects.js'
+import { Queue } from './tasks.js'
 import { Messages } from './messages.js'
 import { Request } from './request.js'
 import { Composer } from './composer.js'
@@ -35,7 +36,8 @@ export function Agent({ sidebar, shell, state, css }) {
   const key = chat?.id || project?.id
   const draft = state.drafts.get(key) ?? chat ?? {}
   const turns = chat && history?.id === chat.id ? history.turns : []
-  const running = turns.at(-1)?.status === 'running'
+  const running = ['queued', 'running'].includes(turns.at(-1)?.status)
+  const queue = selection.section === 'queue'
   const pending = running ? history.requests[0] : null
 
   function change(fields) {
@@ -43,7 +45,7 @@ export function Agent({ sidebar, shell, state, css }) {
     edit(n => n + 1)
   }
   function select(id, entry, agent = provider?.id, section = 'project') {
-    state.selection = { section, project: id, chat: entry?.id, provider: entry?.provider || agent }
+    state.selection = { section, project: id, chat: entry?.id, turn: entry?.turn, provider: entry?.provider || agent }
     setSelection(state.selection)
     fail('')
     shell.closeSidebar()
@@ -114,13 +116,13 @@ export function Agent({ sidebar, shell, state, css }) {
     let live = true
     setModels([])
     setModelError('')
-    if (provider) api('/models/' + provider.id).then(result => {
+    if (provider && !queue) api('/models/' + provider.id).then(result => {
       if (!live) return
       setModels(result)
       if (!result.length) setModelError('没有可用模型')
     }).catch(e => { if (live) setModelError(e.message) })
     return () => { live = false }
-  }, [provider?.id, retry])
+  }, [provider?.id, retry, queue])
 
   async function submit(payload) {
     const initial = state.selection
@@ -140,14 +142,16 @@ export function Agent({ sidebar, shell, state, css }) {
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   return h('div', { className: 'ag-main' },
     h('style', null, css),
-    createPortal(h(Sidebar, { data, project, chatId: chat?.id, section: selection.section, select, open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
+    createPortal(h(Sidebar, { data, project, chatId: chat?.id, section: selection.section, select,
+      showQueue: () => select(project?.id, null, provider?.id, 'queue'), open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
+    queue ? h(Queue, { data, shell, open: t => select(t.project, { id: t.chat, turn: t.turn }) }) :
     h('header', { className: 'ag-head' },
       chat && h('span', null, chat.title),
       chat && button(project.name, settings, [icon('folder', 15), project.name]),
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…'),
       chat && button('新建聊天', newChat, icon('new'))),
-    chat ? h(Messages, { key: 'history-' + chat.id, turns, pending }) :
+    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, target: selection.turn, tasks: data.tasks }) :
       h('div', { className: 'ag-empty' }, icon('agent', 51),
         project ? h('h1', null, '你想让我们在 ',
           h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },
@@ -159,7 +163,7 @@ export function Agent({ sidebar, shell, state, css }) {
       error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', () => setRetry(retry + 1))),
     data !== empty && !provider && h('div', { className: 'ag-error' }, '未找到可用的 Agent，请启用对应插件并重启 host。'),
     pending && h(Request, { key: pending.id, request: pending, chat: chat.id, fail }),
-    project && h(Composer, { key, project, projects: data.projects, commands: data.commands, settings, select, open, draft, change, provider, models,
+    !queue && project && h(Composer, { key, project, projects: data.projects, commands: data.commands, settings, select, open, draft, change, provider, models,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null }); select(project.id, null, id) },
       busy: busy || chat?.running || (chat && history?.id !== chat.id), running, submit, stop, fail, chat, input }),
     dialog && h(Dialog, { dialog, close: () => open(null), data, update: refresh, select, shell,

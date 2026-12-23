@@ -2,7 +2,8 @@ import { flushDrafts, retryAutosaves } from './actions/autosave.js'
 import { commitTitle } from './actions/title.js'
 import { connectEvents, refreshRuns } from './actions/runs.js'
 import { clearSelection } from './actions/selection.js'
-import { loadAll, refreshNodes } from './actions/workflows.js'
+import { openHistory } from './actions/history.js'
+import { loadAll, refreshNodes, selectWorkflow } from './actions/workflows.js'
 import { clearConnection } from './canvas/edges.js'
 import { onClick } from './events/click.js'
 import { onChange, onInput } from './events/forms.js'
@@ -15,6 +16,7 @@ import {
   onWheel,
 } from './events/pointer.js'
 import { createState } from './model/state.js'
+import { showToast } from './ui/toast.js'
 import { h } from './ui/dom.js'
 import { replaceRunPanel } from './views/editor.js'
 import { closeNodeMenu, openNodeMenu } from './views/node-menu.js'
@@ -37,7 +39,7 @@ function onEditorKeyDown(app, event) {
   else clearSelection(app)
 }
 
-export function createWorkbench() {
+export function createWorkbench(agentLink) {
   const app = {
     state: createState(),
     rootEl: null,
@@ -52,6 +54,11 @@ export function createWorkbench() {
     refreshRunsInFlight: false,
     refreshRunsQueued: false,
   }
+  app.state.openAgent = (runId, callIndex, attempt) => {
+    const open = agentLink?.()
+    if (!open) return showToast(app, '请启用 Agent 插件', 'error')
+    open({ runId, callIndex, attempt }).catch(error => showToast(app, error.message, 'error'))
+  }
   const listeners = []
 
   function listen(target, type, handler, options) {
@@ -60,7 +67,17 @@ export function createWorkbench() {
     listeners.push(() => target.removeEventListener(type, listener))
   }
 
-  function mount({ navigation } = {}) {
+  async function visitRun(target) {
+    await app.ready
+    if (!app.rootEl || app.target !== target) return
+    if (target.definitionId && target.definitionId !== app.state.selectedWorkflowId) {
+      await selectWorkflow(app, target.definitionId)
+    }
+    if (app.rootEl && app.target === target) await openHistory(app, target.runId)
+  }
+
+  function mount({ navigation, target } = {}) {
+    app.target = target
     if (!app.tree) {
       app.tree = h('div', { class: 'fx-workflow-tree', role: 'group', 'aria-label': '所有工作流' })
       listen(app.tree, 'click', onClick)
@@ -72,7 +89,8 @@ export function createWorkbench() {
     }
     navigation?.appendChild(app.tree)
     if (app.rootEl) {
-      void refreshRuns(app, { silent: true })
+      if (target?.runId) void visitRun(target)
+      else void refreshRuns(app, { silent: true })
       return app.rootEl
     }
     const root = h('div', { class: 'fx-editor' })
@@ -110,7 +128,8 @@ export function createWorkbench() {
     listen(window, 'pointermove', onPointerMove)
     listen(window, 'pointerup', onPointerUp)
     listen(window, 'pointercancel', onPointerUp)
-    void loadAll(app)
+    app.ready = loadAll(app)
+    if (target?.runId) void visitRun(target)
     connectEvents(app, () => {
       void refreshNodes(app).catch(() => { app.retryNodes = true })
     })

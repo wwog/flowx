@@ -4,7 +4,7 @@ import test, { type TestContext } from 'node:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createRequire } from 'node:module'
+import { createRequire, registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
 // @ts-expect-error browser JS
@@ -20,9 +20,6 @@ const enabledPlugins = [...BASE_ENABLED, 'flowx-apps', 'flowx-app-tmm', 'flowx-n
 const actions = [{ id: 'yes', label: '通过' }, { id: 'no', label: '拒绝' }]
 
 async function fixture(t: TestContext) {
-  const override = process.env.FLOWX_TMM_MODULE
-  delete process.env.FLOWX_TMM_MODULE
-  t.after(() => { if (override !== undefined) process.env.FLOWX_TMM_MODULE = override })
   const workflowDir = makeTempDir()
   const modulePath = join(workflowDir, 'sdk.cjs')
   writeFileSync(modulePath, `
@@ -59,6 +56,15 @@ async function fixture(t: TestContext) {
       }
     } } }
   `)
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.endsWith(`/flowx-app-tmm/native/im-ffi-node.${process.platform}-${process.arch}.node`)) {
+        return { url: pathToFileURL(modulePath).href, shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+  })
+  t.after(() => hooks.deregister())
   const sdk = createRequire(import.meta.url)(modulePath) as {
     messagesUpsert(): void; sent: Array<{ id: string; chat: string; body: string; method: string }>; messages: Message[]; quotedMessages: Record<string, Message>
   }
@@ -89,7 +95,7 @@ async function fixture(t: TestContext) {
     return Response.json({ code: 200, data })
   })
   const dataDir = makeTempDir()
-  const start = () => startExampleHost({ enabledPlugins, workflowDir, dataDir, plugins: { 'flowx-app-tmm': { modulePath } } })
+  const start = () => startExampleHost({ enabledPlugins, workflowDir, dataDir })
   writeSteps(workflowDir, 'card', ['tmm.card', { chatId: 'g_team', title: '评审', html: '<p>{{input.text}}</p>', actions }],
     ['tmm.receive', { replyTo: { message: '{{step1}}', action: 'yes' }, sender: 'bob' }])
   writeSteps(workflowDir, 'send', ['tmm.send', { chatId: 'g_team', text: '{{input.text}}' }])

@@ -95,7 +95,8 @@ const results = new Map([
   ['invalid', '授权请求已失效，请在当前浏览器重新连接。'],
 ])
 
-function page(ctx, { sidebar, closeSidebar }) {
+function page(ctx, { sidebar, closeSidebar, target }) {
+  let issue = target?.issue
   const root = el('section', 'fx-apps fx-settings')
   const inner = el('div', 'fx-settings-inner')
   const search = el('label', 'fx-apps-search')
@@ -271,7 +272,7 @@ function page(ctx, { sidebar, closeSidebar }) {
   dialog.onclose = () => { if (!dialog.open) { stopScan?.(); dialog.replaceChildren() } }
 
   // Counts describe the whole catalog. Search narrows the current view.
-  let filter = 'all'
+  let filter = issue ? 'workspace:' + JSON.stringify([issue.app, issue.site]) : 'all'
   function select(key) {
     filter = key
     if (!busy) notice('')
@@ -361,10 +362,16 @@ function page(ctx, { sidebar, closeSidebar }) {
     for (const item of [title, intro, search, list]) item.hidden = !!entry
     if (entry) {
       view = ctx.get('apps.view.' + entry.app.view)({ ...entry, el, button, icon, post,
+        issue, issueTasks: ctx.get('agent.issueTasks'),
         probe: () => change(entry.app, 'probe'),
         manage: () => showDialog(entry.app, 'manage'), authorize: app => change(app, 'connect') })
+      issue = undefined
       inner.append(view.node)
-    } else renderList()
+    } else {
+      if (issue) notice('此事项的应用或站点未连接，请先检查授权。', true)
+      issue = undefined
+      renderList()
+    }
   }
 
   function renderList() {

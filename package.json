@@ -9,6 +9,10 @@
   },
   "scripts": {
     "flowx": "node packages/host/src/cli.ts",
+    "build:tmm": "node scripts/build-tmm.ts",
+    "build:cli": "node scripts/build-cli.ts",
+    "tauri": "tauri",
+    "build:mac": "tauri build --bundles app",
     "bundle:apps": "node scripts/bundle-apps.ts",
     "build:react-vendor": "node scripts/build-react-vendor.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -18,6 +22,7 @@
     "@flowx/client-modules": "workspace:*",
     "@flowx/kernel": "workspace:*",
     "@flowx/sdk": "workspace:*",
+    "@tauri-apps/cli": "2.13.1",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^26.6.12",
     "esbuild": "0.28.2",

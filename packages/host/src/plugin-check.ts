@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { cpSync, existsSync, lstatSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { extname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPluginManifest } from './loader.ts'
 
@@ -124,7 +124,7 @@ export async function probePlugin(dir: string, mode: 'check' | 'test', options: 
       return { ok: true, phase, plugin }
     }
     phase = 'test'
-    const worker = fileURLToPath(new URL('./probe-child.ts', import.meta.url))
+    const worker = fileURLToPath(new URL('./probe-child' + extname(import.meta.filename), import.meta.url))
     const raw = await runChild([worker], work, JSON.stringify({
       config: options.config ?? {}, node: options.node, input: options.input ?? null,
     }), signal)

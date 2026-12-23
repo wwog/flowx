@@ -1,3 +1,5 @@
+import { dropdown } from '@flowx/client-modules/dropdown'
+
 export const inject = ['slots']
 
 const TAB_SIZE = 50
@@ -85,6 +87,9 @@ button { cursor: pointer; }
   content: ''; position: absolute; inset: 0 3px; background: var(--fx-focus);
 }
 .fx-brand-row { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 4px; }
+.fx-desktop .fx-brand-row {
+  padding-inline-start: 84px; user-select: none; -webkit-user-select: none;
+}
 .fx-theme-picker {
   display: grid; place-items: center; width: 30px; height: 30px; padding: 0; margin: -3px -4px -3px 0;
   background: transparent; color: var(--fx-muted); border: 0; border-radius: 50%;
@@ -233,6 +238,31 @@ button { cursor: pointer; }
 .fx-small { font-size: 11.5px; }
 .fx-mono { font-family: var(--fx-mono); }
 
+.fx-open-settings { flex:none; order:1; margin:auto 0 10px; color:var(--fx-label); padding:10px; font-weight:500 }
+.fx-pref-group { border:1px solid var(--fx-border); border-radius:14px; background:var(--fx-card); padding:0 20px; margin-top:22px }
+.fx-pref-row { display:flex; align-items:center; justify-content:space-between; gap:22px; padding:20px 0 }
+.fx-pref-row + .fx-pref-row { border-top:1px solid var(--fx-border) }
+.fx-pref-row strong { font-size:14px; font-weight:550 }
+.fx-pref-row p { margin-top:3px; font-size:13px }
+.fx-pref-row input,.fx-pref-row .fx-dropdown {
+  width:96px; flex:none; background:var(--fx-input); border:1px solid var(--fx-border-strong);
+  border-radius:9px; padding:8px 10px; font-size:14px;
+}
+.fx-pref-row .fx-dropdown { width:150px }
+.fx-pref-actions { display:flex; gap:16px; align-items:center; justify-content:end; margin-top:20px; color:var(--fx-muted) }
+.fx-theme-options { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin:16px 0 }
+.fx-theme-options button { background:transparent; border:1px solid var(--fx-border); border-radius:14px; padding:10px; font-size:13px }
+.fx-theme-options button:hover { background:var(--fx-hover) }
+.fx-theme-options button[aria-pressed=true] { border-color:var(--fx-ink); box-shadow:0 0 0 1px var(--fx-ink) }
+.fx-theme-options span { display:flex; align-items:center; justify-content:center; gap:6px; margin:8px auto 0 }
+.fx-theme-preview { border-radius:7px; height:90px; border:1px solid #84848c40; display:flex; align-items:center; justify-content:center; background:light-dark(#fff,#18191e) }
+.fx-theme-preview::before { content:''; width:62%; height:52%; border-radius:6px; border-left:18px solid light-dark(#dddde3,#42444e); background:light-dark(#f3f3f5,#272931) }
+@container (max-width:460px) {
+  .fx-pref-row { flex-wrap:wrap; gap:12px }
+  .fx-theme-options { gap:6px }
+  .fx-theme-options button { padding:6px 2px }
+  .fx-theme-options svg { display:none }
+}
 /* ---------- editor layout ---------- */
 .fx-editor { height: 100%; width: 100%; display: flex; flex-direction: column; min-height: 0; background: var(--fx-bg); }
 .fx-topbar {
@@ -868,11 +898,15 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
   #flowx-root { height: 100dvh; }
   .fx-shell { flex-direction: column; }
   .fx-nav-resizer { display: none; }
+  .fx-open-settings { width:34px; height:34px; margin:0; padding:8px; justify-content:center; order:0 }
+  .fx-open-settings span { display:none }
   .fx-shell-nav {
     flex-flow: row; align-items: center; justify-content: space-between; width: 100%;
     padding: 6px 8px; border: 0; border-bottom: 1px solid var(--fx-border);
   }
   .fx-brand-row { padding: 0; gap: 3px; }
+  .fx-desktop .fx-shell-nav { padding-block: 10px; }
+  .fx-desktop .fx-page-sidebar { padding-top: 52px; }
   .fx-nav-brand { font-size: 15px; }
   .fx-theme-picker { width: 34px; height: 34px; margin: 0; }
   .fx-nav-list {
@@ -949,6 +983,7 @@ function themePicker() {
     button.setAttribute('aria-label', button.title)
     button.replaceChildren(navIcon(path))
     // Native color-scheme also follows live OS changes in system mode.
+    button.dispatchEvent(new document.defaultView.Event('themechange'))
     root.style.colorScheme = button.value === 'system' ? 'light dark' : button.value
   }
 
@@ -1020,6 +1055,10 @@ function themePicker() {
   window.addEventListener('storage', sync)
   return {
     button,
+    choose(value) {
+      apply(value)
+      try { window.localStorage.setItem(THEME_KEY, button.value) } catch {}
+    },
     dispose() {
       clearWave()
       button.onclick = null
@@ -1120,8 +1159,24 @@ export function apply(ctx) {
     const brand = el('div', 'fx-brand-row')
     const theme = themePicker()
     brand.append(el('div', 'fx-nav-brand', 'Flowx'), theme.button)
+    const desktop = ctx.get('desktop')
+    if (desktop) {
+      shell.classList.add('fx-desktop')
+      brand.addEventListener('mousedown', event => {
+        if (event.button !== 0 || theme.button.contains(event.target)) return
+        event.preventDefault()
+        const action = event.detail === 2 ? desktop.toggleMaximize() : desktop.startDragging()
+        action.catch(error => console.error('窗口操作失败', error))
+      })
+    }
     nav.append(brand)
 
+    const settings = el('button', 'fx-side-row fx-open-settings')
+    settings.dataset.nav = 'settings'
+    settings.title = '设置'
+    settings.setAttribute('aria-label', '设置')
+    settings.append(navIcon('M10 3h4l.6 2.2 2 .9 2-1.1 2.3 3.5-1.7 1.7v3.6l1.7 1.7-2.3 3.5-2-1.1-2 .9L14 21h-4l-.6-2.2-2-.9-2 1.1-2.3-3.5 1.7-1.7v-3.6L3.1 8.5 5.4 5l2 1.1 2-.9ZM15.4 12a3.4 3.4 0 1 1-6.8 0 3.4 3.4 0 1 1 6.8 0'), el('span', '', '设置'))
+    settings.onclick = () => navigate('settings')
     const navList = el('nav', 'fx-nav-list')
     const highlight = el('span', 'fx-nav-highlight')
     highlight.setAttribute('aria-hidden', 'true')
@@ -1144,7 +1199,7 @@ export function apply(ctx) {
     toggle.append(navIcon('M3 5h18v14H3zM10 5v14'))
     toggle.setAttribute('aria-expanded', 'false')
     const scrim = el('div', 'fx-nav-scrim')
-    nav.append(toggle, scrim)
+    nav.append(toggle, scrim, settings)
     const main = el('main', 'fx-shell-main')
     shell.append(nav, main)
     root.appendChild(shell)
@@ -1184,16 +1239,107 @@ export function apply(ctx) {
       ['main', { id: 'main', label: '工作流', icon: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14', slot: 'main', order: 0 }],
       ['plugins', { id: 'plugins', label: '插件', icon: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6m-3-3v6', slot: 'plugins', sidebar: true, order: 10 }],
     ])
+    pages.set('settings', { id: 'settings', label: '设置', sidebar: true })
+    const sections = new Map()
+    let section = 'general'
+    let destination
     let destroyed = false
+    let startup = 'main'
+    try { startup = window.localStorage.getItem('flowx.startup') || 'main' } catch {}
+    const initialPage = desktop?.page || startup
+    let pendingStartup = activeView === 'main' && initialPage !== 'main'
+    if (pendingStartup && pages.has(initialPage)) {
+      activeView = initialPage
+      pendingStartup = false
+    }
+    function registerSettings(id, label, iconPath, view) {
+      if (!PAGE_ID_PATTERN.test(id) || sections.has(id)) throw new Error('Invalid settings section ' + id)
+      const slot = 'settings:' + id
+      const owner = ctx.slots.caller()
+      ctx.slots.define(slot)
+      ctx.slots.register(slot, view)
+      sections.set(id, { id, label, iconPath, slot })
+      owner.effect(() => () => {
+        sections.delete(id)
+        if (section === id) section = 'general'
+        if (!destroyed && activeView === 'settings' && sections.size) renderMain()
+      })
+      if (activeView === 'settings' && id !== 'general' && id !== 'appearance') renderMain()
+    }
+    function preferences(title, hint) {
+      const node = el('div', 'fx-settings')
+      const inner = el('div', 'fx-settings-inner')
+      node.append(inner)
+      inner.append(el('h1', '', title), el('p', '', hint))
+      return { node, inner }
+    }
+    function general() {
+      const { node, inner } = preferences('通用设置', '这些偏好保存在当前浏览器。')
+      const group = el('div', 'fx-pref-group')
+      const row = el('div', 'fx-pref-row')
+      const info = el('div')
+      info.append(el('strong', '', '启动页面'), el('p', '', '每次打开 Flowx 时显示的页面。'))
+      const options = [...pages.values()].filter(p => p.id !== 'settings').map(p => [p.id, p.label])
+      row.append(info, dropdown({ label: '启动页面', options, value: startup, onChange(value) {
+        startup = value
+        try { window.localStorage.setItem('flowx.startup', value) } catch {}
+      } }))
+      group.append(row)
+      inner.append(group)
+      return node
+    }
+    function appearance() {
+      const { node, inner } = preferences('外观设置', '选择工作台的配色，或跟随系统自动切换。')
+      const choices = el('div', 'fx-theme-options')
+      for (const [key, [name, path]] of Object.entries(themes)) {
+        const button = el('button')
+        const preview = el('div', 'fx-theme-preview')
+        preview.style.colorScheme = key === 'system' ? 'light dark' : key
+        const label = el('span')
+        label.append(navIcon(path), name)
+        button.append(preview, label)
+        button.value = key
+        button.onclick = () => theme.choose(key)
+        choices.append(button)
+      }
+      const update = () => {
+        for (const item of choices.children) item.setAttribute('aria-pressed', item.value === theme.button.value)
+      }
+      update()
+      theme.button.addEventListener('themechange', update)
+      inner.append(el('h2', '', '主题'), choices)
+      return { node, dispose: () => theme.button.removeEventListener('themechange', update) }
+    }
+    registerSettings('general', '通用设置', 'M4 7h5m4 0h7M4 17h10m4 0h2M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0', general)
+    registerSettings('appearance', '外观设置', themes.light[1], appearance)
+    function settingsMenu(target) {
+      if (sections.has(target?.section)) section = target.section
+      sidebar.append(el('div', 'fx-side-heading', '设置'))
+      for (const item of sections.values()) {
+        const button = el('button', 'fx-side-row')
+        button.dataset.section = item.id
+        button.append(navIcon(item.iconPath), item.label)
+        if (section === item.id) button.setAttribute('aria-current', 'page')
+        button.onclick = () => {
+          section = item.id
+          renderMain()
+        }
+        sidebar.append(button)
+      }
+      return sections.get(section).slot
+    }
 
     const renderNav = () => {
       if (destroyed) return
       if (!pages.has(activeView)) activeView = 'main'
       navList.replaceChildren()
+      if (activeView === 'settings') settings.setAttribute('aria-current', 'page')
+      else settings.removeAttribute('aria-current')
       const items = [...pages.values()].sort(
         (left, right) => left.order - right.order || left.label.localeCompare(right.label),
       )
       for (const page of items) {
+        if (page.id === 'settings') continue
         const button = document.createElement('button')
         button.type = 'button'
         button.className = 'fx-nav-item'
@@ -1233,7 +1379,10 @@ export function apply(ctx) {
           props = { navigation: sidebar }
         } else props = { sidebar, closeSidebar }
       }
-      ctx.slots.renderInto(main, page ? page.slot : activeView, props)
+      const target = destination
+      destination = undefined
+      const slot = activeView === 'settings' ? settingsMenu(target) : page.slot
+      ctx.slots.renderInto(main, slot, target ? { ...props, target } : props)
       if (main.childNodes.length === 0) {
         main.appendChild(
           el(
@@ -1251,9 +1400,15 @@ export function apply(ctx) {
       pageTransition = undefined
       document.documentElement.classList.remove('fx-page-switch')
     }
-    const navigate = (id) => {
+    const navigate = (id, target) => {
       if (!pages.has(id)) throw new Error(`unknown shell page "${id}"`)
-      if (activeView === id) return
+      pendingStartup = false
+      if (activeView === id && !target) return
+      destination = target
+      if (id === 'settings') {
+        settings.setAttribute('aria-current', 'page')
+        highlight.remove()
+      } else settings.removeAttribute('aria-current')
       stopPageTransition()
       const animate = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
       activeView = id
@@ -1320,14 +1475,15 @@ export function apply(ctx) {
         if (wasActive) renderMain()
       })
       renderNav()
-      if (activeView === id) renderMain()
+      if (pendingStartup && initialPage === id) navigate(id)
+      else if (activeView === id) renderMain()
       return { id, slot }
     }
     ctx.provide('shell', {
       activeView: () => activeView,
       navigate,
       closeSidebar,
-      registerPage,
+      registerPage, registerSettings,
       pages: () => [...pages.keys()],
     })
 

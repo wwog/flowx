@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-workbench-windows"
+description = "Control local workbench windows"
+commands.allow = ["window_action"]

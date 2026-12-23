@@ -2,7 +2,7 @@ import { createElement as h, useState } from 'react'
 import { api, button, icon, Menu } from './ui.js'
 
 const kinds = {
-  command: ['terminal', '终端'], edit: ['new', '编辑文件'],
+  merge: ['check', '合并到本地分支'], command: ['terminal', '终端'], edit: ['new', '编辑文件'],
   network: ['web', '网络访问'], permissions: ['shield', '权限请求'],
 }
 
@@ -11,6 +11,7 @@ export function Request({ request, chat, fail }) {
   const [busy, wait] = useState(false)
   const { questions, sessionHint, once, title, reason, summary, detail } = request
   const [details, show] = useState(false)
+  const detailLabel = details ? '收起详情' : request.kind === 'merge' ? '查看差异' : '查看详情'
   const kind = kinds[request.kind]
   async function reply(accept, scope) {
     if (busy) return
@@ -25,7 +26,7 @@ export function Request({ request, chat, fail }) {
     const primary = { disabled: busy, className: 'ag-primary' }
     if (questions) return h('button', { ...primary, type: 'submit' }, '提交')
     if (once === false) return sessionHint && button('允许这次对话', session, undefined, { ...primary, title: sessionHint })
-    const allow = button('允许这次', approve, undefined, primary)
+    const allow = button(request.kind === 'merge' ? '确认合并' : '允许这次', approve, undefined, primary)
     if (!sessionHint) return allow
     return h('div', { className: 'ag-split' }, allow,
       h(Menu, { title: '审批选项', trigger: icon('down', 14), disabled: busy },
@@ -40,8 +41,8 @@ export function Request({ request, chat, fail }) {
       reason && h('div', { className: 'ag-reason' }, reason),
       summary && h('div', { className: 'ag-permissions' },
         request.kind !== 'network' && h('div', null, summary),
-        button(details ? '收起详情' : '查看详情', () => show(!details),
-          [details ? '收起详情' : '查看详情', icon(details ? 'down' : 'right', 13)], { 'aria-expanded': details })),
+        button(detailLabel, () => show(!details),
+          [detailLabel, icon(details ? 'down' : 'right', 13)], { 'aria-expanded': details })),
       detail && (!summary || details) && h('pre', null, detail),
       questions?.map(q => h('label', { key: q.id }, q.text,
         q.options?.map(value => button(value, () => set({ ...answers, [q.id]: value }), undefined, { key: value })),

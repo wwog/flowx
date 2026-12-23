@@ -5,7 +5,8 @@ import { toUSVString } from 'node:util'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
 import type { AppProject } from '@flowx/projects'
-import type { HistoryMessage, Item, SessionQuery, WorkflowOrigin } from './provider.ts'
+import type { HistoryMessage, Item, SessionQuery } from './provider.ts'
+import { taskStore, type TaskOrigin } from './tasks.ts'
 
 export interface Project {
   id: string
@@ -31,7 +32,7 @@ export interface Chat {
 export interface Turn {
   id: string
   chat: string
-  status: 'running' | 'completed' | 'interrupted' | 'failed'
+  status: 'queued' | 'running' | 'completed' | 'interrupted' | 'failed'
   items: Item[]
   error?: string
 }
@@ -67,8 +68,10 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     );
     CREATE INDEX IF NOT EXISTS agent_task_key ON agent_workflow_turns(task_key);
     CREATE INDEX IF NOT EXISTS agent_turn_chat ON agent_turns(chat);
-    UPDATE agent_turns SET status='interrupted' WHERE status='running';
+    CREATE INDEX IF NOT EXISTS agent_open_turn ON agent_turns(status) WHERE status IN ('queued','running');
+    UPDATE agent_turns SET status='interrupted' WHERE status IN ('queued','running');
   `)
+  const tasks = taskStore(db)
   function add(path: string) {
     const cwd = directory(path)
     const row = db.prepare(`INSERT INTO agent_projects(id,cwd,name,bindings) VALUES (?,?,?,'{}')
@@ -82,7 +85,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
   }
   const completed = `EXISTS (SELECT 1 FROM agent_turns WHERE chat=agent_chats.id AND status='completed') AS completed`
   return {
-    add,
+    add, tasks,
     hide(id: string) {
       db.prepare('UPDATE agent_projects SET hidden=1 WHERE id=?').run(id)
     },
@@ -102,10 +105,10 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         })
     },
     restore(id: string) {
-      return db.prepare('UPDATE agent_chats SET archived=0 WHERE id=? AND archived=1').run(id).changes
+      return db.prepare('UPDATE agent_chats SET archived=0,updated=? WHERE id=? AND archived=1').run(Date.now(), id).changes
     },
-    chat(id: string) {
-      return db.prepare(`SELECT *,${completed} FROM agent_chats WHERE id=? AND archived=0`).get(id) as unknown as Chat | undefined
+    chat(id: string, includeArchived = false) {
+      return db.prepare(`SELECT *,${completed} FROM agent_chats WHERE id=? AND (archived=0 OR ?)`).get(id, Number(includeArchived)) as unknown as Chat | undefined
     },
     edit(id: string, title: string, archive: boolean) {
       db.prepare('UPDATE agent_chats SET title=?, archived=? WHERE id=?').run(title, Number(archive), id)
@@ -115,31 +118,31 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       return db.prepare(`SELECT c.id AS chat,c.title,c.updated FROM agent_workflow_turns w
         JOIN agent_turns t ON t.id=w.turn JOIN agent_chats c ON c.id=t.chat
         WHERE w.task_key=? AND c.project=? AND c.provider=? AND c.owner=? AND c.archived=0
-          AND (t.status='running' OR CASE WHEN ? THEN t.status='completed' ELSE c.session IS NOT NULL END)
+          AND (t.status IN ('running','queued') OR CASE WHEN ? THEN t.status='completed' ELSE c.session IS NOT NULL END)
         GROUP BY c.id ORDER BY MAX(w.rowid) DESC LIMIT 50`)
         .all(query.taskKey, query.project, query.provider, owner, Number(messages)) as unknown as { chat: string; title: string; updated: number }[]
     },
-    start(chat: Chat, turn: Turn, input: { text: string; images: string[] }, origin?: WorkflowOrigin) {
+    start(chat: Chat, turn: Turn, input: { text: string; images: string[] }, origin?: TaskOrigin) {
       withTransaction(db, () => {
         db.prepare(`INSERT INTO agent_chats (id,project,provider,owner,title,model,effort,mode,updated)
           VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,
           effort=excluded.effort,mode=excluded.mode,updated=excluded.updated`)
           .run(chat.id, chat.project, chat.provider, chat.owner, chat.title, chat.model ?? null, chat.effort ?? null,
             chat.mode, chat.updated)
-        db.prepare("INSERT INTO agent_turns(id,chat,input,status,items) VALUES (?,?,?,'running','[]')")
-          .run(turn.id, chat.id, JSON.stringify(input))
-        if (origin) {
-          db.prepare('INSERT INTO agent_workflow_turns(turn,run_id,call_index,task_key) VALUES (?,?,?,?)')
-            .run(turn.id, origin.runId, origin.callIndex, origin.taskKey || null)
-        }
+        db.prepare("INSERT INTO agent_turns(id,chat,input,status,items) VALUES (?,?,?,?,'[]')")
+          .run(turn.id, chat.id, JSON.stringify(input), turn.status)
+        if (origin) tasks.create(turn.id, origin, chat.updated)
       })
     },
     session(id: string, session: string) {
       db.prepare('UPDATE agent_chats SET session=? WHERE id=?').run(session, id)
     },
     save(turn: Turn) {
-      db.prepare("UPDATE agent_turns SET status=?,items=?,error=? WHERE id=? AND status='running'")
+      const saved = db.prepare("UPDATE agent_turns SET status=?,items=?,error=? WHERE id=? AND status IN ('queued','running')")
         .run(turn.status, JSON.stringify(turn.items), turn.error ?? null, turn.id)
+      if (saved.changes && turn.status !== 'running' && turn.status !== 'queued') {
+        db.prepare('UPDATE agent_chats SET updated=? WHERE id=?').run(Date.now(), turn.chat)
+      }
     },
     messages(id: string): HistoryMessage[] {
       // Only read conversational text. Tool details, binary attachments and approvals stay local.

@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { HttpError } from '@flowx/server'
 import { platform, type Login } from './qr.ts'
 
@@ -46,20 +46,17 @@ export interface SDK {
     rotate: number, thumbnail: string, original: boolean, callback: Callback): Promise<void>
 }
 
-export interface Config { dataDir: string; configDir: string; modulePath?: string }
+export interface Config { dataDir: string; pluginDir: string }
 
 const require = createRequire(import.meta.url)
 
 export function native(config: Config) {
   try {
-    // The package main exports the UI wrapper. Its root index.js loads the platform N-API binary.
-    const path = process.env.FLOWX_TMM_MODULE || config.modulePath
-    const entry = path ? resolve(config.configDir, path) : join(dirname(require.resolve('im-ffi-node')), '../index.js')
-    const { JsImSdk } = require(entry)
+    const { JsImSdk } = require(join(config.pluginDir, 'native', `im-ffi-node.${process.platform}-${process.arch}.node`))
     if (typeof JsImSdk?.create !== 'function') throw new Error()
     return JsImSdk as { create(account: string, config: Record<string, unknown>): SDK }
   } catch {
-    throw new HttpError(503, 'TMM_MODULE', '无法加载 TMM 原生模块，请检查 im-ffi-node 和 FLOWX_TMM_MODULE 路径')
+    throw new HttpError(503, 'TMM_MODULE', '无法加载 TMM 原生模块，请检查插件内的 im-ffi-node 是否匹配当前平台')
   }
 }
 

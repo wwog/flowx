@@ -30,10 +30,13 @@ export function apply(ctx: Context) {
     description: '获取最新详情、状态、处理人和目标状态。',
     help: '可从列表传入 kind 和 id。可选目标按项目工作流读取，实际流转受平台权限和必填字段约束。',
     input: z.object(target),
-    output: z.object({ ...summary, project, description: z.string().describe('事项描述'),
+    output: z.object({ app: z.literal('tapd'), ...summary, project, description: z.string().describe('事项描述'),
       transitions: z.array(z.object({ id: z.string().describe('目标状态标识'), to: z.string().describe('目标状态名称') })).describe('可选目标状态'),
       warnings: z.array(z.string()).describe('读取流转配置的警告') }),
-    execute: (input, exec) => ctx.tapd.get(input, exec.signal),
+    async execute(input, exec) {
+      const detail = await ctx.tapd.get(input, exec.signal)
+      return { ...detail, app: 'tapd' as const }
+    },
   }))
   ctx.nodes.register(defineNode({
     name: 'tapd.transition', title: 'TAPD · 流转状态', builtin: true, effect: 'external',

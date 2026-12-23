@@ -35,7 +35,10 @@ export const css = `
 @media(hover:none){ .ag-row .ag-hover { display:flex } }
 .ag-nested .ag-chat .ag-label { padding-left:24px }
 .ag-nested .ag-more { color:var(--ag-muted); padding-left:32px }
-.ag-origin { display:block; text-align:right; color:var(--ag-muted); overflow-wrap:anywhere; margin-bottom:5px }
+.ag-queue-link { margin-bottom:10px }
+.ag-origin { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:4px; text-align:right; color:var(--ag-muted); overflow-wrap:anywhere; margin-bottom:5px }
+.ag-origin button,.ag-origin small,.ag-origin span { font-size:12px; overflow-wrap:anywhere }
+.ag-origin button { color:var(--fx-blue); padding:2px 5px }
 .ag-spacer { flex:1 }
 .ag-spin,.ag-wait { display:inline-block; width:11px; height:11px; margin:0 5px; border:1.5px solid var(--fx-border-strong); border-right-color:var(--fx-muted); border-bottom-color:var(--fx-muted); border-radius:50%; animation:ag-spin .8s linear infinite }
 .ag-wait { animation:none; border:2px solid #eda23b }

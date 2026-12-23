@@ -320,7 +320,7 @@ test('startup waits for hot nodes before HTTP, direct starts and cron can create
   // Hold startup across at least one cron tick (preflight and live import).
   writePlugin(dir, '1', 'await new Promise(resolve => setTimeout(resolve, 560))\n' + code)
   const h = await startExampleHost({
-    workflowDir, pluginDirs: [observer], externalPluginDirs: [dir],
+    workflowDir, externalPluginDirs: [observer, dir],
     enabledPlugins: [...BASE_ENABLED, 'flowx-schedule', 'startup-observer', name],
   })
   t.after(() => h.host.stop())

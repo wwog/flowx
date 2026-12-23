@@ -36,7 +36,7 @@
 
 收取节点也能独立使用。条件全空时，任意会话中下一条收到的新消息都会匹配。可按名称选择会话和发送人，也可填写「包含文字」（`filter`，区分大小写的子串），多个条件须同时满足。关联发送时自动使用原会话，仍可筛选发送人和正文或按钮文字。输出含 `label`、`action`、`text`、`sender`、`chatId`、`messageId` 和消息类型 `type`。等待会在重启后恢复，未匹配时可取消运行。卡片过期不会自动通过。匹配的消息内容会进入运行历史。
 
-**原生模块** 由 Node host 按需加载 `im-ffi-node`。仓库配置指向同级 SDK 目录的 `index.js`，需要匹配 host 系统与架构的 `.node` 文件。可通过 `FLOWX_TMM_MODULE` 或 `plugins.flowx-app-tmm.modulePath` 指定原生入口或二进制路径，相对路径从配置文件目录解析。环境变量优先。两者均未指定时尝试已安装的 `im-ffi-node` 包。未安装时仍可使用其他应用。SDK 在 `<dataDir>/tmm` 保存自己的登录和消息缓存，请保护该目录。断开连接会关闭 SDK 并删除 Apps 绑定，保留 SDK 缓存。
+**原生模块** 由 Node 主机按需从 `plugins/flowx-app-tmm/native/` 加载。Apple Silicon 使用 `im-ffi-node.darwin-arm64.node`。运行时无需安装 SDK 或配置路径。更新时，先在同级仓库的 `../imsdk-v3/rust/crates/im-ffi-node` 准备好构建依赖，然后在 flowx 根目录运行 `pnpm build:tmm`，它会用 `napi build --release --platform --strip` 生成本机架构的二进制并检查 `JsImSdk.create`。`pnpm build:cli` 优先使用插件内已有的二进制，缺少时自动构建。SDK 在 `<dataDir>/tmm` 保存自己的登录和消息缓存，请保护该目录。断开连接会关闭 SDK 并删除 Apps 绑定，保留 SDK 缓存。
 
 ## Jira 和 TAPD 的同步与本地查询
 
@@ -52,6 +52,8 @@ Apps 管理连接和授权。项目浏览由 `ui-projects` 提供，Jira 和 TAP
 同步节点等待完成后返回总数 `total`、同步时间 `syncedAt` 和警告 `warnings`。所有类别都失败时节点报错。查询节点每次默认返回 30 条，最多 100 条。`hasMore` 为真时，把 `next` 传入下一次查询的 `offset`。
 
 例如把「同步项目 → 查询本地项目 → 数组迭代 → 同步事项」接起来。迭代输入选查询节点的 `items`，循环体内的项目用 `{{loop.item.key}}`，将同步事项节点连回迭代节点。需要周期执行时再添加定时触发器。Jira 写入后需要更新列表时，可接一个同步事项节点。
+
+启用 Agent 后，在项目的事项列表点 **Agent** 可以查看关联的工作流任务，打开执行历史、恢复原会话或对已合并的修复发起撤回。工作流需要将 `tapd.get` 或 `jira.get` 的完整输出传给 Agent 节点的「关联事项」。具体配置见[从 TAPD 预告到人工合并](agent.md#从-tapd-预告到人工合并)。
 
 ## TAPD 工作流节点
 

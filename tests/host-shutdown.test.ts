@@ -44,7 +44,7 @@ test('host.stop during an in-flight idempotent node leaves the run recoverable a
 
   const fixturePluginDirs = [join(process.cwd(), 'tests/fixtures/plugins')]
   const enabled = [...BASE_ENABLED, 'zz-test-nodes']
-  const first = await startExampleHost({ workflowDir, enabledPlugins: enabled, pluginDirs: fixturePluginDirs })
+  const first = await startExampleHost({ workflowDir, enabledPlugins: enabled, externalPluginDirs: fixturePluginDirs })
   let second: Awaited<ReturnType<typeof startExampleHost>> | undefined
   t.after(async () => {
     await second?.host.stop()
@@ -79,7 +79,7 @@ test('host.stop during an in-flight idempotent node leaves the run recoverable a
     workflowDir,
     dataDir: first.dataDir,
     enabledPlugins: enabled,
-    pluginDirs: fixturePluginDirs,
+    externalPluginDirs: fixturePluginDirs,
   })
   await second.host.ctx.workflows.waitForIdle()
   const run = await second.host.ctx.workflows.get(runId)

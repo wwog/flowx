@@ -11,7 +11,7 @@ flowx 由一个 Node.js 主机进程（host）和浏览器里的工作台组成�
 ```mermaid
 flowchart TB
   subgraph browser["浏览器"]
-    client["客户端内核与 ui-shell"] --> views["工作流、Agent、Apps、插件页面"]
+    client["客户端内核与 ui-shell"] --> views["工作流、Agent、Apps、插件、设置"]
   end
   subgraph host["单个 Node.js 主机"]
     server["flowx-server"] --> api["flowx-api"]
@@ -22,6 +22,9 @@ flowchart TB
     runtime --> defs
     runtime --> sdk["SDK · 图解释器"]
     runtime --> registry["nodes · 节点注册表"]
+    registry --> call["agent.call"] --> agents["agents · 项目队列与会话"]
+    agents --> provider["Agent 提供者"]
+    agents --> git["可选的本地 Git worktree 与合并审批"]
     plugins["脚本、人工确认、子流程、应用节点"] -->|注册| registry
     runtime --> store["runStore · 事件日志"]
     runtime --> blobs["blobs · 大字段"]
@@ -30,6 +33,7 @@ flowchart TB
   modules -->|启动清单与模块| client
   defs --> db[("flowx.db")]
   store --> db
+  agents --> db
   blobs --> files["blobs/"]
 ```
 
@@ -57,11 +61,11 @@ flowchart TB
 
 内核和基础服务都不注册业务节点。`plugins/flowx-node-*` 和 `plugins/flowx-workflow-call` 通过 `ctx.nodes.register` 注册系统节点，并声明 `builtin: true`。外部节点使用同一入口。应用连接也与节点分开，例如 `flowx-app-jira` 提供授权后的接口，`flowx-node-jira` 才把查询、评论等操作放进画布。
 
-[TMM 接入](apps.md#tmm-消息与回复)沿用这项分工。`flowx-app-tmm` 在 Node 进程内加载原生 SDK，维护扫码会话并查询群名和用户资料。它通过 Apps 的账号视图展示昵称，打开详情时再读取本机会话数量和 TMM 数据根目录。`flowx-node-tmm` 分别注册普通消息、22 型 HTML 卡片和收取消息节点。两个发送节点都在收到发送回执后完成。收取节点通过运行时的持久等待关联回执和可选按钮。
+[TMM 接入](apps.md#tmm-消息与回复)沿用这项分工。`flowx-app-tmm` 在 Node 进程内按需加载其 `native/` 目录中匹配当前平台和架构的 release 版 SDK，维护扫码会话并查询群名和用户资料。它通过 Apps 的账号视图展示昵称，打开详情时再读取本机会话数量和 TMM 数据根目录。`flowx-node-tmm` 分别注册普通消息、22 型 HTML 卡片和收取消息节点。两个发送节点都在收到发送回执后完成。收取节点通过运行时的持久等待关联回执和可选按钮。
 
 ## 主机从启动到停止
 
-1. [CLI](../packages/host/src/cli.ts) 调用 [loadHostConfig](../packages/host/src/config.ts)。[仓库配置](../flowx.config.json)从 `plugins/` 加载系统插件，从 `examples/basic/workflows/` 读取画布，运行数据写入 `data/`。相对路径以配置文件所在目录为基准。
+1. [CLI](../packages/host/src/cli.ts) 调用 [loadHostConfig](../packages/host/src/config.ts)。[仓库配置](../flowx.config.json)使用配置文件旁的 `plugins/` 作为系统插件目录。主机启动时创建 `<dataDir>/workflows/` 和 `<dataDir>/plugins/`。画布目录随数据目录确定，插件参数不能改写它。示例工作流需要手动导入。
 2. [加载器](../packages/host/src/loader.ts)扫描系统目录、外部目录和 `<dataDir>/plugins/`，先检查清单与名称冲突，再应用 `enabledPlugins` 和停用、移除记录。主机把浏览器入口交给客户端模块服务。
 3. [startHost](../packages/host/src/index.ts) 创建根上下文，按插件名顺序载入普通主机入口。内核按服务是否齐备决定何时调用 `apply`。定义服务读取工作流，节点插件向注册表登记类型。随后主机初始化选择热加载的外部插件。缺依赖的插件保持 `pending`，普通插件初始化报错会使启动失败。
 4. 主机等待 HTTP 监听就绪。准备期间 `hostLifecycle.ready` 为假，HTTP 返回 503。就绪后，主机先调用 `workflows.recover()`，再发出 `flowx/host-ready` 启动定时调度。这个顺序让恢复逻辑能看到完整的节点注册表，并让调度器识别上次尚未结束的运行。
@@ -88,11 +92,21 @@ flowchart TB
 - [子流程](../packages/workflow-call/src/index.ts)有独立运行记录。父步骤等待子流程结束，重放时按稳定 ID 重新关联。禁止直接或间接递归。定时器发现同一触发器还有未结束的运行时会跳过本次触发。
 - [SDK](../packages/sdk/src/index.ts) 校验图、解析变量、选择分支并维护循环。普通步骤经运行时校验和调用。`flow.loop` 和 `flow.foreach` 的轮次由解释器维护，循环体内的步骤照常记录。模板仅支持路径读取，复杂计算可交给脚本节点。
 
+## 工作流如何交给 Agent
+
+`agent.call` 是外部调用。运行时传入固定版本的工作流标识、标题、运行 ID、调用序号和尝试次数。[Agent 服务](../packages/agent/src/index.ts)在同一个 SQLite 事务中登记会话、轮次、`agent_workflow_turns` 和 `agent_tasks`。任务状态取自轮次。任务键用于复用会话，结构化事项按应用、站点、项目、类别和编号匹配，入队和执行前核对本地绑定。执行历史按 `runId`、`callIndex`、`attempt` 回到原轮次，后续的手动续聊和撤回不会替换原调用。
+
+单 host 按本地项目和入队顺序调度，排队即占用会话。不同运行可以使用不同 worktree，同一事项串行，直接使用项目目录的工作流任务独占该项目的队列。审批和提问仍占执行名额。每个运行依然只有一个在途调用。取消会停止对应轮次，重启将排队和执行中的轮次标为中断，未完成的外部调用须人工核实后重试。
+
+启用 [worktree](../packages/agent/src/worktree.ts) 时，主机从项目当前提交创建独立工作区。变更形成候选提交，若目标分支已前进，先尝试整合，再展示相对最新提交的差异。单次批准绑定具体提交。主机按仓库互斥，复查分支、提交和工作区后仅快进合并。拒绝、冲突或审批过期会保留工作区。合并结果不明时保留记录供核实。撤回从原分支最新提交发起新任务，关联原运行并重新审批。
+
+[归档扫描](../packages/agent/src/tasks.ts)在启动、保存设置及每分钟执行。只归档首轮由工作流发起且没有排队或运行轮次的空闲会话。默认期限为 3 天，恢复会话后重新计时。`agent_settings` 在当前数据目录共享归档期限和并发上限。
+
 ## 数据放在哪里
 
 | 位置 | 内容与生命周期 |
 | --- | --- |
-| `<workflowsDir>/*.flowx.json` | 可编辑的工作流文件。工作台或 API 保存后立即登记，直接改文件需要重启主机重新扫描 |
+| `<dataDir>/workflows/*.flowx.json` | 可编辑的工作流文件。工作台或 API 保存后立即登记，直接改文件需要重启主机重新扫描 |
 | `<dataDir>/flowx.db` | `definitions` 保存版本，`definition_current` 指向当前版本。`run_events` 按 `(run_id, seq)` 存放追加式日志。显示名称、触发开关、应用绑定、项目摘要和 Agent 会话也使用此库 |
 | `<dataDir>/blobs/` | 启用 blob 服务后，超出阈值的大字段单独存放。历史详情和恢复可能需要这些文件，目前没有自动回收 |
 | `<dataDir>/plugins/`、`plugin-state.json` | 安装副本、停用和移除记录。系统及外部插件源码仍在其配置目录 |
@@ -114,11 +128,21 @@ flowchart TB
 | `/flowx/client-events` | 推送带版本的模块清单，浏览器据此更新变动的视图和依赖方 |
 | `/api/agent/events` | 更新 Agent 对话、工具活动和待确认请求 |
 
+`ui-shell` 提供左下角的设置入口和 `registerSettings`，内置通用、外观两页，Agent 插件注册自己的设置页。启动页面和外观保存在浏览器。页面通过 `navigate` 传递一次性的运行、事项或会话定位信息，工作台与 Apps 按需使用 Agent 插件提供的跳转入口。
+
+## 独立 CLI 和 macOS 工作台
+
+`pnpm build:cli` 用 [构建脚本](../scripts/build-cli.ts)生成可移动的 `dist/cli/`。各系统插件按清单加载，工作区包共享同一份运行时服务。包内包含 Node、JS 工作线程、插件检查子进程和工作台资源。构建不复制开发数据或插件目录中的私有 OAuth 凭据。
+
+根目录的 [macOS 工程](../src-tauri/tauri.conf.json)独立管理应用生命周期。准备好 Rust 和 Xcode 命令行工具后，`pnpm tauri dev` 启动开发版，`pnpm build:mac` 生成 `src-tauri/target/release/bundle/macos/Flowx.app`。两者都会先运行 `pnpm build:cli`。本机构建使用临时签名，未公证。
+
+桌面端锁定应用数据目录后，以 `--managed` 启动一份随包 CLI，默认数据位于 `~/Library/Application Support/app.flowx.desktop/data/`。主机仅监听 `127.0.0.1`，优先复用上次的端口以保留 Web 偏好。首次启动或端口已占用时由系统分配端口。应用等待子进程发出 `FLOWX_READY`，所有窗口共用该地址和同一份工作台。退出时关闭子进程标准输入，主机按正常流程停机。客户端可通过[窗口服务](extensions.md#桌面窗口)打开指定页面和调整窗口。
+
 ## 部署与备份
 
 默认监听 `127.0.0.1:8787`，页面和 API 无需登录。浏览器来源检查不能识别用户身份。Bash、JavaScript 和主机插件拥有宿主权限，工作流文件和运行历史也可能含敏感信息。仅允许可信用户访问。远程使用时在前面部署带身份验证的 HTTPS 反向代理，限制直连端口，并配置 `plugins.flowx-server.publicOrigin`。
 
-备份时先停止主机，保存完整数据目录、工作流目录、配置和另行加载的插件。单独导出画布只包含该工作流的图和基本信息。设置绝对路径 `FLOWX_APP_DATA_DIR` 后，CLI 仅把 `dataDir` 改为相对此目录解析，其他路径仍按配置文件定位。
+备份时先停止主机，保存完整数据目录、配置和另行加载的插件。单独导出画布只包含该工作流的图和基本信息。设置绝对路径 `FLOWX_APP_DATA_DIR` 后，CLI 仅把 `dataDir` 改为相对此目录解析，其他路径仍按配置文件定位。
 
 ## 继续阅读
 

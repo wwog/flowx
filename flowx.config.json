@@ -1,11 +1,6 @@
 {
   "title": "flowx",
   "dataDir": "data",
-  "workflowsDir": "examples/basic/workflows",
-  "pluginDirs": ["plugins"],
-  "plugins": {
-    "flowx-app-tmm": { "modulePath": "../imsdk-v3/rust/crates/im-ffi-node/index.js" }
-  },
   "listen": {
     "host": "127.0.0.1",
     "port": 8787

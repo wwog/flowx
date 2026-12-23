@@ -1,3 +1,4 @@
+import { extname } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { Context } from '@flowx/kernel'
 import { defineNode, FlowxError, z, type NodeExecutionContext } from '@flowx/sdk'
@@ -7,7 +8,7 @@ export const inject = ['nodes']
 async function script(code: string, timeoutMs: number, exec: NodeExecutionContext) {
   const { signal } = exec
   signal.throwIfAborted()
-  const worker = new Worker(new URL('./worker.ts', import.meta.url), {
+  const worker = new Worker(new URL('./worker' + extname(import.meta.filename), import.meta.url), {
     workerData: { code, context: exec.graphContext }, execArgv: [],
   })
   const { promise, resolve, reject } = Promise.withResolvers<Record<string, unknown>>()

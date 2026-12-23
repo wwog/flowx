@@ -282,6 +282,8 @@ export function isLoopbackHost(host: string): boolean {
 export interface ServerPluginConfig {
   host?: string
   port?: number
+  /** Try to keep the same browser origin when an ephemeral port is requested. */
+  preferredPort?: number
   /** Browser origin when a reverse proxy fronts the local server. */
   publicOrigin?: string
 }
@@ -293,6 +295,7 @@ export class FlowxHttpServer implements ServerService {
 
   private readonly ctx: Context
   private readonly publicOrigin?: URL
+  private readonly preferredPort?: number
   private readonly server: Server
   private readonly routes: RouteRecord[] = []
   private readonly groupOrders = new WeakMap<object, number>()
@@ -308,6 +311,7 @@ export class FlowxHttpServer implements ServerService {
     this.ctx = ctx
     this.host = config.host ?? '127.0.0.1'
     this.port = config.port ?? 8787
+    this.preferredPort = config.preferredPort
     if (config.publicOrigin) {
       this.publicOrigin = new URL(config.publicOrigin)
       if (this.publicOrigin.protocol !== 'http:' && this.publicOrigin.protocol !== 'https:') {
@@ -419,11 +423,20 @@ export class FlowxHttpServer implements ServerService {
     this.started = true
     try {
       await new Promise<void>((resolve, reject) => {
-        this.server.once('error', reject)
-        this.server.listen(this.port, this.host, () => {
+        const preferred = this.port === 0 && this.preferredPort
+        const onError = (error: NodeJS.ErrnoException) => {
+          if (preferred && error.code === 'EADDRINUSE') {
+            this.server.once('error', reject)
+            this.server.listen(0, this.host)
+          } else reject(error)
+        }
+        this.server.once('error', onError)
+        this.server.once('listening', () => {
+          this.server.off('error', onError)
           this.server.off('error', reject)
           resolve()
         })
+        this.server.listen(preferred || this.port, this.host)
       })
       const address = this.server.address()
       if (!address || typeof address === 'string') {

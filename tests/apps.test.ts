@@ -2,7 +2,7 @@ import type { ProjectService } from '../packages/projects/src/index.ts'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { bundleApps } from '../scripts/bundle-apps.ts'
 import { startHost } from '../packages/host/src/index.ts'
@@ -118,7 +118,7 @@ test('Local checks honor connector ownership, cancellation and disconnect during
 test('Private Apps distribution supplies credentials without user setup and isolates issuers', async t => {
   credentials(t, false)
   const dir = makeTempDir('apps-release-')
-  const destination = join(dir, 'flowx-apps')
+  const destination = join(dir, 'plugins', 'flowx-apps')
   const jira = { plugin: 'flowx-app-jira', id: 'jira', clientId: 'release-id', clientSecret: 'release-secret' }
   const tapd = { plugin: 'flowx-app-tapd', id: 'tapd', clientId: 'tapd-id', clientSecret: 'tapd-secret' }
   assert.throws(() => bundleApps(destination, 'invalid-release-secret'), /^Error: Invalid flowx-apps OAuth client bundle$/)
@@ -127,11 +127,10 @@ test('Private Apps distribution supplies credentials without user setup and isol
   assert.equal(statSync(join(destination, 'oauth-clients.json')).mode & 0o777, 0o600)
   symlinkSync(resolve('plugins/flowx-apps/node_modules'), join(destination, 'node_modules'), 'dir')
   const config = join(dir, 'flowx.config.json')
-  mkdirSync(join(dir, 'workflows'))
   const launch = async (baseUrl?: string, useBundledClients = true) => {
     writeFileSync(config, JSON.stringify({
-      pluginDirs: [destination, ...['flowx-server', 'flowx-app-jira', 'flowx-app-tapd', 'flowx-client-modules']
-        .map(name => resolve('plugins', name))],
+      externalPluginDirs: ['flowx-server', 'flowx-app-jira', 'flowx-app-tapd', 'flowx-client-modules']
+        .map(name => resolve('plugins', name)),
       plugins: {
         ...local.plugins, 'flowx-apps': { useBundledClients }, 'flowx-app-jira': { callbackPort: 0, baseUrl },
       },

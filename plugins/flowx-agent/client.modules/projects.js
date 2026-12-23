@@ -1,11 +1,12 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { api, button, Dropdown, icon } from './ui.js'
 
-export function Sidebar({ data, project, chatId, section, select, open }) {
+export function Sidebar({ data, project, chatId, section, select, open, showQueue }) {
   const [search, filter] = useState(null)
   const [fold, collapse] = useState({})
   const [more, expand] = useState({})
   const matches = text => !search || text.toLowerCase().includes(search.trim().toLowerCase())
+  const queued = (data.tasks || []).filter(t => ['queued', 'running'].includes(t.status))
   const recent = data.chats.filter(c => matches(c.title)).slice(0, search ? undefined : 20)
   const groups = data.projects.map(p => {
     const current = project?.id === p.id
@@ -19,12 +20,17 @@ export function Sidebar({ data, project, chatId, section, select, open }) {
   const row = source => chat => h('div', { key: chat.id, className: 'ag-row ag-chat' +
     (chatId === chat.id && source === selected ? ' selected' : '') },
     button(chat.title, () => select(chat.project, chat, chat.provider, source), h('span', null, chat.title), { className: 'ag-label' }),
-    chat.running ? h('i', { className: chat.waiting ? 'ag-wait' : 'ag-spin', title: chat.waiting ? '等待确认' : '进行中' })
+    chat.queued ? h('small', { className: 'fx-side-count' }, '排队中')
+    : chat.running ? h('i', { className: chat.waiting ? 'ag-wait' : 'ag-spin', title: chat.waiting ? '等待确认' : '进行中' })
       : button('管理对话', () => open({ type: 'chat', chat }), icon('more'), { className: 'ag-hover' }))
   return h('aside', { className: 'ag-side' },
     h('div', { className: 'ag-tools' },
       button('新聊天', () => project ? select(project.id) : open({ type: 'add' }), [icon('new'), '新聊天']),
       button('搜索对话', () => filter(search === null ? '' : null), icon('search'))),
+    h('div', { className: 'ag-row ag-queue-link' + (section === 'queue' ? ' selected' : '') },
+      button('Agent 队列', showQueue, [icon('menu'), 'Agent 队列'], { className: 'ag-label' }),
+      queued.some(t => t.waiting) && h('i', { className: 'ag-wait', title: '等待确认' }),
+      queued.length > 0 && h('span', { className: 'fx-side-count' }, queued.length)),
     search !== null && h('input', { autoFocus: true, type: 'search', value: search, placeholder: '搜索项目或聊天',
       onChange: e => filter(e.target.value), onKeyDown: e => { if (e.key === 'Escape') filter(null) } }),
     h('div', { className: 'ag-tree' },
@@ -32,10 +38,10 @@ export function Sidebar({ data, project, chatId, section, select, open }) {
       groups.map(({ p, current, chats, expanded, visible }) => {
         if (!matches(p.name) && !chats.length) return null
         return h('div', { key: p.id, className: 'ag-group' },
-          h('div', { className: 'ag-row' + (current && !chatId ? ' selected' : '') },
+          h('div', { className: 'ag-row' + (current && !chatId && section !== 'queue' ? ' selected' : '') },
             button(p.cwd, () => {
               collapse({ ...fold, [p.id]: current && !chatId ? expanded : false })
-              if (!current || chatId) select(p.id)
+              if (!current || chatId || section === 'queue') select(p.id)
             }, [icon(expanded ? 'open' : 'folder'), h('span', null, p.name)], { className: 'ag-label', 'aria-expanded': !!expanded }),
             button('项目设置', () => open({ type: 'project', project: p }), icon('more'), { className: 'ag-hover' }),
             button('在 ' + p.name + ' 新建聊天', () => { collapse({ ...fold, [p.id]: false }); select(p.id) },

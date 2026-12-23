@@ -806,6 +806,7 @@ export class RuntimeService implements WorkflowsService {
         append(event)
       }
       const exec: NodeExecutionContext = {
+        workflow: { definitionId: record.id, workflowTitle: record.title },
         graphContext: context,
         runId,
         callIndex: index,

@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadHostConfig, startHost, type HostInstance } from '../packages/host/src/index.ts'
 import { makeTempDir } from './helpers.ts'
@@ -27,8 +27,6 @@ export interface ExampleHostOptions {
   plugins?: Record<string, unknown>
   /** `null` omits enabledPlugins so every discovered plugin is enabled. */
   enabledPlugins?: string[] | null
-  /** Extra plugin folders appended after the product plugins (test fixtures). */
-  pluginDirs?: string[]
   /** Extra plugin folders loaded in place and reported as external plugins. */
   externalPluginDirs?: string[]
   dataDir?: string
@@ -60,14 +58,13 @@ export async function startExampleHost(options: ExampleHostOptions = {}): Promis
   const dir = makeTempDir('example-host-')
   const dataDir = options.dataDir ?? join(dir, 'data')
   mkdirSync(dataDir, { recursive: true })
-  const workflowsDir = options.workflowDir ?? join(dir, 'workflows')
-  if (options.workflowDir === undefined) mkdirSync(workflowsDir)
+  symlinkSync(join(repo, 'plugins'), join(dir, 'plugins'), 'dir')
+  const workflows = join(dataDir, 'workflows')
+  if (options.workflowDir && !existsSync(workflows)) symlinkSync(options.workflowDir, workflows, 'dir')
   const configPath = join(dir, 'flowx.config.json')
   const configObject: Record<string, unknown> = {
     title: options.title ?? 'flowx test',
     dataDir,
-    workflowsDir,
-    pluginDirs: [join(repo, 'plugins'), ...(options.pluginDirs ?? [])],
     externalPluginDirs: options.externalPluginDirs ?? [],
     // Keep example hosts independent of private credentials in the developer's plugin folder.
     plugins: {

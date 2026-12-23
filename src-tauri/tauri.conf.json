@@ -1,0 +1,19 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Flowx",
+  "identifier": "app.flowx.desktop",
+  "build": {
+    "beforeDevCommand": { "script": "pnpm build:cli", "wait": true },
+    "beforeBuildCommand": "pnpm build:cli"
+  },
+  "app": {
+    "windows": []
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "icon": ["icons/icon.icns"],
+    "resources": { "../dist/cli/": "cli/" },
+    "macOS": { "minimumSystemVersion": "14.0", "signingIdentity": "-" }
+  }
+}

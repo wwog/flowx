@@ -6,13 +6,18 @@ import { agentStore, directory, type Chat, type Turn } from './store.ts'
 import { commands, expandCommand, runtimeTools } from './context.ts'
 import { managementTools } from './management.ts'
 import { withRuntimeMcp } from './mcp.ts'
-import type { AgentProvider, AgentsService, Answer, Approval, Prompt, SessionQuery, TurnSink, WorkflowOrigin } from './provider.ts'
+import type { AgentProvider, AgentsService, Answer, Approval, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
+import { checkBinding, issueKey, type TaskOrigin, type Task } from './tasks.ts'
+import { prepare, review } from './worktree.ts'
 export type * from './provider.ts'
 
 export const inject = ['server']
 
 type Request = Omit<Approval, 'session'> & { id: string; sessionHint?: string }
 interface Active {
+  project: string
+  origin?: TaskOrigin
+  launch(): void
   turn: Turn
   controller: AbortController
   pending: Map<string, { request: Request; reply(answer: Answer): void }>
@@ -78,6 +83,32 @@ export function apply(ctx: Context, raw: unknown) {
   function requests(job?: Active) {
     return job ? Array.from(job.pending.values(), p => p.request) : []
   }
+  function archive() {
+    const ids = store.tasks.archive()
+    for (const id of ids) grants.delete(id)
+    if (ids.length) send('refresh')
+  }
+  // Map insertion order is the per-project FIFO. Direct project writes need exclusive access.
+  function dispatch() {
+    const limit = store.tasks.settings().concurrency
+    const slots = new Map<string, { count: number; blocked: boolean; issues: Set<string> }>()
+    for (const job of active.values()) {
+      if (!job.origin || job.controller.signal.aborted && job.turn.status === 'queued') continue
+      const slot = slots.get(job.project) ?? { count: 0, blocked: false, issues: new Set<string>() }
+      slots.set(job.project, slot)
+      const key = job.origin.issue && issueKey(job.origin.issue)
+      if (job.turn.status === 'queued') {
+        if (slot.blocked || slot.count >= limit || !job.origin.worktree && slot.count || key && slot.issues.has(key)) {
+          slot.blocked = true
+          continue
+        }
+        job.launch()
+      }
+      slot.count++
+      if (!job.origin.worktree) slot.blocked = true
+      if (key) slot.issues.add(key)
+    }
+  }
   function sessions(query: SessionQuery) {
     project(query.project)
     const { owner, provider: agent } = provider(query.provider)
@@ -99,7 +130,9 @@ export function apply(ctx: Context, raw: unknown) {
       }
       // Lookup and reservation are synchronous on this single host.
       const { turn, controller, done } = start({ ...input, chat: id }, {
-        runId: origin.runId, callIndex: origin.callIndex, taskKey: input.taskKey,
+        runId: origin.runId, callIndex: origin.callIndex, attempt: origin.attempt,
+        definitionId: origin.definitionId, workflowTitle: origin.workflowTitle,
+        taskKey: input.taskKey, issue: input.issue, worktree: input.worktree,
       })
       const stop = () => controller.abort()
       signal.addEventListener('abort', stop, { once: true })
@@ -135,8 +168,11 @@ export function apply(ctx: Context, raw: unknown) {
     },
   })
   ctx.effect(() => {
+    archive()
+    const sweep = setInterval(archive, 60_000)
     const timer = setInterval(() => { for (const stream of streams) stream.comment('keepalive') }, 20000)
     return () => {
+      clearInterval(sweep)
       clearInterval(timer)
       for (const stream of streams) stream.close()
       for (const job of active.values()) {
@@ -146,14 +182,83 @@ export function apply(ctx: Context, raw: unknown) {
     }
   })
 
+  ctx.server.route('GET', '/api/agent/settings', () => store.tasks.settings())
+  ctx.server.route('POST', '/api/agent/settings', req => {
+    const { archiveDays, concurrency } = body(req)
+    if (typeof archiveDays !== 'number' || !Number.isInteger(archiveDays) || archiveDays < 0 || archiveDays > 3650 ||
+        typeof concurrency !== 'number' || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
+      invalid('归档天数须为 0 至 3650 的整数，并发数须为 1 至 8 的整数')
+    }
+    store.tasks.configure(archiveDays, concurrency)
+    archive()
+    dispatch()
+    send('refresh')
+    return store.tasks.settings()
+  })
+  function summary(task: Task) {
+    const job = active.get(task.chat)
+    const waiting = job?.turn.id === task.turn && !!job.pending.size
+    const canUndo = !!task.workspace?.merged && !task.undoOf && task.status === 'completed' &&
+      (!task.undoStatus || task.undoStatus === 'failed' || task.undoStatus === 'interrupted')
+    return { ...task, waiting, canUndo }
+  }
+  function taskById(id: string) {
+    const task = store.tasks.get(id)
+    if (!task) throw new HttpError(404, 'UNKNOWN_TASK', '找不到 Agent 任务')
+    return task
+  }
+  ctx.server.route('POST', '/api/agent/tasks/issue', req => {
+    const data = body(req)
+    if (data.app !== 'jira' && data.app !== 'tapd') invalid('请选择事项来源')
+    const issue: IssueLink = { app: data.app, site: data.site ? string(data.site, 8192) : '',
+      project: string(data.project), id: string(data.id), kind: data.kind ? string(data.kind) : '' }
+    return store.tasks.forIssue(issue).map(summary)
+  })
+  function openTask(task: Task) {
+    if (store.restore(task.chat)) send('refresh')
+    return { project: task.project, chat: task.chat, turn: task.turn }
+  }
+  ctx.server.route('POST', '/api/agent/tasks/:id/open', req => {
+    body(req)
+    return openTask(taskById(req.params.id))
+  })
+  ctx.server.route('POST', '/api/agent/tasks/step', req => {
+    const { runId, callIndex, attempt } = body(req)
+    if (typeof callIndex !== 'number' || typeof attempt !== 'number' ||
+        !Number.isSafeInteger(callIndex) || !Number.isSafeInteger(attempt)) invalid('无效的步骤或尝试次数')
+    const task = store.tasks.step(string(runId, 1024), callIndex, attempt)
+    if (!task) throw new HttpError(404, 'UNKNOWN_TASK', '本次调用没有可打开的 Agent 会话')
+    return openTask(task)
+  })
+  ctx.server.route('POST', '/api/agent/tasks/:id/undo', req => {
+    body(req)
+    const task = taskById(req.params.id)
+    const ws = task.workspace
+    if (!summary(task).canUndo || !ws?.before || !ws.merged) {
+      throw new HttpError(409, 'CANNOT_UNDO', '仅可撤回尚未撤回的已合并修复')
+    }
+    const original = store.chat(task.chat, true)!
+    if (provider(original.provider).owner !== original.owner) invalid('Agent 插件已变化')
+    const text = [
+      '撤回修复 ' + (task.issue?.id || task.title),
+      '只撤销这次修复的代码语义，保留之后的提交和其他功能。请检查原始差异和当前实现，运行相关测试并报告结果。',
+      '原始差异请查看 git diff ' + ws.before + ' ' + ws.merged + '。',
+    ].join('\n')
+    const { turn } = start({ project: task.project, provider: original.provider, model: original.model,
+      effort: original.effort, text }, { runId: task.runId, callIndex: task.callIndex, definitionId: task.definitionId,
+      workflowTitle: task.workflowTitle, attempt: task.attempt, issue: task.issue, undoOf: task.turn, worktree: true })
+    return { chat: turn.chat, turn: turn.id, project: task.project }
+  })
   ctx.server.route('GET', '/api/agent', () => ({
+    tasks: store.tasks.queue().map(summary),
+    settings: store.tasks.settings(),
     commands,
     providers: Array.from(providers.values(), ({ provider: { id, name, modes } }) => ({ id, name, modes })),
     sources: projectSources(ctx),
     projects: store.projects(),
     chats: store.chats(false, canResume).map(row => {
       const job = active.get(String(row.id))
-      return { ...row, running: !!job, waiting: !!job?.pending.size }
+      return { ...row, running: !!job, queued: job?.turn.status === 'queued', waiting: !!job?.pending.size }
     }),
   }))
   ctx.server.route('GET', '/api/agent/events', req => {
@@ -218,7 +323,8 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('GET', '/api/agent/chats/:id', req => {
     const { id } = chat(req.params.id)
     const job = active.get(id)
-    const turns = store.history(id).map(t => job && t.id === job.turn.id ? { ...t, ...job.turn } : t)
+    const tasks = new Map(store.tasks.forChat(id).map(task => [task.turn, summary(task)]))
+    const turns = store.history(id).map(t => ({ ...t, ...(job && t.id === job.turn.id ? job.turn : {}), task: tasks.get(t.id) }))
     return { turns, requests: requests(job) }
   })
   ctx.server.route('GET', '/api/agent/archive', () => store.chats(true))
@@ -263,9 +369,9 @@ export function apply(ctx: Context, raw: unknown) {
     return { ok: true }
   })
 
-  function run(entry: Chat, input: Prompt, agent: AgentProvider, bindings: string, origin?: WorkflowOrigin) {
+  function run(entry: Chat, input: Prompt, agent: AgentProvider, bindings: string, origin?: TaskOrigin) {
     const done = Promise.withResolvers<void>()
-    const turn: Turn = { id: randomUUID(), chat: entry.id, status: 'running', items: [] }
+    const turn: Turn = { id: randomUUID(), chat: entry.id, status: origin ? 'queued' : 'running', items: [] }
     const controller = new AbortController()
     store.start(entry, turn, { text: input.text, images: input.images }, origin)
     let timer: NodeJS.Timeout | undefined
@@ -276,9 +382,18 @@ export function apply(ctx: Context, raw: unknown) {
       send('turn', { turn, requests: requests(job) })
     }
     const job: Active = {
-      turn, controller, pending: new Map(),
+      turn, controller, pending: new Map(), project: entry.project, origin,
+      launch() {
+        if (turn.status === 'queued') {
+          turn.status = 'running'
+          flush()
+          send('refresh')
+        }
+        void Promise.resolve().then(execute)
+          .then(() => job.finish(), e => job.finish(e?.message || 'Agent 连接异常'))
+      },
       finish(error) {
-        if (turn.status !== 'running') return
+        if (turn.status !== 'running' && turn.status !== 'queued') return
         turn.status = controller.signal.aborted ? 'interrupted' : error ? 'failed' : 'completed'
         if (turn.status === 'failed') turn.error = error
         for (const q of job.pending.values()) q.reply({ accept: false, answers: {} })
@@ -286,8 +401,12 @@ export function apply(ctx: Context, raw: unknown) {
         flush()
         done.resolve()
         send('refresh')
+        if (origin && active.size) dispatch()
       },
     }
+    controller.signal.addEventListener('abort', () => {
+      if (turn.status === 'queued') job.finish()
+    }, { once: true })
     active.set(entry.id, job)
     send('refresh', { started: entry.id })
     const sink: TurnSink = {
@@ -333,9 +452,8 @@ export function apply(ctx: Context, raw: unknown) {
         })
       },
     }
-    const execute = async () => {
+    const invoke = async (prompt: Prompt) => {
       controller.signal.throwIfAborted()
-      const prompt = { ...input, text: bindings + expandCommand(input.text, dataDir) }
       if (!agent.supportsMcp) return agent.run(prompt, sink)
       const tools = [
         ...runtimeTools(ctx, () => turn.status === 'running' && !controller.signal.aborted),
@@ -344,12 +462,29 @@ export function apply(ctx: Context, raw: unknown) {
       if (!tools.length) return agent.run(prompt, sink)
       return withRuntimeMcp(tools, controller.signal, mcp => agent.run({ ...prompt, mcp }, sink))
     }
-    void Promise.resolve().then(execute)
-      .then(() => job.finish(), e => job.finish(e?.message || 'Agent 连接异常'))
+    async function execute() {
+      controller.signal.throwIfAborted()
+      if (origin?.issue) checkBinding(project(entry.project), origin.issue)
+      const prompt = { ...input, text: bindings + expandCommand(input.text, dataDir) }
+      if (!origin?.worktree) return invoke(prompt)
+      const original = origin.undoOf ? taskById(origin.undoOf).workspace : undefined
+      const ws = await prepare(input.cwd, original)
+      function record() {
+        if (turn.status !== 'running') return
+        store.tasks.record(turn.id, ws)
+        send('refresh')
+      }
+      record()
+      const instruction = '请仅在当前独立 worktree 内编辑和测试。不要提交、切换分支、合并、推送或修改其他工作区。由 Flowx 审核并合并。'
+      await invoke({ ...prompt, cwd: ws.path, text: instruction + '\n\n' + prompt.text })
+      await review(input.cwd, ws, sink, record, !!original)
+    }
+    if (origin) dispatch()
+    else job.launch()
     return { turn, controller, done: done.promise }
   }
 
-  function start(data: Record<string, unknown>, origin?: WorkflowOrigin) {
+  function start(data: Record<string, unknown>, origin?: TaskOrigin) {
     const existing = data.chat ? chat(string(data.chat)) : undefined
     if (existing) idle(existing.id)
     const value = project(string(data.project))
@@ -360,6 +495,15 @@ export function apply(ctx: Context, raw: unknown) {
     if (origin && existing && !canResume(existing)) {
       invalid('此会话没有可复用的独立 Agent 上下文，请新建会话')
     }
+    const previous = existing && store.tasks.forChat(existing.id)[0]
+    if (previous?.worktree) {
+      // Opening an archived repair must never silently switch writes to the original checkout.
+      if (!origin) origin = { definitionId: previous.definitionId, workflowTitle: previous.workflowTitle,
+        runId: previous.runId, callIndex: previous.callIndex, attempt: previous.attempt, issue: previous.issue, worktree: true, followup: true }
+      else if (!origin.worktree) invalid('独立 worktree 会话续聊时需继续启用 worktree')
+    }
+    if (origin?.issue) checkBinding(value, origin.issue)
+    if (origin?.worktree && existing && agent.history !== 'messages') invalid('此提供者不支持在新 worktree 中恢复消息')
     const text = string(data.text, 200000)
     const images = data.images ?? []
     if (!Array.isArray(images) || images.length > 6 || images.some(s =>

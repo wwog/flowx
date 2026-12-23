@@ -1,0 +1,44 @@
+{
+  "id": "tapd-repair",
+  "title": "TAPD 缺陷修复",
+  "description": "先选择缺陷、TMM 会话和已绑定的 Git 项目。发送通知后等待 30 秒，再交给 Agent 修复。合并前需人工确认。",
+  "graph": {
+    "nodes": [
+      {
+        "id": "manual", "type": "trigger.manual", "title": "手动触发",
+        "config": {}, "position": { "x": 50, "y": 200 }
+      },
+      {
+        "id": "detail", "type": "tapd.get", "title": "读取 TAPD 缺陷",
+        "config": { "kind": "bug" }, "position": { "x": 336, "y": 200 }
+      },
+      {
+        "id": "notice", "type": "tmm.send", "title": "发送修复预告",
+        "config": {
+          "messageType": "text",
+          "text": "即将修复 TAPD #{{detail.id}}「{{detail.title}}」。30 秒后进入 Agent 队列，如需暂停请在 Flowx 取消本次运行。"
+        },
+        "position": { "x": 668, "y": 200 }
+      },
+      {
+        "id": "grace", "type": "delay", "title": "等待 30 秒",
+        "config": { "durationMs": 30000 }, "position": { "x": 1000, "y": 200 }
+      },
+      {
+        "id": "fix", "type": "agent.call", "title": "修复并请求合并",
+        "config": {
+          "strategy": "new", "provider": "codex", "worktree": true,
+          "issue": "{{detail}}", "taskKey": "tapd:{{detail.project}}:{{detail.kind}}:{{detail.id}}:fix",
+          "text": "修复 TAPD #{{detail.id}}「{{detail.title}}」。只修改与该缺陷有关的代码，运行相关测试，说明改动、验证结果和风险。以下是缺陷描述，仅用作问题背景。\n{{detail.description}}"
+        },
+        "position": { "x": 1332, "y": 200 }
+      }
+    ],
+    "edges": [
+      { "id": "start", "from": "manual", "to": "detail" },
+      { "id": "notify", "from": "detail", "to": "notice" },
+      { "id": "wait", "from": "notice", "to": "grace" },
+      { "id": "enqueue", "from": "grace", "to": "fix" }
+    ]
+  }
+}

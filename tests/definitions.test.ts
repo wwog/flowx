@@ -135,3 +135,23 @@ test('registration ignores scripts and rejects executable fields in canvas files
   assert.deepEqual(definitions.list(), [])
   assert.equal(existsSync(marker), false)
 })
+
+test('a different data root cannot write outside its workflows directory and keeps pinned revisions', t => {
+  const base = makeTempDir()
+  const outside = makeTempDir()
+  const current = join(base, 'workflows')
+  mkdirSync(current)
+  const file = join(outside, 'alpha.flowx.json')
+  writeFileSync(file, source('alpha'))
+  const db = openFlowxDatabase(base)
+  t.after(() => closeFlowxDatabase(base))
+  const original = new SqliteDefinitions(db, { workflowDir: outside })
+  original.registerDirectory(outside)
+  const revision = original.get('alpha')!.revision
+  const defs = new SqliteDefinitions(db, { workflowDir: current })
+  defs.registerDirectory(current)
+  assert.equal(defs.get('alpha'), undefined)
+  assert.equal(defs.get('alpha', revision)?.revision, revision)
+  assert.equal(defs.saveGraph({ id: 'alpha', nodes: [], edges: [] }).sourcePath, join(current, 'alpha.flowx.json'))
+  assert.equal(readFileSync(file, 'utf8'), source('alpha'))
+})

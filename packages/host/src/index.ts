@@ -54,6 +54,7 @@ export async function startHost(
   const config = typeof input === 'string' || input === undefined ? loadHostConfig(input) : input
   const installedPluginsDir = join(config.dataDir, 'plugins')
   mkdirSync(installedPluginsDir, { recursive: true })
+  mkdirSync(config.workflowsDir, { recursive: true })
   // An interrupted two-rename installation can leave the previous version
   // outside discovery. A present target means the new directory was published.
   const backup = join(config.dataDir, '.plugin-replacing')
@@ -66,25 +67,25 @@ export async function startHost(
   }
   const discoveryDirs = [
     ...new Set([
-      ...config.pluginDirs.map((dir) => resolve(dir)),
+      config.systemPluginDir,
       ...config.externalPluginDirs.map((dir) => resolve(dir)),
       resolve(installedPluginsDir),
     ]),
   ]
   const allManifests = discoverPlugins(discoveryDirs)
   const state = readPluginState(config.dataDir)
-  const systemDirs = new Set(config.pluginDirs.map((dir) => resolve(dir)))
+  const isSystem = (dir: string) => dir === config.systemPluginDir || dirname(dir) === config.systemPluginDir
   const available = new Set(allManifests.map((manifest) => manifest.name))
   // A deleted installation may still be named in the static allowlist.
   const enabled = config.enabledPlugins?.filter(
     (name) => available.has(name) || !state.removed.includes(name),
   )
   const manifests = selectEnabledPlugins(allManifests, enabled).filter(({ name, dir }) => {
-    if (systemDirs.has(dir) || systemDirs.has(dirname(dir))) return true
+    if (isSystem(dir)) return true
     return !state.disabled.includes(name) && !state.removed.includes(name)
   })
 
-  const hot = manifests.filter(m => m.hotReload && !systemDirs.has(m.dir) && !systemDirs.has(dirname(m.dir)))
+  const hot = manifests.filter(m => m.hotReload && !isSystem(m.dir))
   for (const manifest of manifests) {
     if (!hot.includes(manifest) && manifest.client && !existsSync(manifest.client)) {
       throw new Error(

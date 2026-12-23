@@ -1,11 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 
 export interface HostConfigFile {
   dataDir?: string
-  workflowsDir?: string
-  pluginDirs?: string[]
   /** Plugin folders loaded in place as external plugins (not copied). */
   externalPluginDirs?: string[]
   enabledPlugins?: string[]
@@ -22,8 +20,8 @@ export interface ResolvedHostConfig {
   configDir: string
   appDataDir?: string
   dataDir: string
-  workflowsDir: string
-  pluginDirs: string[]
+  readonly workflowsDir: string
+  readonly systemPluginDir: string
   externalPluginDirs: string[]
   enabledPlugins?: string[]
   pluginConfigs: Record<string, unknown>
@@ -84,12 +82,6 @@ export function loadHostConfig(configPath?: string, appDataDir?: string): Resolv
   if (file.dataDir !== undefined && typeof file.dataDir !== 'string') {
     throw new Error('flowx config: dataDir must be a string')
   }
-  if (file.workflowsDir !== undefined && typeof file.workflowsDir !== 'string') {
-    throw new Error('flowx config: workflowsDir must be a string')
-  }
-  if (file.pluginDirs !== undefined && !isStringArray(file.pluginDirs)) {
-    throw new Error('flowx config: pluginDirs must be an array of strings')
-  }
   if (file.externalPluginDirs !== undefined && !isStringArray(file.externalPluginDirs)) {
     throw new Error('flowx config: externalPluginDirs must be an array of strings')
   }
@@ -118,23 +110,16 @@ export function loadHostConfig(configPath?: string, appDataDir?: string): Resolv
   }
 
   const dataDir = resolveDataDir(configDir, appDataDir, file.dataDir)
-  const workflowsDir = expandPath(configDir, file.workflowsDir ?? 'workflows')
-  const pluginDirs = (file.pluginDirs ?? ['plugins']).map((dir) =>
-    expandPath(configDir, dir),
-  )
   const externalPluginDirs = (file.externalPluginDirs ?? []).map((dir) =>
     expandPath(configDir, dir),
   )
-  if (!existsSync(workflowsDir)) {
-    throw new Error(`workflows directory does not exist: ${workflowsDir}`)
-  }
   return {
     configPath: resolvedPath,
     configDir,
     appDataDir,
     dataDir,
-    workflowsDir,
-    pluginDirs,
+    workflowsDir: join(dataDir, 'workflows'),
+    systemPluginDir: join(configDir, 'plugins'),
     externalPluginDirs,
     enabledPlugins: file.enabledPlugins,
     pluginConfigs: file.plugins ?? {},

@@ -65,11 +65,15 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/agent`、`/api/agent/models/:provider` | 可用 Agent、项目和聊天摘要，以及指定提供者的可用模型 |
+| GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目、会话、设置和任务（全部在途及最近 50 个未归档的已结束任务），后者返回可用模型 |
 | GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新 |
 | GET | `/api/agent/sources/:app` | 已连接应用的候选项目 |
 | POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |
 | GET | `/api/agent/archive` | 已归档对话 |
+| GET、POST | `/api/agent/settings` | 读取或保存完整设置。整数 `archiveDays` 为 0 到 3650，默认 3，0 关闭归档。整数 `concurrency` 为 1 到 8，默认 1 |
+| POST | `/api/agent/tasks/issue` | 传 `app`、`site`、`project`、`id` 和 TAPD 的 `kind`，列出对应事项的任务，含已归档会话。TAPD 的 `site` 可省略 |
+| POST | `/api/agent/tasks/:id/open`、`/api/agent/tasks/step` | 前者按轮次 ID 传空对象，后者传 `runId`、`callIndex`、`attempt`。必要时恢复原会话，返回 `project`、`chat`、`turn` |
+| POST | `/api/agent/tasks/:id/undo` | 以已合并的修复轮次 ID 和空对象创建撤回任务，返回新任务的 `project`、`chat`、`turn`。重复撤回返回 409，合并需在会话中另行确认 |
 | POST | `/api/agent/turns`、`/api/agent/chats/:id/{interrupt,reply,edit,restore}` | 发消息、停止指定轮次、回复审批或提问、改名、归档或恢复 |
 
 ## Apps 与应用插件

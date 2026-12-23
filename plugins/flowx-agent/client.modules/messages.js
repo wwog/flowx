@@ -1,5 +1,6 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
 import { button, Copy, icon } from './ui.js'
+import { Origin } from './tasks.js'
 import { Activity, ActivityGroup } from './activity.js'
 
 // Render replies as text nodes. Only explicit HTTP(S) links become anchors.
@@ -43,7 +44,7 @@ function groupActivities(items, current, pending, running, render) {
   return rows
 }
 
-function Message({ turn, pending }) {
+function Message({ turn, pending, task, shell }) {
   const [expanded, toggle] = useState(false)
   const running = turn.status === 'running'
   const last = turn.items.at(-1)
@@ -62,7 +63,8 @@ function Message({ turn, pending }) {
       final && item === last && h(Copy, { text: item.text }))
   }
   return h('article', null,
-    turn.runId && h('small', { className: 'ag-origin', title: turn.runId }, '工作流 · ' + (turn.taskKey || turn.runId)),
+    task && h(Origin, { shell, task }),
+    turn.status === 'queued' && h('small', { className: 'ag-origin' }, '正在排队，等待项目空闲'),
     h('div', { className: 'ag-user' }, turn.input.images.map((src, i) => h('img', { src, key: i, alt: '附件' })), turn.input.text),
     grouped && button('查看工作过程', () => toggle(!expanded), ['已执行 ' + count + ' 项操作', icon(expanded ? 'down' : 'right', 13)],
       { className: 'ag-steps', 'aria-expanded': expanded }),
@@ -75,17 +77,27 @@ function Message({ turn, pending }) {
     turn.error && h('div', { className: 'ag-error' }, turn.error))
 }
 
-export function Messages({ turns, pending }) {
+export function Messages({ turns, pending, shell, tasks, target }) {
   const list = useRef(null)
+  const initial = useRef(target)
   const [following, follow] = useState(true)
   const running = turns.at(-1)?.status === 'running'
   useLayoutEffect(() => {
+    if (initial.current && turns.length) {
+      const index = turns.findIndex(t => t.id === initial.current)
+      initial.current = null
+      if (index >= 0 && index < turns.length - 1) {
+        follow(false)
+        list.current.querySelectorAll('article')[index]?.scrollIntoView?.({ block: 'start' })
+        return
+      }
+    }
     if (following) list.current.scrollTop = list.current.scrollHeight
   }, [turns, following, pending])
   return h('div', { className: 'ag-thread' },
     h('div', { className: 'ag-messages', ref: list, onScroll: e => {
       const el = e.currentTarget
       follow(el.scrollHeight - el.scrollTop - el.clientHeight < 40)
-    } }, h('div', null, turns.map(t => h(Message, { key: t.id, turn: t, pending })))),
+    } }, h('div', null, turns.map(t => h(Message, { key: t.id, turn: t, pending, shell, task: tasks?.find(task => task.turn === t.id) || t.task })))),
     !following && button('回到最新消息', () => follow(true), icon(running ? 'more' : 'bottom', 19), { className: 'ag-latest' }))
 }

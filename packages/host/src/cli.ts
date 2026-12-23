@@ -1,11 +1,13 @@
 #!/usr/bin/env node
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { loadHostConfig, startHost } from './index.ts'
 import { probePlugin } from './plugin-check.ts'
 
 const USAGE = `flowx — workflows, nodes and a journal in one host
 
 Usage:
-  flowx [start] [path/to/flowx.config.json]
+  flowx [start] [--managed] [path/to/flowx.config.json]
   flowx plugin check <directory>
   flowx plugin test <directory> [--node <name> [--input <json>]]
 
@@ -13,6 +15,7 @@ Only test trusted plugins. Test executes host code in a temporary process
 with filesystem and network access. Check validates entries without running them.
 
 Options:
+  --managed        pick a loopback port, report readiness and stop on stdin EOF
   -h, --help       show this help
   -v, --version    show the version
 
@@ -50,11 +53,23 @@ if (rawArgs[0] === 'plugin') {
 }
 
 async function start(args: string[]) {
+  const managed = args[0] === '--managed'
+  if (managed) args = args.slice(1)
   if (args.length > 1) fail(USAGE)
 
   let host
+  let portFile: string | undefined
   try {
-    host = await startHost(loadHostConfig(args[0], process.env.FLOWX_APP_DATA_DIR))
+    const config = loadHostConfig(args[0], process.env.FLOWX_APP_DATA_DIR)
+    if (managed) {
+      portFile = join(config.dataDir, 'managed-port')
+      const saved = existsSync(portFile) ? Number(readFileSync(portFile, 'utf8')) : 0
+      config.pluginConfigs['flowx-server'] = {
+        host: '127.0.0.1', port: 0, publicOrigin: '',
+        preferredPort: Number.isInteger(saved) && saved >= 1024 && saved <= 65535 ? saved : undefined,
+      }
+    }
+    host = await startHost(config)
   } catch (error) {
     if (
       error instanceof Error &&
@@ -68,21 +83,30 @@ async function start(args: string[]) {
     fail(error instanceof Error ? error.stack ?? error.message : String(error))
   }
 
-  if (host.url) {
+  if (portFile) {
+    if (!host.url) {
+      await host.stop()
+      fail('Managed mode requires flowx-server')
+    }
+    writeFileSync(portFile, new URL(host.url).port)
+    console.log(`FLOWX_READY ${host.url}`)
+  } else if (host.url) {
     console.log(`flowx host is running. Open this URL in a browser:`)
     console.log(host.url)
   } else {
     console.log('flowx host is running, but no HTTP server plugin is enabled.')
   }
-  console.log(`config: ${host.config.configPath}`)
-  console.log(`data:   ${host.config.dataDir}`)
-  console.log('Press Ctrl+C to stop.')
+  if (!managed) {
+    console.log(`config: ${host.config.configPath}`)
+    console.log(`data:   ${host.config.dataDir}`)
+    console.log('Press Ctrl+C to stop.')
+  }
 
   let stopping = false
   const shutdown = (signal: string): void => {
     if (stopping) return
     stopping = true
-    console.log(`\n${signal} received, stopping flowx...`)
+    if (!managed) console.log(`\n${signal} received, stopping flowx...`)
     void host.stop().then(
       () => process.exit(0),
       (error: unknown) => {
@@ -93,4 +117,8 @@ async function start(args: string[]) {
   }
   process.on('SIGINT', () => shutdown('SIGINT'))
   process.on('SIGTERM', () => shutdown('SIGTERM'))
+  if (managed) {
+    process.stdin.once('end', () => shutdown('EOF'))
+    process.stdin.resume()
+  }
 }

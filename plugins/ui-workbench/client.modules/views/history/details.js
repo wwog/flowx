@@ -4,6 +4,11 @@ import { h } from '../../ui/dom.js'
 
 export function renderHistoryStepDetailSections(state, step, previous, nodes) {
   const sections = []
+  const { runId } = state.history
+  const agentLink = attempt => step.nodeType === 'agent.call' && h('button', {
+    type: 'button', class: 'fx-btn fx-btn-sm', text: 'Agent 会话',
+    onclick: () => state.openAgent(runId, step.callIndex, attempt),
+  })
   const metaBits = [
     `call #${step.callIndex}`,
     `第 ${step.attempt} 次尝试`,
@@ -18,6 +23,7 @@ export function renderHistoryStepDetailSections(state, step, previous, nodes) {
       h('span', { class: 'fx-small fx-muted', text: metaBits.join(' · ') }),
     ),
   )
+  if (step.attempts?.length === 1) sections.push(agentLink(step.attempt))
   if (step.loops?.length) {
     sections.push(
       h(
@@ -152,6 +158,7 @@ export function renderHistoryStepDetailSections(state, step, previous, nodes) {
             { class: 'fx-history-attempt' },
             h('span', { class: `fx-history-attempt-dot ${attempt.status}` }),
             h('span', { text: `第 ${attempt.attempt} 次` }),
+            agentLink(attempt.attempt),
             h('span', {
               class: 'fx-small fx-muted',
               text: [

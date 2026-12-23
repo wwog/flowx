@@ -41,9 +41,12 @@ export function apply(ctx: Context) {
     description: '获取事项详情、处理人和可用流转。',
     help: '返回 status、description、assigneeId 等字段。transitions 是当前可执行的流转列表，每项包含 id、name 和目标状态 to。',
     input: z.object(target),
-    output: z.object({ ...summary, site: siteId, description: z.string().describe('事项描述'), assigneeId: z.string().describe('处理人账号，可用于指派'),
+    output: z.object({ app: z.literal('jira'), project, ...summary, site: siteId, description: z.string().describe('事项描述'), assigneeId: z.string().describe('处理人账号，可用于指派'),
       transitions: z.array(z.object({ id: z.string().describe('流转 ID'), name: z.string().describe('流转动作'), to: z.string().describe('目标状态') })).describe('当前可用的流转') }),
-    execute: (input, exec) => ctx.jira.get(input, exec.signal),
+    async execute(input, exec) {
+      const detail = await ctx.jira.get(input, exec.signal)
+      return { ...detail, app: 'jira' as const, project: detail.id.split('-')[0] }
+    },
   }))
   ctx.nodes.register(defineNode({
     name: 'jira.transition', title: 'Jira · 流转状态', builtin: true, effect: 'external',

@@ -158,3 +158,19 @@ test('client kernel: duplicate plugin names are rejected before any module loads
     /duplicate client plugin "same"/,
   )
 })
+
+test('window commands are optional in a browser and available before client plugins apply', async t => {
+  t.after(installDom('<div id="flowx-root"></div>'))
+  assert.equal((await boot({ plugins: [] })).get('desktop'), undefined)
+  const calls: unknown[] = []
+  const desktop = { resize: (...args: unknown[]) => calls.push(args) }
+  Object.defineProperty(window, '__FLOWX_DESKTOP__', { value: desktop })
+  const file = join(makeTempDir(), 'desktop.mjs')
+  writeFileSync(file, `
+    export const inject = ['desktop']
+    export function apply(ctx) { ctx.desktop.resize(900, 640, 'chat') }
+  `)
+  const kernel = await boot({ plugins: [{ name: 'desktop-test', url: pathToFileURL(file).href }] })
+  assert.equal(kernel.get('desktop'), desktop)
+  assert.deepEqual(calls, [[900, 640, 'chat']])
+})

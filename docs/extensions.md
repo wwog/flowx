@@ -110,17 +110,34 @@ export function apply(ctx) {
 
 多文件入口 `client.js` 可以相对导入 `./client.modules/` 下的普通 `.js` 文件。宿主将文件路径和内容一起计算版本，忽略隐藏项、符号链接和 `node_modules`。其他依赖应打包进插件。客户端清单通过 `/flowx/client-events` 推送，刷新和回退规则见[浏览器内核](kernel.md#浏览器内核与热更新)。
 
+## 桌面窗口
+
+桌面工作台启动时在客户端上下文提供 `desktop`。普通浏览器和主机插件没有这个服务。跨环境的页面用 `ctx.get('desktop')` 检测，在浏览器里仍可使用 `ctx.shell.navigate`。仅在桌面加载的客户端入口也可以声明 `inject = ['desktop']`。
+
+```js
+async function openSettings(ctx) {
+  const desktop = ctx.get('desktop')
+  if (!desktop) return ctx.shell.navigate('settings')
+  await desktop.open({ label: 'preferences', page: 'settings', width: 960, height: 720 })
+  await desktop.resize(1040, 760, 'preferences')
+}
+```
+
+- `desktop.label` 是当前窗口标识，主窗口为 `main`。`open` 要求提供唯一的 `label`，同名窗口已存在时将其聚焦。`page` 是可选的已注册页面 ID，只能打开当前工作台内的页面。窗口标识和页面 ID 均以字母或数字开头，允许英文字母、数字、下划线和连字符，最长 80 个字符。页面 ID 还可包含点。
+- `resize(width, height, label?)` 使用逻辑像素，范围为 360×300 至 8192×8192。`focus(label?)`、`minimize(label?)`、`toggleMaximize(label?)`、`close(label?)` 和调整大小在省略标识时操作当前窗口。`startDragging()` 可在鼠标按下时拖动当前窗口。
+- 操作均返回 Promise。窗口服务只向本次启动的本机工作台开放，所有已加载的客户端插件都可使用。请只安装可信插件。
+
 ## 安装、停用与移除
 
 | 来源 | 配置或位置 | 行为 |
 | --- | --- | --- |
-| 系统 `system` | `pluginDirs` | 管理页面只读，由配置决定加载范围 |
+| 系统 `system` | 配置文件旁的 `plugins/` | 管理页面只读，可用 `enabledPlugins` 限定启用名单 |
 | 外部 `external` | `externalPluginDirs` | 原地开发。移除后保留源码，名称记录在 `plugin-state.json` 的 `removed` 中 |
 | 已安装 `installed` | `<dataDir>/plugins/<name>` | 从本机路径、浏览器选择的文件夹或 Git 仓库复制。删除会移除安装副本 |
 
 在工作台加载[天气示例](../examples/external-plugins/flowx-city-weather)时，可从路径安装 `examples/external-plugins/flowx-city-weather`。若要直接修改示例源码并观察更新，可改为在配置顶层加入 `"externalPluginDirs": ["examples/external-plugins"]` 后重启。两种方式只选一种，主机在筛选启用名单之前就会拒绝同名插件。
 
-`plugin.json` 必须有非空的 `name` 和 `version`。安装时名称以英文字母或数字开头，其余可用字母、数字、点、下划线和连字符。入口须位于插件目录内。插件配置放在主机配置文件的 `plugins.<插件名>` 中。普通主机插件可导出 `Config.safeParse` 校验配置。
+`plugin.json` 必须有非空的 `name` 和 `version`。安装时名称以英文字母或数字开头，其余可用字母、数字、点、下划线和连字符。入口须位于插件目录内。按需在主机配置文件的 `plugins.<插件名>` 对象中传递参数，例如 Webhook 路由。没有参数时可省略整个 `plugins` 字段。普通主机插件可导出 `Config.safeParse` 校验配置。
 
 `enabledPlugins` 省略时默认选中所有发现的插件，再排除外部和安装来源中已停用或移除的项。插件详情中的 `allowed` 表示配置允许，`enabled` 表示下次启动时启用，`active` 表示当前加载状态。普通主机插件需要重启。纯客户端插件可即时更新。最终以安装接口的 `restartRequired` 和 `hotReloaded` 为准。
 

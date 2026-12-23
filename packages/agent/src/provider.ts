@@ -62,7 +62,7 @@ export interface Approval {
   detail: string
   itemId?: string
   questions?: Question[]
-  kind?: 'command' | 'network' | 'edit' | 'permissions'
+  kind?: 'command' | 'network' | 'edit' | 'permissions' | 'merge'
   reason?: string
   /** Readable representation of detail. The original remains available for inspection. */
   summary?: string
@@ -103,7 +103,18 @@ export interface SessionQuery {
   taskKey: string
 }
 
+export interface IssueLink {
+  app: 'tapd' | 'jira'
+  site: string
+  project: string
+  kind?: string
+  id: string
+  title?: string
+}
+
 export interface AgentCall {
+  issue?: IssueLink
+  worktree?: boolean
   project: string
   provider: string
   text: string
@@ -116,6 +127,9 @@ export interface AgentCall {
 }
 
 export interface WorkflowOrigin {
+  definitionId?: string
+  workflowTitle?: string
+  attempt?: number
   runId: string
   callIndex: number
   taskKey?: string
@@ -124,7 +138,7 @@ export interface WorkflowOrigin {
 export interface AgentsService {
   register(provider: AgentProvider): Disposer
   sessions(query: SessionQuery): { chat: string; title: string; running: boolean; updated: number }[]
-  call(input: AgentCall, origin: Pick<WorkflowOrigin, 'runId' | 'callIndex'>, signal: AbortSignal): Promise<{
+  call(input: AgentCall, origin: Omit<WorkflowOrigin, 'taskKey'>, signal: AbortSignal): Promise<{
     chat: string; turn: string; text: string; reused: boolean
   }>
 }

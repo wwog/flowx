@@ -42,7 +42,7 @@ test('host recovery runs after late-ordered node plugins are registered: idempot
 
   const fixturePluginDirs = [join(process.cwd(), 'tests/fixtures/plugins')]
   const enabled = [...BASE_ENABLED, 'zz-test-nodes']
-  const first = await startExampleHost({ workflowDir, enabledPlugins: enabled, pluginDirs: fixturePluginDirs })
+  const first = await startExampleHost({ workflowDir, enabledPlugins: enabled, externalPluginDirs: fixturePluginDirs })
   let second: Awaited<ReturnType<typeof startExampleHost>> | undefined
   t.after(async () => {
     await second?.host.stop()
@@ -115,7 +115,7 @@ test('host recovery runs after late-ordered node plugins are registered: idempot
   ])
   await first.host.stop()
 
-  second = await startExampleHost({ workflowDir, dataDir: first.dataDir, enabledPlugins: enabled, pluginDirs: fixturePluginDirs })
+  second = await startExampleHost({ workflowDir, dataDir: first.dataDir, enabledPlugins: enabled, externalPluginDirs: fixturePluginDirs })
   await second.host.ctx.workflows.waitForIdle()
 
   const fetchRun = await second.host.ctx.workflows.get(fetchRunId)

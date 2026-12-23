@@ -200,7 +200,7 @@ test('TAPD workflow nodes wait for sync, query locally, keep kind identity and s
   }
   const result = await run('sync')
   assert.equal(result.status, 'completed', result.error?.message)
-  assert.deepEqual(result.output, { project: '42', transitions: [], warnings: [], id: '11', title: 'Feature', kind: 'story',
+  assert.deepEqual(result.output, { app: 'tapd', project: '42', transitions: [], warnings: [], id: '11', title: 'Feature', kind: 'story',
     type: '需求', status: '', statusKey: '', assignee: '', updated: row.modified, description: 'Live' })
   const events = await workflows.getEvents(result.runId)
   assert.match(JSON.stringify(events), /任务无读取权限/)

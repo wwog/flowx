@@ -172,10 +172,6 @@ function recordConfig(configs: Record<string, unknown>, name: string): Record<st
   return { ...(value as Record<string, unknown>) }
 }
 
-/**
- * Merge host-level locations into the per-plugin config.  Plugin-specific
- * keys win; the host supplies dataDir/workflowDir/listen/client entries.
- */
 export function resolvePluginConfig(
   manifest: PluginManifest,
   host: ResolvedHostConfig,
@@ -185,19 +181,12 @@ export function resolvePluginConfig(
 ): unknown {
   const base = recordConfig(host.pluginConfigs, manifest.name)
   switch (manifest.name) {
-    case 'flowx-definitions': {
-      const workflowDir =
-        typeof base.workflowDir === 'string' ? base.workflowDir : host.workflowsDir
-      return {
-        ...base,
-        dataDir: host.dataDir,
-        workflowDir: resolve(host.configDir, workflowDir),
-      }
-    }
+    case 'flowx-definitions':
+      return { dataDir: host.dataDir, workflowDir: host.workflowsDir }
     case 'flowx-agent':
       return { ...base, dataDir: host.dataDir, defaultProjectDir: host.appDataDir ? undefined : host.configDir }
     case 'flowx-app-tmm':
-      return { ...base, dataDir: host.dataDir, configDir: host.configDir }
+      return { dataDir: host.dataDir, pluginDir: manifest.dir }
     case 'flowx-apps':
     case 'flowx-app-jira':
     case 'flowx-app-tapd':
@@ -224,7 +213,7 @@ export function resolvePluginConfig(
       return {
         ...base,
         dataDir: host.dataDir,
-        systemPluginDirs: [...host.pluginDirs],
+        systemPluginDirs: [host.systemPluginDir],
         externalPluginDirs: [...host.externalPluginDirs],
         installedPluginsDir: join(host.dataDir, 'plugins'),
         enabledPlugins: host.enabledPlugins,

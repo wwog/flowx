@@ -6,14 +6,14 @@ import { createKernel } from '../packages/kernel/src/index.ts'
 import { apply as applyServer } from '../packages/server/src/index.ts'
 import { makeTempDir } from './helpers.ts'
 
-async function startServer() {
+async function startServer(preferredPort?: number) {
   const kernel = createKernel()
   const ctx = kernel.rootContext
   ctx.plugin({
     name: 'test-server',
     inject: [],
     apply(pluginCtx) {
-      applyServer(pluginCtx, { host: '127.0.0.1', port: 0 })
+      applyServer(pluginCtx, { host: '127.0.0.1', port: 0, preferredPort })
     },
   })
   const server = ctx.server
@@ -21,6 +21,15 @@ async function startServer() {
   const address = await server.ready
   return { kernel, ctx, server, base: address.url }
 }
+
+test('an occupied preferred port falls back to a fresh local listener', async t => {
+  const first = await startServer()
+  t.after(() => first.kernel.shutdown())
+  const second = await startServer(Number(new URL(first.base).port))
+  t.after(() => second.kernel.shutdown())
+  assert.notEqual(first.base, second.base)
+  assert.equal((await fetch(second.base + '/healthz')).status, 200)
+})
 
 test('ctx.server.static serves files under a prefix, with MIME types, index.html and traversal protection', async (t) => {
   const dir = makeTempDir('server-static-')

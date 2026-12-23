@@ -14,6 +14,12 @@ flowx 是一个在本机运行的可视化工作流工具。把重复的工作�
 - **加入自己的逻辑**。用 JavaScript 整理数据，用 Bash 执行本机命令，也可以安装插件增加节点和页面。
 - **查看运行过程**。实时跟踪进度，在执行历史里逐步回放，查看每一步的输入、输出和错误。
 
+## 让 Agent 修复 TAPD 缺陷
+
+导入 [TAPD 缺陷修复示例](docs/tapd-repair.flowx.json)，选择缺陷、TMM 会话和已绑定 TAPD 项目的 Git 仓库。运行后，TMM 会发出修复预告。接下来的 **30 秒**内可以在工作台取消运行。倒计时结束后，任务进入 **Agent → Agent 队列**。示例使用独立 Git worktree，先在会话里查看差异，确认后才合并到本地分支。
+
+在 **Apps → 项目 → 事项列表** 点 **Agent**，可打开对应会话和执行历史，或对已合并的修复发起 **Agent 撤回**。撤回也需审查差异。工作流创建的会话默认闲置 3 天后归档，从事项打开即可恢复。左下角 **设置** 集中管理启动页面、外观、Agent 项目、并发数和归档天数。详见[配置与审批步骤](docs/agent.md#从-tapd-预告到人工合并)。
+
 ## 跑一次示例
 
 准备 Node.js 26 或更高版本和 pnpm，在仓库根目录运行以下命令。
@@ -32,9 +38,15 @@ pnpm flowx
 
 右键点击左侧列表中的工作流，可复制 ID、克隆、导出或删除它。用键盘选中该行后按 Shift+F10 也能打开菜单。
 
-默认配置也会加载[成都天气早报](examples/basic/workflows/daily-weather-0900.flowx.json)，启用后每天北京时间 9 点用 `curl` 查询天气。可以在工作台关闭自动触发。
+也可以手动导入[成都天气早报](examples/basic/workflows/daily-weather-0900.flowx.json)，启用后每天北京时间 9 点用 `curl` 查询天气。可以在工作台关闭自动触发。
 
 > 默认页面和 API 无需登录。脚本和主机插件可以使用本机权限，请只运行可信内容，勿将端口直接开放给不可信网络。
+
+## 配置与 CLI 构建
+
+[默认配置](flowx.config.json)只需指定标题、数据目录和监听地址。首次启动会创建 `data/workflows/`，工作台保存的文件都在这里。系统插件固定放在配置文件旁的 `plugins/`，通过工作台安装的插件存放在 `data/plugins/`。只有需要传递插件参数时才填写可选的 `plugins` 对象，详见[插件配置](docs/extensions.md#安装停用与移除)。
+
+在 macOS 上运行 `pnpm build:cli`，然后执行 `./dist/cli/flowx`。分发时复制整个 `dist/cli/`，其中包含 Node、系统插件、Web 资源和当前架构的 [TMM 原生模块](docs/apps.md#tmm-消息与回复)。独立 CLI 默认将数据写入 `~/Library/Application Support/app.flowx.cli/data/`，也可用 `FLOWX_APP_DATA_DIR` 指定其上级目录。
 
 ## 文档
 

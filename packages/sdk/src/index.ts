@@ -64,6 +64,7 @@ export function deserializeError(serialized: SerializedError): Error {
 export type NodeEffect = 'pure' | 'idempotent' | 'external'
 
 export interface NodeExecutionContext {
+  readonly workflow?: { definitionId: string; workflowTitle?: string }
   /** Snapshot of the current template scope for nodes opting into literal config. */
   readonly graphContext?: Readonly<Record<string, unknown>>
   readonly runId: string

@@ -542,6 +542,7 @@ export async function boot(manifest) {
   const slots = new SlotRegistry(kernel)
   kernel.slots = slots
   kernel.services.set('slots', slots)
+  if (window.__FLOWX_DESKTOP__) kernel.services.set('desktop', window.__FLOWX_DESKTOP__)
 
   const seen = new Set()
   for (const entry of manifest.plugins || []) {

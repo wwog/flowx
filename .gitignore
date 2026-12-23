@@ -10,3 +10,7 @@ node_modules/
 # Private OAuth release artifacts
 /dist/plugins/flowx-apps/
 /plugins/flowx-apps/oauth-clients.json
+
+/dist/cli/
+/src-tauri/target/
+/src-tauri/gen/

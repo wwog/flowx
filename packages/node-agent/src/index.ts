@@ -17,19 +17,24 @@ const taskLabel = { title: '任务键', description: '例如 tapd:42:bug:{{input
 const chat = z.string().describe('Flowx 会话 ID')
 const session = z.object({
   chat, title: z.string().describe('会话标题'), running: z.boolean().describe('是否正在运行'),
-  updated: z.number().describe('会话最近发起轮次的毫秒时间戳'),
+  updated: z.number().describe('会话最近活动的毫秒时间戳'),
 })
 
 export function apply(ctx: Context) {
   ctx.nodes.register(defineNode({
     name: 'agent.call', title: 'Agent · 调用', builtin: true, effect: 'external',
     description: '在本地项目中发送消息并等待 Agent 回复。',
-    help: 'new 总是新建。resume 仅续聊指定的 Flowx 会话。reuse 按任务键复用最近关联的会话，未命中则新建。三种方式都可记录任务键。审批或提问请到 Agent 页面处理。中断后请核对执行结果再重试。',
+    help: 'new 总是新建。resume 仅续聊指定的 Flowx 会话。reuse 按任务键复用最近关联的会话，未命中则新建。三种方式都可记录任务键。关联事项可传入已绑定项目的 tapd.get 或 jira.get 完整输出。启用独立 worktree 后从当前分支创建工作区，变更需在 Agent 页确认后才合并。审批或提问请到 Agent 页面处理。中断后请核对执行结果再重试。',
     input: z.object({
       ...scope,
       strategy: z.enum(['new', 'resume', 'reuse']).optional().meta({ title: '会话策略', default: 'new',
         enumLabels: { new: '新建会话', resume: '指定会话续聊', reuse: '按任务复用，未找到则新建' } }),
       taskKey: task.optional().meta(taskLabel),
+      issue: z.object({
+        app: z.enum(['tapd', 'jira']), project: z.string().min(1), site: z.string().default(''),
+        id: z.string().min(1), kind: z.string().optional(), title: z.string().optional(),
+      }).optional().meta({ title: '关联事项', description: '传入读取事项节点的输出，如 {{detail}}' }),
+      worktree: z.boolean().optional().meta({ title: '使用独立 Git worktree' }),
       chat: z.string().trim().optional().meta({ ...choice('会话', 'project', 'provider'), description: '仅指定会话续聊时填写' }),
       text: z.string().trim().min(1).max(200000).meta({ title: '消息', editor: 'multiline' }),
       mode: z.string().trim().optional().meta(choice('权限模式', 'provider')),
@@ -42,7 +47,7 @@ export function apply(ctx: Context) {
     }),
     execute(input, exec) {
       return ctx.agents.call({ ...input, provider: input.provider || 'codex', strategy: input.strategy ?? 'new' },
-        { runId: exec.runId, callIndex: exec.callIndex }, exec.signal)
+        { ...exec.workflow, runId: exec.runId, callIndex: exec.callIndex, attempt: exec.attempt }, exec.signal)
     },
   }))
 

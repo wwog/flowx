@@ -291,6 +291,17 @@ export class SqliteDefinitions implements DefinitionsService {
         errors.push({ file: record.sourcePath, error: errorText(error) })
       }
     }
+    // An absolute source path from a different data root must never become a write target.
+    // Keep the immutable revisions for running and historical workflows.
+    if (this.workflowDir === dir) {
+      const outside = this.list().filter(item => dirname(item.sourcePath) !== dir)
+      if (outside.length) {
+        const remove = this.db.prepare('DELETE FROM definition_current WHERE id = ?')
+        withTransaction(this.db, () => {
+          for (const { id } of outside) remove.run(id)
+        })
+      }
+    }
     return errors
   }
 

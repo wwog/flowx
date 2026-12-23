@@ -23,7 +23,9 @@ const CSS = `
 .fx-explorer-row { display: flex; align-items: center; gap: 14px; padding: 16px; width: 100%; border: 0;
   color: inherit; text-align: left; background: var(--fx-card); }
 .fx-explorer-row:hover { background: var(--fx-hover); }
-.fx-explorer-row + .fx-explorer-row { border-top: 1px solid var(--fx-border); }
+.fx-explorer-item { display:flex; gap:6px; align-items:center; padding-right:10px }
+.fx-explorer-item .fx-explorer-row { flex:1; min-width:0 }
+.fx-explorer-item + .fx-explorer-item,.fx-explorer-row + .fx-explorer-row { border-top: 1px solid var(--fx-border); }
 .fx-explorer-row strong { font-size: 14px; font-weight: 550; }
 .fx-explorer-row small { display: block; margin-top: 5px; font-size: 12px; color: var(--fx-muted); }
 .fx-explorer-key { color: var(--fx-blue); font: 600 12px var(--fx-mono); min-width: 76px; max-width: 30%; overflow-wrap: anywhere; user-select: text; }
@@ -46,7 +48,7 @@ const CSS = `
 
 // The account explorer only receives display metadata. All upstream requests
 // and resource checks stay in the connector on the host.
-export function explorer({ app, space, el, button, icon, post, authorize }) {
+export function explorer({ app, space, el, button, icon, post, authorize, issue, issueTasks }) {
   const node = el('div', 'fx-explorer')
   node.append(el('style', '', CSS))
   const header = el('div', 'fx-explorer-head')
@@ -80,7 +82,7 @@ export function explorer({ app, space, el, button, icon, post, authorize }) {
   node.append(crumb, search, status, list)
   const limit = 30
   let current, rows = [], offset = 0, generation = 0, timer, detail, disposed = false
-  let lastRender
+  let lastRender, disposeTasks
   function exactMatch() {
     const key = input.value.trim().toUpperCase()
     const matches = rows.filter(row => (row.key || row.id).toUpperCase() === key)
@@ -111,7 +113,14 @@ export function explorer({ app, space, el, button, icon, post, authorize }) {
         if (row.status) item.append(el('span', 'fx-explorer-status', row.status))
         item.append(el('span', 'fx-explorer-arrow', '›'))
         item.onclick = () => current ? showIssue(row) : open(row)
-        group.append(item)
+        if (current && issueTasks && ['jira', 'tapd'].includes(app.id)) {
+          const wrapper = el('div', 'fx-explorer-item')
+          const actions = button('Agent', 'fx-btn-sm', () => showTasks(row))
+          actions.title = 'Agent 会话、执行历史与撤回'
+          actions.setAttribute('aria-label', row.id + ' 的 Agent 操作')
+          wrapper.append(item, actions)
+          group.append(wrapper)
+        } else group.append(item)
       }
       list.append(group)
     } else if (!result.syncing) {
@@ -185,8 +194,28 @@ export function explorer({ app, space, el, button, icon, post, authorize }) {
     } else crumb.append(el('strong', '', '全部项目'))
     load('local')
   }
+  function showTasks(row) {
+    const pane = el('dialog', 'fx-explorer-detail')
+    disposeTasks?.()
+    detail?.remove()
+    detail = pane
+    const header = el('div', 'fx-explorer-head')
+    header.append(el('strong', '', row.id + ' · Agent 任务'), button('关闭', '', () => pane.close()))
+    const body = el('div')
+    pane.setAttribute('aria-label', 'Agent 任务 ' + row.id)
+    pane.append(header, body)
+    node.append(pane)
+    disposeTasks = issueTasks(body, { app: app.id, site: space.site, project: current.key, kind: row.kind, id: row.id })
+    pane.onclose = () => {
+      if (detail === pane) { disposeTasks?.(); disposeTasks = undefined }
+      pane.remove()
+    }
+    pane.showModal()
+  }
   async function showIssue(row) {
     const pane = el('dialog', 'fx-explorer-detail')
+    disposeTasks?.()
+    disposeTasks = undefined
     detail?.remove()
     detail = pane
     const header = el('div', 'fx-explorer-head')
@@ -226,11 +255,15 @@ export function explorer({ app, space, el, button, icon, post, authorize }) {
     const match = exactMatch()
     if (match) current ? showIssue(match) : open(match)
   }
-  open()
+  if (issue) {
+    open({ key: issue.project })
+    queueMicrotask(() => { if (!disposed) showIssue(issue) })
+  } else open()
   return { node, dispose() {
     disposed = true
     generation++
     clearTimeout(timer)
+    disposeTasks?.()
     detail?.remove()
     node.remove()
   } }
