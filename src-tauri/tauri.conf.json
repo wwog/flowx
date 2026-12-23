@@ -1,8 +1,10 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Flowx",
+  "version": "../package.json",
   "identifier": "app.flowx.desktop",
   "build": {
+    "frontendDist": "update-view",
     "beforeBuildCommand": "pnpm build:cli"
   },
   "app": {

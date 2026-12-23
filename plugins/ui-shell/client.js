@@ -894,30 +894,32 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
 }
 @media (max-width: 760px) {
   #flowx-root { height: 100dvh; }
-  .fx-shell { flex-direction: column; }
+  .fx-shell { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
+  .fx-shell-nav { display: contents; }
+  .fx-shell-main, .fx-page-sidebar { grid-area: 2 / 1; }
   .fx-nav-resizer { display: none; }
   .fx-open-settings { width:34px; height:34px; margin:0; padding:8px; justify-content:center; order:0 }
   .fx-open-settings span { display:none }
-  .fx-shell-nav {
-    flex-flow: row; align-items: center; justify-content: space-between; width: 100%;
-    padding: 6px 8px; border: 0; border-bottom: 1px solid var(--fx-border);
+  .fx-brand-row {
+    gap: 3px; padding: 6px 8px; background: var(--fx-paper); border-bottom: 1px solid var(--fx-border);
   }
-  .fx-brand-row { padding: 0; gap: 3px; }
-  .fx-desktop .fx-shell-nav { padding-block: 10px; }
-  .fx-desktop .fx-page-sidebar { padding-top: 52px; }
+  .fx-desktop .fx-brand-row { padding-block: 10px; padding-inline-start: calc(84px + ${NAV_PADDING}px); }
   .fx-nav-brand { font-size: 15px; }
-  .fx-theme-picker { width: 34px; height: 34px; margin: 0; }
+  .fx-theme-picker { width: 34px; height: 34px; margin: 0 0 0 auto; }
   .fx-nav-list {
+    grid-area: 3 / 1; justify-content: safe center;
     padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
     border: 0; border-top: 1px solid var(--fx-border);
     background: var(--fx-paper); color: var(--fx-label);
   }
   .fx-nav-toggle { display: flex; flex: 0 0 34px; height: 34px; }
   .fx-shell-nav:not(:has(.fx-page-sidebar:not(:empty))) .fx-nav-toggle,
-  .fx-nav-toggle[aria-expanded="false"] ~ .fx-page-sidebar { display: none; }
-  .fx-nav-toggle[aria-expanded="true"] + .fx-nav-scrim { display: block; position: fixed; inset: 0; background: var(--fx-scrim); z-index: 80; }
+  .fx-shell-nav[data-sidebar="closed"] .fx-page-sidebar { display: none; }
+  .fx-shell-nav[data-sidebar="open"] .fx-nav-scrim {
+    display: block; grid-area: 2 / 1 / -1; background: var(--fx-scrim); z-index: 80;
+  }
   .fx-page-sidebar {
-    position: fixed; inset: 0 auto 0 0; z-index: 81; width: min(265px, 84vw);
+    z-index: 81; width: min(265px, 84vw);
     background: var(--fx-paper); padding: 12px 8px 0; box-shadow: 4px 0 18px var(--fx-shadow);
   }
 }
@@ -1142,6 +1144,28 @@ function installNavResizer(nav, compact) {
 let activeView = 'main'
 const PAGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
+const NO_WINDOW_DRAG = [
+  'button', 'a', 'input', 'textarea', 'select', 'option', 'label', 'summary', 'iframe',
+  'video', 'audio', 'canvas', 'dialog', '[popover]', '[contenteditable]', '[draggable=true]',
+  '[tabindex]', '[data-action]', '[data-no-drag]', '[aria-haspopup]', '[aria-expanded]',
+  ...'button link tab switch checkbox radio menuitem menuitemcheckbox menuitemradio option combobox listbox slider textbox searchbox spinbutton scrollbar separator treeitem gridcell'.split(' ').map(role => `[role="${role}"]`),
+].join(',')
+
+function windowDrag(desktop, event) {
+  if (event.defaultPrevented || event.button !== 0 || event.clientY < 0 || event.clientY >= 50 ||
+      event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+  for (const node of event.composedPath()) {
+    if (!(node instanceof Element)) continue
+    if (node.matches(NO_WINDOW_DRAG) || node.onclick || node.onmousedown || node.onpointerdown ||
+        node.ondblclick || node.isContentEditable) return
+    const cursor = window.getComputedStyle(node).cursor
+    if (cursor && cursor !== 'auto' && cursor !== 'default') return
+  }
+  event.preventDefault()
+  const action = event.detail === 2 ? desktop.toggleMaximize() : desktop.startDragging()
+  action.catch(error => console.error('窗口操作失败', error))
+}
+
 export function apply(ctx) {
   const root = document.getElementById('flowx-root')
   if (!root) throw new Error('missing #flowx-root')
@@ -1160,12 +1184,7 @@ export function apply(ctx) {
     const desktop = ctx.get('desktop')
     if (desktop) {
       shell.classList.add('fx-desktop')
-      brand.addEventListener('mousedown', event => {
-        if (event.button !== 0 || theme.button.contains(event.target)) return
-        event.preventDefault()
-        const action = event.detail === 2 ? desktop.toggleMaximize() : desktop.startDragging()
-        action.catch(error => console.error('窗口操作失败', error))
-      })
+      shell.addEventListener('mousedown', event => windowDrag(desktop, event))
     }
     nav.append(brand)
 
@@ -1195,37 +1214,66 @@ export function apply(ctx) {
     const toggle = el('button', 'fx-nav-toggle')
     toggle.type = 'button'
     toggle.append(navIcon('M3 5h18v14H3zM10 5v14'))
-    toggle.setAttribute('aria-expanded', 'false')
     const scrim = el('div', 'fx-nav-scrim')
-    nav.append(toggle, scrim, settings)
+    nav.append(scrim)
     const main = el('main', 'fx-shell-main')
     shell.append(nav, main)
     root.appendChild(shell)
-    let sidebar
-    const closeSidebar = () => {
-      toggle.setAttribute('aria-expanded', 'false')
-      main.inert = navList.inert = false
+    const compact = window.matchMedia?.('(max-width: 760px)')
+    let sidebar, hidePreview
+    function keepPreview() {
+      clearTimeout(hidePreview)
+      hidePreview = undefined
     }
+    function setSidebar(state) {
+      keepPreview()
+      nav.dataset.sidebar = state
+      toggle.setAttribute('aria-expanded', String(state !== 'closed'))
+      main.inert = navList.inert = state === 'open'
+    }
+    const closeSidebar = () => setSidebar('closed')
+    function previewSidebar(event) {
+      if (!compact?.matches || event.pointerType !== 'mouse' || event.buttons ||
+          nav.dataset.sidebar === 'open' || !sidebar?.hasChildNodes()) return
+      setSidebar('preview')
+    }
+    function leavePreview() {
+      // Allow the pointer to cross the gap between the button and the list.
+      if (nav.dataset.sidebar === 'preview' && !hidePreview) hidePreview = setTimeout(closeSidebar, 160)
+    }
+    toggle.onpointerenter = previewSidebar
+    toggle.onpointerleave = leavePreview
+    main.addEventListener('pointermove', event => {
+      if (event.clientX <= 6) previewSidebar(event)
+      else leavePreview()
+    })
+    shell.onpointerleave = leavePreview
     toggle.onclick = () => {
-      if (toggle.getAttribute('aria-expanded') === 'true') return closeSidebar()
-      toggle.setAttribute('aria-expanded', 'true')
-      main.inert = navList.inert = true
-      sidebar?.querySelector('button:not(:disabled),input')?.focus()
+      if (!compact?.matches || !sidebar?.hasChildNodes()) return
+      if (nav.dataset.sidebar === 'open') return closeSidebar()
+      setSidebar('open')
+      sidebar.querySelector('button:not(:disabled),input')?.focus()
     }
     scrim.onclick = closeSidebar
-    shell.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape' || toggle.getAttribute('aria-expanded') !== 'true' ||
+    function dismissSidebar(event) {
+      if (event.key !== 'Escape' || nav.dataset.sidebar === 'closed' ||
           shell.querySelector('dialog[open], .fx-workflow-menu')) return
       event.stopPropagation()
+      const restoreFocus = nav.dataset.sidebar === 'open' || sidebar?.contains(document.activeElement)
       closeSidebar()
-      toggle.focus()
-    })
-    const compact = window.matchMedia?.('(max-width: 760px)')
+      if (restoreFocus) toggle.focus()
+    }
+    document.addEventListener('keydown', dismissSidebar)
     const disposeResizer = installNavResizer(nav, compact)
     const layoutNav = () => {
       closeSidebar()
-      if (compact?.matches) shell.append(navList)
-      else nav.insertBefore(navList, toggle)
+      if (compact?.matches) {
+        brand.insertBefore(toggle, theme.button)
+        brand.append(settings)
+        shell.append(navList)
+      } else {
+        scrim.before(navList, toggle, settings)
+      }
     }
     layoutNav()
     compact?.addEventListener('change', layoutNav)
@@ -1367,7 +1415,9 @@ export function apply(ctx) {
       let props
       if (activeView === 'main' || page.sidebar) {
         sidebar = el('div', 'fx-page-sidebar')
-        toggle.setAttribute('aria-label', '打开' + page.label + '侧栏')
+        sidebar.onpointerenter = keepPreview
+        sidebar.onpointerleave = leavePreview
+        toggle.setAttribute('aria-label', page.label + '侧栏')
         nav.append(sidebar)
         if (activeView === 'main') {
           sidebar.classList.add('fx-nav-children')
@@ -1497,6 +1547,8 @@ export function apply(ctx) {
       slide?.cancel()
       theme.dispose()
       disposeResizer()
+      clearTimeout(hidePreview)
+      document.removeEventListener('keydown', dismissSidebar)
       compact?.removeEventListener('change', layoutNav)
       off()
       root.replaceChildren()

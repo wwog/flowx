@@ -116,6 +116,41 @@ test('navigation moves one highlight, skips stale page updates and respects redu
   main.click()
 })
 
+test('desktop drags only unhandled primary presses in the first 50px of the window', async t => {
+  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
+  const calls: string[] = []
+  Object.assign(window, { __FLOWX_DESKTOP__: {
+    async startDragging() { calls.push('drag') },
+    async toggleMaximize() { calls.push('maximize') },
+  } })
+  const kernel = await boot({
+    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
+  })
+  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restore() })
+  const main = document.querySelector<HTMLElement>('.fx-shell-main')!
+  const press = (node: Element, y: number, options: MouseEventInit = {}) =>
+    node.dispatchEvent(new window.MouseEvent('mousedown', {
+      bubbles: true, cancelable: true, composed: true, clientY: y, ...options,
+    }))
+  assert.equal(press(main, 49), false)
+  assert.equal(press(document.querySelector('.fx-brand-row')!, 0, { detail: 2 }), false)
+  assert.equal(press(main, 50), true)
+  for (const init of [{ button: 2 }, { button: 1 }, { ctrlKey: true }, { shiftKey: true }]) {
+    assert.equal(press(main, 10, init), true)
+  }
+  main.innerHTML = `<button><svg><path/></svg></button><a href="#"><b></b></a><input>
+    <label><i></i></label><select></select><textarea></textarea>
+    <div role="switch"><span></span></div><div contenteditable><i></i></div>
+    <div tabindex="0"></div><div draggable="true"></div><div style="cursor:col-resize"></div>
+    <div data-no-drag><small></small></div><div data-action="test"></div>`
+  for (const node of document.querySelectorAll('.fx-shell-main *, .fx-theme-picker, .fx-nav-resizer')) {
+    assert.equal(press(node, 12), true, node.outerHTML)
+  }
+  main.addEventListener('mousedown', e => e.preventDefault(), { once: true })
+  press(main, 20)
+  assert.deepEqual(calls, ['drag', 'maximize'])
+})
+
 test('desktop navigation fits 5½ tabs by default and keeps at least five when resized', async t => {
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const compact = Object.assign(new window.EventTarget(), { matches: false })

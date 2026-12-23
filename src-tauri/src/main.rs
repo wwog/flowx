@@ -1,4 +1,5 @@
 mod host;
+mod update;
 
 use host::Host;
 use serde::Deserialize;
@@ -65,7 +66,10 @@ fn open(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    if !valid_id(label, false) || page.is_some_and(|id| !valid_id(id, true)) {
+    if label == update::LABEL
+        || !valid_id(label, false)
+        || page.is_some_and(|id| !valid_id(id, true))
+    {
         return Err("Invalid window label or page id".into());
     }
     let size = size(width, height)?;
@@ -108,8 +112,12 @@ async fn window_action(
     action: Action,
 ) -> Result<(), String> {
     let app = window.app_handle();
+    if update::blocked(app) {
+        return Err("Flowx is updating".into());
+    }
     let target = |label: Option<String>| match label {
         None => Ok(window.clone()),
+        Some(id) if id == update::LABEL => Err("Reserved window".into()),
         Some(id) => app
             .get_webview_window(&id)
             .ok_or_else(|| format!("Unknown window {id}")),
@@ -151,28 +159,41 @@ async fn window_action(
     .map_err(|e| e.to_string())
 }
 
+fn start_workbench(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let (host, base) = Host::launch(app)?;
+    app.add_capability(
+        CapabilityBuilder::new("workbench")
+            .local(false)
+            .remote(base.to_string())
+            .window("*")
+            .permission("allow-workbench-windows"),
+    )?;
+    app.manage(Desktop {
+        base: base.clone(),
+        host: Mutex::new(Some(host)),
+    });
+    open(app, &base, "main", None, 1320, 860)?;
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![window_action])
         .setup(|app| {
-            let (host, base) = Host::launch(app.handle())?;
-            app.add_capability(
-                CapabilityBuilder::new("workbench")
-                    .local(false)
-                    .remote(base.to_string())
-                    .window("*")
-                    .permission("allow-workbench-windows"),
-            )?;
-            app.manage(Desktop {
-                base: base.clone(),
-                host: Mutex::new(Some(host)),
-            });
-            open(app.handle(), &base, "main", None, 1320, 860)?;
-            Ok(())
+            app.manage(host::AppDirectory::lock(app.handle())?);
+            update::start(app.handle())
         })
         .build(tauri::generate_context!())
         .expect("Could not launch Flowx")
         .run(|app, event| {
+            if let RunEvent::ExitRequested {
+                api, code: None, ..
+            } = &event
+            {
+                if update::installing(app) {
+                    api.prevent_exit();
+                }
+            }
             if let RunEvent::Exit = event {
                 if let Some(desktop) = app.try_state::<Desktop>() {
                     desktop.host.lock().unwrap().take();

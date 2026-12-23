@@ -11,6 +11,10 @@ use tauri::{AppHandle, Manager, Url};
 
 pub struct Host {
     child: Child,
+}
+
+pub struct AppDirectory {
+    pub path: PathBuf,
     _lock: File,
 }
 
@@ -25,8 +29,8 @@ fn ready_url(line: &str) -> Option<Url> {
     Url::parse(&format!("http://127.0.0.1:{port}/")).ok()
 }
 
-impl Host {
-    pub fn launch(app: &AppHandle) -> Result<(Self, Url), Box<dyn std::error::Error>> {
+impl AppDirectory {
+    pub fn lock(app: &AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
         let data = match std::env::var_os("FLOWX_APP_DATA_DIR") {
             Some(path) => PathBuf::from(path),
             #[cfg(dev)]
@@ -41,20 +45,31 @@ impl Host {
         let lock = File::create(data.join("host.lock"))?;
         lock.try_lock()
             .map_err(|_| "Flowx is already running in this data directory")?;
+        Ok(Self {
+            path: data,
+            _lock: lock,
+        })
+    }
+}
+
+impl Host {
+    pub fn launch(app: &AppHandle) -> Result<(Self, Url), Box<dyn std::error::Error>> {
+        let directory = app.state::<AppDirectory>();
+        let data = &directory.path;
         #[cfg(dev)]
         let mut command = dev_command();
         #[cfg(not(dev))]
         let mut command = {
             let mut command = Command::new(app.path().resource_dir()?.join("cli/flowx"));
-            command.args(["start", "--managed"]).current_dir(&data);
+            command.args(["start", "--managed"]).current_dir(data);
             command
         };
         let child = command
-            .env("FLOWX_APP_DATA_DIR", &data)
+            .env("FLOWX_APP_DATA_DIR", data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
-        let mut host = Self { child, _lock: lock };
+        let mut host = Self { child };
         let stdout = host.child.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel();
         let handle = app.clone();

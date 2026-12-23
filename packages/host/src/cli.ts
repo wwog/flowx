@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import manifest from '../../../package.json' with { type: 'json' }
 import { loadHostConfig, startHost } from './index.ts'
 import { probePlugin } from './plugin-check.ts'
 
@@ -35,7 +36,7 @@ if (rawArgs.includes('-h') || rawArgs.includes('--help')) {
   process.exit(0)
 }
 if (rawArgs.includes('-v') || rawArgs.includes('--version')) {
-  console.log('flowx 0.1.0')
+  console.log(`flowx ${manifest.version}`)
   process.exit(0)
 }
 if (rawArgs[0] === 'plugin') {

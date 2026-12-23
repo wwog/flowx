@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { parseIndex, repositoryInput } from '../packages/marketplace/src/catalog.ts'
+import { defaultRepository, parseIndex, repositoryInput } from '../packages/marketplace/src/catalog.ts'
+import { catalog as readCatalog, withRepository } from '../packages/marketplace/src/repository.ts'
 import { makeTempDir } from './helpers.ts'
 import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
 
@@ -28,8 +29,8 @@ function repository(dir = '') {
   plugin(listing.dir, listing.name)
   plugin(second.dir, second.name)
   writeFileSync(join(root, 'icon.svg'), '<svg/>')
-  function commit(index: string) {
-    writeFileSync(join(root, 'index.jsonl'), index)
+  function commit(index?: string) {
+    if (index !== undefined) writeFileSync(join(root, 'index.jsonl'), index)
     git('add', '.')
     git('-c', 'user.name=flowx-test', '-c', 'user.email=flowx-test@example.test', 'commit', '-q', '-m', 'market')
     return git('rev-parse', 'HEAD')
@@ -55,6 +56,36 @@ test('market indexes validate each line, repository addresses and relative paths
   assert.throws(() => repositoryInput({ url, dir: '../' }), /目录/)
   assert.throws(() => repositoryInput({ url, ref: '-bad' }), /分支/)
   assert.deepEqual(repositoryInput({ url: url + '/' }), { url, ref: '', dir: '' })
+})
+
+test('the default market distinguishes a bundled index from a fully local installation', async () => {
+  const { input, commit, index } = repository(defaultRepository.dir)
+  const repo = { ...defaultRepository, ...input }
+  const config = makeTempDir('market-config-')
+  const local = join(config, repo.dir, listing.dir)
+  mkdirSync(local, { recursive: true })
+  writeFileSync(join(config, repo.dir, 'index.jsonl'), JSON.stringify(listing))
+  writeFileSync(join(local, 'plugin.json'), JSON.stringify({ name: listing.name, version: '1', client: 'client.js' }))
+  writeFileSync(join(local, 'client.js'), 'export function apply() { /* local */ }')
+  const signal = new AbortController().signal
+  commit()
+  const bundled = await readCatalog(repo, config, signal)
+  assert.equal(bundled.source, 'local-index')
+  assert.equal(bundled.plugins.length, 1)
+  const readClient = async (source: typeof repo, revision: string) =>
+    withRepository(source, config, signal, revision, async snapshot => {
+      const folder = await snapshot.pluginDirectory(listing.dir)
+      return readFileSync(join(folder, 'client.js'), 'utf8')
+    })
+  assert.equal(await readClient(repo, bundled.revision), 'export function apply() {}')
+  const offline = { ...repo, url: pathToFileURL(join(config, 'missing')).href }
+  await assert.rejects(readClient(offline, bundled.revision), /无法下载市场仓库/)
+  const preview = await readCatalog(offline, config, signal)
+  assert.equal(preview.source, 'local')
+  assert.match(await readClient(offline, preview.revision), /local/)
+  commit(index)
+  assert.equal((await readCatalog(repo, config, signal)).source, 'git')
+  await assert.rejects(readClient(repo, bundled.revision), /仓库已更新/)
 })
 
 test('a Git market installs only the selected plugin, publishes the client and persists across restart', async t => {

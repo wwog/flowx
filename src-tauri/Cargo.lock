@@ -794,6 +794,8 @@ dependencies = [
 name = "flowx"
 version = "0.1.0"
 dependencies = [
+ "reqwest",
+ "semver",
  "serde",
  "serde_json",
  "tauri",

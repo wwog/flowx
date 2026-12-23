@@ -52,6 +52,7 @@ function localSnapshot(configDir: string): Snapshot {
 
 async function gitSnapshot(repo: Repository, root: string, signal: AbortSignal, fallback?: () => Snapshot): Promise<Snapshot> {
   const git = async (args: string[], maxBuffer = indexLimit) => {
+    signal.throwIfAborted()
     const result = await run('git', ['--literal-pathspecs', ...args], {
       cwd: root, signal, maxBuffer, encoding: 'buffer',
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: new URL(repo.url).protocol.slice(0, -1) },
