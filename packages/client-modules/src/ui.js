@@ -1,16 +1,19 @@
 const SVG_TAGS = new Set(['svg', 'path', 'defs', 'linearGradient', 'stop'])
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
+export function el(tag, className, text) {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  if (text !== undefined && text !== null) node.textContent = text
+  return node
+}
+
 export function h(tag, attrs = {}, ...children) {
   const isSvg = SVG_TAGS.has(tag)
   const element = isSvg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag)
   for (const [key, value] of Object.entries(attrs || {})) {
     if (value === undefined || value === null || value === false) continue
-    if (key === 'class') {
-      if (isSvg) element.setAttribute('class', String(value))
-      else element.className = String(value)
-    }
-    else if (key === 'text') element.textContent = String(value)
+    if (key === 'text') element.textContent = String(value)
     else if (key === 'dataset') Object.assign(element.dataset, value)
     else if (key === 'style' && typeof value === 'object') Object.assign(element.style, value)
     else if (key.startsWith('on') && typeof value === 'function') {
@@ -40,4 +43,25 @@ export function setChildren(container, children) {
 
 export function escapeAttr(value) {
   return String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;')
+}
+
+export async function apiRequest(path, init = {}) {
+  const response = await fetch(`/api${path}`, {
+    method: init.method || 'GET',
+    signal: init.signal,
+    headers: init.body === undefined ? init.headers : { 'content-type': 'application/json', ...init.headers },
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  })
+  const text = await response.text()
+  let data
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = text
+  }
+  if (!response.ok) {
+    const error = new Error(data?.error?.message || `请求失败（HTTP ${response.status}）`)
+    throw Object.assign(error, { code: data?.error?.code, status: response.status })
+  }
+  return data
 }

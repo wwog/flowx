@@ -1,90 +1,37 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
-import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
-import { makeTempDir, sleep } from './helpers.ts'
+import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
+import { apply as applyScheduleTrigger } from '../packages/schedule-trigger/src/index.ts'
+import { coreFor, echoNode, makeTempDir, sleep, waitFor, writeSteps, writeGraph } from './helpers.ts'
 
-async function waitFor<T>(probe: () => Promise<T | undefined | false>, timeoutMs = 5000): Promise<T> {
-  const started = Date.now()
-  for (;;) {
-    const value = await probe()
-    if (value) return value
-    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for condition')
-    await sleep(25)
-  }
-}
+const enabledPlugins = [...BASE_ENABLED, 'flowx-schedule']
+const everySecond = { id: 'every', type: 'trigger.schedule',
+  config: { cron: '* * * * * *', timezone: 'Asia/Shanghai', input: { who: 'cron' } } }
 
-test('trigger.schedule starts graph runs with schedule metadata; manual runs skip it; saving a graph resyncs schedules', async (t) => {
-  const workflowDir = join(makeTempDir('schedule-workflows-'), 'workflows')
-  mkdirSync(workflowDir, { recursive: true })
-  const th = await startExampleHost({
-    workflowDir,
-    enabledPlugins: [...BASE_ENABLED, 'flowx-schedule'],
-  })
-  t.after(async () => {
-    await th.host.stop()
-  })
-
+test('saving and disabling a recurring schedule updates its timer and keeps manual starts independent', async t => {
+  const th = await hostFor(t, { enabledPlugins })
+  const { workflows, definitions } = th.host.ctx
   const graph = {
-    nodes: [
-      {
-        id: 'every',
-        type: 'trigger.schedule',
-        title: '每秒触发',
-        config: { cron: '* * * * * *', timezone: 'Asia/Shanghai', input: { who: 'cron' } },
-        position: { x: 20, y: 40 },
-      },
-      {
-        id: 'echo',
-        type: 'bash',
-        title: '回显',
-        config: { command: 'echo "hi {{input.who}}"' },
-        position: { x: 300, y: 40 },
-      },
-    ],
+    nodes: [everySecond, { id: 'echo', type: 'bash', config: { command: 'echo "hi {{input.who}}"' } }],
     edges: [{ id: 'e1', from: 'every', to: 'echo' }],
   }
-  const created = await th.url('/api/workflows/tick-graph/graph', {
-    method: 'PUT',
-    body: { title: 'Tick graph', description: 'schedule integration', ...graph },
-  })
+  const save = (body: object) => th.url('/api/workflows/tick-graph/graph', { method: 'PUT', body })
+  const created = await save(graph)
   assert.equal(created.status, 200, await created.clone().text())
-  const createdBody = (await created.json()) as { workflow: { id: string; graph: unknown } }
-  assert.equal(createdBody.workflow.id, 'tick-graph')
-  assert.equal((createdBody.workflow.graph as { nodes: unknown[] }).nodes.length, 2)
+  const { workflow } = await created.json()
+  assert.equal(workflow.id, 'tick-graph')
+  assert.equal(workflow.graph.nodes.length, 2)
 
-  // The save emits flowx/definitions-changed; the schedule plugin picks up the
-  // new trigger without a restart and starts runs every second.
-  const scheduled = await waitFor(async () => {
-    const response = await th.url('/api/runs?definitionId=tick-graph')
-    const { runs } = (await response.json()) as {
-      runs: Array<{
-        runId: string
-        status: string
-        output?: unknown
-        trigger?: { type?: string; definitionId?: string; triggerId?: string }
-      }>
-    }
-    return runs.find((run) => run.trigger?.type === 'schedule')
-  })
-  assert.equal(scheduled.trigger?.definitionId, 'tick-graph')
-  assert.equal(scheduled.trigger?.triggerId, 'every')
-  await waitFor(async () => {
-    const view = await th.host.ctx.workflows.get(scheduled.runId)
-    return view?.status === 'completed' ? view : undefined
-  })
-  const scheduledView = await th.host.ctx.workflows.get(scheduled.runId)
-  assert.equal((scheduledView?.output as { exitCode?: number }).exitCode, 0)
-  assert.equal((scheduledView?.output as { stdout?: string }).stdout, 'hi cron\n')
-
-  // A second scheduled run proves it is recurring, not a one-shot.
-  const secondScheduled = await waitFor(async () => {
-    const response = await th.url('/api/runs?definitionId=tick-graph')
-    const { runs } = (await response.json()) as { runs: Array<{ runId: string; trigger?: { type?: string } }> }
-    return runs.filter((run) => run.trigger?.type === 'schedule' && run.runId !== scheduled.runId)[0]
-  }, 5000)
-  assert.notEqual(secondScheduled.runId, scheduled.runId)
+  const scheduled = async () => {
+    const { runs } = await (await th.url('/api/runs?definitionId=tick-graph')).json()
+    return runs.filter((run: { trigger?: { type?: string } }) => run.trigger?.type === 'schedule')
+  }
+  const tick = await waitFor(async () => (await scheduled()).find((r: { status: string }) => r.status === 'completed'))
+  assert.equal(tick.trigger.definitionId, 'tick-graph')
+  assert.equal(tick.trigger.triggerId, 'every')
+  assert.equal(tick.output.exitCode, 0)
+  assert.equal(tick.output.stdout, 'hi cron\n')
+  await waitFor(async () => (await scheduled()).some((r: { runId: string }) => r.runId !== tick.runId))
 
   const toggle = (enabled: boolean) => th.url('/api/workflows/tick-graph/triggers', {
     method: 'PUT', body: { enabled },
@@ -96,7 +43,6 @@ test('trigger.schedule starts graph runs with schedule metadata; manual runs ski
     return body.overview.find((item) => item.id === 'tick-graph')!
   }
   await waitFor(async () => (await overview()).nextRunAt || false)
-  const definitions = th.host.ctx.definitions
   definitions.saveGraph({ id: 'tick-graph', ...graph, nodes: [...graph.nodes, { id: 'extra', type: 'delay' }] })
   assert.equal((await overview()).nextRunAt, null)
   assert.equal(definitions.triggersEnabled('tick-graph'), true)
@@ -104,13 +50,10 @@ test('trigger.schedule starts graph runs with schedule metadata; manual runs ski
   assert.ok((await overview()).nextRunAt)
   assert.equal((await toggle(false)).status, 200)
   assert.equal((await overview()).nextRunAt, null)
-  const count = async () => (await th.host.ctx.workflows.list({ definitionId: 'tick-graph' })).length
-  const countBefore = await count()
+  const countBefore = (await scheduled()).length
   await sleep(1250)
-  assert.equal(await count(), countBefore)
+  assert.equal((await scheduled()).length, countBefore)
 
-  // Manual POST /api/runs does not involve the schedule trigger: trigger.type
-  // is manual, and it receives the manually supplied input.
   const manual = await th.url('/api/runs', {
     method: 'POST',
     body: { definitionId: 'tick-graph', input: { who: 'manual' } },
@@ -125,69 +68,27 @@ test('trigger.schedule starts graph runs with schedule metadata; manual runs ski
   assert.deepEqual(manualView?.trigger, { type: 'manual', source: 'http' })
 
   assert.equal((await toggle(true)).status, 200)
-  await waitFor(async () => (await count()) > countBefore + 1)
+  await waitFor(async () => (await scheduled()).length > countBefore)
 
-  // Remove the trigger from the graph.  The save must stop the existing cron
-  // job; after the in-flight runs settle no further scheduled runs appear.
-  await th.host.ctx.workflows.waitForIdle()
-  const noTrigger = await th.url('/api/workflows/tick-graph/graph', {
-    method: 'PUT',
-    body: {
-      title: 'Tick graph',
-      description: 'manual only now',
-      confirmStop: true,
-      nodes: [{ id: 'echo', type: 'bash', config: { command: 'echo "manual only"' }, position: { x: 300, y: 40 } }],
-      edges: [],
-    },
-  })
+  await workflows.waitForIdle()
+  const noTrigger = await save({ confirmStop: true, nodes: [graph.nodes[1]], edges: [] })
   assert.equal(noTrigger.status, 200, await noTrigger.clone().text())
-  await th.host.ctx.workflows.waitForIdle()
-  await sleep(150)
-  const before = await th.host.ctx.workflows.list({ definitionId: 'tick-graph' })
-  const scheduledCount = before.filter((run) => (run.trigger as { type?: string } | undefined)?.type === 'schedule').length
-  await sleep(1400)
-  const after = await th.host.ctx.workflows.list({ definitionId: 'tick-graph' })
-  const scheduledAfter = after.filter((run) => (run.trigger as { type?: string } | undefined)?.type === 'schedule').length
-  assert.equal(scheduledAfter, scheduledCount, 'stopped cron job must not start more scheduled runs')
-  const saved = await th.url('/api/workflows/tick-graph')
-  const savedBody = (await saved.json()) as { workflow: { triggers: unknown[]; graph: { nodes: unknown[] } } }
-  assert.deepEqual(savedBody.workflow.triggers, [])
-  assert.equal(savedBody.workflow.graph.nodes.length, 1)
+  const before = (await scheduled()).length
+  await sleep(1250)
+  assert.equal((await scheduled()).length, before)
+  const saved = await (await th.url('/api/workflows/tick-graph')).json()
+  assert.deepEqual(saved.workflow.triggers, [])
+  assert.equal(saved.workflow.graph.nodes.length, 1)
 })
 
-test('a schedule trigger does not stack runs while its previous run is running or waiting; after resolution it fires again', async (t) => {
-  const workflowDir = join(makeTempDir('schedule-overlap-'), 'workflows')
-  mkdirSync(workflowDir, { recursive: true })
-  const th = await startExampleHost({
-    workflowDir,
-    enabledPlugins: [...BASE_ENABLED, 'flowx-schedule'],
+test('waiting blocks ticks across graph changes and releases the schedule on resume', async t => {
+  const th = await hostFor(t, { enabledPlugins })
+  const definitions = th.host.ctx.definitions
+  definitions.saveGraph({
+    id: 'overlap-graph',
+    nodes: [everySecond, { id: 'confirm', type: 'human.confirm', config: { question: 'overlap?' } }],
+    edges: [{ id: 'e1', from: 'every', to: 'confirm' }],
   })
-  t.after(async () => {
-    await th.host.stop()
-  })
-
-  const saved = await th.url('/api/workflows/overlap-graph/graph', {
-    method: 'PUT',
-    body: {
-      title: 'Overlap graph',
-      description: 'schedule must not stack waiting runs',
-      nodes: [
-        {
-          id: 'every',
-          type: 'trigger.schedule',
-          config: { cron: '* * * * * *', timezone: 'Asia/Shanghai' },
-        },
-        {
-          id: 'confirm',
-          type: 'human.confirm',
-          config: { question: 'overlap?' },
-        },
-      ],
-      edges: [{ id: 'e1', from: 'every', to: 'confirm' }],
-    },
-  })
-  assert.equal(saved.status, 200, await saved.clone().text())
-
   const scheduleRuns = async () => {
     const runs = await th.host.ctx.workflows.list({ definitionId: 'overlap-graph' })
     return runs.filter((run) => (run.trigger as { type?: string } | undefined)?.type === 'schedule')
@@ -196,7 +97,7 @@ test('a schedule trigger does not stack runs while its previous run is running o
     const runs = await scheduleRuns()
     const run = runs[0]
     return run && run.status === 'waiting' ? run : undefined
-  }, 5000)
+  })
   assert.ok(first)
   assert.ok(first.wait)
   const response = await th.url('/api/runs?definitionId=another&overview=1')
@@ -204,15 +105,17 @@ test('a schedule trigger does not stack runs while its previous run is running o
   assert.deepEqual(overview, [{ id: 'overlap-graph', status: 'waiting', triggersEnabled: true, nextRunAt: null }])
   assert.equal((await scheduleRuns()).length, 1)
 
-  // Adding and removing a copy rebuilds timers, preserving the original run's guard.
-  const copy = th.host.ctx.definitions.cloneGraph('overlap-graph')
+  const reads = t.mock.method(definitions, 'list')
+  const copy = definitions.cloneGraph('overlap-graph')
+  reads.mock.resetCalls()
   const schedule = th.host.ctx.get<{ nextRuns(): Map<string, string> }>('schedule')!
   assert.ok(schedule.nextRuns().has(copy.id))
   assert.equal(schedule.nextRuns().has('overlap-graph'), false)
-  th.host.ctx.definitions.deleteGraph(copy.id)
+  definitions.deleteGraph(copy.id)
+  assert.equal(reads.mock.callCount(), 0, 'deleting a workflow must not reload the others')
+  reads.mock.restore()
   assert.equal(schedule.nextRuns().size, 0)
 
-  const definitions = th.host.ctx.definitions
   const graph = definitions.load(definitions.get('overlap-graph')!).graph
   definitions.saveGraph({ id: 'overlap-graph', ...graph, nodes: [...graph.nodes, { id: 'extra', type: 'delay' }] })
   definitions.saveGraph({ id: 'overlap-graph', ...graph })
@@ -232,7 +135,7 @@ test('a schedule trigger does not stack runs while its previous run is running o
   const second = await waitFor(async () => {
     const runs = await scheduleRuns()
     return runs.find((run) => run.runId !== first.runId)
-  }, 5000)
+  })
   assert.ok(second)
   assert.notEqual(second.runId, first.runId)
   assert.equal(second.status === 'waiting' || second.status === 'completed', true)
@@ -241,7 +144,7 @@ test('a schedule trigger does not stack runs while its previous run is running o
 test('schedule restores waiting and interrupted jobs before ticking, and keeps guards across trigger reordering', async t => {
   const dir = makeTempDir()
   const start = (dataDir?: string) => startExampleHost({
-    workflowDir: dir, dataDir, enabledPlugins: [...BASE_ENABLED, 'flowx-schedule'],
+    workflowDir: dir, dataDir, enabledPlugins,
   })
   const first = await start()
   const nodes = [
@@ -272,4 +175,53 @@ test('schedule restores waiting and interrupted jobs before ticking, and keeps g
   assert.equal(runs.length, 2)
   for (const run of runs) await ctx.workflows.cancel(run.runId)
   assert.equal(schedule.nextRuns().size, 2)
+})
+
+test('invalid cron is isolated on startup and resync, manual workflows never tick', async t => {
+  const dir = makeTempDir()
+  writeSteps(dir, 'manual', ['echo', { text: 'hello {{input.name}}' }])
+  const triggers = [{ id: 'tick', type: 'trigger.schedule', config: { cron: '* * * * * *' } }]
+  triggers.unshift({ id: 'broken', type: 'trigger.schedule', config: { cron: 'not a cron' } })
+  writeGraph(dir, { id: 'scheduled', graph: {
+    nodes: [...triggers, { id: 'say', type: 'echo', config: { text: 'tick' } }],
+    edges: triggers.map(({ id }) => ({ id, from: id, to: 'say' })),
+  } })
+  const { definitions, workflows, ctx, kernel, runtime } = coreFor(t, dir, { nodes: [echoNode] })
+  const errors = t.mock.method(console, 'error', () => {})
+  assert.deepEqual(definitions.load(definitions.get('manual')!).triggers, [])
+  assert.deepEqual(definitions.load(definitions.get('scheduled')!).triggers,
+    triggers.map(({ id, config }) => ({ id, type: 'schedule', config })))
+  ctx.plugin({ name: 'test-schedule', inject: ['definitions', 'workflows'], apply: applyScheduleTrigger })
+
+  const trigger = { type: 'manual', source: 'test' }
+  const { runId } = await workflows.start('manual', { name: 'Ada' }, { trigger })
+  await workflows.waitForIdle()
+  const manual = await workflows.get(runId)
+  assert.equal(manual?.status, 'completed')
+  assert.deepEqual(manual.output, { text: 'hello Ada' })
+  assert.deepEqual(manual.trigger, trigger)
+  assert.deepEqual((await workflows.getEvents(runId)).map(e => e.type),
+    ['run/created', 'step/started', 'step/completed', 'run/completed'])
+
+  const seen = new Set<string>()
+  for (let i = 0; i < 2; i++) {
+    const before = errors.mock.callCount()
+    if (i) ctx.emit('flowx/definitions-changed')
+    const run = await waitFor(async () => {
+      const runs = await workflows.list({ definitionId: 'scheduled', status: 'completed' })
+      return runs.find(run => !seen.has(run.runId))
+    }, 'next cron run')
+    seen.add(run.runId)
+    assert.deepEqual(run.output, { text: 'tick' })
+    assert.deepEqual(run.trigger, { type: 'schedule', definitionId: 'scheduled', triggerId: 'tick' })
+    if (i) assert.ok(errors.mock.callCount() > before)
+  }
+  const diagnostics = errors.mock.calls.map(call => call.arguments.join(' '))
+  assert.match(diagnostics.join('\n'), /invalid cron for trigger "broken" of workflow "scheduled"/)
+  assert.deepEqual(await workflows.list({ definitionId: 'manual' }), [manual])
+  for (const run of await workflows.list({ definitionId: 'scheduled' })) {
+    assert.equal((run.trigger as { triggerId: string }).triggerId, 'tick')
+  }
+  assert.deepEqual(kernel.errors, [])
+  assert.deepEqual(runtime.errors, [])
 })

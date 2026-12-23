@@ -1,28 +1,25 @@
 /// <reference lib="dom" />
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { pathToFileURL } from 'node:url'
-import { JSDOM } from 'jsdom'
-// @ts-expect-error browser kernel has no type declarations
-import { boot } from '../packages/client-kernel/src/kernel.js'
+import { setupClient } from './dom.ts'
+
+function appsClient(t: TestContext) {
+  const start = setupClient(t)
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  window.HTMLDialogElement.prototype.close = function () {
+    this.open = false
+    this.dispatchEvent(new window.Event('close'))
+  }
+  return start
+}
+
+const flush = () => new Promise(resolve => setImmediate(resolve))
+const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
 
 test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a dialog without opening popups', async t => {
-  const dom = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/' })
+  const start = appsClient(t)
   let granted = false
   let cancelled = 0
-  const { window } = dom
-  const { document, Node } = window
-  Object.assign(globalThis, { window, document, Node })
-  Object.assign(dom.window.HTMLDialogElement.prototype, {
-    showModal(this: HTMLDialogElement) { this.open = true },
-    close(this: HTMLDialogElement) { this.open = false },
-  })
-  let cleanup = () => {}
-  t.after(() => {
-    cleanup()
-    dom.window.close()
-    for (const name of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, name)
-  })
   let configured = true
   let expired = false
   let connected = true
@@ -87,16 +84,8 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
     assert.equal(init.body, undefined)
     return Response.json({ url: 'https://example.org/consent', ticket: 'receipt' })
   })
-  const plugins = ['ui-projects', 'flowx-apps', 'ui-shell'].map(name => ({
-    name, url: pathToFileURL('plugins/' + name + '/client.js').href,
-  }))
-  const kernel = await boot({ plugins, preferences: { startup: 'apps' } })
-  cleanup = () => {
-    for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
-  }
-  const flush = () => new Promise(resolve => setImmediate(resolve))
+  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
   await flush()
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   assert.ok(find('[data-nav="apps"].active'))
   assert.match(find('.fx-apps-row').textContent, /Team/)
   assert.equal(document.querySelectorAll('.fx-apps-group').length, 2)
@@ -149,7 +138,7 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
   find('[data-filter="all"]').click()
   const input = find('.fx-apps-search input') as HTMLInputElement
   input.value = 'BET'
-  input.dispatchEvent(new dom.window.Event('input'))
+  input.dispatchEvent(new window.Event('input'))
   assert.equal(document.querySelectorAll('.fx-apps-row').length, 1)
   find('.fx-apps-row button').click()
   assert.match(find('dialog[open]').textContent, /验证账户/)
@@ -174,7 +163,7 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
   assert.equal(checked, true)
   assert.match(find('.fx-apps-message').textContent, /正常/)
   input.value = ''
-  input.dispatchEvent(new dom.window.Event('input'))
+  input.dispatchEvent(new window.Event('input'))
   find('.fx-apps-row button').click()
   find('dialog .fx-btn-danger').click()
   assert.equal(connected, true)
@@ -192,7 +181,7 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
   assert.equal(link.target, '_blank')
   assert.ok(link.relList.contains('noopener'))
   assert.doesNotMatch(find('dialog[open]').textContent, /在当前页授权/)
-  find('dialog[open]').dispatchEvent(new dom.window.Event('cancel', { cancelable: true }))
+  find('dialog[open]').dispatchEvent(new window.Event('cancel', { cancelable: true }))
   await flush()
   assert.equal(cancelled, 1)
   assert.equal(connected, false)
@@ -241,12 +230,8 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
 })
 
 test('Desktop Apps opens OAuth in the default browser immediately and updates in place', async t => {
-  const { window } = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/' })
-  const { document, Node } = window
-  Object.assign(globalThis, { window, document, Node })
+  const start = appsClient(t)
   Object.defineProperty(window, '__FLOWX_DESKTOP__', { value: { page: 'apps' } })
-  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
-  window.HTMLDialogElement.prototype.close = function () { this.open = false }
   const open = t.mock.method(window, 'open', () => null)
   let attempts = 0
   let help = 0
@@ -274,16 +259,7 @@ test('Desktop Apps opens OAuth in the default browser immediately and updates in
     assert.deepEqual(JSON.parse(String(init.body)), { ticket: 'desktop', cancel: false })
     return response.promise
   })
-  const plugins = ['ui-projects', 'flowx-apps', 'ui-shell'].map(name => ({
-    name, url: pathToFileURL('plugins/' + name + '/client.js').href,
-  }))
-  const kernel = await boot({ plugins })
-  t.after(() => {
-    for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
-    window.close()
-    for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
-  })
-  const flush = () => new Promise(resolve => setImmediate(resolve))
+  await start(['ui-projects', 'flowx-apps', 'ui-shell'])
   await flush()
   const connect = document.querySelector<HTMLButtonElement>('[aria-label="＋ 连接 Jira"]')!
   connect.click()
@@ -310,23 +286,13 @@ test('Desktop Apps opens OAuth in the default browser immediately and updates in
 })
 
 test('Apps reports missing category renderers and keeps existing connections manageable', async t => {
-  const { window } = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/' })
-  const { document, Node } = window
-  Object.assign(globalThis, { window, document, Node })
-  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  const start = appsClient(t)
   const meta = { view: 'missing', category: '其他', icon: { path: '', color: '#777' }, qr: true }
   t.mock.method(globalThis, 'fetch', async () => Response.json([
     { ...meta, id: 'one', name: 'Alpha', status: 'disconnected' },
     { ...meta, id: 'two', name: 'Beta', status: 'connected', label: 'Team', workspaces: [] },
   ]))
-  const plugins = ['flowx-apps', 'ui-shell'].map(name => ({ name, url: pathToFileURL('plugins/' + name + '/client.js').href }))
-  const kernel = await boot({ plugins })
-  t.after(() => {
-    for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
-    window.close()
-    for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
-  })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  await start(['flowx-apps', 'ui-shell'])
   find('[data-nav="apps"]').click()
   await new Promise(resolve => setImmediate(resolve))
   assert.match(find('.fx-apps-row').textContent, /apps.view.missing/)
@@ -341,14 +307,7 @@ test('Apps reports missing category renderers and keeps existing connections man
 })
 
 test('local ChatGPT-Codex connects directly, shows failures and rechecks without credential forms or popups', async t => {
-  const dom = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/' })
-  const { window } = dom
-  const { document, Node } = window
-  Object.assign(globalThis, { window, document, Node })
-  Object.assign(window.HTMLDialogElement.prototype, {
-    showModal(this: HTMLDialogElement) { this.open = true },
-    close(this: HTMLDialogElement) { this.open = false },
-  })
+  const start = appsClient(t)
   const open = t.mock.method(window, 'open', () => null)
   let status = 'disconnected'
   let reads = 0
@@ -378,17 +337,7 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
     status = url.endsWith('/disconnect') ? 'disconnected' : 'connected'
     return Response.json({ ok: true })
   })
-  const plugins = ['flowx-apps', 'flowx-agent-codex', 'ui-shell'].map(name => ({
-    name, url: pathToFileURL('plugins/' + name + '/client.js').href,
-  }))
-  const kernel = await boot({ plugins, preferences: { startup: 'apps' } })
-  t.after(() => {
-    for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
-    window.close()
-    for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
-  })
-  const flush = () => new Promise(resolve => setImmediate(resolve))
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  await start(['flowx-apps', 'flowx-agent-codex', 'ui-shell'], { startup: 'apps' })
   await flush()
   find('[aria-label="＋ 连接 ChatGPT-Codex"]').click()
   await flush()
@@ -437,13 +386,7 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
 })
 
 test('TAPD cancels on method switches and closes the dialog after a confirmed WeCom scan', async t => {
-  const { window } = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/' })
-  const { document, Node } = window
-  Object.assign(globalThis, { window, document, Node })
-  Object.assign(window.HTMLDialogElement.prototype, {
-    showModal(this: HTMLDialogElement) { this.open = true },
-    close(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new window.Event('close')) },
-  })
+  const start = appsClient(t)
   const scans: unknown[] = []
   let scanStatus = 0
   let binding: unknown
@@ -467,16 +410,7 @@ test('TAPD cancels on method switches and closes the dialog after a confirmed We
     binding = data
     return Response.json({ ok: true })
   })
-  const plugins = ['ui-projects', 'flowx-apps', 'ui-shell'].map(name => ({
-    name, url: pathToFileURL('plugins/' + name + '/client.js').href,
-  }))
-  const kernel = await boot({ plugins, preferences: { startup: 'apps' } })
-  t.after(() => {
-    for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
-    window.close()
-    for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
-  })
-  const flush = () => new Promise(resolve => setImmediate(resolve))
+  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
   const click = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.fx-apps button')]
     .find(b => b.textContent === label)!.click()
   await flush()

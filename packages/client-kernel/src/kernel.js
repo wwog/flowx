@@ -6,9 +6,8 @@
  * all product UI lives in client plugins.
  */
 
-function disposeView(entry) {
-  for (const dispose of [...entry.disposers]) {
-    entry.disposers.delete(dispose)
+function disposeViews(disposers) {
+  for (const dispose of [...disposers]) {
     try {
       dispose()
     } catch (error) {
@@ -17,31 +16,28 @@ function disposeView(entry) {
   }
 }
 
-function appendView(container, value, entry, rendered) {
-  if (value === null || value === undefined || value === false) return
+function appendView(container, value, entry, mounted) {
+  if (value == null || value === false) return
   if (Array.isArray(value)) {
-    for (const item of value) appendView(container, item, entry, rendered)
-    return
-  }
-  if (value instanceof Node) {
+    for (const item of value) appendView(container, item, entry, mounted)
+  } else if (value instanceof Node) {
     container.appendChild(value)
-    rendered.add(entry)
-    return
-  }
-  if (
-    typeof value === 'object' &&
-    value !== null &&
-    'node' in value &&
-    (value.node instanceof Node || typeof value.node === 'string' || Array.isArray(value.node))
-  ) {
-    appendView(container, value.node, entry, rendered)
+  } else if (typeof value === 'object' && 'node' in value) {
+    // A mount belongs to both the registration and the target container.
+    // Unloading either releases just this instance, exactly once.
     if (typeof value.dispose === 'function') {
-      entry.disposers.add(value.dispose)
+      const dispose = () => {
+        if (!mounted.delete(dispose)) return
+        entry.disposers.delete(dispose)
+        value.dispose()
+      }
+      mounted.add(dispose)
+      entry.disposers.add(dispose)
     }
-    return
+    appendView(container, value.node, entry, mounted)
+  } else {
+    container.appendChild(document.createTextNode(String(value)))
   }
-  container.appendChild(document.createTextNode(String(value)))
-  rendered.add(entry)
 }
 
 class SlotRegistry {
@@ -70,7 +66,7 @@ class SlotRegistry {
     this.records.set(name, record)
     caller.effect(() => () => {
       if (this.records.get(name) === record) {
-        for (const entry of record.views.splice(0)) disposeView(entry)
+        for (const entry of record.views.splice(0)) disposeViews(entry.disposers)
         this.records.delete(name)
         this.notify(name)
       }
@@ -90,7 +86,7 @@ class SlotRegistry {
       const index = record.views.indexOf(entry)
       if (index >= 0) {
         record.views.splice(index, 1)
-        disposeView(entry)
+        disposeViews(entry.disposers)
         this.notify(name)
       }
     })
@@ -112,30 +108,35 @@ class SlotRegistry {
     }
   }
 
-  /** Plugin names that own views registered in slots owned by `owners`. */
-  viewOwnersInSlots(owners) {
-    const result = new Set()
-    for (const record of this.records.values()) {
-      if (!owners.has(record.owner)) continue
-      for (const entry of record.views) result.add(entry.owner)
+  // A plugin depends on both the services it injects and the slots it fills.
+  dependents() {
+    const users = new Map()
+    function add(owner, name) {
+      if (!owner || owner === name) return
+      if (!users.has(owner)) users.set(owner, new Set())
+      users.get(owner).add(name)
     }
-    return result
+    for (const [name, plugin] of this.kernel.plugins) {
+      for (const service of plugin.inject) add(this.kernel.services.get(service)?.owner, name)
+    }
+    for (const slot of this.records.values()) {
+      for (const view of slot.views) add(slot.owner, view.owner)
+    }
+    return users
   }
 
   /** Current browser registrations and direct dependents, without live objects. */
   describePlugin(name) {
-    const { plugins, serviceOwners } = this.kernel
+    const { plugins, services } = this.kernel
     const plugin = plugins.get(name)
     if (!plugin) return undefined
-    const owners = new Set([name])
     const records = [...this.records.values()]
     return {
       requires: [...plugin.inject],
-      provides: [...serviceOwners].filter(([, owner]) => owner === name).map(([key]) => key),
+      provides: [...services].filter(([, service]) => service.owner === name).map(([key]) => key),
       views: records.filter(slot => slot.views.some(view => view.owner === name)).map(slot => slot.name),
       slots: records.filter(slot => slot.owner === name).map(slot => slot.name),
-      dependents: [...plugins].filter(([id, entry]) => id !== name && this.kernel.dependsOn(entry, owners))
-        .map(([id]) => id),
+      dependents: [...(this.dependents().get(name) ?? [])],
     }
   }
 
@@ -143,7 +144,7 @@ class SlotRegistry {
   renderInto(container, name, props) {
     const previous = this.rendered.get(container)
     if (previous) {
-      for (const entry of previous) disposeView(entry)
+      disposeViews(previous)
       this.rendered.delete(container)
     }
     container.replaceChildren()
@@ -173,11 +174,6 @@ class SlotRegistry {
 function clientStorage(plugin, on) {
   const path = '/flowx/storage/' + encodeURIComponent(plugin)
   let pending
-  const listeners = new Set()
-  on('storage', change => {
-    if (change.plugin && change.plugin !== plugin) return
-    for (const listener of listeners) listener(change.key)
-  })
   function request(method, key, value) {
     async function run() {
       const url = key === undefined ? path : path + '?key=' + encodeURIComponent(key)
@@ -208,8 +204,9 @@ function clientStorage(plugin, on) {
     async set(key, value) { await request('PUT', check(key), value) },
     async delete(key) { await request('DELETE', check(key)) },
     onChange(listener) {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
+      return on('storage', change => {
+        if (!change.plugin || change.plugin === plugin) listener(change.key)
+      })
     },
   }
 }
@@ -219,10 +216,8 @@ class ClientKernel {
     this.manifest = manifest
     this.root = root
     this.services = new Map()
-    this.serviceOwners = new Map()
     this.listeners = new Map()
     this.currentContext = undefined
-    this.listenersExceeded = false
     this.plugins = new Map()
     this.slots = undefined
     this.generation = 0
@@ -231,7 +226,7 @@ class ClientKernel {
   }
 
   get(name) {
-    return this.services.get(name)
+    return this.services.get(name)?.value
   }
 
   on(event, listener) {
@@ -242,10 +237,8 @@ class ClientKernel {
     }
     set.add(listener)
     return () => {
-      const current = this.listeners.get(event)
-      if (!current) return
-      current.delete(listener)
-      if (current.size === 0) this.listeners.delete(event)
+      set.delete(listener)
+      if (!set.size && this.listeners.get(event) === set) this.listeners.delete(event)
     }
   }
 
@@ -263,56 +256,45 @@ class ClientKernel {
 
   createContext(pluginName) {
     const kernel = this
-    const cleanups = []
+    const cleanups = new Set()
+    let active = true
     const base = {
       pluginName,
       manifest: this.manifest,
       root: this.root,
       effect(setup) {
-        let teardown
-        try {
-          teardown = setup()
-        } catch (error) {
-          console.error(`[flowx client] effect in "${pluginName}" failed:`, error)
-          throw error
+        if (!active) throw new Error(`inactive client plugin "${pluginName}"`)
+        const teardown = setup()
+        if (typeof teardown !== 'function') return () => {}
+        const release = () => {
+          if (cleanups.delete(release)) teardown()
         }
-        let done = false
-        const dispose = () => {
-          if (done) return
-          done = true
-          if (typeof teardown === 'function') teardown()
-        }
-        cleanups.push(dispose)
-        return dispose
+        cleanups.add(release)
+        if (!active) release()
+        return release
       },
       provide(name, value) {
-        if (kernel.services.has(name)) {
-          throw new Error(`client service "${name}" is already provided`)
-        }
-        kernel.services.set(name, value)
-        kernel.serviceOwners.set(name, pluginName)
-        base.effect(() => () => {
-          if (kernel.services.get(name) === value) {
-            kernel.services.delete(name)
-            if (kernel.serviceOwners.get(name) === pluginName) {
-              kernel.serviceOwners.delete(name)
-            }
+        base.effect(() => {
+          if (kernel.services.has(name)) throw new Error(`client service "${name}" is already provided`)
+          const record = { owner: pluginName, value }
+          kernel.services.set(name, record)
+          return () => {
+            if (kernel.services.get(name) === record) kernel.services.delete(name)
           }
         })
       },
       get(name) {
-        return kernel.services.get(name)
+        return kernel.get(name)
       },
       on(event, listener) {
-        const off = kernel.on(event, listener)
-        base.effect(() => off)
-        return off
+        return base.effect(() => kernel.on(event, listener))
       },
       emit(event, ...args) {
         kernel.emit(event, ...args)
       },
       dispose() {
-        for (const cleanup of cleanups.splice(0).reverse()) {
+        active = false
+        for (const cleanup of [...cleanups].reverse()) {
           try {
             cleanup()
           } catch (error) {
@@ -326,7 +308,7 @@ class ClientKernel {
       get(target, property, receiver) {
         if (typeof property === 'symbol') return Reflect.get(target, property, receiver)
         if (property in target) return Reflect.get(target, property, receiver)
-        return kernel.services.get(property)
+        return kernel.get(property)
       },
     })
   }
@@ -351,10 +333,7 @@ class ClientKernel {
           console.error('[flowx client] invalid client-modules event:', error)
         }
       }
-      source.addEventListener('hello', onSnapshot)
-      source.addEventListener('invalidate', onSnapshot)
-      source.addEventListener('storage', onSnapshot)
-      source.addEventListener('modules', onSnapshot)
+      for (const type of ['hello', 'invalidate', 'storage', 'modules']) source.addEventListener(type, onSnapshot)
     } catch (error) {
       console.error('[flowx client] cannot watch client modules:', error)
     }
@@ -371,167 +350,101 @@ class ClientKernel {
     return run
   }
 
-  dependsOn(record, affected) {
-    for (const dependency of record.inject) {
-      const owner = this.serviceOwners.get(dependency)
-      if (owner !== undefined && affected.has(owner)) return true
+  disposePlugins(names) {
+    for (const [name, record] of [...this.plugins].reverse()) {
+      if (names && !names.has(name)) continue
+      this.plugins.delete(name)
+      record.context.dispose()
     }
-    if (this.slots) {
-      for (const owner of this.slots.viewOwnersInSlots(affected)) {
-        if (owner === record.entry.name) return true
-      }
-    }
-    return false
   }
 
   async applyModuleUpdate(modules) {
     if (!Array.isArray(modules)) throw new TypeError('client module list must be an array')
-    const next = new Map()
-    for (const raw of [...modules, ...this.desktopPlugins]) {
-      if (
-        !raw ||
-        typeof raw.name !== 'string' ||
-        raw.name.length === 0 ||
-        typeof raw.url !== 'string' ||
-        raw.url.length === 0
-      ) {
-        throw new TypeError('client module entries need a name and url')
-      }
-      if (next.has(raw.name)) throw new Error(`duplicate client plugin "${raw.name}"`)
-      next.set(raw.name, { name: raw.name, url: raw.url, rev: raw.rev })
-    }
-
-    const changed = new Set()
-    const added = new Set()
-    const removed = new Set()
+    const next = moduleIndex([...modules, ...this.desktopPlugins])
+    const removed = new Set([...this.plugins.keys()].filter(name => !next.has(name)))
+    const toReload = new Set(removed)
     for (const [name, entry] of next) {
-      const current = this.plugins.get(name)
-      if (!current) added.add(name)
-      else if (
-        current.entry.url !== entry.url ||
-        (current.entry.rev ?? '') !== (entry.rev ?? '')
-      ) {
-        changed.add(name)
-      }
+      const old = this.plugins.get(name)?.entry
+      if (!old || old.url !== entry.url || (old.rev ?? '') !== (entry.rev ?? '')) toReload.add(name)
     }
-    for (const name of this.plugins.keys()) {
-      if (!next.has(name)) removed.add(name)
-    }
-    if (changed.size === 0 && added.size === 0 && removed.size === 0) {
+    if (!toReload.size) {
       this.clearReloadError()
       return
     }
-
-    const affected = new Set([...changed, ...removed])
-    let grew = true
-    while (grew) {
-      grew = false
-      for (const [name, record] of this.plugins) {
-        if (affected.has(name)) continue
-        if (this.dependsOn(record, affected)) {
-          affected.add(name)
-          grew = true
-        }
-      }
+    // Set iteration also visits newly added dependents, including indirect ones.
+    const dependents = this.slots.dependents()
+    for (const name of toReload) {
+      for (const user of dependents.get(name) ?? []) toReload.add(user)
     }
-    const toReload = new Set([...affected, ...added])
 
     // Fetch the complete replacement before disposing any working view.
     // Retain the loaded module objects because old revision URLs can expire.
-    const previous = [...this.plugins.values()].filter(item => affected.has(item.entry.name))
-    const dispose = names => {
-      for (const [name, record] of [...this.plugins.entries()].reverse()) {
-        if (!names.has(name)) continue
-        this.plugins.delete(name)
-        record.context.dispose()
-      }
-    }
-
+    const previous = [...this.plugins.values()].filter(item => toReload.has(item.entry.name))
     const generation = ++this.generation
     const failures = []
     const imported = []
-    for (const name of toReload) {
-      const entry = next.get(name)
-      if (!entry) continue
+    // Dependency discovery order can put a viewer before its slot owner.
+    // Load the replacement set in the same order as a fresh boot.
+    for (const [name, entry] of next) {
+      if (!toReload.has(name)) continue
       try {
-        const module = await import(withReloadParam(entry.url, generation))
-        if (typeof module.apply !== 'function') throw new Error('缺少 apply(ctx) 导出')
-        imported.push({ entry, module, inject: Array.isArray(module.inject) ? module.inject : [] })
+        imported.push(await importModule(entry, generation))
       } catch (error) {
-        failures.push(
-          `客户端插件 ${name} 加载失败: ${error instanceof Error ? error.message : String(error)}`,
-        )
+        failures.push(error.message)
       }
     }
 
-    if (failures.length === 0) {
-      dispose(affected)
-      failures.push(...await this.activateModules(imported))
+    if (!failures.length || removed.size) {
+      this.disposePlugins(toReload)
+      if (!failures.length) {
+        failures.push(...await this.activateModules(imported))
+        if (failures.length) this.disposePlugins(toReload)
+      }
       if (failures.length) {
-        dispose(toReload)
+        // Explicit removals remain in effect even if a different plugin failed.
         const rollback = await this.activateModules(previous.filter(item => !removed.has(item.entry.name)))
         failures.push(...rollback.map(error => '恢复旧版失败，' + error))
       }
-    } else if (removed.size) {
-      // Explicit removals still take effect if another import failed.
-      dispose(affected)
-      failures.push(...await this.activateModules(previous.filter(item => !removed.has(item.entry.name))))
     }
 
     if (failures.length) this.showReloadError(new Error(failures.join('\n')))
     else this.clearReloadError()
   }
 
-  async activateModules(modules) {
+  async activateModules(modules, startup = false) {
     const failures = []
-    const pending = [...modules]
-    let progress = true
-    while (pending.length > 0 && progress) {
-      progress = false
-      for (let index = 0; index < pending.length; index += 1) {
-        const item = pending[index]
-        if (!item.inject.every((name) => this.services.has(name))) continue
-        const context = this.createContext(item.entry.name)
+    let pending = modules
+    while (pending.length) {
+      const waiting = []
+      for (const item of pending) {
+        // Boot imports in manifest order. Updates and rollback already have a snapshot.
+        const plugin = item.module ? item : await importModule(item.entry)
+        const { entry, module, inject } = plugin
+        if (!inject.every(name => this.services.has(name))) {
+          waiting.push(plugin)
+          continue
+        }
+        const context = this.createContext(entry.name)
         this.currentContext = context
         try {
-          await item.module.apply(context)
-          this.plugins.set(item.entry.name, {
-            entry: item.entry,
-            module: item.module,
-            inject: item.inject,
-            context,
-          })
-          pending.splice(index, 1)
-          index -= 1
-          progress = true
+          await module.apply(context)
+          this.plugins.set(entry.name, { entry, module, inject, context })
         } catch (error) {
           context.dispose()
-          pending.splice(index, 1)
-          index -= 1
-          failures.push(
-            `客户端插件 ${item.entry.name} 启动失败: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          )
+          if (startup) throw error
+          failures.push(`客户端插件 ${entry.name} 启动失败: ${error?.message ?? error}`)
         } finally {
           this.currentContext = undefined
         }
       }
-    }
-    if (pending.length > 0) {
-      const missing = new Set()
-      for (const item of pending) {
-        for (const dependency of item.inject) {
-          if (!this.services.has(dependency)) missing.add(dependency)
-        }
+      if (waiting.length === pending.length) {
+        const missing = new Set(waiting.flatMap(item => item.inject).filter(name => !this.services.has(name)))
+        const names = waiting.map(item => item.entry.name).join(', ')
+        failures.push(`客户端插件未能启动（缺少服务 ${[...missing].join(', ')}）：${names}`)
+        break
       }
-      failures.push(
-        `客户端插件未能启动（缺少服务 ${[...missing].join(', ') || '未知'}）：${pending
-          .map((item) => item.entry.name)
-          .join(', ')}`,
-      )
+      pending = waiting
     }
-
     return failures
   }
 
@@ -567,6 +480,28 @@ class ClientKernel {
   clearReloadError() {
     if (typeof document === 'undefined') return
     document.getElementById('flowx-reload-error')?.remove()
+  }
+}
+
+function moduleIndex(entries) {
+  const result = new Map()
+  for (const entry of entries) {
+    if (typeof entry?.name !== 'string' || !entry.name || typeof entry.url !== 'string' || !entry.url) {
+      throw new TypeError('client module entries need a name and url')
+    }
+    if (result.has(entry.name)) throw new Error(`duplicate client plugin "${entry.name}"`)
+    result.set(entry.name, { name: entry.name, url: entry.url, rev: entry.rev })
+  }
+  return result
+}
+
+async function importModule(entry, generation) {
+  try {
+    const module = await import(generation ? withReloadParam(entry.url, generation) : entry.url)
+    if (typeof module.apply !== 'function') throw new Error(`client plugin "${entry.name}" does not export apply(ctx)`)
+    return { entry, module, inject: Array.isArray(module.inject) ? module.inject : [] }
+  } catch (error) {
+    throw new Error(`客户端插件 ${entry.name} 加载失败: ${error?.message ?? error}`, { cause: error })
   }
 }
 
@@ -653,72 +588,18 @@ async function loadPlugins(manifest, root) {
   window.__FLOWX_CLIENT__ = kernel
   const slots = new SlotRegistry(kernel)
   kernel.slots = slots
-  kernel.services.set('slots', slots)
-  if (window.__FLOWX_DESKTOP__) kernel.services.set('desktop', window.__FLOWX_DESKTOP__)
+  kernel.services.set('slots', { value: slots })
+  if (window.__FLOWX_DESKTOP__) kernel.services.set('desktop', { value: window.__FLOWX_DESKTOP__ })
   kernel.desktopPlugins = kernel.get('desktop')?.plugins ?? []
 
-  const seen = new Set()
-  for (const entry of manifest.plugins || []) {
-    if (seen.has(entry.name)) throw new Error(`duplicate client plugin "${entry.name}"`)
-    seen.add(entry.name)
-  }
-
-  const pending = [...(manifest.plugins || [])]
-  let progress = true
-  while (pending.length > 0 && progress) {
-    progress = false
-    for (let index = 0; index < pending.length; index += 1) {
-      const entry = pending[index]
-      let mod
-      try {
-        mod = await import(entry.url)
-      } catch (error) {
-        showFatal(root, new Error(`客户端插件 ${entry.name} 加载失败: ${error?.message ?? error}`))
-        throw error
-      }
-      const inject = Array.isArray(mod.inject) ? mod.inject : []
-      const ready = inject.every((name) => kernel.services.has(name))
-      if (!ready) continue
-      if (typeof mod.apply !== 'function') {
-        const error = new Error(`client plugin "${entry.name}" does not export apply(ctx)`)
-        showFatal(root, error)
-        throw error
-      }
-      const context = kernel.createContext(entry.name)
-      kernel.currentContext = context
-      try {
-        await mod.apply(context)
-      } catch (error) {
-        context.dispose()
-        console.error(`[flowx client] plugin "${entry.name}" failed:`, error)
-        showFatal(root, error)
-        throw error
-      } finally {
-        kernel.currentContext = undefined
-      }
-      kernel.plugins.set(entry.name, { entry, module: mod, inject, context })
-      pending.splice(index, 1)
-      index -= 1
-      progress = true
-    }
-  }
-
-  if (pending.length > 0) {
-    const names = pending.map((entry) => entry.name).join(', ')
-    const missing = new Set()
-    for (const entry of pending) {
-      try {
-        const mod = await import(entry.url)
-        for (const dep of mod.inject || []) {
-          if (!kernel.services.has(dep)) missing.add(dep)
-        }
-      } catch {
-        // already reported or will be reported elsewhere
-      }
-    }
-    const message = `客户端插件未能启动（缺少服务 ${[...missing].join(', ') || '未知'}）：${names}`
-    showFatal(root, new Error(message))
-    throw new Error(message)
+  try {
+    const entries = moduleIndex(manifest.plugins ?? [])
+    const failures = await kernel.activateModules(Array.from(entries.values(), entry => ({ entry })), true)
+    if (failures.length) throw new Error(failures.join('\n'))
+  } catch (error) {
+    kernel.disposePlugins()
+    showFatal(root, error)
+    throw error
   }
 
   // Queue desktop additions behind boot and before the first host snapshot.

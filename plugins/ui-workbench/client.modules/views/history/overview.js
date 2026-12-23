@@ -1,3 +1,4 @@
+import { h } from '@flowx/client-modules/ui'
 import {
   historyGraphNodes,
   historyLoopLabel,
@@ -16,7 +17,6 @@ import {
   triggerLabel,
 } from '../../shared/format.js'
 import { renderRecovery, renderRunWait } from '../run-panel.js'
-import { h } from '../../ui/dom.js'
 
 export function renderHistoryStepRow(state, step) {
   const hist = state.history

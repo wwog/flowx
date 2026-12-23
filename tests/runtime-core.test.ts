@@ -1,40 +1,22 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
 import { FlowxError, z } from '../packages/sdk/src/index.ts'
-import { createCoreHarness, makeTempDir, writeSteps } from './helpers.ts'
+import { createCoreHarness, coreFor, echoNode, makeTempDir, writeSteps } from './helpers.ts'
 
 test('executes a workflow, validates its output, and replays completed calls from the journal', async (t) => {
   const dir = makeTempDir('core-echo-')
-  const workflows = join(dir, 'workflows')
-  mkdirSync(workflows, { recursive: true })
-  writeSteps(workflows, 'echo', ['echo', { text: '{{input.text}}' }], ['echo', { text: '{{prev.text}}' }])
+  writeSteps(dir, 'echo', ['echo', { text: '{{input.text}}' }], ['echo', { text: '{{prev.text}}' }])
 
-  let calls = 0
-  const harness = createCoreHarness(dir, {
-    workflowDir: workflows,
-    nodes: [
-      {
-        name: 'echo',
-        effect: 'pure',
-        input: z.object({ text: z.string() }),
-        output: z.object({ text: z.string() }),
-        execute(input) {
-          calls += 1
-          return { text: `${input.text}!` }
-        },
-      },
-    ],
-  })
-  t.after(() => harness.cleanup())
+  const execute = t.mock.fn(({ text }: { text: string }) => ({ text: text + '!' }))
+  const nodes = [{ ...echoNode, execute }]
+  const harness = createCoreHarness(dir, { workflowDir: dir, nodes })
 
   const { runId } = await harness.workflows.start('echo', { text: 'hi' })
   await harness.workflows.waitForIdle()
   const view = await harness.workflows.get(runId)
   assert.equal(view?.status, 'completed')
   assert.deepEqual(view?.output, { text: 'hi!!' })
-  assert.equal(calls, 2)
+  assert.equal(execute.mock.callCount(), 2)
 
   const events = await harness.workflows.getEvents(runId)
   assert.deepEqual(
@@ -56,42 +38,23 @@ test('executes a workflow, validates its output, and replays completed calls fro
   // A second run of the same definition is independent.
   const second = await harness.workflows.start('echo', { text: 'yo' })
   await harness.workflows.waitForIdle()
-  assert.equal(
-    ((await harness.workflows.get(second.runId))?.output as { text?: string } | undefined)?.text,
-    'yo!!',
-  )
-  assert.equal(calls, 4)
+  assert.deepEqual((await harness.workflows.get(second.runId))?.output, { text: 'yo!!' })
+  assert.equal(execute.mock.callCount(), 4)
+  harness.cleanup()
 
-  // A fresh kernel replays a finished run without executing any node.
-  const secondHarness = createCoreHarness(dir, {
-    workflowDir: workflows,
-    nodes: [
-      {
-        name: 'echo',
-        effect: 'pure',
-        input: z.object({ text: z.string() }),
-        output: z.object({ text: z.string() }),
-        execute() {
-          throw new Error('must not execute for a terminal run')
-        },
-      },
-    ],
-  })
-  t.after(() => secondHarness.cleanup())
-  await secondHarness.workflows.waitForIdle()
-  assert.equal((await secondHarness.workflows.get(runId))?.status, 'completed')
-  assert.equal(secondHarness.runtime.errors.length, 0)
+  const next = coreFor(t, dir, { nodes })
+  await next.workflows.waitForIdle()
+  assert.equal((await next.workflows.get(runId))?.status, 'completed')
+  assert.equal(execute.mock.callCount(), 4)
+  assert.equal(next.runtime.errors.length, 0)
 })
 
 test('canvas steps wait for the previous node to settle and stop on errors', async (t) => {
   const dir = makeTempDir('core-serial-')
   writeSteps(dir, 'serial', ['first'], ['fail'], ['unreachable'])
-  let signalStart!: () => void
-  let release!: () => void
-  const started = new Promise<void>((resolve) => { signalStart = resolve })
-  const blocked = new Promise<void>((resolve) => { release = resolve })
-  const harness = createCoreHarness(dir, {
-    workflowDir: dir,
+  const { promise: started, resolve: signalStart } = Promise.withResolvers<void>()
+  const { promise: blocked, resolve: release } = Promise.withResolvers<void>()
+  const harness = coreFor(t, dir, {
     nodes: [
       {
         name: 'first',
@@ -113,7 +76,6 @@ test('canvas steps wait for the previous node to settle and stop on errors', asy
       },
     ],
   })
-  t.after(() => harness.cleanup())
   const { runId } = await harness.workflows.start('serial')
   await started
   const events = () => harness.store.read(runId).map((event) => event.type)
@@ -126,48 +88,38 @@ test('canvas steps wait for the previous node to settle and stop on errors', asy
   assert.equal((await harness.workflows.get(runId))?.error?.code, 'STEP_ERROR')
 })
 
-test('rejects non-JSON workflow input without creating a run', async (t) => {
-  const dir = makeTempDir('core-input-')
-  const workflows = join(dir, 'workflows')
-  mkdirSync(workflows, { recursive: true })
-  writeSteps(workflows, 'typed', ['echo'])
-  const harness = createCoreHarness(dir, { workflowDir: workflows })
-  t.after(() => harness.cleanup())
-
-  await assert.rejects(
-    harness.workflows.start('typed', { n: 1n }),
-    (error: unknown) => (error as { code?: string }).code === 'SCHEMA_VALIDATION',
-  )
-  assert.deepEqual(await harness.workflows.list(), [])
+test('invalid input and trigger metadata cannot create a journal or masquerade as blob references', async t => {
+  const dir = makeTempDir()
+  writeSteps(dir, 'typed', ['echo'])
+  const h = coreFor(t, dir)
+  const invalid = [{ n: 1n }, new Array(1), [1, , 3], { $flowxBlob: 'a'.repeat(64), $flowxBlobBytes: 8 }]
+  for (const value of invalid) {
+    await assert.rejects(h.workflows.start('typed', value), { code: 'SCHEMA_VALIDATION' })
+    await assert.rejects(h.workflows.start('typed', null, { trigger: value }), { code: 'SCHEMA_VALIDATION' })
+  }
+  assert.deepEqual(h.store.listRunIds(), [])
 })
 
-test('wait/resume: validation, one-time use, no execute re-entry, and JSON Schema snapshot', async (t) => {
-  const dir = makeTempDir('core-wait-')
-  const workflows = join(dir, 'workflows')
-  mkdirSync(workflows, { recursive: true })
-  writeSteps(workflows, 'confirm', ['confirm', { q: '{{input.q}}' }])
+function confirmation(t: TestContext) {
+  const dir = makeTempDir()
+  writeSteps(dir, 'confirm', ['confirm', { q: '{{input.q}}' }])
   let executions = 0
-  const harness = createCoreHarness(dir, {
-    workflowDir: workflows,
-    nodes: [
-      {
-        name: 'confirm',
-        effect: 'external',
-        input: z.object({ q: z.string() }),
-        output: z.boolean(),
-        execute(input, exec) {
-          executions += 1
-          exec.suspend({ q: input.q })
-        },
-      },
-    ],
-  })
-  t.after(() => harness.cleanup())
+  const harness = coreFor(t, dir, { nodes: [{
+    name: 'confirm', effect: 'external', input: z.object({ q: z.string() }), output: z.boolean(),
+    execute(input, exec) {
+      executions++
+      exec.suspend({ q: input.q })
+    },
+  }] })
+  return { ...harness, executions: () => executions }
+}
 
+test('wait/resume: validation, one-time use, no execute re-entry, and JSON Schema snapshot', async (t) => {
+  const harness = confirmation(t)
   const { runId } = await harness.workflows.start('confirm', { q: 'sure?' })
   await harness.workflows.waitForIdle()
   assert.equal((await harness.workflows.get(runId))?.status, 'waiting')
-  assert.equal(executions, 1)
+  assert.equal(harness.executions(), 1)
 
   const waits = await harness.workflows.listWaits({ onlyOpen: true })
   assert.equal(waits.length, 1)
@@ -181,10 +133,7 @@ test('wait/resume: validation, one-time use, no execute re-entry, and JSON Schem
     type: 'boolean',
   })
 
-  await assert.rejects(
-    harness.workflows.resume(wait.waitId, 'not-a-boolean'),
-    (error: unknown) => (error as { code?: string }).code === 'SCHEMA_VALIDATION',
-  )
+  await assert.rejects(harness.workflows.resume(wait.waitId, 'not-a-boolean'), { code: 'SCHEMA_VALIDATION' })
   assert.equal((await harness.workflows.get(runId))?.status, 'waiting')
 
   const results = await Promise.allSettled([
@@ -198,7 +147,7 @@ test('wait/resume: validation, one-time use, no execute re-entry, and JSON Schem
   const view = await harness.workflows.get(runId)
   assert.equal(view?.status, 'completed')
   assert.equal(view?.output, true)
-  assert.equal(executions, 1, 'resume must not run the node execute() again')
+  assert.equal(harness.executions(), 1, 'resume must not run the node execute() again')
 
   const events = await harness.workflows.getEvents(runId)
   assert.deepEqual(
@@ -212,43 +161,18 @@ test('wait/resume: validation, one-time use, no execute re-entry, and JSON Schem
       'run/completed',
     ],
   )
-  await assert.rejects(
-    harness.workflows.resume(wait.waitId, false),
-    (error: unknown) => (error as { code?: string }).code === 'WAIT_ALREADY_RESOLVED',
-  )
+  await assert.rejects(harness.workflows.resume(wait.waitId, false), { code: 'WAIT_ALREADY_RESOLVED' })
 })
 
 test('cancelling a waiting run invalidates its wait', async (t) => {
-  const dir = makeTempDir('core-cancel-wait-')
-  const workflows = join(dir, 'workflows')
-  mkdirSync(workflows, { recursive: true })
-  writeSteps(workflows, 'confirm', ['confirm'])
-  const harness = createCoreHarness(dir, {
-    workflowDir: workflows,
-    nodes: [
-      {
-        name: 'confirm',
-        effect: 'external',
-        input: z.object({}),
-        output: z.boolean(),
-        execute(_input, exec) {
-          exec.suspend({})
-        },
-      },
-    ],
-  })
-  t.after(() => harness.cleanup())
-
-  const { runId } = await harness.workflows.start('confirm', {})
+  const harness = confirmation(t)
+  const { runId } = await harness.workflows.start('confirm', { q: 'cancel?' })
   await harness.workflows.waitForIdle()
   const wait = (await harness.workflows.listWaits({ onlyOpen: true }))[0]!
   await harness.workflows.cancel(runId, 'never mind')
   assert.equal((await harness.workflows.get(runId))?.status, 'cancelled')
   assert.deepEqual(await harness.workflows.listWaits({ onlyOpen: true }), [])
-  await assert.rejects(
-    harness.workflows.resume(wait.waitId, true),
-    (error: unknown) => (error as { code?: string }).code === 'INVALID_STATE',
-  )
+  await assert.rejects(harness.workflows.resume(wait.waitId, true), { code: 'INVALID_STATE' })
   const events = await harness.workflows.getEvents(runId)
   assert.equal(events.at(-1)?.type, 'run/cancelled')
   assert.equal(events.at(-1)?.data.reason, 'never mind')
@@ -256,16 +180,10 @@ test('cancelling a waiting run invalidates its wait', async (t) => {
 
 test('cancel while a node is executing is terminal, aborts the signal, and discards late results', async (t) => {
   const dir = makeTempDir('core-cancel-run-')
-  const workflows = join(dir, 'workflows')
-  mkdirSync(workflows, { recursive: true })
-  writeSteps(workflows, 'hang', ['hang'])
-  let startedResolve!: () => void
-  const nodeStarted = new Promise<void>((resolve) => {
-    startedResolve = resolve
-  })
+  writeSteps(dir, 'hang', ['hang'])
+  const { promise: nodeStarted, resolve: startedResolve } = Promise.withResolvers<void>()
   let aborted = false
-  const harness = createCoreHarness(dir, {
-    workflowDir: workflows,
+  const harness = coreFor(t, dir, {
     nodes: [
       {
         name: 'hang',
@@ -284,7 +202,6 @@ test('cancel while a node is executing is terminal, aborts the signal, and disca
       },
     ],
   })
-  t.after(() => harness.cleanup())
 
   const { runId } = await harness.workflows.start('hang', {})
   await nodeStarted

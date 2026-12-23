@@ -24,8 +24,7 @@ export interface RegisteredNode {
 export class NodesRegistry implements NodesService {
   readonly z = z
   private readonly ctx: Context
-  private readonly registry = new Map<string, AnyNodeDefinition>()
-  private readonly origins = new Map<string, { plugin: string; builtin: boolean }>()
+  private readonly registry = new Map<string, RegisteredNode>()
 
   constructor(ctx: Context) {
     this.ctx = ctx
@@ -51,45 +50,30 @@ export class NodesRegistry implements NodesService {
       }
     }
 
-    const caller = this.ctx.kernel.currentFiber
-    if (!caller || caller.state !== 'applying') {
-      throw new Error(`ctx.nodes.register must be called from a plugin apply()`)
-    }
+    const caller = this.ctx.kernel.applyingFiber('ctx.nodes.register')
     if (this.registry.has(definition.name)) {
       throw new Error(`node type "${definition.name}" is already registered`)
     }
-    const plugin = caller.name
-    const builtin = definition.builtin === true
-
+    const name = definition.name
+    const entry = { definition, plugin: caller.name, builtin: definition.builtin === true }
     return caller.ctx.effect(() => {
-      this.registry.set(definition.name, definition)
-      this.origins.set(definition.name, { plugin, builtin })
+      this.registry.set(name, entry)
       return () => {
-        if (this.registry.get(definition.name) === definition) {
-          this.registry.delete(definition.name)
-          this.origins.delete(definition.name)
-        }
+        if (this.registry.get(name) === entry) this.registry.delete(name)
       }
     })
   }
 
   get(name: string): AnyNodeDefinition | undefined {
-    return this.registry.get(name)
+    return this.registry.get(name)?.definition
   }
 
   list(): AnyNodeDefinition[] {
-    return [...this.registry.values()]
+    return Array.from(this.registry.values(), entry => entry.definition)
   }
 
   entries(): RegisteredNode[] {
-    return [...this.registry.entries()].map(([name, definition]) => {
-      const origin = this.origins.get(name)
-      return {
-        definition,
-        plugin: origin?.plugin ?? 'unknown-plugin',
-        builtin: origin?.builtin ?? false,
-      }
-    })
+    return Array.from(this.registry.values(), entry => ({ ...entry }))
   }
 }
 

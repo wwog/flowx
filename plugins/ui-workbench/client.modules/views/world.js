@@ -1,7 +1,7 @@
+import { h } from '@flowx/client-modules/ui'
 import { icon } from '../ui/icons.js'
 import { isLoopNodeType, nodeById, nodeDisplayTitle, selectedNode } from '../model/graph.js'
 import { ancestors } from '../model/variables.js'
-import { h } from '../ui/dom.js'
 import { formatDateTime, shortRev } from '../shared/format.js'
 import { renderNodeCard } from './node-card.js'
 

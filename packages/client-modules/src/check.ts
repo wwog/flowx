@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { basename, posix } from 'node:path'
+import { posix } from 'node:path'
 import { SourceTextModule } from 'node:vm'
 import { readClientSources, sharedImports, vendorFiles } from './sources.ts'
 
@@ -7,9 +7,8 @@ import { readClientSources, sharedImports, vendorFiles } from './sources.ts'
 // calling evaluate(), so top-level browser code and plugin effects never run.
 function check(path: string) {
   const snapshot = readClientSources(path)
-  if (!snapshot.rev) throw new Error('Cannot read client sources')
-  const entry = basename(path)
-  const files = snapshot.tree?.files ?? new Map([[entry, readFileSync(path, 'utf8')]])
+  if (!snapshot) throw new Error('Cannot read client sources')
+  const { entry, files } = snapshot
   const imports = new Map(Object.entries(sharedImports))
   const modules = new Map<string, SourceTextModule>()
   function parse(key: string, source: string) {

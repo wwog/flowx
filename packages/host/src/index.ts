@@ -97,7 +97,6 @@ export async function startHost(
   const clientEntries = manifests
     .filter((manifest) => manifest.client !== undefined && !hot.includes(manifest))
     .map((manifest) => ({ name: manifest.name, clientPath: manifest.client! }))
-  const activePlugins = manifests.map((manifest) => manifest.name)
 
   const kernel = createKernel(ctx => pluginStorage(ctx, config.dataDir))
   const revisions = new HotPlugins(kernel, config, manifests)
@@ -129,11 +128,10 @@ export async function startHost(
       const plugin = await loadHostPlugin(manifest)
       ctx.plugin(
         plugin,
-        resolvePluginConfig(manifest, config, clientEntries, activePlugins, revisions),
+        resolvePluginConfig(manifest, config, clientEntries, revisions),
       )
     }
     for (const manifest of hot) await revisions.initialize(manifest)
-    kernel.resolve()
     if (kernel.errors.length > 0) {
       throw new Error(`flowx failed to start plugins:\n${describeKernelErrors(kernel)}`)
     }
@@ -149,7 +147,7 @@ export async function startHost(
       kernel,
       ctx,
       config,
-      manifests,
+      get manifests() { return revisions.list() },
       server,
       url,
       stop,

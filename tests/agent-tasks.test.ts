@@ -7,7 +7,7 @@ import type { AgentProvider, IssueLink } from '../packages/agent/src/provider.ts
 import { agentStore } from '../packages/agent/src/store.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
-import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
+import { BASE_ENABLED, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
 
 const issue: IssueLink = { app: 'tapd', id: '19', kind: 'bug', site: '', project: '42', title: '无法登录' }
 
@@ -126,8 +126,7 @@ async function gitProject(h: TestHost) {
 }
 
 test('Independent worktrees can share two slots but the same issue stays serialized', async t => {
-  const h = await startExampleHost({ enabledPlugins: ['flowx-server', 'flowx-agent'] })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
   const { project } = await gitProject(h)
   await read(h, '/settings', { concurrency: 2, archiveDays: 3 })
   const release = Promise.withResolvers<void>()
@@ -162,8 +161,7 @@ test('Issue worktrees require review, restore the original chat and undo only th
   writeSteps(workflowDir, 'repair', ['agent.call', {
     project: '{{input.project}}', issue: '{{input.issue}}', text: 'fix 19', provider: 'fixture', worktree: true,
   }])
-  const h = await startExampleHost({ workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-node-agent'] })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-node-agent'] })
   const { cwd, git, project, file } = await gitProject(h)
   const paths: string[] = []
   register(h, async (prompt, sink) => {

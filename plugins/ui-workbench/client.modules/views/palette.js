@@ -1,5 +1,5 @@
+import { h, setChildren } from '@flowx/client-modules/ui'
 import { EFFECT_LABELS } from '../shared/format.js'
-import { h, setChildren } from '../ui/dom.js'
 import { renderNodeIcon } from '../ui/icons.js'
 import { originBadge } from './origin.js'
 

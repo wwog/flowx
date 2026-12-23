@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@flowx/kernel'
 import {
   CONDITION_NODE_TYPE,
@@ -34,39 +35,13 @@ const OPERATORS = ['truthy', 'falsy', 'eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'con
 type Operator = (typeof OPERATORS)[number]
 
 function isTruthy(value: unknown): boolean {
-  if (typeof value === 'string') {
-    const normalized = value.trim().toLowerCase()
-    return normalized !== '' && normalized !== 'false' && normalized !== '0' && normalized !== 'null' && normalized !== 'undefined'
-  }
-  return Boolean(value)
+  if (typeof value !== 'string') return Boolean(value)
+  return !['', 'false', '0', 'null', 'undefined'].includes(value.trim().toLowerCase())
 }
 
 function maybeNumber(value: unknown): number | undefined {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
-  if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = Number(value)
-    return Number.isFinite(parsed) ? parsed : undefined
-  }
-  return undefined
-}
-
-function deepEqual(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) return true
-  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') {
-    return false
-  }
-  if (Array.isArray(left) || Array.isArray(right)) {
-    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false
-    return left.every((item, index) => deepEqual(item, right[index]))
-  }
-  const leftObject = left as Record<string, unknown>
-  const rightObject = right as Record<string, unknown>
-  const leftKeys = Object.keys(leftObject)
-  const rightKeys = Object.keys(rightObject)
-  if (leftKeys.length !== rightKeys.length) return false
-  return leftKeys.every(
-    (key) => Object.prototype.hasOwnProperty.call(rightObject, key) && deepEqual(leftObject[key], rightObject[key]),
-  )
+  const number = typeof value === 'string' && value.trim() ? Number(value) : value
+  return typeof number === 'number' && Number.isFinite(number) ? number : undefined
 }
 
 function equalValues(left: unknown, right: unknown): boolean {
@@ -75,63 +50,49 @@ function equalValues(left: unknown, right: unknown): boolean {
     const rightNumber = maybeNumber(right)
     if (leftNumber !== undefined && rightNumber !== undefined) return leftNumber === rightNumber
   }
-  if (typeof left === 'boolean' || typeof right === 'boolean') {
-    const leftBoolean = typeof left === 'boolean' ? left : left === 'true' ? true : left === 'false' ? false : undefined
-    const rightBoolean = typeof right === 'boolean' ? right : right === 'true' ? true : right === 'false' ? false : undefined
-    if (leftBoolean !== undefined && rightBoolean !== undefined) return leftBoolean === rightBoolean
-  }
-  return deepEqual(left, right)
+  if (typeof left === 'boolean' && typeof right === 'string') return String(left) === right
+  if (typeof right === 'boolean' && typeof left === 'string') return String(right) === left
+  return isDeepStrictEqual(left, right, { skipPrototype: true })
 }
 
 function compareOrder(left: unknown, right: unknown, operator: 'gt' | 'gte' | 'lt' | 'lte'): boolean {
-  let a: number | string
-  let b: number | string
   const leftNumber = maybeNumber(left)
   const rightNumber = maybeNumber(right)
+  let a: number | string, b: number | string
   if (leftNumber !== undefined && rightNumber !== undefined) {
     a = leftNumber
     b = rightNumber
   } else if (typeof left === 'string' && typeof right === 'string') {
     a = left
     b = right
-  } else {
-    return false
-  }
+  } else return false
   if (operator === 'gt') return a > b
   if (operator === 'gte') return a >= b
   if (operator === 'lt') return a < b
   return a <= b
 }
 
-function evaluate(input: {
-  left?: unknown
-  operator?: Operator
-  right?: unknown
+function evaluate({ left, operator = 'truthy', right }: {
+  left?: unknown; operator?: Operator; right?: unknown
 }): boolean {
-  const operator = input.operator ?? 'truthy'
-  const left = input.left
-  const right = input.right
   switch (operator) {
-    case 'truthy':
-      return isTruthy(left)
-    case 'falsy':
-      return !isTruthy(left)
-    case 'eq':
-      return equalValues(left, right)
-    case 'ne':
-      return !equalValues(left, right)
-    case 'gt':
-    case 'gte':
-    case 'lt':
-    case 'lte':
+    case 'truthy': return isTruthy(left)
+    case 'falsy': return !isTruthy(left)
+    case 'eq': return equalValues(left, right)
+    case 'ne': return !equalValues(left, right)
+    case 'gt': case 'gte': case 'lt': case 'lte':
       return compareOrder(left, right, operator)
     case 'contains':
-      if (typeof left === 'string') return right !== undefined && right !== null && left.includes(String(right))
-      if (Array.isArray(left)) return left.some((item) => equalValues(item, right))
-      return false
+      if (typeof left === 'string') return right != null && left.includes(String(right))
+      return Array.isArray(left) && left.some(item => equalValues(item, right))
     default:
       throw new FlowxError('INVALID_CONDITION_OPERATOR', `unknown condition operator "${String(operator)}"`)
   }
+}
+
+const loopOptions = {
+  onError,
+  maxIterations: z.number().int().min(1).max(100000).optional().describe('安全上限，默认 1000'),
 }
 
 /**
@@ -166,66 +127,36 @@ export function apply(ctx: Context): void {
     }),
   )
 
-  ctx.nodes.register(
-    defineNode({
+  const loops = [
+    {
       name: LOOP_NODE_TYPE,
       title: '循环',
       description: '按 count 次数重复执行 body 分支。',
       help: '重复执行 body 分支 count 次，然后走 done 分支。count 可填数字，也可填 {{node.path}} 变量模板（解析后为非负整数；默认 1）。body 路径的最后要连回本节点；body 内可用 {{loop.index}} / {{loop.results}}，完成后可用 {{节点id.count}} / {{节点id.results}}。maxIterations 是安全上限（默认 1000）。' + failureHelp,
-      effect: 'pure',
-      builtin: true,
       input: z.object({
-        count: z
-          .union([z.number().int().min(0), z.string().min(1)])
-          .optional()
+        count: z.union([z.number().int().min(0), z.string().min(1)]).optional()
           .describe('循环次数：数字或 {{node.path}} 变量模板；默认 1'),
-        onError,
-        maxIterations: z
-          .number()
-          .int()
-          .min(1)
-          .max(100000)
-          .optional()
-          .describe('安全上限，默认 1000'),
+        ...loopOptions,
       }),
-      output: loopOutput,
-      execute() {
-        throw new FlowxError(
-          'GRAPH_ONLY_NODE',
-          'flow.loop 是画布控制节点，由图形执行器处理',
-        )
-      },
-    }),
-  )
-
-  ctx.nodes.register(
-    defineNode({
+    },
+    {
       name: FOREACH_NODE_TYPE,
       title: '迭代',
       description: '遍历 items 数组，每个元素执行一次 body 分支。',
       help: '遍历 items 数组，每个元素执行一次 body 分支，然后走 done 分支。items 可填 JSON 数组，也可填 {{node.path}} 变量模板。body 路径的最后要连回本节点；body 内可用 {{loop.index}} / {{loop.item}} / {{loop.results}}，完成后可用 {{节点id.count}} / {{节点id.results}}。maxIterations 是安全上限（默认 1000）。' + failureHelp,
-      effect: 'pure',
-      builtin: true,
       input: z.object({
-        items: z
-          .union([z.array(z.unknown()), z.string().min(1)])
+        items: z.union([z.array(z.unknown()), z.string().min(1)])
           .describe('要遍历的数组：JSON 数组或 {{node.path}} 变量模板'),
-        onError,
-        maxIterations: z
-          .number()
-          .int()
-          .min(1)
-          .max(100000)
-          .optional()
-          .describe('安全上限，默认 1000'),
+        ...loopOptions,
       }),
-      output: loopOutput,
+    },
+  ]
+  for (const loop of loops) {
+    ctx.nodes.register({
+      ...loop, effect: 'pure', builtin: true, output: loopOutput,
       execute() {
-        throw new FlowxError(
-          'GRAPH_ONLY_NODE',
-          'flow.foreach 是画布控制节点，由图形执行器处理',
-        )
+        throw new FlowxError('GRAPH_ONLY_NODE', `${loop.name} 是画布控制节点，由图形执行器处理`)
       },
-    }),
-  )
+    })
+  }
 }

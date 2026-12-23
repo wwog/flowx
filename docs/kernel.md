@@ -9,7 +9,7 @@
 | 对象 | 保存什么 | 有效期 |
 | --- | --- | --- |
 | `Kernel` | 服务表、插件集合、事件监听器、错误列表和当前正在执行 `apply` 的 Fiber | 从 `createKernel()` 到 `shutdown()` |
-| `Fiber` | 插件、父实例、依赖名、已解析配置、状态和清理函数栈 | 从 `ctx.plugin()` 到永久卸载，期间可反复停用和激活 |
+| `Fiber` | 插件、父实例、依赖名、已解析配置、状态和按注册顺序保存的清理函数 | 从 `ctx.plugin()` 到永久卸载，期间可反复停用和激活 |
 | `Context` | 当前激活所用的 `ctx`，提供服务访问和资源登记接口 | 依赖丢失后重新创建，旧回调不能替新一轮注册资源 |
 | 服务记录 | 服务名、值和提供它的 Fiber | 当前提供方激活期间。一个名字只能有一个提供方 |
 | 资源清理函数 | 撤销某次注册、移除监听或停止定时器的方法 | 手动释放或所属 Fiber 停止时执行 |
@@ -30,7 +30,9 @@ stateDiagram-v2
     pending --> applying: 依赖就绪
     applying --> active: 同步注册成功
     applying --> failed: 抛错或返回 Promise
-    active --> pending: 依赖消失，清理本轮资源
+    active --> stopping: 依赖消失或手动停止
+    stopping --> pending: 清理完毕，更换上下文
+    stopping --> disposed: dispose
     active --> disposed: dispose
     pending --> disposed: dispose
     applying --> disposed: dispose
@@ -82,7 +84,7 @@ JS
 
 **注册归调用方所有。** 以 [NodesRegistry.register](../packages/runtime/src/nodes.ts) 为例，注册表由 `flowx-nodes` 创建。`flowx-node-human` 调用 `ctx.nodes.register` 时，注册表从 `kernel.currentFiber` 找到正在 `applying` 的调用方，用它的 `ctx.effect` 登记撤销逻辑。卸载 `flowx-node-human` 只移除 `human.confirm`，其余节点和注册表继续可用。延迟到定时器回调里注册节点会被拒绝。
 
-**清理按注册的逆序执行。** `ctx.effect(setup)` 同步运行 `setup`，把它返回的清理函数包成可重复调用、只生效一次的释放函数。若初始化资源时插件恰好卸载，新资源立即清理。清理异常会设置 `cleanupFailed` 并记入错误列表，其余清理继续执行。服务撤销前还会核对记录身份，避免删除后续同名服务。
+**清理按注册的逆序执行。** `ctx.effect(setup)` 同步运行 `setup`，把它返回的清理函数包成可重复调用、只生效一次的释放函数。手动释放会立即移除登记。子插件卸载后，父实例也会移除对它的引用。`stopping` 期间即使服务变化触发依赖解析，也要等本轮清理完成才能重新激活。若初始化资源时插件恰好卸载，新资源立即清理。清理异常会设置 `cleanupFailed` 并记入错误列表，其余清理继续执行。服务撤销前还会核对记录身份，避免删除后续同名服务。
 
 **过期回调不能重新登记资源。** `provide`、`on`、`plugin` 和 `effect` 都检查 Context 身份与 Fiber 状态。旧回调仍可能执行已经发出的外部操作，插件应主动清除定时器、中止请求并关闭资源。主机关闭时内核暂停依赖解析，逐个销毁实例和根上下文。
 
@@ -94,7 +96,7 @@ JS
 
 [浏览器内核](../packages/client-kernel/src/kernel.js)单独维护服务、插件上下文和视图插槽。启动时按模块的 `inject` 逐轮加载，允许等待客户端 `apply` 完成。若剩余模块都无法启动，页面会列出缺失的服务。主机侧同样的缺依赖情形可以保持 `pending`。
 
-`ui-shell` 定义页面布局和插槽，视图插件通过 `ctx.slots.register` 或 `ctx.shell.registerPage` 挂载。模块版本变化时，内核沿服务依赖和插槽所有权找出受影响的视图，先导入新模块，再清理和重新挂载。若新模块初始化失败，浏览器会尝试用内存中的旧模块恢复。该恢复仅作用于当前页面。
+`ui-shell` 定义页面布局和插槽，视图插件通过 `ctx.slots.register` 或 `ctx.shell.registerPage` 挂载。同一视图可以挂载到多个容器。容器移除时只执行本次挂载的清理函数，注销视图时清理所有剩余挂载。启动失败时按逆序释放已激活的插件。模块版本变化时，内核沿服务依赖和插槽所有权找出受影响的视图，按启动清单顺序导入新模块，再清理和重新挂载。卸载后的上下文不能再提供服务、添加清理函数或订阅事件，包括 `ctx.storage.onChange`。若新模块初始化失败，浏览器会尝试用内存中的旧模块恢复。该恢复仅作用于当前页面。
 
 主机热更新由[版本控制器](../packages/host/src/hot-plugins.ts)协调，另有预检、运行状态检查和文件提交步骤。详见[插件开发与安装](extensions.md)。
 

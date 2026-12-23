@@ -9,7 +9,7 @@ import { catalog as readCatalog, withRepository } from '../packages/marketplace/
 import { MarketUpdates } from '../packages/marketplace/src/updates.ts'
 import { isNewer } from '../packages/plugin-manager/src/version.ts'
 import { makeTempDir, sleep } from './helpers.ts'
-import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
+import { BASE_ENABLED, hostFor, type TestHost } from './host-helpers.ts'
 
 const base = '/api/marketplace/repositories'
 const updates = '/api/marketplace/updates'
@@ -118,8 +118,7 @@ test('the default market distinguishes a bundled index from a fully local instal
 test('a Git market installs only the selected plugin, publishes the client and persists across restart', async t => {
   const { commit, input, index } = repository('nested/market')
   const revision = commit(index)
-  const first = await startExampleHost({ enabledPlugins: null })
-  t.after(() => first.host.stop())
+  const first = await hostFor(t, { enabledPlugins: null })
   const { url, dataDir } = first
   const initial = (await (await url(base)).json()).repositories
   assert.deepEqual(initial, [{
@@ -160,8 +159,7 @@ test('a Git market installs only the selected plugin, publishes the client and p
   assert.equal((await install(listing.name)).status, 409)
 
   await first.host.stop()
-  const next = await startExampleHost({ enabledPlugins: null, dataDir })
-  t.after(() => next.host.stop())
+  const next = await hostFor(t, { enabledPlugins: null, dataDir })
   assert.deepEqual((await (await next.url(base)).json()).repositories, [...initial, catalog.repository])
   assert.deepEqual(await (await next.url(path + '/plugins')).json(), catalog)
   assert.equal((await next.url(path, { method: 'DELETE' })).status, 200)
@@ -177,8 +175,7 @@ test('a failed startup refresh keeps the last full catalog and thumbnails until 
   t.after(() => { defaultRepository.url = originalUrl })
   const revision = source.commit(source.index)
   const path = base + '/flowx'
-  const first = await startExampleHost({ enabledPlugins })
-  t.after(() => first.host.stop())
+  const first = await hostFor(t, { enabledPlugins })
   const initial = await (await first.url(path + '/plugins')).json()
   assert.equal(initial.revision, revision)
   assert.match(initial.plugins[0].image, /^data:image\/svg\+xml;base64,/)
@@ -186,8 +183,7 @@ test('a failed startup refresh keeps the last full catalog and thumbnails until 
   await first.host.stop()
 
   source.commit('invalid')
-  const next = await startExampleHost({ enabledPlugins, dataDir: first.dataDir })
-  t.after(() => next.host.stop())
+  const next = await hostFor(t, { enabledPlugins, dataDir: first.dataDir })
   const failed = await checked(next.url)
   assert.deepEqual(failed.failed, ['flowx'])
   assert.equal(failed.catalogs[0].revision, revision)
@@ -209,8 +205,7 @@ test('concurrent previews adopt the downloaded index and install the reviewed re
   defaultRepository.url = source.input.url
   t.after(() => { defaultRepository.url = originalUrl })
   const old = source.commit(source.index)
-  const { host, url, dataDir } = await startExampleHost({ enabledPlugins })
-  t.after(() => host.stop())
+  const { url, dataDir } = await hostFor(t, { enabledPlugins })
   const path = base + '/flowx'
   const list = async () => (await url(path + '/plugins')).json()
   const post = (action: string, body: unknown) => url(path + '/' + action, { method: 'POST', body })
@@ -302,8 +297,7 @@ test('a late background check cannot replace a previewed catalog or mark it as f
 
 test('a broken index is not saved, changed revisions, wrong manifests, links and invalid clients are rejected', async t => {
   const { root, commit, input, index, plugin } = repository()
-  const { host, url, dataDir } = await startExampleHost({ enabledPlugins })
-  t.after(() => host.stop())
+  const { url, dataDir } = await hostFor(t, { enabledPlugins })
   commit(index + '{')
   const add = () => url(base, { method: 'POST', body: { url: input.url } })
   assert.equal((await add()).status, 400)
@@ -353,8 +347,7 @@ test('market versions compare numeric components and prereleases, ignoring build
 test('market update requires a reviewed newer installation and handles batch failures independently', async t => {
   const { root, commit, index, input } = repository()
   const original = commit(index)
-  const { host, url, dataDir } = await startExampleHost({ enabledPlugins: null })
-  t.after(() => host.stop())
+  const { url, dataDir } = await hostFor(t, { enabledPlugins: null })
   const post = (path: string, body: unknown) => url(path, { method: 'POST', body })
   const repo = (await (await post(base, input)).json()).repository
   const path = base + '/' + repo.id
@@ -429,8 +422,7 @@ test('startup checks all saved markets in the background, deduplicates names and
   const other = repository()
   const broken = repository()
   for (const source of [builtin, other, broken]) source.commit(source.index)
-  const first = await startExampleHost({ enabledPlugins })
-  t.after(() => first.host.stop())
+  const first = await hostFor(t, { enabledPlugins })
   const add = async (input: typeof other.input) =>
     (await (await first.url(base, { method: 'POST', body: input })).json()).repository.id
   const customId = await add(other.input)
@@ -448,8 +440,7 @@ test('startup checks all saved markets in the background, deduplicates names and
   const revision = builtin.commit(nextListing)
   const otherRevision = other.commit([nextListing, JSON.stringify({ ...second, version: '1.1' })].join('\n'))
   broken.commit('not a valid index')
-  const next = await startExampleHost({ enabledPlugins, dataDir })
-  t.after(() => next.host.stop())
+  const next = await hostFor(t, { enabledPlugins, dataDir })
   const summary = async () => (await next.url(updates)).json()
   const initial = await checked(next.url)
   assert.equal(initial.count, 2)

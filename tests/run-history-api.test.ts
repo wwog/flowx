@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { makeTempDir, writeSteps } from './helpers.ts'
-import { startExampleHost } from './host-helpers.ts'
+import { hostFor } from './host-helpers.ts'
 
 test('run history filters before paging and leaves the full snapshot API intact', async (t) => {
   const workflowDir = makeTempDir('run-history-')
   writeSteps(workflowDir, 'daily', ['human.confirm', { question: '继续？' }])
-  const th = await startExampleHost({ workflowDir })
-  t.after(() => th.host.stop())
+  const th = await hostFor(t, { workflowDir })
   const { definitions, runStore, workflows } = th.host.ctx
   const revision = definitions.get('daily')!.revision
   const { runId } = await workflows.start('daily')
   await workflows.waitForIdle()
+
+  const read = t.mock.method(runStore, 'read')
+  const snapshot = await (await th.url('/api/runs/' + runId)).json()
+  assert.equal(read.mock.callCount(), 1)
+  assert.equal(snapshot.run.wait.waitId, snapshot.events.at(-1).data.waitId)
+  read.mock.restore()
 
   const append = (id: string, trigger?: unknown, definitionId = 'daily') => {
     runStore.append(id, [

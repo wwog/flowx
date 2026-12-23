@@ -1,3 +1,4 @@
+import { el, h } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { installTabReorder } from './client.modules/nav.js'
 
@@ -1031,28 +1032,12 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
 }
 `
 
-function el(tag, className, text) {
-  const element = document.createElement(tag)
-  if (className) element.className = className
-  if (text !== undefined) element.textContent = text
-  return element
-}
-
 function navIcon(path) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  const line = document.createElementNS(svg.namespaceURI, 'path')
-  svg.setAttribute('viewBox', '0 0 24 24')
-  svg.setAttribute('width', '16')
-  svg.setAttribute('height', '16')
-  svg.setAttribute('aria-hidden', 'true')
-  line.setAttribute('d', path)
-  line.setAttribute('fill', 'none')
-  line.setAttribute('stroke', 'currentColor')
-  line.setAttribute('stroke-width', '1.8')
-  line.setAttribute('stroke-linejoin', 'round')
-  line.setAttribute('stroke-linecap', 'round')
-  svg.append(line)
-  return svg
+  return h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': 'true' },
+    h('path', {
+      d: path, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8,
+      'stroke-linejoin': 'round', 'stroke-linecap': 'round',
+    }))
 }
 
 const themes = {
@@ -1233,7 +1218,6 @@ function installNavResizer(nav, compact, ctx, save) {
   }
 }
 
-let activeView = 'main'
 const PAGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 const NO_WINDOW_DRAG = [
@@ -1407,11 +1391,8 @@ export function apply(ctx) {
     let destroyed = false
     const startup = () => ctx.manifest.preferences?.startup || 'main'
     const initialPage = desktop?.page || startup()
-    let pendingStartup = activeView === 'main' && initialPage !== 'main'
-    if (pendingStartup && pages.has(initialPage)) {
-      activeView = initialPage
-      pendingStartup = false
-    }
+    let pendingStartup = !pages.has(initialPage)
+    let activeView = pendingStartup ? 'main' : initialPage
     function registerSettings(id, label, iconPath, view) {
       if (!PAGE_ID_PATTERN.test(id) || sections.has(id)) throw new Error('Invalid settings section ' + id)
       const slot = 'settings:' + id

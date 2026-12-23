@@ -1,11 +1,4 @@
-/**
- * The flowx kernel: a deliberately small, self-written, Cordis-flavoured
- * context container.
- *
- * It knows about Context, services, inject, fibers/effects, events and plugin
- * config.  It knows nothing about workflows, nodes or the HTTP world.
- */
-
+/** Plugin lifetimes, injected services and events shared by the host. */
 export type Disposer = () => void
 
 export interface SafeParseResult {
@@ -31,7 +24,7 @@ export interface FiberError {
   error: unknown
 }
 
-type FiberState = 'pending' | 'applying' | 'active' | 'failed' | 'disposed'
+type FiberState = 'pending' | 'applying' | 'active' | 'stopping' | 'failed' | 'disposed'
 type Listener = (...args: any[]) => void
 
 interface ServiceRecord {
@@ -41,18 +34,6 @@ interface ServiceRecord {
 }
 
 let nextFiberId = 1
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
-  return (
-    (typeof value === 'object' || typeof value === 'function') &&
-    value !== null &&
-    typeof (value as { then?: unknown }).then === 'function'
-  )
-}
 
 function normalizePlugin(plugin: PluginLike): PluginLike {
   if (!plugin || typeof plugin.apply !== 'function') {
@@ -85,14 +66,15 @@ export class Fiber {
   /** A failed cleanup can leave resources alive after disposal. */
   cleanupFailed = false
 
-  private cleanups: Disposer[] = []
+  private readonly cleanups = new Set<Disposer>()
 
   constructor(kernel: Kernel, parent: Fiber | undefined, plugin: PluginLike, config: unknown) {
     this.id = `fiber-${nextFiberId++}`
     this.kernel = kernel
     this.parent = parent
     this.plugin = plugin
-    this.inject = [...(plugin.inject ?? [])]
+    this.inject = plugin.inject ?? []
+    parent?.cleanups.add(this.dispose)
     this.config = config
     this.context = new Context(kernel, this)
   }
@@ -107,60 +89,48 @@ export class Fiber {
     }
   }
 
-  addCleanup(cleanup: Disposer): void {
-    this.assertActive()
-    this.cleanups.push(cleanup)
-  }
-
-  effect<T extends void | Disposer>(setup: () => T): Disposer {
-    this.assertActive()
-    const owner = this.ctx
-    let result: void | Disposer
-    try {
-      result = setup()
-    } catch (error) {
-      this.kernel.reportError(this, error)
-      throw error
-    }
-    const teardown: Disposer =
-      typeof result === 'function' ? (result as Disposer) : () => undefined
-    let done = false
-    const disposer: Disposer = () => {
-      if (done) return
-      done = true
+  effect<T extends void | Disposer>(setup: () => T, owner = this.ctx): Disposer {
+    this.assertActive(owner)
+    const teardown = setup()
+    if (typeof teardown !== 'function') return () => {}
+    // A setup may synchronously dispose its own context.
+    if (this.ctx !== owner || this.state !== 'active' && this.state !== 'applying') {
       teardown()
+      return () => {}
     }
-    // Setup may synchronously cause its own scope to unload.
-    if (this.ctx !== owner || this.state !== 'active' && this.state !== 'applying') disposer()
-    else this.cleanups.push(disposer)
-    return disposer
+    const release = () => {
+      if (this.cleanups.delete(release)) teardown()
+    }
+    this.cleanups.add(release)
+    return release
   }
 
   /** Unload this fiber's effects but keep it registered so it can re-apply. */
   stop(): void {
     if (this.state !== 'active' && this.state !== 'applying') return
-    this.state = 'pending'
+    // Removing a service may synchronously call resolve during teardown.
+    this.state = 'stopping'
     this.runCleanups()
-    // Old callbacks must not acquire resources in the next activation.
+    if (this.state !== 'stopping') return
     this.context = new Context(this.kernel, this)
-    this.kernel.requestResolve()
+    this.state = 'pending'
+    this.kernel.resolve()
   }
 
   /** Permanently remove this fiber. */
-  dispose(): void {
+  readonly dispose = (): void => {
     if (this.state === 'disposed') return
+    this.parent?.cleanups.delete(this.dispose)
     this.state = 'disposed'
     this.kernel.forgetFiber(this)
     this.runCleanups()
-    this.kernel.requestResolve()
+    this.kernel.resolve()
   }
 
   private runCleanups(): void {
-    const cleanups = this.cleanups
-    this.cleanups = []
-    for (let index = cleanups.length - 1; index >= 0; index -= 1) {
+    for (const release of [...this.cleanups].reverse()) {
       try {
-        cleanups[index]!()
+        release()
       } catch (error) {
         this.cleanupFailed = true
         this.kernel.reportError(this, error)
@@ -174,8 +144,9 @@ export class Fiber {
     const previous = this.kernel.currentFiber
     this.kernel.currentFiber = this
     try {
-      const result = this.plugin.apply(this.ctx, this.config)
-      if (isPromiseLike(result)) {
+      const result: unknown = this.plugin.apply(this.ctx, this.config)
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).catch(() => {})
         throw new TypeError('plugin apply() must be synchronous; use ctx.effect for async resources')
       }
       if (this.state === 'applying') this.state = 'active'
@@ -187,7 +158,7 @@ export class Fiber {
     } finally {
       this.kernel.currentFiber = previous
     }
-    this.kernel.requestResolve()
+    this.kernel.resolve()
   }
 }
 
@@ -222,12 +193,7 @@ export class Context {
     // unknown properties from the kernel service table.
     return new Proxy(this, {
       get(target, property, receiver) {
-        if (typeof property === 'symbol') {
-          return Reflect.get(target, property, receiver)
-        }
-        if (property in target) {
-          return Reflect.get(target, property, receiver)
-        }
+        if (typeof property === 'symbol' || property in target) return Reflect.get(target, property, receiver)
         return kernel.getService(property)
       },
     })
@@ -243,15 +209,11 @@ export class Context {
   }
 
   effect<T extends void | Disposer>(setup: () => T): Disposer {
-    this.fiber.assertActive(this)
-    return this.fiber.effect(setup)
+    return this.fiber.effect(setup, this)
   }
 
   on(event: string, listener: Listener): Disposer {
-    this.fiber.assertActive(this)
-    const off = this.kernel.on(event, listener)
-    this.fiber.addCleanup(off)
-    return off
+    return this.effect(() => this.kernel.on(event, listener))
   }
 
   emit(event: string, ...args: unknown[]): void {
@@ -260,7 +222,7 @@ export class Context {
 
   plugin(plugin: PluginLike, config?: unknown): Fiber {
     this.fiber.assertActive(this)
-    return this.kernel.createFiber(this.fiber, plugin, config, this)
+    return this.kernel.createFiber(this, plugin, config)
   }
 
   dispose(): void {
@@ -310,13 +272,18 @@ export class Kernel {
 
   /** Metadata only. Do not expose plugin configuration or live service values. */
   pluginServices() {
-    const services = [...this.services.values()]
-    return [...this.fibers].map(fiber => ({
-      name: fiber.name,
-      state: fiber.state,
-      requires: [...fiber.inject],
-      provides: services.filter(service => service.fiber === fiber).map(service => service.name),
-    }))
+    const byFiber = new Map([...this.fibers].map(fiber => [fiber, {
+      name: fiber.name, state: fiber.state, requires: [...fiber.inject],
+      provides: [] as string[], dependents: [] as string[],
+    }]))
+    for (const { fiber, name } of this.services.values()) byFiber.get(fiber)?.provides.push(name)
+    for (const [fiber, plugin] of byFiber) {
+      const providers = new Set(plugin.requires.map(name => this.services.get(name)?.fiber))
+      for (const owner of providers) {
+        if (owner && owner !== fiber) byFiber.get(owner)?.dependents.push(plugin.name)
+      }
+    }
+    return [...byFiber.values()]
   }
 
   provide<T>(fiber: Fiber, name: string, value: T): void {
@@ -324,36 +291,33 @@ export class Kernel {
       throw new Error(`service "${name}" is already provided`)
     }
     const record: ServiceRecord = { name, value, fiber }
-    fiber.addCleanup(() => {
+    fiber.effect(() => () => {
       if (this.services.get(name) === record) {
         this.services.delete(name)
-        this.requestResolve()
+        this.resolve()
       }
     })
     this.services.set(name, record)
-    this.requestResolve()
+    this.resolve()
   }
 
-  createFiber(parent: Fiber | undefined, plugin: PluginLike, config: unknown, owner = parent?.ctx): Fiber {
+  createFiber(owner: Context, plugin: PluginLike, config: unknown): Fiber {
     const normalized = normalizePlugin(plugin)
     let parsedConfig = config
     if (normalized.Config && typeof normalized.Config.safeParse === 'function') {
       const result = normalized.Config.safeParse(config)
       if (!result.success) {
         throw new Error(
-          `invalid config for plugin "${normalized.name ?? 'anonymous'}": ${errorMessage(result.error)}`,
+          `invalid config for plugin "${normalized.name ?? 'anonymous'}": ${result.error instanceof Error ? result.error.message : String(result.error)}`,
         )
       }
       parsedConfig = result.data
     }
 
-    parent?.assertActive(owner)
-    const fiber = new Fiber(this, parent, normalized, parsedConfig)
+    owner.fiber.assertActive(owner)
+    const fiber = new Fiber(this, owner.fiber, normalized, parsedConfig)
     this.fibers.add(fiber)
-    if (parent) {
-      parent.addCleanup(() => fiber.dispose())
-    }
-    this.requestResolve()
+    this.resolve()
     return fiber
   }
 
@@ -369,10 +333,8 @@ export class Kernel {
     }
     set.add(listener)
     return () => {
-      const current = this.listeners.get(event)
-      if (!current) return
-      current.delete(listener)
-      if (current.size === 0) this.listeners.delete(event)
+      set.delete(listener)
+      if (!set.size && this.listeners.get(event) === set) this.listeners.delete(event)
     }
   }
 
@@ -393,20 +355,11 @@ export class Kernel {
     console.error(`[flowx] plugin "${fiber.name}" (${fiber.id}) failed:`, error)
   }
 
-  requestResolve(): void {
-    if (this.shuttingDown) return
-    if (this.resolving) {
-      this.needsResolve = true
-      return
+  applyingFiber(action: string): Fiber {
+    if (this.currentFiber?.state !== 'applying') {
+      throw new Error(action + ' must be called from a plugin apply()')
     }
-    this.resolve()
-  }
-
-  private dependenciesReady(fiber: Fiber): boolean {
-    for (const name of fiber.inject) {
-      if (!this.services.has(name)) return false
-    }
-    return true
+    return this.currentFiber
   }
 
   /**
@@ -415,6 +368,7 @@ export class Kernel {
    * services.  When the dependency comes back the same fiber re-applies.
    */
   resolve(): void {
+    if (this.shuttingDown) return
     if (this.resolving) {
       this.needsResolve = true
       return
@@ -425,11 +379,9 @@ export class Kernel {
       do {
         this.needsResolve = false
         for (const fiber of [...this.fibers]) {
-          if (fiber.state === 'pending') {
-            if (this.dependenciesReady(fiber)) fiber.start()
-          } else if (fiber.state === 'active') {
-            if (!this.dependenciesReady(fiber)) fiber.stop()
-          }
+          const ready = fiber.inject.every(name => this.services.has(name))
+          if (ready && fiber.state === 'pending') fiber.start()
+          if (!ready && fiber.state === 'active') fiber.stop()
         }
         guard += 1
         if (guard > 1000) {
@@ -443,18 +395,7 @@ export class Kernel {
 
   shutdown(): void {
     this.shuttingDown = true
-    for (const fiber of [...this.fibers]) {
-      try {
-        fiber.dispose()
-      } catch (error) {
-        console.error('[flowx] error while disposing plugin:', error)
-      }
-    }
-    try {
-      this.rootFiber.dispose()
-    } catch (error) {
-      console.error('[flowx] error while disposing root context:', error)
-    }
+    for (const fiber of [...this.fibers, this.rootFiber]) fiber.dispose()
     this.services.clear()
     this.listeners.clear()
     this.shuttingDown = false

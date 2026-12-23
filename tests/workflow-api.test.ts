@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { startExampleHost } from './host-helpers.ts'
+import { hostFor, startExampleHost } from './host-helpers.ts'
 import { makeTempDir, writeConfirmation, writeLoopWorkflow } from './helpers.ts'
 
 test('workflow files round-trip the current title and graph without reusing identity or enabling timers', async (t) => {
@@ -58,8 +58,7 @@ test('workflow files round-trip the current title and graph without reusing iden
   } finally {
     await first.host.stop()
   }
-  const restarted = await startExampleHost({ workflowDir, dataDir: first.dataDir })
-  t.after(() => restarted.host.stop())
+  const restarted = await hostFor(t, { workflowDir, dataDir: first.dataDir })
   assert.equal(restarted.host.ctx.definitions.triggersEnabled(importedId), false)
   const draft = { id: 'draft', title: '未完成', graph: { nodes: [{ id: 'loop1', type: 'flow.loop' }], edges: [] } }
   const result = await restarted.url(upload, { method: 'POST', body: draft })
@@ -130,8 +129,7 @@ test('cloning uses the current title and a new ID, deleting preserves the revisi
   } finally {
     await first.host.stop()
   }
-  const restarted = await startExampleHost({ workflowDir, dataDir: first.dataDir })
-  t.after(() => restarted.host.stop())
+  const restarted = await hostFor(t, { workflowDir, dataDir: first.dataDir })
   const ctx = restarted.host.ctx
   assert.equal(ctx.definitions.list().length, 2)
   assert.equal(ctx.definitions.get('approval'), undefined)
@@ -175,8 +173,7 @@ test('unfinished canvases persist across restarts and cannot start runs until re
     await first.host.stop()
   }
   // Rebuild from the workflow file alone, without browser storage or the old database.
-  const next = await startExampleHost({ workflowDir })
-  t.after(() => next.host.stop())
+  const next = await hostFor(t, { workflowDir })
   const { definitions, workflows } = next.host.ctx
   const view = await (await next.url(path)).json() as { workflow: { graph: unknown } }
   assert.deepEqual(view.workflow.graph, disconnected)
@@ -193,8 +190,7 @@ test('unfinished canvases persist across restarts and cannot start runs until re
 test('revision checks cover the gap between planning and committing a confirmed save', async t => {
   const workflowDir = makeTempDir('revision-guard-')
   writeConfirmation(workflowDir)
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { definitions, workflows } = host.host.ctx
   const id = 'confirmation'
   const current = definitions.get(id)!
@@ -222,8 +218,7 @@ test('revision checks cover the gap between planning and committing a confirmed 
 test('editing nodes requires confirmation and stops only live runs of the edited workflow', async t => {
   const workflowDir = makeTempDir('edit-running-')
   writeConfirmation(workflowDir)
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { definitions, workflows } = host.host.ctx
   const other = await workflows.start('confirmation', { question: 'continue?' })
   const timer = { id: 'timer', type: 'trigger.schedule', config: { timezone: 'UTC', cron: '0 9 * * *' } }

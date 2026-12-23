@@ -3,11 +3,10 @@ import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { makeTempDir } from './helpers.ts'
-import { startExampleHost } from './host-helpers.ts'
+import { hostFor } from './host-helpers.ts'
 
 test('File picker lists one host directory with folders first and never sends file contents', async t => {
-  const host = await startExampleHost({ enabledPlugins: ['flowx-server', 'flowx-file-picker'] })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-file-picker'] })
   const cwd = realpathSync(makeTempDir('picker-'))
   const folder = join(cwd, '项目 A')
   mkdirSync(folder)

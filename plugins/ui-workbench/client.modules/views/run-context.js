@@ -1,8 +1,8 @@
+import { h } from '@flowx/client-modules/ui'
 import { selectedNode } from '../model/graph.js'
 import { historyLoopLabel, historyStepOutcomeText, stepNodeTitle } from '../model/history.js'
 import { normalizeHistorySteps } from '../model/trace.js'
 import { STATUS_LABELS, formatDuration, pretty, shortRev, triggerLabel } from '../shared/format.js'
-import { h } from '../ui/dom.js'
 
 // The editor node inspector shows the selected node's latest run context, so
 // the previous-step context is visible without opening the history canvas.

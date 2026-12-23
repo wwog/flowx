@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { Context } from '@flowx/kernel'
 import type { HttpResult } from '@flowx/server'
-import { HttpError, HttpResult as Result, openSse, type SseStream } from '@flowx/server'
+import { HttpError, HttpResult as Result, eventStream } from '@flowx/server'
 import { clientKernelPath } from '@flowx/client-kernel'
 import { readClientSources, type ClientSources, sharedImports, vendorFiles } from './sources.ts'
 
@@ -47,17 +47,25 @@ export interface ClientModulesService {
   subscribe(listener: () => void): () => void
 }
 
+interface PublishedClient {
+  entry: ClientPluginEntry
+  source?: ClientSources
+}
+
+function moduleRecord({ entry: { name }, source }: PublishedClient): ClientModuleRecord {
+  const rev = source?.rev ?? ''
+  return { name, rev, url: `/flowx/client/${encodeURIComponent(name)}.js${rev ? '?rev=' + rev : ''}` }
+}
+
 export class ClientModules implements ClientModulesService {
   readonly pollIntervalMs: number
-  private readonly entries = new Map<string, ClientPluginEntry>()
-  private readonly sources = new Map<string, ClientSources>()
+  private readonly entries = new Map<string, PublishedClient>()
   private readonly listeners = new Set<() => void>()
   private readonly title: string
 
   constructor(config: ClientModulesConfig = {}) {
-    for (const entry of config.plugins ?? []) this.entries.set(entry.name, { ...entry })
-    for (const [name, entry] of this.entries) {
-      this.sources.set(name, readClientSources(entry.clientPath))
+    for (const entry of config.plugins ?? []) {
+      this.entries.set(entry.name, { entry: { ...entry }, source: readClientSources(entry.clientPath) })
     }
     this.title = config.title ?? 'flowx'
     this.pollIntervalMs =
@@ -67,24 +75,16 @@ export class ClientModules implements ClientModulesService {
   }
 
   list(): ClientModuleRecord[] {
-    return [...this.entries.values()].map((entry) => {
-      const rev = this.sources.get(entry.name)?.rev ?? ''
-      const query = rev.length > 0 ? `?rev=${encodeURIComponent(rev)}` : ''
-      return {
-        name: entry.name,
-        url: `/flowx/client/${encodeURIComponent(entry.name)}.js${query}`,
-        rev,
-      }
-    })
+    return Array.from(this.entries.values(), moduleRecord)
   }
 
   bootManifest(): BootManifest {
     // Resolve the optional opening scene from the same published snapshot as
     // the settings UI. Activation order can change after a hot installation.
     let splash: BootManifest['splash']
-    for (const name of [...this.sources.keys()].sort()) {
-      const source = this.sources.get(name)!
-      if (!source.tree?.files.has('client.modules/splash.js')) continue
+    for (const name of [...this.entries.keys()].sort()) {
+      const source = this.entries.get(name)?.source
+      if (!source?.files.has('client.modules/splash.js')) continue
       splash = { name, url: `/flowx/client/${encodeURIComponent(name)}/${source.rev}/client.modules/splash.js` }
       break
     }
@@ -98,7 +98,8 @@ export class ClientModules implements ClientModulesService {
   }
 
   entry(name: string): ClientPluginEntry | undefined {
-    return this.entries.get(name)
+    const entry = this.entries.get(name)?.entry
+    return entry && { ...entry }
   }
 
   upsert(entry: ClientPluginEntry): ClientModuleRecord {
@@ -110,32 +111,30 @@ export class ClientModules implements ClientModulesService {
         typeof entry.clientPath !== 'string' || !entry.clientPath) {
       throw new Error('client module entries need a name and clientPath')
     }
-    const next = { ...entry }
-    const sources = readClientSources(next.clientPath)
-    if (!sources.rev) throw new Error('Cannot read client module: ' + next.name)
+    const { name, clientPath } = entry
+    const source = readClientSources(clientPath)
+    if (!source) throw new Error('Cannot read client module: ' + name)
     return () => {
-      const previous = this.entries.get(next.name)
-      const changed = previous?.clientPath !== next.clientPath || this.sources.get(next.name)?.rev !== sources.rev
-      this.entries.set(next.name, next)
-      this.sources.set(next.name, sources)
-      if (changed) this.notify()
-      return this.list().find(item => item.name === next.name)!
+      const previous = this.entries.get(name)
+      const next = { entry: { name, clientPath }, source }
+      this.entries.set(name, next)
+      if (previous?.entry.clientPath !== clientPath || previous.source?.rev !== source.rev) this.notify()
+      return moduleRecord(next)
     }
   }
 
   remove(name: string): boolean {
     if (!this.entries.delete(name)) return false
-    this.sources.delete(name)
     this.notify()
     return true
   }
 
   refresh(): boolean {
     let changed = false
-    for (const [name, entry] of this.entries) {
-      const sources = readClientSources(entry.clientPath)
-      if (this.sources.get(name)?.rev !== sources.rev) {
-        this.sources.set(name, sources)
+    for (const client of this.entries.values()) {
+      const source = readClientSources(client.entry.clientPath)
+      if (source?.rev !== client.source?.rev) {
+        client.source = source
         changed = true
       }
     }
@@ -148,15 +147,8 @@ export class ClientModules implements ClientModulesService {
     return () => this.listeners.delete(listener)
   }
 
-  moduleUrl(name: string): string | undefined {
-    const source = this.sources.get(name)
-    if (!source?.tree) return undefined
-    return `/flowx/client/${encodeURIComponent(name)}/${source.rev}/${encodeURIComponent(source.tree.entry)}`
-  }
-
-  moduleSource(name: string, rev: string, file: string): string | undefined {
-    const source = this.sources.get(name)
-    return source?.rev === rev ? source.tree?.files.get(file) : undefined
+  source(name: string) {
+    return this.entries.get(name)?.source
   }
 
   private notify(): void {
@@ -239,7 +231,7 @@ function escapeHtml(value: string): string {
     .replaceAll("'", '&#39;')
 }
 
-function asset(name: string, source: string): HttpResult {
+function asset(source: string): HttpResult {
   return Result.text(source, {
     headers: {
       'content-type': 'text/javascript; charset=utf-8',
@@ -253,39 +245,6 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   const config = (rawConfig ?? {}) as ClientModulesConfig
   const modules = new ClientModules(config)
   ctx.provide('clientModules', modules as ClientModulesService)
-  const streams = new Set<SseStream>()
-  ctx.on('flowx/client-invalidate', (key: string) => {
-    for (const stream of streams) stream.send('invalidate', { key })
-  })
-
-  ctx.effect(() => {
-    const unsubscribe = modules.subscribe(() => {
-      const snapshot = { plugins: modules.list() }
-      for (const stream of [...streams]) stream.send('modules', snapshot)
-    })
-    return () => {
-      unsubscribe()
-      for (const stream of [...streams]) stream.close()
-      streams.clear()
-    }
-  })
-
-  ctx.effect(() => {
-    const timer = setInterval(() => modules.refresh(), modules.pollIntervalMs)
-    timer.unref?.()
-    return () => clearInterval(timer)
-  })
-
-  ctx.effect(() => {
-    const heartbeat = setInterval(() => {
-      for (const stream of [...streams]) {
-        if (!stream.closed) stream.comment('ping')
-      }
-    }, 15_000)
-    heartbeat.unref?.()
-    return () => clearInterval(heartbeat)
-  })
-
   // Client data belongs to this service, never to the plugin's private host namespace.
   const preferences = () => {
     const theme = ctx.storage.get('ui-shell:theme')
@@ -299,19 +258,26 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       startup: typeof startup === 'string' ? startup : undefined,
     }
   }
+  const send = eventStream(ctx, '/flowx/client-events', () => ({ plugins: modules.list(), preferences: preferences() }))
+  ctx.on('flowx/client-invalidate', key => send('invalidate', { key }))
+  ctx.effect(() => modules.subscribe(() => send('modules', { plugins: modules.list() })))
+  ctx.effect(() => {
+    const timer = setInterval(() => modules.refresh(), modules.pollIntervalMs).unref()
+    return () => clearInterval(timer)
+  })
+
   for (const method of ['GET', 'PUT', 'DELETE']) {
     ctx.server.route(method, '/flowx/storage/:plugin', request => {
       const plugin = request.params.plugin
       if (!plugin || !modules.entry(plugin)) throw new HttpError(404, 'NOT_FOUND', 'Unknown client plugin')
       const prefix = encodeURIComponent(plugin) + ':'
       const key = request.query.get('key')
-      const headers = { 'cache-control': 'no-store' }
       if (method === 'GET' && key === null) {
         const entries = ctx.storage.entries(prefix).map(([k, value]) => [k.slice(prefix.length), value])
-        return Result.json({ entries }, { headers })
+        return { entries }
       }
       if (!key || key.includes('\0')) throw new HttpError(400, 'INVALID_KEY', 'Expected a non-empty storage key')
-      if (method === 'GET') return Result.json({ value: ctx.storage.get(prefix + key) }, { headers })
+      if (method === 'GET') return { value: ctx.storage.get(prefix + key) }
       if (method === 'PUT') {
         const body = request.body
         if (!body || typeof body !== 'object' || !('value' in body)) {
@@ -321,9 +287,8 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       } else {
         ctx.storage.delete(prefix + key)
       }
-      const change = { plugin, key, preferences: plugin === 'ui-shell' ? preferences() : undefined }
-      for (const stream of streams) stream.send('storage', change)
-      return Result.json({ ok: true }, { headers })
+      send('storage', { plugin, key, preferences: plugin === 'ui-shell' ? preferences() : undefined })
+      return { ok: true }
     })
   }
 
@@ -339,83 +304,38 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   })
 
   ctx.server.route('GET', '/flowx/client-kernel.js', () => {
-    return asset('client-kernel', readFileSync(clientKernelPath, 'utf8'))
-  })
-
-  ctx.server.route('GET', '/flowx/client-events', (request) => {
-    const stream = openSse(request)
-    streams.add(stream)
-    stream.send('hello', { plugins: modules.list(), preferences: preferences() })
-    stream.onClose(() => {
-      streams.delete(stream)
-    })
-    return undefined
+    return asset(readFileSync(clientKernelPath, 'utf8'))
   })
 
   ctx.server.route('GET', '/flowx/vendor/:file', (request) => {
     const file = request.params.file ?? ''
     const path = vendorFiles.get(file)
-    if (!path) {
-      return Result.json(
-        { error: { code: 'NOT_FOUND', message: `unknown vendor module "${file}"` } },
-        { status: 404 },
-      )
-    }
+    if (!path) throw new HttpError(404, 'NOT_FOUND', `unknown vendor module "${file}"`)
     try {
-      return asset('vendor', readFileSync(path, 'utf8'))
+      return asset(readFileSync(path, 'utf8'))
     } catch (error) {
-      return Result.json(
-        {
-          error: {
-            code: 'VENDOR_BUNDLE_UNAVAILABLE',
-            message: error instanceof Error ? error.message : String(error),
-          },
-        },
-        { status: 500 },
-      )
+      throw new HttpError(500, 'VENDOR_BUNDLE_UNAVAILABLE', error instanceof Error ? error.message : String(error))
     }
   })
 
   ctx.server.route('GET', '/flowx/client/:name/:rev/*', (request) => {
     const { name, rev, '*': file } = request.params
-    const source = modules.moduleSource(name ?? '', rev ?? '', file ?? '')
-    if (source === undefined) {
-      return Result.json(
-        { error: { code: 'NOT_FOUND', message: 'unknown client module' } },
-        { status: 404 },
-      )
-    }
-    return asset(name ?? '', source)
+    const snapshot = modules.source(name ?? '')
+    const source = snapshot?.multi && snapshot.rev === rev ? snapshot.files.get(file ?? '') : undefined
+    if (source === undefined) throw new HttpError(404, 'NOT_FOUND', 'unknown client module')
+    return asset(source)
   })
 
   ctx.server.route('GET', '/flowx/client/:file', (request) => {
     const file = request.params.file ?? ''
     const name = file.endsWith('.js') ? file.slice(0, -3) : file
-    const entry = modules.entry(name)
-    if (!entry) {
-      return Result.json(
-        { error: { code: 'NOT_FOUND', message: `unknown client plugin "${file}"` } },
-        { status: 404 },
-      )
-    }
-    // Keep direct entry links usable with relative imports.
-    const location = modules.moduleUrl(name)
-    if (location) {
-      return Result.text('', { status: 307, headers: { location, 'cache-control': 'no-store' } })
-    }
-    try {
-      return asset(entry.name, readFileSync(entry.clientPath, 'utf8'))
-    } catch (error) {
-      return Result.json(
-        {
-          error: {
-            code: 'CLIENT_BUNDLE_UNAVAILABLE',
-            message: error instanceof Error ? error.message : String(error),
-          },
-        },
-        { status: 500 },
-      )
-    }
+    if (!modules.entry(name)) throw new HttpError(404, 'NOT_FOUND', `unknown client plugin "${file}"`)
+    const snapshot = modules.source(name)
+    if (!snapshot) throw new HttpError(500, 'CLIENT_BUNDLE_UNAVAILABLE', 'Cannot read client module: ' + name)
+    if (!snapshot.multi) return asset(snapshot.files.get(snapshot.entry)!)
+    // Relative imports must resolve within the same revision.
+    const location = `/flowx/client/${encodeURIComponent(name)}/${snapshot.rev}/${encodeURIComponent(snapshot.entry)}`
+    return Result.text('', { status: 307, headers: { location, 'cache-control': 'no-store' } })
   })
 }
 

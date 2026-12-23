@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
-import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
+import { BASE_ENABLED, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 
 const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
@@ -95,8 +95,7 @@ test('TAPD discovers projects without a project ID and syncs independently scope
 })
 
 test('Jira incremental refresh stops after crossing the watermark and full sync reconciles deletions', async t => {
-  const h = await startExampleHost({ enabledPlugins, plugins: { 'flowx-app-jira': { allowToken: true } } })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins, plugins: { 'flowx-app-jira': { allowToken: true } } })
   const site = 'https://team.atlassian.net'
   const selection = { site, project: 'APP' }
   const network = globalThis.fetch
@@ -168,8 +167,7 @@ test('TAPD workflow nodes wait for sync, query locally, keep kind identity and s
     ['tapd.issues', { project: '{{step3.project}}', type: '需求' }],
     ['tapd.get', { project: '{{step4.project}}', kind: '{{step4.items.0.kind}}', issue: '{{step4.items.0.id}}' }])
   writeSteps(workflowDir, 'local', ['tapd.issues', { project: '42', limit: 1 }])
-  const h = await startExampleHost({ workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-node-tapd', 'flowx-app-tapd'] })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-node-tapd', 'flowx-app-tapd'] })
   const network = globalThis.fetch
   let calls = 0
   let offline = false

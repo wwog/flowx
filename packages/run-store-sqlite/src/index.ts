@@ -1,3 +1,4 @@
+import { statusFromTail, triggerSummary } from '@flowx/runtime'
 import type { Context } from '@flowx/kernel'
 import type { JournalEvent, NewJournalEvent, RecentRun, RunStore, RunSummary } from '@flowx/runtime'
 import {
@@ -6,14 +7,6 @@ import {
   withTransaction,
   type FlowxDatabase,
 } from '@flowx/sqlite'
-
-// For valid append-only journals the tail distinguishes all paused and
-// terminal states. A resolved wait or a confirmed result is running again.
-const statuses: Record<string, RecentRun['status']> = {
-  'run/completed': 'completed', 'run/failed': 'failed', 'run/cancelled': 'cancelled',
-  'run/interrupted': 'interrupted', 'step/waiting': 'waiting',
-  'run/retry-scheduled': 'retry_wait',
-}
 
 export class SqliteRunStore implements RunStore {
   private readonly db: FlowxDatabase
@@ -81,12 +74,10 @@ export class SqliteRunStore implements RunStore {
     `).all(...(definitionId === undefined ? [] : [definitionId]))
     return rows.map(row => {
       const source = row.source && JSON.parse(String(row.source))
-      const trigger = source ? Object.fromEntries(['type', 'plugin', 'triggerId', 'parentRunId', 'hook']
-        .filter(key => typeof source[key] === 'string').map(key => [key, source[key]])) : undefined
       return {
         runId: String(row.run_id), definitionId: String(row.workflow), revision: String(row.revision),
-        status: statuses[String(row.type)] ?? 'running', callCount: Number(row.calls ?? 0),
-        createdAt: String(row.created), updatedAt: String(row.updated), trigger,
+        status: statusFromTail(String(row.type)), callCount: Number(row.calls ?? 0),
+        createdAt: String(row.created), updatedAt: String(row.updated), trigger: triggerSummary(source),
         ...(row.target ? { target: JSON.parse(String(row.target)) } : {}),
       }
     })
@@ -109,7 +100,7 @@ export class SqliteRunStore implements RunStore {
       return {
         runId: String(row.run_id),
         definitionId: row.workflow === null ? null : String(row.workflow),
-        status: statuses[String(last.type)] ?? 'running',
+        status: statusFromTail(String(last.type)),
         createdAt: String(row.ts), updatedAt: String(last.ts),
       }
     })

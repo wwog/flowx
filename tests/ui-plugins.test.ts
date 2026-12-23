@@ -1,71 +1,16 @@
 /// <reference lib="dom" />
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { JSDOM } from 'jsdom'
-import { makeTempDir, sleep } from './helpers.ts'
+import { mockEventSource, moduleUrl, setupClient } from './dom.ts'
+import { sleep, waitFor } from './helpers.ts'
 
-// The browser kernel and client plugins are plain JS modules without d.ts.
-// @ts-expect-error -- JS module without declarations
-import { boot } from '../packages/client-kernel/src/kernel.js'
-
-const DOM_GLOBALS = [
-  'window',
-  'document',
-  'Node',
-  'Element',
-  'HTMLElement',
-  'HTMLDetailsElement',
-] as const
-
-function installDom(html: string): () => void {
-  const dom = new JSDOM(html, { url: 'http://localhost/' })
-  const saved = new Map<string, PropertyDescriptor | undefined>()
-  for (const name of DOM_GLOBALS) {
-    saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
-    Object.defineProperty(globalThis, name, {
-      value: name === 'window' ? dom.window : (dom.window as any)[name],
-      configurable: true,
-      writable: true,
-    })
-  }
-  return () => {
-    for (const name of DOM_GLOBALS) {
-      const descriptor = saved.get(name)
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
-      else delete (globalThis as any)[name]
-    }
-    dom.window.close()
-  }
-}
-
-async function waitFor<T>(
-  probe: () => T | undefined | false | null,
-  label: string,
-  timeoutMs = 4000,
-): Promise<T> {
-  const started = Date.now()
-  for (;;) {
-    const value = probe()
-    if (value) return value
-    if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${label}`)
-    await sleep(10)
-  }
-}
-
-function jsonResponse(body: unknown) {
-  return { ok: true, status: 200, text: async () => JSON.stringify(body) }
-}
+const marketPlugins = ['flowx-marketplace', 'ui-plugins', 'ui-shell']
+const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
 
 test('navigation moves one highlight, skips stale page updates and respects reduced motion', async t => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
-  const kernel = await boot({
-    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
-  })
-  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restoreDom() })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const start = setupClient(t)
+  await start(['ui-shell'])
   const main = find('[data-nav="main"]')
   const plugins = find('[data-nav="plugins"]')
   main.click()
@@ -117,12 +62,8 @@ test('navigation moves one highlight, skips stale page updates and respects redu
 })
 
 test('web navigation suppresses selection while editors and page content remain selectable', async t => {
-  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
-  const kernel = await boot({
-    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
-  })
-  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restore() })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const start = setupClient(t)
+  await start(['ui-shell'])
   find('.fx-page-sidebar').innerHTML = '<input type="search"><div contenteditable>项目</div>'
   find('.fx-shell-main').innerHTML = `
     <header class="fx-topbar"><input><div data-run-slot>日志</div></header>
@@ -145,16 +86,13 @@ test('web navigation suppresses selection while editors and page content remain 
 })
 
 test('desktop drags on full title bars and unhandled presses in the first 50px', async t => {
-  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
+  const start = setupClient(t)
   const calls: string[] = []
   Object.assign(window, { __FLOWX_DESKTOP__: {
     async startDragging() { calls.push('drag') },
     async toggleMaximize() { calls.push('maximize') },
   } })
-  const kernel = await boot({
-    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
-  })
-  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restore() })
+  await start(['ui-shell'])
   const main = document.querySelector<HTMLElement>('.fx-shell-main')!
   const press = (node: Element, y: number, options: MouseEventInit = {}) =>
     node.dispatchEvent(new window.MouseEvent('mousedown', {
@@ -193,7 +131,7 @@ test('desktop drags on full title bars and unhandled presses in the first 50px',
 })
 
 test('desktop navigation fits 5½ tabs by default and keeps at least five when resized', async t => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const start = setupClient(t)
   const compact = Object.assign(new window.EventTarget(), { matches: false })
   Object.assign(window, { matchMedia: () => compact, innerWidth: 1200 })
   const writes: Array<[string, number?]> = []
@@ -202,10 +140,7 @@ test('desktop navigation fits 5½ tabs by default and keeps at least five when r
     writes.push([init.method!, init.body ? JSON.parse(String(init.body)).value : undefined])
     return Response.json({ ok: true })
   })
-  const kernel = await boot({
-    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
-  })
-  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restoreDom() })
+  const kernel = await start(['ui-shell'])
   const nav = document.querySelector<HTMLElement>('.fx-shell-nav')!
   const handle = nav.querySelector<HTMLElement>('[role="separator"]')!
   const width = () => parseFloat(nav.style.getPropertyValue('--fx-nav-width'))
@@ -260,7 +195,7 @@ test('desktop navigation fits 5½ tabs by default and keeps at least five when r
 })
 
 test('tab drags preview, cancel or save once without switching pages, and sync across windows', async t => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const start = setupClient(t)
   const compact = Object.assign(new window.EventTarget(), { matches: false })
   Object.assign(window, { matchMedia: () => compact })
   const writes: string[][] = []
@@ -270,10 +205,7 @@ test('tab drags preview, cancel or save once without switching pages, and sync a
     writes.push(JSON.parse(String(init.body)).value)
     return Response.json({ ok: true })
   })
-  const kernel = await boot({
-    plugins: [{ name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }],
-  })
-  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restoreDom() })
+  const kernel = await start(['ui-shell'])
   const list = document.querySelector<HTMLElement>('.fx-nav-list')!
   const order = () => Array.from(list.children, item => item.getAttribute('data-nav'))
   const plugins = list.querySelector<HTMLElement>('[data-nav="plugins"]')!
@@ -344,15 +276,11 @@ test('tab drags preview, cancel or save once without switching pages, and sync a
 })
 
 test('compact sidebar previews on hover and stays open after a click', async t => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const start = setupClient(t)
   const compact = Object.assign(new window.EventTarget(), { matches: true })
   Object.assign(window, { matchMedia: () => compact })
-  const kernel = await boot({
-    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
-  })
-  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restoreDom() })
+  await start(['ui-shell'])
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const toggle = find('.fx-nav-toggle')
   toggle.style.display = 'flex' // jsdom doesn't apply the compact media query when checking focusability.
   const main = find('.fx-shell-main')
@@ -408,13 +336,9 @@ test('compact sidebar previews on hover and stays open after a click', async t =
 })
 
 test('navigation restores its saved width without overwriting it in a narrower window', async t => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const start = setupClient(t)
   Object.assign(window, { innerWidth: 900 })
-  const kernel = await boot({
-    preferences: { navWidth: 520 },
-    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
-  })
-  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restoreDom() })
+  const kernel = await start(['ui-shell'], { navWidth: 520 })
   const nav = document.querySelector<HTMLElement>('.fx-shell-nav')!
   assert.equal(nav.style.getPropertyValue('--fx-nav-width'), '450px')
   assert.equal(kernel.manifest.preferences.navWidth, 520)
@@ -424,15 +348,11 @@ test('navigation restores its saved width without overwriting it in a narrower w
 })
 
 test('theme waves originate at the icon, honor reduced motion, and cannot undo newer choices', async t => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const start = setupClient(t)
   const root = document.documentElement
   t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
-  const kernel = await boot({
-    preferences: { theme: 'dark' },
-    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
-  })
+  const kernel = await start(['ui-shell'], { theme: 'dark' })
   const shell = kernel.plugins.get('ui-shell').context
-  t.after(() => { shell.dispose(); restoreDom() })
   const button = document.querySelector<HTMLButtonElement>('button.fx-theme-picker')!
   assert.equal(button.value, 'dark')
   t.mock.method(button, 'getBoundingClientRect', () => new window.DOMRect(60, 10, 30, 30))
@@ -505,8 +425,7 @@ test('theme waves originate at the icon, honor reduced motion, and cannot undo n
 })
 
 test('ui shell adds a left navigation bar and the plugins page lists and installs plugins', async (t) => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
-  const originalFetch = globalThis.fetch
+  const start = setupClient(t)
   let installed = false
   const systemPlugin = {
     name: 'flowx-api',
@@ -535,31 +454,30 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
     hotReloadable: false,
   }
   const requests: string[] = []
-  globalThis.fetch = (async (input: any, init?: any) => {
-    const url = String(input)
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: any) => {
     requests.push(`${init?.method || 'GET'} ${url}`)
     if (url === '/flowx/storage/ui-shell?key=theme') return Response.json({ ok: true })
-    if (url === '/api/nodes') return jsonResponse({
+    if (url === '/api/nodes') return Response.json({
       nodes: [{ name: 'bash', plugin: 'flowx-node-bash' }],
       triggers: [{ type: 'trigger.manual', title: '手动触发', plugin: 'flowx-api' }],
     })
-    if (url === '/api/workflows') return jsonResponse({ workflows: [
+    if (url === '/api/workflows') return Response.json({ workflows: [
       { id: 'used', title: '每日播报', graph: { nodes: [{ type: 'trigger.manual' }, { type: 'bash' }] } },
       { id: 'unused', title: '延迟测试', graph: { nodes: [{ type: 'bash' }] } },
     ] })
     if (url === '/api/plugins' && (!init?.method || init.method === 'GET')) {
-      return jsonResponse({
+      return Response.json({
         plugins: installed ? [systemPlugin, installedPlugin] : [systemPlugin],
         installedDir: '/tmp/flowx-data/plugins',
       })
     }
-    if (url === '/api/plugins/preview/local') return jsonResponse({
+    if (url === '/api/plugins/preview/local') return Response.json({
       plugin: installedPlugin, registrations: { services: ['demoService'] }, fingerprint: 'local-digest',
     })
     if (url === '/api/plugins/install/local' && init?.method === 'POST') {
       assert.equal(JSON.parse(init.body).fingerprint, 'local-digest')
       installed = true
-      return jsonResponse({
+      return Response.json({
         ok: true,
         plugin: installedPlugin,
         installedDir: '/tmp/flowx-data/plugins',
@@ -568,55 +486,33 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
     }
     if (url === '/api/plugins/reload' && init?.method === 'POST') {
       assert.deepEqual(JSON.parse(init.body), { name: installedPlugin.name })
-      return jsonResponse({ ok: true, restartRequired: false })
+      return Response.json({ ok: true, restartRequired: false })
     }
     if (url === '/api/plugins/enabled' && init?.method === 'POST') {
       installedPlugin.enabled = JSON.parse(init.body).enabled
-      return jsonResponse({ ok: true, restartRequired: installedPlugin.enabled })
+      return Response.json({ ok: true, restartRequired: installedPlugin.enabled })
     }
     if (url === '/api/plugins/remove' && init?.method === 'POST') {
       installed = false
-      return jsonResponse({ ok: true, restartRequired: false })
+      return Response.json({ ok: true, restartRequired: false })
     }
     throw new Error(`unexpected request ${url}`)
-  }) as typeof fetch
-  ;(globalThis.window as any).fetch = globalThis.fetch
-  t.after(() => {
-    globalThis.fetch = originalFetch
-    const kernel = (window as any).__FLOWX_CLIENT__
-    for (const record of kernel?.plugins?.values?.() ?? []) record.context.dispose()
-    restoreDom()
   })
-
-  const dir = makeTempDir('ui-plugins-')
-  const stubPath = join(dir, 'main-stub.mjs')
-  writeFileSync(
-    stubPath,
-    `export const inject = ['slots']
-let view
-export function apply(ctx) {
-  ctx.slots.register('main', ({ navigation }) => {
-    navigation.textContent = 'workflows'
-    view = view || document.createElement('div')
-    view.id = 'stub-main'
-    view.textContent = 'WORKBENCH'
-    return view
-  })
-}
-`,
-  )
 
   const compact = Object.assign(new window.EventTarget(), { matches: false })
   Object.assign(window, { matchMedia: () => compact })
-  const kernel = await boot({
-    title: 'plugins test',
-    kernel: '/flowx/client-kernel.js',
-    plugins: [
-      { name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href },
-      { name: 'main-stub', url: pathToFileURL(stubPath).href },
-      { name: 'ui-plugins', url: pathToFileURL(join(process.cwd(), 'plugins/ui-plugins/client.js')).href },
-    ],
-  })
+  const mainPlugin = { name: 'main-stub', url: moduleUrl(`
+    export const inject = ['shell']
+    export function apply(ctx) {
+      const view = document.createElement('div')
+      view.id = 'stub-main'
+      ctx.slots.register('main', ({ navigation }) => {
+        navigation.textContent = 'workflows'
+        return view
+      })
+    }
+  `) }
+  const kernel = await start(['ui-shell', mainPlugin, 'ui-plugins'])
 
   const brand = document.querySelector('.fx-nav-brand')!
   assert.equal(brand.textContent, 'Flowx')
@@ -673,7 +569,6 @@ export function apply(ctx) {
   assert.equal(tree.isConnected, true)
 
   ;(document.querySelector('[data-nav="plugins"]') as HTMLElement).click()
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   await waitFor(() => find('.fx-plugin-row'), 'plugins sidebar')
   const page = find('.fx-plugins-page')
   assert.ok(!tree.isConnected)
@@ -758,74 +653,25 @@ export function apply(ctx) {
 })
 
 test('plugins page marks client-only plugins as hot reloadable and reports a hot install', async (t) => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
-  const originalFetch = globalThis.fetch
-  let active = false
-  const externalPlugin = {
-    name: 'external-demo',
-    version: '0.1.0',
-    description: 'configured external plugin',
-    source: 'external',
-    dir: '/external/external-demo',
-    active: true,
-    enabled: true,
-    hasHostEntry: false,
-    hasClient: true,
-    hotReloadable: true,
+  const start = setupClient(t)
+  const plugin = {
+    name: 'demo-hot', version: '0.1.0', source: 'installed', dir: '/tmp/flowx-data/plugins/demo-hot',
+    active: false, enabled: true, hasHostEntry: false, hasClient: true, hotReloadable: true,
   }
-  const plugin = () => ({
-    name: 'demo-hot',
-    version: '0.1.0',
-    description: 'client-only view plugin',
-    source: 'installed',
-    dir: '/tmp/flowx-data/plugins/demo-hot',
-    active,
-    enabled: true,
-    hasHostEntry: false,
-    hasClient: true,
-    hotReloadable: true,
-  })
-  globalThis.fetch = (async (input: any, init?: any) => {
-    const url = String(input)
-    if (url === '/api/plugins' && (!init?.method || init.method === 'GET')) {
-      return jsonResponse({
-        plugins: [externalPlugin, plugin()],
-        installedDir: '/tmp/flowx-data/plugins',
-      })
-    }
-    if (url === '/api/plugins/preview/local') return jsonResponse({
-      plugin: plugin(), currentVersion: '0.1.0', registrations: {}, fingerprint: 'hot-digest',
+  const external = { ...plugin, name: 'external-demo', source: 'external', dir: '/external/demo', active: true }
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/plugins') return Response.json({ plugins: [external, plugin] })
+    if (url === '/api/plugins/preview/local') return Response.json({
+      plugin, currentVersion: plugin.version, registrations: {}, fingerprint: 'hot-digest',
     })
     if (url === '/api/plugins/install/local' && init?.method === 'POST') {
-      active = true
-      return jsonResponse({
-        ok: true,
-        plugin: plugin(),
-        installedDir: '/tmp/flowx-data/plugins',
-        restartRequired: false,
-        hotReloaded: true,
-      })
+      plugin.active = true
+      return Response.json({ ok: true, plugin, restartRequired: false, hotReloaded: true })
     }
     throw new Error(`unexpected request ${url}`)
-  }) as typeof fetch
-  ;(globalThis.window as any).fetch = globalThis.fetch
-  t.after(() => {
-    globalThis.fetch = originalFetch
-    const kernel = (window as any).__FLOWX_CLIENT__
-    for (const record of kernel?.plugins?.values?.() ?? []) record.context.dispose()
-    restoreDom()
   })
-
-  await boot({
-    title: 'hot plugin ui test',
-    kernel: '/flowx/client-kernel.js',
-    plugins: [
-      { name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href },
-      { name: 'ui-plugins', url: pathToFileURL(join(process.cwd(), 'plugins/ui-plugins/client.js')).href },
-    ],
-  })
-  ;(document.querySelector('[data-nav="plugins"]') as HTMLElement).click()
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  await start(['ui-shell', 'ui-plugins'])
+  find('[data-nav="plugins"]').click()
   await waitFor(() => find('.fx-plugin-row[data-plugin-name="demo-hot"]'), 'plugins sidebar')
   assert.equal(document.querySelectorAll('[data-plugin-group="external"] .fx-plugin-row').length, 2)
   assert.equal(document.querySelectorAll('[data-plugin-group="system"] .fx-plugin-row').length, 0)
@@ -865,11 +711,7 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
 })
 
 test('the marketplace switches Git sources, filters listings and opens installed plugin details', async t => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
-  t.after(() => {
-    for (const record of (window as any).__FLOWX_CLIENT__?.plugins.values() ?? []) record.context.dispose()
-    restoreDom()
-  })
+  const start = setupClient(t)
   const base = '/api/marketplace/repositories'
   const builtin = { id: 'flowx', url: 'https://example.org/default.git' }
   const custom = { id: 'custom', url: 'https://example.org/market.git', ref: 'main', dir: 'extras' }
@@ -891,27 +733,27 @@ test('the marketplace switches Git sources, filters listings and opens installed
         ],
       })
     }
-    if (url === '/api/plugins') return jsonResponse({ plugins: installed ? [plugin] : [] })
-    if (url === '/api/nodes') return jsonResponse({ nodes: [] })
+    if (url === '/api/plugins') return Response.json({ plugins: installed ? [plugin] : [] })
+    if (url === '/api/nodes') return Response.json({ nodes: [] })
     calls++
-    if (url === base + '/flowx/plugins') return jsonResponse({
+    if (url === base + '/flowx/plugins') return Response.json({
       repository: builtin, plugins: [{ name: 'builtin-example', title: '<b>本地示例</b>' }], revision: 'local-123', source: 'local',
     })
     if (url === base && init.method === 'POST') {
       const { id, ...fields } = custom
       assert.deepEqual(JSON.parse(String(init.body)), fields)
       added = true
-      return jsonResponse(remote)
+      return Response.json(remote)
     }
-    if (url === base + '/custom/plugins') return jsonResponse(remote)
+    if (url === base + '/custom/plugins') return Response.json(remote)
     if (url === base + '/custom/refresh' && init.method === 'POST') {
       remote.revision = 'abcd5678'
-      return jsonResponse({ ok: true })
+      return Response.json({ ok: true })
     }
     if (url === base + '/custom/preview') {
       const data = JSON.parse(String(init.body))
       assert.equal(data.revision, remote.revision)
-      return jsonResponse({ revision: remote.revision, source: remote.source, results: data.items.map(({ name, updateFrom }: any) => ({
+      return Response.json({ revision: remote.revision, source: remote.source, results: data.items.map(({ name, updateFrom }: any) => ({
         plugin: { ...plugin, name, version: updateFrom ? '3' : '2' }, currentVersion: updateFrom,
         registrations: { pages: ['demo-page'], nodes: ['demo.query'] }, fingerprint: 'digest-' + name,
       })) })
@@ -921,7 +763,7 @@ test('the marketplace switches Git sources, filters listings and opens installed
       updates++
       plugin.version = '3'
       assert.deepEqual(data.items, [item.name, 'extra'].map(name => ({ name, updateFrom: '2', fingerprint: 'digest-' + name })))
-      return jsonResponse({ results: [
+      return Response.json({ results: [
         { ok: true, plugin: { ...plugin, version: '3' }, restartRequired: false },
         { name: 'extra', error: { message: '插件忙' } },
       ] })
@@ -930,21 +772,15 @@ test('the marketplace switches Git sources, filters listings and opens installed
       assert.equal(init.method, 'POST')
       assert.deepEqual(JSON.parse(String(init.body)), { name: item.name, revision: remote.revision, fingerprint: 'digest-' + item.name })
       installed = true
-      return jsonResponse({ plugin, hotReloaded: true, restartRequired: false })
+      return Response.json({ plugin, hotReloaded: true, restartRequired: false })
     }
     if (url === base + '/custom' && init.method === 'DELETE') {
       added = false
-      return jsonResponse({ ok: true })
+      return Response.json({ ok: true })
     }
     throw new Error('Unexpected request ' + url)
   })
-  await boot({
-    title: 'market test', kernel: '', events: '',
-    plugins: ['flowx-marketplace', 'ui-plugins', 'ui-shell'].map(name => ({
-      name, url: pathToFileURL(join(process.cwd(), 'plugins', name, 'client.js')).href,
-    })),
-  })
-  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
+  await start(marketPlugins)
   const market = () => button('[data-action="show-marketplace"]')
   const input = (label: string) => document.querySelector<HTMLInputElement>('[aria-label="' + label + '"]')!
   const result = () => button('.fx-market-item button')
@@ -1029,11 +865,7 @@ test('the marketplace switches Git sources, filters listings and opens installed
 })
 
 test('market downloads have independent spinners, stacked approvals and inline errors across live catalog changes', async t => {
-  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
-  t.after(() => {
-    for (const record of (window as any).__FLOWX_CLIENT__?.plugins.values() ?? []) record.context.dispose()
-    restore()
-  })
+  const start = setupClient(t)
   const repository = { id: 'flowx', url: 'https://example.org/market.git', ref: 'main' }
   const base = '/api/marketplace/repositories/flowx'
   const plugins = ['alpha', 'beta', 'broken'].map(name => ({
@@ -1046,42 +878,36 @@ test('market downloads have independent spinners, stacked approvals and inline e
   let revision = 'original'
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/plugins') {
-      const result = jsonResponse({ plugins: plugins.filter(item => installed.includes(item.name)) })
+      const result = Response.json({ plugins: plugins.filter(item => installed.includes(item.name)) })
       if (installed.length === 1) await firstList.promise
       return result
     }
     if (url === '/api/marketplace/updates') return Response.json({
       count: 0, repositories: {}, catalogs: [{ repository, revision, updateFrom: {} }],
     })
-    if (url === base + '/plugins') return jsonResponse({ repository, revision, source: 'git', plugins })
+    if (url === base + '/plugins') return Response.json({ repository, revision, source: 'git', plugins })
     const data = JSON.parse(String(init.body))
     if (url === base + '/preview') {
       const name = data.items[0].name
       previews.push(name)
       assert.equal(data.revision, 'original')
-      if (name === 'broken') return jsonResponse({
+      if (name === 'broken') return Response.json({
         revision, source: 'git', results: [{ name, error: { message: '无法下载插件目录' } }],
       })
       await download.promise
       revision = 'reviewed'
-      return jsonResponse({ revision, source: 'git', results: [{
+      return Response.json({ revision, source: 'git', results: [{
         plugin: plugins.find(item => item.name === name), registrations: {}, fingerprint: 'digest-' + name,
       }] })
     }
     if (url === base + '/install') {
       assert.deepEqual(data, { name: data.name, revision: 'reviewed', fingerprint: 'digest-' + data.name })
       installed.push(data.name)
-      return jsonResponse({ plugin: plugins.find(item => item.name === data.name), restartRequired: false })
+      return Response.json({ plugin: plugins.find(item => item.name === data.name), restartRequired: false })
     }
     throw new Error('Unexpected request ' + url)
   })
-  const kernel = await boot({
-    events: '',
-    plugins: ['flowx-marketplace', 'ui-plugins', 'ui-shell'].map(name => ({
-      name, url: pathToFileURL(join(process.cwd(), 'plugins', name, 'client.js')).href + '?parallel-market',
-    })),
-  })
-  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
+  const kernel = await start(marketPlugins)
   const action = (index: number) => button('.fx-market-item:nth-child(' + index + ') button')
   const dialogs = () => [...document.querySelectorAll<HTMLDialogElement>('dialog.fx-modal[open]')]
   const approveTop = () => dialogs().at(-1)!.querySelector<HTMLButtonElement>('.fx-btn-primary')!.click()
@@ -1147,11 +973,7 @@ test('market downloads have independent spinners, stacked approvals and inline e
 })
 
 test('market navigation reuses pending and rendered catalogs and only reads changed revisions', async t => {
-  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
-  t.after(() => {
-    for (const record of (window as any).__FLOWX_CLIENT__?.plugins.values() ?? []) record.context.dispose()
-    restore()
-  })
+  const start = setupClient(t)
   const base = '/api/marketplace/repositories'
   const active = { repository: { id: 'flowx', url: 'default' }, revision: 'a', checking: true, updateFrom: {} }
   const other = { repository: { id: 'custom', url: 'custom' }, revision: 'b', checking: false, updateFrom: {} }
@@ -1160,7 +982,7 @@ test('market navigation reuses pending and rendered catalogs and only reads chan
   const latest = Promise.withResolvers<void>()
   let failed: string[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/plugins') return jsonResponse({ plugins: [] })
+    if (url === '/api/plugins') return Response.json({ plugins: [] })
     calls.push(url)
     if (url === '/api/marketplace/updates') return Response.json({
       count: 0, repositories: {}, plugins: [], failed, catalogs: [active, other], checking: active.checking,
@@ -1169,15 +991,9 @@ test('market navigation reuses pending and rendered catalogs and only reads chan
     if (revision === 'a') await first.promise
     if (revision === 'c') await latest.promise
     init.signal?.throwIfAborted()
-    return jsonResponse({ repository, revision, source: 'git', plugins: [{ name: 'demo-' + revision }] })
+    return Response.json({ repository, revision, source: 'git', plugins: [{ name: 'demo-' + revision }] })
   })
-  const kernel = await boot({
-    events: '',
-    plugins: ['flowx-marketplace', 'ui-plugins', 'ui-shell'].map(name => ({
-      name, url: pathToFileURL(join(process.cwd(), 'plugins', name, 'client.js')).href + '?cached-market',
-    })),
-  })
-  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
+  const kernel = await start(marketPlugins)
   const title = () => document.querySelector('.fx-market-item h2')?.textContent
   const market = () => button('[data-action="show-marketplace"]')
   const select = (id: string) => {
@@ -1225,21 +1041,10 @@ test('market navigation reuses pending and rendered catalogs and only reads chan
 })
 
 test('market update counts appear before visiting plugins, survive nav changes and clear across both entries', async t => {
-  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
+  const start = setupClient(t)
   const calls: string[] = []
   let count = 2
-  let events!: EventTarget
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'EventSource')
-  class TestEvents extends EventTarget {
-    constructor() { super(); events = this }
-  }
-  Object.defineProperty(globalThis, 'EventSource', { value: TestEvents, configurable: true })
-  t.after(() => {
-    if (previous) Object.defineProperty(globalThis, 'EventSource', previous)
-    else delete (globalThis as any).EventSource
-    for (const record of (window as any).__FLOWX_CLIENT__?.plugins.values() ?? []) record.context.dispose()
-    restore()
-  })
+  const sources = mockEventSource(t)
   const repo = { id: 'custom', url: 'file:///repo' }
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push((init.method || 'GET') + ' ' + url)
@@ -1249,18 +1054,13 @@ test('market update counts appear before visiting plugins, survive nav changes a
         { repository: repo, revision: '123', updateFrom: {} },
       ],
     })
-    if (url === '/api/plugins') return jsonResponse({ plugins: [] })
-    if (url === '/api/marketplace/repositories/custom/plugins') return jsonResponse({
+    if (url === '/api/plugins') return Response.json({ plugins: [] })
+    if (url === '/api/marketplace/repositories/custom/plugins') return Response.json({
       repository: repo, revision: '123', plugins: [], source: 'git',
     })
     throw new Error(url)
   })
-  const kernel = await boot({
-    events: '/flowx/client-events',
-    plugins: ['flowx-marketplace', 'ui-plugins', 'ui-shell'].map(name => ({
-      name, url: pathToFileURL(join(process.cwd(), 'plugins', name, 'client.js')).href + '?market-badges',
-    })),
-  })
+  const kernel = await start(marketPlugins, {}, '/flowx/client-events')
   const nav = () => document.querySelector<HTMLElement>('[data-nav="plugins"]')!
   const market = () => document.querySelector<HTMLElement>('[data-action="show-marketplace"]')!
   const badge = (node: HTMLElement) => node.querySelector('.fx-plugin-update-count')?.textContent
@@ -1277,22 +1077,18 @@ test('market update counts appear before visiting plugins, survive nav changes a
   await waitFor(() => source().value === 'custom', 'select market containing updates')
   assert.match(source().selectedOptions[0].textContent, /2 个可更新/)
   count = 1
-  events.dispatchEvent(new MessageEvent('invalidate', { data: JSON.stringify({ key: 'marketplace' }) }))
+  sources[0].emit('invalidate', { key: 'marketplace' })
   await waitFor(() => badge(market()) === '1' && badge(nav()) === '1', 'partial update')
   assert.match(source().selectedOptions[0].textContent, /1 个可更新/)
   count = 0
-  events.dispatchEvent(new MessageEvent('hello', { data: '{}' }))
+  sources[0].emit('hello', {})
   await waitFor(() => !badge(nav()) && !badge(market()), 'reconnected after final update')
   assert.equal(source().selectedOptions[0].textContent, repo.url)
   assert.ok(calls.every(call => call.startsWith('GET ')))
 })
 
 test('combined updates group by pinned market, require one approval and keep failed items visible', async t => {
-  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
-  t.after(() => {
-    for (const record of (window as any).__FLOWX_CLIENT__?.plugins.values() ?? []) record.context.dispose()
-    restore()
-  })
+  const start = setupClient(t)
   const repos = ['one', 'two'].map(id => ({ id, url: 'https://example.org/' + id + '.git', ref: 'main' }))
   const local = ['alpha', 'beta', 'gamma'].map(name => ({
     name, version: '1', source: 'installed', allowed: true, enabled: true, dir: '/plugins/' + name,
@@ -1304,13 +1100,13 @@ test('combined updates group by pinned market, require one approval and keep fai
   const base = '/api/marketplace/repositories'
   let checking = true
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/plugins') return jsonResponse({ plugins: local })
-    if (url === base + '/one/plugins') return jsonResponse({
+    if (url === '/api/plugins') return Response.json({ plugins: local })
+    if (url === base + '/one/plugins') return Response.json({
       repository: repos[0], revision: 'rev-one', plugins: [], source: 'git',
     })
     if (url === '/api/marketplace/updates/refresh') {
       checking = false
-      return jsonResponse({ ok: true })
+      return Response.json({ ok: true })
     }
     if (url === '/api/marketplace/updates') {
       const plugins = candidates.filter((_, i) => local[i].version === '1')
@@ -1324,21 +1120,15 @@ test('combined updates group by pinned market, require one approval and keep fai
     const names = id === 'one' ? ['alpha', 'gamma'] : ['beta']
     assert.deepEqual(items, names.map(name => action === 'preview'
       ? { name, updateFrom: '1' } : { name, updateFrom: '1', fingerprint: name + '-digest' }))
-    if (action === 'preview') return jsonResponse({ revision, source: 'git', results: names.map(name => ({
+    if (action === 'preview') return Response.json({ revision, source: 'git', results: names.map(name => ({
       plugin: { name, version: '2', dir: '/plugins/' + name, enabled: true }, currentVersion: '1',
       registrations: { nodes: [name + '.query'] }, fingerprint: name + '-digest',
     })) })
     if (id === 'one') return Response.json({ error: { message: '仓库已更新' } }, { status: 409 })
     local[1].version = '2'
-    return jsonResponse({ results: [{ ok: true, plugin: local[1], restartRequired: true }] })
+    return Response.json({ results: [{ ok: true, plugin: local[1], restartRequired: true }] })
   })
-  await boot({
-    events: '',
-    plugins: ['flowx-marketplace', 'ui-plugins', 'ui-shell'].map(name => ({
-      name, url: pathToFileURL(join(process.cwd(), 'plugins', name, 'client.js')).href + '?combined-updates',
-    })),
-  })
-  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
+  await start(marketPlugins)
   const all = () => button('[data-action="update-all"]')
   button('[data-nav="plugins"]').click()
   await waitFor(() => !button('[data-action="show-marketplace"]').disabled, 'market ready')

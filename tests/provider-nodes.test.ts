@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
+import { BASE_ENABLED, hostFor } from './host-helpers.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
 import { makeTempDir, writeSteps } from './helpers.ts'
 
@@ -9,8 +9,7 @@ const enabled = [...BASE_ENABLED, 'flowx-apps']
 const names = ['syncProjects', 'syncIssues', 'projects', 'issues', 'list', 'get', 'comment', 'assign', 'transition']
 
 test('Apps alone owns no project endpoints, tables or workflow nodes', async t => {
-  const h = await startExampleHost({ enabledPlugins: enabled })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins: enabled })
   const { nodes } = await (await h.url('/api/nodes')).json()
   assert.equal(nodes.some((n: { name: string }) => /^(apps|jira|tapd)\./.test(n.name)), false)
   assert.equal((await h.url('/api/apps/jira/catalog', post)).status, 404)
@@ -21,8 +20,7 @@ test('Apps alone owns no project endpoints, tables or workflow nodes', async t =
 
 for (const id of ['jira', 'tapd']) {
   test(id + ' has a standalone palette with provider-specific inputs and no app selector', async t => {
-    const h = await startExampleHost({ enabledPlugins: [...enabled, 'flowx-app-' + id, 'flowx-node-' + id] })
-    t.after(() => h.host.stop())
+    const h = await hostFor(t, { enabledPlugins: [...enabled, 'flowx-app-' + id, 'flowx-node-' + id] })
     const { nodes } = await (await h.url('/api/nodes')).json()
     const owned = nodes.filter((n: { name: string }) => /^(apps|jira|tapd)\./.test(n.name))
     assert.deepEqual(owned.map((n: { name: string }) => n.name).sort(), names.map(name => id + '.' + name).sort())
@@ -47,8 +45,7 @@ test('TAPD selects workflow targets and project members, validates live writes, 
     ['tapd.transition', { ...target, transition: '{{step2.transitions.0.to}}' }],
     ['tapd.comment', { ...target, body: '{{step2.title}}' }],
     ['tapd.assign', { ...target, kind: 'bug', assignee: 'alex' }])
-  const h = await startExampleHost({ workflowDir, enabledPlugins: [...enabled, 'flowx-app-tapd', 'flowx-node-tapd'] })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { workflowDir, enabledPlugins: [...enabled, 'flowx-app-tapd', 'flowx-node-tapd'] })
   const network = globalThis.fetch
   const writes: [string, Record<string, string>][] = []
   const ok = (data: unknown) => Response.json({ status: 1, data })

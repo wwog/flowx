@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@flowx/kernel'
 import { projectSources, type ProjectService } from '@flowx/projects'
-import { HttpError, openSse, type FlowxRequest, type SseStream } from '@flowx/server'
+import { HttpError, eventStream, type FlowxRequest } from '@flowx/server'
 import { agentStore, directory, type Chat, type Turn } from './store.ts'
 import { commands, expandCommand, runtimeTools } from './context.ts'
 import { managementTools } from './management.ts'
@@ -50,7 +50,7 @@ export function apply(ctx: Context, raw: unknown) {
   const { dataDir, defaultProjectDir } = raw as { dataDir: string; defaultProjectDir?: string }
   const store = agentStore(dataDir, defaultProjectDir)
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
-  const streams = new Set<SseStream>()
+  const send = eventStream(ctx, '/api/agent/events', () => ({}))
   const active = new Map<string, Active>()
   const channels = new Map<string, AgentChannel & { binding: ChannelBinding }>()
   // Providers can start a fresh process per turn. Keep grants local to this live chat.
@@ -85,9 +85,6 @@ export function apply(ctx: Context, raw: unknown) {
   }
   function idle(id: string) {
     if (active.has(id)) throw new HttpError(409, 'BUSY', '此对话正在运行')
-  }
-  function send(event: string, data: unknown = {}) {
-    for (const stream of streams) stream.send(event, data)
   }
   function requests(job?: Active) {
     return job ? Array.from(job.pending.values(), p => p.request) : []
@@ -208,8 +205,8 @@ export function apply(ctx: Context, raw: unknown) {
       }
     },
     register(value: AgentProvider) {
-      const caller = ctx.kernel.currentFiber
-      if (caller?.state !== 'applying' || !/^[a-z][a-z0-9_-]*$/.test(value.id) ||
+      const caller = ctx.kernel.applyingFiber('ctx.agents.register')
+      if (!/^[a-z][a-z0-9_-]*$/.test(value.id) ||
           providers.has(value.id) || !value.modes.length) throw new Error('Invalid agent registration: ' + value.id)
       return caller.ctx.effect(() => {
         providers.set(value.id, { provider: value, owner: caller.name })
@@ -231,11 +228,8 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.effect(() => {
     archive()
     const sweep = setInterval(archive, 60_000)
-    const timer = setInterval(() => { for (const stream of streams) stream.comment('keepalive') }, 20000)
     return () => {
       clearInterval(sweep)
-      clearInterval(timer)
-      for (const stream of streams) stream.close()
       for (const job of active.values()) {
         job.controller.abort()
         job.finish()
@@ -328,12 +322,6 @@ export function apply(ctx: Context, raw: unknown) {
         sendBlocked: channel?.sendBlocked?.(), resumable: false }
     }),
   }))
-  ctx.server.route('GET', '/api/agent/events', req => {
-    const stream = openSse(req)
-    streams.add(stream)
-    stream.onClose(() => streams.delete(stream))
-    stream.send('hello', {})
-  })
   ctx.server.route('GET', '/api/agent/models/:provider', async req => {
     const entry = provider(req.params.provider)
     const id = req.query.get('channel')

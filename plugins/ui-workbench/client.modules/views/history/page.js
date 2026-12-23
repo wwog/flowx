@@ -1,4 +1,4 @@
-import { h } from '../../ui/dom.js'
+import { h } from '@flowx/client-modules/ui'
 import { renderHistoryCanvasArea, renderHistoryTopbar } from './canvas.js'
 import { renderHistorySidebar } from './inspector.js'
 

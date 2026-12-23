@@ -173,6 +173,12 @@ function finish(app: Registration, status: Outcome = 'invalid') {
   pending.close?.()
 }
 
+function cancelPending(app: Registration) {
+  stopScan(app)
+  finish(app)
+  app.verifying = undefined
+}
+
 export const inject = ['server']
 
 const ttl = 600
@@ -328,8 +334,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       store.save(app.owner, { ...current, fields: { ...current.fields, ...fields } })
     },
     register(connector, clearData) {
-      const caller = ctx.kernel.currentFiber
-      if (caller?.state !== 'applying') throw new Error('register apps during plugin apply()')
+      const caller = ctx.kernel.applyingFiber('ctx.apps.register')
       const { id, oauth, token } = connector
       if (!oauth && !token && !connector.local && !connector.qr) throw new Error('app needs a connection method')
       if (connector.local && (oauth || token || connector.qr)) throw new Error('local apps manage their own credentials')
@@ -354,9 +359,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       return caller.ctx.effect(() => {
         apps.set(id, app)
         return () => {
-          stopScan(app)
-          finish(app)
-          app.verifying = app.refreshing = undefined
+          cancelPending(app)
+          app.refreshing = undefined
           apps.delete(id)
         }
       })
@@ -435,9 +439,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     const expired = () => new HttpError(409, 'SCAN_EXPIRED', '二维码已失效，请刷新')
     try {
       if (!body?.ticket) {
-        stopScan(app)
-        finish(app)
-        app.verifying = undefined
+        cancelPending(app)
         const scan: NonNullable<Registration['scan']> = { ticket: random(), controller: new AbortController() }
         app.scan = scan
         const abandoned = () => { if (app.scan === scan) stopScan(app) }
@@ -445,9 +447,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         try {
           scan.code = await qr.start({ dev: body?.dev === true, project: body?.project, signal: scan.controller.signal })
           if (scan.controller.signal.aborted || Date.now() >= scan.code.expires) throw expired()
-          scan.timer = setTimeout(() => {
-            if (app.scan === scan) stopScan(app)
-          }, scan.code.expires - Date.now()).unref()
+          scan.timer = setTimeout(abandoned, scan.code.expires - Date.now()).unref()
         } catch (error) {
           abandoned()
           throw error
@@ -499,37 +499,32 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     const app = resolveApp(req)
     if (probe && app.connector.local) return verifyLocal(app, false)
     const saved = probe ? store.read(app.owner) : undefined
+    let check: () => Promise<Connection | void>
     if (saved?.method === 'qr' && app.connector.qr) {
-      const attempt = app.verifying = Symbol()
-      try {
-        await app.connector.qr.probe(saved)
-        if (attempt !== app.verifying) throw new Error()
-        app.probeFailed = false
-        return { ok: true }
-      } catch {
-        if (attempt === app.verifying) app.probeFailed = true
-        throw new HttpError(502, 'VERIFY_FAILED', '无法验证连接，请重新扫码')
+      const qr = app.connector.qr
+      check = async () => {
+        try { await qr.probe(saved) }
+        catch { throw new HttpError(502, 'VERIFY_FAILED', '无法验证连接，请重新扫码') }
       }
+    } else {
+      const method = app.tokenMethod
+      if (!method) throw new HttpError(409, 'NO_TOKEN_METHOD', '该应用不支持令牌绑定')
+      if (probe && saved?.method !== 'token') throw new HttpError(409, 'NOT_BOUND', '尚未绑定令牌')
+      const { token, fields } = saved?.method === 'token'
+        ? { token: saved.accessToken, fields: saved.fields }
+        : parseBinding(method, req.body)
+      if (!probe) cancelPending(app)
+      check = () => verifyBinding(method, token, fields)
     }
-    const method = app.tokenMethod
-    if (!method) throw new HttpError(409, 'NO_TOKEN_METHOD', '该应用不支持令牌绑定')
-    if (probe && saved?.method !== 'token') throw new HttpError(409, 'NOT_BOUND', '尚未绑定令牌')
-    // A probe always uses the original destination and credentials together.
-    const { token, fields } = saved?.method === 'token'
-      ? { token: saved.accessToken, fields: saved.fields }
-      : parseBinding(method, req.body)
-    const attempt = Symbol()
-    app.verifying = attempt
-    if (!probe) {
-      stopScan(app)
-      finish(app)
-    }
+    const attempt = app.verifying = Symbol()
     try {
-      const grant = await verifyBinding(method, token, fields)
+      const grant = await check()
       if (app.verifying !== attempt) throw new HttpError(409, 'SUPERSEDED', '连接已变更，请刷新后重试')
-      if (probe && saved?.label === grant.label) store.save(app.owner, grant)
-      else replace(app, grant)
-      app.refreshing = undefined
+      if (grant) {
+        if (saved?.label === grant.label) store.save(app.owner, grant)
+        else replace(app, grant)
+        app.refreshing = undefined
+      }
       app.probeFailed = false
       return { ok: true }
     } catch (error) {
@@ -620,10 +615,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       ticket: random(),
       state: random(), nonce: random(), until: Date.now() + ttl * 1000, redirectUri: '',
     }
-    stopScan(app)
-    finish(app)
+    cancelPending(app)
     app.receipt = undefined
-    app.verifying = undefined
     app.pending = pending
     try {
       if (uri.origin !== origin()) {
@@ -682,9 +675,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   ctx.server.route('POST', '/api/apps/:id/disconnect', req => {
     const app = resolveApp(req)
-    stopScan(app)
-    finish(app)
-    app.verifying = app.refreshing = undefined
+    cancelPending(app)
+    app.refreshing = undefined
     if (app.connector.local) {
       app.localEpoch = Symbol()
       store.setLocal(app.owner, false)

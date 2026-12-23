@@ -60,7 +60,7 @@ return { issue: task.id, comment: task.title + '（' + task.status + '）' + not
 
 命令下方按收到的顺序显示最近的输出，红色表示标准错误。终端没有输入光标，可滚动查看或复制文本，回到底部会继续跟随输出。命令结束后，卡片按标准输出和标准错误分别预览末尾内容。退出码和完整结果可在右侧面板或执行历史中查看。
 
-导入[成都天气早报](../examples/basic/workflows/daily-weather-0900.flowx.json)可以看到一个定时触发器和一个 Bash 步骤。手动运行会跳过触发器，直接用 `curl` 请求 `wttr.in`。在执行历史里查看 `ok`、`stdout` 和 `stderr`。Bash 非零退出也会返回结果，可用条件节点检查 `{{prev.ok}}`。
+可以新建一个 Bash 步骤，输入 `printf 'hello\n'` 后手动运行。在执行历史里查看 `ok`、`stdout` 和 `stderr`。将命令改为 `exit 1` 再运行一次，检查返回的 `ok`。需要按结果分支时，把条件节点的左值设为 `{{prev.ok}}`。
 
 点定时触发器可在面板里选择固定间隔、每天、工作日、每周或每月，也能填写五段或六段 Cron 表达式。示例按 `Asia/Shanghai` 时区每天 9 点运行，列表按浏览器本地时间显示下次执行时间。上次定时运行仍在进行、等待或中断时，同一触发器会跳过本次启动。
 
@@ -140,7 +140,7 @@ return { issue: task.id, comment: task.title + '（' + task.status + '）' + not
 | `shared/format.js`、`ui/` | 格式化数据，提供 DOM、图标和提示等基础组件 |
 | `canvas/` | 计算视口变换、卡片布局和端口位置，绘制连线 |
 | `views/`、`views/history/` | 组合编辑页和回放页。两页共用 `editor.js` 的挂载与测量流程、`world.js` 的画布内容、节点卡片和底部工具栏，各自提供顶栏和侧栏 |
-| `actions/`、`api.js` | 编排编辑、保存、运行和回放操作，按需更新视图。HTTP 请求统一由 `api.js` 发出 |
+| `actions/` | 编排编辑、保存、运行和回放操作，按需更新视图。与插件管理页共用[元素创建与 API 请求工具](../packages/client-modules/src/ui.js) |
 | `events/` | 将点击、表单、拖拽、吸附和悬停事件转为操作，处理指针捕获和临时反馈 |
 
 新组件优先从参数读取 `state` 并返回 DOM，需访问根元素或控制定时器时才传工作台实例。视图通过 `data-action` 或回调上报操作，避免反向导入事件或操作模块。新增连线入口复用 [图约束](../plugins/ui-workbench/client.modules/model/graph.js) 和 [插入逻辑](../plugins/ui-workbench/client.modules/model/nodes.js)。

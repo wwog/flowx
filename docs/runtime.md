@@ -37,7 +37,7 @@
 
 1. `flowx-definitions` 只扫描 `<dataDir>/workflows/` 下的 `*.flowx.json` 文件。逐个解析并校验画布，同一目录中 ID 重复的文件都不登记。一个文件出错不影响其他有效文件。
 2. 保存原始文件的 `sourceHash` 和规范化内容的 `revision`。同一内容对应同一版本，修改内容生成新版本。SQLite 的 `definition_current` 保存当前指针，旧快照用于重放和运行历史。启动扫描后，源路径位于该目录之外的版本只保留历史快照，不能继续调度或写回外部文件。
-3. `PUT /api/workflows/:id/graph` 调用 `SqliteDefinitions.saveGraph`。先校验节点、已有连线和 JSON，允许尚未连完的图，再写回原路径，新建时使用 `<dataDir>/workflows/<id>.flowx.json`。若登记失败则恢复之前的文件。成功后发出 `flowx/definitions-changed`，调度插件随之重排定时器。
+3. `PUT /api/workflows/:id/graph` 调用 `SqliteDefinitions.saveGraph`。先校验节点、已有连线和 JSON，允许尚未连完的图。写回前比较磁盘文件与登记的 `sourceHash`，不一致时返回 409 并保留磁盘文件。新建时使用 `<dataDir>/workflows/<id>.flowx.json`。若登记失败则恢复之前的文件。成功后发出带工作流 ID 的 `flowx/definitions-changed`。
 4. `POST /api/workflows/:id/clone` 调用 `SqliteDefinitions.cloneGraph`，用当前显示名称加「（副本）」命名，重名时追加序号。副本使用新的 `workflow-<UUID>`，保留说明及整张图，复用保存流程的校验、文件写入和版本登记。含非手动触发节点时，在登记事务里同时关闭副本的自动触发。源工作流的运行记录和按 ID 配置的外部入口仍归原 ID。
 5. `GET /api/workflows/:id/export` 返回单个 `*.flowx.json` 附件。使用当前记录的 `id`、可选的 `title`（含显示名称覆盖）和 `description`、已登记版本的 `graph`。文件不包含路径、版本、派生触发器、开关、执行历史或外部依赖。节点配置原样保留，包括脚本和子工作流 ID。
 6. `POST /api/workflows/import` 将请求体直接交给 `SqliteDefinitions.importGraph`。用 SDK 的 `parseWorkflowCanvas` 校验完整文件，允许未完成的图。通过后复用克隆的写入流程，始终生成新的 `workflow-<UUID>`，不使用上传文件名或原 ID 作为路径。名称取文件标题或原 ID，重名时加「（导入）」「（导入 2）」等后缀。含非手动触发节点时在登记事务中关闭自动触发。返回 `{ ok, workflow }`，包含新工作流的编辑视图。
@@ -123,10 +123,7 @@ SDK 从唯一入口跟踪循环体归属。`body` 进入新区域，返回所属
 
 ### 从事件推导状态
 
-1. 有 `run/completed` → `completed`。有 `run/failed` → `failed`。有 `run/cancelled` → `cancelled`。三者是终态，一旦写入不再接受任何追加。
-2. 日志末条为 `run/interrupted` 时处于 `interrupted`，为 `run/retry-scheduled` 时处于 `retry_wait`。人工核实的 `step/completed` 关闭中断。
-3. 最新 step 记录是 `step/waiting`，且它的 waitId 没有 `wait/resolved` → `waiting`。
-4. 其余 → `running`（包括刚 created、有打开的 step、wait 已 resolve 等待继续）。
+[日志归并](../packages/runtime/src/fold.ts)按顺序建立调用和等待索引。首条终态记录确定最终结果，此后禁止追加。未结束的运行由日志末条判断状态，刚创建、步骤执行中或已收到应答时均为 `running`。
 
 | 从 | 条件 / 事件 | 到 |
 |---|---|---|
@@ -135,29 +132,24 @@ SDK 从唯一入口跟踪循环体归属。`body` 进入新区域，返回所属
 | running | 未被循环处理的失败或输出不合法 | failed |
 | running | 可安全重试的临时错误，写入 `run/retry-scheduled` | retry_wait |
 | retry_wait | 到期写入 `run/retrying`，重新检查副作用和次数 | running |
-| retry_wait | `cancel` | cancelled |
 | running | 结果未知、外部临时错误或崩溃后尝试次数已耗尽 | interrupted |
 | interrupted | 核实外部结果并写入 `step/completed { confirmed: true, ... }` | running |
 | running | 节点 `suspend` → `step/waiting` | waiting |
 | waiting | `resume` 合法 → `wait/resolved` | running（等 drive 继续） |
-| running | `cancel` | cancelled（立即终态，晚到的 step 结果丢弃） |
-| waiting | `cancel` | cancelled（wait 永久失效） |
+| 任意非终态 | `cancel` | cancelled（等待失效，丢弃迟到的步骤结果） |
 | running | 崩溃后恢复，打开的是 `external` step | interrupted（等待人工核实） |
 | interrupted | `retry` → `run/retried` | running |
-| interrupted | `cancel` | cancelled |
 | running | 崩溃后恢复，打开的是可自动重试的 step（见[错误处理](#错误分类退避与人工核实)） | running（自动 attempt+1） |
 
 ### 写入与并发
 
-- `requestDrive` 把运行 ID 放进 `requestedDrives`。如果 `activeDrives` 已有该 ID，正在运行的驱动器会在下一轮读取最新日志。重复唤醒不会创建第二个驱动器。
-- 在 `driveOnce` 开始时，驱动器读取并折叠一次事件，记录末尾序号。每次写入都通过 [SQLite 存储](../packages/run-store-sqlite/src/index.ts)的 `appendIfSeq` 比对预期序号。写入成功才推进序号，若别的入口已写入事件，本轮驱动停止。这样即使循环执行上千步，也无需每一步重读全部历史。
-- 应答、取消、重试等入口通过 `appendConditional` 同步重读事件并核对状态，必要时检查调用、尝试或事件序号。检查与追加之间没有 `await`。这个实现依赖一个主机独占数据目录。
-- 等待节点返回期间没有数据库锁。取消可以立即写入终态，晚到的完成、失败和挂起结果都会被丢弃。并发应答同一个等待时也只有一次可以成功。
-- 一个运行同时最多有一个未结算的 `ctx.call` 和一个开放的等待。写入终态后不可追加，读取时以最先出现的终态为准。
+- 每个运行只有一个驱动器、至多一个在途调用和一个开放的等待。`requestDrive` 合并重复唤醒，当前驱动结束后再读最新日志。
+- 每轮驱动只读一次历史，按 `callIndex` 和 `waitId` 建索引。[RunJournal](../packages/runtime/src/journal.ts) 通过 [SQLite 存储](../packages/run-store-sqlite/src/index.ts)的 `appendIfSeq` 比对末尾序号，成功后才推进序号。创建运行要求序号为 0。
+- 应答、取消、人工核实和重试同步核对状态，按读取时的序号追加。并发应答只有一次能成功。等待节点返回时不持有数据库锁。取消写入终态后，迟到的结果无法继续追加。
 
 ### 摘要与详情
 
-SQLite 的 `listSummaries` 读取创建事件、末条事件和最新步骤序号，得到工作流版本、时间、状态和调用总数。自动重试共用原调用序号。查询等待时，`findWaitRun` 通过等待 ID 索引定位运行。启动恢复和历史分页可直接使用摘要，查看完整详情或实际驱动时再读取日志并还原大字段。参见[长流程与摘要测试](../tests/runtime-scale.test.ts)。
+SQLite 的 `listSummaries` 读取创建事件、末条事件和最新步骤序号，得到工作流版本、时间、状态和调用总数。自动重试共用原调用序号。查询等待时，`findWaitRun` 通过等待 ID 索引定位运行。启动恢复和历史分页可直接使用摘要。详情请求只读取一次日志并还原大字段，状态和事件共用这份快照。参见[长流程与摘要测试](../tests/runtime-scale.test.ts)。
 
 `RunStore` 的 `appendIfSeq`、`listSummaries`、`findWaitRun` 都是可选能力。未实现时，运行时在同一个同步调用中读回日志核对末尾序号再追加，或从事件推导摘要和等待位置。完整日志仍是恢复依据。
 
@@ -165,36 +157,24 @@ SQLite 的 `listSummaries` 读取创建事件、末条事件和最新步骤序�
 
 ### 大字段存储
 
-`BlobStore` 有 `put(data) -> { id, size }`（sha256 内容寻址、相同内容只写一次）、`get(id)`、`getText(id)`、`has(id)`。`flowx-blobs` 把文件放在 `<dataDir>/blobs`。runtime 在有 `ctx.blobs` 时把事件 data 里**顶层**的 `input`、`upstream`、`output`、`payload`、`responseSchema`、`trigger` 和 `error` 字段（序列化后大于 `blobThreshold`，默认 32 KiB）写成 blob，事件里留 `{ "$flowxBlob": id, "$flowxBlobBytes": n }`。详情读取时还原。外置的触发器另存 `triggerSummary` 保留来源和父子关系。这个对象形状是保留 marker。没有 blobs 服务时不做外置。有 marker 但服务不可用时明确报 `BLOB_STORE_UNAVAILABLE` / `BLOB_UNAVAILABLE`。
+`BlobStore` 有 `put(data) -> { id, size }`（sha256 内容寻址、相同内容只写一次）、`get(id)`、`getText(id)`、`has(id)`。`flowx-blobs` 把文件放在 `<dataDir>/blobs`。runtime 在有 `ctx.blobs` 时把事件 data 里**顶层**的 `input`、`upstream`、`output`、`payload`、`responseSchema`、`trigger` 和 `error` 字段（序列化后大于 `blobThreshold`，默认 32 KiB）写成 blob，事件里留 `{ "$flowxBlob": id, "$flowxBlobBytes": n }`。详情读取时还原。外置的触发器另存 `triggerSummary` 保留来源和父子关系。业务数据不能直接用这种引用对象充当字段值。工作流输入、触发信息、节点数据和应答须为 JSON，数组不能有空槽。没有 blobs 服务时不做外置。有 marker 但服务不可用时明确报 `BLOB_STORE_UNAVAILABLE` / `BLOB_UNAVAILABLE`。
 
 `plugins.flowx-runtime.blobThreshold` 按 UTF-8 字节计算，设为 0 可关闭新事件的外置。已外置的数据仍需要原文件。
 
 ## 驱动、重放与并发
 
-driver 把 journal 折叠成状态，从运行固定版本的画布入口重新执行 `runWorkflowGraph`。每轮驱动将调用序号从 1 开始计数。
+每轮驱动从运行固定版本的入口执行 `runWorkflowGraph`。执行节点前检查日志中的调用编号从 1 开始连续递增，同一调用的多次尝试共用编号。缺号时直接失败，避免把缺失记录当成新调用。
 
-每次图执行器调用 `ctx.call(nodeName, input, graph)` 时，driver 按以下顺序处理。
-
-1. 领取下一个 `callIndex`。
-2. 按调用序号查找最近一次尝试，根据记录决定下一步。
-   - `completed` → 直接返回记录的 output，**不调用节点**。
-   - `failed` → 按已记录的 `handled` 处理单项失败，未处理的错误终止执行。
-   - `waiting` 且已 `wait/resolved` → 返回 resolve 的 payload 作为输出，并补记 `step/completed`。
-   - `waiting` 未 resolve → 停止本次 drive，run 保持 waiting。
-   - `started` 无结果 → 走崩溃恢复（见[错误处理](#错误分类退避与人工核实)）。
-   - 没有记录 → 真正调用节点（第 3 步）。
-3. 真正调用：先对 input 做规范 JSON 序列化算 `inputHash`。`ctx.nodes.get(name)`（没有 → 追加 `step/failed`，code `NODE_NOT_FOUND`。节点类型缺失时没有 started）。按 schema 校验 input（不过 → `step/failed`，`SCHEMA_VALIDATION`）。追加 `step/started`（含 effect 快照 / inputHash / attempt / graph 定位）。再次检查取消和停机状态，执行 `await node.execute(input, exec)`。成功时校验 output 并追加 `step/completed`，执行异常按[错误分类](#错误分类退避与人工核实)处理。`exec.suspend(payload)` 则追加 `step/waiting` 并结束本次 drive。若节点返回时 run 已被 cancel 或状态已变，结果丢弃，不追加。
-4. 重放比对：每个已有 callIndex 的最新 step 记录的 `node` 名、`inputHash` 和 `graph` 必须与本次调用一致，`attempt` 必须是正整数，不一致 → `DETERMINISM_VIOLATION`。图执行结束或报错之前，必须已经历过日志里已有的全部 callIndex。否则同样按 `DETERMINISM_VIOLATION` 失败（追加 `run/failed`，不追加 `run/completed`），防止重放时跳过已有的节点调用。
-
-图执行完成且输出是合法 JSON 时追加 `run/completed {output}`。遇到未被循环处理的确定失败时追加 `run/failed`。已完成的调用在重放时直接复用日志结果。挂起、恢复和崩溃重试共用同一个驱动循环。
-
-图执行器等待每个调用结束才执行下一步。driver 同时检查在途调用，重叠调用或图结束时存在未结算调用会导致 `CONCURRENT_CALL`。
+1. 解释器逐次等待 `ctx.call`，重叠调用报 `CONCURRENT_CALL`。运行时按顺序分配 `callIndex` 并计算 `inputHash`。
+2. 有历史记录时，核对最新一次尝试的节点名、输入哈希、图中位置和正整数 `attempt`。完成的调用直接返回结果，失败的调用按 `handled` 处理。等待已解决时补写 `step/completed` 并返回应答，仍在等待时停止驱动。只有 `step/started` 时按[崩溃恢复规则](#错误分类退避与人工核实)处理。
+3. 新调用先查找节点、校验输入。缺失节点或输入无效时写入 `step/failed`，错误码分别为 `NODE_NOT_FOUND` 和 `SCHEMA_VALIDATION`。通过后写入带 effect 快照的 `step/started`，确认运行未取消、主机未停机，再执行节点。成功后校验输出并写入 `step/completed`，挂起时写入 `step/waiting` 并结束本轮。
+4. 图结束或抛错时检查是否消费了全部历史调用。日志缺号、重放比对失败或有未消费的调用都会写入 `run/failed` 并报告 `DETERMINISM_VIOLATION`。其他未处理的确定失败也写入 `run/failed`。成功且输出为合法 JSON 时才写入 `run/completed`。
 
 ## 挂起与恢复（人工确认）
 
 1. 节点在 `execute` 里 `exec.suspend(payload)`：追加 `step/waiting {callIndex, node, attempt, waitId, payload, responseSchema}`，run → waiting，结束驱动。`payload` 是给外界看的内容（问题、卡片、待确认缺陷），必须是 JSON。`responseSchema` 是节点 output Zod schema 的 JSON Schema 快照，供等待视图渲染/校验应答。等待视图也能从 `listWaits` / `getWait` 拿到它。
 2. `exec.suspend` 用内部控制流信号实现：调用后不返回（类型 `never`），节点不能捕获它。**resume 时不会继续执行节点的 `execute`**。外部提交的 payload 直接作为这次 `ctx.call` 的输出。要么第一次执行时就“发送并 suspend”，要么把“发送”和“等待”拆成两个节点调用。
-3. 外部（UI 的等待插件、IM 回调 trigger 插件等）调用 `ctx.workflows.resume(waitId, payload)`：在 per-run 串行区里确认 wait 存在、未 resolve、run 仍 waiting，按 `responseSchema` 校验 payload。通过则追加 `wait/resolved {waitId, payload}`，fold 后状态变 running，唤醒 driver 后立即返回（不等待 run 跑完）。校验不过或 wait 不合法 → 报错，不写事件。
+3. 外部（UI 的等待插件、IM 回调 trigger 插件等）调用 `ctx.workflows.resume(waitId, payload)`：同步确认等待存在、尚未应答且运行仍处于 `waiting`，按 `responseSchema` 校验 payload。通过则追加 `wait/resolved {waitId, payload}`，fold 后状态变 running，唤醒 driver 后立即返回（不等待 run 跑完）。校验不过或 wait 不合法 → 报错，不写事件。
 4. 重放到那个 callIndex 时，`ctx.call` 直接返回该 payload 作为输出，补记 `step/completed`，沿出边继续执行。若在 `wait/resolved` 之后、drive 之前崩溃，恢复流程照常从日志继续。
 5. `waitId` 一次性、绑定 `(runId, callIndex)`，第一版不过期。cancel 之后失效。重复 resolve、已 cancel、不属于 waiting 状态的 wait 都拒绝。并发 resume 只有第一个能追加成功。
 6. 普通等待按 `responseSchema` 快照校验，允许插件卸载后应答。声明 `resumeKey: symbol` 的节点在挂起时持久化 `managed: true`，仅接受持有当前节点注册密钥的插件调用 `resume(waitId, payload, key)`。symbol 只存在于进程内。UI 隐藏手动应答，HTTP 和 Webhook 的普通 resume 调用会被拒绝。
@@ -235,7 +215,7 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 
 - **定时触发编辑**默认使用「面板选择」，也可切换到「Cron 表达式」。两个标签共用 `trigger.schedule.config.cron`，时区和输入独立保存。面板生成 5 段规则，固定间隔只列出能整除一小时的分钟数或整除一天的小时数。每天、周一至周五、每周多选和每月指定日期（含 `L` 月末）按配置时区执行。面板可回显对应的 5 段规则和秒为 0 的等价 6 段规则，其他表达式保留原文，用户选择新频率后才替换。
 - **触发器声明**由 `trigger.schedule`、`trigger.manual` 等画布节点派生。`definition.triggers` 保留每个触发器的 id 和配置，类型去掉 `trigger.` 前缀。这些节点只声明入口，不参与步骤执行。
-- **触发器的启动者是 host 插件**。`flowx-schedule` 扫描 definitions 的 `trigger.schedule`，用 Croner 按 `config.cron`（5 段或 6 段，支持 `timezone`）建立任务。到点调用 `ctx.workflows.start(definitionId, config.input ?? null, { trigger: { type:'schedule', definitionId, triggerId } })`。启动以及保存、克隆、导入、删除工作流后都会发出 `flowx/definitions-changed`。调度插件先停止旧定时器再重建任务，保留仍存在的任务的在途记录。`trigger-webhook` 为 host 配置的每个 hook 注册一条 public POST 路由，把请求转成 `start` / `resume`。`trigger-webhook` 和 `flowx-schedule` 都是可选的独立插件。
+- **触发器的启动者是 host 插件**。`flowx-schedule` 扫描 definitions 的 `trigger.schedule`，用 Croner 按 `config.cron`（5 段或 6 段，支持 `timezone`）建立任务。到点调用 `ctx.workflows.start(definitionId, config.input ?? null, { trigger: { type:'schedule', definitionId, triggerId } })`。启动和无参数的 `flowx/definitions-changed` 会重建全部定时器。保存、克隆、导入或删除时，事件携带工作流 ID，只替换该工作流的定时器。在途记录按工作流 ID 与触发节点 ID 保留，调整节点顺序不会改变触发身份。`trigger-webhook` 为 host 配置的每个 hook 注册一条 public POST 路由，把请求转成 `start` / `resume`。`trigger-webhook` 和 `flowx-schedule` 都是可选的独立插件。
 - **自动触发开关**由 `PUT /api/workflows/:id/triggers` 接收 `{ enabled: boolean }`。SQLite 表 `disabled_workflow_triggers` 仅记录关闭的工作流 ID。含非手动触发节点的克隆副本和导入工作流默认关闭，其余默认开启。开关独立于定义版本，修改时不改写画布文件，不重排定时器。定时器每次触发先检查开关，保留已有的在途记录。运行时在写入 journal 之前拒绝已关闭工作流的新自动启动请求（`INVALID_STATE`）。触发器插件调用 `start` 需提供 `trigger` 元数据。省略该参数的直接调用、`manual`、`workflow` 和已有运行的恢复不受影响。Webhook 的 start 入口关闭时返回 409，resume 仍可用。
 - **手动执行和子流程调用跳过触发器**：UI 的“手动运行”和 `POST /api/runs` 直接走 `ctx.workflows.start(..., { trigger: { type:'manual', source:'http' } })`，不会调用任何触发器插件，也不会执行画布里的 `trigger.*` 节点。`workflow.call` 节点同样直接 `start` 子工作流，记录 `trigger: { type:'workflow', parentRunId, parentCallIndex, node:'workflow.call', definitionId }`。子工作流自己声明的 schedule/webhook 触发器不会被激活。正常自动运行则是由触发器插件带着自己的 `trigger` 元数据调用 `start`。
 - `run/created.trigger` 记录来源。`RunView.trigger` 原样暴露（run 快照列表/详情/UI 都能看到本次是 manual、schedule、webhook 还是 workflow 调用）。

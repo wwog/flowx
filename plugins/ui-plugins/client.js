@@ -1,7 +1,8 @@
 import { confirmModal } from '@flowx/client-modules/modal'
 import { approveInstall } from './client.modules/approval.js'
 import { css } from './client.modules/style.js'
-import { h, icon, apiRequest } from './client.modules/ui.js'
+import { h, apiRequest } from '@flowx/client-modules/ui'
+import { icon } from './client.modules/ui.js'
 import { details, status } from './client.modules/details.js'
 
 export const inject = ['slots', 'shell']

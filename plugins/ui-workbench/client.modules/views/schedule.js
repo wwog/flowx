@@ -1,6 +1,6 @@
+import { h } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { intervals, parseSchedule, scheduleCron, weekdays } from '../model/schedule.js'
-import { h } from '../ui/dom.js'
 
 const frequencies = [
   ['interval', '固定间隔'], ['daily', '每天'], ['weekdays', '工作日（周一至周五）'],

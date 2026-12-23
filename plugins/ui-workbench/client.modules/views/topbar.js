@@ -1,8 +1,8 @@
+import { h } from '@flowx/client-modules/ui'
 import { hasAutomaticTrigger } from '../model/workflow.js'
 import { icon } from '../ui/icons.js'
 import { activeRun } from '../model/history.js'
 import { renderCancelRun, renderRunPanel } from './run-panel.js'
-import { h } from '../ui/dom.js'
 
 function setSaveStatus(status, edit) {
   const error = edit?.error

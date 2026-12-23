@@ -10,7 +10,7 @@ function source(id: string, message = 'hi'): string {
   return JSON.stringify({ id, graph: { nodes: [{ id: 'step', type: 'echo', config: { message } }], edges: [] } })
 }
 
-test('deleting refuses replaced files and only clears current settings on success', (t) => {
+test('saving and deleting refuse replaced files, only a successful delete clears settings', (t) => {
   const dir = makeTempDir('defs-delete-')
   const db = openFlowxDatabase(dir)
   t.after(() => closeFlowxDatabase(dir))
@@ -23,7 +23,10 @@ test('deleting refuses replaced files and only clears current settings on succes
   definitions.setTriggersEnabled('alpha', false)
   const current = definitions.get('alpha')!
   writeFileSync(file, source('other'))
+  const graph = JSON.parse(source('alpha', 'edited')).graph
+  assert.throws(() => definitions.saveGraph({ id: 'alpha', ...graph }), { code: 'INVALID_STATE' })
   assert.throws(() => definitions.deleteGraph('alpha'), { code: 'INVALID_STATE' })
+  assert.deepEqual(definitions.get('alpha'), current)
   assert.equal(readFileSync(file, 'utf8'), source('other'))
 
   writeFileSync(file, source('alpha'))

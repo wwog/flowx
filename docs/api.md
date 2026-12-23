@@ -26,7 +26,7 @@
 | DELETE | `/api/workflows/:id` | 删除画布文件和当前登记，保留版本快照与运行记录，返回 `{ ok: true }`。文件已被外部修改时返回 409 |
 | PUT | `/api/workflows/:id/title` | 用 `{ title: string }` 更新工作流显示名称，返回 `{ ok, title }` |
 | PUT | `/api/workflows/:id/triggers` | 用 `{ enabled: boolean }` 切换当前工作流的自动触发，返回 `{ ok, enabled }` |
-| PUT | `/api/workflows/:id/graph` | 接收 `{ title?, description?, nodes, edges, confirmStop? }`。需要确认停止时返回 409（`TRIGGERS_ENABLED` 或 `RUN_ACTIVE`），用户同意后带 `confirmStop: true` 重提。校验后写入画布文件并返回 `{ ok, workflow }`。允许连线未完成。重复 ID、无效端口或非法连线返回 400 `INVALID_GRAPH`。画布保存、删除和触发开关可带 `If-Match: "当前 revision"`，版本不匹配返回 412 `REVISION_CHANGED`。`If-Match: *` 仅要求工作流存在。带条件且目标不存在返回 412 `DEFINITION_NOT_FOUND` |
+| PUT | `/api/workflows/:id/graph` | 接收 `{ title?, description?, nodes, edges, confirmStop? }`。需要确认停止时返回 409（`TRIGGERS_ENABLED` 或 `RUN_ACTIVE`），用户同意后带 `confirmStop: true` 重提。校验后写入画布文件并返回 `{ ok, workflow }`。允许连线未完成。重复 ID、无效端口或非法连线返回 400 `INVALID_GRAPH`。保存或删除时发现源文件内容已变更，返回 409 `INVALID_STATE`。画布保存、删除和触发开关可带 `If-Match: "当前 revision"`，版本不匹配返回 412 `REVISION_CHANGED`。`If-Match: *` 仅要求工作流存在。带条件且目标不存在返回 412 `DEFINITION_NOT_FOUND` |
 | GET | `/api/nodes` | 节点面板元数据：已注册节点的 `name/title/description/effect/builtin/plugin/help/inputSchema/outputSchema`、重试配置 `retrySchema`，以及 `trigger.schedule`/`trigger.manual` 的配置 schema（同样带 `builtin/plugin`） |
 | GET | `/api/triggers` | 触发器描述列表（没有 triggers 服务时为空数组） |
 
@@ -51,9 +51,9 @@
 
 单步执行可传 `"target":{"mode":"only","nodeId":"build","reuseRunId":"来源运行ID"}`。来源须是同一工作流已结束的运行。主机恢复 build 执行前的上游变量，省略 `input` 时沿用来源输入，显式传入则覆盖输入。来源不可用或路径不匹配时返回 400 `UPSTREAM_UNAVAILABLE`，不启动新运行。`through` 携带 `reuseRunId` 返回 400 `INVALID_TARGET`。
 
-`GET /api/nodes` 的顶层 `retrySchema` 提供重试参数的默认值和范围。保存画布时把 `retry` 放在步骤的 `config` 同级。循环节点使用 `config.onError`，取值 `fail`、`skip` 或 `collect`。无效策略返回 400。已处理的 `step/failed` 带 `handled`，运行仍可能完成。详见[单项失败处理](runtime.md#单项失败处理)。
+`GET /api/nodes` 的 `inputSchema` 描述解析前的输入，有默认值的可省略字段不列入 `required`。`outputSchema` 描述解析后的输出。顶层 `retrySchema` 提供重试参数的默认值和范围。保存画布时把 `retry` 放在步骤的 `config` 同级。循环节点使用 `config.onError`，取值 `fail`、`skip` 或 `collect`。无效策略返回 400。已处理的 `step/failed` 带 `handled`，运行仍可能完成。详见[单项失败处理](runtime.md#单项失败处理)。
 
-`/api/events` 只发送变化通知，不支持断线补发。连接或重连后应重新查询快照。微信绑定状态变化触发 `nodes-changed`，重新查询 `GET /api/nodes` 可获取当前可用的[微信节点](apps.md#微信工作流节点)。普通等待用 `resume` 应答，微信收取节点的等待只由插件处理。外部结果未知的中断用 `confirm` 补录已核实的结果，或经人工判断后用 `retry` 重试。详见[运行时状态与事件](runtime.md)。
+`/api/events`、`/flowx/client-events` 和 `/api/agent/events` 每 15 秒发送一次注释心跳。运行变化通知不补发，重连后应重新查询快照。`GET /api/runs/:runId` 从同一份日志生成运行状态和事件列表。微信绑定状态变化触发 `nodes-changed`，重新查询 `GET /api/nodes` 可获取当前可用的[微信节点](apps.md#微信工作流节点)。普通等待用 `resume` 应答，微信收取节点的等待只由插件处理。外部结果未知的中断用 `confirm` 补录已核实的结果，或经人工判断后用 `retry` 重试。详见[运行时状态与事件](runtime.md)。
 
 ## 页面插件存储
 

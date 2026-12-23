@@ -1,3 +1,5 @@
+import { h } from '@flowx/client-modules/ui'
+
 const paths = {
   market: 'M4 10v11h16V10M3 10l2-7h14l2 7M3 10a3 3 0 0 0 6 0m0 0a3 3 0 0 0 6 0m0 0a3 3 0 0 0 6 0M9 10l1-7m5 7-1-7M10 21v-5h4v5',
   add: 'M12 4v16M4 12h16',
@@ -10,70 +12,9 @@ const paths = {
 }
 
 export function icon(name, size = 16) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  const path = document.createElementNS(svg.namespaceURI, 'path')
-  svg.setAttribute('width', size)
-  svg.setAttribute('height', size)
-  svg.setAttribute('viewBox', '0 0 24 24')
-  svg.setAttribute('aria-hidden', 'true')
-  path.setAttribute('d', paths[name])
-  path.setAttribute('fill', 'none')
-  path.setAttribute('stroke', 'currentColor')
-  path.setAttribute('stroke-width', '1.7')
-  path.setAttribute('stroke-linecap', 'round')
-  path.setAttribute('stroke-linejoin', 'round')
-  svg.append(path)
-  return svg
-}
-
-export function h(tag, attrs = {}, ...children) {
-  const element = document.createElement(tag)
-  for (const [key, value] of Object.entries(attrs || {})) {
-    if (value === undefined || value === null || value === false) continue
-    if (key === 'class') element.className = String(value)
-    else if (key === 'text') element.textContent = String(value)
-    else if (key === 'style' && typeof value === 'object') Object.assign(element.style, value)
-    else if (key.startsWith('on') && typeof value === 'function') {
-      element.addEventListener(key.slice(2).toLowerCase(), value)
-    } else if (value === true) element.setAttribute(key, '')
-    else element.setAttribute(key, String(value))
-  }
-  appendChildren(element, children)
-  return element
-}
-
-function appendChildren(element, children) {
-  for (const child of children) {
-    if (child === undefined || child === null || child === false) continue
-    if (Array.isArray(child)) appendChildren(element, child)
-    else if (child instanceof Node) element.appendChild(child)
-    else element.appendChild(document.createTextNode(String(child)))
-  }
-}
-
-export async function apiRequest(path, init = {}) {
-  const response = await fetch(`/api${path}`, {
-    method: init.method || 'GET',
-    signal: init.signal,
-    headers: init.body === undefined ? undefined : { 'content-type': 'application/json' },
-    body: init.body === undefined ? undefined : JSON.stringify(init.body),
-  })
-  const text = await response.text()
-  let data
-  try {
-    data = text ? JSON.parse(text) : null
-  } catch {
-    data = text
-  }
-  if (!response.ok) {
-    const error = new Error(
-      data && data.error && data.error.message
-        ? data.error.message
-        : `请求失败（HTTP ${response.status}）`,
-    )
-    error.code = data && data.error ? data.error.code : undefined
-    error.status = response.status
-    throw error
-  }
-  return data
+  return h('svg', { width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': 'true' },
+    h('path', {
+      d: paths[name], fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7,
+      'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+    }))
 }

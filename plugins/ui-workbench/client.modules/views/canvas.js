@@ -1,4 +1,4 @@
-import { h } from '../ui/dom.js'
+import { h } from '@flowx/client-modules/ui'
 import { renderToast } from '../ui/toast.js'
 import { icon } from '../ui/icons.js'
 import { renderWorld, renderZoomBar } from './world.js'

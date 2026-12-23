@@ -1,6 +1,6 @@
+import { h } from '@flowx/client-modules/ui'
 import { historyLoopLabel, historyStepOutcomeText, stepNodeTitle } from '../../model/history.js'
 import { STATUS_LABELS, formatDuration, formatTime, pretty, shortRev } from '../../shared/format.js'
-import { h } from '../../ui/dom.js'
 
 export function renderHistoryStepDetailSections(state, step, previous, nodes) {
   const sections = []

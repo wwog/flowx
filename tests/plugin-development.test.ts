@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { probePlugin } from '../packages/host/src/index.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
-import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
+import { BASE_ENABLED, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
 
 const name = 'demo-live'
 const code = `
@@ -179,8 +179,7 @@ test('mixed host updates keep one live fiber, preserve the old revision on failu
 test('live changes respect dependents, unfinished runs, in-flight HTTP handlers and concurrent changes', async t => {
   const dir = makeTempDir()
   writePlugin(dir, 'one')
-  const h = await startExampleHost({ ...config, externalPluginDirs: [dir] })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { ...config, externalPluginDirs: [dir] })
   const dependent = h.host.ctx.plugin({ name: 'consumer', inject: ['demoValue'], apply() {} })
   await post(h, 'remove', { name }, 409)
   dependent.dispose()
@@ -216,8 +215,7 @@ test('live changes respect dependents, unfinished runs, in-flight HTTP handlers 
 })
 
 test('manual Agent turns check, test, install and reload external plugins with single-use approvals', async t => {
-  const h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, config)
   const dir = join(h.dataDir, 'plugin-dev', name)
   writePlugin(dir, 'one')
   const ctx = h.host.ctx
@@ -313,8 +311,7 @@ test('startup recovers an interrupted replacement and reports a faulty opt-in pl
   writePlugin(join(dataDir, '.plugin-replacing'), 'one')
   const bad = join(dataDir, 'plugins', 'bad-start')
   writePlugin(bad, 'broken', 'export function apply() { setInterval(() => {}, 5000) }', 'bad-start')
-  const h = await startExampleHost({ ...config, dataDir })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { ...config, dataDir })
   await verify(h, 'one')
   assert.ok(!existsSync(join(dataDir, '.plugin-replacing')))
   const plugins = (await (await h.url('/api/plugins')).json()).plugins
@@ -328,8 +325,7 @@ test('startup recovers an interrupted replacement and reports a faulty opt-in pl
 })
 
 test('cancelling a probe stops it and a rejected hot contract cannot overwrite a working plugin', async t => {
-  const h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, config)
   const dir = makeTempDir()
   writePlugin(dir, 'one')
   await post(h, 'install/local', { path: dir })
@@ -362,11 +358,10 @@ test('startup waits for hot nodes before HTTP, direct starts and cron can create
   `)
   // Hold startup across at least one cron tick (preflight and live import).
   writePlugin(dir, '1', 'await new Promise(resolve => setTimeout(resolve, 560))\n' + code)
-  const h = await startExampleHost({
+  const h = await hostFor(t, {
     workflowDir, externalPluginDirs: [observer, dir],
     enabledPlugins: [...BASE_ENABLED, 'flowx-schedule', 'startup-observer', name],
   })
-  t.after(() => h.host.stop())
   assert.deepEqual(await h.host.ctx.get('startupObserved'), ['INVALID_STATE', 503, 0])
   assert.equal((await h.url('/healthz')).status, 200)
   const workflows = h.host.ctx.workflows
@@ -391,8 +386,7 @@ test('a failed cleanup stops hot changes without applying the same effects twice
       ctx.effect(() => () => { if (dirty) throw new Error('cleanup failed after use') })
     }
   `)
-  const h = await startExampleHost({ ...config, externalPluginDirs: [dir] })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { ...config, externalPluginDirs: [dir] })
   assert.equal((await h.url('/dirty')).status, 200)
   const failure = await post(h, 'enabled', { name, enabled: false }, 500)
   assert.equal(failure.error.code, 'PLUGIN_CLEANUP_FAILED')
@@ -410,8 +404,7 @@ test('a failed cleanup stops hot changes without applying the same effects twice
 
 test('an apply failure with a failed candidate cleanup also blocks automatic rollback', async t => {
   const dir = makeTempDir()
-  const h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, config)
   writePlugin(dir, '1')
   await post(h, 'install/local', { path: dir })
   writePlugin(dir, '2', `
@@ -432,8 +425,7 @@ test('an apply failure with a failed candidate cleanup also blocks automatic rol
 })
 
 test('overlapping routes keep first-match precedence on both successful update and rollback', async t => {
-  const h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, config)
   const a = makeTempDir(), b = makeTempDir()
   const route = (path: string) => `
     import { value } from './helper.mjs'
@@ -473,8 +465,7 @@ test('node probes reject the same non-JSON inputs and unsupported suspend schema
   `)
   writeSteps(workflowDir, 'bad-input', ['bad.input', {}])
   writeSteps(workflowDir, 'bad-suspend', ['bad.suspend', {}])
-  const h = await startExampleHost({ ...config, workflowDir, externalPluginDirs: [dir] })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { ...config, workflowDir, externalPluginDirs: [dir] })
   for (const kind of ['input', 'suspend']) {
     const probe = await probePlugin(dir, 'test', { node: 'bad.' + kind, input: {} })
     assert.equal(probe.ok, false)
@@ -492,8 +483,7 @@ test('node probes reject the same non-JSON inputs and unsupported suspend schema
 })
 
 test('client-only Agent updates always recheck the approved snapshot before replacing files', async t => {
-  const h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, config)
   const dir = join(h.dataDir, 'plugin-dev', name)
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, version: '1', client: 'client.js' }))
@@ -518,8 +508,7 @@ test('client-only Agent updates always recheck the approved snapshot before repl
 
 test('mixed plugin validates the entire published client tree before touching the live host', async t => {
   const dir = makeTempDir()
-  const h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, config)
   writePlugin(dir, 'one')
   await post(h, 'install/local', { path: dir })
   writePlugin(dir, 'two')
@@ -549,8 +538,7 @@ test('Agent publishes the approved external directory snapshot and never probes 
   const dataDir = makeTempDir()
   writePlugin(dir, 'one')
   writePlugin(join(dataDir, 'plugin-dev', 'flowx-agent'), 'shadow', code, 'flowx-agent')
-  const h = await startExampleHost({ ...config, dataDir, externalPluginDirs: [dir], workflowDir: makeTempDir() })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { ...config, dataDir, externalPluginDirs: [dir], workflowDir: makeTempDir() })
   const dev = h.host.ctx.get<{
     list(): { name: string; source: string; sourceDir: string }[]
     run(action: string, plugin: string, node: undefined, input: undefined, signal: AbortSignal,

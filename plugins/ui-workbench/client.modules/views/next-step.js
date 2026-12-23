@@ -1,3 +1,4 @@
+import { h } from '@flowx/client-modules/ui'
 import {
   edgeFrom,
   isLoopNodeType,
@@ -5,7 +6,6 @@ import {
   nodeDisplayTitle,
   otherTriggerEntry,
 } from '../model/graph.js'
-import { h } from '../ui/dom.js'
 import { renderNodeIcon } from '../ui/icons.js'
 import { showToast } from '../ui/toast.js'
 import { originBadge } from './origin.js'

@@ -161,3 +161,35 @@ test('a stopped, reactivated or disposed plugin cannot register resources from s
   check(active)
   kernel.shutdown()
 })
+
+test('manual unsubscribe cannot remove a later registration of the same callback', () => {
+  const kernel = createKernel()
+  const old = kernel.rootContext.plugin({ apply() {} })
+  const next = kernel.rootContext.plugin({ apply() {} })
+  let calls = 0
+  const tick = () => { calls++ }
+  const off = old.ctx.on('tick', tick)
+  off()
+  next.ctx.on('tick', tick)
+  off()
+  old.dispose()
+  kernel.emit('tick')
+  assert.equal(calls, 1)
+  kernel.shutdown()
+})
+
+test('manual stop finishes teardown before a service can reactivate its owner', () => {
+  const kernel = createKernel()
+  const trace: string[] = []
+  const provider = kernel.rootContext.plugin({
+    apply(ctx) {
+      trace.push('start')
+      ctx.effect(() => () => { trace.push('finish') })
+      ctx.provide('context', ctx)
+    },
+  })
+  provider.stop()
+  assert.deepEqual(trace, ['start', 'finish', 'start'])
+  assert.equal(kernel.getService('context'), provider.ctx)
+  kernel.shutdown()
+})

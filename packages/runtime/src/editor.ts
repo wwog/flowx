@@ -13,12 +13,14 @@ function hasNodeEdits(previous: WorkflowGraphNode[], nodes: WorkflowGraphNode[])
   })
 }
 
-export function hasExternalTrigger(ctx: Context, id: string) {
+export function externalTriggerIds(ctx: Context) {
   const registry = ctx.get<{ list(): { config?: unknown }[] }>('triggers')
-  return registry?.list().some(({ config }) =>
-    config && typeof config === 'object' && 'action' in config && config.action === 'start' &&
-    'definitionId' in config && config.definitionId === id,
-  ) ?? false
+  const ids = new Set<string>()
+  for (const { config } of registry?.list() ?? []) {
+    if (config && typeof config === 'object' && 'action' in config && config.action === 'start' &&
+        'definitionId' in config && typeof config.definitionId === 'string') ids.add(config.definitionId)
+  }
+  return ids
 }
 
 export function inspectCanvas({ id, title, description, nodes, edges }: SaveGraphSpec) {
@@ -34,7 +36,7 @@ export async function planGraphSave(ctx: Context, spec: SaveGraphSpec) {
   if (previous && hasNodeEdits(previous.graph.nodes, nodes)) {
     const runs = await ctx.workflows.listSummaries({ definitionId: id })
     plan.stop = runs.filter(run => ['running', 'waiting', 'retry_wait'].includes(run.status)).map(run => run.runId).sort()
-    const automatic = hasExternalTrigger(ctx, id) || previous.triggers.some(t => t.type !== 'manual') ||
+    const automatic = externalTriggerIds(ctx).has(id) || previous.triggers.some(t => t.type !== 'manual') ||
       (plan.stop.length > 0 && next.triggers.some(t => t.type !== 'manual'))
     plan.disableTriggers = automatic && ctx.definitions.triggersEnabled(id)
   }
@@ -49,11 +51,11 @@ export async function commitGraphSave(ctx: Context, spec: SaveGraphSpec, plan: {
 }
 
 export function nodeCatalog(registry: NodesService) {
-  const schemaOf = (schema: unknown): unknown => {
-    const candidate = schema as { toJSONSchema?: () => unknown } | undefined
+  const schemaOf = (schema: unknown, io: 'input' | 'output'): unknown => {
+    const candidate = schema as { toJSONSchema?: (options: { io: typeof io }) => unknown } | undefined
     if (!candidate || typeof candidate.toJSONSchema !== 'function') return null
     try {
-      return candidate.toJSONSchema()
+      return candidate.toJSONSchema({ io })
     } catch {
       return null
     }
@@ -68,8 +70,8 @@ export function nodeCatalog(registry: NodesService) {
       effect: node.effect,
       builtin,
       plugin,
-      inputSchema: schemaOf(node.input),
-      outputSchema: schemaOf(node.output),
+      inputSchema: schemaOf(node.input, 'input'),
+      outputSchema: schemaOf(node.output, 'output'),
     })),
     triggers: [
       {

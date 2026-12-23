@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from '@flowx/sdk'
 import { createCoreHarness, makeTempDir, writeGraph, writeLoopWorkflow, writeSteps } from './helpers.ts'
-import { startExampleHost } from './host-helpers.ts'
+import { hostFor, startExampleHost } from './host-helpers.ts'
 
 test('only can reuse a previous path without invoking other nodes, even after edits and restart', async t => {
   const workflowDir = makeTempDir('reuse-')
@@ -44,8 +44,7 @@ test('only can reuse a previous path without invoking other nodes, even after ed
   } finally {
     await host.host.stop()
   }
-  const restarted = await startExampleHost({ workflowDir, dataDir: host.dataDir })
-  t.after(() => restarted.host.stop())
+  const restarted = await hostFor(t, { workflowDir, dataDir: host.dataDir })
   const resumed = restarted.host.ctx.workflows
   await resumed.resume(waitId, true)
   await resumed.waitForIdle()
@@ -137,8 +136,7 @@ test('reused graph context uses the last actual iteration, skips other branches 
 test('manual node runs validate the saved graph and stop at the requested step or loop', async t => {
   const workflowDir = makeTempDir('targeted-')
   writeLoopWorkflow(workflowDir)
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { workflows, definitions } = host.host.ctx
   const definitionId = 'loop-test'
   const revision = definitions.get(definitionId)!.revision
@@ -288,8 +286,7 @@ test('node run scope survives suspension, revision changes and host restart', as
   } finally {
     await first.host.stop()
   }
-  const second = await startExampleHost({ workflowDir, dataDir: first.dataDir })
-  t.after(() => second.host.stop())
+  const second = await hostFor(t, { workflowDir, dataDir: first.dataDir })
   const resumed = second.host.ctx.workflows
   for (const [index, wait] of waits.entries()) {
     await resumed.resume(wait.waitId, true)

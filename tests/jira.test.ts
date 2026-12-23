@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { connectionStore } from '../packages/apps/src/store.ts'
-import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
+import { BASE_ENABLED, hostFor } from './host-helpers.ts'
 import { makeTempDir, sleep, writeGraph, writeSteps } from './helpers.ts'
 
 const enabledPlugins = [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira', 'flowx-node-jira', 'flowx-node-js']
@@ -26,8 +26,7 @@ test('Jira retries a rate-limited read but interrupts an unacknowledged comment'
     ],
     edges: [{ id: 'next', from: 'read', to: 'write' }],
   } })
-  const h = await startExampleHost({ enabledPlugins, workflowDir })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins, workflowDir })
   connectionStore(h.dataDir).save(owner, grant)
   let reads = 0
   let writes = 0
@@ -58,8 +57,7 @@ test('Jira retries a rate-limited read but interrupts an unacknowledged comment'
 })
 
 test('Apps restricts paginated Jira browsing to the bound site and selected project', async t => {
-  const h = await startExampleHost({ enabledPlugins })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins })
   const call = (action: string, body: object) => h.url('/api/apps/jira/' + action, { ...post, body })
   const selected = { site: 'cloud-1', project: 'APP' }
   assert.equal((await call('projects', selected)).status, 409)
@@ -118,8 +116,7 @@ test('Jira workflow reads, transitions, comments, assigns and blocks ambiguous o
     ['js', { code: 'return { comment: ctx.step2.title + " · " + ctx.prev.action + " · " + ctx.input.note }' }],
     ['jira.comment', { site: '{{step2.site}}', project: '{{step1.project}}', issue: '{{step2.id}}', body: '{{step4.comment}}' }],
     ['jira.assign', { issue: '{{step2.id}}', assignee: '{{step2.assigneeId}}' }])
-  const h = await startExampleHost({ enabledPlugins, workflowDir })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins, workflowDir })
   const ctx = h.host.ctx
   const store = connectionStore(h.dataDir)
   store.save(owner, grant)

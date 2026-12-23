@@ -1,3 +1,4 @@
+import { h } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { nodeDisplayTitle } from '../../model/graph.js'
 import {
@@ -8,7 +9,6 @@ import {
   stepNodeTitle,
 } from '../../model/history.js'
 import { STATUS_LABELS, historyStateLabel, pretty } from '../../shared/format.js'
-import { h } from '../../ui/dom.js'
 import { renderNodeIcon } from '../../ui/icons.js'
 import { renderHistoryStepDetailSections } from './details.js'
 import { historyValueBlock, renderHistoryOverviewSidebar, renderHistoryStepRow } from './overview.js'

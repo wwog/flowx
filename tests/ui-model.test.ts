@@ -5,7 +5,7 @@ import { createState } from '../plugins/ui-workbench/client.modules/model/state.
 // @ts-expect-error -- plain browser JS without declaration files
 import { createNode, insertNode } from '../plugins/ui-workbench/client.modules/model/nodes.js'
 // @ts-expect-error -- plain browser JS without declaration files
-import { configSummary } from '../plugins/ui-workbench/client.modules/model/graph.js'
+import { configSummary, uniqueNodeId } from '../plugins/ui-workbench/client.modules/model/graph.js'
 // @ts-expect-error -- plain browser JS without declaration files
 import { defaultPosition, insertionPosition } from '../plugins/ui-workbench/client.modules/canvas/layout.js'
 // @ts-expect-error -- plain browser JS without declaration files
@@ -101,16 +101,20 @@ test('the graph model inserts a condition after shared triggers without moving l
   ])
 })
 
+test('generated plugin node IDs avoid reserved template and prototype names', () => {
+  for (const key of ['input', 'prev', 'prototype', '__proto__', '__defineGetter__', '__lookupSetter__']) {
+    assert.equal(uniqueNodeId(createState(), 'plugin.' + key), key + '-node')
+  }
+})
+
 test('invalid ports are rejected before layout or graph changes', () => {
-  const state = createState()
-  state.draft = { nodes: [{ id: 'check', type: 'flow.if' }], edges: [] }
-  const before = structuredClone(state.draft)
-  const result = insertNode(
-    state,
-    { id: 'step', type: 'bash' },
-    { fromId: 'check', fromPort: 'body' },
-    () => assert.fail('layout must not be called'),
-  )
-  assert.ok(result.problem)
-  assert.deepEqual(state.draft, before)
+  for (const type of ['flow.if', 'trigger.manual', 'bash']) {
+    const state = createState()
+    state.draft = { nodes: [{ id: 'source', type }], edges: [] }
+    const before = structuredClone(state.draft)
+    const result = insertNode(state, { id: 'step', type: 'bash' }, { fromId: 'source', fromPort: 'body' },
+      () => assert.fail('layout must not be called'))
+    assert.ok(result.problem)
+    assert.deepEqual(state.draft, before)
+  }
 })

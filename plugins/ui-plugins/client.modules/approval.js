@@ -1,5 +1,5 @@
 import { confirmModal } from '@flowx/client-modules/modal'
-import { h } from './ui.js'
+import { h } from '@flowx/client-modules/ui'
 
 const labels = {
   nodes: '工作流节点', triggers: '触发器', routes: 'HTTP 路由', services: '主机服务',

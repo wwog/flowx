@@ -1,5 +1,5 @@
+import { apiRequest } from '@flowx/client-modules/ui'
 import { applyHistoryDetail } from './history-data.js'
-import { apiRequest } from '../api.js'
 import { STATUS_LABELS } from '../shared/format.js'
 import { stopHistoryPlayback } from './playback.js'
 import { clearPendingRun, isLiveRun, LIVE_VIEW_DELAY_MS } from '../model/history.js'

@@ -84,6 +84,21 @@ function graphRecord(sourcePath: string, source: string, spec: GraphWorkflowSpec
   }
 }
 
+const currentDefinitions = `FROM definition_current c
+  JOIN definitions d ON d.id=c.id AND d.revision=c.revision
+  LEFT JOIN workflow_titles t ON t.id=c.id`
+const metadata = `d.id, d.revision, d.source_hash AS sourceHash, d.source_path AS sourcePath,
+  d.description, d.created_at AS createdAt`
+
+function summary(row: Record<string, unknown>): DefinitionSummary {
+  return {
+    id: String(row.id), revision: String(row.revision), sourceHash: String(row.sourceHash),
+    sourcePath: String(row.sourcePath), createdAt: String(row.createdAt),
+    ...(typeof row.title === 'string' && { title: row.title }),
+    ...(typeof row.description === 'string' && { description: row.description }),
+  }
+}
+
 export class SqliteDefinitions implements DefinitionsService {
   private readonly db: FlowxDatabase
   private readonly cache = new Map<string, { revision: string; definition: WorkflowDefinition }>()
@@ -146,9 +161,7 @@ export class SqliteDefinitions implements DefinitionsService {
 
   catalog(query: string, limit: number) {
     if (!Number.isInteger(limit) || limit < 0 || limit > 5) throw new RangeError('Invalid workflow sample size')
-    const from = `FROM definition_current c
-      JOIN definitions d ON d.id=c.id AND d.revision=c.revision
-      LEFT JOIN workflow_titles t ON t.id=c.id`
+    const from = currentDefinitions
       + (query ? ' WHERE (instr(lower(c.id), lower(?)) OR instr(lower(coalesce(t.title,d.title)), lower(?)))' : '')
     const args = query ? [query, query] : []
     const total = Number(this.db.prepare('SELECT count(*) AS n ' + from).get(...args)!.n)
@@ -162,66 +175,18 @@ export class SqliteDefinitions implements DefinitionsService {
   }
 
   list(): DefinitionSummary[] {
-    const rows = this.db
-      .prepare(
-        `SELECT d.id AS id, d.revision AS revision, d.source_hash AS sourceHash,
-                d.source_path AS sourcePath, COALESCE(t.title, d.title) AS title,
-                d.description AS description, d.created_at AS createdAt
-           FROM definitions d
-           JOIN definition_current c ON c.id = d.id AND c.revision = d.revision
-           LEFT JOIN workflow_titles t ON t.id = d.id
-          ORDER BY d.id`,
-      )
-      .all() as Array<Record<string, unknown>>
-    return rows.map((row) => {
-      const summary: DefinitionSummary = {
-        id: String(row.id),
-        revision: String(row.revision),
-        sourceHash: String(row.sourceHash),
-        sourcePath: String(row.sourcePath),
-        createdAt: String(row.createdAt),
-      }
-      if (typeof row.title === 'string') summary.title = row.title
-      if (typeof row.description === 'string') summary.description = row.description
-      return summary
-    })
+    return this.db.prepare(`SELECT ${metadata}, COALESCE(t.title, d.title) AS title
+      ${currentDefinitions} ORDER BY d.id`).all().map(summary)
   }
 
   get(definitionId: string, revision?: string): DefinitionRecord | undefined {
-    let row: Record<string, unknown> | undefined
-    if (revision !== undefined) {
-      row = this.db
-        .prepare(
-          `SELECT id, revision, source_hash AS sourceHash, source_path AS sourcePath,
-                  artifact, title, description, created_at AS createdAt
-             FROM definitions WHERE id = ? AND revision = ?`,
-        )
-        .get(definitionId, revision) as Record<string, unknown> | undefined
-    } else {
-      row = this.db
-        .prepare(
-          `SELECT d.id AS id, d.revision AS revision, d.source_hash AS sourceHash,
-                  d.source_path AS sourcePath, d.artifact AS artifact, COALESCE(t.title, d.title) AS title,
-                  d.description AS description, d.created_at AS createdAt
-             FROM definitions d
-             JOIN definition_current c ON c.id = d.id AND c.revision = d.revision
-             LEFT JOIN workflow_titles t ON t.id = d.id
-            WHERE d.id = ?`,
-        )
-        .get(definitionId) as Record<string, unknown> | undefined
-    }
-    if (!row) return undefined
-    const record: DefinitionRecord = {
-      id: String(row.id),
-      revision: String(row.revision),
-      sourceHash: String(row.sourceHash),
-      sourcePath: String(row.sourcePath),
-      artifact: String(row.artifact),
-      createdAt: String(row.createdAt),
-    }
-    if (typeof row.title === 'string') record.title = row.title
-    if (typeof row.description === 'string') record.description = row.description
-    return record
+    // A display title applies only to the current version.
+    const row = revision === undefined
+      ? this.db.prepare(`SELECT ${metadata}, d.artifact, COALESCE(t.title, d.title) AS title
+          ${currentDefinitions} WHERE d.id = ?`).get(definitionId)
+      : this.db.prepare(`SELECT ${metadata}, d.artifact, d.title FROM definitions d
+          WHERE d.id = ? AND d.revision = ?`).get(definitionId, revision)
+    if (row) return { ...summary(row), artifact: String(row.artifact) }
   }
 
   load(record: DefinitionRecord): WorkflowDefinition {
@@ -319,14 +284,13 @@ export class SqliteDefinitions implements DefinitionsService {
     const titles = new Set(this.list().map((item) => item.title || item.id))
     let title = kind === '导入' && !titles.has(name) ? name : `${name}（${kind}）`
     for (let index = 2; titles.has(title); index++) title = `${name}（${kind} ${index}）`
-    return this.writeGraph({
+    return this.saveGraph({
       id: `workflow-${randomUUID()}`, title, description,
       nodes: graph.nodes, edges: graph.edges,
     }, { disableTriggers: triggers.some((trigger) => trigger.type !== 'manual') })
   }
 
-  deleteGraph(id: string): void {
-    const current = this.requireCurrent(id)
+  private readCurrentSource(current: DefinitionRecord): string | undefined {
     const file = current.sourcePath
     if (this.workflowDir && dirname(file) !== this.workflowDir) {
       throw new FlowxError('INVALID_STATE', 'workflow file is outside the configured workflow directory')
@@ -335,12 +299,19 @@ export class SqliteDefinitions implements DefinitionsService {
     try {
       previous = readFileSync(file, 'utf8')
     } catch (error) {
-      // An already missing file can be unregistered. Other errors abort deletion.
+      // A missing file can be recreated or unregistered.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
     if (previous !== undefined && sha256(previous) !== current.sourceHash) {
-      throw new FlowxError('INVALID_STATE', 'workflow file has changed on disk, reload definitions before deleting')
+      throw new FlowxError('INVALID_STATE', 'workflow file has changed on disk, reload definitions before editing')
     }
+    return previous
+  }
+
+  deleteGraph(id: string): void {
+    const current = this.requireCurrent(id)
+    const file = current.sourcePath
+    const previous = this.readCurrentSource(current)
     // Runs still need their pinned revisions, including after a restart.
     let removed = false
     try {
@@ -365,11 +336,7 @@ export class SqliteDefinitions implements DefinitionsService {
     }
   }
 
-  saveGraph(spec: SaveGraphSpec, options?: { disableTriggers?: boolean }): DefinitionRecord {
-    return this.writeGraph(spec, options)
-  }
-
-  private writeGraph(spec: SaveGraphSpec, options: { disableTriggers?: boolean } = {}): DefinitionRecord {
+  saveGraph(spec: SaveGraphSpec, options: { disableTriggers?: boolean } = {}): DefinitionRecord {
     if (typeof spec.id !== 'string' || !spec.id.trim()) {
       throw new FlowxError('INVALID_GRAPH', 'invalid workflow id')
     }
@@ -395,14 +362,14 @@ export class SqliteDefinitions implements DefinitionsService {
     }
     const source = JSON.stringify(data, null, 2) + '\n'
     const next = graphRecord(file, source, data)
-    const previous = existsSync(file) ? readFileSync(file, 'utf8') : undefined
+    const previous = existing && this.readCurrentSource(existing)
     let record: DefinitionRecord
     try {
-      writeFileSync(file, source)
+      writeFileSync(file, source, { flag: previous === undefined ? 'wx' : 'w' })
       record = this.persist(next, { clearTitle: true, disableTriggers: options.disableTriggers })
     } catch (error) {
       if (previous === undefined) {
-        if (existsSync(file)) unlinkSync(file)
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' && existsSync(file)) unlinkSync(file)
       } else {
         writeFileSync(file, previous)
       }

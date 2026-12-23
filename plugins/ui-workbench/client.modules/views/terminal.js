@@ -1,4 +1,4 @@
-import { h } from '../ui/dom.js'
+import { h } from '@flowx/client-modules/ui'
 
 function terminalText(text) {
   return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\r\n?/g, '\n')

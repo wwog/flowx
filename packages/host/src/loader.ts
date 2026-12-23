@@ -176,7 +176,6 @@ export function resolvePluginConfig(
   manifest: PluginManifest,
   host: ResolvedHostConfig,
   clientEntries: Array<{ name: string; clientPath: string }>,
-  activePlugins: readonly string[] = [],
   revisions?: HotPlugins,
 ): unknown {
   const base = recordConfig(host.pluginConfigs, manifest.name)
@@ -195,7 +194,6 @@ export function resolvePluginConfig(
     case 'flowx-app-tapd':
     case 'flowx-app-weixin':
     case 'flowx-run-store-sqlite':
-      return { ...base, dataDir: host.dataDir }
     case 'flowx-blobs':
       return { ...base, dataDir: host.dataDir }
     case 'flowx-server': {
@@ -214,15 +212,10 @@ export function resolvePluginConfig(
         title: typeof base.title === 'string' ? base.title : host.title,
       }
     case 'flowx-plugins':
+      if (!revisions) throw new Error('flowx-plugins requires the host revision controller')
       return {
-        ...base,
-        dataDir: host.dataDir,
-        systemPluginDirs: [host.systemPluginDir],
-        externalPluginDirs: [...host.externalPluginDirs],
-        installedPluginsDir: join(host.dataDir, 'plugins'),
-        enabledPlugins: host.enabledPlugins,
-        activePlugins: [...activePlugins],
-        revisions,
+        dataDir: host.dataDir, systemPluginDir: host.systemPluginDir,
+        externalPluginDirs: host.externalPluginDirs, enabledPlugins: host.enabledPlugins, revisions,
       }
     default:
       return base

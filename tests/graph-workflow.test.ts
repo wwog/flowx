@@ -3,171 +3,40 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { FlowxError, defineGraphWorkflow, z } from '../packages/sdk/src/index.ts'
-import {
-  SqliteDefinitions,
-  type AnyNodeDefinition,
-} from '../packages/runtime/src/index.ts'
+import { SqliteDefinitions } from '../packages/runtime/src/index.ts'
 import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
-import { createCoreHarness, makeTempDir, writeGraph } from './helpers.ts'
-
-function workflowDir(prefix: string): string {
-  const dir = join(makeTempDir(prefix), 'workflows')
-  mkdirSync(dir, { recursive: true })
-  return dir
-}
-
-const echoNode: AnyNodeDefinition = {
-  name: 'echo',
-  effect: 'pure',
-  input: z.object({ text: z.string() }),
-  output: z.object({ text: z.string() }),
-  execute(input) {
-    return { text: input.text }
-  },
-}
+import { coreFor, echoNode, makeTempDir, runToIdle, writeGraph, writeSteps } from './helpers.ts'
 
 test('defineGraphWorkflow rejects invalid topology with INVALID_GRAPH', () => {
-  const invalid = (graph: Parameters<typeof defineGraphWorkflow>[0]['graph'], pattern?: RegExp) => {
-    assert.throws(
-      () => defineGraphWorkflow({ id: 'bad-graph', graph }),
-      (error: unknown) => {
-        assert.ok(error instanceof FlowxError)
-        assert.equal((error as FlowxError).code, 'INVALID_GRAPH')
-        if (pattern) assert.match((error as FlowxError).message, pattern)
-        return true
-      },
-    )
+  const step = (id: string, type = 'echo') => ({ id, type })
+  const edge = (from: string, to: string, fromPort?: string) => ({ id: from + '-' + to, from, to, fromPort })
+  const invalid = (nodes: ReturnType<typeof step>[], edges: ReturnType<typeof edge>[], message: RegExp) => {
+    assert.throws(() => defineGraphWorkflow({ id: 'bad-graph', graph: { nodes, edges } }),
+      { name: 'FlowxError', code: 'INVALID_GRAPH', message })
   }
-  const step = (id: string) => ({ id, type: 'echo', config: { text: id } })
-  invalid(
-    {
-      nodes: [step('a'), step('b'), step('c')],
-      edges: [
-        { id: 'e1', from: 'a', to: 'b' },
-        { id: 'e2', from: 'a', to: 'c' },
-      ],
-    },
-    /more than one outgoing/,
-  )
-  invalid(
-    {
-      nodes: [step('a'), step('b')],
-      edges: [
-        { id: 'e1', from: 'a', to: 'b' },
-        { id: 'e2', from: 'b', to: 'a' },
-      ],
-    },
-    /exactly one starting step node/,
-  )
-  invalid(
-    { nodes: [step('a'), step('a')], edges: [] },
-    /duplicate graph node id/,
-  )
-  invalid(
-    {
-      nodes: [{ id: 'input', type: 'trigger.manual' }, step('a')],
-      edges: [{ id: 'e1', from: 'input', to: 'a' }],
-    },
-    /reserved node id/,
-  )
-  invalid(
-    { nodes: [step('constructor')], edges: [] },
-    /reserved node id/,
-  )
-  invalid(
-    {
-      nodes: [{ id: 't', type: 'trigger.' }, step('a')],
-      edges: [{ id: 'e1', from: 't', to: 'a' }],
-    },
-    /empty trigger type/,
-  )
-  invalid(
-    {
-      nodes: [{ id: 't', type: 'trigger.manual' }, step('a')],
-      edges: [{ id: 'e1', from: 'a', to: 't' }],
-    },
-    /trigger node .* cannot have incoming/,
-  )
-  invalid(
-    {
-      nodes: [step('a'), step('b'), step('c'), step('d')],
-      edges: [
-        { id: 'e1', from: 'a', to: 'b' },
-        { id: 'e2', from: 'c', to: 'd' },
-        { id: 'e3', from: 'd', to: 'c' },
-      ],
-    },
-    /disconnected or unreachable/,
-  )
-  invalid(
-    {
-      nodes: [step('a'), step('b'), { id: 't', type: 'trigger.manual' }],
-      edges: [
-        { id: 'e1', from: 'a', to: 'b' },
-        { id: 'e2', from: 't', to: 'b' },
-      ],
-    },
-    /unreachable node "a"/,
-  )
-  invalid(
-    {
-      nodes: [{ id: 'check', type: 'flow.if' }, step('a')],
-      edges: [{ id: 'missing-port', from: 'check', to: 'a' }],
-    },
-    /fromPort "true" or "false"/,
-  )
-  invalid(
-    {
-      nodes: [{ id: 'check', type: 'flow.if', config: {} }, step('a'), step('b')],
-      edges: [
-        { id: 'e1', from: 'check', to: 'a', fromPort: 'true' },
-        { id: 'e2', from: 'check', to: 'b', fromPort: 'true' },
-      ],
-    },
-    /more than one "true" edge/,
-  )
-  invalid(
-    {
-      nodes: [step('a'), step('b')],
-      edges: [{ id: 'e1', from: 'a', to: 'b', fromPort: 'out' }],
-    },
-    /does not support edge ports/,
-  )
-  invalid(
-    {
-      nodes: [
-        { id: 'repeat', type: 'flow.loop', config: {} },
-        step('a'),
-      ],
-      edges: [{ id: 'e1', from: 'repeat', to: 'a', fromPort: 'done' }],
-    },
-    /needs a "body" edge/,
-  )
-  invalid(
-    {
-      nodes: [
-        { id: 'each', type: 'flow.foreach', config: { items: [] } },
-        step('a'),
-      ],
-      edges: [{ id: 'e1', from: 'each', to: 'a', fromPort: 'done' }],
-    },
-    /iteration node "each" needs a "body" edge/,
-  )
-  invalid(
-    {
-      nodes: [
-        { id: 'repeat', type: 'flow.loop', config: {} },
-        step('a'),
-      ],
-      edges: [{ id: 'e1', from: 'repeat', to: 'a' }],
-    },
-    /need fromPort "body" or "done"/,
-  )
-  invalid({ nodes: [{ id: 'loop', type: 'echo' }], edges: [] }, /reserved node id/)
+  const a = step('a'), b = step('b'), c = step('c'), d = step('d')
+  const trigger = step('t', 'trigger.manual')
+  const check = step('check', 'flow.if')
+  invalid([a, b, c], [edge('a', 'b'), edge('a', 'c')], /more than one outgoing/)
+  invalid([a, b], [edge('a', 'b'), edge('b', 'a')], /exactly one starting step node/)
+  invalid([a, a], [], /duplicate graph node id/)
+  for (const id of ['loop', 'constructor', '__defineGetter__']) invalid([step(id)], [], /reserved node id/)
+  invalid([step('input', 'trigger.manual'), a], [edge('input', 'a')], /reserved node id/)
+  invalid([step('t', 'trigger.'), a], [edge('t', 'a')], /empty trigger type/)
+  invalid([trigger, a], [edge('a', 't')], /trigger node .* cannot have incoming/)
+  invalid([trigger, a], [edge('t', 'a', 'body')], /does not support edge ports/)
+  invalid([a, b, c, d], [edge('a', 'b'), edge('c', 'd'), edge('d', 'c')], /disconnected or unreachable/)
+  invalid([a, b, trigger], [edge('a', 'b'), edge('t', 'b')], /unreachable node "a"/)
+  invalid([check, a], [edge('check', 'a')], /fromPort "true" or "false"/)
+  invalid([check, a, b], [edge('check', 'a', 'true'), edge('check', 'b', 'true')], /more than one "true" edge/)
+  invalid([a, b], [edge('a', 'b', 'out')], /does not support edge ports/)
+  invalid([step('repeat', 'flow.loop'), a], [edge('repeat', 'a', 'done')], /needs a "body" edge/)
+  invalid([step('each', 'flow.foreach'), a], [edge('each', 'a', 'done')], /iteration node "each" needs a "body" edge/)
+  invalid([step('repeat', 'flow.loop'), a], [edge('repeat', 'a')], /need fromPort "body" or "done"/)
 })
 
 test('graph workflow skips trigger nodes, resolves {{input}}/{{nodeId}} templates, and runs as a normal run', async (t) => {
-  const workflows = workflowDir('graph-basic-')
+  const workflows = makeTempDir('graph-basic-')
   writeGraph(workflows, {
     id: 'graph-basic',
     title: 'Graph basic',
@@ -183,8 +52,7 @@ test('graph workflow skips trigger nodes, resolves {{input}}/{{nodeId}} template
       ],
     },
   })
-  const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
-  t.after(() => harness.cleanup())
+  const harness = coreFor(t, workflows, { nodes: [echoNode] })
 
   const record = harness.definitions.get('graph-basic')!
   const definition = harness.definitions.load(record)
@@ -218,7 +86,7 @@ test('graph workflow skips trigger nodes, resolves {{input}}/{{nodeId}} template
 })
 
 test('graph workflow wait/resume replays completed steps and continues after the suspended node', async (t) => {
-  const workflows = workflowDir('graph-wait-')
+  const workflows = makeTempDir('graph-wait-')
   writeGraph(workflows, {
     id: 'graph-wait',
     graph: {
@@ -235,8 +103,7 @@ test('graph workflow wait/resume replays completed steps and continues after the
   })
   let asks = 0
   let echoes = 0
-  const harness = createCoreHarness(join(workflows, '..'), {
-    workflowDir: workflows,
+  const harness = coreFor(t, workflows, {
     nodes: [
       {
         name: 'ask',
@@ -257,7 +124,6 @@ test('graph workflow wait/resume replays completed steps and continues after the
       },
     ],
   })
-  t.after(() => harness.cleanup())
 
   const { runId } = await harness.workflows.start('graph-wait', { name: 'Bob' })
   await harness.workflows.waitForIdle()
@@ -280,56 +146,27 @@ test('graph workflow wait/resume replays completed steps and continues after the
   assert.deepEqual(completed?.output, { text: 'answer=yes' })
   assert.equal(asks, 1, 'resume must not re-enter the suspended node')
   assert.equal(echoes, 1)
+  const steps = (await harness.workflows.getEvents(runId)).filter(e => e.type.startsWith('step/'))
+  assert.deepEqual(steps.map(e => [e.type, e.data.graph]), [
+    ['step/started', { nodeId: 'ask' }],
+    ['step/waiting', { nodeId: 'ask' }],
+    ['step/completed', { nodeId: 'ask' }],
+    ['step/started', { nodeId: 'finish' }],
+    ['step/completed', { nodeId: 'finish' }],
+  ])
 })
 
-test('a graph template error fails the run before the step starts', async (t) => {
-  const workflows = workflowDir('graph-bad-template-')
-  writeGraph(workflows, {
-    id: 'bad-template',
-    graph: {
-      nodes: [
-        { id: 'manual', type: 'trigger.manual', config: {} },
-        { id: 'e', type: 'echo', config: { text: '{{missing.field}}' } },
-      ],
-      edges: [{ id: 'e1', from: 'manual', to: 'e' }],
-    },
-  })
-  const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
-  t.after(() => harness.cleanup())
-  const { runId } = await harness.workflows.start('bad-template', {})
-  await harness.workflows.waitForIdle()
-  const view = await harness.workflows.get(runId)
-  assert.equal(view?.status, 'failed')
-  assert.equal(view?.error?.code, 'GRAPH_TEMPLATE_ERROR')
-  assert.deepEqual(
-    (await harness.workflows.getEvents(runId)).map((event) => event.type),
-    ['run/created', 'run/failed'],
-  )
-})
-
-test('graph templates only read own properties (prototype-chain paths are template errors)', async (t) => {
-  const workflows = workflowDir('graph-proto-template-')
-  writeGraph(workflows, {
-    id: 'proto-template',
-    graph: {
-      nodes: [
-        { id: 'manual', type: 'trigger.manual', config: {} },
-        { id: 'e', type: 'echo', config: { text: '{{constructor}}' } },
-      ],
-      edges: [{ id: 'e1', from: 'manual', to: 'e' }],
-    },
-  })
-  const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [echoNode] })
-  t.after(() => harness.cleanup())
-  const { runId } = await harness.workflows.start('proto-template', {})
-  await harness.workflows.waitForIdle()
-  const view = await harness.workflows.get(runId)
-  assert.equal(view?.status, 'failed')
-  assert.equal(view?.error?.code, 'GRAPH_TEMPLATE_ERROR')
-  assert.deepEqual(
-    (await harness.workflows.getEvents(runId)).map((event) => event.type),
-    ['run/created', 'run/failed'],
-  )
+test('missing and inherited template properties fail before executing the node', async t => {
+  const dir = makeTempDir()
+  const cases = { missing: '{{missing.field}}', inherited: '{{constructor}}', nested: '{{input.toString}}' }
+  for (const [id, text] of Object.entries(cases)) writeSteps(dir, id, ['echo', { text }])
+  const { workflows } = coreFor(t, dir, { nodes: [echoNode] })
+  for (const id of Object.keys(cases)) {
+    const run = await runToIdle(workflows, id, {})
+    assert.equal(run.status, 'failed', id)
+    assert.equal(run.error?.code, 'GRAPH_TEMPLATE_ERROR')
+    assert.deepEqual((await workflows.getEvents(run.runId)).map(e => e.type), ['run/created', 'run/failed'])
+  }
 })
 
 test('SqliteDefinitions.saveGraph writes a data-only graph, bumps revision, and rejects invalid graphs without touching the file', (t) => {
@@ -419,4 +256,53 @@ test('SqliteDefinitions.saveGraph writes a data-only graph, bumps revision, and 
       }),
     (error: unknown) => error instanceof FlowxError && error.code === 'INVALID_GRAPH',
   )
+})
+
+test('graph templates preserve whole-placeholder types, resolve nested arrays/objects, and expose prev', async t => {
+  const dir = makeTempDir()
+  const input = {
+    name: 'Ada', count: 3, flag: true, nothing: null,
+    obj: { a: 1, b: { c: 'd' } }, list: [1, 'two', { k: true }],
+  }
+  const pack = Object.fromEntries(Object.keys(input).map(key => [key, `{{input.${key}}}`]))
+  writeGraph(dir, { id: 'template-types', graph: {
+    nodes: [
+      { id: 'pack', type: 'pack', config: { ...pack, firstPrev: '{{prev}}' } },
+      { id: 'inspect', type: 'inspect', config: {
+        wholePrev: '{{prev}}', prevName: '{{prev.name}}', wholeCount: '{{pack.count}}',
+        wholeFlag: '{{input.flag}}', wholeNothing: '{{input.nothing}}', wholeList: '{{pack.list}}',
+        embedded: 'name={{input.name}} count={{input.count}} obj={{input.obj}} none={{input.nothing}}',
+        nested: {
+          arr: ['{{input.name}}', { deep: '{{pack.count}}', fromNode: '{{pack.label}}' },
+            ['{{input.flag}}', '{{input.flag}}'], { keep: 'literal', pick: '{{pack.count}}' }],
+          inner: { keep: 'still-literal', pick: '{{prev.label}}' },
+        },
+      } },
+    ],
+    edges: [{ id: 'e1', from: 'pack', to: 'inspect' }],
+  } })
+  const object = z.record(z.string(), z.unknown())
+  const { workflows, runtime } = coreFor(t, dir, { nodes: [
+    { name: 'pack', effect: 'pure', input: object, output: object,
+      execute: data => ({ ...data, label: 'packed-' + data.name }) },
+    { name: 'inspect', effect: 'pure', input: object, output: object, execute: data => data },
+  ] })
+  const packed = { ...input, firstPrev: null, label: 'packed-Ada' }
+  const expected = {
+    wholePrev: packed, prevName: 'Ada', wholeCount: 3, wholeFlag: true, wholeNothing: null, wholeList: input.list,
+    embedded: 'name=Ada count=3 obj={"a":1,"b":{"c":"d"}} none=null',
+    nested: {
+      arr: ['Ada', { deep: 3, fromNode: 'packed-Ada' }, [true, true], { keep: 'literal', pick: 3 }],
+      inner: { keep: 'still-literal', pick: 'packed-Ada' },
+    },
+  }
+  const { runId } = await workflows.start('template-types', input)
+  await workflows.waitForIdle()
+  const run = await workflows.get(runId)
+  assert.equal(run?.status, 'completed')
+  assert.deepEqual(run.output, expected)
+  const events = await workflows.getEvents(runId)
+  assert.deepEqual(events.filter(e => e.type === 'step/started').map(e => e.data.node), ['pack', 'inspect'])
+  assert.deepEqual(events.filter(e => e.type === 'step/completed').map(e => e.data.output), [packed, expected])
+  assert.deepEqual(runtime.errors, [])
 })

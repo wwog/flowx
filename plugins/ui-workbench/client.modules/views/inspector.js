@@ -1,3 +1,4 @@
+import { h } from '@flowx/client-modules/ui'
 import { messageField } from '../model/values.js'
 import { fitView } from '../canvas/viewport.js'
 import {
@@ -9,7 +10,6 @@ import {
   triggerMetaFor,
 } from '../model/graph.js'
 import { pretty } from '../shared/format.js'
-import { h } from '../ui/dom.js'
 import { renderNodeIcon } from '../ui/icons.js'
 import { fieldElement } from './fields.js'
 import { originBadge } from './origin.js'

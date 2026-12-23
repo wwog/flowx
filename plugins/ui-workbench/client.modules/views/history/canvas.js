@@ -1,3 +1,4 @@
+import { h } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { renderCancelRun } from '../run-panel.js'
 import { icon } from '../../ui/icons.js'
@@ -9,7 +10,6 @@ import {
   stepNodeTitle,
 } from '../../model/history.js'
 import { STATUS_LABELS, formatDateTime, shortRev, triggerLabel, truncate } from '../../shared/format.js'
-import { h } from '../../ui/dom.js'
 import { renderToast } from '../../ui/toast.js'
 import { renderWorld, renderZoomBar } from '../world.js'
 

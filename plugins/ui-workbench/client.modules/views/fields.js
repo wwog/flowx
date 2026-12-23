@@ -1,6 +1,6 @@
+import { h } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { formatSmartValue } from '../model/values.js'
-import { h } from '../ui/dom.js'
 import { choiceField, changed, variableButton } from './picker.js'
 import { actionFields, replyField, memberField } from './tmm.js'
 import { scheduleField } from './schedule.js'

@@ -3,70 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ClientModules } from '../packages/client-modules/src/index.ts'
-import { startExampleHost } from './host-helpers.ts'
-import { makeTempDir, sleep } from './helpers.ts'
-
-interface SseEvent {
-  event: string
-  data: any
-}
-
-async function openSse(url: string) {
-  const controller = new AbortController()
-  const response = await fetch(url, {
-    signal: controller.signal,
-  })
-  assert.equal(response.status, 200)
-  const reader = response.body!.getReader()
-  const decoder = new TextDecoder()
-  const events: SseEvent[] = []
-  let buffer = ''
-  const pump = (async () => {
-    try {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        let index = buffer.indexOf('\n\n')
-        while (index >= 0) {
-          const block = buffer.slice(0, index)
-          buffer = buffer.slice(index + 2)
-          let event = 'message'
-          const data: string[] = []
-          for (const line of block.split('\n')) {
-            if (line.startsWith('event: ')) event = line.slice(7)
-            else if (line.startsWith('data: ')) data.push(line.slice(6))
-          }
-          if (data.length > 0) events.push({ event, data: JSON.parse(data.join('\n')) })
-          index = buffer.indexOf('\n\n')
-        }
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) throw error
-    }
-  })()
-  return {
-    events,
-    async waitForEvent(
-      predicate: (event: SseEvent) => boolean,
-      label: string,
-      timeoutMs = 5000,
-    ): Promise<SseEvent> {
-      const started = Date.now()
-      for (;;) {
-        const found = events.find(predicate)
-        if (found) return found
-        if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${label}`)
-        await sleep(15)
-      }
-    },
-    async close() {
-      controller.abort()
-      await reader.cancel().catch(() => undefined)
-      await pump.catch(() => undefined)
-    },
-  }
-}
+import { hostFor, openSse, startExampleHost } from './host-helpers.ts'
+import { makeTempDir } from './helpers.ts'
 
 test('ClientModules tracks content revisions, notifies subscribers, and accepts dynamic entries', () => {
   const dir = makeTempDir('client-modules-unit-')
@@ -89,7 +27,9 @@ test('ClientModules tracks content revisions, notifies subscribers, and accepts 
     notifications += 1
   })
   writeFileSync(file, "export function apply() { return 2 }\n")
+  assert.match(modules.source('demo')!.files.get('client.js')!, /return 1/)
   assert.equal(modules.refresh(), true)
+  assert.match(modules.source('demo')!.files.get('client.js')!, /return 2/)
   assert.equal(notifications, 1)
   const changed = modules.list()[0]!
   assert.notEqual(changed.rev, initial[0]!.rev)
@@ -120,11 +60,7 @@ test('the shared React vendor exports React, React DOM, and JSX runtime from one
 
 test('a client-only plugin installs hot, appears in the boot manifest, and edits push revisions over SSE', async (t) => {
   const host = await startExampleHost({ enabledPlugins: null })
-  let sse: Awaited<ReturnType<typeof openSse>> | undefined
-  t.after(async () => {
-    await sse?.close()
-    await host.host.stop()
-  })
+  t.after(() => host.host.stop())
 
   const initial = (await (await host.url('/api/plugins')).json()) as {
     plugins: Array<{ name: string; source: string; hotReloadable: boolean }>
@@ -139,21 +75,21 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   assert.match(html, /<script type="importmap">/)
   assert.match(html, /"events":"\/flowx\/client-events"/)
   assert.match(html, /\/flowx\/client\/ui-shell\.js\?rev=/)
-  assert.ok(html.includes('"@flowx/client-modules/dropdown":"/flowx/vendor/dropdown.js"'))
-  const dropdown = await host.url('/flowx/vendor/dropdown.js')
-  assert.equal(dropdown.status, 200)
-  assert.match(await dropdown.text(), /export function dropdown/)
-  assert.ok(html.includes('"@flowx/client-modules/modal":"/flowx/vendor/modal.js"'))
-  const modal = await host.url('/flowx/vendor/modal.js')
-  assert.equal(modal.status, 200)
-  assert.match(await modal.text(), /export function confirmModal/)
+  for (const [module, fn] of [['dropdown', 'dropdown'], ['modal', 'confirmModal'], ['ui', 'apiRequest']]) {
+    const path = `/flowx/vendor/${module}.js`
+    assert.ok(html.includes(`"@flowx/client-modules/${module}":"${path}"`))
+    const response = await host.url(path)
+    assert.equal(response.status, 200)
+    assert.match(await response.text(), new RegExp('export (async )?function ' + fn))
+  }
   const vendor = await host.url('/flowx/vendor/react.js')
   assert.equal(vendor.status, 200)
   assert.match(vendor.headers.get('content-type') ?? '', /javascript/)
   assert.match(await vendor.text(), /createRoot/)
   assert.equal((await host.url('/flowx/vendor/missing.js')).status, 404)
 
-  sse = await openSse(`${host.base}/flowx/client-events`)
+  const sse = await openSse(`${host.base}/flowx/client-events`)
+  t.after(() => sse.close())
   const hello = await sse.waitForEvent((event) => event.event === 'hello', 'client-modules hello')
   assert.ok(Array.isArray(hello.data.plugins))
 
@@ -222,7 +158,6 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
         (plugin: { name: string; rev: string }) => plugin.name === 'test-client-hot',
       )?.rev !== first.rev,
     'modules event after editing the installed client bundle',
-    8000,
   )
   const second = afterEdit.data.plugins.find(
     (plugin: { name: string }) => plugin.name === 'test-client-hot',
@@ -253,10 +188,9 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
 })
 
 test('browser imports share a revision and only resolve published plugin sources', async (t) => {
-  const host = await startExampleHost({
+  const host = await hostFor(t, {
     plugins: { 'flowx-client-modules': { pollIntervalMs: 60_000 } },
   })
-  t.after(() => host.host.stop())
   const dir = makeTempDir('client-tree-')
   const views = join(dir, 'entry.modules', 'views')
   mkdirSync(views, { recursive: true })
@@ -350,8 +284,7 @@ test('client KV persists JSON by plugin, streams invalidations and keeps host ke
 })
 
 test('only enabled splash modules get a preloaded cover and their own opening preference', async t => {
-  const h = await startExampleHost({ enabledPlugins: null })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins: null })
   const html = async () => (await h.url('/')).text()
   const dir = makeTempDir('splash-client-')
   const name = 'test-opening'

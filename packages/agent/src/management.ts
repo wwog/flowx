@@ -1,6 +1,6 @@
 import type { Context } from '@flowx/kernel'
 import {
-  commitGraphSave, foldRun, hasExternalTrigger, inspectCanvas, nodeCatalog, planGraphSave, toRunView,
+  commitGraphSave, foldRun, externalTriggerIds, inspectCanvas, nodeCatalog, planGraphSave,
   type DefinitionRecord, type SaveGraphSpec,
 } from '@flowx/runtime'
 import { isPluginCommand } from './context.ts'
@@ -42,7 +42,7 @@ function preview(value: unknown, max = 1024) {
 function snapshot(ctx: Context, record: DefinitionRecord) {
   const { id, revision, title, description } = record
   return { id, revision, title, description, triggersEnabled: ctx.definitions.triggersEnabled(id),
-    hasExternalTrigger: hasExternalTrigger(ctx, id) }
+    hasExternalTrigger: externalTriggerIds(ctx).has(id) }
 }
 
 function current(ctx: Context, workflowId: string, revision?: string) {
@@ -125,7 +125,7 @@ async function workflow(ctx: Context, action: string, args: Args, approve: Appro
   const plan = await planGraphSave(ctx, spec)
   const info = diagnostics(plan.next.incompleteReason)
   // A new timer must not start just because an agent saved its configuration.
-  const disableTriggers = plan.disableTriggers || (!previous && hasExternalTrigger(ctx, key)) ||
+  const disableTriggers = plan.disableTriggers || (!previous && externalTriggerIds(ctx).has(key)) ||
     (plan.next.triggers.some(t => t.type !== 'manual') &&
       (!previous || !definitions.load(previous).triggers.some(t => t.type !== 'manual')))
   check()
@@ -169,7 +169,7 @@ async function run(ctx: Context, action: string, args: Args, approve: Approve) {
     const events = await workflows.getEvents(runId)
     if (!events.length) throw new Error('未找到运行')
     const fold = foldRun(runId, events)
-    const { definitionId, revision, status, input, output, error, wait, callCount } = toRunView(fold)
+    const { definitionId, revision, status, input, output, error, wait, callCount } = fold
     const summary = { runId, definitionId, revision, status, callCount, error: preview(error, 2048),
       input: preview(input), output: preview(output), reason: preview(fold.cancellationReason),
       wait: wait && { ...wait, payload: preview(wait.payload), responseSchema: preview(wait.responseSchema) } }

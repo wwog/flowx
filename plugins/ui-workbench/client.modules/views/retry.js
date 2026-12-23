@@ -1,5 +1,5 @@
+import { h } from '@flowx/client-modules/ui'
 import { isLoopNodeType } from '../model/graph.js'
-import { h } from '../ui/dom.js'
 
 const labels = { maxAttempts: '最多尝试次数', initialDelayMs: '首次等待（毫秒）', backoff: '退避倍数' }
 

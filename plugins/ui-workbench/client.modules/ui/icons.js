@@ -1,4 +1,4 @@
-import { h } from './dom.js'
+import { h } from '@flowx/client-modules/ui'
 
 // All glyphs share a 24-unit grid. The solid accent stays visible at canvas scale.
 const NODE_ICONS = {

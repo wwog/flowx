@@ -1,10 +1,8 @@
 import { truncate } from '../shared/format.js'
 import { scheduleSummary } from './schedule.js'
 
-const RESERVED_NODE_IDS = new Set([
-  'input', 'prev', 'loop', '__proto__', 'prototype', 'constructor', 'toString', 'valueOf',
-  'toLocaleString', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
-])
+const RESERVED_NODE_IDS = new Set(['input', 'prev', 'loop', 'prototype', ...Object.getOwnPropertyNames(Object.prototype)])
+const controlIds = new Map([['flow.loop', 'repeat'], ['flow.foreach', 'each'], ['flow.if', 'check']])
 
 export function isLoopNodeType(type) {
   return type === 'flow.loop' || type === 'flow.foreach'
@@ -95,17 +93,7 @@ export function configSummary(node) {
 }
 
 export function uniqueNodeId(state, type) {
-  const baseRaw = type === 'flow.loop'
-    ? 'repeat'
-    : type === 'flow.foreach'
-      ? 'each'
-      : type === 'flow.if'
-        ? 'check'
-        : type === 'bash'
-          ? 'bash'
-          : type.startsWith('trigger.')
-    ? type.slice('trigger.'.length)
-    : type.split('.').pop() || 'node'
+  const baseRaw = controlIds.get(type) ?? (type.startsWith('trigger.') ? type.slice('trigger.'.length) : type.split('.').pop())
   let base = baseRaw.replace(/[^A-Za-z0-9_-]/g, '') || 'node'
   if (!/^[A-Za-z_]/.test(base)) base = `n${base}`
   if (RESERVED_NODE_IDS.has(base)) base = `${base}-node`
@@ -139,6 +127,7 @@ export function validateNewEdge(state, fromId, to, fromPort) {
   if (to.type.startsWith('trigger.')) return '触发器节点没有输入端口'
 
   if (from.type.startsWith('trigger.')) {
+    if (fromPort !== undefined) return '触发器只有一个输出端口'
     const entry = otherTriggerEntry(state, fromId)
     if (entry && entry !== to.id) {
       return '所有触发器的连线必须指向同一个第一个步骤节点'

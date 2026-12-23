@@ -1,284 +1,126 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
-import { z } from '../packages/sdk/src/index.ts'
-import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
-import { createCoreHarness, makeTempDir, writeSteps } from './helpers.ts'
+import { z, type NodeEffect } from '../packages/sdk/src/index.ts'
+import { canonicalJson, sha256, type AnyNodeDefinition } from '../packages/runtime/src/index.ts'
+import { coreFor, createCoreHarness, echoNode, makeTempDir, writeSteps } from './helpers.ts'
 
-function setupWorkflows(prefix: string) {
-  const dir = makeTempDir(prefix)
-  const workflows = join(dir, 'workflows')
-  mkdirSync(workflows, { recursive: true })
-  return { dir, workflows }
+const runId = 'crashed'
+
+async function recoverOpenStep(t: TestContext, recorded: NodeEffect, installed = recorded, spentRetry = false) {
+  const dir = makeTempDir()
+  writeSteps(dir, 'job', ['echo', { text: '{{input.text}}' }])
+  const setup = createCoreHarness(dir, { workflowDir: dir })
+  try {
+    const revision = setup.definitions.get('job')!.revision
+    const input = { text: 'go' }
+    const step = {
+      callIndex: 1, graph: { nodeId: 'step1' }, node: 'echo', effect: recorded,
+      input, inputHash: sha256(canonicalJson(input)),
+    }
+    setup.store.append(runId, [
+      { type: 'run/created', data: { definitionId: 'job', revision, input } },
+      { type: 'step/started', data: { ...step, attempt: 1 } },
+    ])
+    if (spentRetry) {
+      const error = { name: 'FlowxError', code: 'INTERRUPTED', kind: 'uncertain', message: 'first crash' }
+      setup.store.append(runId, [
+        { type: 'run/interrupted', data: { callIndex: 1, error } },
+        { type: 'run/retried', data: { callIndex: 1, attempt: 1 } },
+        { type: 'step/started', data: { ...step, attempt: 2 } },
+      ])
+    }
+    assert.equal((await setup.workflows.get(runId))?.status, 'running')
+  } finally {
+    setup.cleanup()
+  }
+
+  const seen: { attempt: number; key: string }[] = []
+  const { workflows } = coreFor(t, dir, { nodes: [{
+    ...echoNode, effect: installed,
+    execute({ text }, { attempt, idempotencyKey }) {
+      seen.push({ attempt, key: idempotencyKey })
+      return { text: text + '!' }
+    },
+  }] })
+  await workflows.waitForIdle()
+  return { workflows, seen, view: await workflows.get(runId), events: await workflows.getEvents(runId) }
 }
 
-const flakyNode = (seen: Array<{ attempt: number; key: string }>) => ({
-  name: 'flaky',
-  effect: 'pure' as const,
-  input: z.object({ text: z.string() }),
-  output: z.object({ text: z.string() }),
-  execute(input: { text: string }, exec: { attempt: number; idempotencyKey: string }) {
-    seen.push({ attempt: exec.attempt, key: exec.idempotencyKey })
-    return { text: `${input.text}!` }
-  },
-})
-
-test('crash recovery auto-retries an open pure step with attempt+1 and a stable idempotencyKey', async (t) => {
-  const { dir, workflows } = setupWorkflows('recovery-pure-')
-  writeSteps(workflows, 'crash-pure', ['flaky', { text: '{{input.text}}' }])
-
-  const setup = createCoreHarness(dir, { workflowDir: workflows })
-  t.after(() => setup.cleanup())
-  const record = setup.definitions.get('crash-pure')
-  assert.ok(record)
-
-  const input = { text: 'go' }
-  const inputHash = sha256(canonicalJson(input))
-  const runId = 'run-crash-pure'
-  setup.store.append(runId, [
-    { type: 'run/created', data: { definitionId: 'crash-pure', revision: record.revision, input } },
-    {
-      type: 'step/started',
-      data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'flaky', effect: 'pure', input, inputHash, attempt: 1 },
-    },
-  ])
-  assert.equal((await setup.workflows.get(runId))?.status, 'running')
-
-  const seen: Array<{ attempt: number; key: string }> = []
-  const worker = createCoreHarness(dir, {
-    workflowDir: workflows,
-    nodes: [flakyNode(seen)],
+for (const effect of ['pure', 'idempotent'] as const) {
+  test(`recovery retries an open ${effect} step with attempt+1 and a stable key`, async t => {
+    const { view, seen, events } = await recoverOpenStep(t, effect)
+    assert.equal(view?.status, 'completed')
+    assert.deepEqual(view.output, { text: 'go!' })
+    assert.deepEqual(seen, [{ attempt: 2, key: runId + ':1' }])
+    assert.deepEqual(events.map(e => [e.type, e.data.attempt]), [
+      ['run/created', undefined], ['step/started', 1], ['step/started', 2],
+      ['step/completed', 2], ['run/completed', undefined],
+    ])
   })
-  t.after(() => worker.cleanup())
-  await worker.workflows.waitForIdle()
+}
 
-  const view = await worker.workflows.get(runId)
-  assert.equal(view?.status, 'completed')
-  assert.deepEqual(view?.output, { text: 'go!' })
-  assert.deepEqual(seen, [{ attempt: 2, key: `${runId}:1` }])
-  const events = await worker.workflows.getEvents(runId)
-  assert.deepEqual(
-    events.map((event) => [event.type, event.data.attempt]),
-    [
-      ['run/created', undefined],
-      ['step/started', 1],
-      ['step/started', 2],
-      ['step/completed', 2],
-      ['run/completed', undefined],
-    ],
-  )
+test('recovery interrupts an external step until a manual retry authorizes exactly one attempt', async t => {
+  const { workflows, seen, view, events } = await recoverOpenStep(t, 'external')
+  assert.equal(view?.status, 'interrupted')
+  assert.equal(view.error?.code, 'INTERRUPTED')
+  assert.deepEqual(seen, [])
+  assert.deepEqual(events.map(e => e.type), ['run/created', 'step/started', 'run/interrupted'])
+
+  const expected = { callIndex: 1, attempt: 1 }
+  await workflows.retry(runId, expected)
+  await workflows.waitForIdle()
+  const completed = await workflows.get(runId)
+  assert.equal(completed?.status, 'completed')
+  assert.deepEqual(completed.output, { text: 'go!' })
+  assert.deepEqual(seen, [{ attempt: 2, key: runId + ':1' }])
+  assert.ok((await workflows.getEvents(runId)).some(e => e.type === 'run/retried' && e.data.callIndex === 1))
+  await assert.rejects(workflows.retry(runId, expected), { code: 'INVALID_STATE' })
 })
 
-test('an open external step becomes interrupted on recovery; retry authorizes exactly one new attempt', async (t) => {
-  const { dir, workflows } = setupWorkflows('recovery-external-')
-  writeSteps(workflows, 'crash-ext', ['ext', { text: '{{input.text}}' }])
-  const setup = createCoreHarness(dir, { workflowDir: workflows })
-  t.after(() => setup.cleanup())
-  const record = setup.definitions.get('crash-ext')!
-  const input = { text: 'x' }
-  const inputHash = sha256(canonicalJson(input))
-  const runId = 'run-crash-ext'
-  setup.store.append(runId, [
-    { type: 'run/created', data: { definitionId: 'crash-ext', revision: record.revision, input } },
-    {
-      type: 'step/started',
-      data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'ext', effect: 'external', input, inputHash, attempt: 1 },
-    },
-  ])
+for (const [recorded, installed] of [['pure', 'external'], ['external', 'pure']] as const) {
+  test(`recovery refuses an automatic retry after ${recorded} changes to ${installed}`, async t => {
+    const { view, seen, events } = await recoverOpenStep(t, recorded, installed)
+    assert.equal(view?.status, 'interrupted')
+    assert.deepEqual(seen, [])
+    assert.equal(events.at(-1)?.type, 'run/interrupted')
+  })
+}
 
-  const seen: number[] = []
-  const node = {
-    name: 'ext',
-    effect: 'external' as const,
-    input: z.object({ text: z.string() }),
-    output: z.object({ ok: z.boolean() }),
-    execute(_input: { text: string }, exec: { attempt: number }) {
-      seen.push(exec.attempt)
-      return { ok: true }
+test('a spent retry authorization does not survive another crash', async t => {
+  const { view, seen, events } = await recoverOpenStep(t, 'external', 'external', true)
+  assert.deepEqual(seen, [])
+  assert.equal(view?.status, 'interrupted')
+  assert.equal(events.filter(e => e.type === 'run/interrupted').length, 2)
+})
+
+test('recovery continues a resolved wait without re-entering the node', async t => {
+  const dir = makeTempDir()
+  writeSteps(dir, 'job', ['confirm'])
+  let calls = 0
+  const confirm: AnyNodeDefinition = {
+    name: 'confirm', effect: 'external', input: z.object({}), output: z.boolean(),
+    execute(_input, exec) {
+      calls++
+      exec.suspend({})
     },
   }
-  const worker = createCoreHarness(dir, { workflowDir: workflows, nodes: [node] })
-  t.after(() => worker.cleanup())
-  await worker.workflows.waitForIdle()
-
-  let view = await worker.workflows.get(runId)
-  assert.equal(view?.status, 'interrupted')
-  assert.equal(view?.error?.code, 'INTERRUPTED')
-  assert.deepEqual(seen, [], 'external nodes must not be retried automatically')
-  assert.deepEqual(
-    (await worker.workflows.getEvents(runId)).map((event) => event.type),
-    ['run/created', 'step/started', 'run/interrupted'],
-  )
-
-  await worker.workflows.retry(runId, { callIndex: 1, attempt: 1 })
-  await worker.workflows.waitForIdle()
-  view = await worker.workflows.get(runId)
-  assert.equal(view?.status, 'completed')
-  assert.deepEqual(view?.output, { ok: true })
-  assert.deepEqual(seen, [2])
-  assert.ok(
-    (await worker.workflows.getEvents(runId)).some(
-      (event) => event.type === 'run/retried' && event.data.callIndex === 1,
-    ),
-  )
-
-  await assert.rejects(
-    worker.workflows.retry(runId, { callIndex: 1, attempt: 1 }),
-    (error: unknown) => (error as { code?: string }).code === 'INVALID_STATE',
-  )
-})
-
-test('auto-retry requires both the recorded effect and the current node effect to be safe', async (t) => {
-  const { dir, workflows } = setupWorkflows('recovery-effect-change-')
-  writeSteps(workflows, 'effect-change', ['changed', { text: '{{input.text}}' }])
-  const setup = createCoreHarness(dir, { workflowDir: workflows })
-  t.after(() => setup.cleanup())
-  const record = setup.definitions.get('effect-change')!
-  const input = { text: 'x' }
-  const inputHash = sha256(canonicalJson(input))
-  const runId = 'run-effect-change'
-  setup.store.append(runId, [
-    { type: 'run/created', data: { definitionId: 'effect-change', revision: record.revision, input } },
-    {
-      type: 'step/started',
-      data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'changed', effect: 'pure', input, inputHash, attempt: 1 },
-    },
-  ])
-
-  let calls = 0
-  const worker = createCoreHarness(dir, {
-    workflowDir: workflows,
-    nodes: [
-      {
-        name: 'changed',
-        effect: 'external',
-        input: z.object({ text: z.string() }),
-        output: z.object({ text: z.string() }),
-        execute(input: { text: string }) {
-          calls += 1
-          return { text: input.text }
-        },
-      },
-    ],
-  })
-  t.after(() => worker.cleanup())
-  await worker.workflows.waitForIdle()
-  const view = await worker.workflows.get(runId)
-  assert.equal(view?.status, 'interrupted')
-  assert.equal(calls, 0)
-  assert.equal((await worker.workflows.getEvents(runId)).at(-1)?.type, 'run/interrupted')
-})
-
-test('a spent retry authorization does not auto-retry a second crash of an external step', async (t) => {
-  const { dir, workflows } = setupWorkflows('recovery-auth-spent-')
-  writeSteps(workflows, 'auth-spent', ['ext', { text: '{{input.text}}' }])
-  const setup = createCoreHarness(dir, { workflowDir: workflows })
-  t.after(() => setup.cleanup())
-  const record = setup.definitions.get('auth-spent')!
-  const input = { text: 'x' }
-  const inputHash = sha256(canonicalJson(input))
-  const runId = 'run-auth-spent'
-  setup.store.append(runId, [
-    { type: 'run/created', data: { definitionId: 'auth-spent', revision: record.revision, input } },
-    {
-      type: 'step/started',
-      data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'ext', effect: 'external', input, inputHash, attempt: 1 },
-    },
-    { type: 'run/interrupted', data: { callIndex: 1, error: { name: 'FlowxError', code: 'INTERRUPTED', kind: 'uncertain', message: 'first crash' } } },
-    { type: 'run/retried', data: { callIndex: 1, attempt: 1 } },
-    {
-      type: 'step/started',
-      data: { callIndex: 1, graph: { nodeId: 'step1' }, node: 'ext', effect: 'external', input, inputHash, attempt: 2 },
-    },
-  ])
-
-  let calls = 0
-  const worker = createCoreHarness(dir, {
-    workflowDir: workflows,
-    nodes: [
-      {
-        name: 'ext',
-        effect: 'external',
-        input: z.object({ text: z.string() }),
-        output: z.boolean(),
-        execute() {
-          calls += 1
-          return true
-        },
-      },
-    ],
-  })
-  t.after(() => worker.cleanup())
-  await worker.workflows.waitForIdle()
-  assert.equal(calls, 0)
-  assert.equal((await worker.workflows.get(runId))?.status, 'interrupted')
-  assert.equal(
-    (await worker.workflows.getEvents(runId)).filter((event) => event.type === 'run/interrupted').length,
-    2,
-  )
-})
-
-test('a wait resolved before the crash is continued on recovery without re-running the node', async (t) => {
-  const { dir, workflows } = setupWorkflows('recovery-resolved-wait-')
-  writeSteps(workflows, 'wait-recover', ['confirm'])
-  const setup = createCoreHarness(dir, {
-    workflowDir: workflows,
-    nodes: [
-      {
-        name: 'confirm',
-        effect: 'external',
-        input: z.object({}),
-        output: z.boolean(),
-        execute(_input, exec) {
-          exec.suspend({})
-        },
-      },
-    ],
-  })
-  t.after(() => setup.cleanup())
-  const { runId } = await setup.workflows.start('wait-recover', {})
+  const setup = createCoreHarness(dir, { workflowDir: dir, nodes: [confirm] })
+  const { runId } = await setup.workflows.start('job', {})
   await setup.workflows.waitForIdle()
   assert.equal((await setup.workflows.get(runId))?.status, 'waiting')
-  const wait = (await setup.workflows.listWaits({ onlyOpen: true }))[0]!
-
-  // Simulate crash after wait/resolved was written but before the continuation drive.
-  setup.store.append(runId, [
-    { type: 'wait/resolved', data: { waitId: wait.waitId, payload: true } },
-  ])
+  const [wait] = await setup.workflows.listWaits({ onlyOpen: true })
+  // Crash between persisting the resolution and scheduling the continuation.
+  setup.store.append(runId, [{ type: 'wait/resolved', data: { waitId: wait!.waitId, payload: true } }])
   assert.equal((await setup.workflows.get(runId))?.status, 'running')
+  setup.cleanup()
 
-  let workerExecutions = 0
-  const worker = createCoreHarness(dir, {
-    workflowDir: workflows,
-    nodes: [
-      {
-        name: 'confirm',
-        effect: 'external',
-        input: z.object({}),
-        output: z.boolean(),
-        execute(_input, exec) {
-          workerExecutions += 1
-          exec.suspend({})
-        },
-      },
-    ],
-  })
-  t.after(() => worker.cleanup())
-  await worker.workflows.waitForIdle()
-  const view = await worker.workflows.get(runId)
+  const { workflows } = coreFor(t, dir, { nodes: [confirm] })
+  await workflows.waitForIdle()
+  const view = await workflows.get(runId)
   assert.equal(view?.status, 'completed')
-  assert.equal(view?.output, true)
-  assert.equal(workerExecutions, 0)
-  assert.deepEqual(
-    (await worker.workflows.getEvents(runId)).map((event) => event.type),
-    [
-      'run/created',
-      'step/started',
-      'step/waiting',
-      'wait/resolved',
-      'step/completed',
-      'run/completed',
-    ],
-  )
+  assert.equal(view.output, true)
+  assert.equal(calls, 1)
+  assert.deepEqual((await workflows.getEvents(runId)).map(e => e.type), [
+    'run/created', 'step/started', 'step/waiting', 'wait/resolved', 'step/completed', 'run/completed',
+  ])
 })

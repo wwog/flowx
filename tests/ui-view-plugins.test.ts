@@ -4,59 +4,11 @@ import assert from 'node:assert/strict'
 import { cpSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { JSDOM } from 'jsdom'
-import { makeTempDir, sleep } from './helpers.ts'
-
-// The browser kernel is a plain JS module and intentionally has no d.ts.
-// @ts-expect-error -- JS module without declarations
-import { boot } from '../packages/client-kernel/src/kernel.js'
-
-const DOM_GLOBALS = [
-  'window',
-  'document',
-  'Node',
-  'Element',
-  'HTMLElement',
-  'HTMLDetailsElement',
-] as const
-
-function installDom(html: string): () => void {
-  const dom = new JSDOM(html, { url: 'http://localhost/' })
-  const saved = new Map<string, PropertyDescriptor | undefined>()
-  for (const name of DOM_GLOBALS) {
-    saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
-    Object.defineProperty(globalThis, name, {
-      value: name === 'window' ? dom.window : (dom.window as any)[name],
-      configurable: true,
-      writable: true,
-    })
-  }
-  return () => {
-    for (const name of DOM_GLOBALS) {
-      const descriptor = saved.get(name)
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
-      else delete (globalThis as any)[name]
-    }
-    dom.window.close()
-  }
-}
-
-async function waitFor<T>(
-  probe: () => T | undefined | false | null,
-  label: string,
-  timeoutMs = 5000,
-): Promise<T> {
-  const started = Date.now()
-  for (;;) {
-    const value = probe()
-    if (value) return value
-    if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${label}`)
-    await sleep(10)
-  }
-}
+import { boot, installDom } from './dom.ts'
+import { makeTempDir, sleep, waitFor } from './helpers.ts'
 
 test('a missing plugin keeps its tab position even across a cancelled drag and subsequent moves', async t => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const restoreDom = installDom()
   const writes: string[][] = []
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     writes.push(JSON.parse(String(init.body)).value)
@@ -109,7 +61,7 @@ test('a missing plugin keeps its tab position even across a cancelled drag and s
 })
 
 test('an external React view plugin adds a nav page and hot reloads without a restart', async (t) => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const restoreDom = installDom()
   const dir = makeTempDir('ui-view-plugin-')
   const pluginDir = join(dir, 'flowx-nav-test')
   cpSync(join(import.meta.dirname, 'fixtures/flowx-nav-test'), pluginDir, {

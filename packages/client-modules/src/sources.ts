@@ -4,6 +4,7 @@ import { join, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const sharedImports = {
+  '@flowx/client-modules/ui': '/flowx/vendor/ui.js',
   '@flowx/client-modules/dropdown': '/flowx/vendor/dropdown.js',
   '@flowx/client-modules/modal': '/flowx/vendor/modal.js',
   react: '/flowx/vendor/react.js',
@@ -14,6 +15,7 @@ export const sharedImports = {
 }
 
 export const vendorFiles = new Map([
+  ['ui.js', fileURLToPath(new URL('./ui.js', import.meta.url))],
   ['dropdown.js', fileURLToPath(new URL('./dropdown.js', import.meta.url))],
   ['modal.js', fileURLToPath(new URL('./modal.js', import.meta.url))],
   ['react.js', fileURLToPath(new URL('../vendor/react.js', import.meta.url))],
@@ -21,25 +23,21 @@ export const vendorFiles = new Map([
 
 export interface ClientSources {
   rev: string
-  tree?: {
-    entry: string
-    files: ReadonlyMap<string, string>
-  }
+  entry: string
+  files: ReadonlyMap<string, string>
+  multi: boolean
 }
 
 // Only the entry and its dedicated sibling directory are browser assets.
 // Requests look up the snapshot by key and never select a filesystem path.
-export function readClientSources(path: string): ClientSources {
+export function readClientSources(path: string): ClientSources | undefined {
   try {
     const entry = readFileSync(path)
     const { dir, name, base } = parse(path)
     const folder = name + '.modules'
     const hash = createHash('sha256')
-    if (!lstatSync(join(dir, folder), { throwIfNoEntry: false })?.isDirectory()) {
-      return { rev: hash.update(entry).digest('hex').slice(0, 16) }
-    }
-
     const files = new Map([[base, entry.toString('utf8')]])
+    const multi = !!lstatSync(join(dir, folder), { throwIfNoEntry: false })?.isDirectory()
     function collect(relative: string): void {
       const directory = join(dir, relative)
       for (const item of readdirSync(directory, { withFileTypes: true })) {
@@ -51,12 +49,14 @@ export function readClientSources(path: string): ClientSources {
         }
       }
     }
-    collect(folder)
-    for (const key of [...files.keys()].sort()) {
-      hash.update(JSON.stringify([key, files.get(key)]))
+    if (multi) {
+      collect(folder)
+      for (const key of [...files.keys()].sort()) hash.update(JSON.stringify([key, files.get(key)]))
+    } else {
+      hash.update(entry)
     }
-    return { rev: hash.digest('hex').slice(0, 16), tree: { entry: base, files } }
+    return { rev: hash.digest('hex').slice(0, 16), entry: base, files, multi }
   } catch {
-    return { rev: '' }
+    return undefined
   }
 }

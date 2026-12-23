@@ -27,13 +27,12 @@ export function canonicalJson(value: unknown): string {
         if (!Number.isFinite(current)) fail('non-finite numbers are not valid JSON')
         return JSON.stringify(current)
       case 'object': {
-        if (current === null) return 'null'
         const object = current as Record<string, unknown>
         if (stack.has(object)) fail('cyclic values are not valid JSON')
         stack.add(object)
         try {
           if (Array.isArray(current)) {
-            return `[${current.map((item) => visit(item)).join(',')}]`
+            return `[${Array.from(current, visit).join(',')}]`
           }
           const prototype = Object.getPrototypeOf(current)
           if (prototype !== Object.prototype && prototype !== null) {
@@ -61,17 +60,4 @@ export function canonicalJson(value: unknown): string {
 
 export function sha256(text: string): string {
   return createHash('sha256').update(text).digest('hex')
-}
-
-export function jsonRoundTrip(value: unknown, label: string): unknown {
-  return JSON.parse(canonicalJson(value)) as unknown
-}
-
-export function isJsonValue(value: unknown): boolean {
-  try {
-    canonicalJson(value)
-    return true
-  } catch {
-    return false
-  }
 }

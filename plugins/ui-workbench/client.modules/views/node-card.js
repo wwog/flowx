@@ -1,3 +1,4 @@
+import { h } from '@flowx/client-modules/ui'
 import { messageField } from '../model/values.js'
 import { drawEdges, edgeColor } from '../canvas/edges.js'
 import {
@@ -12,7 +13,6 @@ import {
 } from '../model/graph.js'
 import { historyNodeInfo, historyStepOutcomeText, summarizeValue } from '../model/history.js'
 import { EFFECT_LABELS, formatDuration, historyStateLabel } from '../shared/format.js'
-import { h } from '../ui/dom.js'
 import { renderNodeIcon } from '../ui/icons.js'
 import { originBadge } from './origin.js'
 import { renderTerminal } from './terminal.js'

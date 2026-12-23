@@ -1,5 +1,5 @@
+import { h } from '@flowx/client-modules/ui'
 import { hasAutomaticTrigger } from '../model/workflow.js'
-import { h } from '../ui/dom.js'
 import { icon } from '../ui/icons.js'
 
 function nextRunText(iso) {

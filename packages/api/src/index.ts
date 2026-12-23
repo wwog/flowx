@@ -1,15 +1,17 @@
 import type { Context } from '@flowx/kernel'
-import { commitGraphSave, hasExternalTrigger, nodeCatalog, planGraphSave, type RunStatus, type RunSummary } from '@flowx/runtime'
+import {
+  commitGraphSave, externalTriggerIds, foldRun, nodeCatalog, planGraphSave, toRunView,
+  type DefinitionRecord, type DefinitionSummary, type JournalEvent, type RunStatus, type RunSummary,
+} from '@flowx/runtime'
 import { FlowxError, type GraphRunTarget, type GraphWorkflowSpec, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
-import { HttpError, HttpResult, openSse, type FlowxRequest, type ServerService, type SseStream } from '@flowx/server'
+import { HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
 import { registerTerminals, terminalPrompts } from './terminal.ts'
 
 function fail(error: unknown): never {
   if (error instanceof HttpError) throw error
   if (error instanceof FlowxError) {
-    const notFound = new Set(['DEFINITION_NOT_FOUND', 'RUN_NOT_FOUND', 'WAIT_NOT_FOUND'])
-    const conflict = new Set(['INVALID_STATE', 'WAIT_ALREADY_RESOLVED'])
-    const status = notFound.has(error.code) ? 404 : conflict.has(error.code) ? 409 : 400
+    const status = ['DEFINITION_NOT_FOUND', 'RUN_NOT_FOUND', 'WAIT_NOT_FOUND'].includes(error.code) ? 404
+      : ['INVALID_STATE', 'WAIT_ALREADY_RESOLVED'].includes(error.code) ? 409 : 400
     throw new HttpError(status, error.code, error.message)
   }
   throw error
@@ -41,17 +43,14 @@ function objectBody(request: FlowxRequest, required = true): Record<string, unkn
 }
 
 export function apply(ctx: Context): void {
-  const server: ServerService = ctx.server
   const workflows = ctx.workflows
   const definitions = ctx.definitions
   registerTerminals(ctx)
-  const activeStreams = new Set<SseStream>()
-  ctx.on('flowx/nodes-changed', () => {
-    for (const stream of activeStreams) stream.send('nodes-changed', {})
-  })
-  ctx.effect(() => () => {
-    for (const stream of activeStreams) stream.close()
-    activeStreams.clear()
+  const send = eventStream(ctx, '/api/events', () => ({ now: new Date().toISOString() }))
+  ctx.on('flowx/nodes-changed', () => send('nodes-changed'))
+  ctx.on('flowx/run-event', ({ runId, event }: { runId: string; event: JournalEvent }) => {
+    const { seq, ts, type, data } = event
+    send('run-event', { runId, seq, ts, type, callIndex: data.callIndex, node: data.node })
   })
 
   const add = (
@@ -59,7 +58,7 @@ export function apply(ctx: Context): void {
     path: string,
     handler: (request: FlowxRequest) => unknown | Promise<unknown>,
   ): void => {
-    server.route(method, path, async (request) => {
+    ctx.server.route(method, path, async (request) => {
       try {
         return await handler(request)
       } catch (error) {
@@ -70,8 +69,8 @@ export function apply(ctx: Context): void {
 
   add('GET', '/api/definitions', () => ({ definitions: definitions.list() }))
 
-  const workflowView = (record: ReturnType<typeof definitions.list>[number]) => {
-    const definition = definitions.load(definitions.get(record.id, record.revision)!)
+  const workflowView = (record: DefinitionSummary | DefinitionRecord) => {
+    const definition = definitions.load('artifact' in record ? record : definitions.get(record.id, record.revision)!)
     return {
       id: record.id,
       title: record.title ?? definition.title ?? record.id,
@@ -84,14 +83,16 @@ export function apply(ctx: Context): void {
   }
 
   // Current trigger settings are independent of the revision pinned to a run.
-  const editorView = (record: ReturnType<typeof definitions.list>[number]) => {
-    const workflow = workflowView(record)
-    return { ...workflow, hasExternalTrigger: hasExternalTrigger(ctx, record.id), triggersEnabled: definitions.triggersEnabled(record.id) }
-  }
+  const editorView = (record: DefinitionSummary | DefinitionRecord, external = externalTriggerIds(ctx)) => ({
+    ...workflowView(record),
+    hasExternalTrigger: external.has(record.id),
+    triggersEnabled: definitions.triggersEnabled(record.id),
+  })
 
-  add('GET', '/api/workflows', () => ({
-    workflows: definitions.list().map(editorView),
-  }))
+  add('GET', '/api/workflows', () => {
+    const external = externalTriggerIds(ctx)
+    return { workflows: definitions.list().map(record => editorView(record, external)) }
+  })
 
   const currentWorkflow = (request: FlowxRequest) => {
     const id = request.params.id ?? ''
@@ -199,41 +200,6 @@ export function apply(ctx: Context): void {
     return { triggers: triggers?.list() ?? [] }
   })
 
-  // Server-Sent Events: a lightweight "something changed" notification.  The
-  // full run snapshot is always fetched from the normal JSON API; clients
-  // should also keep a polling fallback.  There is no replay (no Last-Event-ID
-  // buffer): a reconnecting client fetches a fresh snapshot.
-  add('GET', '/api/events', (request) => {
-    const stream = openSse(request)
-    activeStreams.add(stream)
-    stream.send('hello', { now: new Date().toISOString() })
-    const unsubscribe = ctx.on('flowx/run-event', (payload: unknown) => {
-      const { runId, event } = payload as {
-        runId: string
-        event: { seq: number; ts: string; type: string; data?: Record<string, unknown> }
-      }
-      stream.send('run-event', {
-        runId,
-        seq: event.seq,
-        ts: event.ts,
-        type: event.type,
-        callIndex: event.data?.callIndex,
-        node: event.data?.node,
-      })
-    })
-    const heartbeat = setInterval(() => {
-      if (stream.closed) return
-      stream.comment('ping')
-    }, 15000)
-    heartbeat.unref?.()
-    stream.onClose(() => {
-      clearInterval(heartbeat)
-      unsubscribe()
-      activeStreams.delete(stream)
-    })
-    return undefined
-  })
-
   add('POST', '/api/runs', async (request) => {
     const body = objectBody(request)
     if (typeof body.definitionId !== 'string' || body.definitionId.length === 0) {
@@ -293,9 +259,10 @@ export function apply(ctx: Context): void {
 
   add('GET', '/api/runs/:runId', async (request) => {
     const runId = request.params.runId ?? ''
-    const run = await workflows.get(runId)
-    if (!run) throw new HttpError(404, 'RUN_NOT_FOUND', `run "${runId}" was not found`)
+    // One snapshot keeps status, output and terminal prompts on the same journal sequence.
     const events = await workflows.getEvents(runId)
+    if (!events.length) throw new HttpError(404, 'RUN_NOT_FOUND', `run "${runId}" was not found`)
+    const run = toRunView(foldRun(runId, events), ctx.nodes)
     // History/canvas clients need the graph snapshot the run actually used,
     // not whatever definition is current now.  Revisions are immutable, so
     // look the recorded revision up directly.

@@ -1,3 +1,4 @@
+import { h } from '@flowx/client-modules/ui'
 import { flushDrafts, retryAutosaves } from './actions/autosave.js'
 import { commitTitle } from './actions/title.js'
 import { connectEvents, refreshRuns } from './actions/runs.js'
@@ -18,7 +19,6 @@ import {
 import { createState } from './model/state.js'
 import { clearPendingRun } from './model/history.js'
 import { showToast } from './ui/toast.js'
-import { h } from './ui/dom.js'
 import { replaceRunPanel } from './views/editor.js'
 import { closeNodeMenu, openNodeMenu } from './views/node-menu.js'
 import { closeToolbarMenu } from './views/world.js'

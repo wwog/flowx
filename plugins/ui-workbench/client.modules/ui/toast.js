@@ -1,4 +1,4 @@
-import { h } from './dom.js'
+import { h } from '@flowx/client-modules/ui'
 
 export function renderToast(state) {
   return state.toast

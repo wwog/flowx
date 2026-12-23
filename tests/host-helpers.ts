@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict'
+import type { TestContext } from 'node:test'
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadHostConfig, startHost, type HostInstance } from '../packages/host/src/index.ts'
@@ -95,6 +97,48 @@ export async function startExampleHost(options: ExampleHostOptions = {}): Promis
         headers,
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
       })
+    },
+  }
+}
+
+export async function hostFor(t: TestContext, options?: ExampleHostOptions) {
+  const instance = await startExampleHost(options)
+  t.after(() => instance.host.stop())
+  return instance
+}
+
+// Read complete JSON events in wire order. HTTP chunks can split a message
+// or contain several messages including heartbeat comments.
+export async function openSse(url: string) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(10000) })
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type') ?? '', /text\/event-stream/)
+  assert.match(response.headers.get('cache-control') ?? '', /no-cache/)
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  return {
+    close: () => reader.cancel(),
+    async waitForEvent(predicate: (event: { event: string; data: any }) => boolean, label: string) {
+      for (;;) {
+        const boundary = buffer.indexOf('\n\n')
+        if (boundary < 0) {
+          const { value, done } = await reader.read()
+          assert.ok(!done, 'stream closed before ' + label)
+          buffer += value
+          continue
+        }
+        const block = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        if (block.startsWith(':')) continue
+        const match = block.match(/^event: (.+)\ndata: (.+)$/m)
+        assert.ok(match, block)
+        const message = { event: match[1], data: JSON.parse(match[2]) }
+        if (predicate(message)) return message
+      }
+    },
+    async expectEnd() {
+      assert.equal(buffer, '')
+      assert.ok((await reader.read()).done)
     },
   }
 }

@@ -144,7 +144,7 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
   assert.equal((await th.url('/api/definitions')).status, 200)
 })
 
-test('trigger-webhook: rejects invalid hook config before listening', async (t) => {
+test('trigger-webhook: rejects invalid hook config before listening', async () => {
   await assert.rejects(
     startExampleHost({
       plugins: {

@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from 'node:fs'
+import { once } from 'node:events'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { extname, resolve, sep } from 'node:path'
 import {
   createServer,
@@ -40,9 +41,9 @@ export class HttpResult {
   }
 
   static json(body: unknown, init: HttpResultInit = {}): HttpResult {
-    return new HttpResult(body, {
-      ...init,
-      headers: { 'content-type': 'application/json; charset=utf-8', ...(init.headers ?? {}) },
+    return new HttpResult(JSON.stringify(body), {
+      status: init.status,
+      headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...init.headers },
     })
   }
 
@@ -168,6 +169,34 @@ export function openSse(request: FlowxRequest): SseStream {
   return stream
 }
 
+// The plugin owns the broadcast route and heartbeat. Connections only
+// subscribe to this stream, never directly to the kernel's event bus.
+export function eventStream(ctx: Context, path: string, hello: () => unknown) {
+  const streams = new Set<SseStream>()
+  let heartbeat: NodeJS.Timeout
+  ctx.server.route('GET', path, request => {
+    const initial = hello()
+    const stream = openSse(request)
+    if (!streams.size) {
+      heartbeat = setInterval(() => {
+        for (const client of streams) client.comment('ping')
+      }, 15_000).unref()
+    }
+    streams.add(stream)
+    stream.onClose(() => {
+      streams.delete(stream)
+      if (!streams.size) clearInterval(heartbeat)
+    })
+    stream.send('hello', initial)
+  })
+  ctx.effect(() => () => {
+    for (const stream of streams) stream.close()
+  })
+  return (event: string, data: unknown = {}) => {
+    for (const stream of streams) stream.send(event, data)
+  }
+}
+
 export interface ServerAddress {
   host: string
   port: number
@@ -202,7 +231,6 @@ interface RouteRecord {
   pattern: string
   segments: string[]
   handler: RouteHandler
-  dispose: () => void
   public: boolean
 }
 
@@ -215,44 +243,23 @@ function normalizePath(pathname: string): string {
   return pathname
 }
 
-function safeDecodePart(value: string): string | undefined {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return undefined
-  }
-}
-
-function matchRoute(route: RouteRecord, pathname: string): Record<string, string> | undefined {
-  const parts = normalizePath(pathname)
-    .split('/')
-    .filter((part) => part.length > 0)
+function matchRoute({ segments }: RouteRecord, parts: string[]): Record<string, string> | undefined {
+  const wildcard = segments.at(-1) === '*'
+  const count = wildcard ? segments.length - 1 : segments.length
+  if (wildcard ? parts.length < count : parts.length !== count) return
   const params: Record<string, string> = {}
-  const segments = route.segments
-  const hasWildcard = segments[segments.length - 1] === '*'
-  const fixedLength = hasWildcard ? segments.length - 1 : segments.length
-  if (hasWildcard ? parts.length < fixedLength : parts.length !== segments.length) return undefined
-  for (let index = 0; index < fixedLength; index += 1) {
-    const expected = segments[index]!
-    const actual = parts[index]!
-    if (expected.startsWith(':')) {
-      const decoded = safeDecodePart(actual)
-      if (decoded === undefined) return undefined
-      params[expected.slice(1)] = decoded
-    } else if (expected !== actual) {
-      return undefined
+  try {
+    for (let i = 0; i < count; i++) {
+      const segment = segments[i]!
+      if (segment.startsWith(':')) params[segment.slice(1)] = decodeURIComponent(parts[i]!)
+      else if (segment !== parts[i]) return
     }
+    if (wildcard) params['*'] = decodeURIComponent(parts.slice(count).join('/'))
+    return params
+  } catch {
+    // Invalid URL encoding never matches a parameter.
+    return
   }
-  if (hasWildcard) {
-    const decoded: string[] = []
-    for (const part of parts.slice(fixedLength)) {
-      const value = safeDecodePart(part)
-      if (value === undefined) return undefined
-      decoded.push(value)
-    }
-    params['*'] = decoded.join('/')
-  }
-  return params
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -291,7 +298,8 @@ export interface ServerPluginConfig {
 export class FlowxHttpServer implements ServerService {
   readonly host: string
   readonly port: number
-  readonly ready: Promise<ServerAddress>
+  private readonly binding = Promise.withResolvers<ServerAddress>()
+  readonly ready = this.binding.promise
 
   private readonly ctx: Context
   private readonly publicOrigin?: URL
@@ -301,8 +309,6 @@ export class FlowxHttpServer implements ServerService {
   private readonly groupOrders = new WeakMap<object, number>()
   private nextOrder = 0
   private readonly accessChecks: AccessCheck[] = []
-  private readyResolve!: (address: ServerAddress) => void
-  private readyReject!: (error: unknown) => void
   private started = false
   private closed = false
   private listeningPort: number | undefined
@@ -318,10 +324,6 @@ export class FlowxHttpServer implements ServerService {
         throw new Error('flowx-server: publicOrigin must be an HTTP or HTTPS origin')
       }
     }
-    this.ready = new Promise((resolve, reject) => {
-      this.readyResolve = resolve
-      this.readyReject = reject
-    })
     // Binding may fail while the host is still preflighting plugins. The
     // original promise remains rejected for the host's eventual await.
     void this.ready.catch(() => {})
@@ -336,32 +338,22 @@ export class FlowxHttpServer implements ServerService {
     handler: RouteHandler,
     options: RouteOptions = {},
   ): Disposer {
-    const caller = this.ctx.kernel.currentFiber
-    if (!caller || caller.state !== 'applying') {
-      throw new Error('ctx.server.route must be called from a plugin apply()')
-    }
-    const normalizedMethod = method.toUpperCase()
-    const normalizedPath = normalizePath(path.startsWith('/') ? path : `/${path}`)
-    if (
-      this.routes.some(
-        (route) => route.method === normalizedMethod && route.pattern === normalizedPath,
-      )
-    ) {
-      throw new Error(`HTTP route ${normalizedMethod} ${normalizedPath} is already registered`)
+    const caller = this.ctx.kernel.applyingFiber('ctx.server.route')
+    method = method.toUpperCase()
+    const pattern = normalizePath(path.startsWith('/') ? path : '/' + path)
+    if (this.routes.some(route => route.method === method && route.pattern === pattern)) {
+      throw new Error(`HTTP route ${method} ${pattern} is already registered`)
     }
     const group = options[routeGroup]
     const order = (group && this.groupOrders.get(group)) ?? this.nextOrder++
     if (group) this.groupOrders.set(group, order)
     const record: RouteRecord = {
       order,
-      method: normalizedMethod,
-      pattern: normalizedPath,
-      segments: normalizedPath.split('/').filter((part) => part.length > 0),
+      method, pattern, segments: pattern.split('/').filter(Boolean),
       handler,
-      dispose: () => undefined,
       public: options.public === true,
     }
-    const dispose = caller.ctx.effect(() => {
+    return caller.ctx.effect(() => {
       // The router uses first match. Keep the plugin's original position,
       // including when rolling back, and registration order within the group.
       const after = this.routes.findIndex(route => route.order > order)
@@ -372,15 +364,10 @@ export class FlowxHttpServer implements ServerService {
         if (index >= 0) this.routes.splice(index, 1)
       }
     })
-    record.dispose = dispose
-    return dispose
   }
 
   addAccessCheck(check: AccessCheck): Disposer {
-    const caller = this.ctx.kernel.currentFiber
-    if (!caller || caller.state !== 'applying') {
-      throw new Error('ctx.server.addAccessCheck must be called from a plugin apply()')
-    }
+    const caller = this.ctx.kernel.applyingFiber('ctx.server.addAccessCheck')
     return caller.ctx.effect(() => {
       this.accessChecks.push(check)
       return () => {
@@ -397,20 +384,19 @@ export class FlowxHttpServer implements ServerService {
     return this.route('GET', pattern, (request) => {
       let relative = request.params['*'] ?? ''
       if (relative === '' || relative.endsWith('/')) relative = `${relative}index.html`
-      const target = resolve(root, relative)
-      if (target !== root && !target.startsWith(`${root}${sep}`)) {
+      let target: string
+      try {
+        const base = realpathSync(root)
+        target = realpathSync(resolve(base, relative))
+        if (!target.startsWith(base.endsWith(sep) ? base : base + sep) || !statSync(target).isFile()) {
+          throw new Error('Not a file under the static root')
+        }
+      } catch {
         throw new HttpError(404, 'NOT_FOUND', 'static file was not found')
       }
-      let isFile = false
-      try {
-        isFile = statSync(target).isFile()
-      } catch {
-        isFile = false
-      }
-      if (!isFile) throw new HttpError(404, 'NOT_FOUND', 'static file was not found')
       return new HttpResult(readFileSync(target), {
         headers: {
-          'content-type': MIME_TYPES[extname(target).toLowerCase()] ?? 'application/octet-stream',
+          'content-type': MIME_TYPES[extname(relative).toLowerCase()] ?? 'application/octet-stream',
           'cache-control': 'no-cache',
           'x-content-type-options': 'nosniff',
         },
@@ -418,41 +404,28 @@ export class FlowxHttpServer implements ServerService {
     })
   }
 
-  async start(): Promise<ServerAddress> {
-    if (this.started) return this.ready
-    this.started = true
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const preferred = this.port === 0 && this.preferredPort
-        const onError = (error: NodeJS.ErrnoException) => {
-          if (preferred && error.code === 'EADDRINUSE') {
-            this.server.once('error', reject)
-            this.server.listen(0, this.host)
-          } else reject(error)
-        }
-        this.server.once('error', onError)
-        this.server.once('listening', () => {
-          this.server.off('error', onError)
-          this.server.off('error', reject)
-          resolve()
-        })
-        this.server.listen(preferred || this.port, this.host)
-      })
-      const address = this.server.address()
-      if (!address || typeof address === 'string') {
-        throw new Error('HTTP server did not return a TCP address')
-      }
-      this.listeningPort = address.port
-      this.readyResolve({
-        host: this.host,
-        port: address.port,
-        url: `http://${this.host.includes(':') ? `[${this.host}]` : this.host}:${address.port}`,
-      })
-      return this.ready
-    } catch (error) {
-      this.readyReject(error)
-      throw error
+  start(): Promise<ServerAddress> {
+    if (!this.started) {
+      this.started = true
+      this.binding.resolve(this.listen())
     }
+    return this.ready
+  }
+
+  private async listen(): Promise<ServerAddress> {
+    const preferred = this.port === 0 && this.preferredPort
+    try {
+      this.server.listen(preferred || this.port, this.host)
+      await once(this.server, 'listening')
+    } catch (error) {
+      if (!preferred || (error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
+      this.server.listen(0, this.host)
+      await once(this.server, 'listening')
+    }
+    const address = this.server.address()
+    if (!address || typeof address === 'string') throw new Error('HTTP server did not return a TCP address')
+    this.listeningPort = address.port
+    return this.address()!
   }
 
   address(): ServerAddress | undefined {
@@ -543,7 +516,7 @@ export class FlowxHttpServer implements ServerService {
       const pathname = normalizePath(url.pathname)
 
       if (method === 'GET' && pathname === '/healthz') {
-        this.sendJson(response, 200, { ok: true })
+        this.send(response, HttpResult.json({ ok: true }))
         return
       }
 
@@ -562,98 +535,52 @@ export class FlowxHttpServer implements ServerService {
         signal: abortController.signal,
       }
 
-      let matched: { route: RouteRecord; params: Record<string, string> } | undefined
+      const parts = pathname.split('/').filter(Boolean)
+      let matched: RouteRecord | undefined
       for (const route of this.routes) {
         if (route.method !== method) continue
-        const params = matchRoute(route, pathname)
-        if (params) {
-          matched = { route, params }
-          break
-        }
+        const params = matchRoute(route, parts)
+        if (!params) continue
+        flowxRequest.params = params
+        matched = route
+        break
       }
-      if (matched) flowxRequest.params = matched.params
 
-      if (!matched?.route.public) {
+      if (!matched?.public) {
         this.checkBrowserRequest(flowxRequest)
         if (!(await this.isAuthorized(flowxRequest))) {
           throw new HttpError(401, 'UNAUTHORIZED', 'access denied by server plugin')
         }
       }
-      if (!matched) {
-        this.sendJson(response, 404, {
-          error: { code: 'NOT_FOUND', message: `no route for ${method} ${pathname}` },
-        })
-        return
-      }
-
-      const result = await matched.route.handler(flowxRequest)
-      if (response.writableEnded) return
-      if (response.headersSent) return
-      if (result instanceof HttpResult) {
-        this.sendResult(response, result)
-        return
-      }
-      if (result === undefined) {
-        response.writeHead(204)
-        response.end()
-        return
-      }
-      this.sendJson(response, 200, result)
+      if (!matched) throw new HttpError(404, 'NOT_FOUND', `no route for ${method} ${pathname}`)
+      const result = await matched.handler(flowxRequest)
+      if (response.writableEnded || response.headersSent) return
+      if (result instanceof HttpResult) this.send(response, result)
+      else if (result !== undefined) this.send(response, HttpResult.json(result))
+      else response.writeHead(204).end()
     } catch (error) {
       if (response.writableEnded) return
       if (response.headersSent) {
         response.end()
         return
       }
-      if (error instanceof HttpError) {
-        this.sendJson(response, error.status, {
-          error: { code: error.code, message: error.message },
-        })
-        return
-      }
-      console.error('[flowx] HTTP handler failed:', error)
-      this.sendJson(response, 500, {
-        error: {
-          code: 'INTERNAL_ERROR',
-          message: error instanceof Error ? error.message : String(error),
-        },
-      })
+      const known = error instanceof HttpError
+      if (!known) console.error('[flowx] HTTP handler failed:', error)
+      const code = known ? error.code : 'INTERNAL_ERROR'
+      const message = error instanceof Error ? error.message : String(error)
+      this.send(response, HttpResult.json({ error: { code, message } }, { status: known ? error.status : 500 }))
     }
   }
 
-  private sendJson(response: ServerResponse, status: number, body: unknown): void {
-    if (response.writableEnded) return
-    const payload = JSON.stringify(body)
-    response.writeHead(status, {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-    })
-    response.end(payload)
-  }
-
-  private sendResult(response: ServerResponse, result: HttpResult): void {
-    if (response.writableEnded) return
-    const body = result.body
-    if (body === undefined || body === null) {
-      response.writeHead(result.status, result.headers)
-      response.end()
-      return
+  private send(response: ServerResponse, result: HttpResult) {
+    const { body, headers, status } = result
+    // Serialize before sending headers so a bad plugin result can still return a 500.
+    if (body == null || typeof body === 'string' || body instanceof Uint8Array) {
+      response.writeHead(status, headers).end(body ?? undefined)
+    } else {
+      const json = HttpResult.json(body, { status, headers })
+      response.writeHead(status, json.headers).end(json.body)
     }
-    if (Buffer.isBuffer(body) || body instanceof Uint8Array) {
-      response.writeHead(result.status, result.headers)
-      response.end(body)
-      return
-    }
-    if (typeof body === 'string') {
-      response.writeHead(result.status, result.headers)
-      response.end(body)
-      return
-    }
-    response.writeHead(result.status, {
-      'content-type': 'application/json; charset=utf-8',
-      ...result.headers,
-    })
-    response.end(JSON.stringify(body))
   }
 }
 

@@ -1,4 +1,4 @@
-import { apiRequest } from '../api.js'
+import { apiRequest } from '@flowx/client-modules/ui'
 import { showToast } from '../ui/toast.js'
 
 function displayTitle(app, item, title) {

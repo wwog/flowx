@@ -1,34 +1,36 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createKernel } from '../packages/kernel/src/index.ts'
-import { apply as applyServer } from '../packages/server/src/index.ts'
+import { apply as applyServer, HttpResult } from '../packages/server/src/index.ts'
 import { makeTempDir } from './helpers.ts'
 
-async function startServer(preferredPort?: number) {
+async function startServer(t: TestContext, preferredPort?: number) {
   const kernel = createKernel()
+  t.after(() => kernel.shutdown())
   const ctx = kernel.rootContext
-  ctx.plugin({
-    name: 'test-server',
-    inject: [],
-    apply(pluginCtx) {
-      applyServer(pluginCtx, { host: '127.0.0.1', port: 0, preferredPort })
-    },
-  })
-  const server = ctx.server
-  assert.ok(server)
-  const address = await server.ready
-  return { kernel, ctx, server, base: address.url }
+  ctx.plugin({ name: 'test-server', apply: applyServer }, { port: 0, preferredPort })
+  const { url, port } = await ctx.server.ready
+  return { ctx, port, get: (path: string) => fetch(url + path) }
 }
 
 test('an occupied preferred port falls back to a fresh local listener', async t => {
-  const first = await startServer()
-  t.after(() => first.kernel.shutdown())
-  const second = await startServer(Number(new URL(first.base).port))
-  t.after(() => second.kernel.shutdown())
-  assert.notEqual(first.base, second.base)
-  assert.equal((await fetch(second.base + '/healthz')).status, 200)
+  const first = await startServer(t)
+  const second = await startServer(t, first.port)
+  assert.notEqual(first.port, second.port)
+  assert.equal((await second.get('/healthz')).status, 200)
+})
+
+test('explicit JSON responses preserve primitive values and status', async t => {
+  const { ctx, get } = await startServer(t)
+  ctx.plugin({ apply(ctx) {
+    ctx.server.route('GET', '/value', req => HttpResult.json(req.query.get('key'), { status: 201 }))
+  } })
+  const value = await get('/value?key=hello')
+  assert.equal(value.status, 201)
+  assert.equal(await value.json(), 'hello')
+  assert.equal(await (await get('/value')).json(), null)
 })
 
 test('ctx.server.static serves files under a prefix, with MIME types, index.html and traversal protection', async (t) => {
@@ -40,19 +42,8 @@ test('ctx.server.static serves files under a prefix, with MIME types, index.html
   writeFileSync(join(staticDir, 'nested', 'data.json'), '{"ok":true}')
   writeFileSync(join(dir, 'secret.txt'), 'top secret')
 
-  const { kernel, ctx, base } = await startServer()
-  t.after(() => kernel.shutdown())
-
-  ctx.plugin({
-    name: 'test-static-plugin',
-    inject: ['server'],
-    apply(pluginCtx) {
-      pluginCtx.server.static('/assets', staticDir)
-    },
-  })
-
-  const get = (path: string) => fetch(`${base}${path}`)
-
+  const { ctx, get } = await startServer(t)
+  const owner = ctx.plugin({ apply(ctx) { ctx.server.static('/assets', staticDir) } })
   const text = await get('/assets/hello.txt')
   assert.equal(text.status, 200)
   assert.equal(await text.text(), 'hello static')
@@ -70,26 +61,14 @@ test('ctx.server.static serves files under a prefix, with MIME types, index.html
   assert.deepEqual(await json.json(), { ok: true })
 
   assert.equal((await get('/assets/missing.txt')).status, 404)
+  symlinkSync(join(dir, 'secret.txt'), join(staticDir, 'outside.txt'))
+  symlinkSync(join(staticDir, 'hello.txt'), join(staticDir, 'inside.txt'))
+  assert.equal((await get('/assets/outside.txt')).status, 404)
+  assert.equal(await (await get('/assets/inside.txt')).text(), 'hello static')
   // Encoded traversal must not escape the static root.
   const traversal = await get('/assets/..%2Fsecret.txt')
   assert.equal(traversal.status, 404)
   assert.notEqual(await traversal.text(), 'top secret')
-})
-
-test('ctx.server.static routes are removed when the owning plugin fiber is disposed', async (t) => {
-  const dir = makeTempDir('server-static-lifecycle-')
-  writeFileSync(join(dir, 'file.txt'), 'x')
-  const { kernel, ctx, base } = await startServer()
-  t.after(() => kernel.shutdown())
-  const fiber = ctx.plugin({
-    name: 'static-owner',
-    inject: ['server'],
-    apply(pluginCtx) {
-      pluginCtx.server.static('/tmp-static', dir)
-    },
-  })
-  const get = () => fetch(`${base}/tmp-static/file.txt`)
-  assert.equal((await get()).status, 200)
-  fiber.dispose()
-  assert.equal((await get()).status, 404)
+  owner.dispose()
+  assert.equal((await get('/assets/hello.txt')).status, 404)
 })

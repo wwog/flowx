@@ -51,17 +51,12 @@ export interface PluginInfo {
   updatedAt?: string
 }
 
-export interface PluginManagerConfig {
-  dataDir?: string
-  /** Directories that ship with the host (never modified by installation). */
-  systemPluginDirs?: string[]
-  /** Directories loaded in place as external plugins (never modified by installation). */
-  externalPluginDirs?: string[]
-  /** Where installed plugins are copied; defaults to <dataDir>/plugins. */
-  installedPluginsDir?: string
+interface PluginManagerConfig {
+  dataDir: string
+  systemPluginDir: string
+  externalPluginDirs: string[]
   enabledPlugins?: string[]
-  activePlugins?: string[]
-  revisions?: HotPlugins
+  revisions: HotPlugins
 }
 
 export interface InstallResult {
@@ -248,69 +243,46 @@ function validateGitUrl(raw: unknown): string {
   )
 }
 
-export class PluginManager {
+class PluginManager {
   readonly installedDir: string
   private readonly dataDir: string
-  private readonly systemDirs: string[]
+  private readonly system: PluginManifest[]
   private readonly externalDirs: string[]
-  private readonly enabled: Set<string> | null
+  private readonly enabled?: Set<string>
   private state: ReturnType<typeof readPluginState>
-  private readonly active: Set<string>
-  private readonly revisions?: HotPlugins
+  private readonly revisions: HotPlugins
   private changing = false
-  private systemManifestsCache: PluginManifest[] | undefined
-  private externalManifestsCache: PluginManifest[] | undefined
+  private external?: PluginManifest[]
 
   constructor(config: PluginManagerConfig) {
-    if (typeof config.dataDir !== 'string' || config.dataDir.length === 0) {
-      throw new Error('flowx-plugins needs config.dataDir')
-    }
-    this.dataDir = resolve(config.dataDir)
-    this.installedDir = resolve(config.installedPluginsDir ?? join(this.dataDir, 'plugins'))
-    this.systemDirs = (config.systemPluginDirs ?? []).map((dir) => resolve(dir))
-    this.externalDirs = (config.externalPluginDirs ?? []).map((dir) => resolve(dir))
-    this.enabled = config.enabledPlugins === undefined ? null : new Set(config.enabledPlugins)
-    this.state = readPluginState(this.dataDir)
-    this.active = new Set(config.activePlugins ?? [])
+    this.dataDir = config.dataDir
+    this.installedDir = join(config.dataDir, 'plugins')
+    this.system = discoverPlugins([config.systemPluginDir])
+    this.externalDirs = config.externalPluginDirs
+    if (config.enabledPlugins) this.enabled = new Set(config.enabledPlugins)
+    this.state = readPluginState(config.dataDir)
     this.revisions = config.revisions
-    mkdirSync(this.installedDir, { recursive: true })
   }
 
-  private systemManifests(): PluginManifest[] {
-    if (!this.systemManifestsCache) {
-      this.systemManifestsCache = discoverPlugins(this.systemDirs)
-    }
-    return this.systemManifestsCache
-  }
-
-  private installedManifests(): PluginManifest[] {
-    if (!existsSync(this.installedDir)) return []
-    return discoverPlugins([this.installedDir])
-  }
-
-  private externalManifests(): PluginManifest[] {
-    if (this.externalDirs.length === 0) return []
-    if (!this.externalManifestsCache) {
-      this.externalManifestsCache = discoverPlugins(this.externalDirs)
-    }
-    return this.externalManifestsCache
+  private externalManifests() {
+    return this.external ??= discoverPlugins(this.externalDirs)
   }
 
   private describe(manifest: PluginManifest, source: PluginSource): PluginInfo {
-    const allowed = this.enabled === null || this.enabled.has(manifest.name)
+    const allowed = this.enabled?.has(manifest.name) ?? true
     const info: PluginInfo = {
       name: manifest.name,
       version: manifest.version,
       description: manifest.description ?? '',
       source,
       dir: manifest.dir,
-      active: this.active.has(manifest.name) && !this.revisions?.failure(manifest.name),
-      loadError: this.revisions?.failure(manifest.name),
+      active: this.revisions.active(manifest.name),
+      loadError: this.revisions.failure(manifest.name),
       allowed,
       enabled: allowed && (source === 'system' || !this.state.disabled.includes(manifest.name)),
       hasHostEntry: manifest.entry !== undefined,
       hasClient: manifest.client !== undefined,
-      hotReloadable: !manifest.entry || !!(manifest.hotReload && this.revisions && source !== 'system'),
+      hotReloadable: !manifest.entry || !!(manifest.hotReload && source !== 'system'),
     }
     if (manifest.entry) info.hostEntry = relative(manifest.dir, manifest.entry)
     if (manifest.client) info.clientEntry = relative(manifest.dir, manifest.client)
@@ -324,9 +296,9 @@ export class PluginManager {
 
   list(): { plugins: PluginInfo[]; installedDir: string } {
     const plugins = [
-      ...this.systemManifests().map((manifest) => this.describe(manifest, 'system')),
+      ...this.system.map((manifest) => this.describe(manifest, 'system')),
       ...this.externalManifests().map((manifest) => this.describe(manifest, 'external')),
-      ...this.installedManifests().map((manifest) => this.describe(manifest, 'installed')),
+      ...discoverPlugins([this.installedDir]).map((manifest) => this.describe(manifest, 'installed')),
     ]
     return {
       plugins: plugins.filter((p) => p.source === 'system' || !this.state.removed.includes(p.name)),
@@ -348,7 +320,7 @@ export class PluginManager {
   }
 
   async exclusive<T>(work: () => Promise<T>): Promise<T> {
-    if (this.revisions && !this.revisions.writable) throw new HttpError(409, 'PLUGIN_BUSY', '宿主正在启动或停止')
+    if (!this.revisions.writable) throw new HttpError(409, 'PLUGIN_BUSY', '宿主正在启动或停止')
     if (this.changing) throw new HttpError(409, 'PLUGIN_BUSY', '正在变更插件，请稍后重试')
     this.changing = true
     try { return await work() } finally { this.changing = false }
@@ -357,20 +329,16 @@ export class PluginManager {
   async reload(body: unknown, signal: AbortSignal): Promise<InstallResult> {
     const plugin = this.managed(objectBody(body).name)
     const candidate = validateStagedPlugin(plugin.dir)
-    if (!this.revisions || !(this.revisions.has(plugin.name) || plugin.loadError) ||
+    if ((!this.revisions.hasRevision(plugin.name) && !plugin.loadError) ||
         !plugin.enabled || !candidate.hotReload || candidate.name !== plugin.name) {
       throw new HttpError(409, 'NOT_RELOADABLE', '仅可重新加载已启用且声明 hotReload 的同名主机插件')
     }
     await this.revisions.change(plugin.name, candidate, () => {}, { signal })
-    this.setActive(plugin.name, true)
-    this.externalManifestsCache = undefined
-    return {
-      ok: true, plugin: this.describe(candidate, plugin.source), installedDir: this.installedDir,
-      restartRequired: false, hotReloaded: true,
-    }
+    this.external = undefined
+    return this.result(this.describe(candidate, plugin.source), true)
   }
 
-  async setEnabled(body: unknown, signal?: AbortSignal): Promise<PluginInfo & { hotReloaded: boolean }> {
+  async setEnabled(body: unknown, signal: AbortSignal): Promise<InstallResult> {
     const { name, enabled } = objectBody(body)
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled must be boolean')
     const plugin = this.managed(name)
@@ -380,32 +348,49 @@ export class PluginManager {
     const disabled = this.state.disabled.filter((item) => item !== name)
     if (!enabled) disabled.push(plugin.name)
     const save = () => this.save({ ...this.state, disabled })
-    if (enabled && !plugin.active && !plugin.hasHostEntry) {
-      await checkBeforePublish(plugin.dir, signal)
+    if (plugin.active === enabled || (!plugin.hotReloadable && !this.revisions.hasRevision(plugin.name))) {
+      save()
+      return this.result({ ...plugin, enabled }, false, plugin.active !== enabled)
     }
-    if (this.revisions && plugin.active !== enabled &&
-        (this.revisions.has(plugin.name) || (plugin.hotReloadable && plugin.hasHostEntry))) {
-      const candidate = enabled ? validateStagedPlugin(plugin.dir) : undefined
-      if (candidate && candidate.name !== plugin.name) throw new Error('插件名称已改变，请重启')
+    const candidate = enabled ? validateStagedPlugin(plugin.dir) : undefined
+    if (candidate && candidate.name !== plugin.name) throw new Error('插件名称已改变，请重启')
+    let hot = true
+    if (plugin.hasHostEntry || this.revisions.hasRevision(plugin.name)) {
       await this.revisions.change(plugin.name, candidate, save, { signal })
-      this.setActive(plugin.name, enabled)
-      if (candidate) this.externalManifestsCache = undefined
-      const current = candidate ? this.describe(candidate, plugin.source) : { ...plugin, active: false, enabled }
-      return { ...current, hotReloaded: true }
+    } else {
+      if (candidate) await checkBeforePublish(plugin.dir, signal)
+      save()
+      hot = this.publishClient(plugin.name, candidate)
     }
-    save()
-    return { ...plugin, enabled, hotReloaded: false }
+    if (candidate) this.external = undefined
+    const current = candidate ? this.describe(candidate, plugin.source) :
+      { ...plugin, enabled, active: !hot && plugin.active }
+    return this.result(current, hot)
   }
 
-  async remove(body: unknown, signal?: AbortSignal): Promise<PluginInfo> {
+  async remove(body: unknown, signal: AbortSignal) {
     const plugin = this.managed(objectBody(body).name)
-    if (this.revisions?.has(plugin.name)) {
-      await this.revisions.change(plugin.name, undefined, () => this.removeFiles(plugin), { signal })
-      this.setActive(plugin.name, false)
-      return { ...plugin, active: false }
+    const remove = () => this.removeFiles(plugin)
+    if (this.revisions.hasRevision(plugin.name)) {
+      await this.revisions.change(plugin.name, undefined, remove, { signal })
+      return { ok: true, restartRequired: false }
     }
-    this.removeFiles(plugin)
-    return plugin
+    remove()
+    if (plugin.active && plugin.hasClient) this.revisions.changeClient(plugin.name)
+    return { ok: true, restartRequired: this.revisions.active(plugin.name) }
+  }
+
+  private publishClient(name: string, manifest?: PluginManifest) {
+    try {
+      return this.revisions.changeClient(name, manifest)
+    } catch (error) {
+      console.error(`[flowx-plugins] failed to hot-load plugin "${name}":`, error)
+      return false
+    }
+  }
+
+  private result(plugin: PluginInfo, hotReloaded: boolean, restartRequired = !hotReloaded): InstallResult {
+    return { ok: true, plugin, installedDir: this.installedDir, restartRequired, hotReloaded }
   }
 
   private removeFiles(plugin: PluginInfo) {
@@ -445,7 +430,7 @@ export class PluginManager {
     signal?.throwIfAborted()
     const manifest = validateStagedPlugin(stagedDir)
     if (
-      [...this.systemManifests(), ...this.externalManifests()].some(
+      [...this.system, ...this.externalManifests()].some(
         (item) => item.name === manifest.name,
       )
     ) {
@@ -460,11 +445,11 @@ export class PluginManager {
       throw new HttpError(400, 'INVALID_PLUGIN', `invalid plugin name "${manifest.name}"`)
     }
     const info = this.describe(manifest, 'installed')
-    const hot = !!(manifest.hotReload && info.enabled && this.revisions)
-    if (this.revisions?.has(info.name) && !hot) {
+    let hot = !!(manifest.hotReload && info.enabled)
+    if (this.revisions.hasRevision(info.name) && !hot) {
       throw new HttpError(409, 'NOT_RELOADABLE', '请先停用运行中的热加载插件，再更换加载方式')
     }
-    const conflict = this.installedManifests().find(other => other.name === info.name && other.dir !== target)
+    const conflict = discoverPlugins([this.installedDir]).find(other => other.name === info.name && other.dir !== target)
     if (conflict) throw new HttpError(409, 'PLUGIN_CONFLICT', '已在其他目录安装同名插件')
     let currentVersion
     if (existsSync(target)) {
@@ -487,27 +472,16 @@ export class PluginManager {
     }
     const commit = () => this.replaceFiles(stagingRoot, stagedDir, target, manifest.name)
     if (hot) {
-      await this.revisions!.change(manifest.name, manifest, commit, { signal, installedDir: target })
-      this.setActive(manifest.name, true)
+      await this.revisions.change(manifest.name, manifest, commit, { signal, installedDir: target })
     } else {
       // A separate check tool may have seen different files. Validate the
       // exact staged copy before publishing even for a client-only update.
       await checkBeforePublish(stagedDir, signal)
       commit()
     }
-    const installedManifest = readPluginManifest(target)
-    return {
-      ok: true,
-      plugin: this.describe(installedManifest, 'installed'),
-      installedDir: this.installedDir,
-      restartRequired: !hot,
-      hotReloaded: hot,
-    }
-  }
-
-  setActive(name: string, active: boolean): void {
-    if (active) this.active.add(name)
-    else this.active.delete(name)
+    const installed = readPluginManifest(target)
+    if (!installed.entry && info.enabled) hot = this.publishClient(installed.name, installed)
+    return this.result(this.describe(installed, 'installed'), hot)
   }
 
   private replaceFiles(staging: string, staged: string, target: string, name: string) {
@@ -609,7 +583,7 @@ export class PluginManager {
   }
 
   developmentCatalog() {
-    const system = new Set(this.systemManifests().map(item => item.name))
+    const system = new Set(this.system.map(item => item.name))
     return this.list().plugins.filter(p => p.source !== 'system' && !system.has(p.name)).map(p => ({
       name: p.name, version: p.version, description: p.description.slice(0, 256), source: p.source,
       enabled: p.enabled, active: p.active, hotReloadable: p.hotReloadable,
@@ -623,7 +597,7 @@ export class PluginManager {
     signal: AbortSignal, approve: (detail: string) => Promise<boolean>,
   ) {
     if (!['check', 'test', 'install', 'reload'].includes(action) || !pluginNamePattern.test(name)) throw new Error('无效的插件名')
-    if (this.systemManifests().some(item => item.name === name)) throw new Error('系统插件不可修改')
+    if (this.system.some(item => item.name === name)) throw new Error('系统插件不可修改')
     const external = this.externalManifests().find(item => item.name === name)
     if (external && action === 'install') throw new Error('不能覆盖配置的外部插件')
     const source = external?.dir ?? join(this.dataDir, 'plugin-dev', name)
@@ -646,11 +620,11 @@ export class PluginManager {
       return this.exclusive(async () => {
         const existing = this.list().plugins.find(p => p.name === name)
         if (external) {
-          if (!this.revisions?.has(name) || existing?.source !== 'external' || !existing.enabled || !manifest.hotReload) {
+          if (!this.revisions.hasRevision(name) || existing?.source !== 'external' || !existing.enabled || !manifest.hotReload) {
             throw new Error('仅能重载运行中且声明 hotReload 的外部主机插件')
           }
           await this.revisions.change(name, manifest, () => {}, { signal, installedDir: source })
-          this.externalManifestsCache = undefined
+          this.external = undefined
           return { ok: true, plugin: name, active: true, restartRequired: false }
         }
         if (action === 'install' ? !!existing : existing?.source !== 'installed' || !existing.active) {
@@ -680,109 +654,46 @@ export class PluginManager {
 }
 
 export function apply(ctx: Context, rawConfig: unknown): void {
-  const manager = new PluginManager((rawConfig ?? {}) as PluginManagerConfig)
-  const hotActivate = (result: InstallResult): InstallResult => {
-    const info = result.plugin
-    if (
-      result.restartRequired === false ||
-      !info.enabled ||
-      !info.hasClient ||
-      info.hasHostEntry
-    ) {
-      return result
-    }
-    const clientModules = ctx.get<{
-      upsert?: (entry: { name: string; clientPath: string }) => unknown
-    }>('clientModules')
-    if (!clientModules || typeof clientModules.upsert !== 'function') return result
-    const manifest = readPluginManifest(info.dir)
-    if (!manifest.client) return result
-    try {
-      clientModules.upsert({ name: info.name, clientPath: manifest.client })
-    } catch (error) {
-      console.error(`[flowx-plugins] failed to hot-load plugin "${info.name}":`, error)
-      return result
-    }
-    manager.setActive(info.name, true)
-    return {
-      ...result,
-      plugin: { ...info, active: true },
-      restartRequired: false,
-      hotReloaded: true,
-    }
-  }
-  const unloadClient = (plugin: PluginInfo) => {
-    const modules = ctx.get<{ remove(name: string): boolean }>('clientModules')
-    if (!modules || !plugin.hasClient || !plugin.active) return false
-    modules.remove(plugin.name)
-    if (!plugin.hasHostEntry) manager.setActive(plugin.name, false)
-    return true
-  }
+  const manager = new PluginManager(rawConfig as PluginManagerConfig)
   const lifetime = new AbortController()
   ctx.effect(() => () => lifetime.abort())
   const operation = (signal: AbortSignal) => AbortSignal.any([signal, lifetime.signal])
-  const activate = (result: Preview | InstallResult) => {
-    if ('fingerprint' in result) return result
-    const installed = hotActivate(result)
-    ctx.emit('flowx/plugins-changed')
-    return installed
-  }
+  const change = <T extends object>(work: () => Promise<T>) => manager.exclusive(async () => {
+    const result = await work()
+    if (!('fingerprint' in result)) ctx.emit('flowx/plugins-changed')
+    return result
+  })
   ctx.provide('pluginInstaller', {
     installedVersions: () => new Map(manager.list().plugins.filter(p => p.source === 'installed').map(p => [p.name, p.version])),
-    installDirectory: (dir, expected, signal, review) => manager.exclusive(async () =>
-      activate(await manager.installDirectory(dir, expected, operation(signal), review))),
+    installDirectory: (dir, expected, signal, review) => change(() =>
+      manager.installDirectory(dir, expected, operation(signal), review)),
   } satisfies PluginInstaller)
   ctx.provide('pluginDev', {
     list: () => manager.developmentCatalog(),
     async run(action: Parameters<PluginManager['develop']>[0], name: string, node: string | undefined, input: unknown,
       signal: AbortSignal, approve: (detail: string) => Promise<boolean>) {
       const result = await manager.develop(action, name, node, input, operation(signal), approve)
+      if ('restartRequired' in result) ctx.emit('flowx/plugins-changed')
       if (!('installedDir' in result)) return result
-      const activated = hotActivate(result)
-      ctx.emit('flowx/plugins-changed')
-      return { ok: true, plugin: name, active: activated.plugin.active, restartRequired: activated.restartRequired }
+      return { ok: true, plugin: name, active: result.plugin.active, restartRequired: result.restartRequired }
     },
   })
-  ctx.server.route('POST', '/api/plugins/enabled', request => manager.exclusive(async () => {
-    const { hotReloaded, ...plugin } = await manager.setEnabled(request.body, operation(request.signal))
-    const result: InstallResult = {
-      ok: true, plugin, installedDir: manager.installedDir,
-      restartRequired: plugin.active !== plugin.enabled, hotReloaded,
-    }
-    if (!result.restartRequired || !plugin.hotReloadable || plugin.hasHostEntry) return result
-    if (plugin.enabled) return hotActivate(result)
-    if (!unloadClient(plugin)) return result
-    return { ...result, plugin: { ...plugin, active: false }, restartRequired: false, hotReloaded: true }
-  }))
-  ctx.server.route('POST', '/api/plugins/remove', request => manager.exclusive(async () => {
-    const plugin = await manager.remove(request.body, operation(request.signal))
-    const unloaded = unloadClient(plugin)
-    ctx.emit('flowx/plugins-changed')
-    return { ok: true, restartRequired: plugin.active && (plugin.hasHostEntry || !unloaded) }
-  }))
-  ctx.server.route('POST', '/api/plugins/reload', request =>
-    manager.exclusive(async () => {
-      const result = await manager.reload(request.body, operation(request.signal))
-      ctx.emit('flowx/plugins-changed')
-      return result
-    }))
   ctx.server.route('GET', '/api/plugins', () => {
     const catalog = manager.list()
-    const services = ctx.kernel.pluginServices()
-    const plugins = catalog.plugins.map(plugin => {
-      const host = services.find(item => item.name === plugin.name)
-      if (!host) return plugin
-      const dependents = services.filter(item => item !== host &&
-        item.requires.some(name => host.provides.includes(name))).map(item => item.name)
-      return { ...plugin, host: { ...host, dependents } }
-    })
-    return { ...catalog, plugins }
+    const services = new Map(ctx.kernel.pluginServices().map(host => [host.name, host]))
+    return { ...catalog, plugins: catalog.plugins.map(plugin => ({ ...plugin, host: services.get(plugin.name) })) }
   })
+  ctx.server.route('POST', '/api/plugins/enabled', request =>
+    change(() => manager.setEnabled(request.body, operation(request.signal))))
+  ctx.server.route('POST', '/api/plugins/remove', request =>
+    change(() => manager.remove(request.body, operation(request.signal))))
+  ctx.server.route('POST', '/api/plugins/reload', request =>
+    change(() => manager.reload(request.body, operation(request.signal))))
   for (const action of ['preview', 'install']) {
-    ctx.server.route('POST', '/api/plugins/' + action + '/local', request => manager.exclusive(async () =>
-      activate(await manager.installLocal(request.body, operation(request.signal), action === 'preview'))))
-    ctx.server.route('POST', '/api/plugins/' + action + '/git', request => manager.exclusive(async () =>
-      activate(await manager.installGit(request.body, operation(request.signal), action === 'preview'))))
+    ctx.server.route('POST', '/api/plugins/' + action + '/local', request =>
+      change(() => manager.installLocal(request.body, operation(request.signal), action === 'preview')))
+    ctx.server.route('POST', '/api/plugins/' + action + '/git', request =>
+      change(() => manager.installGit(request.body, operation(request.signal), action === 'preview')))
   }
 }
 

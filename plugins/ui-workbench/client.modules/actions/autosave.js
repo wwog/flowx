@@ -1,5 +1,5 @@
+import { apiRequest } from '@flowx/client-modules/ui'
 import { confirmModal } from '@flowx/client-modules/modal'
-import { apiRequest } from '../api.js'
 import { activeRun } from '../model/history.js'
 import { clone } from '../model/values.js'
 import { renderEditor } from '../views/editor.js'

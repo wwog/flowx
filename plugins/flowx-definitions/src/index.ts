@@ -18,10 +18,10 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     throw new Error('flowx-definitions requires config.workflowDir')
   }
   const db = openFlowxDatabase(config.dataDir)
-  const notify = () => ctx.emit('flowx/definitions-changed')
+  const notify = (id?: string) => ctx.emit('flowx/definitions-changed', id)
   const definitions = new SqliteDefinitions(db, {
     workflowDir: config.workflowDir,
-    onGraphSaved: notify,
+    onGraphSaved: record => notify(record.id),
     onGraphDeleted: notify,
   })
   ctx.provide('definitions', definitions)

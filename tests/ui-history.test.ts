@@ -4,12 +4,10 @@ import { homedir, hostname, userInfo } from 'node:os'
 import { basename } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { JSDOM } from 'jsdom'
+import { boot, installDom } from './dom.ts'
 import { z } from '@flowx/sdk'
-import { startExampleHost, type TestHost } from './host-helpers.ts'
-import { makeTempDir, sleep, writeConfirmation, writeLoopWorkflow, writeSteps } from './helpers.ts'
-// @ts-expect-error -- plain browser JS
-import { boot } from '../packages/client-kernel/src/kernel.js'
+import { hostFor, type TestHost } from './host-helpers.ts'
+import { waitFor, makeTempDir, sleep, writeConfirmation, writeLoopWorkflow, writeSteps } from './helpers.ts'
 
 // The browser workbench is a plain JS module and intentionally has no d.ts.
 // @ts-expect-error -- JS client plugin without declarations
@@ -28,53 +26,6 @@ import { runWorkflow } from '../plugins/ui-workbench/client.modules/actions/work
 import { closeHistory, openHistory } from '../plugins/ui-workbench/client.modules/actions/history.js'
 // @ts-expect-error -- plain browser JS
 import { onInput, onChange } from '../plugins/ui-workbench/client.modules/events/forms.js'
-
-const DOM_GLOBALS = [
-  'window',
-  'document',
-  'Node',
-  'Element',
-  'HTMLElement',
-  'HTMLDetailsElement',
-  'SVGElement',
-] as const
-
-function installDom(html: string): () => void {
-  const dom = new JSDOM(html, { url: 'http://localhost/', pretendToBeVisual: true })
-  const saved = new Map<string, PropertyDescriptor | undefined>()
-  const install = (name: string, value: unknown) => {
-    saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
-    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
-  }
-  for (const name of DOM_GLOBALS) {
-    install(name, name === 'window' ? dom.window : (dom.window as any)[name])
-  }
-  const raf = (callback: FrameRequestCallback) => dom.window.setTimeout(() => callback(Date.now()), 0)
-  install('requestAnimationFrame', raf)
-  ;(dom.window as any).requestAnimationFrame = raf
-  return () => {
-    for (const name of [...DOM_GLOBALS, 'requestAnimationFrame']) {
-      const descriptor = saved.get(name)
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
-      else delete (globalThis as any)[name]
-    }
-    dom.window.close()
-  }
-}
-
-async function waitFor<T>(
-  probe: () => T | undefined | false | null,
-  label: string,
-  timeoutMs = 6000,
-): Promise<T> {
-  const started = Date.now()
-  for (;;) {
-    const value = probe()
-    if (value) return value
-    if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${label}`)
-    await sleep(10)
-  }
-}
 
 function modal() {
   const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog.fx-modal[open]')
@@ -117,7 +68,7 @@ function registerWorkbench(drafts = new Map<string, unknown>()) {
 }
 
 function mountWorkbench(t: TestContext, host: TestHost, drafts?: Map<string, unknown>) {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const restoreDom = installDom(undefined, true)
   const domWindow = globalThis.window as unknown as Window & typeof globalThis
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (input: any, init?: any) => {
@@ -151,7 +102,7 @@ function mountWorkbench(t: TestContext, host: TestHost, drafts?: Map<string, unk
 }
 
 test('returning to the workflow tab picks up Agent creations without replacing the selected editor', async (t) => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const restoreDom = installDom(undefined, true)
   const workflows = ['first', 'second'].map(id => ({ id, graph: { nodes: [], edges: [] } }))
   t.mock.method(globalThis, 'fetch', async (url: string) =>
     Response.json(url === '/api/workflows' ? { workflows } : url.startsWith('/api/runs?')
@@ -194,8 +145,7 @@ test('returning to the workflow tab picks up Agent creations without replacing t
 })
 
 test('polling discovers new workflows without changing the target of an open deletion dialog', async t => {
-  const host = await startExampleHost({ workflowDir: makeTempDir('ui-discover-') })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir: makeTempDir('ui-discover-') })
   const { root, row, choose } = mountWorkbench(t, host)
   assert.equal(root.querySelector('.fx-sidebar'), null)
   await waitFor(() => root.textContent?.includes('还没有工作流'), 'empty workbench')
@@ -222,8 +172,7 @@ test('polling discovers new workflows without changing the target of an open del
 test('history dialog pages and filters the selected workflow independently of the recent list', async (t) => {
   const workflowDir = makeTempDir('ui-run-picker-')
   writeSteps(workflowDir, 'history', ['delay', { durationMs: 1 }])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { definitions, runStore } = host.host.ctx
   const revision = definitions.get('history')!.revision
   for (let i = 0; i < 13; i++) {
@@ -298,8 +247,7 @@ test('history dialog pages and filters the selected workflow independently of th
 test('history queries can retry and a slow response cannot overwrite a newer filter', async (t) => {
   const workflowDir = makeTempDir('ui-history-query-')
   writeSteps(workflowDir, 'empty', ['delay', { durationMs: 1 }])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { root } = mountWorkbench(t, host)
   const button = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!
   await waitFor(() => button('[data-action="toggle-runpanel"]:enabled'), 'editor ready')
@@ -330,7 +278,7 @@ test('history queries can retry and a slow response cannot overwrite a newer fil
 })
 
 test('live runs open at 100% even for wide graphs, while replay fits the whole graph', async t => {
-  t.after(installDom('<!doctype html><main></main>'))
+  t.after(installDom('<!doctype html><main></main>', true))
   const rootEl = document.querySelector('main')!
   const state = createState()
   const nodes = [0, 1600].map(x => ({ id: String(x), type: 'delay', position: { x, y: 100 }, config: {} }))
@@ -357,7 +305,7 @@ test('live runs open at 100% even for wide graphs, while replay fits the whole g
 })
 
 test('live canvas pans only for a new obscured call and keeps the zoom and inspector selection', async (t) => {
-  t.after(installDom('<!doctype html><main></main>'))
+  t.after(installDom('<!doctype html><main></main>', true))
   const rootEl = document.querySelector('main')!
   const state = createState()
   const hist = state.history
@@ -403,7 +351,7 @@ test('live canvas pans only for a new obscured call and keeps the zoom and inspe
 })
 
 test('run through a node waits for a fresh detail after two seconds and holds the result for the rest of the minimum', async t => {
-  t.after(installDom('<!doctype html><main></main>'))
+  t.after(installDom('<!doctype html><main></main>', true))
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 })
   const rootEl = document.querySelector('main')!
   const state = createState()
@@ -482,8 +430,7 @@ test('finished live runs restore the editor while completed history stays open',
   writeSteps(workflowDir, 'approval', ['human.confirm', { question: '继续？' }])
   writeSteps(workflowDir, 'quick', ['delay', { durationMs: 0 }])
   writeSteps(workflowDir, 'invalid', ['delay', { durationMs: -1 }])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { root, row, domWindow } = mountWorkbench(t, host)
   const action = (name: string) => root.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!
   const transform = () => root.querySelector<HTMLElement>('[data-world]')!.style.transform
@@ -533,8 +480,7 @@ test('live canvas follows the selected run and cancels it from the topbar', asyn
   const workflowDir = makeTempDir('ui-live-')
   writeSteps(workflowDir, 'slow', ['delay', { durationMs: 30000 }])
   writeSteps(workflowDir, 'approval', ['human.confirm', { question: '继续？' }], ['delay', { durationMs: 30000 }])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { workflows } = host.host.ctx
   const { root, row, domWindow } = mountWorkbench(t, host)
   const action = (name: string) => root.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!
@@ -608,8 +554,7 @@ test('live canvas follows the selected run and cancels it from the topbar', asyn
 test('node edits ask once, keep layout changes live and leave automatic starts off until re-enabled', async t => {
   const workflowDir = makeTempDir('ui-edit-live-')
   writeSteps(workflowDir, 'auto', ['trigger.schedule', { cron: '0 8 * * *' }], ['delay', { durationMs: 30000 }])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { workflows, definitions } = host.host.ctx
   const run = await workflows.start('auto')
   const { domWindow, root, row } = mountWorkbench(t, host)
@@ -688,8 +633,7 @@ test('node edits ask once, keep layout changes live and leave automatic starts o
 test('a save conflict asks before stopping a workflow re-enabled between polls', async t => {
   const workflowDir = makeTempDir('ui-edit-conflict-')
   writeSteps(workflowDir, 'scheduled', ['trigger.schedule', { cron: '0 8 * * *' }], ['delay', { durationMs: 10 }])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { definitions } = host.host.ctx
   definitions.setTriggersEnabled('scheduled', false)
   const saved = () => definitions.load(definitions.get('scheduled')!).graph.nodes[1]!.config?.durationMs
@@ -720,10 +664,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   writeSteps(workflowDir, 'auto', ['trigger.schedule', { cron: '0 8 * * *' }], ['delay', { durationMs: 1 }])
   writeLoopWorkflow(workflowDir)
   writeConfirmation(workflowDir)
-  const host = await startExampleHost({ workflowDir })
-  t.after(async () => {
-    await host.host.stop()
-  })
+  const host = await hostFor(t, { workflowDir })
 
   const { definitions } = host.host.ctx
   const originalGraph = definitions.load(definitions.get('loop-test')!).graph
@@ -1378,8 +1319,7 @@ test('workbench exports pending edits and opens a new workflow only after succes
   const workflowDir = makeTempDir('ui-transfer-')
   writeSteps(workflowDir, 'alpha', ['bash', { command: 'echo original' }])
   writeSteps(workflowDir, 'beta', ['delay', { durationMs: 0 }])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { domWindow, workbench, root, row, choose } = mountWorkbench(t, host)
   await waitFor(() => row('alpha')?.hasAttribute('aria-current'), 'workflow list')
   const downloads: { name: string; text: Promise<string> }[] = []
@@ -1449,8 +1389,7 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
   const workflowDir = makeTempDir('ui-workflow-menu-')
   writeSteps(workflowDir, 'alpha', ['bash', { command: 'echo original' }])
   writeSteps(workflowDir, 'beta', ['delay', { durationMs: 0 }])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { definitions, workflows } = host.host.ctx
   await workflows.start('beta')
   await workflows.waitForIdle()
@@ -1627,8 +1566,7 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
 test('a stale workbench cannot run, overwrite or delete a newer canvas and can save its own copy', async t => {
   const workflowDir = makeTempDir('ui-stale-canvas-')
   writeSteps(workflowDir, 'editing', ['delay', { durationMs: 0 }])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { definitions, workflows } = host.host.ctx
   const { root, domWindow, choose } = mountWorkbench(t, host)
   await waitFor(() => root.querySelector('[data-node-id="step1"]'), 'original canvas')
@@ -1657,8 +1595,7 @@ test('a stale workbench cannot run, overwrite or delete a newer canvas and can s
 test('reopening a pending draft after a temporary save failure retries the save', async (t) => {
   const workflowDir = makeTempDir('ui-restore-canvas-')
   writeSteps(workflowDir, 'editing', ['delay', { durationMs: 0 }])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { definitions } = host.host.ctx
   const current = definitions.get('editing')!
   const draft = definitions.load(current).graph
@@ -1676,8 +1613,7 @@ test('reopening a pending draft after a temporary save failure retries the save'
 test('toolbar deletes the selection and context menu deletes only the clicked node and its edges', async t => {
   const workflowDir = makeTempDir('ui-delete-node-')
   writeLoopWorkflow(workflowDir)
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { definitions } = host.host.ctx
   const saved = () => definitions.load(definitions.get('loop-test')!).graph
   const original = saved()
@@ -1763,7 +1699,7 @@ test('toolbar deletes the selection and context menu deletes only the clicked no
 })
 
 test('node settings keep the default navigation width and reserve scrollbar space when help opens', async t => {
-  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const restoreDom = installDom(undefined, true)
   t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
   const kernel = await boot({ plugins: [{ name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }] })
   t.after(() => {
@@ -1795,7 +1731,7 @@ test('node settings keep the default navigation width and reserve scrollbar spac
 })
 
 test('node inspector preserves scrolled input and output across polls until the step changes', async t => {
-  t.after(installDom('<!doctype html><main></main>'))
+  t.after(installDom('<!doctype html><main></main>', true))
   const rootEl = document.querySelector('main')!
   const state = createState()
   const node = { id: 'task', type: 'bash', config: { command: 'echo 11' } }
@@ -1837,7 +1773,7 @@ test('node inspector preserves scrolled input and output across polls until the 
 })
 
 test('continuous node edits have a maximum save delay, debounce pauses and flush on change', async t => {
-  t.after(installDom('<!doctype html><input data-node-title>'))
+  t.after(installDom('<!doctype html><input data-node-title>', true))
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const state = createState()
   const node = { id: 'step', type: 'js', title: 'start' }
@@ -1881,8 +1817,7 @@ test('node run menu saves edits, isolates live terminal events and restores resu
   const workflowDir = makeTempDir('ui-terminal-')
   writeSteps(workflowDir, 'commands', ['trigger.manual'], ['delay', { durationMs: 0 }],
     ['bash', { command: 'echo before' }], ['human.confirm', { question: 'not reached' }])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'EventSource')
   const sources = new Map<string, Source>()
   class Source extends EventTarget {
@@ -1978,8 +1913,7 @@ test('the node menu opts into reuse for one single step and links back to its so
   const workflowDir = makeTempDir('ui-reuse-')
   writeSteps(workflowDir, 'reuse', ['bash', { command: 'printf original' }],
     ['bash', { command: 'echo {{input.tag}}-{{step1.stdout}}-{{prev.stdout}}' }])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { workflows } = host.host.ctx
   const source = await workflows.start('reuse', { tag: 'saved' }, { target: { mode: 'through', nodeId: 'step1' } })
   await workflows.waitForIdle()
@@ -2018,8 +1952,7 @@ test('the node menu opts into reuse for one single step and links back to its so
 test('node catalog events update an open palette without replacing the editor or its search', async t => {
   const workflowDir = makeTempDir('ui-node-catalog-')
   writeConfirmation(workflowDir)
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'EventSource')
   let events: EventTarget
   class Source extends EventTarget {
@@ -2059,8 +1992,7 @@ test('node catalog events update an open palette without replacing the editor or
 test('canvas edits retry metadata and loop item handling through the shared autosave guard', async t => {
   const workflowDir = makeTempDir('policies-')
   writeLoopWorkflow(workflowDir)
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const { root, domWindow } = mountWorkbench(t, host)
   const { definitions } = host.host.ctx
   const saved = (id: string) => definitions.load(definitions.get('loop-test')!).graph.nodes.find(n => n.id === id)!
@@ -2110,8 +2042,7 @@ test('canvas edits retry metadata and loop item handling through the shared auto
 test('editing retry while a timer is armed asks first and cancels only on confirmation', async t => {
   const workflowDir = makeTempDir('retry-guard-')
   writeSteps(workflowDir, 'guard', ['limited'])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const ctx = host.host.ctx
   ctx.plugin({ inject: ['nodes'], apply(c) {
     c.nodes.register({
@@ -2149,8 +2080,7 @@ test('editing retry while a timer is armed asks first and cancels only on confir
 test('interrupted external work can be verified once through the panel, without another execution', async t => {
   const workflowDir = makeTempDir()
   writeSteps(workflowDir, 'check', ['probe'])
-  const host = await startExampleHost({ workflowDir })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { workflowDir })
   const ctx = host.host.ctx
   let calls = 0
   ctx.plugin({ inject: ['nodes'], apply(c) {

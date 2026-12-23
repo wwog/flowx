@@ -1,55 +1,19 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
 import { FlowxError, z } from '../packages/sdk/src/index.ts'
-import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
+import { canonicalJson, sha256, type AnyNodeDefinition, type JournalEvent } from '../packages/runtime/src/index.ts'
 import { upperNode } from './fixtures/plugins/zz-test-nodes/src/index.ts'
 import { apply as applyWorkflowCall } from '../packages/workflow-call/src/index.ts'
 import { apply as applyFlowNodes } from '../packages/node-flow/src/index.ts'
-import { createCoreHarness, makeTempDir, sleep, writeGraph, writeSteps } from './helpers.ts'
-
-function workflowDir(prefix: string): string {
-  const dir = join(makeTempDir(prefix), 'workflows')
-  mkdirSync(dir, { recursive: true })
-  return dir
-}
-
-async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 3000, label = 'condition'): Promise<void> {
-  const started = Date.now()
-  while (Date.now() - started < timeoutMs) {
-    if (await predicate()) return
-    await sleep(10)
-  }
-  throw new Error(`timed out waiting for ${label}`)
-}
-
-function writeCallWorkflows(workflows: string): void {
-  writeGraph(workflows, {
-    id: 'child-echo',
-    graph: {
-      nodes: [
-        { id: 'every-sec', type: 'trigger.schedule', config: { cron: '* * * * * *' } },
-        { id: 'upper', type: 'test.upper', config: { text: '{{input.text}}' } },
-      ],
-      edges: [{ id: 'e', from: 'every-sec', to: 'upper' }],
-    },
-  })
-  writeSteps(workflows, 'parent-call', ['workflow.call', { definitionId: 'child-echo', input: { text: '{{input.text}}' } }])
-  writeSteps(workflows, 'child-wait', ['ask', { question: 'continue?' }])
-  writeSteps(workflows, 'parent-wait', ['workflow.call', { definitionId: 'child-wait', input: {} }])
-  writeSteps(workflows, 'child-fail', ['boom'])
-  writeSteps(workflows, 'parent-fail', ['workflow.call', { definitionId: 'child-fail', input: {} }])
-}
+import { coreFor, createCoreHarness, echoNode, makeTempDir, waitFor, writeGraph, writeSteps } from './helpers.ts'
 
 const askNode = {
   name: 'ask',
   effect: 'external' as const,
   input: z.object({ question: z.string() }),
   output: z.string(),
-  execute(_input: unknown, exec: { suspend(payload: unknown): never }) {
-    exec.suspend({ question: 'continue?' })
+  execute(input: { question: string }, exec: { suspend(payload: unknown): never }) {
+    exec.suspend(input)
   },
 }
 
@@ -63,253 +27,252 @@ const boomNode = {
   },
 }
 
-test('workflow.call runs a child workflow directly (trigger.type=workflow) and returns its output', async (t) => {
-  const workflows = workflowDir('call-success-')
-  writeCallWorkflows(workflows)
-  let harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, nodes: [askNode, boomNode, upperNode] })
-  t.after(() => harness.cleanup())
-  harness.ctx.plugin({
-    name: 'test-workflow-call',
-    inject: ['nodes', 'workflows'],
-    apply(pluginCtx) {
-      applyWorkflowCall(pluginCtx)
-    },
-  })
+function callHarness(t: TestContext, dir: string, nodes: AnyNodeDefinition[]) {
+  const h = coreFor(t, dir, { nodes, recover: false })
+  h.ctx.plugin({ name: 'test-workflow-call', inject: ['nodes', 'workflows'], apply: applyWorkflowCall })
+  h.runtime.recover()
+  return h
+}
 
-  const childRecord = harness.definitions.get('child-echo')!
-  assert.deepEqual(harness.definitions.load(childRecord).triggers, [
-    { id: 'every-sec', type: 'schedule', config: { cron: '* * * * * *' } },
-  ])
+function childTrigger(parentRunId: string, definitionId: string, parentCallIndex: number) {
+  return { type: 'workflow', definitionId, parentRunId, parentCallIndex, node: 'workflow.call' }
+}
 
-  const { runId: parentRunId } = await harness.workflows.start('parent-call', { text: 'hello' })
-  await harness.workflows.waitForIdle()
-  const parent = await harness.workflows.get(parentRunId)
-  assert.equal(parent?.status, 'completed')
-  const childRuns = await harness.workflows.list({ definitionId: 'child-echo' })
-  assert.equal(childRuns.length, 1)
-  const child = childRuns[0]!
-  assert.match(child.runId, /^sub-[0-9a-f]{32}$/)
-  assert.equal(child.status, 'completed')
-  assert.deepEqual(child.output, { upper: 'HELLO' })
-  // The child was started by the subflow node, not by its schedule trigger.
-  assert.deepEqual(child.trigger, {
-    type: 'workflow',
-    definitionId: 'child-echo',
-    parentRunId,
-    parentCallIndex: 1,
-    node: 'workflow.call',
-  })
-  assert.deepEqual(parent?.output, {
-    runId: child.runId,
-    status: 'completed',
-    output: { upper: 'HELLO' },
-  })
-  assert.equal(harness.runtime.errors.length, 0)
-})
+// Crash after starting the call, either side of creating its deterministic child.
+function seedParent(dir: string, definitionId: string, child: string, input: object, existingChild?: string) {
+  const setup = createCoreHarness(dir, { workflowDir: dir })
+  const parent = 'crashed-parent'
+  const nodeInput = { definitionId: child, input }
+  const revision = setup.definitions.get(definitionId)!.revision
+  try {
+    setup.store.append(parent, [
+      { type: 'run/created', data: { definitionId, revision, input } },
+      { type: 'step/started', data: {
+        callIndex: 1, graph: { nodeId: 'step1' }, node: 'workflow.call', attempt: 1, effect: 'idempotent',
+        input: nodeInput, inputHash: sha256(canonicalJson(nodeInput)),
+      } },
+    ])
+    if (existingChild) setup.store.append(existingChild, [{ type: 'run/created', data: {
+      definitionId: child, revision: setup.definitions.get(child)!.revision, input,
+      trigger: childTrigger(parent, child, 1),
+    } }])
+  } finally {
+    setup.cleanup()
+  }
+  return parent
+}
 
-test('recovered parent re-attaches to its deterministic child run instead of starting a duplicate', async (t) => {
-  const workflows = workflowDir('call-recovery-')
-  writeCallWorkflows(workflows)
-  const setup = createCoreHarness(join(workflows, '..'), { workflowDir: workflows })
-  t.after(() => setup.cleanup())
-  const parentRecord = setup.definitions.get('parent-call')!
-  const childRecord = setup.definitions.get('child-echo')!
-  const parentRunId = 'run-parent-crash'
-  const childRunId = `sub-${createHash('sha256')
-    .update(`flowx-subflow:${parentRunId}:1`)
-    .digest('hex')
-    .slice(0, 32)}`
-  const input = { text: 'heal' }
-  const nodeInput = { definitionId: 'child-echo', input }
-  const nodeInputHash = sha256(canonicalJson(nodeInput))
-  setup.store.append(parentRunId, [
-    {
-      type: 'run/created',
-      data: { definitionId: 'parent-call', revision: parentRecord.revision, input },
-    },
-    {
-      type: 'step/started',
-      data: {
-        callIndex: 1,
-        graph: { nodeId: 'step1' }, node: 'workflow.call',
-        effect: 'idempotent',
-        input: nodeInput,
-        inputHash: nodeInputHash,
-        attempt: 1,
-      },
-    },
-  ])
-  // The child journal exists but has only run/created: recovery must drive it
-  // and the retried parent node must find and await this same run.
-  setup.store.append(childRunId, [
-    {
-      type: 'run/created',
-      data: {
-        definitionId: 'child-echo',
-        revision: childRecord.revision,
-        input,
-        trigger: {
-          type: 'workflow',
-          definitionId: 'child-echo',
-          parentRunId,
-          parentCallIndex: 1,
-          node: 'workflow.call',
-        },
-      },
-    },
-  ])
+const completed = ['run/created', 'step/started', 'step/completed', 'run/completed']
+const resumed = ['run/created', 'step/started', 'step/waiting', 'wait/resolved', 'step/completed', 'run/completed']
+const attempts = (events: JournalEvent[]) => events.map(e => [e.type, e.data.attempt])
+const recovered = [
+  ['run/created', undefined], ['step/started', 1], ['step/started', 2], ['step/completed', 2], ['run/completed', undefined],
+]
 
-  const worker = createCoreHarness(join(workflows, '..'), {
-    workflowDir: workflows,
-    nodes: [askNode, boomNode, upperNode],
-    recover: false,
+for (const restart of [false, true]) {
+  test(restart ? 'recovered parent re-attaches to its deterministic child run instead of starting a duplicate'
+    : 'workflow.call runs a scheduled child directly with workflow metadata', async t => {
+    const dir = makeTempDir()
+    writeGraph(dir, { id: 'child', graph: {
+      nodes: [
+        { id: 'tick', type: 'trigger.schedule', config: { cron: '* * * * * *' } },
+        { id: 'upper', type: 'test.upper', config: { text: '{{input.text}}' } },
+      ],
+      edges: [{ id: 'e', from: 'tick', to: 'upper' }],
+    } })
+    writeSteps(dir, 'parent', ['workflow.call', { definitionId: 'child', input: { text: '{{input.text}}' } }])
+    const input = { text: 'hello' }
+    const expected = 'sub-' + sha256('flowx-subflow:crashed-parent:1').slice(0, 32)
+    const previous = restart && seedParent(dir, 'parent', 'child', input, expected)
+    const h = callHarness(t, dir, [upperNode])
+    const w = h.workflows
+    assert.deepEqual(h.definitions.load(h.definitions.get('child')!).triggers,
+      [{ id: 'tick', type: 'schedule', config: { cron: '* * * * * *' } }])
+    const parent = previous || (await w.start('parent', input)).runId
+    await w.waitForIdle()
+    const children = await w.list({ definitionId: 'child' })
+    assert.equal(children.length, 1)
+    const { runId, status, output, trigger } = children[0]!
+    assert.match(runId, /^sub-[0-9a-f]{32}$/)
+    if (restart) {
+      assert.equal(runId, expected)
+      assert.deepEqual(attempts(await w.getEvents(parent)), recovered)
+    }
+    assert.equal(status, 'completed')
+    assert.deepEqual(output, { upper: 'HELLO' })
+    assert.deepEqual(trigger, childTrigger(parent, 'child', 1))
+    const result = await w.get(parent)
+    assert.equal(result?.status, 'completed')
+    assert.deepEqual(result?.output, { runId, status, output })
+    assert.deepEqual(h.runtime.errors, [])
   })
-  t.after(() => worker.cleanup())
-  worker.ctx.plugin({
-    name: 'test-workflow-call',
-    inject: ['nodes', 'workflows'],
-    apply(pluginCtx) {
-      applyWorkflowCall(pluginCtx)
-    },
-  })
-  worker.runtime.recover()
-  await worker.workflows.waitForIdle()
+}
 
-  const parent = await worker.workflows.get(parentRunId)
-  assert.equal(parent?.status, 'completed')
-  assert.deepEqual(parent?.output, {
-    runId: childRunId,
-    status: 'completed',
-    output: { upper: 'HEAL' },
-  })
-  const childRuns = await worker.workflows.list({ definitionId: 'child-echo' })
-  assert.equal(childRuns.length, 1, 'recovery must not create a second child run')
-  assert.equal(childRuns[0]?.runId, childRunId)
-  assert.deepEqual(childRuns[0]?.output, { upper: 'HEAL' })
-  const parentEvents = await worker.workflows.getEvents(parentRunId)
-  assert.deepEqual(
-    parentEvents.map((event) => [event.type, event.data.attempt]),
-    [
-      ['run/created', undefined],
-      ['step/started', 1],
-      ['step/started', 2],
-      ['step/completed', 2],
-      ['run/completed', undefined],
-    ],
-  )
-})
+async function waitingChild(t: TestContext, restart = false) {
+  const dir = makeTempDir()
+  writeSteps(dir, 'child', ['ask', { question: 'continue?' }])
+  writeSteps(dir, 'parent', ['workflow.call', { definitionId: 'child', input: {} }])
+  const previous = restart && seedParent(dir, 'parent', 'child', {})
+  const execute = t.mock.fn(askNode.execute)
+  const h = callHarness(t, dir, [{ ...askNode, execute }])
+  const w = h.workflows
+  const trigger = { type: 'manual', source: 'test' }
+  const parent = previous || (await w.start('parent', {}, { trigger })).runId
+  const child = await waitFor(async () => (await w.list({ definitionId: 'child', status: 'waiting' }))[0], 'waiting child')
+  const active = await w.get(parent)
+  assert.equal(active?.status, 'running')
+  assert.equal(active?.wait, undefined)
+  if (!restart) assert.deepEqual(active?.trigger, trigger)
+  assert.deepEqual(attempts(await w.getEvents(parent)), recovered.slice(0, restart ? 3 : 2))
+  assert.deepEqual(child.trigger, childTrigger(parent, 'child', 1))
+  assert.partialDeepStrictEqual(child.wait, { payload: { question: 'continue?' }, node: 'ask', callIndex: 1, status: 'open' })
+  assert.deepEqual((await w.getEvents(child.runId)).map(e => e.type), resumed.slice(0, 3))
+  assert.equal(execute.mock.callCount(), 1)
+  return { h, w, parent, runId: child.runId, waitId: child.wait!.waitId, execute }
+}
 
-test('cancelling the parent cancels an in-flight waiting child and both become cancelled', async (t) => {
-  const workflows = workflowDir('call-cancel-')
-  writeCallWorkflows(workflows)
-  const harness = createCoreHarness(join(workflows, '..'), {
-    workflowDir: workflows,
-    nodes: [askNode, boomNode, upperNode],
-  })
-  t.after(() => harness.cleanup())
-  harness.ctx.plugin({
-    name: 'test-workflow-call',
-    inject: ['nodes', 'workflows'],
-    apply(pluginCtx) {
-      applyWorkflowCall(pluginCtx)
-    },
-  })
+for (const restart of [false, true]) {
+  test(`workflow.call resumes a waiting child exactly once ${restart ? 'after a crash' : 'in a live run'}`, async t => {
+    const { h, w, parent, runId, waitId, execute } = await waitingChild(t, restart)
+    assert.deepEqual(await w.resume(waitId, 'done'), { runId })
+    await w.waitForIdle()
+    const result = await w.get(parent)
+    assert.equal(result?.status, 'completed')
+    assert.deepEqual(result?.output, { runId, status: 'completed', output: 'done' })
+    const child = await w.get(runId)
+    assert.equal(child?.status, 'completed')
+    assert.equal(child?.output, 'done')
+    const parentEvents = await w.getEvents(parent)
+    const childEvents = await w.getEvents(runId)
+    if (restart) assert.deepEqual(attempts(parentEvents), recovered)
+    else assert.deepEqual(parentEvents.map(e => e.type), completed)
+    assert.deepEqual(childEvents.map(e => e.type), resumed)
 
-  const { runId: parentRunId } = await harness.workflows.start('parent-wait', {})
-  let childRunId = ''
-  await waitFor(
-    async () => {
-      const runs = await harness.workflows.list({ definitionId: 'child-wait' })
-      if (runs.length === 0) return false
-      childRunId = runs[0]!.runId
-      return runs[0]!.status === 'waiting'
-    },
-    3000,
-    'child waiting',
-  )
-  assert.equal((await harness.workflows.get(parentRunId))?.status, 'running')
+    h.runtime.recover()
+    await w.waitForIdle()
+    await assert.rejects(w.resume(waitId, 'again'), { code: 'WAIT_ALREADY_RESOLVED' })
+    await assert.rejects(w.start('child', {}, { runId }), { code: 'RUN_ALREADY_EXISTS' })
+    assert.deepEqual(await w.get(parent), result)
+    assert.deepEqual(await w.list({ definitionId: 'child' }), [child])
+    assert.deepEqual(await w.getEvents(parent), parentEvents)
+    assert.deepEqual(await w.getEvents(runId), childEvents)
+    assert.equal(execute.mock.callCount(), 1)
+    assert.deepEqual(h.runtime.errors, [])
+  })
+}
 
-  await harness.workflows.cancel(parentRunId, 'stop it')
-  await harness.workflows.waitForIdle()
-  assert.equal((await harness.workflows.get(parentRunId))?.status, 'cancelled')
-  const child = await harness.workflows.get(childRunId)
+test('cancelling the parent cancels an in-flight waiting child and both become cancelled', async t => {
+  const { w, parent, runId } = await waitingChild(t)
+  await w.cancel(parent, 'stop it')
+  await w.waitForIdle()
+  assert.equal((await w.get(parent))?.status, 'cancelled')
+  const child = await w.get(runId)
   assert.equal(child?.status, 'cancelled')
   assert.equal(child?.error, undefined)
-  const childEvents = await harness.workflows.getEvents(childRunId)
-  const cancelled = childEvents.find((event) => event.type === 'run/cancelled')
-  assert.equal(cancelled?.data.reason, 'parent workflow was cancelled')
+  assert.equal((await w.getEvents(runId)).at(-1)?.data.reason, 'parent workflow was cancelled')
 })
 
-test('a failed child turns the parent step into SUBFLOW_FAILED', async (t) => {
-  const workflows = workflowDir('call-fail-')
-  writeCallWorkflows(workflows)
-  const harness = createCoreHarness(join(workflows, '..'), {
-    workflowDir: workflows,
-    nodes: [askNode, boomNode, upperNode],
-  })
-  t.after(() => harness.cleanup())
-  harness.ctx.plugin({
-    name: 'test-workflow-call',
-    inject: ['nodes', 'workflows'],
-    apply(pluginCtx) {
-      applyWorkflowCall(pluginCtx)
-    },
-  })
-  const { runId } = await harness.workflows.start('parent-fail', {})
-  await harness.workflows.waitForIdle()
-  const parent = await harness.workflows.get(runId)
-  assert.equal(parent?.status, 'failed')
-  assert.equal(parent?.error?.code, 'SUBFLOW_FAILED')
-  assert.match(parent?.error?.message ?? '', /BOOM_CHILD/)
-  const child = (await harness.workflows.list({ definitionId: 'child-fail' }))[0]
-  assert.equal(child?.status, 'failed')
-  assert.equal(child?.error?.code, 'BOOM_CHILD')
+test('host shutdown leaves an in-flight parent/child pair recoverable instead of cancelling the child', async t => {
+  const { h, w, parent, runId } = await waitingChild(t)
+  const events = await w.getEvents(runId)
+  h.runtime.shutdown()
+  await w.waitForIdle()
+  assert.equal((await w.get(parent))?.status, 'running')
+  assert.equal((await w.get(runId))?.status, 'waiting')
+  assert.deepEqual(await w.getEvents(runId), events)
+  assert.deepEqual(h.runtime.errors, [])
 })
 
-test('host shutdown leaves an in-flight parent/child pair recoverable instead of cancelling the child', async (t) => {
-  const workflows = workflowDir('call-shutdown-')
-  writeCallWorkflows(workflows)
-  const harness = createCoreHarness(join(workflows, '..'), {
-    workflowDir: workflows,
-    nodes: [askNode, boomNode, upperNode],
+for (const missing of [false, true]) {
+  test(missing ? 'a missing definition fails the call without creating a child' : 'a failed child reports SUBFLOW_FAILED', async t => {
+    const dir = makeTempDir()
+    if (!missing) writeSteps(dir, 'child', ['boom'])
+    writeSteps(dir, 'parent', ['workflow.call', { definitionId: 'child', input: {} }])
+    const { workflows: w } = callHarness(t, dir, [boomNode])
+    const { runId } = await w.start('parent')
+    await w.waitForIdle()
+    const parent = await w.get(runId)
+    assert.equal(parent?.status, 'failed')
+    assert.equal(parent?.error?.code, missing ? 'DEFINITION_NOT_FOUND' : 'SUBFLOW_FAILED')
+    assert.match(parent!.error!.message, missing ? /child/ : /BOOM_CHILD/)
+    const events = await w.getEvents(runId)
+    assert.deepEqual(events.map(e => e.type), ['run/created', 'step/started', 'step/failed', 'run/failed'])
+    assert.partialDeepStrictEqual(events[2]!.data, { callIndex: 1, node: 'workflow.call', error: parent!.error })
+    assert.deepEqual(events.at(-1)?.data.error, parent!.error)
+    assert.deepEqual(await w.listWaits({ onlyOpen: true }), [])
+    const children = await w.list({ definitionId: 'child' })
+    if (missing) {
+      assert.deepEqual(children, [])
+      assert.equal((await w.list()).length, 1)
+    } else {
+      assert.equal(children[0]?.status, 'failed')
+      assert.equal(children[0]?.error?.code, 'BOOM_CHILD')
+    }
   })
-  t.after(() => harness.cleanup())
-  harness.ctx.plugin({
-    name: 'test-workflow-call',
-    inject: ['nodes', 'workflows'],
-    apply(pluginCtx) {
-      applyWorkflowCall(pluginCtx)
-    },
+}
+
+for (const waitFirst of [false, true]) {
+  test(`sequential identical calls create distinct children ${waitFirst ? 'after a parent wait' : 'alongside a scheduled graph'}`, async t => {
+    const dir = makeTempDir()
+    writeSteps(dir, 'echo', ['test.upper', { text: '{{input.text}}' }])
+    writeGraph(dir, { id: 'graph', graph: {
+      nodes: [
+        { id: 'cron', type: 'trigger.schedule', config: { cron: '* * * * * *' } },
+        { id: 'echo', type: 'echo', config: { text: 'graph:{{input.text}}' } },
+      ],
+      edges: [{ id: 'e1', from: 'cron', to: 'echo' }],
+    } })
+    const text = waitFirst ? '{{step1}}' : 'one'
+    const call: [string, { definitionId: string; input: { text: string } }] = ['workflow.call', { definitionId: 'echo', input: { text } }]
+    if (waitFirst) writeSteps(dir, 'parent', ['ask', { question: 'ready {{input.tag}}' }], call, call)
+    else writeSteps(dir, 'parent', call, call, ['workflow.call', { definitionId: 'graph', input: { text: 'two' } }])
+
+    const execute = t.mock.fn(askNode.execute)
+    const { workflows: w, runtime } = callHarness(t, dir, [upperNode, echoNode, { ...askNode, execute }])
+    const { runId } = await w.start('parent', { tag: 'now' })
+    await w.waitForIdle()
+    if (waitFirst) {
+      const waiting = await w.get(runId)
+      assert.equal(waiting?.status, 'waiting')
+      assert.partialDeepStrictEqual(waiting?.wait, { callIndex: 1, payload: { question: 'ready now' } })
+      assert.deepEqual((await w.getEvents(runId)).map(e => e.type), resumed.slice(0, 3))
+      assert.deepEqual(await w.list({ definitionId: 'echo' }), [])
+      await w.resume(waiting!.wait!.waitId, 'done')
+      await w.waitForIdle()
+    }
+    const events = await w.getEvents(runId)
+    const steps = events.filter(e => e.type === 'step/completed')
+    const parent = await w.get(runId)
+    assert.equal(parent?.status, 'completed')
+    assert.equal(parent?.callCount, 3)
+    assert.deepEqual(parent?.output, steps[2]!.data.output)
+    assert.deepEqual(events.map(e => e.type), [
+      ...(waitFirst ? resumed : completed).slice(0, -1),
+      'step/started', 'step/completed', 'step/started', 'step/completed', 'run/completed',
+    ])
+    assert.deepEqual(events.filter(e => e.type === 'step/started').map(e => [e.data.callIndex, e.data.node]),
+      [[1, waitFirst ? 'ask' : 'workflow.call'], [2, 'workflow.call'], [3, 'workflow.call']])
+    if (waitFirst) assert.equal(steps[0]!.data.output, 'done')
+    const children = (await w.list()).filter(run => run.runId !== runId)
+    assert.equal(children.length, waitFirst ? 2 : 3)
+    for (const { data } of steps.slice(waitFirst ? 1 : 0)) {
+      const child = children.find(run => run.runId === (data.output as { runId: string }).runId)!
+      const graph = !waitFirst && data.callIndex === 3
+      const output = graph ? { text: 'graph:two' } : { upper: waitFirst ? 'DONE' : 'ONE' }
+      assert.deepEqual(child.trigger, childTrigger(runId, graph ? 'graph' : 'echo', Number(data.callIndex)))
+      assert.equal(child.status, 'completed')
+      assert.deepEqual(child.output, output)
+      assert.deepEqual(data.output, { runId: child.runId, status: 'completed', output })
+      assert.deepEqual((await w.getEvents(child.runId)).map(e => e.type), completed)
+    }
+    runtime.recover()
+    await w.waitForIdle()
+    assert.deepEqual(await w.getEvents(runId), events)
+    assert.equal((await w.list({ definitionId: 'echo' })).length, 2)
+    assert.equal(execute.mock.callCount(), waitFirst ? 1 : 0)
+    assert.deepEqual(runtime.errors, [])
   })
-
-  const { runId: parentRunId } = await harness.workflows.start('parent-wait', {})
-  let childRunId = ''
-  await waitFor(
-    async () => {
-      const runs = await harness.workflows.list({ definitionId: 'child-wait' })
-      if (runs.length === 0) return false
-      childRunId = runs[0]!.runId
-      return runs[0]!.status === 'waiting'
-    },
-    3000,
-    'child waiting before shutdown',
-  )
-  const childEventsBefore = (await harness.workflows.getEvents(childRunId)).length
-
-  harness.runtime.shutdown()
-  await harness.workflows.waitForIdle()
-
-  // Shutdown is not a user cancellation: the parent stays open (recoverable
-  // attempt 1) and the waiting child is not cancelled.
-  assert.equal((await harness.workflows.get(parentRunId))?.status, 'running')
-  assert.equal((await harness.workflows.get(childRunId))?.status, 'waiting')
-  assert.equal((await harness.workflows.getEvents(childRunId)).length, childEventsBefore)
-  assert.equal(
-    (await harness.workflows.getEvents(parentRunId)).some((event) => event.type === 'run/failed'),
-    false,
-  )
-  assert.equal(harness.runtime.errors.length, 0)
-})
+}
 
 test('a restarted parent remains attached through external interruption and a single manual retry', async t => {
   const dir = makeTempDir()

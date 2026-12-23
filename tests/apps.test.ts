@@ -9,7 +9,7 @@ import { bundleApps } from '../scripts/bundle-apps.ts'
 import { startHost } from '../packages/host/src/index.ts'
 import { makeTempDir } from './helpers.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
-import { startExampleHost, type TestHost } from './host-helpers.ts'
+import { hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
 
 const enabledPlugins = ['flowx-server', 'flowx-apps', 'flowx-app-tapd', 'flowx-app-jira']
 const local = {
@@ -63,8 +63,7 @@ async function begin(host: TestHost, id: string) {
 
 test('Apps discovers only loaded connectors and protects account operations', async t => {
   credentials(t, false)
-  const h = await startExampleHost({ enabledPlugins: enabledPlugins.slice(0, 3) })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins: enabledPlugins.slice(0, 3) })
   const apps = await (await h.url('/api/apps')).json()
   assert.equal(apps.length, 1)
   assert.equal(apps[0].id, 'tapd')
@@ -81,8 +80,7 @@ test('Apps discovers only loaded connectors and protects account operations', as
 })
 
 test('Apps requires a category and view even for a local connector without a details endpoint', async t => {
-  const h = await startExampleHost({ enabledPlugins: ['flowx-server', 'flowx-apps'] })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
   h.host.ctx.plugin({ name: 'category-app', inject: ['apps'], apply(ctx) {
     const local = { id: 'tool', name: 'Tool', description: '', category: '其他', icon: { path: '', color: '' }, async local() {} }
     // @ts-expect-error JS plugins must also declare the view at runtime
@@ -99,8 +97,7 @@ test('Apps requires a category and view even for a local connector without a det
 })
 
 test('Local checks honor connector ownership, cancellation and disconnect during a probe', async t => {
-  const h = await startExampleHost({ enabledPlugins: ['flowx-server', 'flowx-apps'] })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
   const ctx = h.host.ctx
   const checking = Promise.withResolvers<void>()
   const reading = Promise.withResolvers<void>()
@@ -211,11 +208,10 @@ test('Private Apps distribution supplies credentials without user setup and isol
 
 test('Desktop Jira starts once in the system browser and requires that browser’s callback cookie', async t => {
   credentials(t)
-  const h = await startExampleHost(local)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, local)
   const launches: string[] = []
   let failed = true
-  t.mock.method(childProcess, 'execFile', (file: string, args: string[], options: unknown, done: (err?: Error) => void) => {
+  t.mock.method(childProcess, 'execFile', (file: string, args: string[], _options: unknown, done: (err?: Error) => void) => {
     assert.equal(file, process.platform === 'darwin' ? '/usr/bin/open' : process.platform === 'win32' ? 'rundll32.exe' : 'xdg-open')
     launches.push(args.at(-1)!)
     done(failed ? new Error('private launch details') : undefined)
@@ -264,8 +260,7 @@ test('Desktop Jira starts once in the system browser and requires that browser�
 
 test('Desktop token help opens only the registered HTTPS destination', async t => {
   credentials(t, false)
-  const h = await startExampleHost({ enabledPlugins })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins })
   const opened: string[] = []
   t.mock.method(childProcess, 'execFile', (_command: string, args: string[], _opts: unknown, done: () => void) => {
     opened.push(args.at(-1)!)
@@ -279,8 +274,7 @@ test('Desktop token help opens only the registered HTTPS destination', async t =
 
 test('Browser authorization reports only the matching outcome after a verified callback', async t => {
   credentials(t)
-  const h = await startExampleHost(local)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, local)
   const network = globalThis.fetch
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url.startsWith('http://127.0.0.1:')) return network(url, init)
@@ -377,8 +371,7 @@ test('TAPD binds once per browser attempt, persists encrypted, and disconnects a
 
 test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale writes', async t => {
   credentials(t)
-  const h = await startExampleHost(local)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, local)
   const network = globalThis.fetch
   const now = Date.now()
   const clock = t.mock.method(Date, 'now', () => now)
@@ -471,11 +464,10 @@ for (const { oauth, allowToken, token } of [
 ]) {
   test(`Jira token binding with OAuth=${oauth} and allowToken=${allowToken}`, async t => {
     credentials(t, oauth)
-    const h = await startExampleHost({
+    const h = await hostFor(t, {
       enabledPlugins: ['flowx-server', 'flowx-apps', 'flowx-app-jira'],
       plugins: { 'flowx-app-jira': { allowToken } },
     })
-    t.after(() => h.host.stop())
     const [jira] = await (await h.url('/api/apps')).json()
     assert.equal(jira.oauth, oauth)
     assert.equal(!!jira.token, token)
@@ -486,8 +478,7 @@ for (const { oauth, allowToken, token } of [
 
 test('Jira without OAuth accepts tokens by default, pins HTTPS probes and discards a late bind on disconnect', async t => {
   credentials(t, false)
-  const h = await startExampleHost({ enabledPlugins })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins })
   const network = globalThis.fetch
   let offline = false
   let release!: () => void
@@ -549,8 +540,7 @@ test('OAuth callback port conflicts are explicit, retries replace attempts and t
   t.after(() => { occupied.close() })
   const address = occupied.address()
   assert.ok(address && typeof address === 'object')
-  const h = await startExampleHost({ enabledPlugins, plugins: { 'flowx-app-jira': { callbackPort: address.port } } })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins, plugins: { 'flowx-app-jira': { callbackPort: address.port } } })
   const unavailable = await h.url('/api/apps/jira/connect', post)
   assert.equal(unavailable.status, 409)
   assert.equal((await unavailable.json()).error.code, 'CALLBACK_UNAVAILABLE')
@@ -571,8 +561,7 @@ test('OAuth callback port conflicts are explicit, retries replace attempts and t
 test('Self-hosted HTTPS origin uses the existing host callback and does not publish OAuth secrets', async t => {
   credentials(t)
   const publicOrigin = 'https://flows.example.org'
-  const h = await startExampleHost({ enabledPlugins, plugins: { 'flowx-apps': { publicOrigin } } })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins, plugins: { 'flowx-apps': { publicOrigin } } })
   const list = await (await h.url('/api/apps')).text()
   assert.doesNotMatch(list, /test-SECRET|test-ID/)
   assert.equal((await h.url('/api/apps/jira/connect', { ...post, body: { openBrowser: true } })).status, 403)
@@ -636,8 +625,7 @@ test('Jira Data Center keeps authorization, refresh and project requests on the 
 
 test('OAuth callback listener is removed when the authorization window expires', async t => {
   credentials(t)
-  const h = await startExampleHost(local)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, local)
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const attempt = await begin(h, 'tapd')
   t.mock.timers.tick(600000)

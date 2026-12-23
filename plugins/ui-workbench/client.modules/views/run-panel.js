@@ -1,7 +1,7 @@
+import { h } from '@flowx/client-modules/ui'
 import { isLiveRun, RECENT_RUNS } from '../model/history.js'
 import { icon } from '../ui/icons.js'
 import { STATUS_LABELS, formatDateTime, pretty, summarizeEvent, triggerLabel } from '../shared/format.js'
-import { h } from '../ui/dom.js'
 
 function renderRunEvents(state) {
   const events = state.latestEvents || []

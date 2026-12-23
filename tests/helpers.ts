@@ -1,6 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { GraphWorkflowSpec } from '../packages/sdk/src/index.ts'
+import type { TestContext } from 'node:test'
+import { z, type GraphWorkflowSpec } from '../packages/sdk/src/index.ts'
+import { apply as applyFlowNodes } from '../packages/node-flow/src/index.ts'
 import { createKernel, type Kernel } from '../packages/kernel/src/index.ts'
 import {
   NodesRegistry,
@@ -119,55 +121,38 @@ export function createCoreHarness(dir: string, options: CoreHarnessOptions = {})
 
   ctx.plugin({
     name: 'test-flowx-nodes',
-    inject: [],
-    apply(pluginCtx) {
-      pluginCtx.provide('nodes', new NodesRegistry(pluginCtx))
-    },
+    apply(ctx) { ctx.provide('nodes', new NodesRegistry(ctx)) },
   })
   ctx.plugin({
-    name: 'test-test-nodes',
-    inject: ['nodes'],
-    apply(pluginCtx) {
-      for (const node of options.nodes ?? []) pluginCtx.nodes.register(node)
+    name: 'test-test-nodes', inject: ['nodes'],
+    apply(ctx) {
+      for (const node of options.nodes ?? []) ctx.nodes.register(node)
     },
   })
-  if (options.blobsDir) {
-    ctx.plugin({
-      name: 'test-flowx-blobs',
-      inject: [],
-      apply(pluginCtx) {
-        pluginCtx.provide('blobs', new LocalBlobStore(options.blobsDir!))
-      },
-    })
-  }
+  const { blobsDir, workflowDir } = options
+  if (blobsDir) ctx.plugin({
+    name: 'test-flowx-blobs',
+    apply(ctx) { ctx.provide('blobs', new LocalBlobStore(blobsDir)) },
+  })
   ctx.plugin({
     name: 'test-flowx-definitions',
-    inject: [],
-    apply(pluginCtx) {
+    apply(ctx) {
       const definitions = new SqliteDefinitions(db)
-      pluginCtx.provide('definitions', definitions)
-      if (options.workflowDir) {
-        const errors = definitions.registerDirectory(options.workflowDir)
-        if (errors.length > 0) {
-          throw new Error(`workflow registration failed: ${JSON.stringify(errors)}`)
-        }
-      }
+      ctx.provide('definitions', definitions)
+      const errors = workflowDir ? definitions.registerDirectory(workflowDir) : []
+      if (errors.length) throw new Error(`workflow registration failed: ${JSON.stringify(errors)}`)
     },
   })
   ctx.plugin({
     name: 'test-flowx-run-store-sqlite',
-    inject: [],
-    apply(pluginCtx) {
-      pluginCtx.provide('runStore', new SqliteRunStore(db))
-    },
+    apply(ctx) { ctx.provide('runStore', new SqliteRunStore(db)) },
   })
   ctx.plugin({
-    name: 'test-flowx-runtime',
-    inject: ['nodes', 'definitions', 'runStore'],
-    apply(pluginCtx) {
-      const runtime = new RuntimeService(pluginCtx)
-      pluginCtx.provide('workflows', runtime)
-      pluginCtx.effect(() => () => runtime.shutdown())
+    name: 'test-flowx-runtime', inject: ['nodes', 'definitions', 'runStore'],
+    apply(ctx) {
+      const runtime = new RuntimeService(ctx)
+      ctx.provide('workflows', runtime)
+      ctx.effect(() => () => runtime.shutdown())
     },
   })
   if (options.recover !== false) (ctx.workflows as RuntimeService).recover()
@@ -189,4 +174,42 @@ export function createCoreHarness(dir: string, options: CoreHarnessOptions = {})
 
 export function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds))
+}
+
+export function coreFor(t: TestContext, dir: string, options: CoreHarnessOptions = {}) {
+  const harness = createCoreHarness(dir, { workflowDir: dir, ...options })
+  t.after(() => harness.cleanup())
+  return harness
+}
+
+export async function runToIdle(workflows: WorkflowsService, id: string, input?: unknown) {
+  const { runId } = await workflows.start(id, input)
+  await workflows.waitForIdle()
+  const view = await workflows.get(runId)
+  if (!view) throw new Error('Missing run ' + runId)
+  return view
+}
+
+export const echoNode: AnyNodeDefinition = {
+  name: 'echo', effect: 'pure',
+  input: z.object({ text: z.string() }), output: z.object({ text: z.string() }),
+  execute: ({ text }) => ({ text }),
+}
+
+export function installFlowNodes({ ctx }: CoreHarness) {
+  ctx.plugin({ name: 'test-node-flow', inject: ['nodes'], apply: applyFlowNodes })
+}
+
+export async function waitFor<T>(
+  probe: () => T | undefined | false | null | Promise<T | undefined | false | null>,
+  label = 'condition',
+  timeoutMs = 6000,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = await probe()
+    if (value) return value
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${label}`)
+    await sleep(10)
+  }
 }

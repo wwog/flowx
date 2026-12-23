@@ -1,5 +1,5 @@
+import { h } from '@flowx/client-modules/ui'
 import { originFor } from '../model/graph.js'
-import { h } from '../ui/dom.js'
 
 export function originBadge(state, type, className = '') {
   const { builtin, plugin } = originFor(state, type)

@@ -1,7 +1,7 @@
+import { escapeAttr } from '@flowx/client-modules/ui'
 import { worldEl } from './viewport.js'
 import { activeGraph, activeSelectedNodeId } from '../model/graph.js'
 import { historyActiveEdgeIds } from '../model/history.js'
-import { escapeAttr } from '../ui/dom.js'
 
 export function edgeColor(port) {
   if (port === 'true' || port === 'body') return 'var(--fx-edge-positive)'

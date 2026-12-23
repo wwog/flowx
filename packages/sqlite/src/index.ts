@@ -51,17 +51,6 @@ export function closeFlowxDatabase(dataDir: string): void {
   db.close()
 }
 
-export function closeAllFlowxDatabases(): void {
-  for (const db of connections.values()) {
-    try {
-      db.close()
-    } catch {
-      // ignore close errors during shutdown
-    }
-  }
-  connections.clear()
-}
-
 /** Run `fn` in a write transaction.  Re-entrant calls reuse the open txn. */
 export function withTransaction<T>(db: FlowxDatabase, fn: () => T): T {
   if (db.isTransaction) return fn()

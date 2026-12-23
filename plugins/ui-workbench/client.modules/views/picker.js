@@ -1,6 +1,5 @@
-import { apiRequest } from '../api.js'
+import { apiRequest, h } from '@flowx/client-modules/ui'
 import { variableOptions, variableText } from '../model/variables.js'
-import { h } from '../ui/dom.js'
 
 export function changed(control) {
   const Event = control.ownerDocument.defaultView.Event

@@ -44,7 +44,7 @@ function unload(fiber: Fiber) {
 export class HotPlugins {
   private readonly kernel: Kernel
   private readonly host: ResolvedHostConfig
-  private readonly manifests: PluginManifest[]
+  private readonly manifests: Map<string, PluginManifest>
   private readonly live = new Map<string, Live>()
   private readonly shutdown = new AbortController()
   private readonly blocked = new Set<string>()
@@ -54,7 +54,7 @@ export class HotPlugins {
   constructor(kernel: Kernel, host: ResolvedHostConfig, manifests: PluginManifest[]) {
     this.kernel = kernel
     this.host = host
-    this.manifests = manifests
+    this.manifests = new Map(manifests.map(plugin => [plugin.name, plugin]))
   }
 
   ready() { this.starting = false }
@@ -69,7 +69,7 @@ export class HotPlugins {
       if (this.blocked.has(source.name)) throw error
       const workflows = this.kernel.getService<WorkflowsService>('workflows')
       if (workflows && !workflows.canChangePlugins?.()) throw error
-      this.manifests.splice(this.manifests.indexOf(source), 1)
+      this.manifests.delete(source.name)
       const reason = error instanceof Error ? error.message : String(error)
       this.failures.set(source.name, reason)
       console.error('[flowx] skipped hot plugin', source.name, reason)
@@ -81,7 +81,25 @@ export class HotPlugins {
     for (const rev of this.live.values()) discard(rev.snapshot.dir)
     this.live.clear()
   }
-  has(name: string) { return this.live.has(name) }
+  hasRevision(name: string) { return this.live.has(name) }
+  active(name: string) { return this.manifests.has(name) }
+  list() { return [...this.manifests.values()] }
+
+  // Client-only changes share the same host catalog as mixed revisions.
+  changeClient(name: string, manifest?: PluginManifest): boolean {
+    const modules = this.kernel.getService<ClientModules>('clientModules')
+    if (!modules) return false
+    if (manifest) {
+      if (manifest.entry || !manifest.client) return false
+      modules.prepare({ name, clientPath: manifest.client })()
+      this.manifests.set(name, manifest)
+    } else {
+      modules.remove(name)
+      if (this.manifests.get(name)?.entry) return false
+      this.manifests.delete(name)
+    }
+    return true
+  }
 
   private guard(name: string, startup: boolean) {
     this.shutdown.signal.throwIfAborted()
@@ -89,10 +107,9 @@ export class HotPlugins {
     if (this.starting || this.blocked.has(name)) busy('插件尚未就绪或清理失败，请检查后重启')
     const current = this.live.get(name)
     if (current?.requests.size) busy('插件仍有正在处理的请求，请稍后重试')
-    const services = this.kernel.pluginServices()
-    const owner = services.find(p => p.name === name)
+    const owner = this.kernel.pluginServices().find(p => p.name === name)
     if (owner && !current) busy('此插件未以热加载模式启动，需重启')
-    if (owner && services.some(p => p !== owner && p.requires.some(s => owner.provides.includes(s)))) {
+    if (owner?.dependents.length) {
       busy('其他插件依赖该插件提供的服务，无法热切换')
     }
     const workflows = this.kernel.getService<WorkflowsService>('workflows')
@@ -121,8 +138,7 @@ export class HotPlugins {
 
   private start(rev: Revision): Live {
     const before = this.kernel.errors.length
-    // Detached fibers are still kernel-owned, without retaining every old version on root.
-    const fiber = this.kernel.createFiber(undefined, rev.plugin, structuredClone(rev.config))
+    const fiber = this.kernel.rootContext.plugin(rev.plugin, structuredClone(rev.config))
     if (fiber.state !== 'active' || this.kernel.errors.length !== before) {
       unload(fiber)
       const error = fiber.error ?? this.kernel.errors[before]?.error ?? new Error('Missing plugin dependencies')
@@ -180,8 +196,7 @@ export class HotPlugins {
         if (previous) {
           discard(previous.snapshot.dir)
           if (previous.snapshot.client) this.kernel.getService<ClientModules>('clientModules')?.remove(name)
-          const index = this.manifests.findIndex(m => m.name === name)
-          if (index >= 0) this.manifests.splice(index, 1)
+          this.manifests.delete(name)
           this.kernel.emit('flowx/nodes-changed')
         }
         if (cleanup) throw new HttpError(500, 'PLUGIN_CLEANUP_FAILED', message)
@@ -197,13 +212,14 @@ export class HotPlugins {
     publish?.()
     if (previous) discard(previous.snapshot.dir)
     if (!startup) {
-      const index = this.manifests.findIndex(m => m.name === name)
-      if (index >= 0) this.manifests.splice(index, 1)
-      if (source) {
-        const dir = options.installedDir ?? source.dir
-        const path = (file: string) => join(dir, relative(source.dir, file))
-        this.manifests.push({ ...source, dir, entry: path(source.entry!), client: source.client && path(source.client) })
+      if (source && options.installedDir) {
+        const dir = options.installedDir
+        const from = source.dir
+        const path = (file: string) => join(dir, relative(from, file))
+        source = { ...source, dir, entry: path(source.entry!), client: source.client && path(source.client) }
       }
+      if (source) this.manifests.set(name, source)
+      else this.manifests.delete(name)
       this.kernel.emit('flowx/nodes-changed')
     }
   }

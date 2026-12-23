@@ -1,45 +1,10 @@
 /// <reference lib="dom" />
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { JSDOM } from 'jsdom'
-import { makeTempDir } from './helpers.ts'
-
-// The browser kernel is a plain JS module and intentionally has no d.ts.
-// @ts-expect-error -- JS module without declarations
-import { boot } from '../packages/client-kernel/src/kernel.js'
-
-const DOM_GLOBALS = ['window', 'document', 'Node', 'Element', 'HTMLElement', 'HTMLDetailsElement'] as const
-
-function installDom(html: string): () => void {
-  const dom = new JSDOM(html, { url: 'http://localhost/' })
-  const saved = new Map<string, PropertyDescriptor | undefined>()
-  for (const name of DOM_GLOBALS) {
-    saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
-    Object.defineProperty(globalThis, name, {
-      value: name === 'window' ? dom.window : (dom.window as any)[name],
-      configurable: true,
-      writable: true,
-    })
-  }
-  return () => {
-    for (const name of DOM_GLOBALS) {
-      const descriptor = saved.get(name)
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
-      else delete (globalThis as any)[name]
-    }
-    dom.window.close()
-  }
-}
+import { boot, installDom, mockEventSource, moduleUrl } from './dom.ts'
 
 test('client kernel: loads plugins in inject order, renders slots, and propagates effect cleanup', async (t) => {
-  const dir = makeTempDir('client-kernel-')
-  const aPath = join(dir, 'a.mjs')
-  const bPath = join(dir, 'b.mjs')
-  writeFileSync(
-    aPath,
+  const a = moduleUrl(
     `export const inject = ['slots', 'demoService']
 export function apply(ctx) {
   globalThis.__clientLog = (globalThis.__clientLog || [])
@@ -54,8 +19,7 @@ export function apply(ctx) {
 }
 `,
   )
-  writeFileSync(
-    bPath,
+  const b = moduleUrl(
     `export const inject = ['slots']
 export function apply(ctx) {
   globalThis.__clientLog.push('b')
@@ -65,7 +29,7 @@ export function apply(ctx) {
 }
 `,
   )
-  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
+  const restore = installDom()
   t.after(restore)
   ;(globalThis as any).__clientLog = []
 
@@ -75,8 +39,8 @@ export function apply(ctx) {
     plugins: [
       // Listed before its provider on purpose: the kernel must wait for
       // demoService and then come back to this plugin.
-      { name: 'a', url: pathToFileURL(aPath).href },
-      { name: 'b', url: pathToFileURL(bPath).href },
+      { name: 'a', url: a },
+      { name: 'b', url: b },
     ],
   }
   await boot(manifest)
@@ -116,73 +80,36 @@ export function apply(ctx) {
 })
 
 test('client kernel: a plugin waiting for a missing service fails with a readable fatal message', async (t) => {
-  const dir = makeTempDir('client-missing-')
-  const missingPath = join(dir, 'missing.mjs')
-  writeFileSync(
-    missingPath,
-    `export const inject = ['servie-does-not-exist']
-export function apply() {}
-`,
-  )
-  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
-  t.after(restore)
-  const originalError = console.error
-  console.error = () => undefined
-  t.after(() => {
-    console.error = originalError
-  })
-  await assert.rejects(
-    boot({
-      title: 'missing service',
-      kernel: '/flowx/client-kernel.js',
-      plugins: [{ name: 'needy', url: pathToFileURL(missingPath).href }],
-    }),
-    /servie-does-not-exist|缺少服务/,
-  )
-  const root = document.getElementById('flowx-root')
-  assert.match(root?.textContent ?? '', /flowx 启动失败|缺少服务/)
+  t.after(installDom())
+  const url = moduleUrl("export const inject = ['missing']; export function apply() {}")
+  await assert.rejects(boot({ plugins: [{ name: 'needy', url }] }), /missing/)
+  assert.match(document.getElementById('flowx-root')!.textContent, /缺少服务/)
 })
 
-test('client kernel: duplicate plugin names are rejected before any module loads', async (t) => {
-  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
-  t.after(restore)
-  await assert.rejects(
-    boot({
-      title: 'dupes',
-      kernel: '/flowx/client-kernel.js',
-      plugins: [
-        { name: 'same', url: 'data:text/javascript,export function apply(){}' },
-        { name: 'same', url: 'data:text/javascript,export function apply(){}' },
-      ],
-    }),
-    /duplicate client plugin "same"/,
-  )
+test('client kernel: duplicate plugin names are rejected before any module loads', async t => {
+  t.after(installDom())
+  const plugin = { name: 'same', url: moduleUrl('throw new Error("should never load")') }
+  await assert.rejects(boot({ plugins: [plugin, plugin] }), /duplicate client plugin "same"/)
 })
 
 test('window commands are optional in a browser and available before client plugins apply', async t => {
-  t.after(installDom('<div id="flowx-root"></div>'))
+  t.after(installDom())
   assert.equal((await boot({ plugins: [] })).get('desktop'), undefined)
   const calls: unknown[] = []
   const desktop = { resize: (...args: unknown[]) => calls.push(args) }
   Object.defineProperty(window, '__FLOWX_DESKTOP__', { value: desktop })
-  const file = join(makeTempDir(), 'desktop.mjs')
-  writeFileSync(file, `
+  const url = moduleUrl(`
     export const inject = ['desktop']
     export function apply(ctx) { ctx.desktop.resize(900, 640, 'chat') }
   `)
-  const kernel = await boot({ plugins: [{ name: 'desktop-test', url: pathToFileURL(file).href }] })
+  const kernel = await boot({ plugins: [{ name: 'desktop-test', url }] })
   assert.equal(kernel.get('desktop'), desktop)
   assert.deepEqual(calls, [[900, 640, 'chat']])
 })
 
 test('client storage orders JSON requests, scopes notifications and refreshes on reconnect', async t => {
-  t.after(installDom('<div id="flowx-root"></div>'))
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'EventSource')
-  Object.defineProperty(globalThis, 'EventSource', { configurable: true, value: class extends EventTarget {} })
-  t.after(() => {
-    if (previous) Object.defineProperty(globalThis, 'EventSource', previous)
-    else Reflect.deleteProperty(globalThis, 'EventSource')
-  })
+  t.after(installDom())
+  mockEventSource(t)
   const kernel = await boot({ plugins: [], events: '/flowx/client-events' })
   const context = kernel.createContext('demo')
   const { storage } = context
@@ -218,7 +145,7 @@ test('client storage orders JSON requests, scopes notifications and refreshes on
   const changed: Array<string | undefined> = []
   const off = storage.onChange((key?: string) => changed.push(key))
   const emit = (type: string, data: unknown) =>
-    kernel.eventSource.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) }))
+    kernel.eventSource.emit(type, data)
   emit('storage', { plugin: 'other', key })
   emit('storage', { plugin: 'demo', key })
   emit('hello', { plugins: [], preferences: { theme: 'dark' } })
@@ -230,7 +157,6 @@ test('client storage orders JSON requests, scopes notifications and refreshes on
 })
 
 const covered = '<html data-flowx-opening><body><div id="flowx-splash"></div><div id="flowx-root" inert></div></body></html>'
-const moduleUrl = (source: string) => 'data:text/javascript,' + encodeURIComponent(source)
 
 test('the cover is independent of shell mounting, survives root replacement and only plays once', async t => {
   t.after(installDom(covered))
@@ -296,4 +222,68 @@ test('a broken opening cannot block the shell or hide a fatal startup error', as
   }), /does not export apply/)
   assert.equal(document.getElementById('flowx-splash'), null)
   assert.ok(document.querySelector('#flowx-root:not([inert]) .flowx-error'))
+})
+
+test('startup failure disposes earlier plugins in reverse order and removes their services', async t => {
+  t.after(installDom())
+  const disposed: string[] = []
+  Object.assign(window, { disposed })
+  const plugin = (name: string) => ({ name, url: moduleUrl(`
+    export function apply(ctx) {
+      ctx.provide(ctx.pluginName, true)
+      ctx.effect(() => () => window.disposed.push(ctx.pluginName))
+      if (ctx.pluginName === 'bad') throw Error('failed startup')
+    }
+  `) })
+  await assert.rejects(boot({ plugins: ['first', 'second', 'bad', 'last'].map(plugin) }), /failed startup/)
+  assert.deepEqual(disposed, ['bad', 'second', 'first'])
+  const kernel = (window as any).__FLOWX_CLIENT__
+  assert.equal(kernel.plugins.size, 0)
+  assert.equal(kernel.get('first'), undefined)
+})
+
+test('rendering one slot into two containers gives each mount its own cleanup', async t => {
+  t.after(installDom())
+  const disposed: string[] = []
+  Object.assign(window, { disposed })
+  const kernel = await boot({ plugins: [{ name: 'multi', url: moduleUrl(`
+    export function apply(ctx) {
+      ctx.slots.define('page')
+      ctx.slots.register('page', label => ({ node: label, dispose: () => window.disposed.push(label) }))
+    }
+  `) }] })
+  const left = document.createElement('div')
+  const right = document.createElement('div')
+  kernel.slots.renderInto(left, 'page', 'left')
+  kernel.slots.renderInto(right, 'page', 'right')
+  kernel.slots.renderInto(left, 'page', 'next')
+  assert.deepEqual(disposed, ['left'])
+  assert.equal(right.textContent, 'right')
+  await kernel.updateModules([])
+  assert.deepEqual(disposed, ['left', 'right', 'next'])
+  kernel.slots.renderInto(right, 'page')
+  assert.equal(disposed.length, 3)
+})
+
+test('an unloaded view cannot register new services, effects or event listeners', async t => {
+  t.after(installDom())
+  const kernel = await boot({ plugins: [{ name: 'old', url: moduleUrl('export function apply() {}') }] })
+  const { context } = kernel.plugins.get('old')
+  let calls = 0
+  const tick = () => { calls++ }
+  const off = context.on('tick', tick)
+  off()
+  const replacement = kernel.createContext('next')
+  replacement.on('tick', tick)
+  await kernel.updateModules([])
+  kernel.emit('tick')
+  assert.equal(calls, 1)
+  assert.throws(() => context.provide('late', true), /inactive/)
+  assert.throws(() => context.effect(tick), /inactive/)
+  assert.throws(() => context.on('tick', tick), /inactive/)
+  assert.throws(() => context.storage.onChange(tick), /inactive/)
+  assert.equal(replacement.get('late'), undefined)
+  replacement.dispose()
+  kernel.emit('tick')
+  assert.equal(calls, 1)
 })

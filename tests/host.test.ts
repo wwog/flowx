@@ -2,13 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { get } from 'node:http'
 import { makeTempDir, writeConfirmation } from './helpers.ts'
-import { startExampleHost } from './host-helpers.ts'
+import { hostFor } from './host-helpers.ts'
 
 test('default plugins serve the local workspace directly and reject foreign browser writes', async t => {
   const workflowDir = makeTempDir('direct-access-')
   writeConfirmation(workflowDir)
-  const { host, base, url } = await startExampleHost({ enabledPlugins: null, workflowDir })
-  t.after(() => host.stop())
+  const { host, base, url } = await hostFor(t, { enabledPlugins: null, workflowDir })
   assert.equal(host.url, base)
   assert.equal(host.manifests.some(plugin => plugin.name === 'flowx-auth'), false)
   assert.equal((await url('/auth/session')).status, 404)

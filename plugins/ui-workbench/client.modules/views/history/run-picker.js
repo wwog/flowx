@@ -1,6 +1,5 @@
-import { apiRequest } from '../../api.js'
+import { apiRequest, h } from '@flowx/client-modules/ui'
 import { STATUS_LABELS, TRIGGER_LABELS, formatDateTime, shortRev, triggerLabel } from '../../shared/format.js'
-import { h } from '../../ui/dom.js'
 import { icon } from '../../ui/icons.js'
 
 const PAGE_SIZE = 10

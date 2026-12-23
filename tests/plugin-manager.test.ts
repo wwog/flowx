@@ -4,24 +4,12 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
+import type { Kernel } from '../packages/kernel/src/index.ts'
+import type { InstallResult, PluginInfo as ManifestInfo } from '../packages/plugin-manager/src/index.ts'
+import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
 import { makeTempDir } from './helpers.ts'
 
-interface PluginInfo {
-  name: string
-  version: string
-  description: string
-  source: 'system' | 'external' | 'installed'
-  dir: string
-  active: boolean
-  enabled: boolean
-  hasHostEntry: boolean
-  hasClient: boolean
-  hotReloadable: boolean
-  hostEntry?: string
-  host?: { requires: string[], provides: string[], dependents: string[], state: string }
-}
-
+type PluginInfo = ManifestInfo & { host?: ReturnType<Kernel['pluginServices']>[number] }
 interface PluginList {
   plugins: PluginInfo[]
   installedDir: string
@@ -45,13 +33,7 @@ function writePlugin(dir: string, name: string): void {
 }
 
 test('plugin catalog lists system plugins and installs local plugins into the data directory', async (t) => {
-  const host = await startExampleHost()
-  let restarted: Awaited<ReturnType<typeof startExampleHost>> | undefined
-  t.after(async () => {
-    await restarted?.host.stop()
-    await host.host.stop()
-  })
-
+  const host = await hostFor(t)
   const initialResponse = await host.url('/api/plugins')
   assert.equal(initialResponse.status, 200, await initialResponse.clone().text())
   const initial = (await initialResponse.json()) as PluginList
@@ -81,12 +63,7 @@ test('plugin catalog lists system plugins and installs local plugins into the da
     body: { path: sourceDir },
   })
   assert.equal(installResponse.status, 200, await installResponse.clone().text())
-  const installBody = (await installResponse.json()) as {
-    ok: boolean
-    plugin: PluginInfo
-    restartRequired: boolean
-    hotReloaded: boolean
-  }
+  const installBody = await installResponse.json() as InstallResult
   assert.equal(installBody.ok, true)
   assert.equal(installBody.restartRequired, true)
   assert.equal(installBody.hotReloaded, false)
@@ -127,7 +104,7 @@ test('plugin catalog lists system plugins and installs local plugins into the da
 
   // A restart discovers the installed copy and activates it when enabled.
   await host.host.stop()
-  restarted = await startExampleHost({
+  const restarted = await hostFor(t, {
     dataDir: host.dataDir,
     enabledPlugins: [...BASE_ENABLED, 'test-installed'],
   })
@@ -143,10 +120,7 @@ test('plugin catalog lists system plugins and installs local plugins into the da
 })
 
 test('plugin manager accepts browser folder uploads and strips the selected folder name', async (t) => {
-  const host = await startExampleHost()
-  t.after(async () => {
-    await host.host.stop()
-  })
+  const host = await hostFor(t)
   const files = [
     {
       path: 'my-plugin/plugin.json',
@@ -193,10 +167,7 @@ test('plugin manager installs a plugin from a git repository', async (t) => {
     t.skip('git is not installed')
     return
   }
-  const host = await startExampleHost()
-  t.after(async () => {
-    await host.host.stop()
-  })
+  const host = await hostFor(t)
   const repo = makeTempDir('plugin-git-')
   writePlugin(repo, 'test-git-installed')
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo })
@@ -241,12 +212,9 @@ test('plugin manager installs a plugin from a git repository', async (t) => {
 test('plugins from externalPluginDirs are labeled external and are not copied into dataDir', async (t) => {
   const externalRoot = makeTempDir('external-plugin-root-')
   writePlugin(join(externalRoot, 'test-external'), 'test-external')
-  const host = await startExampleHost({
+  const host = await hostFor(t, {
     enabledPlugins: null,
     externalPluginDirs: [externalRoot],
-  })
-  t.after(async () => {
-    await host.host.stop()
   })
 
   const list = (await (await host.url('/api/plugins')).json()) as PluginList
@@ -326,8 +294,9 @@ test('managed host plugins respect the allowlist, persist switches and keep exte
 })
 
 test('client-only plugin switches and removal update the live client manifest', async (t) => {
-  const host = await startExampleHost({ enabledPlugins: null })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { enabledPlugins: null })
+  let changes = 0
+  host.host.ctx.on('flowx/plugins-changed', () => changes++)
   const path = makeTempDir('managed-client-')
   const name = 'managed-client'
   writeFileSync(join(path, 'plugin.json'), JSON.stringify({ name, version: '1', client: './client.js' }))
@@ -337,7 +306,11 @@ test('client-only plugin switches and removal update the live client manifest', 
     assert.equal(res.status, 200)
     assert.equal((await res.json() as { restartRequired: boolean }).restartRequired, false)
   }
-  const bundle = async () => (await host.url('/flowx/client/managed-client.js')).status
+  const bundle = async () => {
+    const { status } = await host.url('/flowx/client/managed-client.js')
+    assert.equal(host.host.manifests.some(plugin => plugin.name === name), status === 200)
+    return status
+  }
   await post('install/local', { path })
   assert.equal(await bundle(), 200)
   await post('enabled', { name, enabled: false })
@@ -349,11 +322,11 @@ test('client-only plugin switches and removal update the live client manifest', 
   assert.ok(existsSync(join(path, 'client.js')))
   await post('install/local', { path })
   assert.equal(await bundle(), 200)
+  assert.equal(changes, 5)
 })
 
 test('preview reads registrations without running the plugin and binds approval to all files', async t => {
-  const { host, url, dataDir } = await startExampleHost({ enabledPlugins: null })
-  t.after(() => host.stop())
+  const { url, dataDir } = await hostFor(t, { enabledPlugins: null })
   const path = makeTempDir('review-')
   const marker = join(path, 'executed')
   writeFileSync(join(path, 'plugin.json'), JSON.stringify({

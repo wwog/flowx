@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { runtimeTools } from '../packages/agent/src/context.ts'
 import type { Prompt } from '../packages/agent/src/provider.ts'
 import { codexEnvironment } from '../packages/agent-codex/src/rpc.ts'
 import { channelHome } from '../packages/agent-codex/src/channel.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
-import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
+import { BASE_ENABLED, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
 
 function options(fixture = 'agent-server') {
   const binary = join(makeTempDir('codex-'), 'codex.mjs')
@@ -74,8 +74,7 @@ test('Codex gets explicit loopback exclusions while curl keeps a standalone wild
 
 test('Codex passes image data to the current turn and reports a text-only model before sending', async t => {
   const config = options()
-  const host = await startExampleHost(config)
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, config)
   const project = (await json(host)).projects[0].id
   const url = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
   const input = { ...prompt, project, text: 'inspect-image', images: [url] }
@@ -142,8 +141,7 @@ test('Agent routes check the write header, isolate approvals and restore history
 })
 
 test('Agent grants only matching approvals in one live chat, across ephemeral Codex threads', async t => {
-  const host = await startExampleHost(options())
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, options())
   const project = (await json(host)).projects[0].id
   const start = async (text: string, chat?: string, mode = 'ask') =>
     (await json(host, '/turns', { ...prompt, text, project, chat, mode })).chat
@@ -199,8 +197,7 @@ test('Agent grants only matching approvals in one live chat, across ephemeral Co
 })
 
 test('Flowx can remember a command in this chat when Codex only offers accept, without amending policy', async t => {
-  const host = await startExampleHost(options())
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, options())
   const project = (await json(host)).projects[0].id
   const input = { ...prompt, text: 'weather-approval', project }
   const { chat } = await json(host, '/turns', input)
@@ -227,8 +224,7 @@ test('Flowx can remember a command in this chat when Codex only offers accept, w
 })
 
 test('Agent merges command output, preserves parsed actions and separates final answers', async t => {
-  const host = await startExampleHost(options())
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, options())
   const project = (await json(host)).projects[0].id
   const { chat } = await json(host, '/turns', { ...prompt, text: 'stream', project })
   const { turns } = await until(host, chat, s => s.turns[0].status === 'completed')
@@ -243,8 +239,7 @@ test('Agent merges command output, preserves parsed actions and separates final 
 })
 
 test('Agent interrupts only the matching turn and handles disconnects, unsafe replies and missing plugins', async t => {
-  const host = await startExampleHost(options())
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, options())
   const project = (await json(host)).projects[0].id
   const { chat, turn } = await json(host, '/turns', { ...prompt, project, text: 'wait' })
   await until(host, chat, s => s.turns[0].items.length === 2)
@@ -257,8 +252,7 @@ test('Agent interrupts only the matching turn and handles disconnects, unsafe re
     const failed = await json(host, '/turns', { ...prompt, ...item, project })
     await until(host, failed.chat, s => s.turns[0].status === 'failed')
   }
-  const bare = await startExampleHost({ enabledPlugins: ['flowx-server', 'flowx-agent'] })
-  t.after(() => bare.host.stop())
+  const bare = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
   const data = await json(bare)
   assert.deepEqual(data.providers, [])
   assert.deepEqual(data.sources, [])
@@ -268,10 +262,9 @@ test('Agent interrupts only the matching turn and handles disconnects, unsafe re
 test('TAPD and Jira projects are verified, tied to their grant and issue, and shared with chat without credentials', async t => {
   const config = options()
   config.enabledPlugins.push('flowx-apps', 'flowx-app-jira', 'flowx-app-tapd')
-  const host = await startExampleHost({
+  const host = await hostFor(t, {
     ...config, plugins: { ...config.plugins, 'flowx-app-jira': { allowToken: true } },
   })
-  t.after(() => host.host.stop())
   const project = (await json(host)).projects[0].id
   const path = '/projects/' + project
   const site = 'https://test.atlassian.net'
@@ -323,8 +316,7 @@ test('TAPD and Jira projects are verified, tied to their grant and issue, and sh
 })
 
 test('A provider belongs to its registering plugin, including cancellation and session ownership', async t => {
-  const host = await startExampleHost({ enabledPlugins: ['flowx-server', 'flowx-agent'] })
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
   const project = (await json(host)).projects[0].id
   let stopped = false
   const register = (name: string) => host.host.ctx.plugin({
@@ -333,7 +325,7 @@ test('A provider belongs to its registering plugin, including cancellation and s
       ctx.agents.register({
         id: 'another', name, modes: [{ id: 'default', name: 'Default' }],
         async models() { return [] },
-        async run(input, sink) {
+        async run(_input, sink) {
           sink.session('provider-private-session')
           await new Promise<void>(resolve => sink.signal.addEventListener('abort', () => {
             stopped = true
@@ -354,12 +346,12 @@ test('A provider belongs to its registering plugin, including cancellation and s
   assert.equal((await api(host, '/turns', { ...input, chat })).status, 400)
 })
 
-async function runtimeHost() {
+async function runtimeHost(t: TestContext) {
   const config = options()
   config.enabledPlugins.push('flowx-definitions', 'flowx-run-store-sqlite')
   const workflowDir = makeTempDir('agent-workflows-')
   for (let i = 1; i <= 8; i++) writeSteps(workflowDir, 'f' + i, ['bash', { command: 'private-command' }])
-  const host = await startExampleHost({ ...config, workflowDir })
+  const host = await hostFor(t, { ...config, workflowDir })
   const { definitions, runStore } = host.host.ctx
   definitions.setDisplayTitle('f1', '日报')
   definitions.setTriggersEnabled('f1', false)
@@ -377,8 +369,7 @@ async function runtimeHost() {
 }
 
 test('Codex checks full access on resume and ignores legacy speed settings', async t => {
-  const host = await startExampleHost(options())
-  t.after(() => host.host.stop())
+  const host = await hostFor(t, options())
   const meta = await json(host)
   const project = meta.projects[0].id
   assert.equal('fastTier' in (await json(host, '/models/codex'))[0], false)
@@ -398,9 +389,8 @@ test('Codex checks full access on resume and ignores legacy speed settings', asy
 
 test('a channel owns a dedicated Codex server across local and incoming turns, isolated from ordinary chats', async t => {
   const config = options()
-  const host = await startExampleHost({ ...config, workflowDir: makeTempDir(),
+  const host = await hostFor(t, { ...config, workflowDir: makeTempDir(),
     enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-apps'] })
-  t.after(() => host.host.stop())
   const project = (await json(host)).projects[0].id
   const { agents } = host.host.ctx
   const chat = agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw', project, provider: 'codex', mode: 'read-only' })()
@@ -619,8 +609,7 @@ test('ClawBot skips moved or busy threads, rejects a wrong project and never res
 })
 
 test('Codex discovers and calls read-only runtime MCP tools on new and resumed threads', async t => {
-  const host = await runtimeHost()
-  t.after(() => host.host.stop())
+  const host = await runtimeHost(t)
   const project = (await json(host)).projects[0].id
   let chat
   for (let i = 0; i < 2; i++) {
@@ -633,9 +622,8 @@ test('Codex discovers and calls read-only runtime MCP tools on new and resumed t
 })
 
 test('Codex reads node parameters and waits for a single Flowx approval before saving a workflow', async t => {
-  const host = await startExampleHost({ ...options(), workflowDir: makeTempDir(),
+  const host = await hostFor(t, { ...options(), workflowDir: makeTempDir(),
     enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent'] })
-  t.after(() => host.host.stop())
   const project = (await json(host)).projects[0].id
   const { definitions } = host.host.ctx
   let chat
@@ -664,8 +652,7 @@ test('Codex reads node parameters and waits for a single Flowx approval before s
 })
 
 test('Codex MCP confirmations require an explicit single decision, including requests with ID zero', async t => {
-  const host = await runtimeHost()
-  t.after(() => host.host.stop())
+  const host = await runtimeHost(t)
   const project = (await json(host)).projects[0].id
   const { chat } = await json(host, '/turns', { ...prompt, project, text: 'mcp approval' })
   const path = '/chats/' + chat + '/reply'
@@ -684,8 +671,7 @@ test('Codex MCP confirmations require an explicit single decision, including req
 })
 
 test('Cross-provider plugin command and scoped MCP access expose only bounded metadata on demand', async t => {
-  const host = await runtimeHost()
-  t.after(() => host.host.stop())
+  const host = await runtimeHost(t)
   const { definitions, runStore } = host.host.ctx
   const fullReads = [
     t.mock.method(runStore, 'read'), t.mock.method(runStore, 'listRunIds'),
@@ -768,8 +754,7 @@ test('Cross-provider plugin command and scoped MCP access expose only bounded me
 })
 
 test('Only the Flowx project gets management tools and command expansion in manual chats', async t => {
-  const h = await startExampleHost({ enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
   const prompts: Prompt[] = []
   h.host.ctx.plugin({
     name: 'fixture-project', inject: ['agents'],
@@ -805,8 +790,7 @@ test('Only the Flowx project gets management tools and command expansion in manu
 })
 
 test('MCP queries share a per-turn byte budget and stop immediately on cancellation', async t => {
-  const host = await runtimeHost()
-  t.after(() => host.host.stop())
+  const host = await runtimeHost(t)
   const ctx = host.host.ctx
   const catalog = t.mock.method(ctx.definitions as Required<typeof ctx.definitions>, 'catalog', () => ({
     total: 50, workflows: Array.from({ length: 5 }, () => ({
@@ -828,8 +812,7 @@ test('MCP queries share a per-turn byte budget and stop immediately on cancellat
 })
 
 test('SQLite recent history follows waiting, resumed, interrupted and retried runs without reading payloads', async t => {
-  const host = await runtimeHost()
-  t.after(() => host.host.stop())
+  const host = await runtimeHost(t)
   const store = host.host.ctx.runStore
   const status = () => store.recentRuns!(1, 'f2')[0]!.status
   assert.equal(status(), 'waiting')
@@ -922,8 +905,7 @@ test('Agent task reuse fails when busy, cancellation interrupts the matching wor
   const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent']
   writeSteps(workflowDir, 'wait', ['agent.call', { ...prompt, project: '{{input.project}}', strategy: 'reuse',
     taskKey: 'case', text: 'wait' }])
-  const h = await startExampleHost({ ...config, enabledPlugins, workflowDir })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { ...config, enabledPlugins, workflowDir })
   const project = (await json(h)).projects[0].id
   const { agents, workflows } = h.host.ctx
   const { runId } = await workflows.start('wait', { project })
@@ -971,8 +953,7 @@ test('Agent bounds restored history to recent completed turns in the selected ch
 
 test('Codex isolates independent data directories and never resumes legacy shared thread IDs', async t => {
   const config = options()
-  const h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, config)
   const project = (await json(h)).projects[0].id
   const store = agentStore(h.dataDir, h.dir)
   store.start({ id: 'legacy', project, provider: 'codex', owner: 'flowx-agent-codex', title: 'old', mode: 'ask', updated: 1 },
@@ -995,8 +976,7 @@ test('Codex isolates independent data directories and never resumes legacy share
   ])
   assert.equal((await json(h)).chats[0].resumable, true)
   assert.equal(existsSync(join(h.dataDir, 'codex')), false)
-  const other = await startExampleHost(config)
-  t.after(() => other.host.stop())
+  const other = await hostFor(t, config)
   await json(other, '/models/codex')
   assert.equal(existsSync(join(other.dataDir, 'codex')), false)
   assert.deepEqual((await json(other)).chats, [])
@@ -1054,8 +1034,7 @@ test('local Codex app checks access, never stores credentials and keeps Agent no
 test('Codex details are opt-in, handle missing quota data and never return raw account or credit identifiers', async t => {
   const config = options()
   config.enabledPlugins.push('flowx-apps')
-  const h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, config)
   const binary = config.plugins['flowx-agent-codex'].binary
   const call = (action = 'details') => h.url('/api/apps/codex/' + action, { method: 'POST', headers: { 'x-flowx-apps': '1' } })
   assert.equal((await call()).status, 409)
@@ -1089,8 +1068,7 @@ test('Codex details are opt-in, handle missing quota data and never return raw a
 test('Codex refuses non-ephemeral threads and cannot silently drop local context', async t => {
   const config = options()
   config.enabledPlugins.push('flowx-apps')
-  const h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, config)
   const project = (await json(h)).projects[0].id
   const { chat } = await json(h, '/turns', { ...prompt, project, text: 'first' })
   await until(h, chat, s => s.turns[0].status === 'completed')

@@ -1,8 +1,7 @@
+import { apiRequest, h } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { nodeDisplayTitle } from '../model/graph.js'
 import { ancestors } from '../model/variables.js'
-import { h } from '../ui/dom.js'
-import { apiRequest } from '../api.js'
 import { changed, picker } from './picker.js'
 
 export function actionFields(value) {

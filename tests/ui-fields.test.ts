@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { JSDOM } from 'jsdom'
+import { installDom } from './dom.ts'
 import type { Context } from '@flowx/kernel'
 import type { WorkflowGraphNode } from '@flowx/sdk'
 import { apply as jira } from '../packages/node-jira/src/index.ts'
@@ -19,14 +19,13 @@ import { variableOptions } from '../plugins/ui-workbench/client.modules/model/va
 const nodeMeta: unknown[] = []
 for (const apply of [js, jira, tapd, agent]) {
   apply({ nodes: { register(n: AnyNodeDefinition) {
-    nodeMeta.push({ name: n.name, title: n.title, inputSchema: n.input.toJSONSchema(), outputSchema: n.output.toJSONSchema() })
+    nodeMeta.push({ name: n.name, title: n.title, inputSchema: n.input.toJSONSchema({ io: 'input' }), outputSchema: n.output.toJSONSchema() })
   } } } as unknown as Context)
 }
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
 test('inspector selects Jira options, preserves labels, inserts described variables and autosaves', async t => {
-  const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/' })
-  const { document } = window
+  t.after(installDom())
   const nodes: WorkflowGraphNode[] = [
     { id: 'task-2', type: 'jira.get' }, { id: 'script', type: 'js', config: { code: 'return { comment:  }' } },
     { id: 'send', type: 'jira.comment', config: { body: '处理：。' } },
@@ -41,39 +40,30 @@ test('inspector selects Jira options, preserves labels, inserts described variab
   const options = { site: ['s1', 'Team'], project: ['APP', 'Application'], issue: ['APP-2', '事项二'], transition: ['22', '完成'] }
   const saves: WorkflowGraphNode[][] = []
   const requests: Record<string, string>[] = []
-  const globals = {
-    window, document, Node: window.Node, Element: window.Element,
-    fetch: async (url: string, init: RequestInit) => {
-      if (url === '/api/agent') return Response.json({
-        projects: [{ id: 'p1', name: 'Repo', cwd: '/tmp/test' }, { id: 'p2', name: 'Other', cwd: '/tmp/other' }],
-        providers: [{ id: 'codex', name: 'Codex' }],
-        chats: [
-          { id: 'ok', project: 'p1', provider: 'codex', title: 'Fix', resumable: true },
-          { id: 'other', project: 'p2', provider: 'codex', title: 'Other', resumable: true },
-          { id: 'old', project: 'p1', provider: 'codex', title: 'Legacy', resumable: false },
-        ],
-      })
-      const body = JSON.parse(String(init.body))
-      if (url === '/api/apps/tapd/options') {
-        requests.push(body)
-        const value = { project: '42', kind: 'story', issue: '11' }[body.field as string]
-        return Response.json({ items: [{ value, label: value }] })
-      }
-      if (url === '/api/apps/jira/options') {
-        requests.push(body)
-        const [value, label] = options[body.field as keyof typeof options]
-        return Response.json({ items: [{ value, label }] })
-      }
-      saves.push(body.nodes)
-      return Response.json({ workflow })
-    },
-  }
-  for (const [key, value] of Object.entries(globals)) {
-    const old = Object.getOwnPropertyDescriptor(globalThis, key)
-    Object.defineProperty(globalThis, key, { configurable: true, value })
-    t.after(() => old ? Object.defineProperty(globalThis, key, old) : Reflect.deleteProperty(globalThis, key))
-  }
-  t.after(() => window.close())
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/agent') return Response.json({
+      projects: [{ id: 'p1', name: 'Repo', cwd: '/tmp/test' }, { id: 'p2', name: 'Other', cwd: '/tmp/other' }],
+      providers: [{ id: 'codex', name: 'Codex' }],
+      chats: [
+        { id: 'ok', project: 'p1', provider: 'codex', title: 'Fix', resumable: true },
+        { id: 'other', project: 'p2', provider: 'codex', title: 'Other', resumable: true },
+        { id: 'old', project: 'p1', provider: 'codex', title: 'Legacy', resumable: false },
+      ],
+    })
+    const body = JSON.parse(String(init.body))
+    if (url === '/api/apps/tapd/options') {
+      requests.push(body)
+      const value = { project: '42', kind: 'story', issue: '11' }[body.field as string]
+      return Response.json({ items: [{ value, label: value }] })
+    }
+    if (url === '/api/apps/jira/options') {
+      requests.push(body)
+      const [value, label] = options[body.field as keyof typeof options]
+      return Response.json({ items: [{ value, label }] })
+    }
+    saves.push(body.nodes)
+    return Response.json({ workflow })
+  })
   document.body.addEventListener('input', event => onInput(app, event))
   document.body.addEventListener('change', event => onChange(app, event))
   const open = (id: string) => {

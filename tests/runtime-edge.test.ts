@@ -1,16 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
-import { FlowxError, z } from '../packages/sdk/src/index.ts'
+import { z } from '../packages/sdk/src/index.ts'
 import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
-import { createCoreHarness, makeTempDir, sleep, writeSteps } from './helpers.ts'
-
-function workflowDir(prefix: string): string {
-  const dir = join(makeTempDir(prefix), 'workflows')
-  mkdirSync(dir, { recursive: true })
-  return dir
-}
+import { coreFor, makeTempDir, runToIdle, sleep, writeSteps } from './helpers.ts'
 
 const confirmNode = {
   name: 'confirm',
@@ -23,14 +15,13 @@ const confirmNode = {
 }
 
 test('unknown nodes and schema-invalid node inputs/outputs record step/failed with clear codes', async (t) => {
-  const workflows = workflowDir('edge-validation-')
+  const workflows = makeTempDir('edge-validation-')
   writeSteps(workflows, 'unknown', ['ghost'])
   writeSteps(workflows, 'bad-input', ['strict', { n: 'nope' }])
   writeSteps(workflows, 'bad-output-node', ['wrong-output'])
   let strictCalls = 0
   let wrongOutputCalls = 0
-  const harness = createCoreHarness(join(workflows, '..'), {
-    workflowDir: workflows,
+  const harness = coreFor(t, workflows, {
     nodes: [
       {
         name: 'strict',
@@ -54,52 +45,28 @@ test('unknown nodes and schema-invalid node inputs/outputs record step/failed wi
       },
     ],
   })
-  t.after(() => harness.cleanup())
 
-  const unknown = await harness.workflows.start('unknown', {})
-  await harness.workflows.waitForIdle()
-  const unknownView = await harness.workflows.get(unknown.runId)
-  assert.equal(unknownView?.status, 'failed')
-  assert.equal(unknownView?.error?.code, 'NODE_NOT_FOUND')
-  const unknownEvents = await harness.workflows.getEvents(unknown.runId)
-  assert.deepEqual(
-    unknownEvents.map((event) => event.type),
-    ['run/created', 'step/failed', 'run/failed'],
-  )
-  assert.equal(
-    (unknownEvents[1]?.data.error as { code?: string }).code,
-    'NODE_NOT_FOUND',
-  )
-
-  const badInput = await harness.workflows.start('bad-input', {})
-  await harness.workflows.waitForIdle()
-  const badInputView = await harness.workflows.get(badInput.runId)
-  assert.equal(badInputView?.status, 'failed')
-  assert.equal(badInputView?.error?.code, 'SCHEMA_VALIDATION')
+  for (const [id, code, started] of [
+    ['unknown', 'NODE_NOT_FOUND', false],
+    ['bad-input', 'SCHEMA_VALIDATION', false],
+    ['bad-output-node', 'SCHEMA_VALIDATION', true],
+  ] as const) {
+    const run = await runToIdle(harness.workflows, id)
+    assert.equal(run.status, 'failed', id)
+    assert.equal(run.error?.code, code)
+    const events = await harness.workflows.getEvents(run.runId)
+    assert.deepEqual(events.map(e => e.type),
+      ['run/created', ...(started ? ['step/started'] : []), 'step/failed', 'run/failed'])
+    assert.equal((events.at(-2)!.data.error as { code: string }).code, code)
+  }
   assert.equal(strictCalls, 0, 'schema validation must happen before execute()')
-  const badInputEvents = await harness.workflows.getEvents(badInput.runId)
-  assert.deepEqual(
-    badInputEvents.map((event) => event.type),
-    ['run/created', 'step/failed', 'run/failed'],
-  )
-
-  const badOutput = await harness.workflows.start('bad-output-node', {})
-  await harness.workflows.waitForIdle()
-  const badOutputView = await harness.workflows.get(badOutput.runId)
-  assert.equal(badOutputView?.status, 'failed')
-  assert.equal(badOutputView?.error?.code, 'SCHEMA_VALIDATION')
   assert.equal(wrongOutputCalls, 1)
-  assert.deepEqual(
-    (await harness.workflows.getEvents(badOutput.runId)).map((event) => event.type),
-    ['run/created', 'step/started', 'step/failed', 'run/failed'],
-  )
 })
 
 test('replay reuses a recorded failure and never starts its downstream step', async (t) => {
-  const workflows = workflowDir('edge-replay-failed-')
+  const workflows = makeTempDir('edge-replay-failed-')
   writeSteps(workflows, 'failed', ['first'], ['second'], ['unreachable'])
-  const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows, recover: false })
-  t.after(() => harness.cleanup())
+  const harness = coreFor(t, workflows, { recover: false })
   const { revision } = harness.definitions.get('failed')!
   const runId = 'crash-after-step-failed'
   const inputHash = sha256(canonicalJson({}))
@@ -118,11 +85,10 @@ test('replay reuses a recorded failure and never starts its downstream step', as
 })
 
 test('sequential waits in one run resolve independently and listWaits tracks each status', async (t) => {
-  const workflows = workflowDir('edge-multi-wait-')
+  const workflows = makeTempDir('edge-multi-wait-')
   writeSteps(workflows, 'two-waits', ['confirm'], ['confirm'])
   let calls = 0
-  const harness = createCoreHarness(join(workflows, '..'), {
-    workflowDir: workflows,
+  const harness = coreFor(t, workflows, {
     nodes: [
       {
         ...confirmNode,
@@ -133,7 +99,6 @@ test('sequential waits in one run resolve independently and listWaits tracks eac
       },
     ],
   })
-  t.after(() => harness.cleanup())
 
   const { runId } = await harness.workflows.start('two-waits', {})
   await harness.workflows.waitForIdle()
@@ -179,11 +144,9 @@ test('sequential waits in one run resolve independently and listWaits tracks eac
 })
 
 test('retry requires interrupted state and an installed node; installing the node later lets retry finish', async (t) => {
-  const workflows = workflowDir('edge-retry-missing-')
+  const workflows = makeTempDir('edge-retry-missing-')
   writeSteps(workflows, 'ext-retry', ['ext', { text: '{{input.text}}' }])
-  const base = join(workflows, '..')
-  const setup = createCoreHarness(base, { workflowDir: workflows })
-  t.after(() => setup.cleanup())
+  const setup = coreFor(t, workflows)
   const record = setup.definitions.get('ext-retry')!
   const input = { text: 'retry-me' }
   const inputHash = sha256(canonicalJson(input))
@@ -210,8 +173,7 @@ test('retry requires interrupted state and an installed node; installing the nod
   }
 
   // Worker without the node: recovery must interrupt (not silently drop).
-  const worker = createCoreHarness(base, { workflowDir: workflows })
-  t.after(() => worker.cleanup())
+  const worker = coreFor(t, workflows)
   await worker.workflows.waitForIdle()
   const interrupted = await worker.workflows.get(runId)
   assert.equal(interrupted?.status, 'interrupted')
@@ -247,13 +209,12 @@ test('retry requires interrupted state and an installed node; installing the nod
 })
 
 test('a run stays pinned to its definition revision while new runs use the newly registered revision', async (t) => {
-  const workflows = workflowDir('edge-revision-')
+  const workflows = makeTempDir('edge-revision-')
   const writeVersion = (version: string) => writeSteps(workflows, 'pin',
     ['confirm'], ['result', { version, ok: '{{prev}}' }])
   writeVersion('v1')
   let confirms = 0
-  const harness = createCoreHarness(join(workflows, '..'), {
-    workflowDir: workflows,
+  const harness = coreFor(t, workflows, {
     nodes: [
       {
         name: 'result',
@@ -271,7 +232,6 @@ test('a run stays pinned to its definition revision while new runs use the newly
       },
     ],
   })
-  t.after(() => harness.cleanup())
   const oldRevision = harness.definitions.get('pin')!.revision
 
   const oldRun = await harness.workflows.start('pin', {})
@@ -308,10 +268,9 @@ test('a run stays pinned to its definition revision while new runs use the newly
 })
 
 test('node registration is owned by the registering plugin: dispose removes the type and re-registering restores it', async (t) => {
-  const workflows = workflowDir('edge-node-plugin-')
+  const workflows = makeTempDir('edge-node-plugin-')
   writeSteps(workflows, 'uses-temp', ['temp.node'])
-  const harness = createCoreHarness(join(workflows, '..'), { workflowDir: workflows })
-  t.after(() => harness.cleanup())
+  const harness = coreFor(t, workflows)
 
   const registerTemp = () =>
     harness.ctx.plugin({
@@ -349,11 +308,10 @@ test('node registration is owned by the registering plugin: dispose removes the 
 })
 
 test('a node that catches the suspend control-flow signal still cannot fake a result', async (t) => {
-  const workflows = workflowDir('edge-suspend-catch-')
+  const workflows = makeTempDir('edge-suspend-catch-')
   writeSteps(workflows, 'sneaky', ['sneaky'])
   let executions = 0
-  const harness = createCoreHarness(join(workflows, '..'), {
-    workflowDir: workflows,
+  const harness = coreFor(t, workflows, {
     nodes: [
       {
         name: 'sneaky',
@@ -372,7 +330,6 @@ test('a node that catches the suspend control-flow signal still cannot fake a re
       },
     ],
   })
-  t.after(() => harness.cleanup())
 
   const { runId } = await harness.workflows.start('sneaky', {})
   await harness.workflows.waitForIdle()
@@ -385,10 +342,9 @@ test('a node that catches the suspend control-flow signal still cannot fake a re
 })
 
 test('many overlapping runs make progress concurrently without crossing their journals', async (t) => {
-  const workflows = workflowDir('edge-many-')
+  const workflows = makeTempDir('edge-many-')
   writeSteps(workflows, 'echo-many', ['slow-echo', { n: '{{input.n}}' }], ['echo', { n: '{{input.n}}' }])
-  const harness = createCoreHarness(join(workflows, '..'), {
-    workflowDir: workflows,
+  const harness = coreFor(t, workflows, {
     nodes: [
       {
         name: 'slow-echo',
@@ -409,7 +365,6 @@ test('many overlapping runs make progress concurrently without crossing their jo
       },
     ],
   })
-  t.after(() => harness.cleanup())
   const started = await Promise.all(
     [1, 2, 3, 4, 5, 6].map((n) => harness.workflows.start('echo-many', { n })),
   )

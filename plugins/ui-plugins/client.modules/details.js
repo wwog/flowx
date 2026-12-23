@@ -1,4 +1,4 @@
-import { h, apiRequest } from './ui.js'
+import { h, apiRequest } from '@flowx/client-modules/ui'
 
 export function status(plugin) {
   if (plugin.host?.state === 'pending') return ['pending', '等待依赖']

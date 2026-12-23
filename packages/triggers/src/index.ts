@@ -35,10 +35,7 @@ export class TriggersRegistry implements TriggersService {
     if (this.registry.has(descriptor.name)) {
       throw new Error(`trigger "${descriptor.name}" is already registered`)
     }
-    const caller = this.ctx.kernel.currentFiber
-    if (!caller || caller.state !== 'applying') {
-      throw new Error('ctx.triggers.register must be called from a plugin apply()')
-    }
+    const caller = this.ctx.kernel.applyingFiber('ctx.triggers.register')
     return caller.ctx.effect(() => {
       this.registry.set(descriptor.name, descriptor)
       return () => {

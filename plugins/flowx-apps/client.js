@@ -1,3 +1,4 @@
+import { el, h } from '@flowx/client-modules/ui'
 export const inject = ['slots', 'shell']
 
 const CSS = `
@@ -58,33 +59,15 @@ const CSS = `
 }
 `
 
-function el(tag, className, text) {
-  const node = document.createElement(tag)
-  if (className) node.className = className
-  if (text) node.textContent = text
-  return node
-}
-
-function button(text, style, action) {
-  const node = el('button', 'fx-btn ' + style, text)
-  node.type = 'button'
-  node.onclick = action
-  return node
+function button(text, style, onClick) {
+  return h('button', { type: 'button', class: 'fx-btn ' + style, text, onClick })
 }
 
 function icon({ path, color }) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  const mark = document.createElementNS(svg.namespaceURI, 'path')
-  svg.setAttribute('viewBox', '0 0 24 24')
-  svg.setAttribute('aria-hidden', 'true')
-  if (color) {
-    svg.setAttribute('class', 'fx-apps-icon')
-    svg.style.backgroundColor = color
-    mark.setAttribute('fill', 'currentColor')
-  }
-  mark.setAttribute('d', path)
-  svg.append(mark)
-  return svg
+  return h('svg', {
+    viewBox: '0 0 24 24', 'aria-hidden': 'true',
+    class: color && 'fx-apps-icon', style: color && { backgroundColor: color },
+  }, h('path', { d: path, fill: color && 'currentColor' }))
 }
 
 const results = new Map([

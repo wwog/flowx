@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
+import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
 import { makeTempDir, writeSteps, writeGraph } from './helpers.ts'
 
 test('JS reads literal code and isolated graph context, outputs JSON, times out and replays', async t => {
@@ -23,8 +23,7 @@ test('JS reads literal code and isolated graph context, outputs JSON, times out 
   writeSteps(workflowDir, 'invalid', ['js', { code: 'return { bad: undefined }' }])
   writeSteps(workflowDir, 'replay', ['js', { code: 'return { id: Math.random() }' }],
     ['human.confirm', { question: 'OK?' }], ['js', { code: 'return { id: ctx.step1.id }' }])
-  const h = await startExampleHost({ workflowDir, enabledPlugins })
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, { workflowDir, enabledPlugins })
   const { workflows } = h.host.ctx
   const run = async (definitionId: string) => {
     const { runId } = await (await h.url('/api/runs', { method: 'POST',
@@ -74,8 +73,7 @@ test('completed script replays from its journal after restarting without the JS 
   } finally {
     await first.host.stop()
   }
-  const second = await startExampleHost({ workflowDir, dataDir: first.dataDir })
-  t.after(() => second.host.stop())
+  const second = await hostFor(t, { workflowDir, dataDir: first.dataDir })
   const { workflows } = second.host.ctx
   await workflows.resume(waitId, true)
   await workflows.waitForIdle()

@@ -4,7 +4,7 @@ import { managementTools } from '../packages/agent/src/management.ts'
 import { withRuntimeMcp } from '../packages/agent/src/mcp.ts'
 import type { TurnSink } from '../packages/agent/src/provider.ts'
 import { makeTempDir } from './helpers.ts'
-import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
+import { BASE_ENABLED, hostFor } from './host-helpers.ts'
 
 const settings = () => ({ enabledPlugins: [...BASE_ENABLED, 'flowx-agent'], workflowDir: makeTempDir() })
 const id = 'agent-demo'
@@ -17,8 +17,7 @@ const graph = {
 }
 
 test('MCP edits and debugs real workflows, binds approval to a revision and preserves historical graphs', async t => {
-  const h = await startExampleHost(settings())
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, settings())
   const ctx = h.host.ctx
   const controller = new AbortController()
   const approvals: string[] = []
@@ -115,8 +114,7 @@ test('MCP edits and debugs real workflows, binds approval to a revision and pres
 })
 
 test('read-only MCP rejects writes and workflow-origin turns retain only the two bounded summaries', async t => {
-  const h = await startExampleHost(settings())
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, settings())
   const ctx = h.host.ctx
   const signal = new AbortController().signal
   const tools = managementTools(ctx, { mode: 'read-only', text: '/创建插件' }, {
@@ -145,8 +143,7 @@ test('read-only MCP rejects writes and workflow-origin turns retain only the two
 })
 
 test('an interrupted approval cannot write, and invalid graph checks never read run journals', async t => {
-  const h = await startExampleHost(settings())
-  t.after(() => h.host.stop())
+  const h = await hostFor(t, settings())
   const ctx = h.host.ctx
   const controller = new AbortController()
   const signal = controller.signal
