@@ -1,0 +1,7 @@
+{
+  "name": "flowx-app-weixin",
+  "version": "0.1.0",
+  "description": "微信 ClawBot 扫码连接与 Agent 专属会话",
+  "entry": "./src/index.ts",
+  "client": "./client.js"
+}

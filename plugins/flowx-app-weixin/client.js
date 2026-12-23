@@ -1,0 +1,30 @@
+export const inject = []
+
+export function apply(ctx) {
+  ctx.provide('apps.view.weixin', details)
+}
+
+function details({ app, el, icon, button, openChat, manage }) {
+  const node = el('section', 'fx-weixin')
+  const head = el('div', 'fx-apps-row')
+  const title = el('div', 'fx-apps-info')
+  title.append(el('h1', '', '微信 · OpenClaw'), el('div', 'fx-apps-state connected', '已连接 · ClawBot'))
+  head.append(icon(app.icon), title)
+  if (openChat) head.append(button('打开会话', 'fx-btn-primary', openChat))
+  head.append(button('管理', '', manage))
+
+  const group = el('div', 'fx-apps-group')
+  function row(label, description) {
+    const item = el('div', 'fx-apps-row')
+    const info = el('div', 'fx-apps-info')
+    info.append(el('strong', '', label), el('p', '', description))
+    item.append(info)
+    group.append(item)
+  }
+  const project = app.projects.find(p => p.id === app.agentChat?.project)
+  if (project) row('绑定项目 · ' + project.name, project.cwd)
+  row('Codex · 只读', '微信发来的文字和图片会进入专属会话。需要审批时，请回到 Flowx 处理。')
+  row('消息同步', '先在微信里给 ClawBot 发一条消息。之后两端提问的最终回复都会发到微信，点「直发微信」可直接发送文字。')
+  node.append(head, group)
+  return { node, dispose() { node.remove() } }
+}

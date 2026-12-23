@@ -13,6 +13,7 @@ const tapd = {
   name: 'TAPD',
   description: '浏览项目、需求、任务和缺陷',
   category: '项目管理',
+  view: 'projects',
   icon: { color: '#008dc7', path: 'M2 4h20l-2.5 4H14l-2 12H7.5l2-12H4z' },
   token: {
     fields: [],

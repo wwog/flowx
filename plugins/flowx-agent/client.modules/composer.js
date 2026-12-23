@@ -96,6 +96,12 @@ export function Composer({ project, projects, commands = [], select, settings, o
     } catch (e) { fail(e.message) }
   }
   return h('div', { className: 'ag-compose' },
+    chat?.connected && h('div', { className: 'ag-hint ag-channel' }, icon('chat', 15),
+      h('span', { role: 'status' }, chat.sendBlocked || 'Agent 的最终回复会同步到' + chat.channel + '。'),
+      button('直发' + chat.channel, () => submit({ direct: true, text: text.trim() }), undefined, {
+        title: chat.sendBlocked || '直接发送文字，不调用 Agent',
+        disabled: !!chat.sendBlocked || !text.trim() || busy || running || !provider || !!images.length,
+      })),
     !chat && h('div', { className: 'ag-context' },
       h(Menu, { title: '选择 Agent', trigger: [icon('laptop'), '此计算机'] },
         providers.map(p => button(p.name, () => chooseProvider(p.id), [p.name, p.id === provider?.id && icon('check')], { key: p.id }))),
@@ -118,8 +124,8 @@ export function Composer({ project, projects, commands = [], select, settings, o
         images.map((src, i) => button('移除图片 ' + (i + 1), () => change({ images: images.filter((_, n) => i !== n) }),
           [h('img', { src, alt: '附件' }), icon('close', 14)], { key: i }))),
       h('textarea', { ref: input, rows: 2, value: draft.text || '', 'aria-label': '发送消息', autoFocus: true,
-        placeholder: chat ? '和 ' + (provider?.name || 'Agent') + ' 一起工作' : '向 ' + (provider?.name || 'Agent') + ' 提问，输入 / 使用指令',
-        title: '输入 / 使用指令',
+        placeholder: chat ? '和 Flowx 一起工作' : '向 ' + (provider?.name || 'Agent') + ' 提问，输入 / 使用指令',
+        title: chat?.channel ? '向 Agent 提问' : '输入 / 使用指令',
         'aria-controls': matches.length ? 'ag-commands' : undefined,
         'aria-activedescendant': matches.length ? 'ag-command-' + (highlight % matches.length) : undefined,
         onChange: e => { setHighlight(0); dismiss(false); change({ text: e.target.value }) },
@@ -136,7 +142,7 @@ export function Composer({ project, projects, commands = [], select, settings, o
           commands.map(c => button(c.name, () => insert(c.name), undefined, { key: c.name })),
           button('添加图片或文本文件', () => files.current.click(), [icon('clip'), '添加图片或文本文件']),
           button(bound ? '引用工作项' : '绑定项目', () => bound ? open({ type: 'issue', project }) : settings(), [icon('folder'), bound ? '引用工作项' : '绑定项目'])),
-        mode && h(ModePicker, { mode, provider, change }),
+        mode && (chat?.channel ? h('small', null, mode.name) : h(ModePicker, { mode, provider, change })),
         h('div', { className: 'ag-spacer' }),
         provider && !model && h('small', null, provider.name),
         model && h(ModelPicker, { model, models, effort, change }),

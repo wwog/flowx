@@ -77,7 +77,7 @@ export function registerProjects(ctx: Context, dataDir: string, connector: Conne
   const { id, name } = connector
   const owner = ctx.fiber.name + ':' + id
   const catalog = projectCatalog(dataDir)
-  ctx.apps.register({ ...connector, view: 'projects', onReset: () => catalog.clear(owner) })
+  ctx.apps.register({ ...connector, onReset: () => catalog.clear(owner) })
   ctx.effect(() => () => catalog.cancel(owner))
 
   async function query<T>(read: (grant: Connection) => Promise<T>) {

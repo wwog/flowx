@@ -130,17 +130,43 @@ function page(ctx, { sidebar, closeSidebar, target }) {
   let stopScan
   function scanForm(app, form, actions) {
     const env = el('select', 'fx-input')
-    env.setAttribute('aria-label', '环境')
-    for (const name of ['生产环境', '开发环境']) env.append(el('option', '', name))
+    if (app.projects) {
+      env.setAttribute('aria-label', 'Agent 项目')
+      for (const project of app.projects) {
+        const option = el('option', '', project.name + ' · ' + project.cwd)
+        option.value = project.id
+        option.selected = project.id === app.agentChat?.project
+        env.append(option)
+      }
+      env.style.width = '100%'
+      form.append(el('p', '', app.description))
+    } else {
+      env.setAttribute('aria-label', '环境')
+      for (const name of ['生产环境', '开发环境']) env.append(el('option', '', name))
+    }
     const image = el('img')
     image.alt = app.name + ' 登录二维码'
     image.width = 220
     image.style.cssText = 'display:block;margin:16px auto;max-width:100%'
     const status = el('p')
     status.setAttribute('role', 'status')
-    form.append(env, image, status)
+    const pin = el('input')
+    pin.type = 'password'
+    pin.inputMode = 'numeric'
+    pin.autocomplete = 'one-time-code'
+    pin.maxLength = 12
+    pin.pattern = '[0-9]+'
+    pin.placeholder = '手机上显示的验证码'
+    pin.setAttribute('aria-label', pin.placeholder)
+    const verify = button('提交验证码', 'fx-btn-primary')
+    verify.type = 'submit'
+    if (app.scanHint) form.append(el('p', '', app.scanHint))
+    form.append(env, image, status, pin)
     async function refresh() {
       stopScan?.()
+      pin.hidden = verify.hidden = true
+      pin.value = ''
+      form.onsubmit = e => e.preventDefault()
       let active = true, ticket, timer
       const cancel = () => post(app, 'scan', { ticket, cancel: true }).catch(() => {})
       stopScan = () => {
@@ -151,6 +177,10 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       }
       image.hidden = true
       image.removeAttribute('src')
+      if (app.projects && !env.value) {
+        status.textContent = '请先在 Agent 中添加项目，再重新打开连接。'
+        return
+      }
       status.textContent = '正在获取二维码…'
       async function request(data) {
         const { ok, result } = await post(app, 'scan', data)
@@ -163,16 +193,16 @@ function page(ctx, { sidebar, closeSidebar, target }) {
         status.textContent = error.message
       }
       try {
-        const qr = await request({ dev: env.selectedIndex === 1 })
+        const qr = await request(app.projects ? { project: env.value } : { dev: env.selectedIndex === 1 })
         ticket = qr.ticket
         if (!active) return cancel()
         image.src = qr.image
         image.hidden = false
         status.textContent = '请使用 ' + app.name + ' 手机端扫码'
-        async function poll() {
+        async function poll(code) {
           try {
             if (Date.now() >= qr.expires) throw Error('二维码已过期，请刷新')
-            const result = await request({ ticket })
+            const result = await request({ ticket, pin: code })
             if (!active) return
             if (result.status === 2) {
               ticket = undefined
@@ -181,14 +211,29 @@ function page(ctx, { sidebar, closeSidebar, target }) {
               await load()
               return
             }
+            if (result.status === 3) {
+              status.textContent = code ? '验证码不正确，请重新输入' : '请在下方输入手机上显示的数字验证码'
+              pin.hidden = verify.hidden = false
+              pin.focus()
+              return
+            }
             if (result.status === 1) status.textContent = '已扫码，请在手机上确认'
             timer = setTimeout(poll, 2000)
           } catch (error) { failed(error) }
         }
+        form.onsubmit = e => {
+          e.preventDefault()
+          if (pin.hidden || !pin.value || !active) return
+          const value = pin.value
+          pin.hidden = verify.hidden = true
+          pin.value = ''
+          status.textContent = '正在验证…'
+          poll(value)
+        }
         timer = setTimeout(poll, 2000)
       } catch (error) { failed(error) }
     }
-    actions.append(button('刷新二维码', 'fx-btn-primary', refresh))
+    actions.append(button('刷新二维码', '', refresh), verify)
     env.onchange = refresh
     refresh()
   }
@@ -220,9 +265,10 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       }
       actions.append(button('断开连接', 'fx-btn-danger', () => showDialog(app, 'disconnect')),
         button('关闭', '', close))
-      if (app.qr || app.oauth || app.token) {
+      if ((app.qr || app.oauth || app.token) && renderer(app)) {
         actions.append(button(app.token ? '重新绑定' : '重新授权', 'fx-apps-connect fx-btn-primary', () => authorize(app)))
-      } else if (app.method !== 'local') form.append(el('p', '', '当前 Apps 插件暂不支持重新授权，请联系发布方。'))
+      } else if (!renderer(app)) form.append(el('p', '', missingView(app)))
+      else if (app.method !== 'local') form.append(el('p', '', '当前 Apps 插件暂不支持重新授权，请联系发布方。'))
     } else {
       actions.append(button('取消', '', close))
       if (app.qr) scanForm(app, form, actions)
@@ -281,8 +327,15 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     closeSidebar()
     root.scrollTop = 0
   }
-  function hasLocalView(app) {
-    return app.method === 'local' && app.status === 'connected' && app.view && ctx.get('apps.view.' + app.view)
+  function renderer(app) {
+    const render = ctx.get('apps.view.' + app.view)
+    if (typeof render === 'function') return render
+  }
+  function missingView(app) {
+    return app.name + ' 未注册分类视图 apps.view.' + app.view + '，请检查插件是否已启用。'
+  }
+  function openChat(app) {
+    if (app.agentChat && ctx.shell.pages().includes('agent')) return () => ctx.shell.navigate('agent', app.agentChat)
   }
   const paths = {
     all: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
@@ -302,9 +355,13 @@ function page(ctx, { sidebar, closeSidebar, target }) {
         (filter.startsWith('category:') && !categories.has(filter.slice(9)))) filter = 'all'
     const spaces = new Map()
     for (const app of apps) {
-      if (hasLocalView(app)) spaces.set('local:' + app.id, { app })
-      if (app.status !== 'connected' || !app.view || !ctx.get('apps.view.' + app.view)) continue
-      for (const space of app.workspaces ?? []) {
+      if (app.status !== 'connected') continue
+      if (app.method === 'local') {
+        spaces.set('local:' + app.id, { app })
+        continue
+      }
+      const accounts = app.workspaces?.length ? app.workspaces : [{ site: '', name: app.label }]
+      for (const space of accounts) {
         spaces.set('workspace:' + JSON.stringify([app.id, space.site]), { app, space })
       }
     }
@@ -342,7 +399,8 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       sidebar.append(option('category:' + name, name, count, paths.category))
       for (const [key, { app, space }] of spaces) {
         if (app.category !== name) continue
-        const label = space ? app.name + ' - ' + [space.name, space.account].filter(Boolean).join(' · ') : app.name
+        const account = [space?.name, space?.account].filter(Boolean).join(' · ')
+        const label = account ? app.name + ' - ' + account : app.name
         sidebar.append(option(key, label, undefined, paths.category))
       }
     }
@@ -361,10 +419,18 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     view = undefined
     for (const item of [title, intro, search, list]) item.hidden = !!entry
     if (entry) {
-      view = ctx.get('apps.view.' + entry.app.view)({ ...entry, el, button, icon, post,
+      const show = renderer(entry.app)
+      const manage = () => showDialog(entry.app, 'manage')
+      if (!show) {
+        issue = undefined
+        title.hidden = list.hidden = false
+        list.replaceChildren(el('p', 'fx-apps-state', missingView(entry.app)), button('管理', '', manage))
+        return
+      }
+      view = show({ ...entry, el, button, icon, post, manage, openChat: openChat(entry.app),
         issue, issueTasks: ctx.get('agent.issueTasks'),
         probe: () => change(entry.app, 'probe'),
-        manage: () => showDialog(entry.app, 'manage'), authorize: app => change(app, 'connect') })
+        authorize: app => change(app, 'connect') })
       issue = undefined
       inner.append(view.node)
     } else {
@@ -392,18 +458,24 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       info.append(el('strong', '', app.name), el('p', '', app.description))
       const status = {
         connected: app.label ? '已连接 · ' + app.label : '已连接', expired: '授权已过期，请重新授权',
-        unverified: app.method === 'local' ? '无法访问本机应用，请重新检测' : '上次检测失败，请重新检测或绑定', error: '无法读取或刷新凭据，请重新绑定',
+        unverified: app.method === 'local' ? '无法访问本机应用，请重新检测'
+          : app.projects && app.label ? app.label + ' · 请检查连接' : '上次检测失败，请重新检测或绑定',
+        error: '无法读取或刷新凭据，请重新绑定',
       }[app.status]
       if (status) info.append(el('div', 'fx-apps-state ' + app.status, status))
       const fresh = app.status === 'disconnected'
       row.append(icon(app.icon), info)
-      if (hasLocalView(app)) {
+      const open = openChat(app)
+      if (open) row.append(button('打开会话', '', open))
+      const available = !!renderer(app)
+      if (!available) info.append(el('div', 'fx-apps-state', missingView(app)))
+      if (app.method === 'local' && app.status === 'connected' && available) {
         const details = button('详情', '', () => select('local:' + app.id))
         details.setAttribute('aria-label', '查看 ' + app.name + ' 详情')
         details.disabled = busy
         row.append(details)
       }
-      if (fresh && !app.qr && !app.oauth && !app.token && app.method !== 'local') {
+      if (fresh && (!available || (!app.qr && !app.oauth && !app.token && app.method !== 'local'))) {
         row.append(el('span', 'fx-apps-state', '暂不可用'))
       } else {
         const action = button(fresh ? '＋ 连接' : '管理', fresh ? 'fx-apps-connect fx-btn-primary' : '',

@@ -372,14 +372,15 @@ test('Apps QR dialog refreshes on environment change and cancels its ticket on c
   const requests: unknown[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/apps') return Response.json([{ id: 'tmm', name: 'TMM', category: '即时通讯',
-      status: 'disconnected', qr: true, icon: { path: '', color: '#777' } }])
+      status: 'disconnected', view: 'tmm', qr: true, icon: { path: '', color: '#777' } }])
     assert.equal(url, '/api/apps/tmm/scan')
     requests.push(JSON.parse(String(init.body)))
     return Response.json({ ticket: String(requests.length), image: 'data:image/gif;base64,AA==', expires: Date.now() + 30000 })
   })
   type Page = { node: HTMLElement; dispose(): void }
   let page!: Page
-  apply({ shell: { registerPage(_: unknown, render: (props: { sidebar: HTMLElement }) => Page) {
+  apply({ get: (key: string) => key === 'apps.view.tmm' ? () => {} : undefined,
+    shell: { registerPage(_: unknown, render: (props: { sidebar: HTMLElement }) => Page) {
     page = render({ sidebar: document.createElement('div') })
   } } })
   t.after(() => {

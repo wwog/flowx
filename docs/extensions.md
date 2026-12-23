@@ -12,7 +12,7 @@
 | 接收外部事件 | 注入 `server` 和 `workflows`，注册路由并调用 `start` 或 `resume` | [Webhook](../plugins/trigger-webhook/src/index.ts) |
 | 复用一个服务 | 提供方调用 `ctx.provide`，消费方用 `inject` 声明服务名 | [节点注册表](../plugins/flowx-nodes/src/index.ts) |
 | 添加导航页 | 客户端注入 `slots` 和 `shell`，用 `ctx.shell.registerPage` 挂载 | [外部天气插件](../examples/external-plugins/flowx-city-weather) |
-| 接入应用或 Agent | 注入 `apps` 或 `agents`，注册连接器或聊天提供者 | [应用连接](apps.md)和 [Agent 提供者](agent.md) |
+| 接入应用或 Agent | 应用插件注入 `apps`，注册连接器和分类视图。Agent 插件注入 `agents` 并注册聊天提供者 | [应用连接](apps.md#连接插件的架构)和 [Agent 提供者](agent.md) |
 
 首方主机插件一般把实现放在 `packages/`，再从 `plugins/flowx-*/` 的入口导出。外部插件只需交付自己的完整目录。安装器不安装依赖，也不运行构建脚本。
 

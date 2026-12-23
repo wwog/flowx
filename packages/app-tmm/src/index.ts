@@ -91,7 +91,7 @@ export function apply(ctx: Context, raw: unknown) {
         const { nickname, environment } = await readProfile(grant)
         return { accountName: nickname, label: nickname + ' · ' + environment }
       },
-      async start(dev) {
+      async start({ dev }) {
         native(config)
         return scan(dev, async (fields, code) => {
           // Verify the new device before replacing the previous connection.

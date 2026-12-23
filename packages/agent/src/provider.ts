@@ -135,8 +135,28 @@ export interface WorkflowOrigin {
   taskKey?: string
 }
 
+export interface AgentChannel {
+  /** A display-safe reason the connected channel cannot send yet. */
+  sendBlocked?(): string | undefined
+  send(text: string, signal: AbortSignal): Promise<void>
+}
+
+export interface ChannelMessage {
+  id: string
+  text: string
+  onAccept?(): void
+  /** Fetch attachments only after reserving the turn and recording the message ID. */
+  loadImages?(signal: AbortSignal): Promise<string[]>
+}
+
 export interface AgentsService {
   register(provider: AgentProvider): Disposer
+  channelProjects(): { id: string; name: string; cwd: string }[]
+  /** Validate before showing a QR code. Invoke the returned function inside the grant transaction. */
+  prepareChannel(input: { name: string; title: string; project: string; provider: string; mode: string }): () => string
+  attachChannel(chat: string, signal: AbortSignal, channel: AgentChannel): {
+    receive(message: ChannelMessage): Promise<void>
+  }
   sessions(query: SessionQuery): { chat: string; title: string; running: boolean; updated: number }[]
   call(input: AgentCall, origin: Omit<WorkflowOrigin, 'taskKey'>, signal: AbortSignal): Promise<{
     chat: string; turn: string; text: string; reused: boolean

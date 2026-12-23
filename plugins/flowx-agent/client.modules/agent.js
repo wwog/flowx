@@ -151,7 +151,11 @@ export function Agent({ sidebar, shell, state, css }) {
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…'),
       chat && button('新建聊天', newChat, icon('new'))),
-    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, target: selection.turn, tasks: data.tasks }) :
+    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, target: selection.turn, tasks: data.tasks,
+      connected: chat.connected, restoreText: chat.connected && !draft.text && !draft.images?.length ? text => {
+        change({ text })
+        input.current?.focus()
+      } : undefined }) :
       h('div', { className: 'ag-empty' }, icon('agent', 51),
         project ? h('h1', null, '你想让我们在 ',
           h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },
@@ -163,7 +167,9 @@ export function Agent({ sidebar, shell, state, css }) {
       error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', () => setRetry(retry + 1))),
     data !== empty && !provider && h('div', { className: 'ag-error' }, '未找到可用的 Agent，请启用对应插件并重启 host。'),
     pending && h(Request, { key: pending.id, request: pending, chat: chat.id, fail }),
-    !queue && project && h(Composer, { key, project, projects: data.projects, commands: data.commands, settings, select, open, draft, change, provider, models,
+    !queue && chat?.connected === false && h('div', { className: 'ag-error' }, '此会话已断开，仅可查看历史。'),
+    !queue && project && chat?.connected !== false && h(Composer, { key, project, projects: data.projects,
+      commands: chat?.channel ? [] : data.commands, settings, select, open, draft, change, provider, models,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null }); select(project.id, null, id) },
       busy: busy || chat?.running || (chat && history?.id !== chat.id), running, submit, stop, fail, chat, input }),
     dialog && h(Dialog, { dialog, close: () => open(null), data, update: refresh, select, shell,

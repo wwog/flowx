@@ -24,6 +24,7 @@ flowchart TB
     runtime --> registry["nodes · 节点注册表"]
     registry --> call["agent.call"] --> agents["agents · 项目队列与会话"]
     agents --> provider["Agent 提供者"]
+    weixin["flowx-app-weixin · 微信 ClawBot"] <-->|本人私聊与最终回复| agents
     agents --> git["可选的本地 Git worktree 与合并审批"]
     plugins["脚本、人工确认、子流程、应用节点"] -->|注册| registry
     runtime --> store["runStore · 事件日志"]
@@ -61,7 +62,17 @@ flowchart TB
 
 内核和基础服务都不注册业务节点。`plugins/flowx-node-*` 和 `plugins/flowx-workflow-call` 通过 `ctx.nodes.register` 注册系统节点，并声明 `builtin: true`。外部节点使用同一入口。应用连接也与节点分开，例如 `flowx-app-jira` 提供授权后的接口，`flowx-node-jira` 才把查询、评论等操作放进画布。
 
+所有 [Apps 连接插件](apps.md#连接插件的架构) 必须声明 `category` 和 `view`。host 在注册时校验这两个字段，Apps 页面在提供绑定入口前检查客户端服务 `apps.view.<view>`。已连接的应用按分类显示，多个站点各有一个入口。微信插件的[分类视图](../plugins/flowx-app-weixin/client.js)通过 `agentChat` 定位绑定的项目和会话。
+
 [TMM 接入](apps.md#tmm-消息与回复)沿用这项分工。`flowx-app-tmm` 在 Node 进程内按需加载其 `native/` 目录中匹配当前平台和架构的 release 版 SDK，维护扫码会话并查询群名和用户资料。它通过 Apps 的账号视图展示昵称，打开详情时再读取本机会话数量和 TMM 数据根目录。`flowx-node-tmm` 分别注册普通消息、22 型 HTML 卡片和收取消息节点。两个发送节点都在收到发送回执后完成。收取节点通过运行时的持久等待关联回执和可选按钮。
+
+[微信 ClawBot](apps.md#微信-clawbot) 由 [flowx-app-weixin](../packages/app-weixin/src/index.ts) 直接连接微信 iLink。扫码确认后，Apps 在同一 SQLite 事务中保存加密授权并通过 `agents.prepareChannel` 返回的函数创建专属会话。`agent_channels` 标记用途，`agents.attachChannel` 在绑定成功和主机就绪时挂接该会话的发送函数。更换绑定、断开或卸载时中止长轮询和在途轮次。新授权创建新会话，重启沿用原会话。
+
+连接插件校验私聊双方和消息类型，按顺序向 Agent 提交文字。Agent 在创建轮次的事务中写入 `agent_channel_messages`，按会话和微信消息 ID 去重。连接插件在处理一批消息后保存加密游标。重启遇到已开始的消息时跳过，发送结果不明时不自动重发。
+
+微信插件将通过校验且未重复的私聊文字或图片消息中的 `context_token` 加密保存在当前绑定中。取得凭据前，`sendBlocked` 向 Agent 提供操作提示，主机拒绝直发并将普通提问标记为本轮仅在本地回复。取得凭据后，直发和 Agent 回复使用同一份凭据。直发文字复用单会话的在途限制和历史展示，跳过提供者和模型上下文。专属会话不允许工作流复用。
+
+Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](../packages/app-weixin/src/images.ts)。下载仅访问微信 CDN 的 HTTPS 地址，不携带机器人凭据，受轮次取消信号和大小限制。插件按微信提供的附件密钥读取图片并识别格式，只把图片数据交给 Agent。服务将附件写入仍在运行的轮次，通知页面重新读取，并把图片传给本轮模型。下载地址和附件密钥不进入会话。读取失败会结束本轮、尝试提示发送人并继续处理下一条消息。
 
 ## 主机从启动到停止
 

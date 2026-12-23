@@ -1,0 +1,9 @@
+{
+  "name": "@flowx/plugin-app-weixin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@flowx/app-weixin": "workspace:*"
+  }
+}

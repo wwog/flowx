@@ -187,6 +187,8 @@ export function resolvePluginConfig(
       return { ...base, dataDir: host.dataDir, defaultProjectDir: host.appDataDir ? undefined : host.configDir }
     case 'flowx-app-tmm':
       return { dataDir: host.dataDir, pluginDir: manifest.dir }
+    case 'flowx-marketplace':
+      return { dataDir: host.dataDir, configDir: host.configDir }
     case 'flowx-apps':
     case 'flowx-app-jira':
     case 'flowx-app-tapd':

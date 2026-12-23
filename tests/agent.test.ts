@@ -41,6 +41,23 @@ async function until(host: TestHost, id: string, predicate: (snapshot: any) => b
 
 const prompt = { provider: 'codex', model: 'test', effort: 'high', text: 'approve' }
 
+test('Codex passes image data to the current turn and reports a text-only model before sending', async t => {
+  const config = options()
+  const host = await startExampleHost(config)
+  t.after(() => host.host.stop())
+  const project = (await json(host)).projects[0].id
+  const url = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+  const input = { ...prompt, project, text: 'inspect-image', images: [url] }
+  const first = await json(host, '/turns', input)
+  const finished = await until(host, first.chat, s => s.turns[0].status === 'completed')
+  assert.deepEqual(JSON.parse(finished.turns[0].items.at(-1).text), [{ type: 'image', url }])
+  writeFileSync(config.plugins['flowx-agent-codex'].binary + '.text-only', '')
+  const second = await json(host, '/turns', input)
+  const failed = await until(host, second.chat, s => s.turns[0].status === 'failed')
+  assert.match(failed.turns[0].error, /当前模型不支持图片/)
+  assert.deepEqual(failed.turns[0].items, [])
+})
+
 test('Agent routes check the write header, isolate approvals and restore history into an ephemeral Codex thread', async t => {
   const config = options()
   let host = await startExampleHost(config)

@@ -23,6 +23,7 @@ export interface Chat {
   title: string
   session?: string
   completed?: number
+  channel?: string
   model?: string
   effort?: string
   mode: string
@@ -63,6 +64,13 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       id TEXT PRIMARY KEY, chat TEXT NOT NULL REFERENCES agent_chats(id), input TEXT NOT NULL,
       status TEXT NOT NULL, items TEXT NOT NULL, error TEXT
     );
+    CREATE TABLE IF NOT EXISTS agent_channels (
+      chat TEXT PRIMARY KEY REFERENCES agent_chats(id), name TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS agent_channel_messages (
+      chat TEXT NOT NULL REFERENCES agent_channels(chat), message TEXT NOT NULL,
+      turn TEXT NOT NULL REFERENCES agent_turns(id), PRIMARY KEY(chat,message)
+    );
     CREATE TABLE IF NOT EXISTS agent_workflow_turns (
       turn TEXT PRIMARY KEY REFERENCES agent_turns(id), run_id TEXT NOT NULL, call_index INTEGER NOT NULL, task_key TEXT
     );
@@ -84,8 +92,25 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     add(initial)
   }
   const completed = `EXISTS (SELECT 1 FROM agent_turns WHERE chat=agent_chats.id AND status='completed') AS completed`
+  const channel = '(SELECT name FROM agent_channels WHERE chat=agent_chats.id) AS channel'
+  function saveChat(chat: Chat) {
+    db.prepare(`INSERT INTO agent_chats (id,project,provider,owner,title,model,effort,mode,updated)
+      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,
+      effort=excluded.effort,mode=excluded.mode,updated=excluded.updated`)
+      .run(chat.id, chat.project, chat.provider, chat.owner, chat.title, chat.model ?? null, chat.effort ?? null,
+        chat.mode, chat.updated)
+  }
   return {
     add, tasks,
+    createChannel(chat: Chat, name: string) {
+      withTransaction(db, () => {
+        saveChat(chat)
+        db.prepare('INSERT INTO agent_channels(chat,name) VALUES (?,?)').run(chat.id, name)
+      })
+    },
+    received(chat: string, message: string) {
+      return !!db.prepare('SELECT 1 FROM agent_channel_messages WHERE chat=? AND message=?').get(chat, message)
+    },
     hide(id: string) {
       db.prepare('UPDATE agent_projects SET hidden=1 WHERE id=?').run(id)
     },
@@ -97,18 +122,18 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         .map(row => ({ ...row, bindings: JSON.parse(String(row.bindings)) }) as Project)
     },
     chats(archived = false, canResume?: (chat: Chat) => boolean) {
-      return db.prepare(`SELECT id,project,provider,title,model,effort,mode,updated,owner,session,${completed} FROM agent_chats
+      return db.prepare(`SELECT id,project,provider,title,model,effort,mode,updated,owner,session,${completed},${channel} FROM agent_chats
         WHERE archived=? AND project IN (SELECT id FROM agent_projects WHERE hidden=0) ORDER BY updated DESC`).all(Number(archived))
         .map(row => {
           const { owner, session, completed, ...summary } = row
-          return { ...summary, id: String(row.id), resumable: !!canResume?.(row as unknown as Chat) }
+          return { ...summary, channel: row.channel || undefined, id: String(row.id), resumable: !!canResume?.(row as unknown as Chat) }
         })
     },
     restore(id: string) {
       return db.prepare('UPDATE agent_chats SET archived=0,updated=? WHERE id=? AND archived=1').run(Date.now(), id).changes
     },
     chat(id: string, includeArchived = false) {
-      return db.prepare(`SELECT *,${completed} FROM agent_chats WHERE id=? AND (archived=0 OR ?)`).get(id, Number(includeArchived)) as unknown as Chat | undefined
+      return db.prepare(`SELECT *,${completed},${channel} FROM agent_chats WHERE id=? AND (archived=0 OR ?)`).get(id, Number(includeArchived)) as unknown as Chat | undefined
     },
     edit(id: string, title: string, archive: boolean) {
       db.prepare('UPDATE agent_chats SET title=?, archived=? WHERE id=?').run(title, Number(archive), id)
@@ -122,17 +147,20 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         GROUP BY c.id ORDER BY MAX(w.rowid) DESC LIMIT 50`)
         .all(query.taskKey, query.project, query.provider, owner, Number(messages)) as unknown as { chat: string; title: string; updated: number }[]
     },
-    start(chat: Chat, turn: Turn, input: { text: string; images: string[] }, origin?: TaskOrigin) {
+    start(chat: Chat, turn: Turn, input: { text: string; images: string[]; to?: string; localOnly?: boolean }, origin?: TaskOrigin, message?: string) {
       withTransaction(db, () => {
-        db.prepare(`INSERT INTO agent_chats (id,project,provider,owner,title,model,effort,mode,updated)
-          VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,
-          effort=excluded.effort,mode=excluded.mode,updated=excluded.updated`)
-          .run(chat.id, chat.project, chat.provider, chat.owner, chat.title, chat.model ?? null, chat.effort ?? null,
-            chat.mode, chat.updated)
+        saveChat(chat)
         db.prepare("INSERT INTO agent_turns(id,chat,input,status,items) VALUES (?,?,?,?,'[]')")
-          .run(turn.id, chat.id, JSON.stringify(input), turn.status)
+          .run(turn.id, chat.id, JSON.stringify(message ? { ...input, source: chat.channel } : input), turn.status)
+        if (message) db.prepare('INSERT INTO agent_channel_messages(chat,message,turn) VALUES (?,?,?)')
+          .run(chat.id, message, turn.id)
         if (origin) tasks.create(turn.id, origin, chat.updated)
       })
+    },
+    attachImages(turn: string, images: string[]) {
+      const result = db.prepare(`UPDATE agent_turns SET input=json_set(input,'$.images',json(?))
+        WHERE id=? AND status='running'`).run(JSON.stringify(images), turn)
+      if (!result.changes) throw new Error('图片所属的轮次已结束')
     },
     session(id: string, session: string) {
       db.prepare('UPDATE agent_chats SET session=? WHERE id=?').run(session, id)
@@ -149,7 +177,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       const rows = db.prepare(`SELECT json_extract(input,'$.text') AS prompt,
           (SELECT group_concat(json_extract(value,'$.text'), char(10) ORDER BY key)
            FROM json_each(t.items) WHERE json_extract(value,'$.type')='message') AS reply
-        FROM agent_turns t WHERE chat=? AND status='completed' ORDER BY rowid DESC LIMIT 32`)
+        FROM agent_turns t WHERE chat=? AND status='completed' AND json_extract(input,'$.to') IS NULL
+        ORDER BY rowid DESC LIMIT 32`)
       const messages: HistoryMessage[] = []
       let remaining = 64000
       for (const row of rows.iterate(id)) {

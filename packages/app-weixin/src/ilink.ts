@@ -1,0 +1,159 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import type { Connection, Scan } from '@flowx/apps'
+import { HttpError } from '@flowx/server'
+import qrcode from 'qrcode-generator'
+import type { ImageItem } from './images.ts'
+
+const origin = 'https://ilinkai.weixin.qq.com'
+const version = '3.0.0'
+const clientVersion = version.split('.').reduce((n, part) => n * 256 + Number(part), 0)
+const baseInfo = { channel_version: version + '/flowx-0.1.0', bot_agent: 'Flowx/0.1.0' }
+
+export type Grant = Extract<Connection, { method: 'token' }>
+interface Result { ret?: number; errcode?: number }
+interface Status extends Result {
+  status: string
+  redirect_host?: string
+  ilink_bot_id?: string
+  ilink_user_id?: string
+  baseurl?: string
+  bot_token?: string
+}
+export interface Message {
+  from_user_id?: string
+  to_user_id?: string
+  group_id?: string
+  message_type?: number
+  message_state?: number
+  message_id?: string
+  client_id?: string
+  seq?: string
+  context_token?: string
+  item_list?: { type: number; text_item?: { text?: string }; image_item?: ImageItem }[]
+}
+interface Updates extends Result {
+  get_updates_buf?: string
+  longpolling_timeout_ms?: number
+  msgs?: Message[]
+}
+
+export class SessionExpired extends Error {}
+
+function required(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('Invalid iLink response')
+  return value
+}
+
+// Only the QR service may choose a regional iLink endpoint. Never follow HTTP redirects with credentials.
+function apiOrigin(value: string) {
+  const url = new URL(value)
+  if (url.protocol !== 'https:' || !url.hostname.endsWith('.weixin.qq.com') || url.port || url.username ||
+      url.password || url.search || url.hash || url.pathname !== '/') throw new Error('Invalid iLink origin')
+  return url.origin
+}
+
+async function request<T extends Result>(base: string, endpoint: string, signal: AbortSignal | undefined,
+  timeout: number, body?: object, token?: string): Promise<T> {
+  const headers: Record<string, string> = {
+    'iLink-App-Id': 'bot', 'iLink-App-ClientVersion': String(clientVersion),
+  }
+  if (body) {
+    headers['Content-Type'] = 'application/json'
+    headers.AuthorizationType = 'ilink_bot_token'
+    headers['X-WECHAT-UIN'] = Buffer.from(String(randomBytes(4).readUInt32BE())).toString('base64')
+  }
+  if (token) headers.Authorization = 'Bearer ' + token
+  const deadline = AbortSignal.timeout(timeout)
+  const response = await fetch(apiOrigin(base) + '/ilink/bot/' + endpoint, {
+    method: body ? 'POST' : 'GET', headers, redirect: 'error',
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    body: body && JSON.stringify(token ? { ...body, base_info: baseInfo } : body),
+  })
+  if (!response.ok) throw new Error('iLink request failed')
+  // Native JSON parsing rounds uint64 identifiers. Use their source digits for deduplication.
+  const data: T = JSON.parse(await response.text(), (key, value, context?: { source?: string }) =>
+    (key === 'message_id' || key === 'seq') && typeof value === 'number' ? context?.source : value)
+  const code = data.ret || data.errcode
+  if (endpoint === 'sendmessage' && code && Number.isSafeInteger(code)) {
+    const hint = code === -14 ? '请在 Apps 中重新检测微信连接。'
+      : '请从微信给 ClawBot 发一条文字，确认收件情况后再试。'
+    throw new HttpError(502, 'WEIXIN_SEND_FAILED', '微信拒绝发送（错误码 ' + code + '）。' + hint)
+  }
+  if (data.ret === -14 || data.errcode === -14) throw new SessionExpired()
+  if (data.ret || data.errcode) throw new Error('iLink operation failed')
+  return data
+}
+
+export async function login(signal: AbortSignal | undefined, bind: (grant: Grant) => void,
+  finish: (grant: Grant) => void): Promise<Scan> {
+  const result = await request<Result & { qrcode: string; qrcode_img_content: string }>(
+    origin, 'get_bot_qrcode?bot_type=3', signal, 15000, { local_token_list: [] })
+  const code = required(result.qrcode)
+  const qr = qrcode(0, 'M')
+  qr.addData(required(result.qrcode_img_content))
+  qr.make()
+  let base = origin
+  let verify = false
+  return {
+    image: qr.createDataURL(5), expires: Date.now() + 5 * 60_000,
+    async poll(signal, pin) {
+      const params = new URLSearchParams({ qrcode: code })
+      if (verify && !pin) return 3
+      if (verify && pin) params.set('verify_code', pin)
+      const data = await request<Status>(base, 'get_qrcode_status?' + params, signal, 35000)
+        .catch(error => {
+          if (error?.name === 'TimeoutError') return { status: 'wait' } as Status
+          throw error
+        })
+      if (data.status.includes('need_verifycode')) {
+        verify = true
+        return 3
+      }
+      if (data.status === 'wait') return 0
+      verify = false
+      if (data.status === 'scaned_but_redirect') {
+        base = apiOrigin('https://' + required(data.redirect_host))
+        return 1
+      }
+      if (data.status === 'scaned') return 1
+      if (data.status === 'binded_redirect') {
+        throw new HttpError(409, 'ALREADY_BOUND', '此 ClawBot 已绑定，请检查已有连接')
+      }
+      if (data.status !== 'confirmed') throw new HttpError(409, 'SCAN_EXPIRED', '微信授权未完成，请刷新二维码')
+      const fields = { user: required(data.ilink_user_id), bot: required(data.ilink_bot_id),
+        base: apiOrigin(data.baseurl || base) }
+      const grant: Grant = {
+        method: 'token', accessToken: required(data.bot_token), fields, label: 'ClawBot', resourceIds: [],
+      }
+      return { grant, bind: () => bind(grant), finish: connected => { if (connected) finish(grant) } }
+    },
+  }
+}
+
+export function client(grant: Grant) {
+  const { fields, accessToken } = grant
+  const post = <T extends Result>(endpoint: string, body: object, signal?: AbortSignal, timeout = 15000) =>
+    request<T>(fields.base, endpoint, signal, timeout, body, accessToken)
+  return {
+    notify: (start: boolean, signal?: AbortSignal) =>
+      post('msg/notify' + (start ? 'start' : 'stop'), {}, signal, 3000).catch(() => {}),
+    async probe() {
+      const data = await post('getconfig', { ilink_user_id: fields.user, context_token: fields.context })
+      if (data.ret !== 0) throw new Error('Invalid iLink config')
+    },
+    updates: (signal: AbortSignal, timeout: number) =>
+      post<Updates>('getupdates', { get_updates_buf: fields.cursor || '' }, signal, timeout),
+    sendBlocked: () => fields.context ? undefined : '请先在微信里给 ClawBot 发文字或图片，开启消息同步。',
+    async send(text: string, signal: AbortSignal) {
+      const chars = Array.from(text)
+      for (let i = 0; i < chars.length; i += 2000) {
+        signal.throwIfAborted()
+        await post('sendmessage', { msg: {
+          from_user_id: '', to_user_id: fields.user, client_id: randomUUID(),
+          message_type: 2, message_state: 2, context_token: fields.context,
+          item_list: [{ type: 1, text_item: { text: chars.slice(i, i + 2000).join('') } }],
+        } }, signal)
+      }
+    },
+  }
+}

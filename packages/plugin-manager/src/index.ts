@@ -69,6 +69,12 @@ export interface InstallResult {
   hotReloaded: boolean
 }
 
+export interface PluginInstaller {
+  installDirectory(
+    dir: string, expected: { name: string; version?: string }, signal: AbortSignal,
+  ): Promise<InstallResult>
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -482,6 +488,24 @@ export class PluginManager {
     }
   }
 
+  async installDirectory(dir: string, expected: { name: string; version?: string }, signal: AbortSignal) {
+    if (this.list().plugins.some(plugin => plugin.name === expected.name)) {
+      throw new HttpError(409, 'PLUGIN_CONFLICT', '已存在同名插件，请先在插件页查看或移除')
+    }
+    return this.withStaging(async (staging, staged) => {
+      try {
+        copyRevision(dir, staged)
+      } catch (error) {
+        throw new HttpError(400, 'INVALID_PLUGIN', errorMessage(error))
+      }
+      const manifest = validateStagedPlugin(staged)
+      if (manifest.name !== expected.name || (expected.version !== undefined && manifest.version !== expected.version)) {
+        throw new HttpError(400, 'PLUGIN_MISMATCH', 'plugin.json 中的名称或版本与市场索引不一致')
+      }
+      return this.finalizeStagedPlugin(staging, staged, signal)
+    })
+  }
+
   async installLocal(body: unknown, signal?: AbortSignal): Promise<InstallResult> {
     const data = objectBody(body)
     if (typeof data.path === 'string' && data.path.trim().length > 0) {
@@ -651,6 +675,10 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   const lifetime = new AbortController()
   ctx.effect(() => () => lifetime.abort())
   const operation = (signal: AbortSignal) => AbortSignal.any([signal, lifetime.signal])
+  ctx.provide('pluginInstaller', {
+    installDirectory: (dir, expected, signal) => manager.exclusive(async () =>
+      hotActivate(await manager.installDirectory(dir, expected, operation(signal)))),
+  } satisfies PluginInstaller)
   ctx.provide('pluginDev', {
     list: () => manager.developmentCatalog(),
     async run(action: Parameters<PluginManager['develop']>[0], name: string, node: string | undefined, input: unknown,

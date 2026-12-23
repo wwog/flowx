@@ -67,6 +67,7 @@ test('Apps discovers only loaded connectors and protects account operations', as
   const apps = await (await h.url('/api/apps')).json()
   assert.equal(apps.length, 1)
   assert.equal(apps[0].id, 'tapd')
+  assert.equal(apps[0].view, 'projects')
   assert.equal(apps[0].oauth, false)
   assert.match(apps[0].token.help.url, /personal_token/)
   assert.deepEqual(apps[0].token.fields, [])
@@ -76,6 +77,24 @@ test('Apps discovers only loaded connectors and protects account operations', as
   assert.equal((await h.url('/api/apps/jira/connect', post)).status, 404)
   assert.equal((await h.url('/api/apps/tapd/connect', post)).status, 409)
   assert.equal((await h.url('/api/apps/tapd/disconnect', { method: 'POST' })).status, 403)
+})
+
+test('Apps requires a category and view even for a local connector without a details endpoint', async t => {
+  const h = await startExampleHost({ enabledPlugins: ['flowx-server', 'flowx-apps'] })
+  t.after(() => h.host.stop())
+  h.host.ctx.plugin({ name: 'category-app', inject: ['apps'], apply(ctx) {
+    const local = { id: 'tool', name: 'Tool', description: '', category: '其他', icon: { path: '', color: '' }, async local() {} }
+    // @ts-expect-error JS plugins must also declare the view at runtime
+    assert.throws(() => ctx.apps.register(local), /category view/)
+    assert.throws(() => ctx.apps.register({ ...local, view: ' ' }), /category view/)
+    assert.throws(() => ctx.apps.register({ ...local, category: ' ', view: 'tool' }), /needs a category/)
+    ctx.apps.register({ ...local, view: 'tool' })
+  } })
+  assert.ok((await h.url('/api/apps/tool/connect', post)).ok)
+  const [app] = await (await h.url('/api/apps')).json()
+  assert.equal(app.status, 'connected')
+  assert.equal(app.view, 'tool')
+  assert.equal((await h.url('/api/apps/tool/details', post)).status, 404)
 })
 
 test('Local checks honor connector ownership, cancellation and disconnect during a probe', async t => {

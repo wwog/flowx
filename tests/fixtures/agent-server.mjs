@@ -77,6 +77,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({ dailyUsageBuckets: [{ startDate: '2026-12-22', tokens: 12345 }, { startDate: '2026-12-20', tokens: 33 }] })
   }
   if (method === 'model/list') reply({ data: option('empty') ? [] : [{ model: 'test', displayName: 'Test', isDefault: true,
+    inputModalities: option('text-only') ? ['text'] : ['text', 'image'],
     serviceTiers: [{ id: 'priority' }], supportedReasoningEfforts: [{ reasoningEffort: 'high' }], defaultReasoningEffort: 'high' }] })
   if (method?.startsWith('thread/')) assert.ok(['thread/start', 'thread/inject_items'].includes(method))
   if (method === 'thread/start') {
@@ -115,7 +116,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     send('item/agentMessage/delta', { itemId: 'a', delta: 'hello' })
     reply({ turn: { id: session.turnId } })
     send('item/agentMessage/delta', { itemId: 'a', delta: ' world' })
-    if (text === 'show-history') {
+    if (text === 'inspect-image') {
+      send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(p.input.slice(1)) } })
+      complete('completed')
+    } else if (text === 'show-history') {
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(history) } })
       complete('completed')
     } else if (text === 'query tools') {

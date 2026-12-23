@@ -47,7 +47,7 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
       { id: 'one', name: 'Alpha', view: 'projects', category: '项目管理', icon, status: expired ? 'expired' : connected ? 'connected' : 'disconnected', label: 'Team', oauth: configured,
         workspaces: [{ name: 'Space', site: 'one', account: 'Alex' }, { name: 'Other', site: 'two', account: 'Alex' }],
         redirectUri: 'http://127.0.0.1:18781/api/apps/one/callback' },
-      { id: 'two', name: 'Beta', category: '其他', icon, status: bound ? 'connected' : 'disconnected', token: {
+      { id: 'two', name: 'Beta', view: 'projects', category: '其他', icon, status: bound ? 'connected' : 'disconnected', token: {
         fields: [{ name: 'url', type: 'url', label: '服务地址', required: true }], hint: '验证账户',
       }, method: bound ? 'token' : undefined, label: 'Beta account' },
     ])
@@ -178,6 +178,7 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
   await flush()
   assert.equal(bound, true)
   assert.equal(find('[data-filter="connected"] .fx-side-count').textContent, '2')
+  assert.equal(find('[data-filter="category:其他"] + .fx-apps-account').textContent, 'Beta - Beta account')
   assert.equal(document.querySelector('dialog input'), null)
   find('.fx-apps-row button').click()
   find('dialog .fx-apps-wide').click()
@@ -192,7 +193,7 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
   find('dialog .fx-btn-danger').click()
   await flush()
   assert.equal(connected, false)
-  assert.equal(document.querySelector('.fx-apps-account'), null)
+  assert.deepEqual([...document.querySelectorAll('.fx-apps-account')].map(el => el.textContent), ['Beta - Beta account'])
   assert.equal(document.querySelector('[data-filter="disconnected"]'), null)
   assert.equal(find('[data-filter="connected"] .fx-side-count').textContent, '1')
   assert.equal(find('[data-filter="all"] .fx-side-count').textContent, '2')
@@ -236,6 +237,37 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
   await flush()
   assert.equal(opened.length, 2)
   assert.equal(document.querySelector('dialog[open]'), null)
+})
+
+test('Apps reports missing category renderers and keeps existing connections manageable', async t => {
+  const { window } = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/' })
+  const { document, Node } = window
+  Object.assign(globalThis, { window, document, Node })
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  const meta = { view: 'missing', category: '其他', icon: { path: '', color: '#777' }, qr: true }
+  t.mock.method(globalThis, 'fetch', async () => Response.json([
+    { ...meta, id: 'one', name: 'Alpha', status: 'disconnected' },
+    { ...meta, id: 'two', name: 'Beta', status: 'connected', label: 'Team', workspaces: [] },
+  ]))
+  const plugins = ['flowx-apps', 'ui-shell'].map(name => ({ name, url: pathToFileURL('plugins/' + name + '/client.js').href }))
+  const kernel = await boot({ plugins })
+  t.after(() => {
+    for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
+    window.close()
+    for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
+  })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  find('[data-nav="apps"]').click()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(find('.fx-apps-row').textContent, /apps.view.missing/)
+  assert.equal(find('[aria-label="＋ 连接 Alpha"]'), null)
+  const account = find('[data-filter="category:其他"] + .fx-apps-account')
+  assert.equal(account.textContent, 'Beta - Team')
+  account.click()
+  assert.match(find('.fx-apps-state').textContent, /apps.view.missing/)
+  find('.fx-apps-state + button').click()
+  assert.match(find('dialog[open]').textContent, /断开连接/)
+  assert.doesNotMatch(find('dialog[open]').textContent, /重新授权/)
 })
 
 test('local ChatGPT-Codex connects directly, shows failures and rechecks without credential forms or popups', async t => {

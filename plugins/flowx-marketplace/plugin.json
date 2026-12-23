@@ -1,0 +1,7 @@
+{
+  "name": "flowx-marketplace",
+  "version": "0.1.0",
+  "description": "管理插件市场仓库，浏览并安装仓库中的插件。",
+  "entry": "./src/index.ts",
+  "client": "./client.js"
+}

@@ -307,6 +307,24 @@ importers:
         specifier: 2.0.4
         version: 2.0.4
 
+  packages/app-weixin:
+    dependencies:
+      '@flowx/agent':
+        specifier: workspace:*
+        version: link:../agent
+      '@flowx/apps':
+        specifier: workspace:*
+        version: link:../apps
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/server':
+        specifier: workspace:*
+        version: link:../server
+      qrcode-generator:
+        specifier: 2.0.4
+        version: 2.0.4
+
   packages/apps:
     dependencies:
       '@flowx/kernel':
@@ -358,6 +376,24 @@ importers:
         version: link:../sqlite
 
   packages/kernel: {}
+
+  packages/marketplace:
+    dependencies:
+      '@flowx/host':
+        specifier: workspace:*
+        version: link:../host
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/plugin-manager':
+        specifier: workspace:*
+        version: link:../plugin-manager
+      '@flowx/server':
+        specifier: workspace:*
+        version: link:../server
+      '@flowx/sqlite':
+        specifier: workspace:*
+        version: link:../sqlite
 
   packages/node-agent:
     dependencies:
@@ -601,6 +637,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/app-tmm
 
+  plugins/flowx-app-weixin:
+    dependencies:
+      '@flowx/app-weixin':
+        specifier: workspace:*
+        version: link:../../packages/app-weixin
+
   plugins/flowx-apps:
     dependencies:
       '@flowx/apps':
@@ -630,6 +672,12 @@ importers:
       '@flowx/sqlite':
         specifier: workspace:*
         version: link:../../packages/sqlite
+
+  plugins/flowx-marketplace:
+    dependencies:
+      '@flowx/marketplace':
+        specifier: workspace:*
+        version: link:../../packages/marketplace
 
   plugins/flowx-node-agent:
     dependencies:

@@ -6,7 +6,7 @@ import { agentStore, directory, type Chat, type Turn } from './store.ts'
 import { commands, expandCommand, runtimeTools } from './context.ts'
 import { managementTools } from './management.ts'
 import { withRuntimeMcp } from './mcp.ts'
-import type { AgentProvider, AgentsService, Answer, Approval, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
+import type { AgentChannel, AgentProvider, AgentsService, Answer, Approval, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
 import { checkBinding, issueKey, type TaskOrigin, type Task } from './tasks.ts'
 import { prepare, review } from './worktree.ts'
 export type * from './provider.ts'
@@ -14,8 +14,10 @@ export type * from './provider.ts'
 export const inject = ['server']
 
 type Request = Omit<Approval, 'session'> & { id: string; sessionHint?: string }
+type ChannelAction = { message: ChannelMessage } | { direct: true }
 interface Active {
   project: string
+  done: Promise<void>
   origin?: TaskOrigin
   launch(): void
   turn: Turn
@@ -33,6 +35,11 @@ function string(value: unknown, max = 256) {
   return value.trim()
 }
 
+function checkImages(images: unknown): asserts images is string[] {
+  if (!Array.isArray(images) || images.length > 6 || images.some(s =>
+    typeof s !== 'string' || !/^data:image\/(png|jpeg|webp|gif);base64,[a-zA-Z0-9+/]+=*$/.test(s))) invalid('图片格式不正确或超过 6 张')
+}
+
 function body(req: FlowxRequest) {
   if (req.headers['x-flowx-agent'] !== '1') throw new HttpError(403, 'AGENT_HEADER', '请从 Agent 页面操作')
   if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) invalid('缺少请求参数')
@@ -45,6 +52,7 @@ export function apply(ctx: Context, raw: unknown) {
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
   const streams = new Set<SseStream>()
   const active = new Map<string, Active>()
+  const channels = new Map<string, AgentChannel>()
   // Providers can start a fresh process per turn. Keep grants local to this live chat.
   const grants = new Map<string, { provider: string; project: string; keys: Set<string> }>()
   const verifying = new Map<string, symbol>()
@@ -69,6 +77,7 @@ export function apply(ctx: Context, raw: unknown) {
     return entry
   }
   function canResume(entry: Chat) {
+    if (entry.channel) return false
     const current = providers.get(entry.provider)
     if (current?.owner !== entry.owner) return false
     if (current.provider.history === 'messages') return !!entry.completed
@@ -116,6 +125,54 @@ export function apply(ctx: Context, raw: unknown) {
   }
   ctx.provide<AgentsService>('agents', {
     sessions,
+    channelProjects: () => store.projects().map(({ id, name, cwd }) => ({ id, name, cwd })),
+    prepareChannel({ name, title, project: id, provider: agent, mode }) {
+      const { owner, provider: current } = provider(agent)
+      if (!current.modes.some(m => m.id === mode && !m.confirmation)) invalid('此 Agent 不支持指定的会话权限')
+      const check = () => {
+        const value = project(id)
+        if (directory(value.cwd) !== value.cwd || provider(agent).provider !== current) invalid('项目或 Agent 已变化，请重新连接')
+      }
+      check()
+      return () => {
+        check()
+        const chat = randomUUID()
+        store.createChannel({ id: chat, title, provider: agent, owner, project: id, mode, updated: Date.now() }, name)
+        return chat
+      }
+    },
+    attachChannel(id, signal, channel) {
+      signal.throwIfAborted()
+      const entry = chat(id)
+      if (!entry.channel || channels.has(id)) invalid('无法关联此对话')
+      project(entry.project)
+      channels.set(id, {
+        sendBlocked: () => channel.sendBlocked?.(),
+        send: (text, turn) => channel.send(text, AbortSignal.any([signal, turn])),
+      })
+      send('refresh')
+      signal.addEventListener('abort', () => {
+        channels.delete(id)
+        active.get(id)?.controller.abort()
+        send('refresh')
+      }, { once: true })
+      return {
+        async receive(message) {
+          // Wait for a local turn (including any pending approvals), then reserve synchronously.
+          while (active.has(id)) {
+            signal.throwIfAborted()
+            await active.get(id)!.done
+          }
+          signal.throwIfAborted()
+          if (!message.id || store.received(id, message.id)) return
+          message.onAccept?.()
+          const { project, provider, model, effort, mode } = chat(id)
+          const text = !message.text && message.loadImages ? '[图片]' : message.text
+          const { done } = start({ chat: id, project, provider, mode, model, effort, text }, undefined, { message })
+          await done
+        },
+      }
+    },
     async call(input, origin, signal) {
       signal.throwIfAborted()
       let id = input.chat
@@ -258,7 +315,9 @@ export function apply(ctx: Context, raw: unknown) {
     projects: store.projects(),
     chats: store.chats(false, canResume).map(row => {
       const job = active.get(String(row.id))
-      return { ...row, running: !!job, queued: job?.turn.status === 'queued', waiting: !!job?.pending.size }
+      const channel = channels.get(row.id)
+      return { ...row, connected: row.channel ? !!channel : undefined, sendBlocked: channel?.sendBlocked?.(),
+        running: !!job, queued: job?.turn.status === 'queued', waiting: !!job?.pending.size }
     }),
   }))
   ctx.server.route('GET', '/api/agent/events', req => {
@@ -284,6 +343,7 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('POST', '/api/agent/projects/:id/hide', req => {
     body(req)
     const value = project(req.params.id)
+    for (const id of channels.keys()) if (chat(id).project === value.id) invalid('请先在 Apps 断开项目中的通讯应用')
     for (const id of active.keys()) if (chat(id).project === value.id) idle(id)
     for (const key of verifying.keys()) if (key.startsWith(value.id + ':')) verifying.delete(key)
     store.hide(value.id)
@@ -338,6 +398,7 @@ export function apply(ctx: Context, raw: unknown) {
     const data = body(req)
     const entry = chat(req.params.id)
     idle(entry.id)
+    if (channels.has(entry.id)) invalid('请先在 Apps 断开此会话')
     store.edit(entry.id, data.archive ? entry.title : string(data.title, 100), data.archive === true)
     if (data.archive === true) grants.delete(entry.id)
     send('refresh')
@@ -369,11 +430,20 @@ export function apply(ctx: Context, raw: unknown) {
     return { ok: true }
   })
 
-  function run(entry: Chat, input: Prompt, agent: AgentProvider, bindings: string, origin?: TaskOrigin) {
+  function run(entry: Chat, input: Prompt, agent: AgentProvider, bindings: string, origin?: TaskOrigin, action?: ChannelAction) {
     const done = Promise.withResolvers<void>()
+    const channel = channels.get(entry.id)
+    const message = action && 'message' in action ? action.message : undefined
+    const direct = action && 'direct' in action
+    const blocked = channel?.sendBlocked?.()
+    if (direct && blocked) throw new HttpError(409, 'CHANNEL_NOT_READY', blocked)
+    const deliver = !blocked && channel?.send
+    const deliveryError = (error: unknown) => error instanceof HttpError ? error.message
+      : '无法确认' + entry.channel + '是否收到消息，请先核对收件情况再重试。'
     const turn: Turn = { id: randomUUID(), chat: entry.id, status: origin ? 'queued' : 'running', items: [] }
     const controller = new AbortController()
-    store.start(entry, turn, { text: input.text, images: input.images }, origin)
+    store.start(entry, turn, { text: input.text, images: input.images, to: direct ? entry.channel : undefined,
+      localOnly: blocked ? true : undefined }, origin, message?.id)
     let timer: NodeJS.Timeout | undefined
     function flush() {
       clearTimeout(timer)
@@ -382,7 +452,7 @@ export function apply(ctx: Context, raw: unknown) {
       send('turn', { turn, requests: requests(job) })
     }
     const job: Active = {
-      turn, controller, pending: new Map(), project: entry.project, origin,
+      turn, controller, pending: new Map(), project: entry.project, origin, done: done.promise,
       launch() {
         if (turn.status === 'queued') {
           turn.status = 'running'
@@ -424,7 +494,7 @@ export function apply(ctx: Context, raw: unknown) {
       ask({ session, ...value }, signal) {
         return new Promise(resolve => {
           const id = randomUUID()
-          const grant = !value.questions && session?.key && session.hint ? session : undefined
+          const grant = !channel && !value.questions && session?.key && session.hint ? session : undefined
           const decline = () => reply({ accept: false, answers: {} })
           function reply(answer: Answer) {
             signal.removeEventListener('abort', decline)
@@ -447,6 +517,7 @@ export function apply(ctx: Context, raw: unknown) {
           signal.addEventListener('abort', decline)
           controller.signal.addEventListener('abort', decline)
           job.pending.set(id, { request: { ...value, id, sessionHint: grant?.hint }, reply })
+          if (message && deliver) void deliver('需要你在 Flowx 的 Agent 会话中确认，请回到电脑处理。', controller.signal).catch(() => {})
           flush()
           send('refresh')
         })
@@ -457,7 +528,7 @@ export function apply(ctx: Context, raw: unknown) {
       if (!agent.supportsMcp) return agent.run(prompt, sink)
       const tools = [
         ...runtimeTools(ctx, () => turn.status === 'running' && !controller.signal.aborted),
-        ...(!origin ? managementTools(ctx, input, sink) : []),
+        ...(!origin && !channel ? managementTools(ctx, input, sink) : []),
       ]
       if (!tools.length) return agent.run(prompt, sink)
       return withRuntimeMcp(tools, controller.signal, mcp => agent.run({ ...prompt, mcp }, sink))
@@ -465,7 +536,55 @@ export function apply(ctx: Context, raw: unknown) {
     async function execute() {
       controller.signal.throwIfAborted()
       if (origin?.issue) checkBinding(project(entry.project), origin.issue)
-      const prompt = { ...input, text: bindings + expandCommand(input.text, dataDir) }
+      let text = channel ? input.text : expandCommand(input.text, dataDir)
+      if (message?.loadImages) {
+        try {
+          const images = await message.loadImages(controller.signal)
+          controller.signal.throwIfAborted()
+          checkImages(images)
+          if (!images.length) throw new Error('Missing image')
+          store.attachImages(turn.id, images)
+          input.images = images
+          if (!message.text) text = '请结合当前对话，简要说明图片内容。'
+          send('refresh', { started: entry.id })
+        } catch (error) {
+          controller.signal.throwIfAborted()
+          const hint = error instanceof HttpError ? error.message : '无法读取图片，请重新发送。'
+          if (deliver) await deliver(hint, controller.signal).catch(() => {})
+          throw new Error(hint)
+        }
+      }
+      const prompt = { ...input, text: bindings + text }
+      if (deliver) {
+        if (direct) {
+          try {
+            await deliver(input.text, controller.signal)
+          } catch (error) {
+            throw new Error(deliveryError(error))
+          }
+          return
+        }
+        try {
+          await invoke(prompt)
+        } catch (error) {
+          if (message && !controller.signal.aborted) {
+            const hint = input.images.length ? 'Agent 未能处理图片，请在 Flowx 检查所选模型是否支持图片。'
+              : 'Agent 未能完成回复，请在 Flowx 检查连接和会话。'
+            await deliver(hint, controller.signal).catch(() => {})
+          }
+          throw error
+        }
+        controller.signal.throwIfAborted()
+        const answer = turn.items.findLast(i => i.type === 'message' && i.phase === 'final_answer')
+          ?? turn.items.findLast(i => i.type === 'message' && !i.phase)
+        try {
+          await deliver(answer?.text?.trim() || 'Agent 本轮没有文字回复。', controller.signal)
+        } catch (error) {
+          // Keep the completed Agent context. An uncertain external send must not repeat the turn.
+          turn.error = deliveryError(error)
+        }
+        return
+      }
       if (!origin?.worktree) return invoke(prompt)
       const original = origin.undoOf ? taskById(origin.undoOf).workspace : undefined
       const ws = await prepare(input.cwd, original)
@@ -484,9 +603,11 @@ export function apply(ctx: Context, raw: unknown) {
     return { turn, controller, done: done.promise }
   }
 
-  function start(data: Record<string, unknown>, origin?: TaskOrigin) {
+  function start(data: Record<string, unknown>, origin?: TaskOrigin, action?: ChannelAction) {
     const existing = data.chat ? chat(string(data.chat)) : undefined
+    if (action && !existing?.channel) invalid('请选择已连接的通讯应用会话')
     if (existing) idle(existing.id)
+    if (existing?.channel && !channels.has(existing.id)) invalid('此会话已断开，请在 Apps 重新连接')
     const value = project(string(data.project))
     const { provider: agent, owner } = provider(string(data.provider))
     if (existing && (existing.project !== value.id || existing.provider !== agent.id || existing.owner !== owner)) {
@@ -506,16 +627,19 @@ export function apply(ctx: Context, raw: unknown) {
     if (origin?.worktree && existing && agent.history !== 'messages') invalid('此提供者不支持在新 worktree 中恢复消息')
     const text = string(data.text, 200000)
     const images = data.images ?? []
-    if (!Array.isArray(images) || images.length > 6 || images.some(s =>
-      typeof s !== 'string' || !/^data:image\/(png|jpeg|webp|gif);base64,[a-zA-Z0-9+/]+=*$/.test(s))) invalid('图片格式不正确或超过 6 张')
-    const mode = data.mode ? string(data.mode) : agent.modes[0].id
+    checkImages(images)
+    const direct = action && 'direct' in action
+    if (direct && images.length) invalid('直发仅支持文本')
+    const mode = data.mode ? string(data.mode) : existing?.channel ? existing.mode : agent.modes[0].id
+    if (existing?.channel && mode !== existing.mode) invalid('通讯应用的专属会话不允许更改权限')
     const permission = agent.modes.find(m => m.id === mode)
     if (!permission) invalid('无效的权限模式')
     if (origin && permission.confirmation) invalid('此权限模式需要在 Agent 页面手动确认')
     const entry: Chat = {
-      id: existing?.id ?? randomUUID(), project: value.id, provider: agent.id, owner,
+      id: existing?.id ?? randomUUID(), project: value.id, provider: agent.id, owner, channel: existing?.channel,
       title: existing?.title ?? text.split('\n')[0].slice(0, 64), updated: Date.now(), mode,
-      model: data.model ? string(data.model) : undefined, effort: data.effort ? string(data.effort) : undefined,
+      model: direct ? existing?.model : data.model ? string(data.model) : undefined,
+      effort: direct ? existing?.effort : data.effort ? string(data.effort) : undefined,
     }
     if (directory(value.cwd) !== value.cwd) invalid('项目路径已变更，请重新添加目录')
     if (existing?.mode !== mode) grants.delete(entry.id)
@@ -523,15 +647,16 @@ export function apply(ctx: Context, raw: unknown) {
     const context = bindings.length ? '项目绑定 ' + JSON.stringify(bindings) + '\n\n' : ''
     return run(entry, {
       ...(agent.history === 'messages'
-        ? { history: existing ? store.messages(existing.id) : [] }
+        ? { history: existing && !direct ? store.messages(existing.id) : [] }
         : { session: existing?.session ?? undefined }),
       cwd: value.cwd, text, images,
       mode, model: entry.model, effort: entry.effort,
-    }, agent, context, origin)
+    }, agent, context, origin, action)
   }
 
   ctx.server.route('POST', '/api/agent/turns', req => {
-    const { turn } = start(body(req))
+    const data = body(req)
+    const { turn } = start(data, undefined, data.direct === true ? { direct: true } : undefined)
     return { chat: turn.chat, turn: turn.id }
   })
 }

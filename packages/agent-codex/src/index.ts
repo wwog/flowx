@@ -199,6 +199,12 @@ export function apply(ctx: Context, raw: unknown) {
         confirmation: 'Codex 可以在这台计算机上读写工作区以外的文件、运行命令和访问网络，无需逐次批准。此设置会在当前对话中保留，直到你切换权限。' },
     ],
     models: () => withCodex(async (_, list) => list),
-    run: (input, sink) => withCodex(rpc => run(rpc, input, sink), sink.signal),
+    run: (input, sink) => withCodex((rpc, available) => {
+      if (input.images.length) {
+        const model = input.model ? available.find(m => m.id === input.model) : available.find(m => m.default)
+        if (model && !model.images) throw new Error('当前模型不支持图片，请切换到支持图片的模型。')
+      }
+      return run(rpc, input, sink)
+    }, sink.signal),
   })
 }

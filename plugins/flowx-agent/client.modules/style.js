@@ -18,7 +18,7 @@ export const css = `
 :is(.fx-agent,.ag-side) svg { flex:none }
 .ag-side { color:var(--ag-label) }
 .ag-tools,.ag-section,.ag-row,.ag-head,.ag-line,.ag-context,.ag-bottom,.ag-working,.ag-images { display:flex; align-items:center }
-.ag-tools { padding:4px 0 14px }
+.ag-tools { padding-top:4px }
 .ag-tools button:first-child { margin-right:auto; font-weight:500; gap:8px }
 .ag-section { padding:8px; height:37px; justify-content:space-between; color:var(--ag-muted) }
 .ag-section button { margin-right:-7px }
@@ -35,7 +35,6 @@ export const css = `
 @media(hover:none){ .ag-row .ag-hover { display:flex } }
 .ag-nested .ag-chat .ag-label { padding-left:24px }
 .ag-nested .ag-more { color:var(--ag-muted); padding-left:32px }
-.ag-queue-link { margin-bottom:10px }
 .ag-origin { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:4px; text-align:right; color:var(--ag-muted); overflow-wrap:anywhere; margin-bottom:5px }
 .ag-origin button,.ag-origin small,.ag-origin span { font-size:12px; overflow-wrap:anywhere }
 .ag-origin button { color:var(--fx-blue); padding:2px 5px }
@@ -117,6 +116,7 @@ export const css = `
 .ag-commands small,.ag-hint { font-size:12px; color:var(--fx-muted) }
 .ag-hint { display:flex; align-items:center; padding:0 5px 7px; gap:4px }
 .ag-hint button { padding:1px }
+.ag-channel button { margin-left:auto; color:var(--fx-blue); flex:none; padding:3px 6px }
 .ag-images { gap:5px; overflow:auto }
 .ag-images img { height:54px; width:54px; object-fit:cover; border-radius:9px }
 .ag-thread { min-height:0; flex:1; position:relative; --ag-subtle:color-mix(in srgb,var(--ag-ink) 44%,var(--fx-bg)) }

@@ -1,4 +1,4 @@
-import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, memo, useLayoutEffect, useRef, useState } from 'react'
 import { button, Copy, icon } from './ui.js'
 import { Origin } from './tasks.js'
 import { Activity, ActivityGroup } from './activity.js'
@@ -44,7 +44,7 @@ function groupActivities(items, current, pending, running, render) {
   return rows
 }
 
-function Message({ turn, pending, task, shell }) {
+function Message({ turn, pending, task, shell, connected, restoreText }) {
   const [expanded, toggle] = useState(false)
   const running = turn.status === 'running'
   const last = turn.items.at(-1)
@@ -53,7 +53,7 @@ function Message({ turn, pending, task, shell }) {
   const grouped = final && count > 0
   const current = running && turn.items.findLast(item => item.type === 'activity' &&
     (pending ? item.id === pending.itemId : item.status === 'inProgress'))
-  const status = pending ? (pending.questions ? '等待你的回答' : '等待批准')
+  const status = turn.input.to ? '正在发送' : pending ? (pending.questions ? '等待你的回答' : '等待批准')
     : last?.phase === 'final_answer' ? '正在回复' : '正在思考'
   function render(item) {
     if (item.type === 'activity') return h(Activity, { key: item.id, item, running, waiting: running && pending?.itemId === item.id })
@@ -64,6 +64,9 @@ function Message({ turn, pending, task, shell }) {
   }
   return h('article', null,
     task && h(Origin, { shell, task }),
+    turn.input.source && h('small', { className: 'ag-origin' }, '来自' + turn.input.source),
+    turn.input.localOnly && h('small', { className: 'ag-origin' }, '本轮回复仅在 Flowx 显示'),
+    turn.input.to && h('small', { className: 'ag-origin' }, '直发' + turn.input.to),
     turn.status === 'queued' && h('small', { className: 'ag-origin' }, '正在排队，等待项目空闲'),
     h('div', { className: 'ag-user' }, turn.input.images.map((src, i) => h('img', { src, key: i, alt: '附件' })), turn.input.text),
     grouped && button('查看工作过程', () => toggle(!expanded), ['已执行 ' + count + ' 项操作', icon(expanded ? 'down' : 'right', 13)],
@@ -74,10 +77,13 @@ function Message({ turn, pending, task, shell }) {
     running && !current && h('div', { className: 'ag-working', role: 'status' },
       h('span', { className: pending ? undefined : 'ag-shimmer' }, status)),
     turn.status === 'interrupted' && h('small', null, '已停止'),
-    turn.error && h('div', { className: 'ag-error' }, turn.error))
+    turn.error && h('div', { className: 'ag-error' }, turn.error,
+      turn.input.to && connected && button('填回输入框', () => restoreText(turn.input.text), undefined, {
+        disabled: !restoreText, title: restoreText ? '填回输入框' : '请先清空草稿和附件',
+      })))
 }
 
-export function Messages({ turns, pending, shell, tasks, target }) {
+export const Messages = memo(function Messages({ turns, pending, shell, tasks, target, connected, restoreText }) {
   const list = useRef(null)
   const initial = useRef(target)
   const [following, follow] = useState(true)
@@ -92,12 +98,14 @@ export function Messages({ turns, pending, shell, tasks, target }) {
         return
       }
     }
-    if (following) list.current.scrollTop = list.current.scrollHeight
+    const el = list.current
+    if (following && el.scrollHeight - el.clientHeight - el.scrollTop > 1) el.scrollTop = el.scrollHeight
   }, [turns, following, pending])
   return h('div', { className: 'ag-thread' },
     h('div', { className: 'ag-messages', ref: list, onScroll: e => {
       const el = e.currentTarget
       follow(el.scrollHeight - el.scrollTop - el.clientHeight < 40)
-    } }, h('div', null, turns.map(t => h(Message, { key: t.id, turn: t, pending, shell, task: tasks?.find(task => task.turn === t.id) || t.task })))),
+    } }, h('div', null, turns.map(t => h(Message, { key: t.id, turn: t, pending, shell, connected, restoreText,
+      task: tasks?.find(task => task.turn === t.id) || t.task })))),
     !following && button('回到最新消息', () => follow(true), icon(running ? 'more' : 'bottom', 19), { className: 'ag-latest' }))
-}
+})
