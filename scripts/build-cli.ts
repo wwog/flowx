@@ -4,6 +4,7 @@ import {
 } from 'node:fs'
 import { dirname, join, parse, resolve } from 'node:path'
 import { build } from 'esbuild'
+import { buildTapd } from './build-tapd.ts'
 import { buildTmm, nativeDir, nativeFile } from './build-tmm.ts'
 
 const root = resolve(import.meta.dirname, '..')
@@ -79,6 +80,7 @@ export async function assembleCli(dest: string) {
     entryPoints: entries, outdir: dest, bundle: true, format: 'esm',
     platform: 'node', target: 'node26', external: ['@flowx/*'],
   })
+  buildTapd(dest)
   copy(process.execPath, 'bin/node')
   copy(resolve(process.execPath, '../../LICENSE'), 'bin/LICENSE')
   copy('flowx.config.json')

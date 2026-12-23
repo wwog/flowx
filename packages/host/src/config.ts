@@ -16,6 +16,7 @@ export interface HostConfigFile {
 }
 
 export interface ResolvedHostConfig {
+  managed?: boolean
   configPath: string
   configDir: string
   appDataDir?: string

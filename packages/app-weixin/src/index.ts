@@ -198,7 +198,7 @@ export function apply(ctx: Context, config: unknown) {
     qr: {
       hint: '用本人微信扫码后，请先在微信里给 ClawBot 发文字或图片。Codex 只读访问所选项目，审批请在 Flowx 处理。',
       projects: () => ctx.agents.channelProjects(),
-      agentChat: grant => grant.method === 'token' && active
+      agentChat: grant => active
         ? { project: grant.fields.project, chat: grant.fields.chat } : undefined,
       async profile(grant) {
         return { label: warning || grant.label, unverified: !!warning }
@@ -215,7 +215,6 @@ export function apply(ctx: Context, config: unknown) {
         }, connect)
       },
       async probe(grant) {
-        if (grant.method !== 'token') throw new Error('Invalid Weixin grant')
         const attempt = latestProbe = Symbol()
         try {
           await client(grant).probe()

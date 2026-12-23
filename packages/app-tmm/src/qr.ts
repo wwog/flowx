@@ -56,7 +56,7 @@ export async function scan(dev: boolean, login: (fields: Login, code: string) =>
       signal.throwIfAborted()
       const finish = await login(fields, required(auth.authcode))
       const grant = {
-        method: 'token' as const, fields, accessToken: required(data.token),
+        method: 'qr' as const, sessionId: randomUUID(), fields: { ...fields, token: required(data.token) },
         label: environment(fields.env), resourceIds: [account],
       }
       return { grant, finish }

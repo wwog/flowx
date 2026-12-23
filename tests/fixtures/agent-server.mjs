@@ -13,7 +13,7 @@ const complete = status => send('turn/completed', { turn: { status, id: session.
 let initialized = false
 let history = []
 let config
-async function queryTools(mcp) {
+async function runtimeClient(mcp) {
   assert.match(mcp.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
   const { hostname } = new URL(mcp.url)
   for (const key of ['NO_PROXY', 'no_proxy']) {
@@ -33,9 +33,13 @@ async function queryTools(mcp) {
   assert.equal(init.result.protocolVersion, '2025-06-18')
   await call('notifications/initialized', {}, 0)
   const { result: { tools } } = await call('tools/list')
+  const invoke = async (name, args = {}) => (await call('tools/call', { name, arguments: args })).result
+  return { tools, invoke, call }
+}
+async function queryTools(mcp) {
+  const { tools, invoke, call } = await runtimeClient(mcp)
   assert.deepEqual(tools.map(t => t.name), ['flowx_workflows', 'flowx_run_history'])
   assert.ok(tools.every(t => t.annotations.readOnlyHint && !t.execute && !t.inputSchema.additionalProperties))
-  const invoke = async (name, args = {}) => (await call('tools/call', { name, arguments: args })).result
   const data = await invoke('flowx_workflows')
   assert.deepEqual(JSON.parse(data.content[0].text), { total: 8, workflows: [] })
   const recent = await invoke('flowx_run_history', { definitionId: 'f1', limit: 4 })
@@ -45,6 +49,35 @@ async function queryTools(mcp) {
   assert.equal((await invoke('flowx_run_history', { limit: 5000 })).isError, true)
   assert.equal((await call('tools/call', { name: 'other' })).error.code, -32602)
   assert.equal((await call('other')).error.code, -32601)
+}
+async function manageWorkflow(mcp) {
+  const { tools, invoke } = await runtimeClient(mcp)
+  assert.deepEqual(Object.keys(config.config), ['mcp_servers.flowx_runtime'])
+  assert.equal(config.approvalPolicy, 'on-request')
+  assert.equal(config.sandbox, 'workspace-write')
+  assert.equal(mcp.default_tools_approval_mode, undefined)
+  assert.deepEqual(mcp.tools, Object.fromEntries(tools.map(t => [t.name, { approval_mode: 'approve' }])))
+  assert.ok(mcp.tool_timeout_sec > 60)
+  assert.equal(tools.find(t => t.name === 'flowx_workflow').annotations.readOnlyHint, false)
+  assert.equal((await invoke('flowx_workflows')).isError, false)
+  async function workflow(id, args) {
+    const item = { type: 'mcpToolCall', server: 'flowx_runtime', tool: 'flowx_workflow', id, arguments: args }
+    send('item/started', { item: { ...item, status: 'inProgress' } })
+    const result = await invoke(item.tool, args)
+    send('item/completed', { item: { ...item, status: result.isError ? 'failed' : 'completed', result } })
+    return result
+  }
+  const node = await workflow('lookup', { action: 'nodes', node: 'agent.call' })
+  assert.ok(JSON.parse(node.content[0].text).inputSchema.properties.effort)
+  const created = await workflow('save', { action: 'create', id: 'approval-demo',
+    graph: { nodes: [{ id: 'ask', type: 'human.confirm', config: { question: 'proceed?' } }], edges: [] } })
+  if (!created.isError) assert.equal(JSON.parse(created.content[0].text).id, 'approval-demo')
+}
+const mcpApproval = {
+  serverName: 'flowx_runtime', mode: 'form', requestedSchema: { type: 'object', properties: {} },
+  message: 'Allow the flowx_runtime MCP server to run tool "flowx_workflow"?',
+  _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'],
+    tool_name: 'flowx_workflow', tool_params: { action: 'nodes', node: 'agent.call' } },
 }
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params: p, result } = JSON.parse(line)
@@ -130,6 +163,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       await queryTools(config.config['mcp_servers.flowx_runtime'])
       send('item/completed', { item: { id: 'query', type: 'mcpToolCall', server: 'flowx_runtime', tool: 'flowx_workflows' } })
       complete('completed')
+    } else if (text === 'manage workflow') {
+      await manageWorkflow(config.config['mcp_servers.flowx_runtime'])
+      complete('completed')
+    } else if (text === 'mcp approval') {
+      send('mcpServer/elicitation/request', mcpApproval, 0)
     } else if (text === 'full' || text === 'restricted again') {
       const full = text === 'full'
       assert.equal(config.sandbox, full ? 'danger-full-access' : 'workspace-write')
@@ -163,6 +201,25 @@ for await (const line of createInterface({ input: process.stdin })) {
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: (history.length ? 'continued ' : 'new ') + text } })
       complete('completed')
     }
+  }
+  if (id === 0) {
+    assert.deepEqual(result, { action: 'accept', content: {}, _meta: null })
+    send('serverRequest/resolved', { requestId: id })
+    send('mcpServer/elicitation/request', { ...mcpApproval, turnId: null, serverName: 'other' }, 'external')
+  }
+  if (id === 'external') {
+    assert.deepEqual(result, { action: 'decline', content: null, _meta: null })
+    send('mcpServer/elicitation/request', { ...mcpApproval, mode: 'url', url: 'https://example.org' }, 'url')
+  }
+  if (id === 'url') {
+    assert.deepEqual(result, { action: 'cancel', content: null, _meta: null })
+    send('mcpServer/elicitation/request', { ...mcpApproval, requestedSchema: {
+      type: 'object', properties: { secret: { type: 'string' } },
+    } }, 'form')
+  }
+  if (id === 'form') {
+    assert.deepEqual(result, { action: 'cancel', content: null, _meta: null })
+    complete('completed')
   }
   if (id === 111) {
     assert.deepEqual(result, { decision: 'accept' })

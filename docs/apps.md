@@ -12,14 +12,18 @@
 
 点击 **刷新** 重新读取。订阅和用量属于整个账号。未返回的数值显示「未提供」。使用 API Key 等其他登录方式时只显示适用的信息。查看详情不会发起聊天。
 
-**TAPD** 默认使用个人令牌。点 **连接 → 获取 TAPD 个人令牌**，将令牌粘贴到访问令牌栏，点 **验证并绑定**。无需填写项目 ID，打开账户后点 **同步项目** 获取[参与的项目](https://open.tapd.cn/document/api-doc/API文档/api_reference/workspace/user_participant_projects.html)。验证成功后本机加密保存，可在 **管理** 中重新检测或替换令牌。
+**TAPD** 在 **Apps → 项目管理 → TAPD** 点 **连接**。绑定后打开账户，点 **同步项目** 获取参与的项目，再进入项目同步事项。
+
+- **macOS 桌面版** 默认显示企业微信二维码。扫码并在手机上确认即可同步项目、查询缺陷、评论、指派和流转。无需填写访问令牌或配置 OAuth。二维码过期可以刷新，登录失效时点 **管理 → 重新绑定**。
+- **个人令牌** 支持需求、任务和缺陷。独立 CLI 直接显示令牌表单，扫码窗口中也可点 **改用个人令牌**。点 **获取 TAPD 个人令牌**，粘贴到访问令牌栏后点 **验证并绑定**。
+- 同一数据目录只保留一个绑定。桌面版和 CLI 共用主机时，以先启动的主机为准。独立 CLI 保留已有扫码绑定并提示暂不可用。要继续使用扫码，退出独立 CLI 后启动桌面版。若改绑令牌，验证成功后会替换扫码绑定并清空旧目录，需要重新同步项目。
 
 **Jira** 在 **Apps → 项目管理 → Jira** 点 **连接**。
 
 - 公开发行版默认显示令牌表单。填写可信的 HTTPS 站点地址，如 `https://team.atlassian.net`。Jira Cloud 用户填写账号邮箱和 [API Token](https://id.atlassian.com/manage-profile/security/api-tokens)。自建 Jira 使用个人访问令牌时，账号留空。点 **验证并绑定**，验证通过后连接会加密保存在本机。
 - 主机已配置匹配的 OAuth 应用凭据时，默认直接打开网页授权弹窗。点 **前往授权**，在服务商页面登录并确认。无法打开新标签页时，可选择 **在当前页授权**，完成后会返回 Apps。
 
-连接后，在 **Apps → 项目管理** 下点击 **Jira - 站点名 · 用户名** 或 **TAPD - 账户名**，选择项目即可浏览事项。两端都显示编号、标题、类型、状态、处理人和更新时间。TAPD 的需求、任务和缺陷合并展示，保留项目自定义状态。有单项权限限制时会单独提示。Jira 站点缺少写入权限时需要重新授权。
+连接后，在 **Apps → 项目管理** 下点击 **Jira - 站点名 · 用户名** 或 **TAPD - 账户名**，选择项目即可浏览事项。两端都显示编号、标题、类型、状态、处理人和更新时间。TAPD 使用个人令牌时将需求、任务和缺陷合并展示，保留项目自定义状态。有单项权限限制时会单独提示。Jira 站点缺少写入权限时需要重新授权。
 
 - 列表只读本机 SQLite。首次使用时点击 **同步项目**，进入项目后点击 **增量同步**。首次同步会拉取全部事项，后续按修改时间更新。需要清理已删除、移出项目的记录时，点击 **完整同步**。Apps 不会定时或在打开页面时自动核对。
 - 每页 30 条，支持类型筛选和跨页搜索。连接仍有效时，网络异常也可浏览已有摘要。打开详情会在线读取最新内容并更新摘要。Jira 支持输入完整事项键直达详情。
@@ -86,7 +90,7 @@ Apps 管理连接和授权。项目浏览由 `ui-projects` 提供，Jira 和 TAP
 
 ## TAPD 工作流节点
 
-启用 `flowx-apps`、`flowx-app-tapd` 和 `flowx-node-tapd`。以下节点在线访问 TAPD。选择项目和事项类别后可直接选择事项，也可以从前序列表传入 `kind`（需求 `story`、任务 `task`、缺陷 `bug`）和 `id`（传给 `issue`）。写入需要有相应权限的个人令牌，网页授权仅支持读取。
+启用 `flowx-apps`、`flowx-app-tapd` 和 `flowx-node-tapd`。以下节点在线访问 TAPD。选择项目和事项类别后可直接选择事项，也可以从前序列表传入 `kind`（需求 `story`、任务 `task`、缺陷 `bug`）和 `id`（传给 `issue`）。扫码绑定只提供缺陷，写入受当前账户的项目权限和工作流限制。个人令牌按已授予权限读写，OAuth 仅支持读取。
 
 | 节点 | 输入与用途 |
 | --- | --- |
@@ -116,15 +120,15 @@ Apps 管理连接和授权。项目浏览由 `ui-projects` 提供，Jira 和 TAP
 
 ## 管理连接
 
-每个数据目录为每个应用保留一份绑定。Jira 按需刷新授权，TAPD 个人令牌失效后点 **管理 → 重新绑定**。授权失败或取消会保留原绑定。**断开连接** 删除本地用户授权并保留插件分发的应用凭据，若要撤销平台授权请前往服务商的账户设置。
+每个数据目录为每个应用保留一份绑定。Jira 按需刷新授权，TAPD 扫码会话或个人令牌失效后点 **管理 → 重新绑定**。授权失败或取消会保留原绑定。**断开连接** 删除本地用户授权并保留插件分发的应用凭据，若要撤销平台授权请前往服务商的账户设置。
 
-已有绑定仍可使用，验证成功后才会替换。`plugins.flowx-app-jira.allowToken` 默认为未设置，此时仅在未指定 `baseUrl` 且缺少匹配的 OAuth 应用凭据时提供令牌表单。设为 `true` 可始终提供令牌绑定和重新检测，设为 `false` 则仅允许网页授权。TAPD 设置 `"allowToken": true` 后额外显示 API 用户名输入框，设为 `false` 时仅提供 OAuth。
+已有绑定仍可使用，验证成功后才会替换。`plugins.flowx-app-jira.allowToken` 默认为未设置，此时仅在未指定 `baseUrl` 且缺少匹配的 OAuth 应用凭据时提供令牌表单。设为 `true` 可始终提供令牌绑定和重新检测，设为 `false` 则仅允许网页授权。TAPD 设置 `"allowToken": true` 后额外显示 API 用户名输入框，设为 `false` 时关闭令牌表单并启用 OAuth 配置，桌面扫码仍可用。
 
 请妥善保管 SQLite 数据库和 `<dataDir>/apps.key`，恢复备份需要两者。只允许可信用户使用 host，工作流中的 Bash 和 JavaScript 可访问宿主环境变量和文件。连接插件负责授权和服务商 API，独立的节点插件负责注册工作流节点。
 
 ## 私有发行包中的 OAuth 应用
 
-TAPD 个人令牌连接可跳过此节。有用户态 OAuth 接入权限时，设置 `plugins.flowx-app-tapd.allowOAuth` 为 `true` 可额外启用网页授权。
+TAPD 扫码和个人令牌连接可跳过此节。有用户态 OAuth 接入权限时，设置 `plugins.flowx-app-tapd.allowOAuth` 为 `true` 可额外启用网页授权。
 
 `flowx-apps` 负责分发应用凭据。发布方在平台登记应用、完整回调地址和下表权限，将签发的凭据交给私有发布流水线。以下步骤只在发布时执行。
 
@@ -163,7 +167,7 @@ TAPD 个人令牌连接可跳过此节。有用户态 OAuth 接入权限时，�
 
 新增连接插件需要同时注册连接器和分类视图。
 
-1. host 插件注入 `apps`，在 `apply` 中调用 `ctx.apps.register(connector)`。按 [Connector 接口](../packages/apps/src/index.ts) 提供唯一 ID、展示信息、非空分类 `category`、视图名 `view` 和连接方式。视图名以小写字母开头，可含小写字母、数字、下划线和连字符。本机工具声明 `local` 检测函数，远端应用可声明 `token`、`oauth` 或独立的 `qr` 扫码方式。
+1. host 插件注入 `apps`，在 `apply` 中调用 `ctx.apps.register(connector)`。按 [Connector 接口](../packages/apps/src/index.ts) 提供唯一 ID、展示信息、非空分类 `category`、视图名 `view` 和连接方式。视图名以小写字母开头，可含小写字母、数字、下划线和连字符。本机工具声明 `local` 检测函数，远端应用可同时声明 `qr`、`token` 和 `oauth`。有扫码入口时优先显示二维码，其他方式可在弹窗中切换。
 2. 在 `plugin.json` 声明客户端入口，或启用提供共享视图的插件。客户端用 `ctx.provide('apps.view.<view>', render)` 注册渲染函数，返回 `{ node, dispose }`。例如[微信视图](../plugins/flowx-app-weixin/client.js)用 `app` 读取项目，用 `openChat` 和 `manage` 打开会话或管理连接。缺少渲染函数时，Apps 提示缺失的服务并暂停提供绑定入口，已保存的连接仍可管理和断开。
 3. 已连接的本机应用以应用名显示。远端应用可用 `workspaces(grant)` 返回站点列表，Apps 为每个站点创建一个入口并把对应的 `space` 交给渲染函数。没有站点时，Apps 使用连接的展示名称创建一个账号入口。
 
@@ -183,7 +187,7 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 
 | 展示字段 | Jira | TAPD |
 | --- | --- | --- |
-| 站点和项目 | 授权站点、项目键和名称 | 个人令牌用当前昵称查询[参与项目](https://open.tapd.cn/document/api-doc/API文档/api_reference/workspace/user_participant_projects.html)，OAuth 限授权工作区 |
+| 站点和项目 | 授权站点、项目键和名称 | 扫码读取当前用户的项目列表，个人令牌用当前昵称查询[参与项目](https://open.tapd.cn/document/api-doc/API文档/api_reference/workspace/user_participant_projects.html)，OAuth 限授权工作区 |
 | 编号和类型 | 事项键、issuetype.name | [需求](https://open.tapd.cn/document/api-doc/API文档/api_reference/story/get_stories.html)、[任务](https://open.tapd.cn/document/api-doc/API文档/api_reference/task/get_tasks.html)、[缺陷](https://open.tapd.cn/document/api-doc/API文档/api_reference/bug/get_bugs.html) 分别用 story、task、bug 和原始 ID 区分 |
 | 标题和处理人 | summary、assignee.displayName | 需求和任务用 name、owner，缺陷用 title、current_owner |
 | 状态 | status.name | 需求和缺陷按[工作流映射](https://open.tapd.cn/document/api-doc/API文档/api_reference/workflow/get_workflow_status_map.html)解析，任务按内置状态解析，未知值保留原文 |
@@ -196,6 +200,12 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 - 项目清单每次重新枚举，仅写入差异并清理移除项目的事项。用户手动或通过工作流首次同步项目事项时遍历全部记录，每页请求 100 条，逐页提交。[Jira Cloud](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/) 使用固定项目的 JQL 和 nextPageToken，Data Center 使用 startAt。TAPD 使用项目编号和页号。
 - 后续从最新一页开始，读到比上次成功同步的最新修改时间早 5 分钟的记录后停止。重叠窗口用于处理同一时间戳和[搜索索引延迟](https://developer.atlassian.com/cloud/jira/platform/search-and-reconcile/)。没有可用时间戳时重新全量读取。首次同步后，只有显式请求完整同步且完整遍历成功才清理未再出现的事项。同步仅由用户或工作流发起。
 - 网络失败保留已有数据和原同步进度。上游明确拒绝读取时清除对应范围的缓存，TAPD 单一类型受限不影响其他类型。列表只反映最近一次同步的状态。
+
+### TAPD 扫码连接
+
+仅 macOS 托管主机提供扫码。源码开发需安装提供 Swift 的命令行工具，发行包带有编译好的辅助程序。每次扫码启动独立进程，通过标准输入和输出与主机通信。它在临时 WebKit 会话中加载 TAPD 登录页，返回企业微信二维码图片。主窗口不加载外部网页。扫码成功后使用 TAPD 网页接口读取账户和项目，核对后写入 Apps 加密存储。页面结构或网页接口变化可能使扫码不可用，此时可以改用个人令牌。
+
+扫码连接只同步缺陷，沿用相同的项目目录、工作流节点和 Agent 关联。状态、可用流转、流转表单和处理人来自网页接口，缺少必填值时需前往 TAPD 操作。取消、过期、断开和卸载会释放对应的后台进程。重绑时新旧会话隔离，失败不影响原绑定。
 
 ### 消息会话与等待
 
@@ -213,7 +223,7 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 
 已连接的本机应用也可以从列表点击「详情」。列表只提供入口元数据。需要额外读取本机信息时，连接器可声明 `localDetails()`。打开或刷新详情时，`POST /api/apps/:id/details` 校验来源和 `X-Flowx-Apps`，仅为已连接的应用调用该方法。断开、重新连接、验证失败或卸载后丢弃在途结果。响应禁止缓存，详情不进入 Apps 连接表或工作流 journal。
 
-**OAuth 网页授权** 在 Jira 主机配置了匹配凭据时优先使用。TAPD 默认使用个人令牌，`allowOAuth: true` 可额外开启 OAuth，`allowToken: false` 可切换为仅 OAuth。连接插件声明 `oauth.callbackPort`（TAPD 为 18781，Jira 为 18782）、`authorize`、`exchange` 和可选的 `refresh`。连接插件配置可以覆盖端口。
+**OAuth 网页授权** 在 Jira 主机配置了匹配凭据时优先使用。TAPD 设置 `allowOAuth: true` 可额外开启 OAuth，`allowToken: false` 会关闭令牌表单并启用 OAuth 配置。连接插件声明 `oauth.callbackPort`（TAPD 为 18781，Jira 为 18782）、`authorize`、`exchange` 和可选的 `refresh`。连接插件配置可以覆盖端口。
 
 - 发布方通过 [bundle:apps](../scripts/bundle-apps.ts) 将 OAuth 应用凭据放入私有 `flowx-apps` 插件目录。host 入口相对自身读取 `oauth-clients.json`。设置 `useBundledClients: false` 后跳过该文件，测试 host 默认使用此选项。Apps 按注册方插件名、应用 ID 和可选的签发实例精确匹配，匹配失败时兼容连接插件声明的环境变量对。新增应用沿用同一分发结构。用户界面没有应用密钥的读写入口，客户端模块只发布浏览器入口和其专用模块目录。分发文件包含明文密钥，发行包和宿主机均须可信。未分发有效凭据且没有其他连接方式时显示「暂不可用」。
 - `POST /api/apps/:id/connect` 通过访问检查后，Apps 在回环地址启动[临时 HTTP 监听器](../packages/apps/src/callback.ts)，只接受目标端口和路径上的 GET 请求。监听成功后才生成授权地址。端口冲突返回 409，不自动改用其他端口。插件未声明独立端口、端口与主服务相同或显式配置 `publicOrigin` 时，通过主服务接收回调。代理部署使用固定 HTTPS 源，不从请求头推断跳转目标。
@@ -226,4 +236,4 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 
 令牌方式的 `POST /api/apps/:id/probe` 只使用保存的令牌和原目标地址，不接受地址覆盖。失败时保留原绑定，当前 host 在列表中标记 `unverified`，重新检测成功后清除。列表读取不触发令牌检测，连接状态表示最近的验证结果。
 
-**远端凭据持久化** 使用 `app_connections` 表，按插件名和应用 ID 保留一份绑定。凭据和连接参数使用 AES-256-GCM 加密，首次保存时创建权限为 0600 的 `<dataDir>/apps.key`。加密仅保护单独泄露的数据库。列表只返回展示信息，凭据不进 journal。可信 host 插件通过 `await ctx.apps.connection(id)` 读取连接。令牌绑定包含 `method: 'token'`、`accessToken` 与 `fields`。断开此类连接会删除记录并作废在途验证、回调与刷新写入。
+**远端凭据持久化** 使用 `app_connections` 表，按插件名和应用 ID 保留一份绑定。凭据和连接参数使用 AES-256-GCM 加密，首次保存时创建权限为 0600 的 `<dataDir>/apps.key`。加密仅保护单独泄露的数据库。列表只返回展示信息，凭据不进 journal。可信 host 插件通过 `await ctx.apps.connection(id)` 读取连接。扫码绑定包含 `method: 'qr'`、独立的 `sessionId` 和仅主机可读的 `fields`。令牌绑定包含 `method: 'token'`、`accessToken` 与 `fields`。断开此类连接会删除记录并作废在途验证、回调与刷新写入。

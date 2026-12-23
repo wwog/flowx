@@ -69,6 +69,10 @@ flowchart TB
 
 Apps 在注册时匹配 OAuth 应用凭据。连接插件可以通过 `token.onlyWithoutOAuth` 声明仅在缺少匹配凭据时提供令牌连接。应用列表、绑定和重新检测共用同一判断。[Jira](apps.md#管理连接) 在默认配置下采用这一策略，公开发行包无需携带私有密钥即可提供连接入口。指定 OAuth 实例 `baseUrl` 后，只有显式设置 `allowToken: true` 才允许用户填写令牌目标地址。
 
+[TAPD](apps.md#连接账号) 由同一个连接插件按主机启动模式提供绑定方式。macOS 托管主机提供企业微信扫码和备用令牌。独立 CLI 不注册 TAPD 扫码，也不会恢复后台页面。复用同一数据目录的主机时，能力取决于先启动的主机。Apps 根据保存的授权类型选择检测方式，扫码、令牌和 OAuth 互相作废尚未完成的绑定尝试。项目库按当前授权选择数据接口，换绑时在同一事务内清理旧目录。
+
+[扫码会话](../packages/app-tapd/src/session.ts) 按需启动[独立 WebKit 辅助进程](../packages/app-tapd/src/Session.swift)，每次尝试使用独立的内存会话。主窗口只显示二维码和状态。登录跳转后辅助进程卸载登录页，用无业务脚本的同源页面执行网页请求，主机确认当前用户和参与项目后才替换绑定。只有 TAPD 域的会话数据随绑定在主机加密保存。空闲两分钟后关闭进程，下次在线操作时恢复并核对账户。读取 Apps 列表和本地目录不启动该进程。
+
 [TMM 接入](apps.md#tmm-消息与回复)沿用这项分工。`flowx-app-tmm` 在 Node 进程内按需加载其 `native/` 目录中匹配当前平台和架构的 release 版 SDK，维护扫码会话并查询群名和用户资料。它通过 Apps 的账号视图展示昵称，打开详情时再读取本机会话数量和 TMM 数据根目录。`flowx-node-tmm` 分别注册普通消息、22 型 HTML 卡片和收取消息节点。两个发送节点都在收到发送回执后完成。收取节点通过运行时的持久等待关联回执和可选按钮。
 
 [微信 ClawBot](apps.md#微信-clawbot) 由 [flowx-app-weixin](../packages/app-weixin/src/index.ts) 直接连接微信 iLink。扫码确认后，Apps 在同一 SQLite 事务中保存加密授权并通过 `agents.prepareChannel` 返回的函数创建专属会话。`agent_channels` 标记用途，`agents.attachChannel` 挂接该会话的发送函数。启动时连接插件用 `apps.savedScan` 在运行恢复前同步恢复绑定，主机就绪后开始长轮询。更换绑定、断开、卸载或主动检测失败时中止长轮询和在途轮次。检测失败保留授权、游标和工作流等待，只有最新一次检测可改变连接状态，避免接收节点撤下后把消息误交给 Agent。新授权创建新会话，重启沿用原会话。
@@ -148,6 +152,8 @@ RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保
 [归档扫描](../packages/agent/src/tasks.ts)在启动、保存设置及每分钟执行。只归档首轮由工作流发起且没有排队或运行轮次的空闲会话。默认期限为 3 天，恢复会话后重新计时。`agent_settings` 在当前数据目录共享归档期限和并发上限。
 
 [Codex 适配器](../packages/agent-codex/src/rpc.ts)为每个 `codex app-server` 子进程复制主机环境，补充 `127.0.0.1`、`localhost` 和 `::1` 的代理例外，让 [运行时 MCP](agent.md#运行时-mcp-和插件指引) 的临时端口走本机直连。`NO_PROXY` 和 `no_proxy` 分别继承各自的规则，缺少一项时沿用另一项。全局直连时，大写变量仍显式列出回环地址，供 Codex 匹配 IP。小写变量单独保留 `*`，让优先读取它的 `curl` 继续直连。主机环境和代理地址保持不变。
+
+手动对话中，查询节点参数和保存工作流共用 `flowx_workflow`。为避免查询也被当作写操作，[适配器](../packages/agent-codex/src/index.ts)仅对本轮 `flowx_runtime` 列出的工具将审批交给 Flowx。[管理工具](../packages/agent/src/management.ts)按 `action` 校验权限，修改工作流、改变运行状态、测试或发布插件前通过 `sink.ask` 等待一次确认。Codex 另行发出的 MCP 工具确认也交给当前会话逐次处理。其他 MCP 服务的配置和命令审批策略保持不变。
 
 ## 数据放在哪里
 

@@ -10,7 +10,6 @@ import { parseBinding, verifyBinding, type TokenMethod } from './token.ts'
 export { AppRequestError, fetchProfile, invalidBinding, type TokenMethod } from './token.ts'
 
 interface Grant {
-  accessToken: string
   /** Safe to display in the Apps list. */
   label: string
   resourceIds: string[]
@@ -19,6 +18,7 @@ interface Grant {
 }
 
 interface OAuthGrant extends Grant {
+  accessToken: string
   writableResourceIds?: string[]
   refreshToken?: string
   expiresAt: number
@@ -31,7 +31,15 @@ interface OAuthConnection extends OAuthGrant {
   redirectUri: string
 }
 
-export type Connection = OAuthConnection | (Grant & {
+export interface ScanGrant extends Grant {
+  method: 'qr'
+  sessionId: string
+  fields: Record<string, string>
+  accessToken?: never
+}
+
+export type Connection = OAuthConnection | ScanGrant | (Grant & {
+  accessToken: string
   method: 'token'
   fields: Record<string, string>
 })
@@ -40,7 +48,7 @@ export interface Scan {
   image: string
   expires: number
   poll(signal: AbortSignal, pin?: string): Promise<0 | 1 | 3 | {
-    grant: Extract<Connection, { method: 'token' }>
+    grant: ScanGrant
     /** Called inside the binding transaction, after the final ticket check. */
     bind?(): void
     finish(connected: boolean): void
@@ -50,11 +58,13 @@ export interface Scan {
 export interface Connector {
   qr?: {
     hint?: string
+    scanner?: string
+    environment?: boolean
     projects?(): { id: string; name: string; cwd: string }[]
-    agentChat?(grant: Connection): { project: string; chat: string } | undefined
+    agentChat?(grant: ScanGrant): { project: string; chat: string } | undefined
     start(options: { dev: boolean; project?: string; signal: AbortSignal }): Promise<Scan>
-    probe(grant: Connection): Promise<void>
-    profile?(grant: Connection): Promise<Pick<Grant, 'label' | 'accountName'> & { unverified?: boolean }>
+    probe(grant: ScanGrant): Promise<void>
+    profile?(grant: ScanGrant): Promise<Pick<Grant, 'label' | 'accountName'> & { unverified?: boolean }>
   }
   id: string
   name: string
@@ -94,14 +104,14 @@ export interface OAuthMethod {
 }
 
 export interface AppsService {
-  register(connector: Connector): Disposer
+  register(connector: Connector, clearData?: () => void): Disposer
   /** Share a local availability check with an operation using the same process. */
   checkLocal<T>(connector: Connector, check: () => Promise<T>, signal?: AbortSignal): Promise<T>
   /** Host-only. Returns a live grant, refreshing it when supported. */
   connection(id: string): Promise<Connection | undefined>
   isCurrent(id: string, grant: Connection): boolean
   /** Restore a QR session synchronously before workflow recovery. */
-  savedScan(connector: Connector): Extract<Connection, { method: 'token' }> | undefined
+  savedScan(connector: Connector): ScanGrant | undefined
   /** Commit private polling state only for the registered QR connector's current grant. */
   updateScanFields(connector: Connector, grant: Connection, fields: Record<string, string>): void
   checkRequest(req: FlowxRequest): void
@@ -115,6 +125,7 @@ declare module '@flowx/kernel' {
 
 interface Registration {
   connector: Connector
+  clearData?: () => void
   owner: string
   credentials?: OAuthClient
   tokenMethod?: TokenMethod
@@ -122,7 +133,7 @@ interface Registration {
   probeFailed?: boolean
   localEpoch?: symbol
   verifying?: symbol
-  scan?: { ticket: string; controller: AbortController; code?: Scan; polling?: boolean }
+  scan?: { ticket: string; controller: AbortController; timer?: NodeJS.Timeout; code?: Scan; polling?: boolean }
   pending?: Attempt
   refreshing?: Promise<Connection | undefined>
 }
@@ -137,6 +148,19 @@ interface Attempt {
   redirectUri: string
   close?: () => void
   timer?: NodeJS.Timeout
+}
+
+function stopScan(app: Registration) {
+  const scan = app.scan
+  app.scan = undefined
+  clearTimeout(scan?.timer)
+  scan?.controller.abort()
+}
+
+function matches(current: Connection | undefined, grant: Connection) {
+  if (current?.method !== grant.method) return false
+  return current.method === 'qr' ? grant.method === 'qr' && current.sessionId === grant.sessionId
+    : current.accessToken === grant.accessToken
 }
 
 function finish(app: Registration, status: Outcome = 'invalid') {
@@ -187,6 +211,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       bind?.()
       if (grant) store.save(owner, grant)
       else store.remove(owner)
+      app.clearData?.()
       app.connector.onReset?.()
     })
   }
@@ -224,6 +249,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     if (!app || app.connector.local) return
     const value = store.read(app.owner)
     if (!value || value.method === 'token') return value
+    if (value.method === 'qr') return app.connector.qr ? value : undefined
     const { credentials, connector: { oauth } } = app
     if (value.method !== 'oauth' || value.issuer !== oauth?.issuer) return
     if (value.expiresAt > Date.now()) return value
@@ -288,27 +314,26 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     checkLocal: (connector, check, signal) => checkLocal(connector, check, false, signal),
     isCurrent(id, grant) {
       const app = apps.get(id)
-      return !!app && !app.connector.local && !app.probeFailed && store.read(app.owner)?.accessToken === grant.accessToken
+      return !!app && !app.connector.local && !app.probeFailed && matches(store.read(app.owner), grant)
     },
     savedScan(connector) {
       const app = apps.get(connector.id)
       if (!connector.qr || app?.connector !== connector) throw new Error('Invalid QR connector')
       const current = store.read(app.owner)
-      return current?.method === 'token' ? current : undefined
+      return current?.method === 'qr' ? current : undefined
     },
     updateScanFields(connector, grant, fields) {
       const current = service.savedScan(connector)
-      if (!current || current.accessToken !== grant.accessToken) throw new Error('Stale QR grant')
+      if (!current || !matches(current, grant)) throw new Error('Stale QR grant')
       const app = apps.get(connector.id)!
       store.save(app.owner, { ...current, fields: { ...current.fields, ...fields } })
     },
-    register(connector) {
+    register(connector, clearData) {
       const caller = ctx.kernel.currentFiber
       if (caller?.state !== 'applying') throw new Error('register apps during plugin apply()')
       const { id, oauth, token } = connector
       if (!oauth && !token && !connector.local && !connector.qr) throw new Error('app needs a connection method')
-      if (connector.qr && (connector.local || oauth || token)) throw new Error('QR apps require a dedicated connector')
-      if (connector.local && (oauth || token)) throw new Error('local apps manage their own credentials')
+      if (connector.local && (oauth || token || connector.qr)) throw new Error('local apps manage their own credentials')
       if (connector.localDetails && !connector.local) throw new Error('local details require a local app')
       if (!/^[a-z][a-z0-9_-]*$/.test(id) || apps.has(id)) throw new Error('invalid or duplicate app id: ' + id)
       if (typeof connector.category !== 'string' || !connector.category.trim()) throw new Error('app needs a category: ' + id)
@@ -319,7 +344,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
         throw new Error('Invalid OAuth callbackPort for ' + id)
       }
-      const app: Registration = { connector, owner: caller.name + ':' + id }
+      const app: Registration = { connector, clearData, owner: caller.name + ':' + id }
       if (oauth) {
         const client = clients.find(item => item.plugin === caller.name && item.id === id && item.issuer === oauth.issuer)
         const clientId = client?.clientId ?? (oauth.clientIdEnv && process.env[oauth.clientIdEnv]?.trim())
@@ -330,7 +355,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       return caller.ctx.effect(() => {
         apps.set(id, app)
         return () => {
-          app.scan?.controller.abort()
+          stopScan(app)
           finish(app)
           app.verifying = app.refreshing = undefined
           apps.delete(id)
@@ -347,7 +372,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       const meta = {
         id, name, description, category, view, icon, oauth: !!app.credentials,
         qr: app.connector.qr && true,
-        scanHint: app.connector.qr?.hint,
+        scanHint: app.connector.qr?.hint, scanner: app.connector.qr?.scanner,
+        scanEnvironment: app.connector.qr?.environment,
         projects: app.connector.qr?.projects?.(),
         redirectUri: app.connector.oauth && callbackUri(app).href,
         token: token && { fields: token.fields, hint: token.hint, help: token.help },
@@ -361,11 +387,11 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         }
         let grant = await connection(id)
         let unverified = false
-        if (grant && app.connector.qr?.profile) {
+        if (grant?.method === 'qr' && app.connector.qr?.profile) {
           const profile = await app.connector.qr.profile(grant)
           const { label, accountName } = profile
           unverified = !!profile.unverified
-          if (apps.get(id) !== app || store.read(app.owner)?.accessToken !== grant.accessToken) {
+          if (apps.get(id) !== app || !matches(store.read(app.owner), grant)) {
             return { ...meta, status: 'disconnected' }
           }
           grant = { ...grant, label, accountName }
@@ -373,12 +399,13 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         const saved = grant ?? store.read(app.owner)
         return {
           ...meta,
-          agentChat: grant && app.connector.qr?.agentChat?.(grant),
-          status: app.probeFailed || unverified ? 'unverified' : grant ? 'connected' : saved ? 'expired' : 'disconnected',
+          agentChat: grant?.method === 'qr' ? app.connector.qr?.agentChat?.(grant) : undefined,
+          status: saved?.method === 'qr' && !app.connector.qr ? 'unavailable'
+            : app.probeFailed || unverified ? 'unverified' : grant ? 'connected' : saved ? 'expired' : 'disconnected',
           workspaces: grant && !app.probeFailed && !unverified
             ? app.connector.workspaces?.(grant) : undefined,
           method: saved?.method, label: saved?.label,
-          expiresAt: saved?.method === 'token' ? undefined : saved?.expiresAt,
+          expiresAt: saved?.method === 'oauth' ? saved.expiresAt : undefined,
         }
       } catch {
         return { ...meta, status: 'error' }
@@ -409,18 +436,31 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     const expired = () => new HttpError(409, 'SCAN_EXPIRED', '二维码已失效，请刷新')
     try {
       if (!body?.ticket) {
-        app.scan?.controller.abort()
+        stopScan(app)
+        finish(app)
+        app.verifying = undefined
         const scan: NonNullable<Registration['scan']> = { ticket: random(), controller: new AbortController() }
         app.scan = scan
-        scan.code = await qr.start({ dev: body?.dev === true, project: body?.project, signal: scan.controller.signal })
-        if (scan.controller.signal.aborted) throw expired()
+        const abandoned = () => { if (app.scan === scan) stopScan(app) }
+        req.response.once('close', abandoned)
+        try {
+          scan.code = await qr.start({ dev: body?.dev === true, project: body?.project, signal: scan.controller.signal })
+          if (scan.controller.signal.aborted || Date.now() >= scan.code.expires) throw expired()
+          scan.timer = setTimeout(() => {
+            if (app.scan === scan) stopScan(app)
+          }, scan.code.expires - Date.now()).unref()
+        } catch (error) {
+          abandoned()
+          throw error
+        } finally {
+          req.response.off('close', abandoned)
+        }
         return { ticket: scan.ticket, image: scan.code.image, expires: scan.code.expires }
       }
       const scan = app.scan
       if (!scan?.code || scan.ticket !== body.ticket || Date.now() >= scan.code.expires) throw expired()
       if (body.cancel) {
-        scan.controller.abort()
-        app.scan = undefined
+        stopScan(app)
         return { ok: true }
       }
       if (scan.polling) throw new HttpError(409, 'SCAN_BUSY', '正在检查扫码结果')
@@ -429,13 +469,17 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         if (body.pin !== undefined && (typeof body.pin !== 'string' || !/^\d{1,12}$/.test(body.pin))) {
           throw new HttpError(400, 'INVALID_PIN', '请输入手机显示的数字验证码')
         }
-        const result = await scan.code.poll(scan.controller.signal, body.pin)
+        const result = await scan.code.poll(scan.controller.signal, body.pin).catch(error => {
+          if (app.scan === scan) stopScan(app)
+          throw error
+        })
         let connected = false
         try {
           if (scan.controller.signal.aborted || Date.now() >= scan.code.expires) throw expired()
           if (typeof result === 'number') return { status: result }
+          clearTimeout(scan.timer)
           app.scan = undefined
-          app.verifying = undefined
+          app.refreshing = app.verifying = undefined
           replace(app, result.grant, result.bind)
           app.probeFailed = false
           connected = true
@@ -455,9 +499,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   async function verify(req: FlowxRequest, probe: boolean) {
     const app = resolveApp(req)
     if (probe && app.connector.local) return verifyLocal(app, false)
-    if (probe && app.connector.qr) {
-      const saved = store.read(app.owner)
-      if (!saved) throw new HttpError(409, 'NOT_BOUND', '请先扫码连接')
+    const saved = probe ? store.read(app.owner) : undefined
+    if (saved?.method === 'qr' && app.connector.qr) {
       const attempt = app.verifying = Symbol()
       try {
         await app.connector.qr.probe(saved)
@@ -471,7 +514,6 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     }
     const method = app.tokenMethod
     if (!method) throw new HttpError(409, 'NO_TOKEN_METHOD', '该应用不支持令牌绑定')
-    const saved = probe ? store.read(app.owner) : undefined
     if (probe && saved?.method !== 'token') throw new HttpError(409, 'NOT_BOUND', '尚未绑定令牌')
     // A probe always uses the original destination and credentials together.
     const { token, fields } = saved?.method === 'token'
@@ -479,7 +521,10 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       : parseBinding(method, req.body)
     const attempt = Symbol()
     app.verifying = attempt
-    if (!probe) finish(app)
+    if (!probe) {
+      stopScan(app)
+      finish(app)
+    }
     try {
       const grant = await verifyBinding(method, token, fields)
       if (app.verifying !== attempt) throw new HttpError(409, 'SUPERSEDED', '连接已变更，请刷新后重试')
@@ -547,6 +592,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       ticket: (req.body as { popup?: boolean })?.popup === true ? random() : undefined,
       state: random(), nonce: random(), until: Date.now() + ttl * 1000, redirectUri: '',
     }
+    stopScan(app)
     finish(app)
     app.receipt = undefined
     app.verifying = undefined
@@ -601,8 +647,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   ctx.server.route('POST', '/api/apps/:id/disconnect', req => {
     const app = resolveApp(req)
-    app.scan?.controller.abort()
-    app.scan = undefined
+    stopScan(app)
     finish(app)
     app.verifying = app.refreshing = undefined
     if (app.connector.local) {

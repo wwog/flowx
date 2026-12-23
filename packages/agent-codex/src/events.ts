@@ -38,9 +38,15 @@ export function activity(item: Payload, mcp?: RuntimeMcp): Item | undefined {
       const target = a?.queries?.join('、') || a?.query || item.query || a?.url || ''
       return tool(target, a?.url && a.url !== target ? a.url : undefined, { type: 'web' })
     }
-    case 'mcpToolCall':
-      return tool(mcp && item.server === mcp.name && Object.hasOwn(mcp.labels, item.tool)
-        ? mcp.labels[item.tool] : item.server + ' · ' + item.tool)
+    case 'mcpToolCall': {
+      if (!mcp || item.server !== mcp.name || !Object.hasOwn(mcp.labels, item.tool)) {
+        return tool(item.server + ' · ' + item.tool)
+      }
+      // Codex reports transport errors separately from tools/call isError results.
+      // Keep successful workflow data and raw arguments out of the transcript.
+      const failure = status === 'failed' && (item.error?.message ?? item.result?.content?.[0]?.text)
+      return tool(mcp.labels[item.tool], typeof failure === 'string' ? failure.slice(0, 2048) : undefined)
+    }
     case 'dynamicToolCall':
     case 'collabAgentToolCall': return tool(item.tool)
     case 'imageView': return tool(item.path, undefined, { type: 'image' })
@@ -148,6 +154,23 @@ function approval(method: string, p: Payload, item?: Item): Approval {
 
 export async function reverse(event: Event, sink: TurnSink, signal: AbortSignal, item?: Item) {
   const { method, params: p } = event
+  if (method === 'mcpServer/elicitation/request') {
+    const meta = p._meta
+    const schema = p.requestedSchema
+    // Only a tool confirmation can be answered with an empty form. Never
+    // grant persistent access or acknowledge a URL or a data-entry form.
+    if (p.mode !== 'form' || meta?.codex_approval_kind !== 'mcp_tool_call' ||
+        typeof p.serverName !== 'string' || !p.serverName || typeof meta.tool_name !== 'string' || !meta.tool_name ||
+        schema?.type !== 'object' || !schema.properties || Object.keys(schema.properties).length || schema.required?.length) {
+      return { action: 'cancel', content: null, _meta: null }
+    }
+    const { accept } = await sink.ask({
+      kind: 'permissions', title: '允许 Codex 调用 MCP 工具吗？',
+      detail: [p.serverName + ' · ' + meta.tool_name, p.environmentId, JSON.stringify(meta.tool_params, null, 2)]
+        .filter(Boolean).join('\n'),
+    }, signal)
+    return { action: accept ? 'accept' : 'decline', content: accept ? {} : null, _meta: null }
+  }
   if (method === 'item/tool/requestUserInput') {
     const questions: Question[] = p.questions.map((q: Payload) => ({
       id: q.id, text: q.question, secret: q.isSecret, options: q.options?.map((o: Payload) => o.label),

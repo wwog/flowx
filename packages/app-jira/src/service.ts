@@ -40,7 +40,7 @@ function checkedIssue(grant: Connection, site: string, target: Target) {
 export function workspaces(grant: Connection) {
   return grant.resourceIds.map(site => ({
     site,
-    name: grant.method === 'token' || grant.issuer ? new URL(site).host : grant.resourceNames![site],
+    name: grant.method !== 'oauth' || grant.issuer ? new URL(site).host : grant.resourceNames![site],
     account: grant.accountName,
     reauthorize: grant.method === 'oauth' && !grant.writableResourceIds?.includes(site),
   }))
@@ -82,13 +82,13 @@ export async function options(grant: Connection, request: ProjectOptions) {
 }
 
 function isCloud(grant: Connection, site: string) {
-  return grant.method === 'token' ? new URL(site).hostname.endsWith('.atlassian.net') : !grant.issuer
+  return grant.method === 'token' ? new URL(site).hostname.endsWith('.atlassian.net') : grant.method === 'oauth' && !grant.issuer
 }
 
 export function jiraService(ctx: Context) {
   async function active() {
     const grant = await ctx.apps.connection('jira')
-    if (!grant) throw new Error('请先在 Apps 连接 Jira')
+    if (!grant || grant.method === 'qr') throw new Error('请先在 Apps 连接 Jira')
     return grant
   }
 

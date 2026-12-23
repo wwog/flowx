@@ -291,6 +291,9 @@ importers:
       '@flowx/projects':
         specifier: workspace:*
         version: link:../projects
+      '@flowx/server':
+        specifier: workspace:*
+        version: link:../server
 
   packages/app-tmm:
     dependencies:

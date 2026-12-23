@@ -13,7 +13,7 @@ const target = { ...scope, issue: choice('事项', ['project', 'kind']) }
 const project = z.string().describe('项目编号')
 const result = z.object({ project, id: summary.id, kind: z.string().describe('事项类别标识'),
   action: z.string().describe('已执行的操作') })
-const writeHelp = '需要具备写权限的个人令牌。请求中断时请先到 TAPD 核实结果，再决定是否重试。'
+const writeHelp = '扫码连接可更新缺陷，其他类别需要具备写权限的个人令牌。请求中断时请先到 TAPD 核实结果，再决定是否重试。'
 
 export function apply(ctx: Context) {
   registerCatalogNodes(ctx, 'tapd', 'TAPD')

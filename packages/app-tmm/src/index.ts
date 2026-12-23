@@ -27,10 +27,10 @@ export function apply(ctx: Context, raw: unknown) {
   let disposed = false
 
   async function readProfile(grant: Connection) {
-    if (grant.method !== 'token') throw new Error('Invalid TMM connection')
+    if (grant.method !== 'qr') throw new Error('Invalid TMM connection')
     const login = grant.fields as Login
     if (profile?.device !== login.device) {
-      profile = { device: login.device, name: nickname(login, grant.accessToken).catch(() => '') }
+      profile = { device: login.device, name: nickname(login, grant.fields.token).catch(() => '') }
     }
     const pending = profile
     const name = await pending.name
@@ -64,7 +64,7 @@ export function apply(ctx: Context, raw: unknown) {
 
   async function session(grant?: Connection): Promise<Session> {
     const connection = grant ?? await ctx.apps.connection('tmm')
-    if (disposed || connection?.method !== 'token' || (!grant && !ctx.apps.isCurrent('tmm', connection))) {
+    if (disposed || connection?.method !== 'qr' || (!grant && !ctx.apps.isCurrent('tmm', connection))) {
       throw new HttpError(409, 'TMM_DISCONNECTED', '请先在 Apps 中连接 TMM')
     }
     const fields = connection.fields as Login
@@ -87,6 +87,7 @@ export function apply(ctx: Context, raw: unknown) {
     description: '扫码连接 TMM，向会话发送消息并等待回复。',
     icon: { color: '#176ee9', path: 'M3 3h18v13H10l-6 5v-5H3zM7 6v2h4v5h2V8h4V6z' },
     qr: {
+      environment: true,
       async profile(grant) {
         const { nickname, environment } = await readProfile(grant)
         return { accountName: nickname, label: nickname + ' · ' + environment }
@@ -119,7 +120,7 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('POST', '/api/apps/tmm/profile', async req => {
     ctx.apps.checkRequest(req)
     const grant = await ctx.apps.connection('tmm')
-    if (grant?.method !== 'token' || !ctx.apps.isCurrent('tmm', grant)) {
+    if (grant?.method !== 'qr' || !ctx.apps.isCurrent('tmm', grant)) {
       throw new HttpError(409, 'TMM_DISCONNECTED', '请先在 Apps 中连接 TMM')
     }
     // The account and storage location are still useful while the SDK is offline.
@@ -141,8 +142,8 @@ export function apply(ctx: Context, raw: unknown) {
     ctx.apps.checkRequest(req)
     const client = await session()
     const grant = await ctx.apps.connection('tmm')
-    if (!client.current() || grant?.method !== 'token') throw new HttpError(409, 'TMM_CHANGED', 'TMM 连接已变更')
-    const page = await options(client, grant.fields as Login, grant.accessToken, req.body ?? {}).catch(error => {
+    if (!client.current() || grant?.method !== 'qr') throw new HttpError(409, 'TMM_CHANGED', 'TMM 连接已变更')
+    const page = await options(client, grant.fields as Login, grant.fields.token, req.body ?? {}).catch(error => {
       if (error instanceof HttpError) throw error
       throw new HttpError(503, 'TMM_CHATS', '无法读取 TMM 会话，请重试')
     })

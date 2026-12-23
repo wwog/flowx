@@ -139,16 +139,16 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/apps` | 应用、分类 `category`、视图名 `view`、可选站点 `workspaces`、可用连接方式、回调地址及绑定状态，不返回凭据。微信提供可选的 Agent 项目 `projects` 和已连接会话 `agentChat` |
+| GET | `/api/apps` | 应用、分类 `category`、视图名 `view`、可选站点 `workspaces`、可用连接方式、回调地址及绑定状态，不返回凭据。扫码绑定的 `method` 为 `qr`，`scanner` 指定扫码应用，`scanEnvironment` 控制环境选择。当前主机不提供已保存的扫码方式时状态为 `unavailable`。微信提供可选的 Agent 项目 `projects` 和已连接会话 `agentChat` |
 | POST | `/api/apps/:id/projects`、`/issues`、`/issue`（同一应用前缀） | 按 `site` 查询项目，传 `project` 和可选 `cursor` 分页读取事项，传 `project` 和 `id` 读取详情。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/catalog` | Jira、TAPD 本地目录。`mode` 可选 `local`、`sync` 或 `full`，需要 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/options` | 读取 Jira、TAPD 节点字段候选项，需要 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/scan` | TMM 传 `{ dev }`，微信（`weixin`）传 `{ project }` 获取二维码、过期时间和 ticket。传 `{ ticket }` 查询状态，0 等待扫码、1 等待手机确认、2 已连接、3 需提交 `{ ticket, pin }`（数字字符串）。附加 `cancel: true` 取消。需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/scan` | macOS 托管主机的 TAPD 传 `{}`，TMM 传 `{ dev }`，微信（`weixin`）传 `{ project }` 获取二维码、过期时间和 ticket。传 `{ ticket }` 查询状态，0 等待扫码、1 等待手机确认、2 已连接、3 需提交 `{ ticket, pin }`（数字字符串）。附加 `cancel: true` 取消。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/tmm/profile` | 读取当前登录昵称、环境、TMM 数据根目录和本机会话数量，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/tmm/options` | 从已连接账号读取会话选项，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/bind` | 启用令牌方式后，JSON 提交 `token` 和插件声明的表单字段，验证后绑定，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/details` | 按需读取已连接本机应用的详情，内容由插件提供，无请求体，需 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/probe` | 重新检测本机应用或使用原地址和原凭据重新检测令牌，无请求体，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/probe` | 重新检测本机应用、已绑定的扫码会话或原地址和原凭据对应的令牌，无请求体，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/connect` | 本机应用检测成功返回 `{"ok":true}`。OAuth 返回授权 URL，传入 `{"popup":true}` 时另返回查询用的 `ticket`，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/authorization` | 传入 `ticket` 获取授权进度，附加 `cancel: true` 可取消，需 `X-Flowx-Apps: 1` |
 | GET | `/api/apps/:id/callback` | 服务商回调，校验一次性 state 和浏览器 cookie 后关闭弹窗或返回 Apps |

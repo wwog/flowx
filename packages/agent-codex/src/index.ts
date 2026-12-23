@@ -97,6 +97,10 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink) {
       approvalPolicy: policy, approvalsReviewer: reviewer, sandbox,
       config: mcp ? { ['mcp_servers.' + mcp.name]: {
         url: mcp.url, http_headers: mcp.headers, required: true, startup_timeout_sec: 10,
+        // Flowx checks each action and asks before mutations. Codex sees only
+        // the whole tool, so its write prompt would also block node lookups.
+        tools: Object.fromEntries(Object.keys(mcp.labels).map(name => [name, { approval_mode: 'approve' }])),
+        tool_timeout_sec: 600, // Allow time to review the pending Flowx action.
       } } : undefined,
     }
     const result = await rpc.call('thread/start', { ...config, ephemeral: true, allowProviderModelFallback: false })

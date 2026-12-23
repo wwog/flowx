@@ -65,6 +65,7 @@ async function start(args: string[]) {
     const config = loadHostConfig(args[0], process.env.FLOWX_APP_DATA_DIR)
     const publish = await claimHost(config.dataDir, managed)
     if (!publish) return
+    config.managed = managed
     if (managed) {
       portFile = join(config.dataDir, 'managed-port')
       const saved = existsSync(portFile) ? Number(readFileSync(portFile, 'utf8')) : 0

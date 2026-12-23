@@ -25,7 +25,7 @@ export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, star
         provide(name: string, value: unknown) {
           registering()
           if (typeof name !== 'string' || !name || ['nodes', 'server', 'workflows', 'agents', 'runStore',
-            'clientModules', 'definitions', 'apps', 'blobs', 'pluginDev', 'pluginInstaller', 'hostLifecycle'].includes(name)) {
+            'clientModules', 'definitions', 'apps', 'blobs', 'pluginDev', 'pluginInstaller', 'hostLifecycle', 'desktop'].includes(name)) {
             throw new Error('Invalid hot service: ' + name)
           }
           if (!startup && ctx.kernel.pluginServices().some(p => p.requires.includes(name))) {

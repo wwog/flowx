@@ -1,3 +1,6 @@
+import { webSession } from './session.ts'
+import { webProjects } from './web.ts'
+import { openBrowser, type OpenBrowser } from './browser.ts'
 import { options, tapdService } from './service.ts'
 import { registerProjects } from '@flowx/projects'
 import { profile } from './discovery.ts'
@@ -62,6 +65,12 @@ const tapd = {
 } satisfies Connector
 
 export function apply(ctx: Context, raw?: unknown) {
+  const desktop = ctx.get<{ helper(plugin: string, name: string): string | undefined }>('desktop')
+  const helper = desktop?.helper(ctx.fiber.name, 'tapd-session')
+  registerTapd(ctx, raw, helper ? openBrowser.bind(null, helper) : undefined)
+}
+
+export function registerTapd(ctx: Context, raw: unknown, open?: OpenBrowser) {
   const config = (raw ?? {}) as { dataDir: string; callbackPort?: number; allowToken?: boolean; allowOAuth?: boolean }
   const oauth = config.allowOAuth === true || config.allowToken === false
     ? { ...tapd.oauth, callbackPort: config.callbackPort ?? 18781 }
@@ -71,10 +80,21 @@ export function apply(ctx: Context, raw?: unknown) {
     fields: [{ name: 'account', label: 'API 用户名', placeholder: '使用个人令牌时留空' }],
     hint: '推荐使用个人令牌。API 用户须有用户信息读取权限。',
   } : tapd.token
-  const directory = registerProjects(ctx, config.dataDir, {
+  const connector: Connector = {
     ...tapd,
     token: config.allowToken === false ? undefined : token,
     oauth,
-  }, { ...projects, options })
-  ctx.provide('tapd', tapdService(ctx, directory))
+  }
+  let web: ReturnType<typeof webProjects> | undefined
+  if (open) {
+    const session = webSession(ctx, connector, open)
+    connector.qr = session.qr
+    connector.onReset = session.close
+    web = webProjects(session)
+    web.projects.options = (grant, input) => options(grant, input, web)
+  }
+  const api = { ...projects, options }
+  const directory = registerProjects(ctx, config.dataDir, connector, grant =>
+    grant.method === 'qr' && web ? web.projects : api)
+  ctx.provide('tapd', tapdService(ctx, directory, web))
 }

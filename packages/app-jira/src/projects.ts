@@ -18,12 +18,14 @@ type Issue = {
 export function jiraApi(grant: Connection, site: string) {
   // The selected site is a lookup key, never a client-supplied destination.
   if (!grant.resourceIds.includes(site)) invalidBinding('请重新选择已授权的 Jira 站点')
+  if (grant.method === 'qr') invalidBinding('无效的 Jira 授权')
   const base = grant.method === 'token' ? grant.fields.url
     : grant.issuer ?? 'https://api.atlassian.com/ex/jira/' + encodeURIComponent(site)
   return base + '/rest/api/2/'
 }
 
 export function read<T>(grant: Connection, site: string, route: string) {
+  if (grant.method === 'qr') invalidBinding('无效的 Jira 授权')
   return fetchProfile(jiraApi(grant, site) + route, grant.accessToken,
     grant.method === 'token' ? grant.fields.account : undefined) as Promise<T>
 }
@@ -60,7 +62,7 @@ export const projects = {
         if (start >= 200_000) throw new Error('Jira project pagination did not finish')
         const data = await read<{ values: Project[]; isLast: boolean; total: number }>(grant, site,
           'project/search?maxResults=100&startAt=' + start).catch(error => {
-          if (start || (grant.method !== 'token' && !grant.issuer)) throw error
+          if (start || (grant.method === 'oauth' && !grant.issuer)) throw error
           return read<Project[]>(grant, site, 'project').then(values => ({ values, isLast: true, total: values.length }))
         })
         for (const { key, name } of data.values) items.push({ site, key, name })
@@ -80,7 +82,7 @@ export const projects = {
   async issues(grant, project, cursor = '', _kind = '', limit = 30) {
     const { site, key } = project
     if (!/^[A-Z][A-Z0-9_]*$/.test(key)) invalidBinding('请填写 Jira 项目键')
-    const cloud = grant.method === 'token' ? new URL(site).hostname.endsWith('.atlassian.net') : !grant.issuer
+    const cloud = grant.method === 'token' ? new URL(site).hostname.endsWith('.atlassian.net') : grant.method === 'oauth' && !grant.issuer
     const query = new URLSearchParams({ jql: 'project = "' + key + '" ORDER BY updated DESC, key DESC',
       fields: columns, maxResults: String(limit) })
     if (cloud && cursor) query.set('nextPageToken', cursor)

@@ -204,6 +204,11 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal((await wait('.ag-message strong')).textContent, '你好')
   assert.equal(find('iframe'), null)
   assert.equal(find('.ag-working')!.textContent, '正在思考')
+  const lookup = { id: 'lookup', type: 'activity', text: '管理工作流', status: 'failed', detail: '未找到节点' }
+  stream.send('turn', { turn: { ...turn, items: [lookup] }, requests: [] })
+  ;(await wait('[aria-label="已调用 1 次工具 · 1 项未成功"]')).click()
+  ;(await wait('[aria-label="管理工作流 · 失败"]')).click()
+  assert.equal((await wait('.ag-output pre')).textContent, '未找到节点')
   const activity = { id: 'command', type: 'activity', text: '/bin/zsh -lc "pnpm test"', action: { type: 'command' } }
   const items = [
     { id: 'msg', type: 'message', phase: 'commentary', text: '检查配置' },

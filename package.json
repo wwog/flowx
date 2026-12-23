@@ -9,7 +9,7 @@
   },
   "scripts": {
     "flowx": "node packages/host/src/cli.ts",
-    "dev": "tauri dev",
+    "dev": "node scripts/build-tapd.ts && tauri dev",
     "build:tmm": "node scripts/build-tmm.ts",
     "build:cli": "node scripts/build-cli.ts",
     "tauri": "tauri",

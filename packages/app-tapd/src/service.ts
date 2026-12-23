@@ -1,6 +1,7 @@
 import type { Context } from '@flowx/kernel'
 import { AppRequestError, invalidBinding, type Connection } from '@flowx/apps'
 import type { ProjectOptions, ProjectService } from '@flowx/projects'
+import type { WebProjects } from './web.ts'
 import { profile } from './discovery.ts'
 import { getIssue, projects, read, source, sources, taskStates, type Kind } from './projects.ts'
 
@@ -12,7 +13,7 @@ declare module '@flowx/kernel' {
 
 type Selection = { project: string; kind: string }
 type Target = Selection & { issue: string }
-type Change = { action: 'transition'; transition: string } | { action: 'assign'; assignee: string } |
+export type Change = { action: 'transition'; transition: string } | { action: 'assign'; assignee: string } |
   { action: 'comment'; body: string }
 
 async function members(grant: Connection, project: string) {
@@ -35,27 +36,30 @@ async function transitions(grant: Connection, project: string, kind: Kind, statu
   return [...new Set(next.map(rule => rule.StepNext))].map(id => ({ id, to: names[id] || id }))
 }
 
-export async function options(grant: Connection, input: ProjectOptions) {
+export async function options(grant: Connection, input: ProjectOptions, web?: WebProjects) {
+  const api = web?.projects ?? projects
   const { project, field } = input
   if (field === 'project') {
-    const items = await projects.list(grant)
+    const items = await api.list(grant)
     return { items: items.map(p => ({ value: p.key, label: p.name, description: p.key })) }
   }
-  if (field === 'kind') return { items: Object.entries(sources).map(([value, item]) => ({ value, label: item.label })) }
+  if (field === 'kind') return { items: Object.entries(api.streams!).map(([value, label]) => ({ value, label })) }
   const kind = source(input.kind)
-  const selected = await projects.resolve(grant, '', project)
+  const selected = await api.resolve(grant, '', project)
   if (field === 'issue') {
-    const page = await projects.issues(grant, selected, input.cursor, kind)
+    const page = await api.issues(grant, selected, input.cursor, kind)
     return { items: page.items.map(i => ({ value: i.id, label: i.title, description: [i.id, i.status].join(' · ') })), next: page.next }
   }
-  if (field === 'assignee') return { items: await members(grant, project) }
+  if (field === 'assignee') return { items: await (web?.members ?? members)(grant, project) }
   if (field !== 'transition') invalidBinding('未知 TAPD 字段')
-  const issue = await getIssue(grant, selected, input.issue, kind)
-  const next = await transitions(grant, project, kind, issue.statusKey, issue.workitemTypeId)
+  const issue = await api.issue(grant, selected, input.issue, kind)
+  const type = 'workitemTypeId' in issue ? String(issue.workitemTypeId) : ''
+  const next = web ? await web.transitions(grant, project, issue)
+    : await transitions(grant, project, kind, issue.statusKey || '', type)
   return { items: next.map(t => ({ value: t.id, label: t.to, description: t.id })) }
 }
 
-export function tapdService(ctx: Context, directory: ProjectService) {
+export function tapdService(ctx: Context, directory: ProjectService, web?: WebProjects) {
   async function active() {
     const grant = await ctx.apps.connection('tapd')
     if (!grant || !ctx.apps.isCurrent('tapd', grant)) throw new Error('请先在 Apps 验证 TAPD 连接')
@@ -68,8 +72,9 @@ export function tapdService(ctx: Context, directory: ProjectService) {
   return {
     async list(input: Selection & { cursor?: string }, signal: AbortSignal) {
       const grant = await active()
-      const selected = await projects.resolve(grant, '', input.project)
-      const page = await projects.issues(grant, selected, input.cursor, source(input.kind))
+      const api = grant.method === 'qr' && web ? web.projects : projects
+      const selected = await api.resolve(grant, '', input.project)
+      const page = await api.issues(grant, selected, input.cursor, source(input.kind))
       current(grant, signal)
       return { project: selected.key, items: page.items, next: page.next || '' }
     },
@@ -78,13 +83,21 @@ export function tapdService(ctx: Context, directory: ProjectService) {
       const issue = await directory.detail(input)
       const type = 'workitemTypeId' in issue ? String(issue.workitemTypeId) : ''
       const warnings: string[] = []
-      const next = await transitions(grant, input.project, source(input.kind), issue.statusKey || '', type)
+      const next = await (grant.method === 'qr' && web ? web.transitions(grant, input.project, issue)
+        : transitions(grant, input.project, source(input.kind), issue.statusKey || '', type))
         .catch(() => { warnings.push('未能读取工作流配置'); return [] })
       current(grant, signal)
       return { ...issue, project: input.project, transitions: next, warnings }
     },
     async change(input: Target, change: Change, signal: AbortSignal) {
       const grant = await active()
+      if (grant.method === 'qr' && web) {
+        const project = await web.projects.resolve(grant, '', input.project)
+        const issue = await web.projects.issue(grant, project, input.issue, input.kind)
+        current(grant, signal)
+        await web.change(grant, project.key, issue, change, signal)
+        return { project: project.key, kind: 'bug', id: issue.id, action: change.action }
+      }
       if (grant.method !== 'token') throw new Error('TAPD 网页授权只支持读取，请改用具备写权限的个人令牌')
       const kind = source(input.kind)
       const project = await projects.resolve(grant, '', input.project)

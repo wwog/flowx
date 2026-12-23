@@ -7,8 +7,9 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@flowx/kernel": "workspace:*",
     "@flowx/apps": "workspace:*",
-    "@flowx/projects": "workspace:*"
+    "@flowx/kernel": "workspace:*",
+    "@flowx/projects": "workspace:*",
+    "@flowx/server": "workspace:*"
   }
 }

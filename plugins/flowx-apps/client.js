@@ -139,7 +139,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       }
       env.style.width = '100%'
       form.append(el('p', '', app.description))
-    } else {
+    } else if (app.scanEnvironment) {
       env.setAttribute('aria-label', '环境')
       for (const name of ['生产环境', '开发环境']) env.append(el('option', '', name))
     }
@@ -160,16 +160,19 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     const verify = button('提交验证码', 'fx-btn-primary')
     verify.type = 'submit'
     if (app.scanHint) form.append(el('p', '', app.scanHint))
-    form.append(env, image, status, pin)
+    if (app.projects || app.scanEnvironment) form.append(env)
+    form.append(image, status, pin)
     async function refresh() {
       stopScan?.()
       pin.hidden = verify.hidden = true
       pin.value = ''
       form.onsubmit = e => e.preventDefault()
+      const controller = new AbortController()
       let active = true, ticket, timer
       const cancel = () => post(app, 'scan', { ticket, cancel: true }).catch(() => {})
       stopScan = () => {
         active = false
+        controller.abort()
         clearTimeout(timer)
         if (ticket) cancel()
         stopScan = undefined
@@ -182,22 +185,23 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       }
       status.textContent = '正在获取二维码…'
       async function request(data) {
-        const { ok, result } = await post(app, 'scan', data)
+        const { ok, result } = await post(app, 'scan', data, controller.signal)
         if (!ok) throw Error(result.error?.message || '连接失败，请刷新二维码')
         return result
       }
       function failed(error) {
         if (!active) return
+        stopScan()
         image.hidden = true
         status.textContent = error.message
       }
       try {
-        const qr = await request(app.projects ? { project: env.value } : { dev: env.selectedIndex === 1 })
+        const qr = await request(app.projects ? { project: env.value } : app.scanEnvironment ? { dev: env.selectedIndex === 1 } : {})
         ticket = qr.ticket
         if (!active) return cancel()
         image.src = qr.image
         image.hidden = false
-        status.textContent = '请使用 ' + app.name + ' 手机端扫码'
+        status.textContent = '请使用' + (app.scanner || app.name + ' 手机端') + '扫码并确认'
         async function poll(code) {
           try {
             if (Date.now() >= qr.expires) throw Error('二维码已过期，请刷新')
@@ -245,6 +249,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
   }
 
   function showDialog(app, mode) {
+    stopScan?.()
     const title = el('h2', '', mode === 'disconnect' ? '断开 ' + app.name + '？' : app.name)
     title.id = 'fx-apps-dialog-title'
     const form = el('form')
@@ -259,7 +264,10 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       actions.append(button('取消', '', close), button('确认断开', 'fx-btn-danger', () => change(app, 'disconnect')))
     } else if (mode === 'manage') {
       form.append(el('p', '', app.method === 'local' ? app.description : app.label || '请重新验证连接。'))
-      if (app.qr || app.method === 'local' || (app.method === 'token' && app.token)) {
+      if (app.qr && app.token && app.method) {
+        form.append(el('p', '', '连接方式 · ' + ({ qr: '扫码', token: '访问令牌', oauth: 'OAuth 网页授权' })[app.method]))
+      }
+      if ((app.qr && app.method === 'qr') || app.method === 'local' || (app.method === 'token' && app.token)) {
         form.append(button('重新检测', 'fx-apps-wide', () => change(app, 'probe')))
       }
       actions.append(button('断开连接', 'fx-btn-danger', () => showDialog(app, 'disconnect')),
@@ -270,8 +278,10 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       else if (app.method !== 'local') form.append(el('p', '', '当前 Apps 插件暂不支持重新授权，请联系发布方。'))
     } else {
       actions.append(button('取消', '', close))
-      if (app.qr) scanForm(app, form, actions)
-      if (app.token) {
+      if (mode === 'scan') {
+        scanForm(app, form, actions)
+        if (app.token) form.append(button('改用个人令牌', 'fx-apps-wide', () => showDialog(app, 'bind')))
+      } else if (app.token) {
         const { fields, hint, help } = app.token
         form.append(el('p', '', hint))
         for (const field of [...fields, { name: 'token', label: '访问令牌', required: true, type: 'password' }]) {
@@ -295,6 +305,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
           form.append(link)
         }
         form.append(el('p', '', '验证通过后，凭据将加密保存在本机。'))
+        if (app.qr) form.append(button('返回扫码绑定', 'fx-apps-wide', () => showDialog(app, 'scan')))
         const submit = button('验证并绑定', 'fx-apps-connect fx-btn-primary')
         submit.type = 'submit'
         actions.append(submit)
@@ -305,12 +316,15 @@ function page(ctx, { sidebar, closeSidebar, target }) {
         }
       }
       if (app.oauth) {
-        form.append(button('使用 OAuth 网页授权', 'fx-apps-wide', () => change(app, 'connect')))
+        form.append(button('使用 OAuth 网页授权', 'fx-apps-wide', () => {
+          stopScan?.()
+          change(app, 'connect')
+        }))
       }
     }
     form.append(feedback, actions)
     if (!dialog.open) dialog.showModal()
-    else form.querySelector('input')?.focus()
+    else form.querySelector('input:not([hidden]), button')?.focus()
   }
 
   let cancelAuthorization
@@ -461,6 +475,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       info.append(el('strong', '', app.name), el('p', '', app.description))
       const status = {
         connected: app.label ? '已连接 · ' + app.label : '已连接', expired: '授权已过期，请重新授权',
+        unavailable: '扫码绑定仅限桌面主机使用。可在管理中更换连接方式。',
         unverified: app.method === 'local' ? '无法访问本机应用，请重新检测'
           : app.projects && app.label ? app.label + ' · 请检查连接' : '上次检测失败，请重新检测或绑定',
         error: '无法读取或刷新凭据，请重新绑定',
@@ -514,10 +529,10 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     }
   }
 
-  async function post(app, action, data) {
+  async function post(app, action, data, signal) {
     const response = await fetch('/api/apps/' + app.id + '/' + action, {
       method: 'POST', headers: { 'x-flowx-apps': '1', 'content-type': 'application/json' },
-      body: JSON.stringify(data),
+      body: JSON.stringify(data), signal,
     })
     const result = await response.json()
     return { ok: response.ok, result }

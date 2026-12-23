@@ -105,6 +105,9 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     const apps = await (await fetch(url + '/api/apps')).json()
     return apps.find((app: { id: string }) => app.id === 'jira')
   }
+  const tapd = (await (await fetch(first.url + '/api/apps')).json()).find((app: { id: string }) => app.id === 'tapd')
+  assert.ok(tapd.qr && tapd.token)
+  assert.ok(existsSync(join(bundle, 'node_modules/@flowx/app-tapd/src/tapd-session')))
   const jira = await getJira(first.url)
   assert.equal(jira.status, 'disconnected')
   assert.equal(jira.view, 'projects')

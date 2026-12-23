@@ -9,7 +9,7 @@ const version = '3.0.0'
 const clientVersion = version.split('.').reduce((n, part) => n * 256 + Number(part), 0)
 const baseInfo = { channel_version: version + '/flowx-0.1.0', bot_agent: 'Flowx/0.1.0' }
 
-export type Grant = Extract<Connection, { method: 'token' }>
+export type Grant = Extract<Connection, { method: 'qr' }>
 interface Result { ret?: number; errcode?: number }
 interface Status extends Result {
   status: string
@@ -121,10 +121,10 @@ export async function login(signal: AbortSignal | undefined, bind: (grant: Grant
         throw new HttpError(409, 'ALREADY_BOUND', '此 ClawBot 已绑定，请检查已有连接')
       }
       if (data.status !== 'confirmed') throw new HttpError(409, 'SCAN_EXPIRED', '微信授权未完成，请刷新二维码')
-      const fields = { user: required(data.ilink_user_id), bot: required(data.ilink_bot_id),
+      const fields = { token: required(data.bot_token), user: required(data.ilink_user_id), bot: required(data.ilink_bot_id),
         base: apiOrigin(data.baseurl || base) }
       const grant: Grant = {
-        method: 'token', accessToken: required(data.bot_token), fields, label: 'ClawBot', resourceIds: [],
+        method: 'qr', sessionId: randomUUID(), fields, label: 'ClawBot', resourceIds: [],
       }
       return { grant, bind: () => bind(grant), finish: connected => { if (connected) finish(grant) } }
     },
@@ -132,9 +132,9 @@ export async function login(signal: AbortSignal | undefined, bind: (grant: Grant
 }
 
 export function client(grant: Grant) {
-  const { fields, accessToken } = grant
+  const { fields } = grant
   const post = <T extends Result>(endpoint: string, body: object, signal?: AbortSignal, timeout = 15000) =>
-    request<T>(fields.base, endpoint, signal, timeout, body, accessToken)
+    request<T>(fields.base, endpoint, signal, timeout, body, fields.token)
   async function sendItem(item: object, signal: AbortSignal, id: string) {
     signal.throwIfAborted()
     await post('sendmessage', { msg: {

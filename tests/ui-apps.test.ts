@@ -377,3 +377,64 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
   assert.equal(open.mock.callCount(), 0)
   assert.deepEqual(actions, ['connect', 'probe', 'disconnect', 'connect'].map(a => '/api/apps/codex/' + a))
 })
+
+test('TAPD opens a WeCom QR by default, cancels on method switches and keeps the token form independent', async t => {
+  const { window } = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/#apps/connected' })
+  const { document, Node } = window
+  Object.assign(globalThis, { window, document, Node })
+  Object.assign(window.HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new window.Event('close')) },
+  })
+  const scans: unknown[] = []
+  let binding: unknown
+  let aborted = false
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/apps') return Response.json([{
+      id: 'tapd', name: 'TAPD', view: 'projects', category: '项目管理', icon: { path: '', color: '#888' },
+      qr: true, scanner: '企业微信', token: { fields: [] }, status: binding ? 'connected' : 'disconnected',
+      method: binding ? 'token' : undefined,
+    }])
+    const data = JSON.parse(String(init.body))
+    if (url === '/api/apps/tapd/scan') {
+      scans.push(data)
+      if (scans.length === 3) return new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener('abort', () => { aborted = true; reject(new Error()) })
+      })
+      return Response.json({ image: 'data:image/png;base64,one', ticket: 'first', expires: Date.now() + 30000 })
+    }
+    assert.equal(url, '/api/apps/tapd/bind')
+    binding = data
+    return Response.json({ ok: true })
+  })
+  const plugins = ['ui-projects', 'flowx-apps', 'ui-shell'].map(name => ({
+    name, url: pathToFileURL('plugins/' + name + '/client.js').href,
+  }))
+  const kernel = await boot({ plugins })
+  t.after(() => {
+    for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
+    window.close()
+    for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
+  })
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  const click = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.fx-apps button')]
+    .find(b => b.textContent === label)!.click()
+  await flush()
+  click('＋ 连接')
+  await flush()
+  assert.equal(document.querySelector('dialog select, dialog input[name=token], dialog iframe'), null)
+  assert.match(document.querySelector('dialog')!.textContent, /企业微信扫码/)
+  assert.equal(document.querySelector<HTMLImageElement>('dialog img')!.hidden, false)
+  click('改用个人令牌')
+  assert.deepEqual(scans, [{}, { ticket: 'first', cancel: true }])
+  assert.equal(document.querySelector('dialog img'), null)
+  click('返回扫码绑定')
+  click('改用个人令牌')
+  assert.ok(aborted)
+  document.querySelector<HTMLInputElement>('dialog input[name=token]')!.value = 'my-token'
+  click('验证并绑定')
+  await flush()
+  assert.deepEqual(binding, { token: 'my-token' })
+  click('管理')
+  assert.match(document.querySelector('dialog')!.textContent, /访问令牌/)
+})

@@ -409,6 +409,57 @@ test('Codex discovers and calls read-only runtime MCP tools on new and resumed t
   }
 })
 
+test('Codex reads node parameters and waits for a single Flowx approval before saving a workflow', async t => {
+  const host = await startExampleHost({ ...options(), workflowDir: makeTempDir(),
+    enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent'] })
+  t.after(() => host.host.stop())
+  const project = (await json(host)).projects[0].id
+  const { definitions } = host.host.ctx
+  let chat
+  for (const accept of [false, true]) {
+    const response = await json(host, '/turns', { ...prompt, project, chat, text: 'manage workflow' })
+    chat = response.chat
+    const pending = await until(host, chat, s => s.requests.length || s.turns.at(-1).status !== 'running')
+    assert.equal(pending.requests.length, 1, JSON.stringify(pending))
+    const [request] = pending.requests
+    assert.equal(request.title, '创建工作流')
+    assert.match(request.detail, /approval-demo/)
+    assert.equal(request.sessionHint, undefined)
+    const lookup = pending.turns.at(-1).items.find((i: { id: string }) => i.id === 'lookup')
+    assert.equal(lookup.status, 'completed')
+    assert.equal(lookup.detail, undefined)
+    assert.equal(definitions.get('approval-demo'), undefined)
+    await json(host, '/chats/' + chat + '/reply', { request: request.id, accept })
+    const finished = await until(host, chat, s => s.turns.at(-1).status !== 'running')
+    const turn = finished.turns.at(-1)
+    assert.equal(turn.status, 'completed')
+    assert.equal(turn.items.at(-1).status, accept ? 'completed' : 'failed')
+    assert.equal(turn.items.at(-1).detail, accept ? undefined : '用户未批准操作')
+    assert.equal(!!definitions.get('approval-demo'), accept)
+    assert.doesNotMatch(JSON.stringify(finished), /Bearer |inputSchema|proceed\?/)
+  }
+})
+
+test('Codex MCP confirmations require an explicit single decision, including requests with ID zero', async t => {
+  const host = await runtimeHost()
+  t.after(() => host.host.stop())
+  const project = (await json(host)).projects[0].id
+  const { chat } = await json(host, '/turns', { ...prompt, project, text: 'mcp approval' })
+  const path = '/chats/' + chat + '/reply'
+  const [first] = (await until(host, chat, s => s.requests.length)).requests
+  assert.equal(first.kind, 'permissions')
+  assert.match(first.detail, /flowx_runtime · flowx_workflow/)
+  assert.match(first.detail, /agent\.call/)
+  assert.equal(first.sessionHint, undefined)
+  assert.equal((await api(host, path, { request: first.id, accept: true, scope: 'session' })).status, 400)
+  await json(host, path, { request: first.id, accept: true, scope: 'once' })
+  const [next] = (await until(host, chat, s => s.requests[0]?.detail.includes('other ·'))).requests
+  await json(host, path, { request: next.id, accept: false })
+  const result = await until(host, chat, s => s.turns[0].status !== 'running')
+  assert.equal(result.turns[0].status, 'completed')
+  assert.deepEqual(result.requests, [])
+})
+
 test('Cross-provider plugin command and scoped MCP access expose only bounded metadata on demand', async t => {
   const host = await runtimeHost()
   t.after(() => host.host.stop())

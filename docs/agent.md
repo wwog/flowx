@@ -90,7 +90,9 @@ Agent 只展示当前 Flowx 数据目录中的聊天。手动聊天和工作流�
 | `flowx_run` | `recent` 查运行 ID，`start` 手动启动，`inspect` 按运行和步骤调试，`cancel` 取消，`resume` 答复等待，`retry` 重试中断步骤 |
 | `flowx_plugins` | `list` 列出外部插件或按名称查看源码目录、入口和版本，支持检查、测试、更新和新装 |
 
-只读模式可查询详情和校验图。由工作流调用的 Agent 只能使用两个摘要工具。**手动对话的详情查询可能把节点配置、输入输出和错误信息发送给所选模型**。改变工作流或运行状态前需要单次确认。手动启动会实际执行节点，Bash 命令以 host 权限运行。
+在「由我批准」模式下，列出节点、读取参数和校验图可以直接完成。改变工作流或运行状态前，先在输入框上方核对操作详情，再点 **允许这次** 或 **拒绝**。手动启动会实际执行节点，Bash 命令以 host 权限运行。若调用失败，展开操作摘要，点标有「失败」的 Flowx 工具可查看错误信息。
+
+只读模式可查询详情和校验图。由工作流调用的 Agent 只能使用两个摘要工具。**手动对话的详情查询可能把节点配置、输入输出和错误信息发送给所选模型**。
 
 修改或删除前，Agent 先读取当前版本。更新可只改标题或描述，传入图时会替换整张画布。保存遵循[画布规则](canvas-connections.md)，允许未连完的草稿。新建带自动触发的画布或首次加入定时节点时，默认关闭自动触发。调试时可按运行记录的版本查看旧图，用 `callIndex` 查看指定步骤的输入输出。长值会截断。只有 `interrupted` 可重试，已失败的运行需修复后重新启动。
 
@@ -177,7 +179,9 @@ Agent 枚举当前内核的 `projects:<id>` 服务，按需调用 [ProjectServic
 
 运行时工具由 [flowx 运行时 MCP 服务](../packages/agent/src/mcp.ts) 按需提供。适配器通过 `supportsMcp: true` 声明支持 Streamable HTTP。只要有可用的工具，host 就会在当前轮次启动仅监听 `127.0.0.1` 临时端口的服务，通过 `Prompt.mcp` 提供名称、URL、认证头和展示名。每轮使用独立的随机凭据，校验 Host 并拒绝浏览器跨域请求。单次请求体上限 256 KiB。取消、结束、适配器报错和插件卸载都会关闭监听及连接。
 
-Codex 适配器在 `thread/start` 的 `config` 中传入 `mcp_servers.flowx_runtime`，不写入用户配置。模型可以通过 MCP 的 `tools/list` 发现工具并按需发起 `tools/call`。浏览器通过工具活动看到查询名称。其他提供者也可复用这个 MCP 接口。当前首方适配器为 Codex，ACP 尚未接入。
+Codex 适配器在 `thread/start` 的 `config` 中传入 `mcp_servers.flowx_runtime`，不写入用户配置。模型可以通过 MCP 的 `tools/list` 发现工具并按需发起 `tools/call`。仅为本轮提供的本机工具逐项设置 [`approval_mode = "approve"`](https://developers.openai.com/codex/mcp/)，让查询和写入都先到达 Flowx，由主机按实际操作决定是否请求确认。单次调用的等待上限为 10 分钟，包含核对和确认的时间。其他提供者也可复用这个 MCP 接口。当前首方适配器为 Codex，ACP 尚未接入。
+
+若 Codex 另行发送 [`mcpServer/elicitation/request`](https://developers.openai.com/codex/app-server/)，适配器只将标记为 `mcp_tool_call` 且无需填写字段的确认请求交给用户。页面展示服务名、工具名和调用参数。答复仅对该请求有效，不写入会话或永久授权。URL 验证和需要填写数据的 MCP 表单会取消。Flowx 工具失败时，活动记录保留最多 2,048 个 UTF-16 代码单元的错误说明，成功结果和原始参数不写入工具活动。
 
 | 只读 MCP 工具 | 数据来源与范围 |
 | --- | --- |

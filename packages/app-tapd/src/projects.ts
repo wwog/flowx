@@ -15,6 +15,7 @@ type Item = {
 type Row = Record<string, Item>
 
 export async function read<T>(grant: Connection, key: string, route: string, fields = {}) {
+  if (grant.method === 'qr') invalidBinding('扫码连接不能使用 TAPD 开放接口')
   if (!/^\d+$/.test(key)) invalidBinding('无效的 TAPD 项目编号')
   if (grant.method !== 'token' && !grant.resourceIds.includes(key)) invalidBinding('该项目不在 TAPD 授权范围内')
   const query = new URLSearchParams({ workspace_id: key, ...fields })

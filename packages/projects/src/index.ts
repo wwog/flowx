@@ -73,11 +73,13 @@ export function projectSources(ctx: Context) {
   })
 }
 
-export function registerProjects(ctx: Context, dataDir: string, connector: Connector, api: ProjectConnector) {
+export function registerProjects(ctx: Context, dataDir: string, connector: Connector,
+  provider: ProjectConnector | ((grant: Connection) => ProjectConnector)) {
+  const select = typeof provider === 'function' ? provider : () => provider
   const { id, name } = connector
   const owner = ctx.fiber.name + ':' + id
   const catalog = projectCatalog(dataDir)
-  ctx.apps.register({ ...connector, onReset: () => catalog.clear(owner) })
+  ctx.apps.register(connector, () => catalog.clear(owner))
   ctx.effect(() => () => catalog.cancel(owner))
 
   async function query<T>(read: (grant: Connection) => Promise<T>) {
@@ -98,7 +100,7 @@ export function registerProjects(ctx: Context, dataDir: string, connector: Conne
     const spaces = connector.workspaces?.(grant) ?? []
     const site = target.site || (spaces.length === 1 ? spaces[0].site : '')
     if (!spaces.some(item => item.site === site)) throw new HttpError(400, 'INVALID_SITE', '请选择已连接的站点')
-    return { owner, site, project: target.project || '', api, grant,
+    return { owner, site, project: target.project || '', api: select(grant), grant,
       current: () => !signal?.aborted && ctx.apps.isCurrent(id, grant) }
   }
 
@@ -115,9 +117,9 @@ export function registerProjects(ctx: Context, dataDir: string, connector: Conne
 
   const service: ProjectService = {
     id, name,
-    projects: () => query(grant => api.list(grant)),
-    project: (site, key) => query(grant => api.resolve(grant, site, key)),
-    issue: (project, issueId) => query(grant => api.issue(grant, project, issueId)),
+    projects: () => query(grant => select(grant).list(grant)),
+    project: (site, key) => query(grant => select(grant).resolve(grant, site, key)),
+    issue: (project, issueId) => query(grant => select(grant).issue(grant, project, issueId)),
     catalog: input => accessCatalog(input, s => ({ site: s.site, ...catalog.read(s, input) })),
     sync: (input, signal) => accessCatalog(input, async s => {
       signal.throwIfAborted()
@@ -149,6 +151,7 @@ export function registerProjects(ctx: Context, dataDir: string, connector: Conne
       }
       const site = field('site', 2048)
       return query<unknown>(async grant => {
+        const api = select(grant)
         const target = { site, project: field('project') }
         if (action === 'options' && body?.catalog === true) {
           const name = field('field')
