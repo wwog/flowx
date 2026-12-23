@@ -532,7 +532,9 @@ test('live canvas follows the selected run and cancels it from the topbar', asyn
   assert.ok(action('run'))
   assert.equal(cancel()?.dataset.runId, other.runId)
   action('toggle-runpanel').click()
-  action('refresh-runs').click()
+  // The latest cancelled run loads separately from the live run shown above.
+  const refresh = await waitFor(() => action('refresh-runs'), 'latest run details ready')
+  refresh.click()
   await waitFor(() => root.querySelector('[data-run-panel] .fx-run-event'), 'editor stays open')
   assert.equal(root.querySelector('.fx-history-topbar'), null)
   await workflows.cancel(other.runId)
