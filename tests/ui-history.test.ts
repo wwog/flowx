@@ -1614,7 +1614,7 @@ test('reopening a pending draft after a temporary save failure retries the save'
   }]])
   const { root } = mountWorkbench(t, host, drafts)
   await waitFor(() => !drafts.has('draft:editing'), 'pending edit saved')
-  assert.ok(root.querySelector('[data-node-id="second"]'))
+  await waitFor(() => root.querySelector('[data-node-id="second"]'), 'restored canvas rendered')
   assert.equal(root.querySelector('.fx-save-status')!.textContent, '')
   assert.deepEqual(definitions.load(definitions.get('editing')!).graph, { nodes, edges: [] })
 })
