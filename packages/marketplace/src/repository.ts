@@ -98,7 +98,7 @@ async function gitSnapshot(repo: Repository, root: string, signal: AbortSignal, 
 
 export async function withRepository<T>(
   repo: Repository, configDir: string, signal: AbortSignal, revision: string | undefined,
-  work: (snapshot: Snapshot) => Promise<T>,
+  work: (snapshot: Snapshot) => Promise<T>, allowOffline = true,
 ): Promise<T> {
   const root = mkdtempSync(join(tmpdir(), 'flowx-market-'))
   const builtin = repo.id === defaultRepository.id
@@ -113,7 +113,7 @@ export async function withRepository<T>(
         snapshot = await gitSnapshot(repo, root, AbortSignal.any([signal, deadline]), fallback)
       } catch (error) {
         signal.throwIfAborted()
-        if (!fallback || revision || !(error instanceof HttpError) || error.code !== 'MARKET_FETCH_FAILED') throw error
+        if (!allowOffline || !fallback || revision || !(error instanceof HttpError) || error.code !== 'MARKET_FETCH_FAILED') throw error
         snapshot = fallback()
       }
     }
@@ -130,14 +130,18 @@ export async function withRepository<T>(
   }
 }
 
-export function catalog(repo: Repository, configDir: string, signal: AbortSignal) {
+export type Catalog = Pick<Snapshot, 'source' | 'revision' | 'plugins'> & { repository: Repository }
+
+export function catalog(repo: Repository, configDir: string, signal: AbortSignal, previous?: Catalog): Promise<Catalog> {
   return withRepository(repo, configDir, signal, undefined, async snapshot => {
+    // Only Git revisions cover both the index and its thumbnail files.
+    if (previous?.source === 'git' && previous.revision === snapshot.revision) return previous
     let budget = 4 * 1024 * 1024
     for (const plugin of snapshot.plugins) {
       if (!plugin.image || plugin.image.startsWith('https://')) continue
       const path = plugin.image
       const type = imageTypes.get(extname(path).toLowerCase())
-      plugin.image = undefined
+      delete plugin.image
       if (!type || !budget) continue
       try {
         const bytes = await snapshot.readImage(path)
@@ -151,5 +155,5 @@ export function catalog(repo: Repository, configDir: string, signal: AbortSignal
       }
     }
     return { repository: repo, revision: snapshot.revision, source: snapshot.source, plugins: snapshot.plugins }
-  })
+  }, !previous || previous.source === 'local')
 }

@@ -117,6 +117,7 @@ interface Registration {
   connector: Connector
   owner: string
   credentials?: OAuthClient
+  tokenMethod?: TokenMethod
   receipt?: { ticket: string; status: Outcome }
   probeFailed?: boolean
   localEpoch?: symbol
@@ -325,6 +326,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         const clientSecret = client?.clientSecret ?? (oauth.clientSecretEnv && process.env[oauth.clientSecretEnv]?.trim())
         if (clientId && clientSecret) app.credentials = { clientId, clientSecret }
       }
+      if (token && !(token.onlyWithoutOAuth && app.credentials)) app.tokenMethod = token
       return caller.ctx.effect(() => {
         apps.set(id, app)
         return () => {
@@ -340,7 +342,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   ctx.server.route('GET', '/api/apps', async () => {
     return Promise.all([...apps.values()].map(async app => {
-      const { id, name, description, category, view, icon, token } = app.connector
+      const { id, name, description, category, view, icon } = app.connector
+      const token = app.tokenMethod
       const meta = {
         id, name, description, category, view, icon, oauth: !!app.credentials,
         qr: app.connector.qr && true,
@@ -466,7 +469,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         throw new HttpError(502, 'VERIFY_FAILED', '无法验证连接，请重新扫码')
       }
     }
-    const method = app.connector.token
+    const method = app.tokenMethod
     if (!method) throw new HttpError(409, 'NO_TOKEN_METHOD', '该应用不支持令牌绑定')
     const saved = probe ? store.read(app.owner) : undefined
     if (probe && saved?.method !== 'token') throw new HttpError(409, 'NOT_BOUND', '尚未绑定令牌')

@@ -1,31 +1,65 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:https'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import manifest from '../package.json' with { type: 'json' }
 import { assembleCli } from '../scripts/build-cli.ts'
 import { nativeDir, nativeFile } from '../scripts/build-tmm.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 
 const archive = process.env.FLOWX_CLI_ARCHIVE
+const desktop = process.env.FLOWX_DESKTOP_APP
 
-test('macOS CLI runs the workbench, probes and JS workers with the bundled runtime', {
-  skip: !archive && (process.platform !== 'darwin' || !existsSync(join(nativeDir, nativeFile))),
+// Exercise the unmodified release host over HTTPS without a real account or an external request.
+async function jiraFixture(t: TestContext, dir: string) {
+  const cert = join(dir, 'jira.pem')
+  const key = join(dir, 'jira.key')
+  const config = join(dir, 'jira.cnf')
+  writeFileSync(config, '[req]\ndistinguished_name=dn\n[dn]\n[extensions]\nsubjectAltName=IP:127.0.0.1\n')
+  execFileSync('/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-subj', '/CN=127.0.0.1', '-config', config, '-extensions', 'extensions', '-keyout', key, '-out', cert],
+  { stdio: 'pipe' })
+  const account = 'user@example.org'
+  const token = 'fixture-token'
+  const authorization = 'Basic ' + Buffer.from(account + ':' + token).toString('base64')
+  const server = createServer({ cert: readFileSync(cert), key: readFileSync(key) }, (req, res) => {
+    if (req.url !== '/rest/api/2/myself' || req.headers.authorization !== authorization) {
+      res.writeHead(401).end()
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ displayName: 'Jira tester' }))
+  })
+  t.after(() => { server.close() })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  return { cert, binding: { url: 'https://127.0.0.1:' + address.port, account, token } }
+}
+
+test('macOS distribution offers Jira binding and runs the workbench, probes and JS workers', {
+  skip: !desktop && !archive && (process.platform !== 'darwin' || !existsSync(join(nativeDir, nativeFile))),
   timeout: 30000,
 }, async t => {
   const dir = makeTempDir('cli-build-')
-  const bundle = join(dir, 'Flowx CLI')
-  if (archive) {
+  const bundle = desktop ? join(desktop, 'Contents/Resources/cli') : join(dir, 'Flowx CLI')
+  if (desktop) {
+    assert.ok(existsSync(join(bundle, 'flowx')), 'Missing desktop host in ' + desktop)
+  } else if (archive) {
     execFileSync('tar', ['-xzf', archive, '-C', dir])
     renameSync(join(dir, 'cli'), bundle)
   } else {
     await assembleCli(bundle)
   }
   const cli = join(bundle, 'flowx')
-  const options = { cwd: dir, env: { PATH: '/usr/bin:/bin', FLOWX_APP_DATA_DIR: join(dir, 'User Data') } }
+  const fixture = await jiraFixture(t, dir)
+  const options = { cwd: dir, env: {
+    PATH: '/usr/bin:/bin', FLOWX_APP_DATA_DIR: join(dir, 'User Data'), NODE_EXTRA_CA_CERTS: fixture.cert,
+  } }
   assert.equal(execFileSync(cli, ['--version'], { ...options, encoding: 'utf8' }).trim(), 'flowx ' + manifest.version)
   assert.ok(existsSync(join(bundle, nativeDir, nativeFile)))
   assert.ok(!existsSync(join(bundle, 'plugins/flowx-apps/oauth-clients.json')))
@@ -67,7 +101,24 @@ test('macOS CLI runs the workbench, probes and JS workers with the bundled runti
     throw new Error('Missing readiness message: ' + log)
   }
   const first = await start()
-  for (const path of ['/', '/flowx/client-kernel.js', '/flowx/vendor/react.js', '/flowx/client/ui-shell.js']) {
+  const getJira = async (url: string) => {
+    const apps = await (await fetch(url + '/api/apps')).json()
+    return apps.find((app: { id: string }) => app.id === 'jira')
+  }
+  const jira = await getJira(first.url)
+  assert.equal(jira.status, 'disconnected')
+  assert.equal(jira.view, 'projects')
+  assert.equal(jira.oauth, false)
+  assert.ok(jira.token, 'A clean distribution must offer Jira token binding without private OAuth credentials')
+  assert.deepEqual(jira.token.fields.map((field: { name: string }) => field.name), ['url', 'account'])
+  const binding = await fetch(first.url + '/api/apps/jira/bind', {
+    method: 'POST', headers: { 'X-Flowx-Apps': '1', 'content-type': 'application/json' },
+    body: JSON.stringify(fixture.binding),
+  })
+  assert.equal(binding.status, 200, await binding.text())
+  assert.equal((await getJira(first.url)).status, 'connected')
+  for (const path of ['/', '/flowx/client-kernel.js', '/flowx/vendor/react.js', '/flowx/client/ui-shell.js',
+    '/flowx/client/flowx-apps.js', '/flowx/client/ui-projects.js']) {
     const response = await fetch(first.url + path)
     assert.equal(response.status, 200, path)
     assert.ok((await response.text()).length)
@@ -81,6 +132,7 @@ test('macOS CLI runs the workbench, probes and JS workers with the bundled runti
   await first.stop()
   const second = await start()
   assert.equal(second.url, first.url)
+  assert.equal((await getJira(second.url)).workspaces[0].account, 'Jira tester')
   assert.equal((await get(second.url)).status, 'completed')
   await second.stop()
   assert.equal(existsSync(join(bundle, 'data')), false)

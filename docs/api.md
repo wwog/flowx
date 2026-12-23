@@ -86,17 +86,18 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/marketplace/updates` | 返回 `{ count, repositories, plugins, checking, failed }`。`count` 是去重后的更新数量，`repositories` 以仓库 ID 为键返回各仓库非零数量，`checking` 表示检测中，`failed` 列出读取失败的仓库 ID。仅读取已取得的索引和本地版本 |
+| GET | `/api/marketplace/updates` | 返回 `{ count, repositories, plugins, catalogs, checking, failed }`。`count` 是去重后的更新数量，`repositories` 以仓库 ID 为键返回各仓库非零数量，`checking` 表示检测中，`failed` 列出刷新失败的仓库 ID。仅读取已取得的索引和本地版本 |
 | POST | `/api/marketplace/updates/refresh` | 异步重新检测全部市场，返回 `{ ok: true }`。检测中重复请求会复用当前检测 |
 | GET | `/api/marketplace/repositories` | 返回 `{ repositories }`，只读取仓库配置 |
 | POST | `/api/marketplace/repositories` | 提交 `{ url, ref?, dir? }`，验证[市场索引](extensions.md#插件市场与仓库格式)后保存并返回该仓库的插件列表 |
-| DELETE | `/api/marketplace/repositories/:id` | 移除自定义仓库，保留已安装插件。默认仓库不可移除 |
-| GET | `/api/marketplace/repositories/:id/plugins` | 返回 `{ repository, revision, source, plugins }`。相对路径图片转为 data URL。高于本地安装副本版本的项带 `updateFrom`（本地版本） |
+| DELETE | `/api/marketplace/repositories/:id` | 移除自定义仓库及其缓存，保留已安装插件。默认仓库不可移除 |
+| GET | `/api/marketplace/repositories/:id/plugins` | 从数据库返回 `{ repository, revision, source, plugins }`。仅在无缓存时等待正在进行的检测，仍无结果时返回 503。相对路径图片转为 data URL。高于本地安装副本版本的项带 `updateFrom`（本地版本） |
+| POST | `/api/marketplace/repositories/:id/refresh` | 异步刷新指定仓库，返回 `{ ok: true }`。同一仓库复用正在进行的检测 |
 | POST | `/api/marketplace/repositories/:id/preview` | 提交 `{ name, revision, updateFrom? }`，新装省略 `updateFrom`。返回与本地预览相同的字段 |
 | POST | `/api/marketplace/repositories/:id/update` | 提交 `{ name, revision, updateFrom, fingerprint }`。只接受版本更高的同名安装副本，返回格式同安装 |
 | POST | `/api/marketplace/repositories/:id/install` | 提交 `{ name, revision, fingerprint? }`。成功返回 `{ ok, plugin, installedDir, restartRequired, hotReloaded }`。仓库更新或同名冲突返回 409 |
 
-主机就绪后异步读取各仓库索引。客户端在连接或重连 `/flowx/client-events` 时读取更新数量，收到 `invalidate` 事件且 `key` 为 `marketplace` 时重新读取。检测过程中结果随各仓库完成而变化。
+主机就绪后异步刷新各仓库索引。客户端在连接或重连 `/flowx/client-events` 时读取更新摘要，收到 `invalidate` 事件且 `key` 为 `marketplace` 时重新读取。`catalogs` 按配置顺序列出 `{ repository, revision?, checking, updateFrom }`，无缓存时省略 `revision`。`updateFrom` 以可更新的插件名为键，值为本地版本。刷新失败时沿用上次成功的列表和 revision。客户端可在 revision 变化时重新读取当前仓库的列表。
 
 更新列表 `plugins` 按插件名排序，同名取最高版本，版本相等时按仓库配置顺序选取。每项包含 `name`、`title?`、`description`、`updateFrom`、`version`、`repository`、`revision`、`source`。跨市场更新按仓库分组预览，在一次审批中展示所有成功的预览及其来源，再按原仓库和 revision 分组提交更新。
 

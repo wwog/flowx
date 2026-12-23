@@ -1,6 +1,8 @@
 import { HttpError } from '@flowx/server'
 
 export interface TokenMethod {
+  /** Offer token binding only when the host has no matching OAuth client. */
+  onlyWithoutOAuth?: boolean
   /** Non-secret inputs. A write-only token field is added by Apps. */
   fields: Array<{ name: string; label: string; placeholder: string; required?: boolean; type?: 'url' }>
   hint: string

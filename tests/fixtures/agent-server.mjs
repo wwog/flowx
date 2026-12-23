@@ -15,6 +15,10 @@ let history = []
 let config
 async function queryTools(mcp) {
   assert.match(mcp.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
+  const { hostname } = new URL(mcp.url)
+  for (const key of ['NO_PROXY', 'no_proxy']) {
+    assert.ok(process.env[key] === '*' || process.env[key]?.split(',').some(entry => entry.trim() === hostname))
+  }
   const call = async (method, params = {}, id = 1) => {
     const res = await fetch(mcp.url, { method: 'POST',
       headers: { ...mcp.http_headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },

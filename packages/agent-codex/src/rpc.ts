@@ -26,10 +26,27 @@ function executable(configured?: string) {
   return name
 }
 
-export function connect(binary?: string) {
-  const env = { ...process.env }
+function bypassLoopback(value = '') {
+  // Codex can still proxy IP literals when the only exclusion is "*".
+  const entries = new Set(value.split(',').map(entry => entry.trim().toLowerCase()))
+  const missing = ['127.0.0.1', 'localhost', '::1'].filter(host => !entries.has(host))
+  return [value, ...missing].filter(Boolean).join(',')
+}
+
+export function codexEnvironment(source: NodeJS.ProcessEnv) {
+  const env = { ...source }
   for (const key of Object.keys(env)) if (key.startsWith('FLOWX_')) delete env[key]
   delete env.CODEX_THREAD_ID
+  // Keep the per-turn MCP connection local even when Codex inherits an HTTP proxy.
+  env.NO_PROXY = bypassLoopback(source.NO_PROXY ?? source.no_proxy)
+  // curl uses the lowercase value first and recognizes "*" only on its own.
+  const lower = source.no_proxy ?? source.NO_PROXY
+  env.no_proxy = lower?.trim() === '*' ? '*' : bypassLoopback(lower)
+  return env
+}
+
+export function connect(binary?: string) {
+  const env = codexEnvironment(process.env)
   const file = executable(binary)
   const child = spawn(file, ['app-server', '--stdio'], { env, stdio: ['pipe', 'pipe', 'ignore'] })
   const pending = new Map<number, { resolve(value: Payload): void; reject(error: Error): void }>()

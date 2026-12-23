@@ -5,6 +5,7 @@ import test from 'node:test'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { runtimeTools } from '../packages/agent/src/context.ts'
 import type { Prompt } from '../packages/agent/src/provider.ts'
+import { codexEnvironment } from '../packages/agent-codex/src/rpc.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
 
@@ -40,6 +41,35 @@ async function until(host: TestHost, id: string, predicate: (snapshot: any) => b
 }
 
 const prompt = { provider: 'codex', model: 'test', effort: 'high', text: 'approve' }
+
+test('Codex bypasses loopback without changing inherited proxies or the host environment', () => {
+  const proxies = {
+    HTTP_PROXY: 'http://proxy.example:8080', https_proxy: 'http://secure.example:8080',
+    ALL_PROXY: 'socks5://proxy.example:1080',
+  }
+  const source = Object.freeze({
+    ...proxies, NO_PROXY: '.example.org, 127.0.0.1', no_proxy: '10.0.0.0/8,localhost:8080,::1',
+  })
+  const child = codexEnvironment(source)
+  assert.deepEqual(child, {
+    ...proxies, NO_PROXY: '.example.org, 127.0.0.1,localhost,::1',
+    no_proxy: '10.0.0.0/8,localhost:8080,::1,127.0.0.1,localhost',
+  })
+  assert.deepEqual(codexEnvironment(child), child)
+})
+
+test('Codex gets explicit loopback exclusions while curl keeps a standalone wildcard', () => {
+  const local = '127.0.0.1,localhost,::1'
+  assert.deepEqual(codexEnvironment({}), { NO_PROXY: local, no_proxy: local })
+  for (const key of ['NO_PROXY', 'no_proxy']) {
+    const expected = 'internal.example,' + local
+    assert.deepEqual(codexEnvironment({ [key]: 'internal.example' }), { NO_PROXY: expected, no_proxy: expected })
+    const proxy = { http_proxy: 'http://proxy.example:8080', HTTPS_PROXY: 'http://proxy.example:8080' }
+    const child = codexEnvironment({ ...proxy, [key]: '*' })
+    assert.deepEqual(child, { ...proxy, NO_PROXY: '*,' + local, no_proxy: '*' })
+    assert.deepEqual(codexEnvironment(child), child)
+  }
+})
 
 test('Codex passes image data to the current turn and reports a text-only model before sending', async t => {
   const config = options()

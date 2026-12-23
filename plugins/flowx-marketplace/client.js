@@ -13,8 +13,30 @@ export function apply(ctx) {
   let showingUpdates = false
   let readingUpdates
   const listeners = new Set()
-  const summary = { count: 0, repositories: {}, plugins: [], failed: [] }
+  const lifetime = new AbortController()
+  const catalogs = new Map()
+  const summary = { count: 0, repositories: {}, plugins: [], failed: [], catalogs: [] }
   ctx.provide('marketplaceUpdates', summary)
+  function syncViews() {
+    for (const sync of listeners) sync()
+  }
+
+  // Requests belong to the plugin, so remounting a view can reuse a pending read.
+  function cachedCatalog({ repository: { id }, revision }, apiRequest) {
+    if (!revision) return
+    const previous = catalogs.get(id)
+    if (previous?.revision === revision) return previous
+    const entry = { revision, result: previous?.result }
+    catalogs.set(id, entry)
+    if (entry.result?.revision === revision) return entry
+    apiRequest(base + '/' + id + '/plugins', { signal: lifetime.signal })
+      .then(result => { entry.result = result }, error => { entry.error = error.message })
+      .finally(() => {
+        if (!lifetime.signal.aborted && selected === id && !showingUpdates && catalogs.get(id) === entry) syncViews()
+      })
+    return entry
+  }
+
   async function refreshUpdates(key) {
     if (key && key !== 'marketplace') return
     readingUpdates?.abort()
@@ -26,28 +48,43 @@ export function apply(ctx) {
       const next = await response.json()
       if (signal.aborted) return
       Object.assign(summary, next, { unavailable: false })
+      const ids = new Set(summary.catalogs.map(item => item.repository.id))
+      for (const [id, entry] of catalogs) {
+        if (!ids.has(id)) catalogs.delete(id)
+        else if (entry.error) entry.revision = undefined
+      }
       ctx.emit('marketplace/updates', summary)
     } catch {
       if (signal.aborted) return
       summary.unavailable = true
     }
-    for (const sync of listeners) sync()
+    syncViews()
   }
   ctx.on('invalidate', refreshUpdates)
   ctx.effect(() => {
     void refreshUpdates()
     return () => {
+      lifetime.abort()
       readingUpdates?.abort()
       ctx.emit('marketplace/updates', { count: 0, repositories: {} })
     }
   })
   ctx.provide('pluginMarketplace', ({ h, icon, apiRequest, approveInstall, installed, updated, selectPlugin, plugins, signal }) => {
-    let repos = []
     let catalog
-    let reading
     let busy = false
-    const source = h('select', { class: 'fx-plugin-input', 'aria-label': '市场仓库', onChange: () => load(source.value) })
-    const refresh = h('button', { class: 'fx-btn', onClick: () => load(source.value) }, icon('refresh'), '刷新')
+    const source = h('select', { class: 'fx-plugin-input', 'aria-label': '市场仓库', onChange: () => {
+      selected = source.value
+      search.value = ''
+      notice('')
+      syncSummary()
+    } })
+    const refresh = h('button', { class: 'fx-btn', 'data-action': 'refresh-market', onClick: () => {
+      if (!source.value) return refreshUpdates()
+      return change('', async () => {
+        await apiRequest(base + '/' + source.value + '/refresh', { method: 'POST', signal })
+        if (!signal.aborted) await refreshUpdates()
+      })
+    } }, icon('refresh'), '刷新')
     const remove = h('button', { class: 'fx-btn fx-btn-danger', onClick: removeRepo }, '移除仓库')
     const browse = h('button', { type: 'button', onClick: () => switchList(false), text: '浏览市场' })
     const available = h('button', {
@@ -63,6 +100,7 @@ export function apply(ctx) {
     }, icon('refresh'), '重新检测')
     const controls = h('div', { class: 'fx-plugin-install-row' }, source, refresh, remove)
     const info = h('p', { class: 'fx-market-source' })
+    const hint = h('div', { class: 'fx-plugin-notice info', hidden: true })
     const status = h('div', { role: 'status', hidden: true })
     const list = h('div', { class: 'fx-market-list' })
     const search = h('input', {
@@ -104,7 +142,6 @@ export function apply(ctx) {
     function switchList(show) {
       if (busy) return
       showingUpdates = show
-      reading?.abort()
       browse.setAttribute('aria-pressed', String(!show))
       available.setAttribute('aria-pressed', String(show))
       controls.hidden = add.hidden = show
@@ -113,10 +150,7 @@ export function apply(ctx) {
       add.setAttribute('aria-expanded', 'false')
       search.value = ''
       notice('')
-      catalog = undefined
-      renderList()
-      if (show) void refreshUpdates()
-      else void load(selected)
+      syncSummary()
     }
 
     function renderList() {
@@ -130,7 +164,7 @@ export function apply(ctx) {
         info.textContent = summary.unavailable ? '无法读取更新列表，请重新检测。'
           : summary.checking ? '正在检测所有市场…'
           : '汇总所有市场，每个插件只显示最高版本。' +
-            (summary.failed.length ? '有 ' + summary.failed.length + ' 个市场读取失败，未计入本次结果。' : '')
+            (summary.failed.length ? '有 ' + summary.failed.length + ' 个市场刷新失败，列表可能不是最新的。' : '')
       }
       if (!entries) return
       const total = updates().length
@@ -172,58 +206,52 @@ export function apply(ctx) {
       }
     }
 
-    function syncSummary() {
-      available.textContent = '可更新（' + summary.count + '）'
-      if (showingUpdates) renderList()
-      for (const [i, item] of repos.entries()) {
-        const name = item.id === 'flowx' ? 'Flowx 默认市场' : [item.url, item.ref, item.dir].filter(Boolean).join(' · ')
-        const count = summary.repositories[item.id]
-        source.options[i].textContent = count ? name + '（' + count + ' 个可更新）' : name
+    function catalogHint(current, entry) {
+      if (entry?.error) return entry.error
+      if (summary.unavailable || (summary.failed.includes(selected) && !current?.checking)) {
+        return catalog ? '刷新失败，当前显示上次保存的插件列表。' : '无法读取市场索引，请刷新重试。'
       }
+      if (current?.checking && !current.revision) return '正在读取市场索引…'
+      if (catalog?.source === 'local') return '远端市场暂不可用或尚未发布全部插件，当前显示源码中的本地示例。'
+      if (catalog?.source === 'local-index') return '正在使用随附的市场索引，插件将从上方 Git 仓库下载。'
+      return ''
+    }
+
+    function syncSummary() {
+      if (busy || signal.aborted) return
+      hint.hidden = true
+      if (showingUpdates) return renderList()
+      const current = summary.catalogs.find(item => item.repository.id === selected)
+        || summary.catalogs.find(item => summary.repositories[item.repository.id]) || summary.catalogs[0]
+      selected = current?.repository.id
+      source.replaceChildren(...summary.catalogs.map(({ repository: repo }) => {
+        const name = repo.id === 'flowx' ? 'Flowx 默认市场' : [repo.url, repo.ref, repo.dir].filter(Boolean).join(' · ')
+        const count = summary.repositories[repo.id]
+        return h('option', { value: repo.id, selected: repo.id === selected, text: count ? name + '（' + count + ' 个可更新）' : name })
+      }))
+      remove.hidden = !selected || selected === 'flowx'
+      refresh.disabled = !!current?.checking
+      const entry = current && cachedCatalog(current, apiRequest)
+      catalog = entry?.result
+      if (catalog && catalog.revision === current.revision) {
+        // Version comparisons change independently of the repository revision.
+        catalog = { ...catalog, plugins: catalog.plugins.map(item => ({
+          ...item, updateFrom: Object.hasOwn(current.updateFrom, item.name) ? current.updateFrom[item.name] : undefined,
+        })) }
+      }
+      const repo = current?.repository
+      info.textContent = repo ? [repo.url, repo.ref, repo.dir, catalog && catalog.source !== 'local' && catalog.revision.slice(0, 8)]
+        .filter(Boolean).join(' · ') : ''
+      hint.textContent = catalogHint(current, entry)
+      hint.hidden = !hint.textContent
+      renderList()
     }
     listeners.add(syncSummary)
     signal.addEventListener('abort', () => listeners.delete(syncSummary), { once: true })
 
-    function showRepo(id, result) {
-      selected = id
-      catalog = result
-      const repo = repos.find(item => item.id === id)
-      source.replaceChildren(...repos.map(item => h('option', { value: item.id, selected: item.id === id })))
-      syncSummary()
-      remove.hidden = id === 'flowx'
-      info.textContent = [repo.url, repo.ref, repo.dir, result && result.source !== 'local' && result.revision.slice(0, 8)].filter(Boolean).join(' · ')
-      notice(result?.source === 'local' ? '远端市场暂不可用或尚未发布全部插件，当前显示源码中的本地示例。'
-        : result?.source === 'local-index' ? '正在使用随附的市场索引，插件将从上方 Git 仓库下载。' : '')
-      search.value = ''
-      renderList()
-    }
-
-    async function load(id) {
-      reading?.abort()
-      reading = new AbortController()
-      const request = AbortSignal.any([signal, reading.signal])
-      try {
-        if (!repos.length) {
-          const response = await apiRequest(base, { signal: request })
-          if (request.aborted) return
-          repos = response.repositories
-        }
-        if (!repos.some(item => item.id === id)) {
-          id = (repos.find(item => summary.repositories[item.id]) || repos[0]).id
-        }
-        showRepo(id)
-        notice('正在读取市场索引…')
-        const result = await apiRequest(base + '/' + id + '/plugins', { signal: request })
-        if (!request.aborted) showRepo(id, result)
-      } catch (error) {
-        if (!request.aborted) notice(error.message, true)
-      }
-    }
-
     async function change(message, work) {
       if (busy) return
       busy = true
-      reading?.abort()
       for (const el of [add, submit, url, ref, dir, source, refresh, remove]) el.disabled = true
       renderList()
       notice(message)
@@ -234,7 +262,7 @@ export function apply(ctx) {
       } finally {
         busy = false
         for (const el of [add, submit, url, ref, dir, source, refresh, remove]) el.disabled = false
-        renderList()
+        syncSummary()
       }
     }
 
@@ -245,11 +273,14 @@ export function apply(ctx) {
           method: 'POST', signal, body: { url: url.value.trim(), ref: ref.value.trim(), dir: dir.value.trim() },
         })
         if (signal.aborted) return
-        repos.push(result.repository)
+        selected = result.repository.id
+        catalogs.set(selected, { revision: result.revision, result })
+        await refreshUpdates()
         form.reset()
         form.hidden = true
         add.setAttribute('aria-expanded', 'false')
-        showRepo(result.repository.id, result)
+        search.value = ''
+        notice('')
       })
     }
 
@@ -262,8 +293,10 @@ export function apply(ctx) {
       return change('正在移除…', async () => {
         await apiRequest(base + '/' + id, { method: 'DELETE', signal })
         if (signal.aborted) return
-        repos = repos.filter(item => item.id !== id)
-        void load(repos[0].id)
+        selected = 'flowx'
+        await refreshUpdates()
+        search.value = ''
+        notice('')
       })
     }
 
@@ -321,12 +354,8 @@ export function apply(ctx) {
           done.push(...await batch(group, 'update', group.approved))
           if (signal.aborted) return
         }
-        if (!combined) {
-          const names = new Set(done.map(row => row.plugin.name))
-          for (const item of items) if (names.has(item.name)) delete item.updateFrom
-        }
         if (done.length) await updated(done, signal)
-        if (combined && !signal.aborted) await refreshUpdates()
+        if (!signal.aborted) await refreshUpdates()
         if (signal.aborted) return
         const restart = done.filter(row => row.restartRequired && row.plugin.enabled).map(row => row.plugin.name)
         const disabled = done.filter(row => !row.plugin.enabled).map(row => row.plugin.name)
@@ -347,7 +376,7 @@ export function apply(ctx) {
       h('div', { class: 'fx-market-tabs' },
         h('div', { role: 'group', 'aria-label': '插件列表' }, browse, available), recheck),
       form, controls,
-      info, status, filters, list)
+      info, hint, status, filters, list)
   })
 }
 

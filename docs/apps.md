@@ -14,7 +14,10 @@
 
 **TAPD** 默认使用个人令牌。点 **连接 → 获取 TAPD 个人令牌**，将令牌粘贴到访问令牌栏，点 **验证并绑定**。无需填写项目 ID，打开账户后点 **同步项目** 获取[参与的项目](https://open.tapd.cn/document/api-doc/API文档/api_reference/workspace/user_participant_projects.html)。验证成功后本机加密保存，可在 **管理** 中重新检测或替换令牌。
 
-**Jira** 使用带授权凭据的 Apps 插件时，点 **连接**，在 Apps 弹窗里点 **前往授权**，在服务商页面登录并确认。flowx 会自动保存连接并刷新项目或站点信息。无法打开新标签页时，可选择 **在当前页授权**，完成后会返回 Apps。用户无需填写应用凭据、粘贴个人令牌、安装 CLI 或部署授权中转服务。
+**Jira** 在 **Apps → 项目管理 → Jira** 点 **连接**。
+
+- 公开发行版默认显示令牌表单。填写可信的 HTTPS 站点地址，如 `https://team.atlassian.net`。Jira Cloud 用户填写账号邮箱和 [API Token](https://id.atlassian.com/manage-profile/security/api-tokens)。自建 Jira 使用个人访问令牌时，账号留空。点 **验证并绑定**，验证通过后连接会加密保存在本机。
+- 主机已配置匹配的 OAuth 应用凭据时，默认直接打开网页授权弹窗。点 **前往授权**，在服务商页面登录并确认。无法打开新标签页时，可选择 **在当前页授权**，完成后会返回 Apps。
 
 连接后，在 **Apps → 项目管理** 下点击 **Jira - 站点名 · 用户名** 或 **TAPD - 账户名**，选择项目即可浏览事项。两端都显示编号、标题、类型、状态、处理人和更新时间。TAPD 的需求、任务和缺陷合并展示，保留项目自定义状态。有单项权限限制时会单独提示。Jira 站点缺少写入权限时需要重新授权。
 
@@ -115,7 +118,7 @@ Apps 管理连接和授权。项目浏览由 `ui-projects` 提供，Jira 和 TAP
 
 每个数据目录为每个应用保留一份绑定。Jira 按需刷新授权，TAPD 个人令牌失效后点 **管理 → 重新绑定**。授权失败或取消会保留原绑定。**断开连接** 删除本地用户授权并保留插件分发的应用凭据，若要撤销平台授权请前往服务商的账户设置。
 
-已有绑定仍可使用，验证成功后才会替换。设置 `"allowToken": true` 可在 Jira 启用令牌表单和重新检测，或在 TAPD 显示 API 用户名输入框。TAPD 设置 `"allowToken": false` 时仅提供 OAuth。
+已有绑定仍可使用，验证成功后才会替换。`plugins.flowx-app-jira.allowToken` 默认为未设置，此时仅在未指定 `baseUrl` 且缺少匹配的 OAuth 应用凭据时提供令牌表单。设为 `true` 可始终提供令牌绑定和重新检测，设为 `false` 则仅允许网页授权。TAPD 设置 `"allowToken": true` 后额外显示 API 用户名输入框，设为 `false` 时仅提供 OAuth。
 
 请妥善保管 SQLite 数据库和 `<dataDir>/apps.key`，恢复备份需要两者。只允许可信用户使用 host，工作流中的 Bash 和 JavaScript 可访问宿主环境变量和文件。连接插件负责授权和服务商 API，独立的节点插件负责注册工作流节点。
 
@@ -128,7 +131,7 @@ TAPD 个人令牌连接可跳过此节。有用户态 OAuth 接入权限时，�
 1. 流水线从密钥存储读取 `FLOWX_APPS_OAUTH_CLIENTS`，内容是 JSON 数组。每条记录包含 `plugin`（例如 `flowx-app-tapd` 或 `flowx-app-jira`）、`id`（`tapd` 或 `jira`）、`clientId` 和 `clientSecret`。自建 Jira 还要提供与 `baseUrl` 一致且末尾不带斜杠的 `issuer`。
 2. 在干净的发布目录执行 `pnpm bundle:apps`。用生成的 `dist/plugins/flowx-apps` 替换发行版中的 `plugins/flowx-apps`，再按正常流程安装工作区依赖。使用插件白名单时加入 `flowx-apps` 和需要的连接插件，页面依赖 `ui-shell`。
 
-**只向可信的自托管环境分发**。插件目录中的 `oauth-clients.json` 仅供 host 读取，持有发行包或能读取主机文件的人可以取得应用密钥。不要提交到 Git 或公开发布。源码仓库不含真实密钥。测试或隔离部署可以设置 `plugins.flowx-apps.useBundledClients` 为 `false`，跳过读取发行包内的凭据。插件没有匹配凭据时兼容下表的 host 环境变量，两者都缺失时页面显示「暂不可用」。
+**只向可信的自托管环境分发**。插件目录中的 `oauth-clients.json` 仅供 host 读取，持有发行包或能读取主机文件的人可以取得应用密钥。不要提交到 Git 或公开发布。源码仓库不含真实密钥。测试或隔离部署可以设置 `plugins.flowx-apps.useBundledClients` 为 `false`，跳过读取发行包内的凭据。插件没有匹配凭据时会检查下表的 host 环境变量。若只允许 OAuth 且两处都没有匹配的凭据，页面显示「暂不可用」。
 
 | 连接插件 | 兼容的 host 环境变量 | 默认本机回调地址 | 权限 |
 |---|---|---|---|
@@ -210,7 +213,7 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 
 已连接的本机应用也可以从列表点击「详情」。列表只提供入口元数据。需要额外读取本机信息时，连接器可声明 `localDetails()`。打开或刷新详情时，`POST /api/apps/:id/details` 校验来源和 `X-Flowx-Apps`，仅为已连接的应用调用该方法。断开、重新连接、验证失败或卸载后丢弃在途结果。响应禁止缓存，详情不进入 Apps 连接表或工作流 journal。
 
-**OAuth 网页授权** 是 Jira 的默认连接方式。TAPD 默认使用个人令牌，`allowOAuth: true` 可额外开启 OAuth，`allowToken: false` 可切换为仅 OAuth。连接插件声明 `oauth.callbackPort`（TAPD 为 18781，Jira 为 18782）、`authorize`、`exchange` 和可选的 `refresh`。连接插件配置可以覆盖端口。
+**OAuth 网页授权** 在 Jira 主机配置了匹配凭据时优先使用。TAPD 默认使用个人令牌，`allowOAuth: true` 可额外开启 OAuth，`allowToken: false` 可切换为仅 OAuth。连接插件声明 `oauth.callbackPort`（TAPD 为 18781，Jira 为 18782）、`authorize`、`exchange` 和可选的 `refresh`。连接插件配置可以覆盖端口。
 
 - 发布方通过 [bundle:apps](../scripts/bundle-apps.ts) 将 OAuth 应用凭据放入私有 `flowx-apps` 插件目录。host 入口相对自身读取 `oauth-clients.json`。设置 `useBundledClients: false` 后跳过该文件，测试 host 默认使用此选项。Apps 按注册方插件名、应用 ID 和可选的签发实例精确匹配，匹配失败时兼容连接插件声明的环境变量对。新增应用沿用同一分发结构。用户界面没有应用密钥的读写入口，客户端模块只发布浏览器入口和其专用模块目录。分发文件包含明文密钥，发行包和宿主机均须可信。未分发有效凭据且没有其他连接方式时显示「暂不可用」。
 - `POST /api/apps/:id/connect` 通过访问检查后，Apps 在回环地址启动[临时 HTTP 监听器](../packages/apps/src/callback.ts)，只接受目标端口和路径上的 GET 请求。监听成功后才生成授权地址。端口冲突返回 409，不自动改用其他端口。插件未声明独立端口、端口与主服务相同或显式配置 `publicOrigin` 时，通过主服务接收回调。代理部署使用固定 HTTPS 源，不从请求头推断跳转目标。
@@ -219,7 +222,7 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 - Jira Cloud 申请 `read:jira-work`、`read:jira-user`、`write:jira-work` 和 `offline_access`，Data Center 申请 `WRITE`。可写站点随授权加密持久化。旧 OAuth 授权缺少可写站点记录时拒绝写入。
 - Jira 未设置 `baseUrl` 时使用 Atlassian Cloud 的 3LO 和站点列表。配置了可信 HTTPS `baseUrl` 时，Data Center 插件逻辑在该实例上完成授权、凭据刷新和项目读取。持久化的授权记录包含签发实例与原回调地址，切换实例后旧授权不会发往新实例。Jira 刷新请求按应用合并，TAPD OAuth 到期需重新授权。
 
-**令牌连接** 在 TAPD 默认开启，个人令牌为默认表单的唯一字段。`allowToken: true` 在 TAPD 额外显示 API 用户名字段，在 Jira 启用令牌绑定和检测。已保存的令牌可继续读取。插件通过 [TokenMethod](../packages/apps/src/token.ts) 声明附加字段、提示、获取令牌的链接和 `verify`。Apps 渲染通用表单，添加只写的令牌输入框。客户端 POST 到 `/api/apps/:id/bind`，host 只读取声明的字段，验证成功后才覆盖绑定。账号留空时用 Bearer，否则用 Basic。TAPD 检查当前账户，兼容旧 API 用户已绑定项目的验证。Jira 向用户指定的 HTTPS 服务请求 `/rest/api/2/myself`。验证请求禁止跟随重定向，错误信息不转发上游响应。
+**令牌连接** 由插件通过 [TokenMethod](../packages/apps/src/token.ts) 声明附加字段、提示、获取令牌的链接和 `verify`。设置 `token.onlyWithoutOAuth: true` 时，Apps 仅在注册时未匹配到 OAuth 应用凭据的情况下开放令牌表单、绑定和检测。网页授权失败不会切换到令牌方式。Apps 渲染通用表单，添加只写的令牌输入框。客户端 POST 到 `/api/apps/:id/bind`，host 只读取声明的字段，验证成功后才覆盖绑定。账号留空时用 Bearer，否则用 Basic。TAPD 检查当前账户，兼容旧 API 用户已绑定项目的验证。Jira 向用户指定的 HTTPS 服务请求 `/rest/api/2/myself`。验证请求禁止跟随重定向，错误信息不转发上游响应。
 
 令牌方式的 `POST /api/apps/:id/probe` 只使用保存的令牌和原目标地址，不接受地址覆盖。失败时保留原绑定，当前 host 在列表中标记 `unverified`，重新检测成功后清除。列表读取不触发令牌检测，连接状态表示最近的验证结果。
 

@@ -135,6 +135,8 @@ Agent 只展示当前 Flowx 数据目录中的聊天。手动聊天和工作流�
 
 ### Codex 适配器
 
+如果本机使用 HTTP 代理，Flowx 会在启动 Codex 时为 `127.0.0.1`、`localhost` 和 `::1` 补充代理例外，避免将 `flowx_runtime` 的握手请求转发给代理。微信会话、手动聊天和工作流共用这项设置。外部请求沿用原有代理配置。设置 `NO_PROXY=*` 时，Codex 调用的 `curl` 仍会直连。
+
 [`flowx-agent-codex`](../packages/agent-codex/src/index.ts) 在有 Apps 服务时，通过依赖 `apps` 的子插件注册本机应用 ChatGPT-Codex。提供者的注册只依赖 `agents`，节点的注册不依赖 Apps 或 Codex 的可用性。未加载 Apps 时，提供者独立检测。连接检测和实际调用都按需启动 `codex app-server --stdio`，沿用本机登录和配置，通过逐行 JSON-RPC 完成 `initialize` 和 `initialized`，以 `account/read` 和 `model/list` 检测访问。单独连接检测到此结束，失败时显示原因。
 
 [Codex 详情](../packages/agent-codex/src/subscription.ts) 使用实际启动的可执行文件路径和初始化时的版本号。`account/read` 提供登录方式、账号和订阅信息。仅对 ChatGPT 登录，详情请求额外读取 `account/rateLimits/read` 和 `account/usage/read`。优先使用 Codex 对应的额度组，兼容单组响应。页面按真实窗口长度展示剩余比例，按本地时区显示重置时间。每日用量只展示最近一个有记录的日期和 Token 数量。插件只返回展示所需字段，排除账号 ID、重置凭证明细和原始服务错误。用量缺失不改变连接状态，也不影响聊天或工作流。

@@ -6,14 +6,26 @@ import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { defaultRepository, parseIndex, repositoryInput } from '../packages/marketplace/src/catalog.ts'
 import { catalog as readCatalog, withRepository } from '../packages/marketplace/src/repository.ts'
+import { MarketUpdates } from '../packages/marketplace/src/updates.ts'
 import { isNewer } from '../packages/plugin-manager/src/version.ts'
 import { makeTempDir, sleep } from './helpers.ts'
-import { BASE_ENABLED, startExampleHost } from './host-helpers.ts'
+import { BASE_ENABLED, startExampleHost, type TestHost } from './host-helpers.ts'
 
 const base = '/api/marketplace/repositories'
+const updates = '/api/marketplace/updates'
 const enabledPlugins = [...BASE_ENABLED, 'flowx-marketplace']
 const listing = { name: 'test-page', title: '测试页面', dir: 'packages/test-page', version: '1', image: 'icon.svg' }
 const second = { name: 'another', dir: 'other', image: 'https://example.org/icon.png' }
+
+async function checked(url: TestHost['url'], id?: string) {
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline) {
+    const state = await (await url(updates)).json()
+    if (id ? !state.catalogs.find((item: any) => item.repository.id === id).checking : !state.checking) return state
+    await sleep(20)
+  }
+  assert.fail('market refresh timed out')
+}
 
 function repository(dir = '') {
   const repo = makeTempDir('market-repo-')
@@ -96,7 +108,10 @@ test('the default market distinguishes a bundled index from a fully local instal
   assert.match(await readClient(repo, unpublished.revision), /local/)
   writeFileSync(indexPath, JSON.stringify(listing))
   commit(index)
-  assert.equal((await readCatalog(repo, config, signal)).source, 'git')
+  const published = await readCatalog(repo, config, signal)
+  assert.equal(published.source, 'git')
+  assert.equal(await readCatalog(repo, config, signal, published), published)
+  await assert.rejects(readCatalog(offline, config, signal, published), /无法下载市场仓库/)
   await assert.rejects(readClient(repo, bundled.revision), /仓库已更新/)
 })
 
@@ -153,6 +168,66 @@ test('a Git market installs only the selected plugin, publishes the client and p
   assert.equal((await next.url(path + '/plugins')).status, 404)
   assert.equal((await next.url('/flowx/client/test-page.js')).status, 200)
   assert.deepEqual((await (await next.url(base)).json()).repositories, initial)
+})
+
+test('a failed startup refresh keeps the last full catalog and thumbnails until a successful refresh', async t => {
+  const source = repository(defaultRepository.dir)
+  const originalUrl = defaultRepository.url
+  defaultRepository.url = source.input.url
+  t.after(() => { defaultRepository.url = originalUrl })
+  const revision = source.commit(source.index)
+  const path = base + '/flowx'
+  const first = await startExampleHost({ enabledPlugins })
+  t.after(() => first.host.stop())
+  const initial = await (await first.url(path + '/plugins')).json()
+  assert.equal(initial.revision, revision)
+  assert.match(initial.plugins[0].image, /^data:image\/svg\+xml;base64,/)
+  assert.equal(initial.plugins[1].version, undefined)
+  await first.host.stop()
+
+  source.commit('invalid')
+  const next = await startExampleHost({ enabledPlugins, dataDir: first.dataDir })
+  t.after(() => next.host.stop())
+  const failed = await checked(next.url)
+  assert.deepEqual(failed.failed, ['flowx'])
+  assert.equal(failed.catalogs[0].revision, revision)
+  const list = async () => (await next.url(path + '/plugins')).json()
+  assert.deepEqual(await list(), initial)
+  const latest = source.commit(JSON.stringify({ ...listing, title: '新标题' }))
+  assert.deepEqual(await list(), initial)
+  assert.equal((await next.url(path + '/refresh', { method: 'POST' })).status, 200)
+  const refreshed = await checked(next.url)
+  assert.deepEqual(refreshed.failed, [])
+  assert.equal(refreshed.catalogs[0].revision, latest)
+  assert.equal((await list()).plugins[0].title, '新标题')
+})
+
+test('market reads share a pending refresh and removal discards its result', async () => {
+  const saved = new Map<string, unknown>()
+  const repo = { ...defaultRepository, id: 'custom' }
+  const cached = { repository: repo, revision: 'old', source: 'git' as const, plugins: [] }
+  const finish = Promise.withResolvers<void>()
+  const signal = new AbortController().signal
+  let reads = 0
+  const market = new MarketUpdates({
+    get: key => saved.get(key), set: (key, value) => saved.set(key, value),
+    delete: key => saved.delete(key), entries: () => [...saved],
+  }, async () => {
+    reads++
+    await finish.promise
+    return { ...cached, revision: 'new' }
+  }, () => {})
+  market.remember(cached)
+  market.check([repo], signal)
+  market.check([repo], signal)
+  assert.deepEqual(await market.getCatalog(repo.id), cached)
+  assert.deepEqual(await market.getCatalog(repo.id), cached)
+  assert.equal(reads, 1)
+  market.remove(repo.id)
+  finish.resolve()
+  await sleep(0)
+  assert.equal(saved.size, 0)
+  assert.equal(market.summary(new Map(), []).checking, false)
 })
 
 test('a broken index is not saved, changed revisions, wrong manifests, links and invalid clients are rejected', async t => {
@@ -234,6 +309,11 @@ test('market update requires a reviewed newer installation and handles batch fai
       ? 'export const wrong = true' : "export function apply(ctx) { ctx.slots.register('new-view', () => {}) }")
   }
   const revision = commit(newer.map(item => JSON.stringify(item)).join('\n'))
+  assert.ok((await list()).every((item: any) => !item.updateFrom))
+  assert.equal((await post(path + '/refresh', {})).status, 200)
+  const state = await checked(url, repo.id)
+  assert.deepEqual(state.catalogs.find((item: any) => item.repository.id === repo.id).updateFrom,
+    { [listing.name]: '1', [second.name]: '1' })
   assert.deepEqual((await list()).map((item: any) => item.updateFrom), ['1', '1'])
   const choices = items.map(item => ({ name: item.name, updateFrom: '1' }))
   assert.equal((await post(path + '/install', { revision, name: listing.name })).status, 409)
@@ -288,7 +368,6 @@ test('startup checks all saved markets in the background, deduplicates names and
     })
     assert.equal(response.status, 200)
   }
-  const updates = '/api/marketplace/updates'
   assert.deepEqual((await (await first.url(updates)).json()).plugins, [])
   await first.host.stop()
   const nextListing = JSON.stringify({ ...listing, version: '2' })
@@ -298,13 +377,7 @@ test('startup checks all saved markets in the background, deduplicates names and
   const next = await startExampleHost({ enabledPlugins, dataDir })
   t.after(() => next.host.stop())
   const summary = async () => (await next.url(updates)).json()
-  const deadline = Date.now() + 5000
-  while (Date.now() < deadline) {
-    const state = await summary()
-    if (!state.checking) break
-    await sleep(20)
-  }
-  const initial = await summary()
+  const initial = await checked(next.url)
   assert.equal(initial.count, 2)
   assert.deepEqual(initial.repositories, { flowx: 1, [customId]: 2 })
   assert.deepEqual(initial.failed, [brokenId])
@@ -316,9 +389,7 @@ test('startup checks all saved markets in the background, deduplicates names and
   builtin.commit(JSON.stringify({ ...listing, version: '2.9.0' }))
   const newestRevision = other.commit(JSON.stringify({ ...listing, version: '2.10.0' }))
   assert.equal((await next.url(updates + '/refresh', { method: 'POST' })).status, 200)
-  const refreshedBy = Date.now() + 5000
-  while ((await summary()).checking && Date.now() < refreshedBy) await sleep(20)
-  const refreshed = await summary()
+  const refreshed = await checked(next.url)
   assert.equal(refreshed.count, 1)
   assert.deepEqual(refreshed.repositories, { flowx: 1, [customId]: 1 })
   assert.equal(refreshed.plugins[0].version, '2.10.0')

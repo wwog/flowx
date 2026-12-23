@@ -67,6 +67,8 @@ flowchart TB
 
 所有 [Apps 连接插件](apps.md#连接插件的架构) 必须声明 `category` 和 `view`。host 在注册时校验这两个字段，Apps 页面在提供绑定入口前检查客户端服务 `apps.view.<view>`。已连接的应用按分类显示，多个站点各有一个入口。微信插件的[分类视图](../plugins/flowx-app-weixin/client.js)通过 `agentChat` 定位绑定的项目和会话。
 
+Apps 在注册时匹配 OAuth 应用凭据。连接插件可以通过 `token.onlyWithoutOAuth` 声明仅在缺少匹配凭据时提供令牌连接。应用列表、绑定和重新检测共用同一判断。[Jira](apps.md#管理连接) 在默认配置下采用这一策略，公开发行包无需携带私有密钥即可提供连接入口。指定 OAuth 实例 `baseUrl` 后，只有显式设置 `allowToken: true` 才允许用户填写令牌目标地址。
+
 [TMM 接入](apps.md#tmm-消息与回复)沿用这项分工。`flowx-app-tmm` 在 Node 进程内按需加载其 `native/` 目录中匹配当前平台和架构的 release 版 SDK，维护扫码会话并查询群名和用户资料。它通过 Apps 的账号视图展示昵称，打开详情时再读取本机会话数量和 TMM 数据根目录。`flowx-node-tmm` 分别注册普通消息、22 型 HTML 卡片和收取消息节点。两个发送节点都在收到发送回执后完成。收取节点通过运行时的持久等待关联回执和可选按钮。
 
 [微信 ClawBot](apps.md#微信-clawbot) 由 [flowx-app-weixin](../packages/app-weixin/src/index.ts) 直接连接微信 iLink。扫码确认后，Apps 在同一 SQLite 事务中保存加密授权并通过 `agents.prepareChannel` 返回的函数创建专属会话。`agent_channels` 标记用途，`agents.attachChannel` 挂接该会话的发送函数。启动时连接插件用 `apps.savedScan` 在运行恢复前同步恢复绑定，主机就绪后开始长轮询。更换绑定、断开、卸载或主动检测失败时中止长轮询和在途轮次。检测失败保留授权、游标和工作流等待，只有最新一次检测可改变连接状态，避免接收节点撤下后把消息误交给 Agent。新授权创建新会话，重启沿用原会话。
@@ -85,11 +87,15 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 内置插件 `flowx-marketplace` 向浏览器提供 `pluginMarketplace` 视图，由 [ui-plugins](../plugins/ui-plugins/client.js) 放入插件侧栏。主机把自定义仓库的地址、分支或标签、市场目录写入 `flowx.db` 的 `marketplace_repositories` 表。默认市场指向 `wwog/flowx` 的 `main` 分支和 `examples/external-plugins` 子目录。启动和恢复工作流无需等待市场响应。
 
-浏览时，[市场插件](../packages/marketplace/src/repository.ts) 在临时目录浅克隆仓库，按需读取 [index.jsonl](extensions.md#插件市场与仓库格式) 和缩略图。安装时按仓库 ID 和插件名重新查索引，校对浏览时的版本，再检出该目录。默认市场无远端索引时可使用随附索引。此时若远端缺少对应插件目录，或仓库不可达，源码版可展示完整的本地示例。页面标明来源，安装时不能切换来源。
+添加或刷新仓库时，[市场插件](../packages/marketplace/src/repository.ts) 在临时目录浅克隆仓库，读取 [index.jsonl](extensions.md#插件市场与仓库格式) 和仓库内的缩略图。主机通过 `ctx.storage` 按仓库 ID 将完整列表、来源和 revision 写入 `flowx.db`。添加和移除仓库时，配置和缓存随同一事务提交。移除仓库会取消待处理的刷新，保留已安装的插件。
 
-收到 `flowx/host-ready` 后，[后台检测](../packages/marketplace/src/updates.ts)异步读取默认市场和所有已添加仓库的索引，最多同时读取三个仓库。检测不检出插件目录、不读取缩略图、不安装插件。每个成功的仓库独立提供结果，主机在内存中保留仓库 revision、来源类型和插件名、版本、标题、简介。手动刷新单个仓库成功或移除仓库后，丢弃该仓库仍在途的后台检测。全市场重新检测会复用正在进行的检测，失败仓库的旧结果会被清除。主机停止时取消未完成的检测。
+收到 `flowx/host-ready` 后，[后台检测](../packages/marketplace/src/updates.ts) 从缓存恢复版本信息，再异步刷新全部仓库，最多同时读取三个仓库。同一仓库共用在途请求。索引和缩略图都来自 Git 且提交未变时，直接复用缓存。刷新失败保留上次成功的列表并标记失败。检测期间不检出插件目录或安装插件。主机停止时取消未完成的检测。
 
-主机按插件名比较市场和已安装副本的版本。打开、切换或刷新市场时重新读取对应仓库，仅当版本更高时返回 `updateFrom`。仓库索引和安装副本变化时，通过 `/flowx/client-events` 发送 `invalidate` 通知，页面从 `/api/marketplace/updates` 读取各仓库数量和全局可更新列表。主机为每个插件选取可用的最高版本，相同版本按仓库配置顺序选取。两个入口的角标使用同一列表的长度。连接恢复时重新同步。系统插件和外部目录不参与更新。移除市场仓库不影响已安装插件。
+仓库索引和安装副本变化时，主机通过 `/flowx/client-events` 发送 `invalidate` 通知。页面从 `/api/marketplace/updates` 读取仓库、revision、检测状态和可更新列表，连接恢复时重新同步。浏览市场时直接读取主机缓存，切换页面、标签或仓库复用已读列表和在途请求。当前仓库的 revision 变化后，页面在后台读取新列表，替换时保留搜索词。
+
+主机按插件名比较市场和当前安装副本的版本，仅当市场版本更高时返回 `updateFrom`。版本比较结果不写入列表缓存。主机为每个插件选取可用的最高版本，相同版本按仓库配置顺序选取。两个入口的角标使用同一列表的长度。系统插件和外部目录不参与更新。
+
+安装时按仓库 ID 和插件名重新查索引，校对浏览时的版本，再检出该目录。默认市场无远端索引时可使用随附索引。若远端缺少对应插件目录，或仓库不可达且没有远端缓存，源码版可展示完整的本地示例。页面标明来源，安装时不能切换来源。
 
 市场、本机路径、文件夹上传和 Git 安装共用[安装审批窗](../plugins/ui-plugins/client.modules/approval.js)。主机在暂存副本上读取清单、静态提取入口中的注册信息，计算涵盖文件内容、路径、模式、本地版本和启用状态的指纹，随即清理暂存目录。预览不执行插件，也不在等待审批时持有安装锁。审批窗展示的注册项可能不完整，不能用于限制插件权限。
 
@@ -140,6 +146,8 @@ RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保
 启用 [worktree](../packages/agent/src/worktree.ts) 时，主机从项目当前提交创建独立工作区。变更形成候选提交，若目标分支已前进，先尝试整合，再展示相对最新提交的差异。单次批准绑定具体提交。主机按仓库互斥，复查分支、提交和工作区后仅快进合并。拒绝、冲突或审批过期会保留工作区。合并结果不明时保留记录供核实。撤回从原分支最新提交发起新任务，关联原运行并重新审批。
 
 [归档扫描](../packages/agent/src/tasks.ts)在启动、保存设置及每分钟执行。只归档首轮由工作流发起且没有排队或运行轮次的空闲会话。默认期限为 3 天，恢复会话后重新计时。`agent_settings` 在当前数据目录共享归档期限和并发上限。
+
+[Codex 适配器](../packages/agent-codex/src/rpc.ts)为每个 `codex app-server` 子进程复制主机环境，补充 `127.0.0.1`、`localhost` 和 `::1` 的代理例外，让 [运行时 MCP](agent.md#运行时-mcp-和插件指引) 的临时端口走本机直连。`NO_PROXY` 和 `no_proxy` 分别继承各自的规则，缺少一项时沿用另一项。全局直连时，大写变量仍显式列出回环地址，供 Codex 匹配 IP。小写变量单独保留 `*`，让优先读取它的 `curl` 继续直连。主机环境和代理地址保持不变。
 
 ## 数据放在哪里
 
@@ -196,7 +204,7 @@ RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保
 
 - **开发** 在仓库根目录执行 `pnpm dev` 或 `pnpm tauri dev`。如果 PATH 中已有 Tauri CLI，也可直接运行 `tauri dev`。开发版使用本机 Node 执行 `packages/host/src/cli.ts`，读取根目录配置和插件源码，无需预先构建 CLI 或另起 Web 服务。终端会显示访问地址、配置文件和数据目录。默认与 `pnpm flowx` 共用仓库的 `data/`。客户端插件文件变更会热更新，修改主机 TS 或插件清单后需重新运行命令。
 - **打包** `pnpm build:mac` 先运行 `pnpm build:cli`，再将完整分发目录打包进 `src-tauri/target/release/bundle/macos/Flowx.app`。本机构建使用临时签名，未公证。
-- **正式发布** [普通 CI](../.github/workflows/ci.yml) 只做检查和测试。推送数字版本标签后，[发布流程](../.github/workflows/release.yml) 在同一台 Mac 上校验版本，独立构建 CLI 的 `tar.gz` 并解压运行测试，再打包带有更新公钥的应用。两者随同一份 SHA-256 校验清单发布。RC 只写在发布标题和说明中，标签和更新清单沿用同一组数字版本号。
+- **正式发布** [普通 CI](../.github/workflows/ci.yml) 只做检查和测试。推送数字版本标签后，[发布流程](../.github/workflows/release.yml) 在同一台 Mac 上校验版本，独立构建 CLI 的 `tar.gz` 并解压运行测试，再打包带有更新公钥的应用。发布前，独立 CLI、DMG 和更新包均须通过[首次启动和 Jira 令牌绑定测试](release.md#ci-与交付)。三份产物随同一份 SHA-256 校验清单发布。RC 只写在发布标题和说明中，标签和更新清单沿用同一组数字版本号。
 
 配置更新源的桌面发行版额外绑定 [ui-update](../src-tauri/plugins/ui-update)，向 `ui-shell` 的 `desktop-actions` 插槽和「设置 → 更新」注册界面。客户端内核在主机推送模块清单时保留桌面插件。浏览器、独立 CLI 和开发版均不提供应用更新入口。
 

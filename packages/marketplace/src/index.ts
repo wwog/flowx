@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@flowx/kernel'
 import { isNewer, type PluginInstaller } from '@flowx/plugin-manager'
 import { HttpError } from '@flowx/server'
-import { openFlowxDatabase } from '@flowx/sqlite'
+import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { defaultRepository, repositoryInput, type Repository } from './catalog.ts'
-import { catalog, withRepository } from './repository.ts'
+import { catalog, withRepository, type Catalog } from './repository.ts'
 import { MarketUpdates } from './updates.ts'
 
 function body(value: unknown) {
@@ -35,9 +35,10 @@ export function apply(ctx: Context, config: unknown) {
   }
 
   const notify = () => ctx.emit('flowx/client-invalidate', 'marketplace')
-  const updates = new MarketUpdates(notify)
+  const updates = new MarketUpdates(ctx.storage,
+    (repo, signal, previous) => catalog(repo, configDir, signal, previous), notify)
   ctx.on('flowx/plugins-changed', notify)
-  const check = () => { void updates.check(repositories(), configDir, lifetime.signal) }
+  const check = () => updates.check(repositories(), lifetime.signal)
   ctx.on('flowx/host-ready', check)
   ctx.server.route('GET', '/api/marketplace/updates', () => updates.summary(installer.installedVersions(), repositories()))
   ctx.server.route('POST', '/api/marketplace/updates/refresh', () => {
@@ -45,8 +46,7 @@ export function apply(ctx: Context, config: unknown) {
     return { ok: true }
   })
 
-  async function listings(repo: Repository, signal: AbortSignal) {
-    const result = await catalog(repo, configDir, signal)
+  function listings(result: Catalog) {
     const versions = installer.installedVersions()
     return { ...result, plugins: result.plugins.map(item => {
       const current = versions.get(item.name)
@@ -61,29 +61,34 @@ export function apply(ctx: Context, config: unknown) {
     const duplicate = new HttpError(409, 'MARKET_EXISTS', '该市场仓库已添加')
     if (repositories().some(item => item.url === repo.url && item.ref === repo.ref && item.dir === repo.dir)) throw duplicate
     const signal = operation(request.signal)
-    const result = await listings(repo, signal)
+    const result = await catalog(repo, configDir, signal)
     signal.throwIfAborted()
-    const added = db.prepare('INSERT OR IGNORE INTO marketplace_repositories (id, url, ref, dir) VALUES (?, ?, ?, ?)')
-      .run(repo.id, repo.url, repo.ref, repo.dir)
-    if (!added.changes) throw duplicate
-    updates.remember(repo.id, result)
-    return result
+    withTransaction(db, () => {
+      const added = db.prepare('INSERT OR IGNORE INTO marketplace_repositories (id, url, ref, dir) VALUES (?, ?, ?, ?)')
+        .run(repo.id, repo.url, repo.ref, repo.dir)
+      if (!added.changes) throw duplicate
+      updates.remember(result)
+    })
+    notify()
+    return listings(result)
   })
   ctx.server.route('DELETE', base + '/:id', request => {
     const repo = find(request.params.id)
     if (repo.id === defaultRepository.id) throw new HttpError(403, 'DEFAULT_MARKET', '默认市场不可移除')
-    db.prepare('DELETE FROM marketplace_repositories WHERE id = ?').run(repo.id)
-    updates.remove(repo.id)
+    withTransaction(db, () => {
+      db.prepare('DELETE FROM marketplace_repositories WHERE id = ?').run(repo.id)
+      updates.remove(repo.id)
+    })
+    notify()
+    return { ok: true }
+  })
+  ctx.server.route('POST', base + '/:id/refresh', request => {
+    updates.check([find(request.params.id)], lifetime.signal)
     return { ok: true }
   })
   ctx.server.route('GET', base + '/:id/plugins', async request => {
     const repo = find(request.params.id)
-    const signal = operation(request.signal)
-    const result = await listings(repo, signal)
-    signal.throwIfAborted()
-    find(repo.id)
-    updates.remember(repo.id, result)
-    return result
+    return listings(await updates.getCatalog(repo.id))
   })
 
   for (const action of ['preview', 'install', 'update']) {

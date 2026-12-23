@@ -64,7 +64,7 @@ export function parseIndex(text: string): Listing[] {
     if (image !== undefined && !relativePath(image) && !(typeof image === 'string' && validUrl(image, false))) {
       throw invalid('的图片地址无效')
     }
-    entries.set(name, { name, title, version, description, dir, image })
+    entries.set(name, { name, description, dir, ...(title && { title }), ...(version && { version }), ...(image && { image }) })
   }
   return [...entries.values()]
 }

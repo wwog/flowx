@@ -195,12 +195,14 @@ test('Private Apps distribution supplies credentials without user setup and isol
     assert.equal(response.status, 200)
     assert.doesNotMatch(await response.text(), /release-secret|release-id|tapd-secret|tapd-id|release-grant/)
   }
+  assert.equal((await request('/api/apps/jira/bind', true)).status, 409)
   assert.equal((await request('/flowx/client/flowx-apps/rev/oauth-clients.json')).status, 404)
   assert.equal((await request('/api/apps/jira/configure', true)).status, 404)
   await host.stop()
   host = await launch('https://another.example.org')
   assert.equal((await host.ctx.apps.connection('tapd'))?.label, '项目 102')
   assert.equal((await request('/api/apps/jira/connect', true)).status, 409)
+  assert.equal((await request('/api/apps/jira/bind', true)).status, 409)
   await host.stop()
   host = await launch(undefined, false)
   assert.equal((await request('/api/apps/jira/connect', true)).status, 409)
@@ -393,9 +395,29 @@ test('TAPD tokens work without OAuth, persist privately, and are replaced only o
   assert.doesNotMatch(await (await h.url('/api/apps')).text(), /api-user|other-token/)
 })
 
-test('Jira validates HTTPS destinations, pins probes to saved site, and discards a late bind on disconnect', async t => {
+for (const { oauth, allowToken, token } of [
+  { oauth: false, allowToken: false, token: false },
+  { oauth: true, allowToken: undefined, token: false },
+  { oauth: true, allowToken: true, token: true },
+]) {
+  test(`Jira token binding with OAuth=${oauth} and allowToken=${allowToken}`, async t => {
+    credentials(t, oauth)
+    const h = await startExampleHost({
+      enabledPlugins: ['flowx-server', 'flowx-apps', 'flowx-app-jira'],
+      plugins: { 'flowx-app-jira': { allowToken } },
+    })
+    t.after(() => h.host.stop())
+    const [jira] = await (await h.url('/api/apps')).json()
+    assert.equal(jira.oauth, oauth)
+    assert.equal(!!jira.token, token)
+    const response = await h.url('/api/apps/jira/bind', post)
+    assert.equal((await response.json()).error.code, token ? 'INVALID_BINDING' : 'NO_TOKEN_METHOD')
+  })
+}
+
+test('Jira without OAuth accepts tokens by default, pins HTTPS probes and discards a late bind on disconnect', async t => {
   credentials(t, false)
-  const h = await startExampleHost(tokenOptions)
+  const h = await startExampleHost({ enabledPlugins })
   t.after(() => h.host.stop())
   const network = globalThis.fetch
   let offline = false

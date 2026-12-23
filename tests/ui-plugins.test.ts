@@ -881,11 +881,19 @@ test('the marketplace switches Git sources, filters listings and opens installed
   let calls = 0
   let updates = 0
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/marketplace/updates') return Response.json({ count: 0, repositories: {} })
+    if (url === '/api/marketplace/updates') {
+      const updateFrom = Object.fromEntries(remote.plugins
+        .filter(p => p.version === '3' && (p.name !== item.name || !updates)).map(p => [p.name, '2']))
+      return Response.json({
+        count: Object.keys(updateFrom).length, repositories: {}, catalogs: [
+          { repository: builtin, revision: 'local-123', updateFrom: {} },
+          ...(added ? [{ repository: custom, revision: remote.revision, updateFrom }] : []),
+        ],
+      })
+    }
     if (url === '/api/plugins') return jsonResponse({ plugins: installed ? [plugin] : [] })
     if (url === '/api/nodes') return jsonResponse({ nodes: [] })
     calls++
-    if (url === base && init.method === 'GET') return jsonResponse({ repositories: added ? [builtin, custom] : [builtin] })
     if (url === base + '/flowx/plugins') return jsonResponse({
       repository: builtin, plugins: [{ name: 'builtin-example', title: '<b>本地示例</b>' }], revision: 'local-123', source: 'local',
     })
@@ -896,6 +904,10 @@ test('the marketplace switches Git sources, filters listings and opens installed
       return jsonResponse(remote)
     }
     if (url === base + '/custom/plugins') return jsonResponse(remote)
+    if (url === base + '/custom/refresh' && init.method === 'POST') {
+      remote.revision = 'abcd5678'
+      return jsonResponse({ ok: true })
+    }
     if (url === base + '/custom/preview') {
       const data = JSON.parse(String(init.body))
       assert.equal(data.revision, remote.revision)
@@ -977,7 +989,11 @@ test('the marketplace switches Git sources, filters listings and opens installed
   assert.ok(button('[data-action="update-all"]').hidden)
   const newer = { ...item, version: '3', updateFrom: '2' }
   remote.plugins = [newer, { ...newer, name: 'extra' }]
+  const beforeSwitch = calls
   market().click()
+  assert.equal(result().textContent, '已安装 · 查看')
+  assert.equal(calls, beforeSwitch)
+  button('[data-action="refresh-market"]').click()
   await waitFor(() => result()?.textContent === '更新', 'newer versions')
   assert.match(button('.fx-market-new').textContent, /可更新.*v2 → v3/)
   result().click()
@@ -1013,6 +1029,84 @@ test('the marketplace switches Git sources, filters listings and opens installed
   assert.ok(document.querySelector('[data-plugin-name="demo-market"]'))
 })
 
+test('market navigation reuses pending and rendered catalogs and only reads changed revisions', async t => {
+  const restore = installDom('<!doctype html><div id="flowx-root"></div>')
+  t.after(() => {
+    for (const record of (window as any).__FLOWX_CLIENT__?.plugins.values() ?? []) record.context.dispose()
+    restore()
+  })
+  const base = '/api/marketplace/repositories'
+  const active = { repository: { id: 'flowx', url: 'default' }, revision: 'a', checking: true, updateFrom: {} }
+  const other = { repository: { id: 'custom', url: 'custom' }, revision: 'b', checking: false, updateFrom: {} }
+  const calls: string[] = []
+  const first = Promise.withResolvers<void>()
+  const latest = Promise.withResolvers<void>()
+  let failed: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/plugins') return jsonResponse({ plugins: [] })
+    calls.push(url)
+    if (url === '/api/marketplace/updates') return Response.json({
+      count: 0, repositories: {}, plugins: [], failed, catalogs: [active, other], checking: active.checking,
+    })
+    const { repository, revision } = url === base + '/flowx/plugins' ? active : other
+    if (revision === 'a') await first.promise
+    if (revision === 'c') await latest.promise
+    init.signal?.throwIfAborted()
+    return jsonResponse({ repository, revision, source: 'git', plugins: [{ name: 'demo-' + revision }] })
+  })
+  const kernel = await boot({
+    events: '',
+    plugins: ['flowx-marketplace', 'ui-plugins', 'ui-shell'].map(name => ({
+      name, url: pathToFileURL(join(process.cwd(), 'plugins', name, 'client.js')).href + '?cached-market',
+    })),
+  })
+  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
+  const title = () => document.querySelector('.fx-market-item h2')?.textContent
+  const market = () => button('[data-action="show-marketplace"]')
+  const select = (id: string) => {
+    const source = document.querySelector<HTMLSelectElement>('[aria-label="市场仓库"]')!
+    source.value = id
+    source.dispatchEvent(new window.Event('change'))
+  }
+  button('[data-nav="plugins"]').click()
+  await waitFor(() => !market().disabled, 'plugins ready')
+  market().click()
+  await waitFor(() => calls.includes(base + '/flowx/plugins'), 'initial catalog read')
+  button('[data-action="show-updates"]').click()
+  button('.fx-market-tabs button').click()
+  button('[data-action="show-install"]').click()
+  market().click()
+  select('custom')
+  await waitFor(() => title() === 'demo-b', 'other catalog')
+  first.resolve()
+  await sleep(0)
+  assert.equal(title(), 'demo-b')
+  select('flowx')
+  assert.equal(title(), 'demo-a')
+  assert.doesNotMatch(button('.fx-market').textContent, /正在读取市场索引/)
+  select('custom')
+  assert.equal(title(), 'demo-b')
+  select('flowx')
+  assert.deepEqual(calls, ['/api/marketplace/updates', base + '/flowx/plugins', base + '/custom/plugins'])
+
+  const search = document.querySelector<HTMLInputElement>('[aria-label="搜索市场插件"]')!
+  search.value = 'demo'
+  search.dispatchEvent(new window.Event('input'))
+  active.checking = false
+  active.revision = 'c'
+  kernel.emit('invalidate', 'marketplace')
+  await waitFor(() => calls.filter(url => url === base + '/flowx/plugins').length === 2, 'new revision')
+  assert.equal(title(), 'demo-a')
+  latest.resolve()
+  await waitFor(() => title() === 'demo-c', 'background replacement')
+  assert.equal(search.value, 'demo')
+  failed = ['flowx']
+  kernel.emit('invalidate', 'marketplace')
+  await waitFor(() => button('.fx-market').textContent.includes('刷新失败'), 'stale result warning')
+  assert.equal(title(), 'demo-c')
+  assert.equal(calls.filter(url => url.endsWith('/plugins')).length, 3)
+})
+
 test('market update counts appear before visiting plugins, survive nav changes and clear across both entries', async t => {
   const restore = installDom('<!doctype html><div id="flowx-root"></div>')
   const calls: string[] = []
@@ -1032,9 +1126,13 @@ test('market update counts appear before visiting plugins, survive nav changes a
   const repo = { id: 'custom', url: 'file:///repo' }
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push((init.method || 'GET') + ' ' + url)
-    if (url === '/api/marketplace/updates') return Response.json({ count, repositories: count ? { custom: count } : {} })
+    if (url === '/api/marketplace/updates') return Response.json({
+      count, repositories: count ? { custom: count } : {}, catalogs: [
+        { repository: { id: 'flowx', url: 'default' }, revision: 'abc', updateFrom: {} },
+        { repository: repo, revision: '123', updateFrom: {} },
+      ],
+    })
     if (url === '/api/plugins') return jsonResponse({ plugins: [] })
-    if (url === '/api/marketplace/repositories') return jsonResponse({ repositories: [{ id: 'flowx', url: 'default' }, repo] })
     if (url === '/api/marketplace/repositories/custom/plugins') return jsonResponse({
       repository: repo, revision: '123', plugins: [], source: 'git',
     })
@@ -1090,7 +1188,6 @@ test('combined updates group by pinned market, require one approval and keep fai
   let checking = true
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/plugins') return jsonResponse({ plugins: local })
-    if (url === base) return jsonResponse({ repositories: repos })
     if (url === base + '/one/plugins') return jsonResponse({
       repository: repos[0], revision: 'rev-one', plugins: [], source: 'git',
     })
@@ -1100,7 +1197,8 @@ test('combined updates group by pinned market, require one approval and keep fai
     }
     if (url === '/api/marketplace/updates') {
       const plugins = candidates.filter((_, i) => local[i].version === '1')
-      return Response.json({ count: plugins.length, plugins, repositories: { one: 2, two: 1 }, checking, failed: [] })
+      const catalogs = repos.map(repository => ({ repository, revision: 'rev-' + repository.id, updateFrom: {} }))
+      return Response.json({ count: plugins.length, plugins, repositories: { one: 2, two: 1 }, checking, failed: [], catalogs })
     }
     const [, id, action] = url.match(/\/(one|two)\/(preview|update)$/)!
     calls.push(id + '/' + action)

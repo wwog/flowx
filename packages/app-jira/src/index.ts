@@ -138,10 +138,12 @@ function dataCenter(site: string): OAuthMethod {
 export function apply(ctx: Context, raw?: unknown) {
   const config = (raw ?? {}) as { dataDir: string; callbackPort?: number; allowToken?: boolean; baseUrl?: string }
   const oauth = config.baseUrl === undefined ? jira.oauth : dataCenter(validateSite(config.baseUrl))
+  // A configured issuer must not implicitly enable a user-selected token destination.
+  const fallback = config.baseUrl === undefined && config.allowToken === undefined
   ctx.provide('jira', jiraService(ctx))
   registerProjects(ctx, config.dataDir, {
     ...jira,
-    token: config.allowToken === true ? jira.token : undefined,
+    token: fallback ? { ...jira.token, onlyWithoutOAuth: true } : config.allowToken === true ? jira.token : undefined,
     oauth: { ...oauth, callbackPort: config.callbackPort ?? 18782 },
   }, { ...projects, options })
 }

@@ -1,91 +1,144 @@
+import type { PluginStorage } from '@flowx/kernel'
 import { isNewer } from '@flowx/plugin-manager'
+import { HttpError } from '@flowx/server'
 import type { Listing, Repository } from './catalog.ts'
-import { withRepository, type Snapshot } from './repository.ts'
+import type { Catalog } from './repository.ts'
 
-type Index = Pick<Snapshot, 'revision' | 'source' | 'plugins'>
 type Candidate = Pick<Listing, 'name' | 'title' | 'description'> & { version: string }
-type Update = Candidate & Pick<Index, 'revision' | 'source'> & { repository: Repository; updateFrom: string }
+type Update = Candidate & Pick<Catalog, 'revision' | 'source' | 'repository'> & { updateFrom: string }
+type ReadCatalog = (repo: Repository, signal: AbortSignal, previous?: Catalog) => Promise<Catalog>
 
-// A later manual refresh or removal takes precedence over an outstanding background read.
 export class MarketUpdates {
   private readonly indexes = new Map<string, {
-    revision: string; source: Index['source']; entries: Map<string, Candidate>
+    revision: string; source: Catalog['source']; entries: Map<string, Candidate>
   }>()
-  private readonly pending = new Map<string, AbortController>()
+  private readonly pending = new Map<string, { controller: AbortController; done: PromiseWithResolvers<void> }>()
+  private readonly queue: Repository[] = []
+  private workers = 0
   private readonly failed = new Set<string>()
+  private readonly storage: PluginStorage
+  private readonly read: ReadCatalog
   private readonly notify: () => void
 
-  constructor(notify: () => void) {
+  constructor(storage: PluginStorage, read: ReadCatalog, notify: () => void) {
+    this.storage = storage
+    this.read = read
     this.notify = notify
   }
 
-  remember(id: string, { revision, source, plugins }: Index) {
-    this.pending.get(id)?.abort()
-    this.pending.delete(id)
-    this.failed.delete(id)
+  private cached(id: string) {
+    return this.storage.get('catalog:' + id) as Catalog | undefined
+  }
+
+  // Only a cold read waits for Git. Closing a view never cancels the host's refresh.
+  async getCatalog(id: string) {
+    const cached = this.cached(id)
+    if (cached) return cached
+    await this.pending.get(id)?.done.promise
+    const result = this.cached(id)
+    if (!result) throw new HttpError(503, 'MARKET_UNAVAILABLE', '无法读取市场索引，请刷新重试')
+    return result
+  }
+
+  // Keep thumbnails in SQLite and only retain the fields needed by the badges.
+  private index({ repository, revision, source, plugins }: Catalog) {
     const entries = new Map<string, Candidate>()
     for (const { name, version, title, description } of plugins) {
       if (version) entries.set(name, { name, version, title, description })
     }
-    this.indexes.set(id, { revision, source, entries })
-    this.notify()
+    this.indexes.set(repository.id, { revision, source, entries })
+  }
+
+  private restore(id: string) {
+    const cached = this.cached(id)
+    if (cached && !this.indexes.has(id)) this.index(cached)
+    return cached
+  }
+
+  remember(result: Catalog) {
+    const id = result.repository.id
+    this.storage.set('catalog:' + id, result)
+    this.index(result)
+    this.failed.delete(id)
   }
 
   remove(id: string) {
-    this.pending.get(id)?.abort()
+    this.storage.delete('catalog:' + id)
+    const job = this.pending.get(id)
+    job?.controller.abort()
+    job?.done.resolve()
     this.pending.delete(id)
     this.failed.delete(id)
     this.indexes.delete(id)
-    this.notify()
   }
 
   summary(installed: Map<string, string>, repos: Repository[]) {
     const newest = new Map<string, Update>()
     const repositories: Record<string, number> = {}
     // Ties follow configured order, regardless of which request finished first.
-    for (const repository of repos) {
+    const catalogs = repos.map(repository => {
+      // A repository can still be queued behind the first three reads.
+      if (!this.indexes.has(repository.id)) this.restore(repository.id)
       const index = this.indexes.get(repository.id)
-      if (!index) continue
+      const updateFrom: Record<string, string> = {}
+      const state = { repository, revision: index?.revision, checking: this.pending.has(repository.id), updateFrom }
+      if (!index) return state
       let count = 0
-      for (const [name, updateFrom] of installed) {
+      for (const [name, current] of installed) {
         const item = index.entries.get(name)
-        if (!item || !isNewer(item.version, updateFrom)) continue
+        if (!item || !isNewer(item.version, current)) continue
+        updateFrom[name] = current
         count++
         const best = newest.get(name)
         if (!best || isNewer(item.version, best.version)) {
-          newest.set(name, { ...item, updateFrom, repository, revision: index.revision, source: index.source })
+          newest.set(name, { ...item, updateFrom: current, repository, revision: index.revision, source: index.source })
         }
       }
       if (count) repositories[repository.id] = count
-    }
+      return state
+    })
     const plugins = [...newest.values()].sort((a, b) => a.name.localeCompare(b.name))
-    return { count: plugins.length, repositories, plugins, checking: this.pending.size > 0, failed: [...this.failed] }
+    return { count: plugins.length, repositories, plugins, catalogs, checking: this.pending.size > 0, failed: [...this.failed] }
   }
 
-  async check(repos: Repository[], configDir: string, signal: AbortSignal) {
-    if (this.pending.size) return
-    const queue = repos.values()
-    for (const repo of repos) this.pending.set(repo.id, new AbortController())
+  check(repos: Repository[], signal: AbortSignal) {
+    if (signal.aborted || (repos.length > 1 && this.pending.size)) return
+    const queued = this.queue.length
+    for (const repo of repos) {
+      if (this.pending.has(repo.id)) continue
+      this.pending.set(repo.id, { controller: new AbortController(), done: Promise.withResolvers<void>() })
+      this.queue.push(repo)
+    }
+    if (this.queue.length === queued) return
     this.notify()
-    const worker = async () => {
-      for (const repo of queue) {
-        if (signal.aborted) return
-        const controller = this.pending.get(repo.id)
-        if (!controller) continue
-        const request = AbortSignal.any([signal, controller.signal])
+    while (this.workers < 3 && this.queue.length) void this.worker(signal)
+  }
+
+  private async worker(signal: AbortSignal) {
+    this.workers++
+    try {
+      while (this.queue.length) {
+        const repo = this.queue.shift()!
+        const job = this.pending.get(repo.id)
+        if (!job) continue
+        const request = AbortSignal.any([signal, job.controller.signal])
         try {
-          const index = await withRepository(repo, configDir, request, undefined,
-            async ({ revision, source, plugins }) => ({ revision, source, plugins }))
-          if (!request.aborted) this.remember(repo.id, index)
-        } catch {
+          request.throwIfAborted()
+          const previous = this.restore(repo.id)
+          const result = await this.read(repo, request, previous)
           if (request.aborted) continue
+          if (result === previous) this.failed.delete(repo.id)
+          else this.remember(result)
+        } catch {
+          if (!request.aborted) this.failed.add(repo.id)
+        } finally {
           this.pending.delete(repo.id)
-          this.indexes.delete(repo.id)
-          this.failed.add(repo.id)
-          this.notify()
+          job.done.resolve()
+          if (!request.aborted) this.notify()
         }
       }
+    } finally {
+      this.workers--
     }
-    await Promise.all(Array.from({ length: Math.min(3, repos.length) }, worker))
   }
 }

@@ -95,6 +95,18 @@ jobs:
           cd dist/release
           shasum -a 256 *.dmg *.tar.gz *.sig latest.json > SHA256SUMS
           shasum -a 256 -c SHA256SUMS
+      - name: Check first launch and Jira binding in both desktop downloads
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/flowx-packages.XXXXXX")"
+          hdiutil attach -readonly -nobrowse -mountpoint "$work/installer" dist/release/*.dmg
+          trap 'hdiutil detach "$work/installer"' EXIT
+          ditto "$work/installer/Flowx.app" "$work/installed/Flowx.app"
+          tar -xzf dist/release/Flowx.app.tar.gz -C "$work"
+          for app in "$work/installed/Flowx.app" "$work/Flowx.app"; do
+            echo "Testing $app"
+            FLOWX_DESKTOP_APP="$app" node --test tests/cli-build.test.ts
+          done
       - name: Publish desktop downloads and standalone CLI to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
