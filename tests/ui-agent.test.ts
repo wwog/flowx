@@ -34,7 +34,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   }
   let stream!: Stream
   Object.assign(window, { EventSource: Stream })
-  const project = { name: 'flowx', cwd: '/tmp/flowx', id: 'p', bindings: {} }
+  const project = { name: 'flowx', cwd: '/tmp/flowx', id: 'p', bindings: {}, self: true }
+  const available = [project]
   const commands = [{ name: '/创建插件', hint: '创建插件' }]
   const provider = { name: 'Codex', id: 'codex', modes: [{ id: 'ask', name: '由我批准' },
     { id: 'full-access', name: '完全访问', confirmation: '确认访问' }] }
@@ -44,7 +45,20 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const calls: string[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push(url)
-    if (url === '/api/agent') return Response.json({ commands, providers: [provider], sources: [{ id: 'jira', name: 'Jira' }], projects: [project],
+    if (url === '/api/file-picker/list') {
+      assert.equal(new Headers(init.headers).get('x-flowx-file-picker'), '1')
+      const { mode, path = '/home' } = JSON.parse(String(init.body))
+      const entries = path === '/home' ? [{ name: 'demo', path: '/home/demo', directory: true }]
+        : mode === 'file' ? [{ name: 'a b.ts', path: '/home/demo/a b.ts', directory: false }] : []
+      return Response.json({ cwd: path, parent: '/home', entries, total: entries.length })
+    }
+    if (url === '/api/agent/projects') {
+      const { cwd } = JSON.parse(String(init.body))
+      assert.equal(cwd, '/home/demo')
+      available.push({ name: 'demo', cwd, id: 'demo', bindings: {}, self: false })
+      return Response.json({ id: 'demo' })
+    }
+    if (url === '/api/agent') return Response.json({ commands, providers: [provider], sources: [{ id: 'jira', name: 'Jira' }], projects: available,
       channels: [], chats: sent ? [{ id: 'c', title: '测试', running: true, ...sent }] : [] })
     if (url === '/api/agent/sources/jira') return Response.json([{ name: 'Flow', key: 'FLOW', site: 'Team' }])
     if (url === '/api/agent/models/codex') return Response.json([
@@ -63,7 +77,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     if (url === '/api/agent/chats/c/interrupt') return Response.json({ ok: true })
     throw Error(url)
   })
-  const plugins = ['flowx-agent', 'ui-shell'].map(name => ({ name, url: pathToFileURL('plugins/' + name + '/client.js').href }))
+  const plugins = ['flowx-agent', 'ui-shell', 'flowx-file-picker'].map(name => ({ name, url: pathToFileURL('plugins/' + name + '/client.js').href }))
   const kernel = await boot({ plugins })
   t.after(async () => {
     for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
@@ -81,7 +95,34 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     assert.fail(selector + ' not found: ' + document.body.textContent?.slice(-400))
   }
   assert.equal(calls.length, 0)
+  assert.equal(find('[data-nav]')?.dataset.nav, 'agent')
   find('[data-nav="agent"]')!.click()
+  assert.match((await wait('.ag-empty p')).textContent!, /创建工作流.*创建插件.*flowx/)
+  const click = async (selector: string) => (await wait(selector)).click()
+  await click('.ag-empty [aria-label="创建插件"]')
+  await click('[aria-label="取消指令"]')
+  assert.equal(sent, undefined)
+  await click('.ag-side [aria-label="添加项目"]')
+  await click('.ag-dialog [aria-label="选择文件夹"]')
+  await click('.fx-file-picker [title="/home/demo"]')
+  await wait('.fx-file-picker input[value="/home/demo"]')
+  await click('.fx-file-picker .fx-picker-confirm:enabled')
+  await wait('.ag-dialog input[value="/home/demo"]')
+  assert.equal(available.length, 1)
+  await click('.ag-dialog footer button:enabled')
+  await wait('.ag-group .selected [title="/home/demo"]')
+  assert.match(find('.ag-empty p')!.textContent!, /实现新功能/)
+  assert.doesNotMatch(find('textarea')!.getAttribute('placeholder')!, /指令/)
+  await click('[aria-label="添加内容"]')
+  await click('[aria-label="引用主机文件"]')
+  assert.equal(find('[aria-label="/创建插件"]'), null)
+  await click('.fx-file-picker [title="/home/demo/a b.ts"]')
+  await click('.fx-file-picker .fx-picker-confirm:enabled')
+  await sleep(15)
+  assert.equal((find('textarea') as HTMLTextAreaElement).value, '文件路径 "/home/demo/a b.ts"\n')
+  assert.equal(sent, undefined)
+  await click('.ag-side [title="/tmp/flowx"]')
+  await wait('.ag-group .selected [title="/tmp/flowx"]')
   ;(await wait('[aria-label="项目设置"]')).click()
   const projects = await wait('.ag-dialog [role=combobox][aria-label="Jira 项目"]')
   assert.equal(projects.textContent, '选择项目或在下方填写')
@@ -110,16 +151,20 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(slider.max, '3')
   assert.equal(slider.step, 'any')
   assert.equal(find('[aria-label="快速模式"]'), null)
-  const pointer = (type: string) => slider.dispatchEvent(new window.PointerEvent(type, { bubbles: true, button: 0 }))
+  const rect = () => new window.DOMRect(10, 0, 328, 28)
+  slider.getBoundingClientRect = rect
+  const pointer = (type: string, clientX = 24, pointerId = 1) => slider.dispatchEvent(new window.PointerEvent(type,
+    { bubbles: true, cancelable: true, button: 0, pointerId, clientX }))
   const key = (key: string) => slider.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }))
-  function drag(value: number) {
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(slider, String(value))
-    slider.dispatchEvent(new window.Event('input', { bubbles: true }))
-  }
-  pointer('pointerdown')
+  assert.equal(pointer('pointerdown', 29), false)
   const track = await wait('.ag-effort.dragging')
+  pointer('pointermove', 360, 2)
+  pointer('pointerup', 360, 2)
+  await sleep(15)
+  assert.equal(slider.valueAsNumber, 0)
+  assert.ok(track.classList.contains('dragging'))
   for (const value of [0.8, 1.2, 1.65, 2.45]) {
-    drag(value)
+    pointer('pointermove', 29 + Math.round(value * 100))
     await sleep(15)
     assert.equal(slider.valueAsNumber, value)
     assert.equal(Number(track.style.getPropertyValue('--level')), value / 3)
@@ -135,10 +180,10 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   ;(await wait('[aria-label="选择模型"]')).click()
   ;(await wait('[aria-label="最高"]')).click()
   const extended = await wait('input[aria-valuetext="最高"]') as HTMLInputElement
-  extended.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+  extended.getBoundingClientRect = rect
+  extended.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 324 }))
   await wait('.ag-effort.dragging')
-  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(extended, '2.8')
-  extended.dispatchEvent(new window.Event('input', { bubbles: true }))
+  extended.dispatchEvent(new window.PointerEvent('pointermove', { bubbles: true, clientX: 234 }))
   await wait('input[aria-valuetext="极高"]')
   assert.equal(extended.max, '4')
   assert.equal(extended.valueAsNumber, 2.8)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { agentStore } from '../packages/agent/src/store.ts'
@@ -765,6 +765,43 @@ test('Cross-provider plugin command and scoped MCP access expose only bounded me
   assert.notEqual(prompts[0]!.mcp!.headers.Authorization, headers.Authorization)
   for (const read of fullReads) assert.equal(read.mock.callCount(), 0)
   assert.equal(history.mock.callCount(), 2)
+})
+
+test('Only the Flowx project gets management tools and command expansion in manual chats', async t => {
+  const h = await startExampleHost({ enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
+  t.after(() => h.host.stop())
+  const prompts: Prompt[] = []
+  h.host.ctx.plugin({
+    name: 'fixture-project', inject: ['agents'],
+    apply(ctx) {
+      ctx.agents.register({
+        id: 'fixture', name: 'Fixture', supportsMcp: true, modes: [{ id: 'default', name: 'Default' }],
+        async models() { return [] },
+        async run(input) { prompts.push(input) },
+      })
+    },
+  })
+  const [self] = (await json(h)).projects
+  assert.equal(self.self, true)
+  const cwd = join(makeTempDir(), 'flowx')
+  mkdirSync(cwd)
+  const other = await json(h, '/projects', { cwd })
+  await json(h, '/projects/' + self.id + '/hide', {})
+  assert.equal((await json(h)).projects[0].self, false)
+  const text = '/创建插件 example'
+  async function send(project: string) {
+    const { chat } = await json(h, '/turns', { project, text, provider: 'fixture', self: true })
+    await until(h, chat, s => s.turns[0].status === 'completed')
+    return prompts.at(-1)!
+  }
+  const plain = await send(other.id)
+  assert.equal(plain.text, text)
+  assert.equal(plain.cwd, realpathSync(cwd))
+  assert.equal(plain.mcp, undefined)
+  assert.equal((await json(h, '/projects', { cwd: self.cwd })).id, self.id)
+  const managed = await send(self.id)
+  assert.match(managed.text, /plugin.json/)
+  assert.ok(managed.mcp?.labels.flowx_workflow)
 })
 
 test('MCP queries share a per-turn byte budget and stop immediately on cancellation', async t => {

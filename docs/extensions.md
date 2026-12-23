@@ -110,6 +110,16 @@ export function apply(ctx) {
 
 多文件入口 `client.js` 可以相对导入 `./client.modules/` 下的普通 `.js` 文件。宿主将文件路径和内容一起计算版本，忽略隐藏项、符号链接和 `node_modules`。其他依赖应打包进插件。客户端清单通过 `/flowx/client-events` 推送，刷新和回退规则见[浏览器内核](kernel.md#浏览器内核与热更新)。
 
+## 主机文件选择器
+
+启用 `flowx-file-picker` 后，页面插件可以通过 `ctx.get('filePicker')` 获取共享 React 组件。需要强依赖时将 `filePicker` 加入页面的 `inject`。组件挂载时打开，关闭时由调用方卸载。
+
+- `mode` 取 `directory` 选择文件夹，取 `file` 选择普通文件。
+- `initial` 可传主机上的绝对目录，省略时从主目录开始。
+- `onClose(path)` 在确认时收到绝对路径，取消时收到 `null`。
+
+组件使用[主机目录接口](api.md#主机文件选择器)。选择文件只会返回路径，读取或修改文件仍由使用方决定。参见 [Agent 添加项目](../plugins/flowx-agent/client.modules/projects.js)。
+
 ## 桌面窗口
 
 桌面工作台启动时在客户端上下文提供 `desktop`。普通浏览器和主机插件没有这个服务。跨环境的页面用 `ctx.get('desktop')` 检测，在浏览器里仍可使用 `ctx.shell.navigate`。仅在桌面加载的客户端入口也可以声明 `inject = ['desktop']`。

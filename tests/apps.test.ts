@@ -1,6 +1,7 @@
 import type { ProjectService } from '../packages/projects/src/index.ts'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
 import { createServer } from 'node:http'
 import { statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -36,8 +37,8 @@ function credentials(t: TestContext, enabled = true) {
   }
 }
 
-async function begin(host: TestHost, id: string, popup = false) {
-  const response = await host.url('/api/apps/' + id + '/connect', { ...post, body: popup ? { popup } : undefined })
+async function begin(host: TestHost, id: string) {
+  const response = await host.url('/api/apps/' + id + '/connect', post)
   assert.equal(response.status, 200)
   const cookie = response.headers.get('set-cookie')!.split(';')[0]!
   const authorization = await response.json()
@@ -180,13 +181,13 @@ test('Private Apps distribution supplies credentials without user setup and isol
     assert.equal(response.status, 200)
     const { url, ticket } = await response.json()
     assert.equal(new URL(url).searchParams.get('client_id'), app.clientId)
-    assert.equal(ticket, undefined)
+    assert.ok(ticket && !url.includes(ticket))
     assert.ok(!url.includes(app.clientSecret))
     if (app === tapd) {
       const params = new URL(url).searchParams
       const redirect = params.get('redirect_uri') + '?code=example&state=' + params.get('state')
       const cookie = response.headers.get('set-cookie')!.split(';')[0]
-      assert.match(await (await fetch(redirect, { headers: { cookie } })).text(), /apps\/connected/)
+      assert.match(await (await fetch(redirect, { headers: { cookie } })).text(), /授权成功/)
       assert.equal(exchanged, true)
     }
   }
@@ -208,7 +209,60 @@ test('Private Apps distribution supplies credentials without user setup and isol
   assert.equal((await request('/api/apps/jira/connect', true)).status, 409)
 })
 
-test('Popup authorization reports only the matching outcome after a verified callback', async t => {
+test('Desktop Jira starts once in the system browser and requires that browser’s callback cookie', async t => {
+  credentials(t)
+  const h = await startExampleHost(local)
+  t.after(() => h.host.stop())
+  const launches: string[] = []
+  let failed = true
+  t.mock.method(childProcess, 'execFile', (file: string, args: string[], options: unknown, done: (err?: Error) => void) => {
+    assert.equal(file, process.platform === 'darwin' ? '/usr/bin/open' : process.platform === 'win32' ? 'rundll32.exe' : 'xdg-open')
+    launches.push(args.at(-1)!)
+    done(failed ? new Error('private launch details') : undefined)
+  })
+  const connect = () => h.url('/api/apps/jira/connect', { ...post, body: { openBrowser: true, url: 'https://ignored.invalid' } })
+  const error = await connect()
+  assert.equal(error.status, 503)
+  assert.doesNotMatch(await error.text(), /private launch details|start=/)
+  await assert.rejects(fetch(launches[0]), /fetch failed/)
+  failed = false
+  const result = await connect()
+  const { ticket, url } = await result.json()
+  assert.ok(ticket)
+  assert.equal(url, undefined)
+  assert.equal(result.headers.get('set-cookie'), null)
+  assert.equal(launches.length, 2)
+  const start = new URL(launches[1])
+  assert.equal(start.hostname, '127.0.0.1')
+  assert.equal(start.pathname, '/api/apps/jira/callback')
+  assert.deepEqual([...start.searchParams.keys()], ['start'])
+  assert.ok(!start.href.includes(ticket))
+  const wrong = await fetch(start.origin + start.pathname + '?start=bad', { redirect: 'manual' })
+  assert.equal(wrong.headers.get('location'), null)
+  const opened = await fetch(start, { redirect: 'manual' })
+  assert.equal(opened.status, 302)
+  assert.equal(opened.headers.get('referrer-policy'), 'no-referrer')
+  assert.equal(opened.headers.get('cache-control'), 'no-store')
+  const consent = new URL(opened.headers.get('location')!)
+  assert.equal(consent.origin, 'https://auth.atlassian.com')
+  assert.ok(!consent.href.includes(ticket) && !consent.href.includes(start.searchParams.get('start')!))
+  const cookie = opened.headers.get('set-cookie')!
+  assert.match(cookie, /HttpOnly; SameSite=Lax; Path=\/api\/apps\/jira\/callback/)
+  assert.equal((await fetch(start, { redirect: 'manual' })).headers.get('location'), null)
+  const callback = new URL(consent.searchParams.get('redirect_uri')!)
+  assert.equal(callback.href, start.origin + start.pathname)
+  callback.searchParams.set('state', consent.searchParams.get('state')!)
+  callback.searchParams.set('error', 'access_denied')
+  assert.match(await (await fetch(callback)).text(), /已失效/)
+  const check = async () => (await h.url('/api/apps/jira/authorization', { ...post, body: { ticket } })).json()
+  assert.deepEqual(await check(), { status: 'pending' })
+  const landing = await fetch(callback, { headers: { cookie: cookie.split(';')[0] } })
+  assert.match(await landing.text(), /已取消授权/)
+  assert.match(landing.headers.get('set-cookie')!, /Max-Age=0/)
+  assert.deepEqual(await check(), { status: 'cancelled' })
+})
+
+test('Browser authorization reports only the matching outcome after a verified callback', async t => {
   credentials(t)
   const h = await startExampleHost(local)
   t.after(() => h.host.stop())
@@ -223,21 +277,21 @@ test('Popup authorization reports only the matching outcome after a verified cal
   const path = '/api/apps/tapd/authorization'
   const check = async (ticket: string, cancel = false) =>
     (await h.url(path, { ...post, body: { ticket, cancel } })).json()
-  const a = await begin(h, 'tapd', true)
+  const a = await begin(h, 'tapd')
   assert.ok(a.ticket && !a.url.href.includes(a.ticket))
   assert.equal((await h.url(path, { method: 'POST', body: { ticket: a.ticket } })).status, 403)
   assert.deepEqual(await check(a.state, true), { status: 'invalid' })
-  assert.match(await a.callback('code=sample', ''), /apps\/invalid/)
+  assert.match(await a.callback('code=sample', ''), /授权请求已失效/)
   assert.deepEqual(await check(a.ticket), { status: 'pending' })
   const html = await a.callback()
   assert.match(html, /window.close\(\)/)
   assert.doesNotMatch(html, /popup-grant|sample|http-equiv="refresh"/)
   assert.deepEqual(await check(a.ticket), { status: 'connected' })
-  const b = await begin(h, 'tapd', true)
+  const b = await begin(h, 'tapd')
   assert.deepEqual(await check(a.ticket, true), { status: 'invalid' })
   assert.match(await b.callback('error=access_denied'), /window.close/)
   assert.deepEqual(await check(b.ticket), { status: 'cancelled' })
-  const c = await begin(h, 'tapd', true)
+  const c = await begin(h, 'tapd')
   assert.deepEqual(await check(c.ticket, true), { status: 'cancelled' })
   await assert.rejects(c.callback(), /fetch failed/)
   assert.equal((await h.host.ctx.apps.connection('tapd'))?.accessToken, 'popup-grant')
@@ -263,14 +317,14 @@ test('TAPD binds once per browser attempt, persists encrypted, and disconnects a
   const attempt = await begin(h, 'tapd')
   assert.equal(attempt.url.origin, 'https://www.tapd.cn')
   assert.equal(attempt.url.searchParams.get('scope'), 'story#read bug#read')
-  assert.match(await attempt.callback('code=sample', ''), /apps\/invalid/)
+  assert.match(await attempt.callback('code=sample', ''), /授权请求已失效/)
   assert.equal(exchanges, 0)
   const wrongPort = await h.url(attempt.redirect.pathname + '?state=' + attempt.state + '&code=sample', {
     headers: { cookie: attempt.cookie },
   })
-  assert.match(await wrongPort.text(), /apps\/invalid/)
+  assert.match(await wrongPort.text(), /授权请求已失效/)
   const success = await attempt.callback()
-  assert.ok(success.includes(h.base + '/#apps/connected'))
+  assert.match(success, /授权成功/)
   assert.doesNotMatch(success, /sample|private-grant/)
   await assert.rejects(attempt.callback(), /fetch failed/)
   assert.equal(exchanges, 1)
@@ -285,15 +339,15 @@ test('TAPD binds once per browser attempt, persists encrypted, and disconnects a
   assert.match(body, /项目 100/)
   assert.deepEqual(await h.host.ctx.get<ProjectService>('projects:tapd')!.projects(), [{ site: '', key: '100', name: '项目 100' }])
   assert.equal((await h.host.ctx.apps.connection('tapd'))?.method, 'oauth')
-  assert.match(await (await begin(h, 'tapd')).callback('error=access_denied'), /apps\/cancelled/)
+  assert.match(await (await begin(h, 'tapd')).callback('error=access_denied'), /已取消授权/)
   const failure = await (await begin(h, 'tapd')).callback()
-  assert.match(failure, /apps\/failed/)
+  assert.match(failure, /授权失败/)
   assert.doesNotMatch(failure, /private/)
   assert.equal((await h.host.ctx.apps.connection('tapd'))?.accessToken, 'private-grant')
   const stale = await begin(h, 'tapd')
   const future = Date.now() + 7201_000
   const clock = t.mock.method(Date, 'now', () => future)
-  assert.match(await stale.callback(), /apps\/invalid/)
+  assert.match(await stale.callback(), /授权请求已失效/)
   assert.equal(await h.host.ctx.apps.connection('tapd'), undefined)
   const expired = await (await h.url('/api/apps')).json()
   assert.equal(expired.find((app: { id: string }) => app.id === 'tapd').status, 'expired')
@@ -338,7 +392,7 @@ test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale
   const attempt = await begin(h, 'jira')
   assert.equal(attempt.url.origin, 'https://auth.atlassian.com')
   assert.equal(attempt.url.searchParams.get('scope'), 'read:jira-work read:jira-user write:jira-work offline_access')
-  assert.match(await attempt.callback(), /apps\/connected/)
+  assert.match(await attempt.callback(), /授权成功/)
   clock.mock.mockImplementation(() => now + 61000)
   const service = h.host.ctx.apps
   const values = await Promise.all([service.connection('jira'), service.connection('jira')])
@@ -490,9 +544,9 @@ test('OAuth callback port conflicts are explicit, retries replace attempts and t
   assert.equal(first.redirect.port, String(address.port))
   const second = await begin(h, 'jira')
   assert.notEqual(second.state, first.state)
-  assert.match(await first.callback(), /apps\/invalid/)
+  assert.match(await first.callback(), /授权请求已失效/)
   assert.equal((await fetch(second.redirect.origin + '/api/apps')).status, 404)
-  assert.match(await second.callback('error=access_denied'), /apps\/cancelled/)
+  assert.match(await second.callback('error=access_denied'), /已取消授权/)
   await assert.rejects(second.callback(), /fetch failed/)
   const last = await begin(h, 'jira')
   await h.host.stop()
@@ -506,6 +560,7 @@ test('Self-hosted HTTPS origin uses the existing host callback and does not publ
   t.after(() => h.host.stop())
   const list = await (await h.url('/api/apps')).text()
   assert.doesNotMatch(list, /test-SECRET|test-ID/)
+  assert.equal((await h.url('/api/apps/jira/connect', { ...post, body: { openBrowser: true } })).status, 403)
   const response = await h.url('/api/apps/jira/connect', {
     ...post, headers: { ...post.headers, origin: publicOrigin },
   })
@@ -517,7 +572,7 @@ test('Self-hosted HTTPS origin uses the existing host callback and does not publ
   const callback = await h.url(path + '?error=access_denied&state=' + authorize.searchParams.get('state'), {
     headers: { cookie: cookie.split(';')[0] },
   })
-  assert.ok((await callback.text()).includes(publicOrigin + '/#apps/cancelled'))
+  assert.match(await callback.text(), /已取消授权/)
 })
 
 test('Jira Data Center keeps authorization, refresh and project requests on the configured instance', async t => {
@@ -554,7 +609,7 @@ test('Jira Data Center keeps authorization, refresh and project requests on the 
     assert.equal(new Headers(init.headers).get('authorization'), 'Bearer renewed')
     return Response.json({ key: 'DEMO', name: 'Project' })
   })
-  assert.match(await attempt.callback(), /apps\/connected/)
+  assert.match(await attempt.callback(), /授权成功/)
   clock.mock.mockImplementation(() => now + 61000)
   assert.deepEqual(await h.host.ctx.get<ProjectService>('projects:jira')!.project('', 'DEMO'), { site, key: 'DEMO', name: 'Project' })
   await h.host.stop()

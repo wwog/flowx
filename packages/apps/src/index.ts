@@ -2,7 +2,7 @@ import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { randomBytes } from 'node:crypto'
 import type { Context, Disposer } from '@flowx/kernel'
 import { HttpError, HttpResult, isLoopbackHost, type FlowxRequest } from '@flowx/server'
-import { listenCallback } from './callback.ts'
+import { listenCallback, openBrowser } from './callback.ts'
 import { connectionStore } from './store.ts'
 import { readClients, type OAuthClient } from './clients.ts'
 import { parseBinding, verifyBinding, type TokenMethod } from './token.ts'
@@ -141,7 +141,8 @@ interface Registration {
 type Outcome = 'connected' | 'cancelled' | 'failed' | 'invalid'
 
 interface Attempt {
-  ticket?: string
+  ticket: string
+  launch?: { key: string; url: string }
   state: string
   nonce: string
   until: number
@@ -166,7 +167,7 @@ function matches(current: Connection | undefined, grant: Connection) {
 function finish(app: Registration, status: Outcome = 'invalid') {
   const pending = app.pending
   if (!pending) return
-  if (pending.ticket) app.receipt = { ticket: pending.ticket, status }
+  app.receipt = { ticket: pending.ticket, status }
   app.pending = undefined
   clearTimeout(pending.timer)
   pending.close?.()
@@ -183,12 +184,10 @@ function cookie(id: string, value: string, secure: boolean) {
     + '; Max-Age=' + (value ? ttl : 0) + (secure ? '; Secure' : '')
 }
 
-function landing(origin: string, result: Outcome, clearCookie?: string, popup = false) {
+function landing(result: Outcome, clearCookie?: string) {
   const nonce = random()
-  const target = origin + '/#apps/' + result
-  const body = popup
-    ? `<p>请关闭此窗口，返回 flowx 查看授权结果。</p><script nonce="${nonce}">window.close()</script>`
-    : `<meta http-equiv="refresh" content="0;url=${target}"><a href="${target}">返回 flowx Apps</a>`
+  const message = { connected: '授权成功', cancelled: '已取消授权', failed: '授权失败', invalid: '授权请求已失效' }[result]
+  const body = `<p>${message}。请关闭此页面，返回 Flowx。</p><script nonce="${nonce}">window.close()</script>`
   return HttpResult.html(`<!doctype html><html lang="zh"><meta charset="utf-8"><title>Apps</title>${body}</html>`, {
     headers: {
       'cache-control': 'no-store',
@@ -546,10 +545,22 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   async function complete(app: Registration, pending: Attempt, query: URLSearchParams, header?: string) {
     const { id, oauth } = app.connector
+    if (!app.credentials || !oauth || app.pending !== pending || pending.until <= Date.now()) {
+      return landing('invalid')
+    }
+    // The system browser has a separate cookie jar from the desktop window.
+    if (pending.launch) {
+      if (query.get('start') !== pending.launch.key) return landing('invalid')
+      const redirect = HttpResult.redirect(pending.launch.url)
+      pending.launch = undefined
+      redirect.headers['set-cookie'] = cookie(id, pending.nonce, false)
+      redirect.headers['cache-control'] = 'no-store'
+      redirect.headers['referrer-policy'] = 'no-referrer'
+      return redirect
+    }
     const cookies = header?.split(/;\s*/)
-    if (!app.credentials || !oauth || app.pending !== pending || pending.until <= Date.now() ||
-      pending.state !== query.get('state') || !cookies?.includes('flowx_app_' + id + '=' + pending.nonce)) {
-      return landing(origin(), 'invalid')
+    if (pending.state !== query.get('state') || !cookies?.includes('flowx_app_' + id + '=' + pending.nonce)) {
+      return landing('invalid')
     }
     // Consume before network I/O. Release the port while the accepted
     // connection stays open to return the result of the exchange.
@@ -559,9 +570,9 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     const clear = cookie(id, '', pending.redirectUri.startsWith('https:'))
     const code = query.get('code')
     const respond = (status: Outcome) => {
-      if (app.pending !== pending) return landing(origin(), 'invalid', undefined, !!pending.ticket)
+      if (app.pending !== pending) return landing('invalid')
       finish(app, status)
-      return landing(origin(), status, clear, !!pending.ticket)
+      return landing(status, clear)
     }
     try {
       if (query.has('error') || !code) {
@@ -588,8 +599,12 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     const { id, oauth } = app.connector
     if (!app.credentials || !oauth) throw new HttpError(409, 'NOT_CONFIGURED', '当前 Apps 插件未提供此应用的授权，请联系发布方')
     const uri = callbackUri(app)
+    const external = (req.body as { openBrowser?: boolean })?.openBrowser === true
+    if (external && (publicOrigin || !isLoopbackHost(ctx.server.host) || req.headers.host !== new URL(origin()).host)) {
+      throw new HttpError(403, 'INVALID_ORIGIN', '只能在本机打开授权页面')
+    }
     const pending: Attempt = {
-      ticket: (req.body as { popup?: boolean })?.popup === true ? random() : undefined,
+      ticket: random(),
       state: random(), nonce: random(), until: Date.now() + ttl * 1000, redirectUri: '',
     }
     stopScan(app)
@@ -614,6 +629,14 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         clientId: app.credentials.clientId, state: pending.state, redirectUri: pending.redirectUri,
       })
       if (url.protocol !== 'https:') throw new HttpError(400, 'INVALID_URL', '授权地址必须使用 HTTPS')
+      req.response.setHeader('cache-control', 'no-store')
+      if (external) {
+        pending.launch = { key: random(), url: url.href }
+        const start = new URL(pending.redirectUri)
+        start.searchParams.set('start', pending.launch.key)
+        await openBrowser(start)
+        return { ticket: pending.ticket }
+      }
       req.response.setHeader('set-cookie', cookie(id, pending.nonce, uri.protocol === 'https:'))
       return { url: url.href, ticket: pending.ticket }
     } catch (error) {
@@ -640,7 +663,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     const app = apps.get(req.params.id)
     const pending = app?.pending
     if (!app || !pending || pending.redirectUri !== origin() + callbackPath(req.params.id)) {
-      return landing(origin(), 'invalid')
+      return landing('invalid')
     }
     return complete(app, pending, req.query, req.headers.cookie)
   }, { public: true })

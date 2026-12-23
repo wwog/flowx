@@ -120,11 +120,17 @@
 | GET | `/api/city-weather/search` | 用 `name` 搜索城市，返回 `{ results }` |
 | GET | `/api/city-weather/forecast` | 用 `city` 查询，可同时指定 `latitude` 和 `longitude`。返回当前天气、七天预报和获取时间 |
 
+## 主机文件选择器
+
+`flowx-file-picker` 提供 `POST /api/file-picker/list`，请求头为 `X-Flowx-File-Picker: 1`。JSON 必填 `mode`，取值 `directory` 时只列目录，`file` 时同时列出普通文件。可选的 `path` 是主机上的绝对目录，省略时从主机账号的主目录开始。`hidden` 默认为 `false`，隐藏点开头的名称。`offset` 是从 0 开始的非负整数。
+
+返回真实目录 `cwd`、上级目录 `parent`（根目录时为 `null`）、总数 `total` 和最多 200 项 `entries`。目录在前，每项含 `name`、`path` 和布尔值 `directory`。接口只返回目录项，不返回文件内容。可见范围由主机运行账号的文件系统权限决定，请只向可信用户开放。
+
 ## Agent
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目、项目对话 `chats`、通讯会话 `channels`、设置和任务（全部在途及最近 50 个未归档的已结束任务）。通讯会话带有 `projectName`、`connected` 和在线时可选的 `space`，暂不能发送时由 `sendBlocked` 给出原因。断开后只可查阅历史。模型接口可带 `?channel=<已连接的通讯会话 ID>` 获取该会话的默认模型和推理强度 |
+| GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目（`self: true` 标记默认的 flowx 项目）、项目对话 `chats`、通讯会话 `channels`、设置和任务（全部在途及最近 50 个未归档的已结束任务）。通讯会话带有 `projectName`、`connected` 和在线时可选的 `space`，暂不能发送时由 `sendBlocked` 给出原因。断开后只可查阅历史。模型接口可带 `?channel=<已连接的通讯会话 ID>` 获取该会话的默认模型和推理强度 |
 | GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新 |
 | GET | `/api/agent/sources/:app` | 已连接应用的候选项目 |
 | POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |

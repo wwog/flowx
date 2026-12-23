@@ -132,7 +132,7 @@ test('TMM account view shows a nickname and local data root, refreshes and disap
   assert.deepEqual(await (await h.url(url, post)).json(), {
     nickname: '小林', environment: '开发环境', dataDir: path, chats: { direct: 1, groups: 1 },
   })
-  const { window } = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/#apps/connected' })
+  const { window } = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/' })
   const { document, Node } = window
   Object.assign(globalThis, { window, document, Node })
   Object.assign(window.HTMLDialogElement.prototype, {
@@ -146,7 +146,7 @@ test('TMM account view shows a nickname and local data root, refreshes and disap
   const plugins = ['flowx-apps', 'flowx-app-tmm', 'ui-shell'].map(name => ({
     name, url: pathToFileURL('plugins/' + name + '/client.js').href,
   }))
-  const kernel = await boot({ plugins })
+  const kernel = await boot({ plugins, preferences: { startup: 'apps' } })
   t.after(() => {
     for (const { context } of [...kernel.plugins.values()].reverse()) context.dispose()
     window.close()

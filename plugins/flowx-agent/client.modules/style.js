@@ -49,6 +49,7 @@ export const css = `
 .ag-empty > svg { color:light-dark(#c5c5c6, #656872) }
 .ag-empty h1 { margin:0; font-size:28px; font-weight:400; line-height:1.36; text-align:center; text-wrap:balance }
 .ag-empty p { margin:-12px 0 0; color:var(--fx-muted); text-align:center; text-wrap:balance; line-height:1.7 }
+.ag-empty p button { padding:0 2px; color:var(--fx-blue); line-height:inherit; border-radius:4px }
 .ag-title { display:inline-block; vertical-align:baseline }
 .ag-title > button { display:inline-block; padding:0; line-height:1.1; max-width:35vw; border-radius:0; border-bottom:1px dotted var(--fx-faint); vertical-align:bottom }
 .ag-compose { width:var(--ag-width); margin:0 auto 15px; flex:none; position:relative; filter:drop-shadow(0px 1px 20px #00000007) }

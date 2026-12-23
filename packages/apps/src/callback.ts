@@ -1,5 +1,22 @@
+import childProcess from 'node:child_process'
 import { createServer } from 'node:http'
-import { HttpError, type HttpResult } from '@flowx/server'
+import { HttpError, isLoopbackHost, type HttpResult } from '@flowx/server'
+
+/** Launch only a host-generated loopback URL, never a URL supplied by the page. */
+export async function openBrowser(uri: URL) {
+  if (uri.protocol !== 'http:' || !isLoopbackHost(uri.hostname.replace(/^\[|\]$/g, ''))) {
+    throw new HttpError(403, 'INVALID_ORIGIN', '只能在本机打开授权页面')
+  }
+  const command = process.platform === 'darwin' ? '/usr/bin/open'
+    : process.platform === 'win32' ? 'rundll32.exe' : 'xdg-open'
+  const args = process.platform === 'win32' ? ['url.dll,FileProtocolHandler', uri.href] : [uri.href]
+  return new Promise<void>((resolve, reject) => {
+    childProcess.execFile(command, args, { timeout: 10000, windowsHide: true }, error => {
+      if (error) reject(new HttpError(503, 'BROWSER_FAILED', '无法打开系统默认浏览器，请检查浏览器设置后重试'))
+      else resolve()
+    })
+  })
+}
 
 /** Only serve this connector's callback, never the main flowx routes. */
 export async function listenCallback(

@@ -141,6 +141,10 @@ export function Agent({ sidebar, shell, state, css, FilePicker }) {
   }
 
   const settings = () => open({ type: 'project', project })
+  function suggest(text) {
+    change({ text: text + (draft.text || '') })
+    input.current?.focus()
+  }
   const newChat = () => project ? select(project.id) : open({ type: 'add' })
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   return h('div', { className: 'ag-main' },
@@ -166,9 +170,10 @@ export function Agent({ sidebar, shell, state, css, FilePicker }) {
             data.projects.map(p => button(p.name, () => select(p.id), undefined, { key: p.id })),
             button('添加项目', () => open({ type: 'add' }))), project.self ? '？' : ' 中做什么？')
         : data !== empty && button('添加项目', newChat, undefined, { className: 'ag-primary' }),
-        project && h('p', null, project.self
-          ? '可以创建工作流、用 /创建插件 开发新插件，或排查并修复 flowx 自身的问题。'
-          : '可以了解项目代码、实现新功能、修复问题或运行测试。')),
+        project && (project.self ? h('p', null, '你可以',
+          button('创建工作流', () => suggest('帮我创建一个工作流，')), '、',
+          button('创建插件', () => suggest('/创建插件 ')), '，或排查并修复 flowx 自身的问题。')
+          : h('p', null, '可以了解项目代码、实现新功能、修复问题或运行测试。'))),
     (error || modelError) && h('div', { className: 'ag-error', role: 'alert' }, error || modelError,
       !error && shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps')),
       error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', () => setRetry(retry + 1))),

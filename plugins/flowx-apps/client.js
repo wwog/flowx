@@ -91,7 +91,7 @@ const results = new Map([
   ['connected', '已连接，授权已保存。'],
   ['cancelled', '授权已取消，原有连接保持不变。'],
   ['failed', '授权未完成，请检查应用权限和回调地址后重试。'],
-  ['invalid', '授权请求已失效，请在当前浏览器重新连接。'],
+  ['invalid', '授权请求已失效，请重新连接。'],
 ])
 
 function page(ctx, { sidebar, closeSidebar, target }) {
@@ -541,48 +541,46 @@ function page(ctx, { sidebar, closeSidebar, target }) {
   async function waitForAuthorization(app, { ticket, url }) {
     const title = el('h2', '', '连接 ' + app.name)
     title.id = 'fx-apps-dialog-title'
-    const hint = el('p', '', '请前往 ' + app.name + ' 登录并确认授权。完成后，连接状态会自动更新。')
-    const link = el('a', 'fx-btn fx-btn-primary', '前往授权 ↗')
-    link.href = url
-    link.target = '_blank'
-    link.rel = 'noopener noreferrer'
+    const hint = el('p', '', (url ? '请前往 ' : '请在系统默认浏览器中登录 ') + app.name
+      + ' 并确认授权。完成后，连接状态会自动更新。')
     const actions = el('div', 'fx-apps-actions')
-    let choice
+    let cancel = false
     let wake
-    function leave(value) {
-      if (choice) return
-      choice = value
+    cancelAuthorization = () => {
+      if (cancel) return
+      cancel = true
       actions.replaceChildren()
-      hint.textContent = choice === 'redirect' ? '正在打开授权页面…' : '正在取消授权…'
+      hint.textContent = '正在取消授权…'
       wake?.()
     }
-    cancelAuthorization = () => leave('cancel')
-    actions.append(button('取消授权', '', cancelAuthorization), button('在当前页授权', '', () => leave('redirect')), link)
+    actions.append(button('取消授权', '', cancelAuthorization))
+    if (url) {
+      const link = el('a', 'fx-btn fx-btn-primary', '前往授权 ↗')
+      link.href = url
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      actions.append(link)
+    }
+    notice('')
     dialog.replaceChildren(title, hint, actions)
     dialog.showModal()
     try {
       while (!disposed) {
-        const { ok, result } = await post(app, 'authorization', { ticket, cancel: !!choice })
+        const { ok, result } = await post(app, 'authorization', { ticket, cancel })
         if (!ok) throw new Error()
         if (disposed) return
-        if (result.status === 'cancelled' && choice === 'redirect') {
-          // A same-page callback must return to Apps instead of closing its tab.
-          const redirect = await post(app, 'connect')
-          if (!redirect.ok) throw new Error()
-          if (!disposed) window.location.assign(redirect.result.url)
-          return
-        }
         if (result.status !== 'pending') {
           notice(results.get(result.status) || results.get('invalid'), !['connected', 'cancelled'].includes(result.status))
           await load()
           return
         }
-        if (!choice) await new Promise(resolve => {
+        if (!cancel) await new Promise(resolve => {
           const timer = setTimeout(resolve, 1000)
           wake = () => { clearTimeout(timer); resolve() }
         })
       }
     } finally {
+      if (disposed) post(app, 'authorization', { ticket, cancel: true }).catch(() => {})
       cancelAuthorization = null
       dialog.close()
       dialog.replaceChildren()
@@ -602,8 +600,11 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     }[action]
     const oauth = action === 'connect' && app.method !== 'local'
     try {
-      const { ok, result } = await post(app, action, oauth ? { popup: true } : data)
-      if (disposed) return
+      const { ok, result } = await post(app, action, oauth && ctx.get('desktop') ? { openBrowser: true } : data)
+      if (disposed) {
+        if (oauth && result.ticket) post(app, 'authorization', { ticket: result.ticket, cancel: true }).catch(() => {})
+        return
+      }
       if (!ok) {
         if (action === 'probe' || app.method === 'local') await load()
         if (feedback === message) message.classList.add('error')
@@ -631,11 +632,6 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     }
   }
 
-  const result = window.location.hash.slice('#apps/'.length)
-  if (window.location.hash.startsWith('#apps/') && results.has(result)) {
-    notice(results.get(result), result === 'invalid' || result === 'failed')
-    window.history.replaceState(null, '', window.location.pathname)
-  }
   input.oninput = renderList
   function onReturn(event) {
     if (event.persisted) {
@@ -648,6 +644,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
   load()
   return { node: root, dispose() {
     disposed = true
+    cancelAuthorization?.()
     stopScan?.()
     view?.dispose()
     clearTimeout(expiryTimer)
@@ -660,5 +657,4 @@ export function apply(ctx) {
     id: 'apps', label: 'Apps', order: 5, sidebar: true,
     iconPath: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   }, props => page(ctx, props))
-  if (window.location.hash.startsWith('#apps/')) ctx.shell.navigate('apps')
 }

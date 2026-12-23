@@ -62,6 +62,7 @@ flowchart TB
 | `apps`、`jira`、`tapd`、`tmm` | [flowx-apps](../packages/apps/src/index.ts) 和各 `flowx-app-*` | 分开管理应用授权与具体平台操作 |
 | `projects:jira`、`projects:tapd` | Jira 和 TAPD 连接插件复用[项目库](../packages/projects/src/index.ts) | 同步项目和事项，本地搜索，在线读取详情 |
 | `agents` | [flowx-agent](../packages/agent/src/index.ts) | 项目绑定、会话、审批和提供者注册。首方[适配器](../packages/agent-codex/src/index.ts)调用本机 Codex |
+| 浏览器 `filePicker` | [flowx-file-picker](../packages/file-picker/src/index.ts) 和[页面组件](../plugins/flowx-file-picker/client.js) | 按需列出主机目录，返回用户选择的文件或文件夹路径 |
 | 浏览器 `slots`、`shell` | [客户端内核](../packages/client-kernel/src/kernel.js)、[ui-shell](../plugins/ui-shell) | 管理视图挂载点、导航和页面 |
 
 内核和基础服务都不注册业务节点。`plugins/flowx-node-*` 和 `plugins/flowx-workflow-call` 通过 `ctx.nodes.register` 注册系统节点，并声明 `builtin: true`。外部节点使用同一入口。应用连接也与节点分开，例如 `flowx-app-jira` 提供授权后的接口，`flowx-node-jira` 才把查询、评论等操作放进画布。
@@ -166,7 +167,9 @@ RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保
 
 [Codex 适配器](../packages/agent-codex/src/rpc.ts)为每个 `codex app-server` 子进程复制主机环境，补充 `127.0.0.1`、`localhost` 和 `::1` 的代理例外，让 [运行时 MCP](agent.md#运行时-mcp-和插件指引) 的临时端口走本机直连。`NO_PROXY` 和 `no_proxy` 分别继承各自的规则，缺少一项时沿用另一项。全局直连时，大写变量仍显式列出回环地址，供 Codex 匹配 IP。小写变量单独保留 `*`，让优先读取它的 `curl` 继续直连。主机环境和代理地址保持不变。
 
-手动对话中，查询节点参数和保存工作流共用 `flowx_workflow`。为避免查询也被当作写操作，[适配器](../packages/agent-codex/src/index.ts)仅对本轮 `flowx_runtime` 列出的工具将审批交给 Flowx。[管理工具](../packages/agent/src/management.ts)按 `action` 校验权限，修改工作流、改变运行状态、测试或发布插件前通过 `sink.ask` 等待一次确认。Codex 另行发出的 MCP 工具确认也交给当前会话逐次处理。其他 MCP 服务的配置和命令审批策略保持不变。
+[项目存储](../packages/agent/src/store.ts) 用规范化后的真实目录标记默认项目 `self`。开发环境以配置文件目录为准，指定应用数据目录时使用 `<dataDir>/plugin-dev`。手动对话中，只有默认项目展开插件指令并接入 Flowx 运行时 MCP。其他项目把提问交给提供者在所选目录内处理。工作流发起的调用和通讯会话仍按各自规则获取摘要工具。
+
+默认项目的手动对话中，查询节点参数和保存工作流共用 `flowx_workflow`。为避免查询也被当作写操作，[适配器](../packages/agent-codex/src/index.ts)仅对本轮 `flowx_runtime` 列出的工具将审批交给 Flowx。[管理工具](../packages/agent/src/management.ts)按 `action` 校验权限，修改工作流、改变运行状态、测试或发布插件前通过 `sink.ask` 等待一次确认。Codex 另行发出的 MCP 工具确认也交给当前会话逐次处理。其他 MCP 服务的配置和命令审批策略保持不变。
 
 ## 数据放在哪里
 
@@ -216,6 +219,8 @@ RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保
 窗口宽度不超过 760px 时，`ui-shell` 将导航移到底部居中，侧栏按钮放在 Flowx 旁，主题和设置放在右上角。鼠标悬停侧栏按钮或主内容区左边缘时，侧栏浮在主内容上方，保留当前焦点。点击按钮展开后，主内容和底部导航暂时禁止交互。切换页面或跨过宽度断点时收起侧栏。
 
 `ui-shell` 提供设置入口和 `registerSettings`，内置通用、外观两页，Agent 插件注册自己的设置页。页面的 [`ctx.storage`](extensions.md#插件存储) 通过客户端模块服务读写 `flowx.db` 中独立于主机插件的页面分区。启动页面、外观、左栏宽度和导航标签顺序随启动清单下发。页面通过 `navigate` 传递一次性的运行、事项或会话定位信息，工作台与 Apps 按需使用 Agent 插件提供的跳转入口。
+
+Agent 默认排在工作流之前，启动页独立设置。推理强度滑杆捕获主指针，按滑块的可移动距离连续绘制，松开时对齐最近的可用档位。
 
 `ui-shell` 将导航顺序保存为页面 ID 数组 `navOrder`。渲染时跳过未注册的页面，未记录的页面按默认的 `order` 和名称排在末尾。拖动只调整可见标签的顺序，给暂时缺失的插件保留原位置。页面注册或卸载时取消正在进行的拖动，当前页面卸载时回到工作流页。
 
