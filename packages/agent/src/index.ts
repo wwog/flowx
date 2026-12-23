@@ -157,6 +157,8 @@ export function apply(ctx: Context, raw: unknown) {
         send('refresh')
       }, { once: true })
       return {
+        received: messageId => store.received(id, messageId),
+        refresh: () => send('refresh'),
         async receive(message) {
           // Wait for a local turn (including any pending approvals), then reserve synchronously.
           while (active.has(id)) {

@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import type { Connection, Scan } from '@flowx/apps'
 import { HttpError } from '@flowx/server'
 import qrcode from 'qrcode-generator'
-import type { ImageItem } from './images.ts'
+import { uploadImage, type ImageItem, type UploadTarget } from './images.ts'
 
 const origin = 'https://ilinkai.weixin.qq.com'
 const version = '3.0.0'
@@ -26,6 +26,7 @@ export interface Message {
   message_type?: number
   message_state?: number
   message_id?: string
+  create_time_ms?: number
   client_id?: string
   seq?: string
   context_token?: string
@@ -134,6 +135,13 @@ export function client(grant: Grant) {
   const { fields, accessToken } = grant
   const post = <T extends Result>(endpoint: string, body: object, signal?: AbortSignal, timeout = 15000) =>
     request<T>(fields.base, endpoint, signal, timeout, body, accessToken)
+  async function sendItem(item: object, signal: AbortSignal, id: string) {
+    signal.throwIfAborted()
+    await post('sendmessage', { msg: {
+      from_user_id: '', to_user_id: fields.user, client_id: id,
+      message_type: 2, message_state: 2, context_token: fields.context, item_list: [item],
+    } }, signal)
+  }
   return {
     notify: (start: boolean, signal?: AbortSignal) =>
       post('msg/notify' + (start ? 'start' : 'stop'), {}, signal, 3000).catch(() => {}),
@@ -144,16 +152,17 @@ export function client(grant: Grant) {
     updates: (signal: AbortSignal, timeout: number) =>
       post<Updates>('getupdates', { get_updates_buf: fields.cursor || '' }, signal, timeout),
     sendBlocked: () => fields.context ? undefined : '请先在微信里给 ClawBot 发文字或图片，开启消息同步。',
-    async send(text: string, signal: AbortSignal) {
+    async send(text: string, signal: AbortSignal, id: string = randomUUID()) {
       const chars = Array.from(text)
       for (let i = 0; i < chars.length; i += 2000) {
-        signal.throwIfAborted()
-        await post('sendmessage', { msg: {
-          from_user_id: '', to_user_id: fields.user, client_id: randomUUID(),
-          message_type: 2, message_state: 2, context_token: fields.context,
-          item_list: [{ type: 1, text_item: { text: chars.slice(i, i + 2000).join('') } }],
-        } }, signal)
+        const item = { type: 1, text_item: { text: chars.slice(i, i + 2000).join('') } }
+        await sendItem(item, signal, i ? randomUUID() : id)
       }
+    },
+    async sendImage(bytes: Buffer, signal: AbortSignal, id: string) {
+      const image_item = await uploadImage(bytes, signal, info =>
+        post<Result & UploadTarget>('getuploadurl', { ...info, to_user_id: fields.user }, signal))
+      await sendItem({ type: 2, image_item }, signal, id)
     },
   }
 }

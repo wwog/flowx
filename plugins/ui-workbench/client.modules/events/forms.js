@@ -1,5 +1,5 @@
 import { renderSidebarOnly } from '../views/inspector.js'
-import { allowNodeEdit, flushAutosave, scheduleAutosave } from '../actions/autosave.js'
+import { editNode, flushAutosave, scheduleAutosave } from '../actions/autosave.js'
 import { historySelectStep, scheduleHistoryTick } from '../actions/playback.js'
 import { selectedNode } from '../model/graph.js'
 import { parseSmartValue } from '../model/values.js'
@@ -14,12 +14,8 @@ function sameValue(a, b) {
   return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameValue(a[key], b[key]))
 }
 
-function restoreConfig(app, target) {
-  // Removing a focused control can synchronously dispatch change with the rejected value.
-  target.removeAttribute('data-config-key')
-  target.removeAttribute('data-config-json')
-  target.removeAttribute('data-retry-key')
-  renderSidebarOnly(app)
+function editField(app, apply) {
+  return editNode(app, apply, { cancel: () => renderSidebarOnly(app) })
 }
 
 function editRetry(app, target, node) {
@@ -34,14 +30,15 @@ function editRetry(app, target, node) {
   if (!valid) return
   const value = target.value === '' ? undefined : Number(target.value)
   if (value === node.retry?.[key]) return
-  if (!allowNodeEdit(app)) return restoreConfig(app, target)
-  const retry = { ...node.retry }
-  if (value === undefined) delete retry[key]
-  else retry[key] = value
-  if (Object.keys(retry).length) node.retry = retry
-  else delete node.retry
-  updateRetrySummary(target.closest('[data-retry-policy]'), node, schema)
-  scheduleAutosave(app, { defer: true })
+  return editField(app, () => {
+    const retry = { ...node.retry }
+    if (value === undefined) delete retry[key]
+    else retry[key] = value
+    if (Object.keys(retry).length) node.retry = retry
+    else delete node.retry
+    updateRetrySummary(target.closest('[data-retry-policy]'), node, schema)
+    scheduleAutosave(app, { defer: true })
+  })
 }
 
 function parseConfigInput(app, target, node) {
@@ -77,7 +74,12 @@ function parseConfigInput(app, target, node) {
   const renamed = label && node.fieldLabels?.[key]?.label !== label
   const changed = !sameValue(previous, value)
   if (!changed && !renamed) return
-  if (changed && !allowNodeEdit(app)) return restoreConfig(app, target)
+  const apply = () => updateConfig(app, target, node, { key, value, previous, label, kind, changed })
+  if (!changed) return apply()
+  return editField(app, apply)
+}
+
+function updateConfig(app, target, node, { key, value, previous, label, kind, changed }) {
   const config = node.config ??= {}
   if (value === undefined) delete config[key]
   else config[key] = value
@@ -94,8 +96,8 @@ function parseConfigInput(app, target, node) {
     if (previous?.message !== value?.message) clear('sender')
     renderSidebarOnly(app)
   }
-  if (node.type === 'tmm.send' && (key === 'messageType' || key === 'chatId')) {
-    if (key === 'chatId' || value !== 'at') clear('members')
+  if ((node.type === 'tmm.send' || node.type === 'weixin.send') && (key === 'messageType' || key === 'chatId')) {
+    if (node.type === 'tmm.send' && (key === 'chatId' || value !== 'at')) clear('members')
     if (key === 'messageType') clear(value === 'image' ? 'text' : 'path')
     renderSidebarOnly(app)
   }
@@ -156,10 +158,11 @@ export function onInput(app, event) {
       target.classList.remove('invalid')
       if (errorLabel) errorLabel.textContent = ''
       if (sameValue(node.config ?? {}, parsed)) return
-      if (!allowNodeEdit(app)) return restoreConfig(app, target)
-      node.config = parsed
-      refreshNodeCard(app, node.id)
-      scheduleAutosave(app, { defer: true })
+      return editField(app, () => {
+        node.config = parsed
+        refreshNodeCard(app, node.id)
+        scheduleAutosave(app, { defer: true })
+      })
     } catch (error) {
       target.classList.add('invalid')
       if (errorLabel) errorLabel.textContent = `JSON 无效：${error instanceof Error ? error.message : String(error)}`
@@ -182,6 +185,7 @@ export function onChange(app, event) {
     return
   }
   if (target.matches('[data-config-key], [data-config-json], [data-node-title], [data-retry-key]')) {
+    if (app.confirmingEdit) return
     onInput(app, event)
     void flushAutosave(app)
   }

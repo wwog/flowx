@@ -82,8 +82,13 @@ async function gitSnapshot(repo: Repository, root: string, signal: AbortSignal, 
     index = await read('index.jsonl', indexLimit)
   } catch {
     if (fallback && !signal.aborted) {
-      // Keep the remote commit as the installation source even if only the bundled index is available.
       const local = fallback()
+      // A new listing may exist only in the source checkout until the market is published.
+      const tree = await git(['ls-tree', '-rz', '--name-only', 'HEAD', '--', repo.dir])
+      const files = new Set(tree.toString().split('\0'))
+      if (local.plugins.some(p => !files.has(posix.join(repo.dir, p.dir, 'plugin.json')))) {
+        return local
+      }
       return { ...local, revision: revision + ':' + local.revision, source: 'local-index', pluginDirectory }
     }
     throw new HttpError(400, 'MARKET_INDEX_MISSING', '无法读取市场目录中的 index.jsonl，请检查路径和文件大小（上限 1 MiB）')
@@ -110,10 +115,12 @@ export async function withRepository<T>(
         signal.throwIfAborted()
         if (!fallback || revision || !(error instanceof HttpError) || error.code !== 'MARKET_FETCH_FAILED') throw error
         snapshot = fallback()
-        if (!snapshot.plugins.every(p => existsSync(join(configDir, repo.dir, p.dir, 'plugin.json')))) throw error
       }
     }
     signal.throwIfAborted()
+    if (snapshot.source === 'local' && !snapshot.plugins.every(p => existsSync(join(configDir, repo.dir, p.dir, 'plugin.json')))) {
+      throw new HttpError(502, 'MARKET_FETCH_FAILED', '无法读取完整的默认市场，请检查网络或稍后刷新')
+    }
     if (revision && revision !== snapshot.revision) {
       throw new HttpError(409, 'MARKET_CHANGED', '仓库已更新，请刷新市场后重新选择插件')
     }

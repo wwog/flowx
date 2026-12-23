@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 export const sharedImports = {
   '@flowx/client-modules/dropdown': '/flowx/vendor/dropdown.js',
+  '@flowx/client-modules/modal': '/flowx/vendor/modal.js',
   react: '/flowx/vendor/react.js',
   'react-dom': '/flowx/vendor/react.js',
   'react-dom/client': '/flowx/vendor/react.js',
@@ -14,6 +15,7 @@ export const sharedImports = {
 
 export const vendorFiles = new Map([
   ['dropdown.js', fileURLToPath(new URL('./dropdown.js', import.meta.url))],
+  ['modal.js', fileURLToPath(new URL('./modal.js', import.meta.url))],
   ['react.js', fileURLToPath(new URL('../vendor/react.js', import.meta.url))],
 ])
 

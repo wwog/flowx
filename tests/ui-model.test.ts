@@ -5,11 +5,28 @@ import { createState } from '../plugins/ui-workbench/client.modules/model/state.
 // @ts-expect-error -- plain browser JS without declaration files
 import { createNode, insertNode } from '../plugins/ui-workbench/client.modules/model/nodes.js'
 // @ts-expect-error -- plain browser JS without declaration files
+import { configSummary } from '../plugins/ui-workbench/client.modules/model/graph.js'
+// @ts-expect-error -- plain browser JS without declaration files
+import { messageField } from '../plugins/ui-workbench/client.modules/model/values.js'
+// @ts-expect-error -- plain browser JS without declaration files
 import { historyNodeInfo } from '../plugins/ui-workbench/client.modules/model/history.js'
 // @ts-expect-error -- plain browser JS without declaration files
 import { normalizeHistorySteps } from '../plugins/ui-workbench/client.modules/model/trace.js'
 // @ts-expect-error -- plain browser JS without declaration files
 import { historyStateLabel } from '../plugins/ui-workbench/client.modules/shared/format.js'
+
+test('Weixin send requires only the selected content and receive summarizes its filters', () => {
+  const node = { type: 'weixin.send', config: { text: '日报', messageType: 'text' } }
+  assert.equal(messageField(node, 'text'), 'required')
+  assert.equal(messageField(node, 'path'), 'hidden')
+  assert.equal(configSummary(node), '日报')
+  node.config.messageType = 'image'
+  assert.equal(messageField(node, 'text'), 'hidden')
+  assert.equal(messageField(node, 'path'), 'required')
+  assert.equal(configSummary(node), '图片')
+  assert.equal(configSummary({ type: 'weixin.receive' }), '等待新消息')
+  assert.equal(configSummary({ type: 'weixin.receive', config: { messageType: 'image', filter: '收图' } }), '等待图片 · 收图')
+})
 
 test('a loop reflects the status of a stopped branch and keeps attempt history on recovery', () => {
   const node = { id: 'each', type: 'flow.foreach' }

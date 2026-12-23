@@ -1,4 +1,5 @@
 import { dropdown } from '@flowx/client-modules/dropdown'
+import { copyModal } from '@flowx/client-modules/modal'
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 export function Dropdown({ label, options, value, onChange }) {
@@ -83,8 +84,9 @@ export function Menu({ title, trigger, children, className = '', closeOnSelect =
 
 export function Copy({ text, label = '复制' }) {
   const [ok, set] = useState(false)
-  return button(ok ? '已复制' : label, async () => {
+  return button(ok ? '已复制' : label, async event => {
+    const owner = event.currentTarget
     try { await window.navigator.clipboard.writeText(text); set(true) }
-    catch { window.prompt('复制内容', text) }
+    catch { await copyModal(owner, text) }
   }, icon(ok ? 'check' : 'copy', 15), { onBlur: () => set(false) })
 }

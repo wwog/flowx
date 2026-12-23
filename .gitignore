@@ -15,3 +15,6 @@ node_modules/
 /src-tauri/target/
 /src-tauri/gen/
 .pnpm-store/
+/dist/release/
+*.key
+*.key.pub

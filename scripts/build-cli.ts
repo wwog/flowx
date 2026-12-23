@@ -41,7 +41,7 @@ export async function assembleCli(dest: string) {
   for (const file of ['host/src/cli', 'host/src/probe-child', 'node-js/src/worker']) {
     entries['node_modules/@flowx/' + file] = 'packages/' + file + '.ts'
   }
-  for (const file of ['client-kernel/src/kernel.js', 'client-modules/vendor/react.js']) {
+  for (const file of ['client-kernel/src/kernel.js', 'client-modules/src/favicon.png', 'client-modules/vendor/react.js']) {
     copy('packages/' + file, 'node_modules/@flowx/' + file)
   }
 
@@ -84,6 +84,8 @@ export async function assembleCli(dest: string) {
   copy('flowx.config.json')
   copy('examples/external-plugins/index.jsonl')
   copy('examples/external-plugins/flowx-city-weather/icon.svg')
+  copy('examples/external-plugins/flowx-rss/icon.svg')
+  copy('examples/external-plugins/flowx-github/icon.svg')
   copy('scripts/flowx', 'flowx')
   chmodSync(join(dest, 'flowx'), 0o755)
 }

@@ -321,6 +321,9 @@ importers:
       '@flowx/server':
         specifier: workspace:*
         version: link:../server
+      '@flowx/sqlite':
+        specifier: workspace:*
+        version: link:../sqlite
       qrcode-generator:
         specifier: 2.0.4
         version: 2.0.4
@@ -499,6 +502,24 @@ importers:
       parse5:
         specifier: 8.1.1
         version: 8.1.1
+
+  packages/node-weixin:
+    dependencies:
+      '@flowx/app-weixin':
+        specifier: workspace:*
+        version: link:../app-weixin
+      '@flowx/blobs':
+        specifier: workspace:*
+        version: link:../blobs
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@flowx/sdk':
+        specifier: workspace:*
+        version: link:../sdk
 
   packages/plugin-manager:
     dependencies:
@@ -732,6 +753,12 @@ importers:
       '@flowx/node-tmm':
         specifier: workspace:*
         version: link:../../packages/node-tmm
+
+  plugins/flowx-node-weixin:
+    dependencies:
+      '@flowx/node-weixin':
+        specifier: workspace:*
+        version: link:../../packages/node-weixin
 
   plugins/flowx-nodes:
     dependencies:

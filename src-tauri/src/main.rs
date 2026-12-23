@@ -185,20 +185,21 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("Could not launch Flowx")
-        .run(|app, event| {
-            if let RunEvent::ExitRequested {
+        .run(|app, event| match event {
+            RunEvent::ExitRequested {
                 api, code: None, ..
-            } = &event
-            {
-                if update::installing(app) {
-                    api.prevent_exit();
-                }
+            } if update::installing(app) => {
+                api.prevent_exit();
             }
-            if let RunEvent::Exit = event {
+            RunEvent::Exit => {
                 if let Some(desktop) = app.try_state::<Desktop>() {
                     desktop.host.lock().unwrap().take();
                 }
+                if let Some(directory) = app.try_state::<host::AppDirectory>() {
+                    directory.unlock();
+                }
             }
+            _ => {}
         });
 }
 

@@ -70,10 +70,27 @@ async function waitFor<T>(
   }
 }
 
-function registerWorkbench() {
+function modal() {
+  const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog.fx-modal[open]')
+  assert.equal(dialogs.length, 1)
+  return dialogs[0]!
+}
+
+function answerModal(label: string) {
+  const button = [...modal().querySelectorAll('button')].find(item => item.textContent === label)
+  assert.ok(button, label)
+  button.click()
+}
+
+function registerWorkbench(drafts = new Map<string, unknown>()) {
   let cleanup: (() => void) | undefined
   let viewFactory: ((props: { navigation: HTMLElement }) => HTMLElement) | undefined
   ;(applyWorkbench as (ctx: any) => void)({
+    storage: {
+      async entries() { return [...drafts] },
+      async set(key: string, value: unknown) { drafts.set(key, structuredClone(value)) },
+      async delete(key: string) { drafts.delete(key) },
+    },
     effect(fn: () => unknown) {
       const result = fn()
       if (typeof result === 'function') cleanup = result as () => void
@@ -88,12 +105,12 @@ function registerWorkbench() {
   const navigation = document.createElement('nav')
   document.body.append(navigation)
   return {
-    navigation, mount: () => viewFactory!({ navigation }),
+    drafts, navigation, mount: () => viewFactory!({ navigation }),
     dispose: () => { cleanup?.(); navigation.remove() },
   }
 }
 
-function mountWorkbench(t: TestContext, host: TestHost) {
+function mountWorkbench(t: TestContext, host: TestHost, drafts?: Map<string, unknown>) {
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const domWindow = globalThis.window as unknown as Window & typeof globalThis
   const originalFetch = globalThis.fetch
@@ -104,7 +121,7 @@ function mountWorkbench(t: TestContext, host: TestHost) {
   }) as typeof fetch
   domWindow.fetch = globalThis.fetch
 
-  const workbench = registerWorkbench()
+  const workbench = registerWorkbench(drafts)
   const root = workbench.mount()
   document.body.appendChild(root)
   t.after(() => {
@@ -170,10 +187,10 @@ test('returning to the workflow tab picks up Agent creations without replacing t
   assert.ok(find('[data-workflow-id="daily-weather"][aria-current]'))
 })
 
-test('polling discovers the first workflow and subsequent additions while the workbench stays open', async t => {
+test('polling discovers new workflows without changing the target of an open deletion dialog', async t => {
   const host = await startExampleHost({ workflowDir: makeTempDir('ui-discover-') })
   t.after(() => host.host.stop())
-  const { root, row } = mountWorkbench(t, host)
+  const { root, row, choose } = mountWorkbench(t, host)
   assert.equal(root.querySelector('.fx-sidebar'), null)
   await waitFor(() => root.textContent?.includes('还没有工作流'), 'empty workbench')
   assert.equal(root.querySelector('.fx-sidebar'), null)
@@ -181,11 +198,19 @@ test('polling discovers the first workflow and subsequent additions while the wo
   create('first')
   await waitFor(() => row('first')?.hasAttribute('aria-current'), 'first canvas')
   const editor = root.querySelector('.fx-main')
+  choose('first', 'delete-workflow')
+  const dialog = modal()
   create('second')
   await waitFor(() => row('second'), 'added canvas')
   assert.equal(root.querySelector('.fx-main'), editor)
   assert.ok(row('first').hasAttribute('aria-current'))
   assert.equal(document.querySelectorAll('[data-workflow-id]').length, 2)
+  assert.equal(modal(), dialog)
+  answerModal('确认删除')
+  await waitFor(() => !row('first'), 'original target deleted')
+  assert.ok(row('second').hasAttribute('aria-current'))
+  assert.equal(host.host.ctx.definitions.get('first'), undefined)
+  assert.ok(host.host.ctx.definitions.get('second'))
 })
 
 test('history dialog pages and filters the selected workflow independently of the recent list', async (t) => {
@@ -505,9 +530,6 @@ test('node edits ask once, keep layout changes live and leave automatic starts o
   const find = (selector: string) => root.querySelector<HTMLElement>(selector)!
   const saved = () => !find('.fx-save-status')?.textContent
   const graph = () => definitions.load(definitions.get('auto')!).graph
-  const prompts: string[] = []
-  let accept = false
-  domWindow.confirm = message => { prompts.push(message!); return accept }
   await waitFor(() => find('.fx-history-node.current.fx-hstate-running'), 'live delay')
   find('[data-action="close-history"]').click()
   const pointer = (type: string, clientX = 0) => find('[data-node-id="step2"]')
@@ -526,7 +548,7 @@ test('node edits ask once, keep layout changes live and leave automatic starts o
     duration().dispatchEvent(new domWindow.Event('input', { bubbles: true }))
   }
   change('30000')
-  assert.equal(prompts.length, 0)
+  assert.equal(document.querySelector('.fx-modal'), null)
   // Chrome dispatches change when removing the focused inspector after cancellation.
   const field = duration()
   const panel = find('.fx-editor-panel')
@@ -535,41 +557,76 @@ test('node edits ask once, keep layout changes live and leave automatic starts o
     field.dispatchEvent(new domWindow.Event('change', { bubbles: true }))
     remove()
   }
+  field.focus()
+  field.addEventListener('blur', () => field.dispatchEvent(new domWindow.Event('change', { bubbles: true })))
   change('100')
-  assert.equal(prompts.length, 1)
-  assert.equal(duration().value, '30000')
-  assert.match(prompts[0]!, /关闭自动触发.*停止.*手动重新开启/)
+  assert.match(modal().textContent, /关闭自动触发.*停止.*手动重新开启/)
+  answerModal('取消')
+  await waitFor(() => duration().value === '30000', 'restore rejected edit')
   const insert = () => {
     find('[data-insert-edge="edge0"]').click()
     find('[data-next-type="bash"]').click()
   }
   insert()
-  assert.equal(prompts.length, 2)
+  answerModal('取消')
   assert.equal(root.querySelectorAll('.fx-node').length, 2)
   assert.equal(definitions.get('auto')!.revision, before)
   assert.equal(definitions.triggersEnabled('auto'), true)
   assert.equal((await workflows.get(run.runId))?.status, 'running')
 
-  accept = true
   change('200')
+  answerModal('停止并修改')
+  await Promise.resolve()
   change('250')
   await waitFor(() => saved() && !find('[data-action="cancel-run"]'), 'run stopped and edits saved')
-  assert.equal(prompts.length, 3)
+  assert.equal(document.querySelector('.fx-modal'), null)
   assert.equal(graph().nodes[1]!.config?.durationMs, 250)
   assert.equal((await workflows.get(run.runId))?.status, 'cancelled')
   assert.equal(find('[role="switch"]').getAttribute('aria-checked'), 'false')
   assert.match(row('auto').textContent!, /已停用/)
   insert()
   await waitFor(saved, 'insert while off')
-  assert.equal(prompts.length, 3)
+  assert.equal(document.querySelector('.fx-modal'), null)
   assert.equal(definitions.triggersEnabled('auto'), false)
   find('[role="switch"]').click()
   await waitFor(() => find('[role="switch"]')?.getAttribute('aria-checked') === 'true', 'explicit re-enable')
   find('[data-action="add-node-focus"]').click()
   find('[data-action="add-node"][data-type="delay"]').click()
+  answerModal('停止并修改')
+  await waitFor(() => root.querySelectorAll('.fx-node').length === 4, 'confirmed new node')
   await waitFor(saved, 'insert while enabled with no current run')
-  assert.equal(prompts.length, 4)
+  assert.equal(document.querySelector('.fx-modal'), null)
   assert.equal(definitions.triggersEnabled('auto'), false)
+})
+
+test('a save conflict asks before stopping a workflow re-enabled between polls', async t => {
+  const workflowDir = makeTempDir('ui-edit-conflict-')
+  writeSteps(workflowDir, 'scheduled', ['trigger.schedule', { cron: '0 8 * * *' }], ['delay', { durationMs: 10 }])
+  const host = await startExampleHost({ workflowDir })
+  t.after(() => host.host.stop())
+  const { definitions } = host.host.ctx
+  definitions.setTriggersEnabled('scheduled', false)
+  const saved = () => definitions.load(definitions.get('scheduled')!).graph.nodes[1]!.config?.durationMs
+  const { root, domWindow } = mountWorkbench(t, host)
+  const card = await waitFor(() => root.querySelector('[data-node-id="step2"]'), 'scheduled delay')
+  for (const type of ['pointerdown', 'pointerup']) card.dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true }))
+  const field = () => root.querySelector<HTMLInputElement>('[data-config-key="durationMs"]')!
+  definitions.setTriggersEnabled('scheduled', true)
+  const change = async () => {
+    field().value = '20'
+    field().dispatchEvent(new domWindow.Event('change', { bubbles: true }))
+    await waitFor(() => document.querySelector('.fx-modal'), 'save conflict')
+    assert.match(modal().textContent, /取消将放弃本次未保存的修改/)
+    assert.equal(saved(), 10)
+    assert.ok(definitions.triggersEnabled('scheduled'))
+  }
+  await change()
+  answerModal('取消')
+  await waitFor(() => field().value === '10', 'draft restored')
+  await change()
+  answerModal('停止并修改')
+  await waitFor(() => saved() === 20 && !root.querySelector('.fx-save-status')?.textContent, 'confirmed draft saved')
+  assert.equal(definitions.triggersEnabled('scheduled'), false)
 })
 
 test('run history reuses the canvas, shows step details, and plays steps one at a time', async (t) => {
@@ -972,7 +1029,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
 
   await t.test('an unfinished loop autosaves, reopens without tab storage and only blocks running', async () => {
     await waitFor(() => !root.querySelector('.fx-save-status')!.textContent, 'incomplete loop saved')
-    assert.equal(domWindow.sessionStorage.getItem('flowx.draft:loop-test'), null)
+    assert.equal(workbench.drafts.has('draft:loop-test'), false)
     const saved = definitions.load(definitions.get('loop-test')!).graph
     assert.ok(saved.nodes.some((node) => node.id === 'confirm'))
     assert.ok(saved.nodes.some((node) => node.id === 'repeat-2'))
@@ -1015,8 +1072,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
       .some((edge) => edge.from === 'repeat-2' && edge.fromPort === 'body' && edge.to === 'delay'))
   })
 
-  await t.test('autosaving branch insertions preserves the target, sibling and loop back-edge', async (t) => {
-    const confirm = t.mock.method(domWindow, 'confirm', () => true)
+  await t.test('autosaving branch insertions preserves the target, sibling and loop back-edge', async () => {
     const get = (selector: string) => root.querySelector<HTMLElement>(selector)!
     row('branch-test').click()
     await waitFor(() => get('[data-edge-line="edge-check-true"]'), 'fresh workflow')
@@ -1077,11 +1133,12 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
     get('[data-insert-edge="edge-manual-repeat"]').click()
     assert.match(get('dialog').textContent, /所有已连接的触发器/)
     get('[data-next-type="human.confirm"]').click()
-    const question = get('[data-config-key="question"]') as HTMLInputElement
+    answerModal('停止并修改')
+    const question = await waitFor(() => get('[data-config-key="question"]') as HTMLInputElement, 'confirmed insertion')
     question.value = '继续？'
     question.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
     await waitFor(() => !get('.fx-save-status').textContent, 'autosave shared entry')
-    assert.equal(confirm.mock.callCount(), 1)
+    assert.equal(document.querySelector('.fx-modal'), null)
     assert.equal(definitions.triggersEnabled('branch-test'), false)
     const updated = await (await host.url('/api/workflows/branch-test')).json() as typeof body
     const updatedTarget = (from: string) => updated.workflow.graph.edges.find((e) => e.from === from)?.to
@@ -1347,9 +1404,13 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
     assert.equal(copied, 'beta')
     assert.equal(workbench.navigation.querySelector('.fx-workflow-menu'), null)
     Object.defineProperty(domWindow.navigator, 'clipboard', { value: undefined })
-    domWindow.prompt = (_, value) => { copied = value!; return null }
     choose('alpha', 'copy-workflow-id')
-    assert.equal(copied, 'alpha')
+    const field = modal().querySelector('textarea')!
+    assert.equal(field.value, 'alpha')
+    assert.ok(field.readOnly)
+    assert.equal(field.selectionStart, 0)
+    assert.equal(field.selectionEnd, field.value.length)
+    answerModal('关闭')
     assert.equal(root.querySelector('[data-workflow-title]'), current)
   })
 
@@ -1375,13 +1436,15 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
     assert.deepEqual(definitions.load(definitions.get(copyId)!).graph, definitions.load(definitions.get(id)!).graph)
     assert.equal(root.querySelector('[data-run-panel]'), null)
     const current = title()
-    let prompt = ''
-    domWindow.confirm = (text) => { prompt = text!; return false }
     choose(id, 'delete-workflow')
-    assert.ok(prompt.includes('等待克隆') && prompt.includes(id))
+    assert.ok(modal().textContent.includes('等待克隆') && modal().textContent.includes(id))
+    assert.match(modal().textContent, /永久删除画布文件.*执行历史会保留/)
+    assert.equal(document.activeElement?.textContent, '取消')
+    answerModal('取消')
+    await Promise.resolve()
     assert.ok(row(id) && definitions.get(id))
-    domWindow.confirm = () => true
     choose(id, 'delete-workflow')
+    answerModal('确认删除')
     await waitFor(() => !row(id), 'non-selected workflow removed')
     assert.equal(definitions.get(id), undefined)
     assert.equal(title(), current)
@@ -1408,13 +1471,14 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
     field.dispatchEvent(new domWindow.Event('change', { bubbles: true }))
     assert.ok(pending)
     domWindow.dispatchEvent(new domWindow.Event('pagehide'))
-    assert.ok(domWindow.sessionStorage.getItem(`flowx.draft:${copyId}`))
+    assert.ok(workbench.drafts.has(`draft:${copyId}`))
     choose(copyId, 'delete-workflow')
+    answerModal('确认删除')
     await waitFor(() => !row(copyId), 'active copy removed')
     release()
     assert.equal((await pending).status, 412)
     assert.equal(definitions.get(copyId), undefined)
-    assert.equal(domWindow.sessionStorage.getItem(`flowx.draft:${copyId}`), null)
+    assert.equal(workbench.drafts.has(`draft:${copyId}`), false)
     assert.ok(row('beta').hasAttribute('aria-current'))
   })
 
@@ -1425,6 +1489,7 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
     run.click()
     await waitFor(() => root.querySelector('[data-action="close-history"]'), 'history opened')
     choose('beta', 'delete-workflow')
+    answerModal('确认删除')
     await waitFor(() => !row('beta'), 'removed last workflow')
     assert.equal(root.querySelector('[data-action="close-history"]'), null)
     assert.equal(root.querySelector('[data-workflow-title]'), null)
@@ -1434,6 +1499,36 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
     workbench.navigation.querySelector<HTMLButtonElement>('[data-action="new-workflow"]')!.click()
     await waitFor(() => root.querySelector('[data-workflow-title]'), 'created after empty state')
     assert.equal(definitions.list().length, 1)
+  })
+
+  await t.test('a new workflow survives Escape and a failed deletion, then deletes on confirmation', async t => {
+    const id = definitions.list()[0]!.id
+    const request = globalThis.fetch
+    let deletes = 0
+    t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+      if (url === '/api/workflows/' + id && init?.method === 'DELETE' && ++deletes === 1) {
+        return Response.json({ error: { message: 'offline' } }, { status: 503 })
+      }
+      return request(url, init)
+    })
+    choose(id, 'delete-workflow')
+    assert.match(modal().textContent, /未命名工作流/)
+    modal().dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    assert.equal(document.querySelector('.fx-modal'), null)
+    assert.equal(document.activeElement, row(id))
+    assert.ok(definitions.get(id))
+    assert.equal(deletes, 0)
+    choose(id, 'delete-workflow')
+    answerModal('确认删除')
+    await waitFor(() => root.querySelector('.fx-toast')?.textContent?.includes('offline'), 'deletion error')
+    assert.ok(row(id).hasAttribute('aria-current'))
+    assert.ok(definitions.get(id))
+    assert.equal(root.inert, false)
+    choose(id, 'delete-workflow')
+    answerModal('确认删除')
+    await waitFor(() => !row(id), 'newly created workflow deleted')
+    assert.equal(definitions.list().length, 0)
+    assert.equal(deletes, 2)
   })
 })
 
@@ -1446,12 +1541,11 @@ test('reopening a pending draft after a temporary save failure retries the save'
   const current = definitions.get('editing')!
   const draft = definitions.load(current).graph
   const nodes = [...draft.nodes, { id: 'second', type: 'delay' }]
-  const { domWindow, root } = mountWorkbench(t, host)
-  const key = 'flowx.draft:editing'
-  domWindow.sessionStorage.setItem(key, JSON.stringify({
+  const drafts = new Map([['draft:editing', {
     revision: current.revision, draft: { nodes, edges: [] }, error: { code: 'NETWORK', retryable: true },
-  }))
-  await waitFor(() => domWindow.sessionStorage.getItem(key) === null, 'pending edit saved')
+  }]])
+  const { root } = mountWorkbench(t, host, drafts)
+  await waitFor(() => !drafts.has('draft:editing'), 'pending edit saved')
   assert.ok(root.querySelector('[data-node-id="second"]'))
   assert.equal(root.querySelector('.fx-save-status')!.textContent, '')
   assert.deepEqual(definitions.load(definitions.get('editing')!).graph, { nodes, edges: [] })
@@ -1519,6 +1613,7 @@ test('toolbar deletes the selection and context menu deletes only the clicked no
 
 test('node settings keep the default navigation width and reserve scrollbar space when help opens', async t => {
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
   const kernel = await boot({ plugins: [{ name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }] })
   t.after(() => {
     for (const { context } of kernel.plugins.values()) context.dispose()
@@ -1752,14 +1847,12 @@ test('editing retry while a timer is armed asks first and cancels only on confir
     field().value = '5'
     field().dispatchEvent(new domWindow.Event('change', { bubbles: true }))
   }
-  const confirm = t.mock.fn(() => false)
-  domWindow.confirm = confirm
   change()
-  assert.equal(confirm.mock.callCount(), 1)
-  assert.equal(field().value, '')
+  answerModal('取消')
+  await waitFor(() => field().value === '', 'cancel policy edit')
   assert.equal((await ctx.workflows.get(runId))?.status, 'retry_wait')
-  domWindow.confirm = () => true
   change()
+  answerModal('停止并修改')
   await waitFor(() => ctx.runStore.read(runId).at(-1)?.type === 'run/cancelled', 'stop on confirmed policy edit')
   assert.equal(ctx.definitions.load(ctx.definitions.get('guard')!).graph.nodes[0]!.retry?.maxAttempts, 5)
 })
@@ -1788,14 +1881,25 @@ test('interrupted external work can be verified once through the panel, without 
   assert.equal(calls, 1)
   assert.equal((await host.url(path + '/retry', { method: 'POST',
     body: { callIndex: 1, attempt: 2 } })).status, 409)
-  const { root, domWindow } = mountWorkbench(t, host)
+  const { root } = mountWorkbench(t, host)
   const button = (action: string) => root.querySelector<HTMLButtonElement>('[data-action="' + action + '"]:enabled')
   ;(await waitFor(() => button('toggle-runpanel'), 'run panel')).click()
   const submit = await waitFor(() => button('confirm-run'), 'confirm output')
-  domWindow.confirm = () => false
   button('retry-run')!.click()
-  domWindow.prompt = () => JSON.stringify('confirmed')
+  assert.match(modal().textContent, /避免重复写入/)
+  modal().querySelector('button')!.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }))
+  answerModal('取消')
+  assert.ok(submit.isConnected)
   submit.click()
+  const input = modal().querySelector('textarea')!
+  assert.equal(document.activeElement, input)
+  input.value = 'invalid'
+  answerModal('提交并继续')
+  assert.match(modal().querySelector('[role=alert]')!.textContent, /有效的 JSON/)
+  assert.equal(input.value, 'invalid')
+  assert.equal((await ctx.workflows.get(runId))!.status, 'interrupted')
+  input.value = JSON.stringify('confirmed')
+  answerModal('提交并继续')
   await waitFor(() => ctx.runStore.read(runId).at(-1)?.type === 'run/completed', 'confirmed')
   assert.equal((await ctx.workflows.get(runId))!.output, 'confirmed')
   assert.equal((await host.url(path + '/confirm', { method: 'POST',

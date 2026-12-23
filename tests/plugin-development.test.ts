@@ -73,6 +73,49 @@ test('plugin CLI checks without executing, tests a node with real registration, 
 
 const config = { enabledPlugins: null, plugins: { [name]: { option: 42 } } }
 
+test('hot plugins share host schemas and HTTP errors but keep separate durable JSON storage', async t => {
+  let h = await startExampleHost(config)
+  t.after(() => h.host.stop())
+  for (const id of ['alpha', 'beta']) {
+    const dir = makeTempDir()
+    writePlugin(dir, '1', `
+      export const inject = ['nodes', 'server']
+      export function apply({ nodes, storage, server }) {
+        const schema = nodes.z.object({ value: nodes.z.number() })
+        nodes.register({
+          name: 'demo.${id}', input: schema, output: schema, effect: 'pure', execute: data => data,
+        })
+        server.route('POST', '/demo/${id}', ({ body }) => {
+          if (!schema.safeParse(body).success) throw new server.HttpError(400, 'BAD_VALUE', 'invalid value')
+          storage.set('data', body)
+          return storage.get('data')
+        })
+        server.route('GET', '/demo/${id}', () => storage.get('data') ?? {})
+        server.route('DELETE', '/demo/${id}', () => { storage.delete('data'); return {} })
+      }
+    `, 'demo-' + id)
+    assert.equal((await post(h, 'install/local', { path: dir })).hotReloaded, true)
+    const path = '/demo/' + id
+    assert.deepEqual(await (await h.url(path)).json(), {})
+    const invalid = await h.url(path, { method: 'POST', body: { value: 'bad' } })
+    assert.equal(invalid.status, 400)
+    assert.equal((await invalid.json()).error.code, 'BAD_VALUE')
+    const body = { value: id === 'alpha' ? 1 : 2 }
+    assert.deepEqual(await (await h.url(path, { method: 'POST', body })).json(), body)
+  }
+  await h.host.stop()
+  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  const { nodes } = await (await h.url('/api/nodes')).json()
+  const registered = nodes.find((node: { name: string }) => node.name === 'demo.alpha')
+  assert.equal(registered.plugin, 'demo-alpha')
+  assert.equal(registered.builtin, false)
+  assert.equal(registered.inputSchema.properties.value.type, 'number')
+  assert.deepEqual(await (await h.url('/demo/alpha')).json(), { value: 1 })
+  assert.equal((await h.url('/demo/alpha', { method: 'DELETE' })).status, 200)
+  assert.deepEqual(await (await h.url('/demo/alpha')).json(), {})
+  assert.deepEqual(await (await h.url('/demo/beta')).json(), { value: 2 })
+})
+
 test('mixed host updates keep one live fiber, preserve the old revision on failure and survive restart', async t => {
   const workflowDir = makeTempDir()
   writeSteps(workflowDir, 'demo', ['demo.live', { text: 'hello' }])

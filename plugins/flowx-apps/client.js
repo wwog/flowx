@@ -21,8 +21,6 @@ const CSS = `
 .fx-apps-state { color: var(--fx-amber); font-size: 12px; margin-top: 4px; }
 .fx-apps-state.connected { color: var(--fx-green); }
 .fx-apps-message { margin-top: 18px; color: var(--fx-green); }
-.fx-apps-message:has(button) { color: var(--fx-muted); }
-.fx-apps-message button { margin-left: 10px; }
 .fx-apps-message:empty { display: none; }
 .fx-apps-message.error { color: var(--fx-red); }
 .fx-apps-filter span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -43,6 +41,7 @@ const CSS = `
 }
 .fx-apps dialog input:focus { border-color: var(--fx-focus); }
 .fx-apps dialog a { display: inline-block; margin-top: 10px; color: var(--fx-blue); text-underline-offset: 3px; }
+.fx-apps dialog a.fx-btn { display: inline-flex; margin: 0; color: var(--fx-inverse); text-decoration: none; }
 .fx-apps dialog p { overflow-wrap: anywhere; }
 .fx-apps dialog .fx-apps-feedback { color: var(--fx-amber); }
 .fx-apps dialog .fx-apps-feedback:empty { display: none; }
@@ -314,7 +313,11 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     else form.querySelector('input')?.focus()
   }
 
-  dialog.oncancel = event => { if (busy) event.preventDefault() }
+  let cancelAuthorization
+  dialog.oncancel = event => {
+    if (busy) event.preventDefault()
+    cancelAuthorization?.()
+  }
   dialog.onclose = () => { if (!dialog.open) { stopScan?.(); dialog.replaceChildren() } }
 
   // Counts describe the whole catalog. Search narrows the current view.
@@ -520,20 +523,54 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     return { ok: response.ok, result }
   }
 
-  async function waitForAuthorization(app, ticket) {
-    let cancelled = false
-    notice('请在弹出的 ' + app.name + ' 窗口中完成授权。')
-    message.append(button('取消授权', '', () => { cancelled = true }))
-    // Some providers isolate their window, so popup.closed is not a reliable result.
-    while (!disposed) {
-      const { ok, result } = await post(app, 'authorization', { ticket, cancel: cancelled })
-      if (!ok) throw new Error()
-      if (result.status !== 'pending') {
-        notice(results.get(result.status) || results.get('invalid'), !['connected', 'cancelled'].includes(result.status))
-        await load()
-        return
+  async function waitForAuthorization(app, { ticket, url }) {
+    const title = el('h2', '', '连接 ' + app.name)
+    title.id = 'fx-apps-dialog-title'
+    const hint = el('p', '', '请前往 ' + app.name + ' 登录并确认授权。完成后，连接状态会自动更新。')
+    const link = el('a', 'fx-btn fx-btn-primary', '前往授权 ↗')
+    link.href = url
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    const actions = el('div', 'fx-apps-actions')
+    let choice
+    let wake
+    function leave(value) {
+      if (choice) return
+      choice = value
+      actions.replaceChildren()
+      hint.textContent = choice === 'redirect' ? '正在打开授权页面…' : '正在取消授权…'
+      wake?.()
+    }
+    cancelAuthorization = () => leave('cancel')
+    actions.append(button('取消授权', '', cancelAuthorization), button('在当前页授权', '', () => leave('redirect')), link)
+    dialog.replaceChildren(title, hint, actions)
+    dialog.showModal()
+    try {
+      while (!disposed) {
+        const { ok, result } = await post(app, 'authorization', { ticket, cancel: !!choice })
+        if (!ok) throw new Error()
+        if (disposed) return
+        if (result.status === 'cancelled' && choice === 'redirect') {
+          // A same-page callback must return to Apps instead of closing its tab.
+          const redirect = await post(app, 'connect')
+          if (!redirect.ok) throw new Error()
+          if (!disposed) window.location.assign(redirect.result.url)
+          return
+        }
+        if (result.status !== 'pending') {
+          notice(results.get(result.status) || results.get('invalid'), !['connected', 'cancelled'].includes(result.status))
+          await load()
+          return
+        }
+        if (!choice) await new Promise(resolve => {
+          const timer = setTimeout(resolve, 1000)
+          wake = () => { clearTimeout(timer); resolve() }
+        })
       }
-      await new Promise(resolve => setTimeout(resolve, 1000))
+    } finally {
+      cancelAuthorization = null
+      dialog.close()
+      dialog.replaceChildren()
     }
   }
 
@@ -548,17 +585,9 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     feedback.textContent = {
       connect: app.method === 'local' ? '正在检测本机应用…' : '正在打开授权页面…', bind: '正在验证…', probe: '正在检测…', disconnect: '正在断开…',
     }[action]
-    let popup
+    const oauth = action === 'connect' && app.method !== 'local'
     try {
-      if (action === 'connect' && app.method !== 'local') {
-        // Open synchronously while the click still carries user activation.
-        popup = window.open('about:blank', '_blank', 'popup,width=560,height=720')
-        if (popup) {
-          popup.opener = null
-          data = { popup: true }
-        }
-      }
-      const { ok, result } = await post(app, action, data)
+      const { ok, result } = await post(app, action, oauth ? { popup: true } : data)
       if (disposed) return
       if (!ok) {
         if (action === 'probe' || app.method === 'local') await load()
@@ -570,11 +599,9 @@ function page(ctx, { sidebar, closeSidebar, target }) {
         dialog.replaceChildren()
         dialog.close()
       }
-      if (action === 'connect' && app.method !== 'local') {
-        if (!popup) return window.location.assign(result.url)
+      if (oauth) {
         feedback = message
-        popup.location.replace(result.url)
-        await waitForAuthorization(app, result.ticket)
+        await waitForAuthorization(app, result)
         return
       }
       notice(app.name + { connect: ' 已连接。', bind: ' 已连接。', probe: ' 连接正常。', disconnect: ' 已断开。' }[action])
@@ -583,7 +610,6 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       if (feedback === message) message.classList.add('error')
       feedback.textContent = '操作失败，请检查网络后重试。'
     } finally {
-      popup?.close()
       busy = false
       controls.forEach(control => { control.disabled = false })
       list.querySelectorAll('.fx-apps-row button').forEach(control => { control.disabled = false })

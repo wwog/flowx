@@ -19,6 +19,9 @@ export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, star
       }
       const api = {
         config,
+        get storage() {
+          return ctx.storage
+        },
         provide(name: string, value: unknown) {
           registering()
           if (typeof name !== 'string' || !name || ['nodes', 'server', 'workflows', 'agents', 'runStore',
@@ -45,6 +48,7 @@ export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, star
           })
         },
         nodes: requires.includes('nodes') ? {
+          z: ctx.nodes.z,
           register(definition: AnyNodeDefinition) {
             registering()
             if (definition.builtin) throw new Error('External nodes cannot be built-in')
@@ -52,6 +56,7 @@ export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, star
           },
         } : undefined,
         server: requires.includes('server') ? {
+          HttpError,
           route(method: string, path: string, handler: RouteHandler, options?: RouteOptions) {
             registering()
             if (typeof handler !== 'function') throw new Error('Invalid route handler')

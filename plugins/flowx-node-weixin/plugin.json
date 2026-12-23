@@ -1,0 +1,6 @@
+{
+  "name": "flowx-node-weixin",
+  "version": "0.1.0",
+  "description": "通过已绑定的微信 ClawBot 发送和收取消息",
+  "entry": "./src/index.ts"
+}

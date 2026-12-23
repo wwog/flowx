@@ -1,0 +1,17 @@
+name: Flowx build tools
+description: Prepare the macOS arm64 build environment
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      with:
+        node-version: '26'
+        package-manager-cache: false
+    - shell: bash
+      run: |
+        set -euo pipefail
+        test "$(uname -m)" = arm64
+        npm install --global --ignore-scripts "$(node --print "require('./package.json').packageManager")"
+        pnpm install --frozen-lockfile
+        rustup toolchain install stable --profile minimal --component rustfmt
+        rustup default stable

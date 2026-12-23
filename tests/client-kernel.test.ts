@@ -174,3 +174,57 @@ test('window commands are optional in a browser and available before client plug
   assert.equal(kernel.get('desktop'), desktop)
   assert.deepEqual(calls, [[900, 640, 'chat']])
 })
+
+test('client storage orders JSON requests, scopes notifications and refreshes on reconnect', async t => {
+  t.after(installDom('<div id="flowx-root"></div>'))
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'EventSource')
+  Object.defineProperty(globalThis, 'EventSource', { configurable: true, value: class extends EventTarget {} })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'EventSource', previous)
+    else Reflect.deleteProperty(globalThis, 'EventSource')
+  })
+  const kernel = await boot({ plugins: [], events: '/flowx/client-events' })
+  const context = kernel.createContext('demo')
+  const { storage } = context
+  let unblock!: () => void
+  const blocked = new Promise<void>(resolve => { unblock = resolve })
+  const requests: string[] = []
+  const values = new Map()
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    const url = new URL(path, 'http://localhost')
+    assert.equal(url.pathname, '/flowx/storage/demo')
+    requests.push(init.method!)
+    const key = url.searchParams.get('key')
+    if (requests.length === 1) await blocked
+    if (key === 'fail') return Response.json({ error: { message: 'test error' } }, { status: 400 })
+    if (init.method === 'PUT') values.set(key, JSON.parse(String(init.body)).value)
+    if (init.method === 'DELETE') values.delete(key)
+    return Response.json(key ? { value: values.get(key) } : { entries: [...values] })
+  })
+  const key = '偏好/?&'
+  const first = storage.set(key, 1)
+  const data = { value: 2 }
+  const second = storage.set(key, data)
+  data.value = 3
+  assert.deepEqual(requests, ['PUT'])
+  unblock()
+  assert.deepEqual(await storage.get(key), { value: 2 })
+  await Promise.all([first, second])
+  await assert.rejects(storage.get('fail'), /test error/)
+  assert.deepEqual(await storage.entries(), [[key, { value: 2 }]])
+  await storage.delete(key)
+  assert.equal(await storage.get(key), undefined)
+
+  const changed: Array<string | undefined> = []
+  const off = storage.onChange((key?: string) => changed.push(key))
+  const emit = (type: string, data: unknown) =>
+    kernel.eventSource.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) }))
+  emit('storage', { plugin: 'other', key })
+  emit('storage', { plugin: 'demo', key })
+  emit('hello', { plugins: [], preferences: { theme: 'dark' } })
+  assert.equal(context.manifest.preferences.theme, 'dark')
+  off()
+  emit('storage', { plugin: 'demo', key })
+  assert.deepEqual(changed, [key, undefined])
+  context.dispose()
+})

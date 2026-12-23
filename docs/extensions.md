@@ -125,6 +125,7 @@ async function openSettings(ctx) {
 
 - `desktop.label` 是当前窗口标识，主窗口为 `main`。`open` 要求提供唯一的 `label`，同名窗口已存在时将其聚焦。`page` 是可选的已注册页面 ID，只能打开当前工作台内的页面。窗口标识和页面 ID 均以字母或数字开头，允许英文字母、数字、下划线和连字符，最长 80 个字符。页面 ID 还可包含点。
 - `resize(width, height, label?)` 使用逻辑像素，范围为 360×300 至 8192×8192。`focus(label?)`、`minimize(label?)`、`toggleMaximize(label?)`、`close(label?)` 和调整大小在省略标识时操作当前窗口。`startDragging()` 可在鼠标按下时拖动当前窗口。
+- 窗口顶部 50 个 CSS 像素内，空白区域响应鼠标左键拖动和双击最大化。按钮、链接、可编辑区域、分隔条、带交互角色的控件及其子元素保留自身操作。插件自定义手势或可选文本区可在容器上标记 `data-no-drag`，也可以在处理 `mousedown` 时调用 `event.preventDefault()`。
 - 操作均返回 Promise。窗口服务只向本次启动的本机工作台开放，所有已加载的客户端插件都可使用。请只安装可信插件。
 
 ## 插件市场与仓库格式
@@ -136,7 +137,7 @@ async function openSettings(ctx) {
 市场根目录放一个 UTF-8 编码的 `index.jsonl`，每个插件独占一行。文件上限 1 MiB，忽略空行。例如本项目的[默认索引](../examples/external-plugins/index.jsonl)中有以下条目。
 
 ```jsonl
-{"name":"flowx-city-weather","title":"城市天气","version":"0.1.0","description":"搜索并绑定城市，在「天气」页查看实时气温、风速和未来七天预报。","dir":"flowx-city-weather","image":"flowx-city-weather/icon.svg"}
+{"name":"flowx-city-weather","title":"城市天气","version":"0.2.0","description":"按城市查询实时天气与七天预报。页面与工作流共享一小时缓存。","dir":"flowx-city-weather","image":"flowx-city-weather/icon.svg"}
 ```
 
 | 字段 | 含义 |
@@ -147,7 +148,27 @@ async function openSettings(ctx) {
 | `version` | 可选。填写时必须与 `plugin.json` 一致 |
 | `image` | 可选。HTTPS 图片地址或相对市场根目录的 PNG、JPEG、WebP、GIF、SVG 文件。本地缩略图每张上限 256 KiB，每次合计上限 4 MiB |
 
-默认市场读取 `https://github.com/wwog/flowx.git` 的 `main` 分支，市场目录为 `examples/external-plugins`。远端索引暂不可读时，页面会标明使用随附索引，插件仍从远端下载。源码版在仓库无法连接且本地副本齐全时会显示 **安装本地示例**。仓库提交或索引来源发生变化时，刷新后再安装。
+默认市场读取 `https://github.com/wwog/flowx.git` 的 `main` 分支，市场目录为 `examples/external-plugins`。远端索引暂不可读且远端插件目录齐全时，页面会标明使用随附索引，插件仍从远端下载。远端缺少索引和插件目录，或无法连接仓库时，源码版可在本地副本齐全的情况下显示 **安装本地示例**。仓库提交或索引来源发生变化时，刷新后再安装。
+
+## 市场插件的节点和页面
+
+三个插件都支持热加载。安装后在导航栏中打开页面，在工作台用节点名搜索。下表的列表查询默认取 10 条，`limit` 可设为 1 至 50，结果含 `items` 和 `count`。
+
+| 节点 | 输入和结果 |
+| --- | --- |
+| `rss.read` | 必填公开 RSS 或 Atom 地址 `url`。返回频道标题与文章，不添加订阅 |
+| `rss.latest` | 刷新 RSS 页的订阅，按链接去重并按发布时间倒序汇总。可传 `unreadOnly`。失败来源列入 `failed`，该来源的旧文章只在页面保留 |
+| `github.repository` | 必填 `repo`。返回仓库简介、默认分支、星标、Fork 数和最后推送时间等 |
+| `github.issues` | 必填 `repo`。按更新时间倒序查询 Issue，排除 PR，最多检查最近 150 条记录 |
+| `github.pulls` | 必填 `repo`。按更新时间倒序查询 PR，包含来源和目标分支、草稿及合并状态 |
+| `github.releases` | 必填 `repo`。排除草稿，可传 `stableOnly: true` 排除预发布版，最多查询三页 |
+| `weather.query` | 必填 `city`，同名城市可同时指定 `latitude`、`longitude`。返回 `current`、`daily`、`timezone` 和毫秒时间戳 `fetchedAt` |
+
+**RSS 订阅器**支持添加最多 30 个公开来源，每个来源保留最多 100 篇文章。打开页面时及此后每 15 分钟检查一次，若有来源至少 15 分钟未更新则自动刷新。可搜索文章、筛选未读和批量标记。两个节点都支持 `keyword` 搜索标题和摘要、`hours` 限定最近几小时，查询不会标记已读。例如定时运行 `rss.latest`，输入 `{"hours":24,"unreadOnly":true}` 即可汇总一天内未读的文章。
+
+**GitHub 助手**接受 `owner/repo` 或 GitHub 仓库链接。关注列表保存在本机，查询节点也可访问未关注的仓库。Issue 和 PR 可用 `state` 选择 `open`（默认）、`closed` 或 `all`。插件只读取 GitHub 数据。默认访问公开仓库。需要访问私有仓库时，可给主机进程设置只读的 `FLOWX_GITHUB_TOKEN`。同一主机的所有工作台用户和工作流都可查询令牌授权范围内的内容，节点结果会进入运行历史，请按需限制授权范围。
+
+**城市天气**把所选城市保存在运行时，打开其他窗口也会同步。按城市名查询常用城市或搜索首项。当前气温见 `current.temperature`（°C），风速见 `current.windSpeed`（km/h），`daily` 按当地日期排列。页面和节点对同一坐标的并发查询共用一次预报请求。从成功获取起缓存 60 分钟，刷新、切换城市和重启主机均保留有效结果。满 60 分钟后，打开的天气页自动更新。失败后可立即重试。
 
 ## 安装、停用与移除
 
@@ -165,7 +186,9 @@ async function openSettings(ctx) {
 
 ## 主机热加载
 
-`plugin.json` 的可选布尔字段 `hotReload` 仅对 `external`、`installed` 的主机入口生效。系统插件不允许通过管理器替换。热加载插件的 [生命周期接口](../packages/host/src/hot-contract.ts) 只开放 `config`、同步 `effect`、`provide` 及按需注入的 `nodes.register`、`server.route`。资源归当前 Fiber。节点不能声明内置标记，服务不能覆盖核心服务，不能通过热切换触发其他插件的依赖装配。普通插件仍沿用完整 Context。
+`plugin.json` 的可选布尔字段 `hotReload` 仅对 `external`、`installed` 的主机入口生效。系统插件不允许通过管理器替换。热加载插件的[生命周期接口](../packages/host/src/hot-contract.ts)开放 `config`、同步 `effect`、`provide` 和 `storage`。声明注入 `nodes` 后可用 `ctx.nodes.z` 定义 Zod schema 并用 `ctx.nodes.register` 注册节点。声明注入 `server` 后可用 `ctx.server.route` 注册接口、用 `new ctx.server.HttpError(status, code, message)` 返回错误。资源归当前 Fiber。节点不能声明内置标记，服务不能覆盖核心服务，不能通过热切换触发其他插件的依赖装配。普通插件仍沿用完整 Context。
+
+业务数据和页面偏好的保存方法见[插件存储](#插件存储)。
 
 1. [插件管理器](../packages/plugin-manager/src/index.ts) 串行处理安装、启停、移除、`POST /api/plugins/reload`。并发操作返回 409。新装、覆盖使用暂存文件，重新加载读取现有安装目录或外部目录。启用名单和停用记录仍有效。
 2. [版本控制器](../packages/host/src/hot-plugins.ts) 为每次加载创建独立的 `<dataDir>/.plugin-revision-*` 目录，入口和相对导入的子模块都获得新路径。先运行独立测试，再导入。等待期间旧版本继续服务。在最后一次异步操作之后重新检查取消、在途请求、服务依赖和运行状态。runtime 同步检查活动 driver 及全部 run 的状态，只有全部进入终态才允许切换。等待和中断均非终态。不改变 journal、重放或外部副作用的重试规则。
@@ -178,4 +201,12 @@ async function openSettings(ctx) {
 
 [独立测试](../packages/host/src/plugin-check.ts) 不启动第二个 host。`pnpm flowx plugin check <目录>` 校验清单和主机入口语法。安装和更新会检查待发布副本的客户端模块树。[客户端检查器](../packages/client-modules/src/check.ts) 在一次性子进程中使用 Node 的 `SourceTextModule` 解析和链接已发布的 JS 文件，与浏览器共用模块清单和共享库映射，确认入口导出 `apply`，不求值。动态导入及浏览器行为仍需在页面验证。`pnpm flowx plugin test <目录>` 还会在临时目录启动一次性 [测试内核](../packages/host/src/probe-child.ts)，提供真实节点注册表和模拟路由，检查导入、同步注册和清理。指定 `--node` 时使用 `--input` 的 JSON 执行一次，与 runtime 共用 `validateNodeValue` 和 `prepareSuspension`，校验转换后的输入和输出、挂起数据及响应 schema。子进程默认限时 10 秒，结果通过独立管道传递，最大 64 KiB。超时、取消、异常退出或缺少结果都视为失败。测试和预检不提供沙箱，不执行浏览器视图，不保证插件没有任意副作用。只有可信代码可以进入正式进程，文件、网络和其他外部副作用无法由 Fiber 回滚。
 
-独立测试进程只提供节点注册表和模拟路由。依赖 `apps`、`agents` 等服务的普通主机插件还需要在具备这些服务的测试环境里验证。可在[天气插件目录](../examples/external-plugins/flowx-city-weather)运行 `node --test tests/*.test.ts`。框架及首方插件在仓库根目录运行 `pnpm test` 和 `pnpm typecheck`。
+独立测试进程提供节点注册表、模拟路由和热加载插件的临时存储。依赖 `apps`、`agents` 等服务的普通主机插件还需要在具备这些服务的测试环境里验证。在仓库根目录运行 `node --test examples/external-plugins/flowx-*/tests/*.test.ts` 可单独测试市场插件。框架及首方插件运行 `pnpm test` 和 `pnpm typecheck`。
+
+## 插件存储
+
+业务数据、配置、偏好、草稿和持久缓存统一走运行时。禁止使用 localStorage、sessionStorage、IndexedDB、Cookie、Cache API 等浏览器存储。以下接口使用非空字符串键和 JSON 值。不存在的键返回 `undefined`，显式保存的 `null` 会原样读回。
+
+- **主机插件**通过 `ctx.storage.get(key)`、`set(key, value)`、`delete(key)`、`entries(prefix?)` 同步读写。普通插件和热加载插件都可用，无需声明注入。注册期间只读，激活后可写，卸载后旧实例失效。独立预检使用临时内存库。
+- **页面插件**用 `await ctx.storage.get(key)`、`await ctx.storage.set(key, value)`、`await ctx.storage.delete(key)` 和 `await ctx.storage.entries()`。列表由 `[key, value]` 对组成。`ctx.storage.onChange(listener)` 返回取消订阅函数。写入或删除后，所有窗口收到变更的键，重连后收到 `undefined`，此时应重新查询。视图销毁时取消订阅。
+- **数据范围**取决于主机数据目录和插件名。停用、重载或删除安装副本后，同名插件仍可读取。主机和页面各有独立分区。页面数据对能访问工作台的客户端可见，分区只防止命名冲突。凭据和私有数据只留在主机，页面和节点共用的业务逻辑通过插件的主机接口提供。

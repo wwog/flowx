@@ -14,7 +14,7 @@
 
 **TAPD** 默认使用个人令牌。点 **连接 → 获取 TAPD 个人令牌**，将令牌粘贴到访问令牌栏，点 **验证并绑定**。无需填写项目 ID，打开账户后点 **同步项目** 获取[参与的项目](https://open.tapd.cn/document/api-doc/API文档/api_reference/workspace/user_participant_projects.html)。验证成功后本机加密保存，可在 **管理** 中重新检测或替换令牌。
 
-**Jira** 使用带授权凭据的 Apps 插件时，点 **连接**，在弹窗中登录并确认授权即可。flowx 自动保存连接、关闭弹窗并刷新项目或站点信息。浏览器拦截弹窗时会在当前页完成授权并返回 Apps。用户无需填写应用凭据、粘贴个人令牌、安装 CLI 或部署授权中转服务。
+**Jira** 使用带授权凭据的 Apps 插件时，点 **连接**，在 Apps 弹窗里点 **前往授权**，在服务商页面登录并确认。flowx 会自动保存连接并刷新项目或站点信息。无法打开新标签页时，可选择 **在当前页授权**，完成后会返回 Apps。用户无需填写应用凭据、粘贴个人令牌、安装 CLI 或部署授权中转服务。
 
 连接后，在 **Apps → 项目管理** 下点击 **Jira - 站点名 · 用户名** 或 **TAPD - 账户名**，选择项目即可浏览事项。两端都显示编号、标题、类型、状态、处理人和更新时间。TAPD 的需求、任务和缺陷合并展示，保留项目自定义状态。有单项权限限制时会单独提示。Jira 站点缺少写入权限时需要重新授权。
 
@@ -36,6 +36,17 @@
 每个数据目录只连接一个微信账号。仅处理扫码账号与 ClawBot 的私聊文字和图片，忽略群聊、其他发送人、语音、视频和文件。Flowx 直接使用腾讯公布的 [微信 iLink 协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md)，无需另启 OpenClaw Gateway，也不会导入其他实例的聊天历史。使用插件白名单时启用 `flowx-server`、`flowx-apps`、`flowx-agent`、`flowx-agent-codex` 和 `flowx-app-weixin`。
 
 在 **管理** 中可重新检测、重新授权或断开连接。重启主机自动恢复原绑定。重新扫码成功后创建新会话，原会话保留本地记录并停止收发。断开连接会移除本地授权、收取游标和回复令牌。若提示发送结果无法确认，先检查手机上的会话，再决定是否直发，避免重复。
+
+### 微信工作流节点
+
+微信连接有效时，在画布的节点列表里搜索「微信」。断开或登录失效后，两个节点会从列表移除，已有画布和运行记录保留。使用插件白名单时，在上述连接插件和工作流基础插件之外启用 `flowx-node-weixin`，收取图片还需 `flowx-blobs`。
+
+- **微信 · 发送消息**（`weixin.send`）直接发到扫码账号和 ClawBot 的私聊。先从手机发一条消息取得回复凭据。选择「文字」可填写模板，长消息每 2,000 个字符分段。选择「图片」可填写主机上的绝对路径或图片附件 ID，支持 PNG、JPEG、WebP 和 GIF，单张最多 8 MB。接口接受全部分段后继续，输出本地会话 `chatId`、首条消息的客户端 `messageId` 和发送时间 `sentAt`。回执不代表手机已读。
+- **微信 · 收取消息**（`weixin.receive`）等待步骤开始后的下一条匹配私聊。可选全部、文字或图片。「包含文字」区分大小写，匹配正文或随图文字。图文消息归为图片。输出 `text`、`messageType`、`chatId`、`messageId`、`images` 和 `imageError`。每张图片包含附件 ID、字节数和 MIME 类型。图片读取失败时检查 `imageError`，成功时可用 `{{prev.images.0.id}}` 引用第一张图片。
+
+例如先发送「请回复 报表确认」，再接一个收取节点，将「包含文字」设为「报表确认」。流程进入等待后，在手机上直接回复即可。下游可读 `{{prev.text}}`。微信节点不提供卡片、按钮、群聊或引用回执匹配。
+
+多个等待条件同时满足时，只有最早开始等待的运行收到这条消息。匹配的内容进入运行历史，图片存入本机附件库，Agent 不会再回复。其他私聊仍由 Agent 处理。重启会恢复同一绑定的等待。重新扫码后，原等待不会接收新绑定的消息，可以取消旧运行。
 
 ## TMM 消息与回复
 
@@ -199,12 +210,12 @@ Jira 和 TAPD 额外注入 `server`，分别用 [registerProjects](../packages/p
 
 已连接的本机应用也可以从列表点击「详情」。列表只提供入口元数据。需要额外读取本机信息时，连接器可声明 `localDetails()`。打开或刷新详情时，`POST /api/apps/:id/details` 校验来源和 `X-Flowx-Apps`，仅为已连接的应用调用该方法。断开、重新连接、验证失败或卸载后丢弃在途结果。响应禁止缓存，详情不进入 Apps 连接表或工作流 journal。
 
-**OAuth 网页授权** 是 Jira 的默认连接方式。TAPD 默认使用个人令牌，`allowOAuth: true` 可额外开启 OAuth，`allowToken: false` 可切换为仅 OAuth。连接插件声明 `oauth.callbackPort`（TAPD 为 18781，Jira 为 18782）、`authorize`、`exchange` 和可选的 `refresh`。连接插件配置可以覆盖端口。用户点击连接直接打开服务商授权弹窗。
+**OAuth 网页授权** 是 Jira 的默认连接方式。TAPD 默认使用个人令牌，`allowOAuth: true` 可额外开启 OAuth，`allowToken: false` 可切换为仅 OAuth。连接插件声明 `oauth.callbackPort`（TAPD 为 18781，Jira 为 18782）、`authorize`、`exchange` 和可选的 `refresh`。连接插件配置可以覆盖端口。
 
 - 发布方通过 [bundle:apps](../scripts/bundle-apps.ts) 将 OAuth 应用凭据放入私有 `flowx-apps` 插件目录。host 入口相对自身读取 `oauth-clients.json`。设置 `useBundledClients: false` 后跳过该文件，测试 host 默认使用此选项。Apps 按注册方插件名、应用 ID 和可选的签发实例精确匹配，匹配失败时兼容连接插件声明的环境变量对。新增应用沿用同一分发结构。用户界面没有应用密钥的读写入口，客户端模块只发布浏览器入口和其专用模块目录。分发文件包含明文密钥，发行包和宿主机均须可信。未分发有效凭据且没有其他连接方式时显示「暂不可用」。
 - `POST /api/apps/:id/connect` 通过访问检查后，Apps 在回环地址启动[临时 HTTP 监听器](../packages/apps/src/callback.ts)，只接受目标端口和路径上的 GET 请求。监听成功后才生成授权地址。端口冲突返回 409，不自动改用其他端口。插件未声明独立端口、端口与主服务相同或显式配置 `publicOrigin` 时，通过主服务接收回调。代理部署使用固定 HTTPS 源，不从请求头推断跳转目标。
 - 每个应用只保留最新的一次尝试，有效期 10 分钟。`GET /api/apps/:id/callback` 检查一次性 state 和仅限回调路径的 HttpOnly、SameSite=Lax 随机 cookie。收到有效回调后立即停止监听，再用原回调地址交换授权码。成功后才替换旧绑定。超时、取消、解绑、重新发起、插件卸载均释放端口并阻止旧请求写回。
-- 页面在点击时同步打开空白窗口并断开 `opener`。弹窗模式下，host 生成与 OAuth state 独立的随机 `ticket`，只返回给发起页。主页面凭该值轮询 `POST /api/apps/:id/authorization`，可取消匹配的尝试。host 仅在内存保存每个应用最近一次结果。有效回调页自动关闭，主页面按 host 的结果刷新连接列表。浏览器拦截弹窗时走当前页跳转，回调页带结果标志返回 Apps。
+- Apps 在应用内弹窗中提供带 `noopener noreferrer` 的授权链接，点击后在新标签页打开服务商页面。host 生成与 OAuth state 独立的随机 `ticket`，只返回给发起页。主页面凭该值轮询 `POST /api/apps/:id/authorization`，可取消匹配的尝试。host 仅在内存保存每个应用最近一次结果。回调页尝试关闭，主页面按 host 的结果刷新连接列表。选择「在当前页授权」时，Apps 先取消原尝试，再申请当前页跳转地址，回调页带结果标志返回 Apps。
 - Jira Cloud 申请 `read:jira-work`、`read:jira-user`、`write:jira-work` 和 `offline_access`，Data Center 申请 `WRITE`。可写站点随授权加密持久化。旧 OAuth 授权缺少可写站点记录时拒绝写入。
 - Jira 未设置 `baseUrl` 时使用 Atlassian Cloud 的 3LO 和站点列表。配置了可信 HTTPS `baseUrl` 时，Data Center 插件逻辑在该实例上完成授权、凭据刷新和项目读取。持久化的授权记录包含签发实例与原回调地址，切换实例后旧授权不会发往新实例。Jira 刷新请求按应用合并，TAPD OAuth 到期需重新授权。
 

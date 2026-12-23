@@ -23,8 +23,9 @@ function details({ app, el, icon, button, openChat, manage }) {
   }
   const project = app.projects.find(p => p.id === app.agentChat?.project)
   if (project) row('绑定项目 · ' + project.name, project.cwd)
-  row('Codex · 只读', '微信发来的文字和图片会进入专属会话。需要审批时，请回到 Flowx 处理。')
+  row('Codex · 只读', '在专属会话中用文字或图片提问。需要审批时，请回到 Flowx 处理。')
   row('消息同步', '先在微信里给 ClawBot 发一条消息。之后两端提问的最终回复都会发到微信，点「直发微信」可直接发送文字。')
+  row('工作流节点', '在画布中搜索「微信」，可发送或收取文字和图片。工作流收到匹配的消息后，Agent 不会重复回复。')
   node.append(head, group)
   return { node, dispose() { node.remove() } }
 }

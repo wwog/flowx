@@ -14,7 +14,7 @@
 | 服务记录 | 服务名、值和提供它的 Fiber | 当前提供方激活期间。一个名字只能有一个提供方 |
 | 资源清理函数 | 撤销某次注册、移除监听或停止定时器的方法 | 手动释放或所属 Fiber 停止时执行 |
 
-`createKernel()` 创建已激活的根 Fiber。主机通过 `rootContext.plugin(plugin, config)` 注册顶层插件。插件也能通过自己的 `ctx.plugin` 创建子插件。**父子关系决定谁负责销毁，服务依赖决定什么时候可以启动**。两个同级插件也能通过服务互相协作。
+`createKernel(storageFor?)` 创建已激活的根 Fiber。主机传入存储工厂，内核在每个上下文首次读取 `ctx.storage` 时创建该插件的[存储接口](extensions.md#插件存储)。独立使用内核时可以省略工厂，此时访问 `ctx.storage` 会抛错。主机通过 `rootContext.plugin(plugin, config)` 注册顶层插件。插件也能通过自己的 `ctx.plugin` 创建子插件。**父子关系决定谁负责销毁，服务依赖决定什么时候可以启动**。两个同级插件也能通过服务互相协作。
 
 ## 依赖如何生效
 

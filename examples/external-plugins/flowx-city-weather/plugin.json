@@ -1,5 +1,8 @@
 {
   "name": "flowx-city-weather",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "按城市查询实时天气与七天预报。页面与工作流共享一小时缓存。",
+  "entry": "./index.mjs",
+  "hotReload": true,
   "client": "./client.js"
 }

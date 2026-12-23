@@ -1,12 +1,39 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import type { Context } from '@flowx/kernel'
+import { randomUUID } from 'node:crypto'
+import type { Context, Disposer, Fiber } from '@flowx/kernel'
 import type { Connector } from '@flowx/apps'
 import type {} from '@flowx/agent'
+import { openFlowxDatabase } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
 import { client, login, SessionExpired, type Grant, type Message } from './ilink.ts'
-import { loadImages } from './images.ts'
+import { loadImages, readImages } from './images.ts'
 
 export const inject = ['apps', 'agents']
+
+export interface WeixinMessage {
+  messageId: string
+  text: string
+  createdAt: number
+  hasImages: boolean
+  images(signal: AbortSignal): ReturnType<typeof readImages>
+  /** A previous delivery attempt reserved this message for this wait. */
+  waitId?: string
+  claim(waitId: string): void
+}
+
+type Receiver = (message: WeixinMessage) => Promise<boolean>
+
+interface WeixinSession {
+  chatId: string
+  send(content: string | Buffer, signal: AbortSignal): Promise<{ chatId: string; messageId: string; sentAt: number }>
+  receive(handler: Receiver): Disposer
+}
+
+declare module '@flowx/kernel' {
+  interface Context {
+    weixin: WeixinSession
+  }
+}
 
 function incoming(msg: Message, fields: Grant['fields']) {
   if (msg?.message_type !== 1 || msg.from_user_id !== fields.user || msg.group_id ||
@@ -20,15 +47,27 @@ function incoming(msg: Message, fields: Grant['fields']) {
   return { id, text, images, context: typeof msg.context_token === 'string' ? msg.context_token.trim() : '' }
 }
 
-export function apply(ctx: Context) {
+export function apply(ctx: Context, config: unknown) {
+  const db = openFlowxDatabase((config as { dataDir: string }).dataDir)
+  db.exec(`CREATE TABLE IF NOT EXISTS weixin_receipts (
+    chat TEXT NOT NULL, message TEXT NOT NULL, wait_id TEXT NOT NULL, PRIMARY KEY(chat, message)
+  )`)
+  const receipt = db.prepare('SELECT wait_id FROM weixin_receipts WHERE chat=? AND message=?')
+  const reserve = db.prepare('INSERT INTO weixin_receipts(chat,message,wait_id) VALUES (?,?,?)')
   let active: AbortController | undefined
   let disposed = false
   let warning = ''
+  let session: Fiber | undefined
+  let probeFailed = false
+  let ready = false
 
   function stop() {
     active?.abort()
+    session?.dispose()
+    session = undefined
     active = undefined
     warning = ''
+    probeFailed = false
   }
 
   function connect(grant: Grant) {
@@ -41,6 +80,46 @@ export function apply(ctx: Context) {
     const channel = ctx.agents.attachChannel(fields.chat, signal, api)
     active = controller
     signal.addEventListener('abort', () => { void api.notify(false) }, { once: true })
+
+    let receiver: Receiver | undefined
+    const service: WeixinSession = {
+      chatId: fields.chat,
+      async send(content, run) {
+        const combined = AbortSignal.any([signal, run])
+        combined.throwIfAborted()
+        if (warning || !ctx.apps.isCurrent('weixin', grant)) throw new Error('请在 Apps 检查微信连接')
+        const blocked = api.sendBlocked()
+        if (blocked) throw new Error(blocked)
+        const messageId = randomUUID()
+        const sentAt = Date.now()
+        try {
+          if (typeof content === 'string') await api.send(content, combined, messageId)
+          else await api.sendImage(content, combined, messageId)
+        } catch (error) {
+          combined.throwIfAborted()
+          throw new Error(error instanceof HttpError ? error.message : '无法确认微信是否收到消息，请核对后再试。')
+        }
+        combined.throwIfAborted()
+        return { chatId: fields.chat, messageId, sentAt }
+      },
+      receive(handler) {
+        if (receiver) throw new Error('微信消息处理器已注册')
+        receiver = handler
+        return () => { receiver = undefined }
+      },
+    }
+    function status(problem = '') {
+      if (signal.aborted || probeFailed) return
+      warning = problem
+      if (warning) {
+        session?.dispose()
+        session = undefined
+      } else if (!session) {
+        // The kernel activates the independent node plugin only for a live binding.
+        session = ctx.plugin({ name: 'weixin-session', apply(scope) { scope.provide('weixin', service) } })
+      }
+    }
+    status()
 
     function save(changes: Record<string, string>) {
       signal.throwIfAborted()
@@ -55,22 +134,37 @@ export function apply(ctx: Context) {
         try {
           const result = await api.updates(signal, timeout)
           signal.throwIfAborted()
-          warning = ''
+          status()
           if (Number.isInteger(result.longpolling_timeout_ms)) {
             timeout = Math.max(10000, Math.min(120000, result.longpolling_timeout_ms! + 5000))
           }
           // Advance the encrypted cursor only after processing the batch in order.
-          // If interrupted, Agent receipts suppress any previously started turns.
+          // Agent and workflow receipts keep a redelivery with its original consumer.
           for (const msg of result.msgs ?? []) {
             signal.throwIfAborted()
             const input = incoming(msg, fields)
-            if (!input) continue
+            if (!input || channel.received(input.id)) continue
+            const previous = receipt.get(fields.chat, input.id)?.wait_id as string | undefined
+            const accept = () => {
+              if (input.context && input.context !== fields.context) save({ context: input.context })
+            }
+            if (receiver && await receiver({
+              messageId: input.id, text: input.text, hasImages: !!input.images.length,
+              createdAt: msg.create_time_ms || Date.now(), waitId: previous,
+              images: run => readImages(input.images, AbortSignal.any([signal, run])),
+              claim(waitId) {
+                signal.throwIfAborted()
+                if (!previous) reserve.run(fields.chat, input.id, waitId)
+                const blocked = api.sendBlocked()
+                accept()
+                if (blocked && !api.sendBlocked()) channel.refresh()
+              },
+            })) continue
+            if (previous) continue
             await channel.receive({
               id: input.id, text: input.text,
               loadImages: input.images.length ? signal => loadImages(input.images, signal) : undefined,
-              onAccept() {
-                if (input.context && input.context !== fields.context) save({ context: input.context })
-              },
+              onAccept: accept,
             })
           }
           signal.throwIfAborted()
@@ -82,16 +176,18 @@ export function apply(ctx: Context) {
         } catch (error) {
           if (signal.aborted) return
           if (error instanceof SessionExpired) {
-            warning = '微信登录已失效，请重新扫码'
+            status('微信登录已失效，请重新扫码')
             await delay(3600000, undefined, { signal })
           } else {
-            if (++failures >= 3) warning = '暂时无法收取微信消息，正在重试'
+            if (++failures >= 3) status('暂时无法收取微信消息，正在重试')
             await delay(Math.min(30000, 1000 * 2 ** Math.min(failures - 1, 5)), undefined, { signal })
           }
         }
       }
     }
-    void monitor().catch(() => { if (!signal.aborted) warning = '微信连接已中断，请重新检测' })
+    const start = () => { void monitor().catch(() => status('微信连接已中断，请重新检测')) }
+    if (ready) start()
+    else ctx.on('flowx/host-ready', start)
   }
 
   const connector: Connector = {
@@ -121,23 +217,35 @@ export function apply(ctx: Context) {
       async probe(grant) {
         if (grant.method !== 'token') throw new Error('Invalid Weixin grant')
         const before = active
-        await client(grant).probe()
+        try {
+          await client(grant).probe()
+        } catch (error) {
+          if (!disposed && before === active) {
+            probeFailed = true
+            warning = '无法验证微信连接，请重新检测'
+            session?.dispose()
+            session = undefined
+          }
+          throw error
+        }
         if (disposed || before !== active || (!warning && active)) return
-        const latest = await ctx.apps.connection('weixin')
-        if (!disposed && before === active && latest?.method === 'token' && latest.fields.chat === grant.fields.chat) connect(latest)
+        const latest = ctx.apps.savedScan(connector)
+        if (latest?.fields.chat === grant.fields.chat) connect(latest)
       },
     },
-    onReset: stop,
+    onReset() {
+      stop()
+      db.exec('DELETE FROM weixin_receipts')
+    },
   }
   ctx.apps.register(connector)
-  ctx.on('flowx/host-ready', async () => {
-    try {
-      const grant = await ctx.apps.connection('weixin')
-      if (grant?.method === 'token' && !disposed && !active && ctx.apps.isCurrent('weixin', grant)) connect(grant)
-    } catch {
-      if (!disposed) warning = '无法恢复微信会话，请重新绑定'
-    }
-  })
+  ctx.on('flowx/host-ready', () => { ready = true })
+  try {
+    const grant = ctx.apps.savedScan(connector)
+    if (grant) connect(grant)
+  } catch {
+    warning = '无法恢复微信会话，请重新绑定'
+  }
   ctx.effect(() => () => {
     disposed = true
     stop()

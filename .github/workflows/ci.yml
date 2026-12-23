@@ -1,0 +1,104 @@
+name: Flowx
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 40
+    concurrency:
+      group: verify-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: node scripts/release.ts check "$GITHUB_REF_NAME"
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
+      - name: Build and verify macOS app
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        run: |
+          pnpm build:mac
+          codesign --verify --deep --strict src-tauri/target/release/bundle/macos/Flowx.app
+          dist/cli/flowx --version
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'wwog/flowx'
+    needs: verify
+    runs-on: macos-15
+    timeout-minutes: 50
+    environment: release
+    concurrency:
+      group: stable-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
+      - name: Build signed update, app and DMG
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater private key}"
+          if [[ -n "$APPLE_CERTIFICATE$APPLE_SIGNING_IDENTITY$APPLE_ID$APPLE_PASSWORD$APPLE_TEAM_ID" ]]; then
+            : "${APPLE_CERTIFICATE:?}" "${APPLE_SIGNING_IDENTITY:?}" "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
+          else
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            echo "::warning::No Apple credentials configured. The application will be ad-hoc signed and not notarized."
+          fi
+          node scripts/release.ts config "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.json"
+          pnpm tauri build --bundles app,dmg --config "$RUNNER_TEMP/release.json"
+      - name: Verify app and prepare downloads
+        run: |
+          set -euo pipefail
+          bundle=src-tauri/target/release/bundle
+          codesign --verify --deep --strict "$bundle/macos/Flowx.app"
+          test "$(dist/cli/flowx --version)" = "flowx ${GITHUB_REF_NAME#v}"
+          mkdir -p dist/release
+          cp "$bundle/macos/Flowx.app.tar.gz" "$bundle/macos/Flowx.app.tar.gz.sig" "$bundle/dmg/"*.dmg dist/release/
+          COPYFILE_DISABLE=1 tar -czf "dist/release/flowx-cli-${GITHUB_REF_NAME}-darwin-arm64.tar.gz" -C dist cli
+      - name: Generate release manifest and check version history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            node scripts/release.ts manifest "$GITHUB_REF_NAME" > dist/release/latest.json
+      - name: Verify updater package with the embedded public key
+        run: |
+          cargo run --locked --manifest-path src-tauri/Cargo.toml --example verify-release -- "$RUNNER_TEMP/release.json"
+          cd dist/release
+          shasum -a 256 *.dmg *.tar.gz *.sig latest.json > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+      - name: Publish to the desktop update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="$(node scripts/release.ts title "$GITHUB_REF_NAME")"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
+            --title "$title" --notes-file "releases/$GITHUB_REF_NAME.md" dist/release/*

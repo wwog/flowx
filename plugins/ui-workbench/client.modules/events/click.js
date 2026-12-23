@@ -29,7 +29,7 @@ import {
 import { edgePortAnchor, updateSelectionClasses } from '../canvas/edges.js'
 import { fitView, worldEl, zoomBy } from '../canvas/viewport.js'
 import { selectedEdge, selectedNode } from '../model/graph.js'
-import { allowNodeEdit, scheduleAutosave } from '../actions/autosave.js'
+import { editNode, scheduleAutosave } from '../actions/autosave.js'
 import { replaceRunPanel } from '../views/editor.js'
 import { showRunPicker } from '../views/history/run-picker.js'
 import { renderSidebarOnly } from '../views/inspector.js'
@@ -45,10 +45,12 @@ export async function onClick(app, event) {
   if (actionEl.closest('.fx-workflow-menu')) closeWorkflowMenu(app, true)
   if (action === 'reset-retry') {
     const node = selectedNode(state)
-    if (!node?.retry || !allowNodeEdit(app)) return
-    delete node.retry
-    renderSidebarOnly(app)
-    scheduleAutosave(app)
+    if (!node?.retry) return
+    await editNode(app, () => {
+      delete node.retry
+      renderSidebarOnly(app)
+      scheduleAutosave(app)
+    })
   } else if (action === 'browse-runs') {
     if (state.runPanelOpen) {
       state.runPanelOpen = false

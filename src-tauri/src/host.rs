@@ -7,7 +7,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager, Url};
+#[cfg(not(dev))]
+use tauri::Manager;
+use tauri::{AppHandle, Url};
 
 pub struct Host {
     child: Child,
@@ -15,7 +17,7 @@ pub struct Host {
 
 pub struct AppDirectory {
     pub path: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 fn ready_url(line: &str) -> Option<Url> {
@@ -29,14 +31,26 @@ fn ready_url(line: &str) -> Option<Url> {
     Url::parse(&format!("http://127.0.0.1:{port}/")).ok()
 }
 
+#[cfg(dev)]
+fn workspace() -> &'static std::path::Path {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+}
+
+#[cfg(any(test, not(dev)))]
+fn packaged_directory(data: PathBuf) -> PathBuf {
+    data.join("Flowx-App")
+}
+
 impl AppDirectory {
-    pub fn lock(app: &AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn lock(_app: &AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
         let data = match std::env::var_os("FLOWX_APP_DATA_DIR") {
             Some(path) => PathBuf::from(path),
             #[cfg(dev)]
-            None => app.path().app_data_dir()?.join("dev"),
+            None => workspace().join("data"),
             #[cfg(not(dev))]
-            None => app.path().app_data_dir()?,
+            None => packaged_directory(_app.path().data_dir()?),
         };
         if !data.is_absolute() {
             return Err("FLOWX_APP_DATA_DIR must be an absolute path".into());
@@ -45,27 +59,30 @@ impl AppDirectory {
         let lock = File::create(data.join("host.lock"))?;
         lock.try_lock()
             .map_err(|_| "Flowx is already running in this data directory")?;
-        Ok(Self {
-            path: data,
-            _lock: lock,
-        })
+        Ok(Self { path: data, lock })
+    }
+
+    pub fn unlock(&self) {
+        let _ = self.lock.unlock();
     }
 }
 
 impl Host {
     pub fn launch(app: &AppHandle) -> Result<(Self, Url), Box<dyn std::error::Error>> {
-        let directory = app.state::<AppDirectory>();
-        let data = &directory.path;
         #[cfg(dev)]
         let mut command = dev_command();
         #[cfg(not(dev))]
         let mut command = {
+            let directory = app.state::<AppDirectory>();
+            let data = &directory.path;
             let mut command = Command::new(app.path().resource_dir()?.join("cli/flowx"));
-            command.args(["start", "--managed"]).current_dir(data);
+            command
+                .args(["start", "--managed"])
+                .current_dir(data)
+                .env("FLOWX_APP_DATA_DIR", data);
             command
         };
         let child = command
-            .env("FLOWX_APP_DATA_DIR", data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -98,12 +115,9 @@ impl Host {
 
 #[cfg(dev)]
 fn dev_command() -> Command {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap();
     let mut command = Command::new("node");
     command
-        .current_dir(root)
+        .current_dir(workspace())
         .args([
             "packages/host/src/cli.ts",
             "start",
@@ -151,6 +165,14 @@ mod tests {
         );
         assert!(cwd.join("packages/host/src/cli.ts").is_file());
         assert!(cwd.join("flowx.config.json").is_file());
+        assert_eq!(cwd, workspace());
+        assert!(!command.get_envs().any(|(k, _)| k == "FLOWX_APP_DATA_DIR"));
+    }
+
+    #[test]
+    fn packaged_data_uses_the_cli_application_directory() {
+        let base = PathBuf::from("/Users/demo/Library/Application Support");
+        assert_eq!(packaged_directory(base.clone()), base.join("Flowx-App"));
     }
 
     #[test]

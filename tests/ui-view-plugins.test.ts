@@ -55,6 +55,59 @@ async function waitFor<T>(
   }
 }
 
+test('a missing plugin keeps its tab position even across a cancelled drag and subsequent moves', async t => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const writes: string[][] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    writes.push(JSON.parse(String(init.body)).value)
+    return Response.json({ ok: true })
+  })
+  const shell = { name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }
+  const plugin = { name: 'flowx-nav-test', url: new URL('./fixtures/flowx-nav-test/client.js', import.meta.url).href }
+  const kernel = await boot({
+    preferences: { navOrder: ['plugins', 'nav-test', null, 'settings', 'plugins', 'bad id', 'main'] },
+    plugins: [shell],
+  })
+  t.after(() => {
+    for (const record of [...kernel.plugins.values()].reverse()) record.context.dispose()
+    restoreDom()
+  })
+  const list = document.querySelector<HTMLElement>('.fx-nav-list')!
+  const order = () => Array.from(list.children, item => item.getAttribute('data-nav'))
+  const pointer = (target: EventTarget, type: string, clientX: number) =>
+    target.dispatchEvent(new window.PointerEvent(type, { bubbles: true, pointerId: 1, clientX }))
+  assert.deepEqual(order(), ['plugins', 'main'])
+  await kernel.updateModules([shell, plugin])
+  assert.deepEqual(order(), ['plugins', 'nav-test', 'main'])
+  const tab = list.querySelector<HTMLElement>('[data-nav="nav-test"]')!
+  tab.click()
+  assert.equal(tab.getAttribute('aria-current'), 'page')
+  pointer(tab, 'pointerdown', 80)
+  pointer(window, 'pointermove', 25)
+  assert.ok(tab.classList.contains('dragging'))
+  await kernel.updateModules([shell])
+  pointer(window, 'pointerup', 25)
+  tab.click()
+  assert.deepEqual(order(), ['plugins', 'main'])
+  assert.equal(list.querySelector('.active')?.getAttribute('data-nav'), 'main')
+  assert.equal(list.classList.contains('reordering'), false)
+  assert.equal(writes.length, 0)
+
+  pointer(list.lastElementChild!, 'pointerdown', 80)
+  pointer(window, 'pointermove', 25)
+  pointer(window, 'pointerup', 25)
+  assert.deepEqual(order(), ['main', 'plugins'])
+  assert.deepEqual(writes, [['main', 'nav-test', 'plugins']])
+  await kernel.updateModules([shell, plugin])
+  assert.deepEqual(order(), ['main', 'nav-test', 'plugins'])
+  assert.equal(list.querySelectorAll('.fx-nav-highlight').length, 1)
+
+  kernel.manifest.preferences = { navOrder: ['plugins', 'main'] }
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'navOrder' })
+  assert.deepEqual(order(), ['plugins', 'main', 'nav-test'], 'new tabs follow the saved tabs')
+  assert.equal(writes.length, 1)
+})
+
 test('an external React view plugin adds a nav page and hot reloads without a restart', async (t) => {
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const dir = makeTempDir('ui-view-plugin-')

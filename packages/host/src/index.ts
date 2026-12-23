@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, renameSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { Kernel } from '@flowx/kernel'
 import { createKernel } from '@flowx/kernel'
+import { pluginStorage } from './storage.ts'
 import { closeFlowxDatabase } from '@flowx/sqlite'
 import type { ServerService } from '@flowx/server'
 import { loadHostConfig, type ResolvedHostConfig } from './config.ts'
@@ -98,7 +99,7 @@ export async function startHost(
     .map((manifest) => ({ name: manifest.name, clientPath: manifest.client! }))
   const activePlugins = manifests.map((manifest) => manifest.name)
 
-  const kernel = createKernel()
+  const kernel = createKernel(ctx => pluginStorage(ctx, config.dataDir))
   const revisions = new HotPlugins(kernel, config, manifests)
   const ctx = kernel.rootContext
   ctx.provide('hostLifecycle', Object.freeze({ get ready() { return revisions.writable } }))

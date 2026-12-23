@@ -446,6 +446,8 @@ test('Cross-provider plugin command and scoped MCP access expose only bounded me
   assert.match(guide, /ctx\.nodes\.register\(\{/)
   assert.match(guide, /plugin.json/)
   assert.match(guide, /shell.registerPage/)
+  assert.match(guide, /运行时 ctx\.storage/)
+  assert.match(guide, /禁止 localStorage、sessionStorage、IndexedDB/)
   assert.match(guide, /插件测试代码只能放在该插件自己的源码目录内/)
   assert.match(guide, /新增导航页$/)
   assert.ok(Buffer.byteLength(guide) < 4096)

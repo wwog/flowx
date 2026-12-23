@@ -48,7 +48,20 @@
 
 `GET /api/nodes` 的顶层 `retrySchema` 提供重试参数的默认值和范围。保存画布时把 `retry` 放在步骤的 `config` 同级。循环节点使用 `config.onError`，取值 `fail`、`skip` 或 `collect`。无效策略返回 400。已处理的 `step/failed` 带 `handled`，运行仍可能完成。详见[单项失败处理](runtime.md#单项失败处理)。
 
-`/api/events` 只发送变化通知，不支持断线补发。连接或重连后应重新查询快照。普通等待用 `resume` 应答，外部结果未知的中断用 `confirm` 补录已核实的结果，或经人工判断后用 `retry` 重试。详见[运行时状态与事件](runtime.md)。
+`/api/events` 只发送变化通知，不支持断线补发。连接或重连后应重新查询快照。微信绑定状态变化触发 `nodes-changed`，重新查询 `GET /api/nodes` 可获取当前可用的[微信节点](apps.md#微信工作流节点)。普通等待用 `resume` 应答，微信收取节点的等待只由插件处理。外部结果未知的中断用 `confirm` 补录已核实的结果，或经人工判断后用 `retry` 重试。详见[运行时状态与事件](runtime.md)。
+
+## 页面插件存储
+
+页面通过 [`ctx.storage`](extensions.md#插件存储) 访问当前已发布的页面插件分区。键须按 URL 查询参数编码。插件主机端的私有键不通过此接口提供。
+
+| 方法 | 路径 | 行为 |
+| --- | --- | --- |
+| GET | `/flowx/storage/:plugin` | 返回 `{ entries: [[key, value], ...] }` |
+| GET | `/flowx/storage/:plugin?key=...` | 返回 `{ value }`，键不存在则返回 `{}` |
+| PUT | `/flowx/storage/:plugin?key=...` | 传入 `{ value }`，覆盖当前值 |
+| DELETE | `/flowx/storage/:plugin?key=...` | 删除指定键 |
+
+`/flowx/client-events` 的 `storage` 事件携带 `plugin`、`key`。工作台偏好随 `hello` 和 `ui-shell` 的变更一并发送。其他页面数据由订阅方按需读取。
 
 ## 插件管理
 
@@ -74,6 +87,21 @@
 | POST | `/api/marketplace/repositories/:id/install` | 提交 `{ name, revision }`。成功返回 `{ ok, plugin, installedDir, restartRequired, hotReloaded }`。仓库更新或同名冲突返回 409 |
 
 列表的 `source` 表示取用的内容。`git` 表示索引和插件均来自仓库，`local-index` 表示随附索引与远端插件，`local` 表示源码中的本地示例。安装时须原样传回列表的 `revision`，由主机根据索引确定插件目录。
+
+## 市场插件的接口
+
+下列接口随[对应插件](extensions.md#市场插件的节点和页面)启用。GET 使用查询参数，POST 使用 JSON 请求体。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/rss` | 返回包含来源、文章、已读状态和上次刷新错误的 `{ feeds }` |
+| POST | `/api/rss/feeds`、`/api/rss/refresh`、`/api/rss/read` | 分别用 `{ url }` 添加订阅、无参数刷新所有来源、用 `{ ids, read }` 修改阅读状态。返回更新后的 `{ feeds }` |
+| DELETE | `/api/rss/feeds/:id` | 移除一个来源，返回 `{ feeds }` |
+| GET | `/api/github/repositories` | 返回本地关注列表 `repos` 和主机是否配置令牌 `authenticated` |
+| POST、DELETE | `/api/github/repositories` | POST 提交 `{ repo }` 验证并关注仓库，DELETE 传查询参数 `repo` 取消关注。都只修改本地列表 |
+| GET | `/api/github/repository`、`/api/github/issues`、`/api/github/pulls`、`/api/github/releases` | 必填 `repo`。列表可传 `limit`，Issue 和 PR 支持 `state`，发布版本支持 `stableOnly` |
+| GET | `/api/city-weather/search` | 用 `name` 搜索城市，返回 `{ results }` |
+| GET | `/api/city-weather/forecast` | 用 `city` 查询，可同时指定 `latitude` 和 `longitude`。返回当前天气、七天预报和获取时间 |
 
 ## Agent
 
@@ -117,6 +145,7 @@
 | GET | `/flowx/client/:name.js?rev=...` | 按名称读取当前入口，多文件插件以 307 重定向到带版本的路径 |
 | GET | `/flowx/client/:name/:rev/*` | 当前版本的入口及子模块，旧版本或未发布的文件返回 404 |
 | GET | `/flowx/vendor/dropdown.js` | 首方视图共用的单选下拉框模块 |
+| GET | `/flowx/vendor/modal.js` | 首方视图共用的确认、输入和手动复制弹窗模块 |
 | GET | `/flowx/vendor/react.js` | 共享 React 运行时（React + React DOM + JSX runtime，一个 ESM） |
 
 ## Webhook

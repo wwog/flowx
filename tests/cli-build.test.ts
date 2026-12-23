@@ -31,6 +31,11 @@ test('macOS CLI runs the workbench, probes and JS workers with the bundled runti
   const probe = execFileSync(cli, ['plugin', 'test', plugin], { ...options, encoding: 'utf8' })
   assert.equal(JSON.parse(probe).phase, 'tested')
 
+  const home = join(dir, 'home')
+  execFileSync(cli, ['start', '--managed'], {
+    cwd: dir, env: { PATH: options.env.PATH, HOME: home }, input: '', timeout: 10000,
+  })
+  assert.ok(existsSync(join(home, 'Library/Application Support/Flowx-App/data/flowx.db')))
   const data = join(options.env.FLOWX_APP_DATA_DIR, 'data')
   mkdirSync(join(data, 'workflows'), { recursive: true })
   writeSteps(join(data, 'workflows'), 'run', ['js', { code: 'return { value: 42 }' }])

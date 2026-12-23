@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { createInterface } from 'node:readline'
 import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -90,9 +92,9 @@ test('only the data directory owns workflow files, including after restart', asy
   assert.equal(restarted.ctx.definitions.get('saved')?.revision, record.revision)
 })
 
-test('desktop development runs the source CLI on loopback and reports its isolated data directory', () => {
+test('managed development uses the same project data as a source CLI launch', () => {
   const dir = makeTempDir('desktop-dev-')
-  const app = join(dir, 'Application Support', 'dev')
+  const data = join(dir, 'data')
   symlinkSync(join(process.cwd(), 'plugins'), join(dir, 'plugins'), 'dir')
   writeFileSync(join(dir, 'flowx.config.json'), JSON.stringify({
     enabledPlugins: ['flowx-server'],
@@ -100,12 +102,57 @@ test('desktop development runs the source CLI on loopback and reports its isolat
   const cli = join(process.cwd(), 'packages/host/src/cli.ts')
   const output = execFileSync(process.execPath, [cli, 'start', '--managed', 'flowx.config.json'], {
     cwd: dir, encoding: 'utf8', input: '', timeout: 10000,
-    env: { ...process.env, FLOWX_APP_DATA_DIR: app, FLOWX_DESKTOP_DEV: '1' },
+    env: { ...process.env, FLOWX_APP_DATA_DIR: undefined, FLOWX_DESKTOP_DEV: '1' },
   })
   const ready = output.match(/^FLOWX_READY (http:\/\/127\.0\.0\.1:\d+)$/m)
   assert.ok(ready, output)
   assert.ok(output.includes(`flowx dev: ${ready[1]}`))
-  assert.ok(output.includes(join(app, 'data')))
-  assert.ok(existsSync(join(app, 'data/managed-port')))
-  assert.equal(existsSync(join(dir, 'data')), false)
+  assert.ok(output.includes(data))
+  assert.ok(existsSync(join(data, 'managed-port')))
+  assert.equal(loadHostConfig(join(dir, 'flowx.config.json')).dataDir, data)
+})
+
+test('CLI and managed launches share a single live host and restart with the same preferences', { timeout: 20000 }, async t => {
+  const dir = makeTempDir('shared-host-')
+  symlinkSync(join(process.cwd(), 'plugins'), join(dir, 'plugins'), 'dir')
+  writeFileSync(join(dir, 'flowx.config.json'), JSON.stringify({
+    enabledPlugins: ['flowx-server', 'flowx-client-modules', 'ui-shell'],
+    listen: { port: 0 },
+  }))
+  const cli = join(process.cwd(), 'packages/host/src/cli.ts')
+  const options = { cwd: dir, env: { ...process.env, FLOWX_APP_DATA_DIR: undefined } }
+  async function start(managed: boolean) {
+    const child = spawn(process.execPath, [cli, ...(managed ? ['--managed'] : [])], options)
+    const done = once(child, 'exit')
+    t.after(() => { if (child.exitCode === null) child.kill() })
+    let errors = ''
+    child.stderr.on('data', chunk => { errors += chunk })
+    for await (const line of createInterface({ input: child.stdout })) {
+      const url = line.match(/^(?:FLOWX_READY )?(http:\/\/127\.0\.0\.1:\d+)$/)?.[1]
+      if (url) return { url, async stop() {
+        if (managed) child.stdin.end()
+        else child.kill('SIGTERM')
+        assert.deepEqual(await done, [0, null], errors)
+      } }
+    }
+    throw new Error('Missing host URL: ' + errors)
+  }
+
+  const first = await start(false)
+  const view = await start(true)
+  assert.equal(view.url, first.url)
+  const path = '/flowx/storage/ui-shell?key=theme'
+  const write = await fetch(view.url + path, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"value":"dark"}',
+  })
+  assert.equal(write.status, 200)
+  await view.stop()
+  assert.deepEqual(await (await fetch(first.url + path)).json(), { value: 'dark' })
+  await first.stop()
+
+  const managed = await start(true)
+  const output = execFileSync(process.execPath, [cli], { ...options, encoding: 'utf8', timeout: 5000 })
+  assert.ok(output.includes(managed.url))
+  assert.match(await (await fetch(managed.url)).text(), /color-scheme: dark/)
+  await managed.stop()
 })

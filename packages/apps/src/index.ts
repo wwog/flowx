@@ -100,6 +100,8 @@ export interface AppsService {
   /** Host-only. Returns a live grant, refreshing it when supported. */
   connection(id: string): Promise<Connection | undefined>
   isCurrent(id: string, grant: Connection): boolean
+  /** Restore a QR session synchronously before workflow recovery. */
+  savedScan(connector: Connector): Extract<Connection, { method: 'token' }> | undefined
   /** Commit private polling state only for the registered QR connector's current grant. */
   updateScanFields(connector: Connector, grant: Connection, fields: Record<string, string>): void
   checkRequest(req: FlowxRequest): void
@@ -287,11 +289,16 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       const app = apps.get(id)
       return !!app && !app.connector.local && !app.probeFailed && store.read(app.owner)?.accessToken === grant.accessToken
     },
-    updateScanFields(connector, grant, fields) {
+    savedScan(connector) {
       const app = apps.get(connector.id)
       if (!connector.qr || app?.connector !== connector) throw new Error('Invalid QR connector')
       const current = store.read(app.owner)
-      if (current?.method !== 'token' || current.accessToken !== grant.accessToken) throw new Error('Stale QR grant')
+      return current?.method === 'token' ? current : undefined
+    },
+    updateScanFields(connector, grant, fields) {
+      const current = service.savedScan(connector)
+      if (!current || current.accessToken !== grant.accessToken) throw new Error('Stale QR grant')
+      const app = apps.get(connector.id)!
       store.save(app.owner, { ...current, fields: { ...current.fields, ...fields } })
     },
     register(connector) {

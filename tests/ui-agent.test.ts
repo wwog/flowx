@@ -235,6 +235,11 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(find('.ag-panel footer')!.textContent, '成功')
   assert.equal(find('.ag-output pre')!.textContent, 'first\nsecond')
   assert.ok(find('[aria-label="复制命令"]') && find('[aria-label="复制输出"]'))
+  find('[aria-label="复制输出"]')!.click()
+  const copy = await wait('dialog.fx-modal textarea[readonly]') as HTMLTextAreaElement
+  assert.equal(copy.value, 'first\nsecond')
+  assert.equal(copy.selectionEnd, copy.value.length)
+  find('dialog.fx-modal button')!.click()
   assert.equal(find('.ag-request pre')!.textContent, activity.text)
   options.click()
   await wait('.ag-split .ag-popup')

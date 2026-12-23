@@ -25,6 +25,8 @@ flowchart TB
     registry --> call["agent.call"] --> agents["agents · 项目队列与会话"]
     agents --> provider["Agent 提供者"]
     weixin["flowx-app-weixin · 微信 ClawBot"] <-->|本人私聊与最终回复| agents
+    weixin <-->|绑定期间提供 weixin 服务| wxNodes["flowx-node-weixin"]
+    wxNodes -->|注册收发节点| registry
     agents --> git["可选的本地 Git worktree 与合并审批"]
     plugins["脚本、人工确认、子流程、应用节点"] -->|注册| registry
     runtime --> store["runStore · 事件日志"]
@@ -67,9 +69,13 @@ flowchart TB
 
 [TMM 接入](apps.md#tmm-消息与回复)沿用这项分工。`flowx-app-tmm` 在 Node 进程内按需加载其 `native/` 目录中匹配当前平台和架构的 release 版 SDK，维护扫码会话并查询群名和用户资料。它通过 Apps 的账号视图展示昵称，打开详情时再读取本机会话数量和 TMM 数据根目录。`flowx-node-tmm` 分别注册普通消息、22 型 HTML 卡片和收取消息节点。两个发送节点都在收到发送回执后完成。收取节点通过运行时的持久等待关联回执和可选按钮。
 
-[微信 ClawBot](apps.md#微信-clawbot) 由 [flowx-app-weixin](../packages/app-weixin/src/index.ts) 直接连接微信 iLink。扫码确认后，Apps 在同一 SQLite 事务中保存加密授权并通过 `agents.prepareChannel` 返回的函数创建专属会话。`agent_channels` 标记用途，`agents.attachChannel` 在绑定成功和主机就绪时挂接该会话的发送函数。更换绑定、断开或卸载时中止长轮询和在途轮次。新授权创建新会话，重启沿用原会话。
+[微信 ClawBot](apps.md#微信-clawbot) 由 [flowx-app-weixin](../packages/app-weixin/src/index.ts) 直接连接微信 iLink。扫码确认后，Apps 在同一 SQLite 事务中保存加密授权并通过 `agents.prepareChannel` 返回的函数创建专属会话。`agent_channels` 标记用途，`agents.attachChannel` 挂接该会话的发送函数。启动时连接插件用 `apps.savedScan` 在运行恢复前同步恢复绑定，主机就绪后开始长轮询。更换绑定、断开或卸载时中止长轮询和在途轮次。新授权创建新会话，重启沿用原会话。
 
-连接插件校验私聊双方和消息类型，按顺序向 Agent 提交文字。Agent 在创建轮次的事务中写入 `agent_channel_messages`，按会话和微信消息 ID 去重。连接插件在处理一批消息后保存加密游标。重启遇到已开始的消息时跳过，发送结果不明时不自动重发。
+连接有效期间，连接插件通过子插件提供 `weixin` 服务。[flowx-node-weixin](../packages/node-weixin/src/index.ts) 依赖该服务，注册 `weixin.send` 和 `weixin.receive`。服务撤下时内核清理节点和监听器，节点目录变化通过 `flowx/nodes-changed` 通知工作台。发送节点是 `external`，使用当前绑定的私聊地址和回复凭据。图片按 [iLink 媒体协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md#cdn-媒体流程) 加密上传，凭据、上传地址和媒体密钥不写入 journal。
+
+连接插件只轮询一次，校验私聊双方和消息类型后按顺序处理。收取节点用 `exec.suspend` 保存本地会话 ID、起始时间、顺序和筛选条件，重启只恢复同一绑定的未决等待。最早匹配的等待独占一条消息。下载附件和恢复运行前，连接插件在 `weixin_receipts` 中记录会话、消息和等待 ID。重复投递只能完成原等待。图片写入 blobs，运行历史保存附件引用。只有节点插件持有恢复密钥。
+
+未匹配的消息交给 Agent。Agent 在创建轮次的事务中写入 `agent_channel_messages`，按会话和微信消息 ID 去重。连接插件在处理一批消息后保存加密游标。重启遇到已开始的消息时跳过，发送结果不明时不自动重发。
 
 微信插件将通过校验且未重复的私聊文字或图片消息中的 `context_token` 加密保存在当前绑定中。取得凭据前，`sendBlocked` 向 Agent 提供操作提示，主机拒绝直发并将普通提问标记为本轮仅在本地回复。取得凭据后，直发和 Agent 回复使用同一份凭据。直发文字复用单会话的在途限制和历史展示，跳过提供者和模型上下文。专属会话不允许工作流复用。
 
@@ -79,13 +85,17 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 内置插件 `flowx-marketplace` 向浏览器提供 `pluginMarketplace` 视图，由 [ui-plugins](../plugins/ui-plugins/client.js) 放入插件侧栏。主机把自定义仓库的地址、分支或标签、市场目录写入 `flowx.db` 的 `marketplace_repositories` 表。默认市场指向 `wwog/flowx` 的 `main` 分支和 `examples/external-plugins` 子目录。启动主机无需连接仓库。
 
-浏览时，[市场插件](../packages/marketplace/src/repository.ts) 在临时目录浅克隆仓库，按需读取 [index.jsonl](extensions.md#插件市场与仓库格式) 和缩略图。安装时按仓库 ID 和插件名重新查索引，校对浏览时的版本，再检出该目录。默认市场可使用随附索引，源码环境也可在仓库不可达时展示本地示例。页面标明来源，安装时不能切换来源。
+浏览时，[市场插件](../packages/marketplace/src/repository.ts) 在临时目录浅克隆仓库，按需读取 [index.jsonl](extensions.md#插件市场与仓库格式) 和缩略图。安装时按仓库 ID 和插件名重新查索引，校对浏览时的版本，再检出该目录。默认市场无远端索引时可使用随附索引。此时若远端缺少对应插件目录，或仓库不可达，源码版可展示完整的本地示例。页面标明来源，安装时不能切换来源。
 
 `flowx-plugins` 的 `pluginInstaller` 在同一个安装锁内拒绝同名覆盖，检查暂存副本的名称和版本，再执行已有的预检、发布与热加载流程。安装副本归插件管理器管理，移除市场仓库不影响已安装插件。
 
+[市场中的外部插件](extensions.md#市场插件的节点和页面)各自注册页面、HTTP 路由和幂等查询节点。主机在[热加载接口](../packages/host/src/hot-contract.ts)提供节点注册表使用的 Zod 和 HTTP 错误类型。普通插件和热加载插件共用[主机存储接口](../packages/host/src/storage.ts)，按插件名分区保存 JSON。`flowx.db` 的 `plugin_storage` 表以插件名和键为联合主键，只有活动 Fiber 可以写入。插件预检使用进程内存库。
+
+RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保存本地关注列表。天气插件按经纬度合并并发请求，成功结果由页面和工作流共享 60 分钟。所选城市经页面存储接口写入主机，预报只在主机缓存，切换城市或重新打开页面不会延长有效期。
+
 ## 主机从启动到停止
 
-1. [CLI](../packages/host/src/cli.ts) 调用 [loadHostConfig](../packages/host/src/config.ts)。[仓库配置](../flowx.config.json)使用配置文件旁的 `plugins/` 作为系统插件目录。主机启动时创建 `<dataDir>/workflows/` 和 `<dataDir>/plugins/`。画布目录随数据目录确定，插件参数不能改写它。示例工作流需要手动导入。
+1. [CLI](../packages/host/src/cli.ts) 调用 [loadHostConfig](../packages/host/src/config.ts)。[仓库配置](../flowx.config.json)使用配置文件旁的 `plugins/` 作为系统插件目录。CLI 启动前[独占数据目录](../packages/host/src/host-lock.ts)，通过 `runtime.lock` 持有与业务数据库独立的进程锁，在 `active-host.json` 发布就绪主机的进程号和地址。第二个入口复用已运行的 `127.0.0.1` 服务，避免重复恢复任务或启动调度器。主机启动时创建 `<dataDir>/workflows/` 和 `<dataDir>/plugins/`。画布目录随数据目录确定，插件参数不能改写它。示例工作流需要手动导入。
 2. [加载器](../packages/host/src/loader.ts)扫描系统目录、外部目录和 `<dataDir>/plugins/`，先检查清单与名称冲突，再应用 `enabledPlugins` 和停用、移除记录。主机把浏览器入口交给客户端模块服务。
 3. [startHost](../packages/host/src/index.ts) 创建根上下文，按插件名顺序载入普通主机入口。内核按服务是否齐备决定何时调用 `apply`。定义服务读取工作流，节点插件向注册表登记类型。随后主机初始化选择热加载的外部插件。缺依赖的插件保持 `pending`，普通插件初始化报错会使启动失败。
 4. 主机等待 HTTP 监听就绪。准备期间 `hostLifecycle.ready` 为假，HTTP 返回 503。就绪后，主机先调用 `workflows.recover()`，再发出 `flowx/host-ready` 启动定时调度。这个顺序让恢复逻辑能看到完整的节点注册表，并让调度器识别上次尚未结束的运行。
@@ -127,7 +137,7 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 | 位置 | 内容与生命周期 |
 | --- | --- |
 | `<dataDir>/workflows/*.flowx.json` | 可编辑的工作流文件。工作台或 API 保存后立即登记，直接改文件需要重启主机重新扫描 |
-| `<dataDir>/flowx.db` | `definitions` 保存版本，`definition_current` 指向当前版本。`run_events` 按 `(run_id, seq)` 存放追加式日志。显示名称、触发开关、应用绑定、项目摘要和 Agent 会话也使用此库 |
+| `<dataDir>/flowx.db` | `definitions` 保存版本，`definition_current` 指向当前版本。`run_events` 按 `(run_id, seq)` 存放追加式日志。显示名称、触发开关、应用绑定、项目摘要、Agent 会话和 `plugin_storage` 键值数据也使用此库 |
 | `<dataDir>/blobs/` | 启用 blob 服务后，超出阈值的大字段单独存放。历史详情和恢复可能需要这些文件，目前没有自动回收 |
 | `<dataDir>/plugins/`、`plugin-state.json` | 安装副本、停用和移除记录。系统及外部插件源码仍在其配置目录 |
 | `<dataDir>/apps.key` | 应用连接的本地密钥，恢复已保存的远端连接需要一并保留 |
@@ -142,15 +152,21 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 [客户端模块服务](../packages/client-modules/src/index.ts)返回 HTML、模块清单和共享库映射。浏览器按依赖加载视图插件，`ui-shell` 提供导航，`ui-workbench` 实现画布。工作流的编辑、执行和历史查询都经过主机接口。左侧列表的右键菜单使用目标行的工作流 ID，打开菜单时保留当前画布和选择。
 
+工作台、插件管理、插件市场和 Agent 通过 [共享弹窗模块](../packages/client-modules/src/modal.js) 展示确认、输入和手动复制界面。`ui-shell` 提供主题样式。弹窗挂在页面顶层，视图刷新时保留输入，发起操作的视图卸载时取消操作。工作台等待确认时仍可接收更新，删除前按原工作流重新定位列表项，编辑前检查草稿是否仍是同一份。Apps 的 [OAuth 授权](apps.md#连接方式和凭据存储) 弹窗提供前往服务商的链接和当前页授权选项。
+
 加载工作流或列表为空时，`ui-workbench` 不挂载右侧面板。编辑和执行历史共用 `ui-shell` 的面板样式，宽度固定为左栏默认值（302px），不受用户调整左栏宽度的影响。
 
 | 事件流 | 用途 |
 | --- | --- |
 | `/api/events` | 通知运行变化和节点目录变化。没有历史事件补发，重连后重新查询快照 |
-| `/flowx/client-events` | 推送带版本的模块清单，浏览器据此更新变动的视图和依赖方 |
+| `/flowx/client-events` | 推送模块清单、页面存储变动和工作台偏好，重连时重新发送清单和偏好 |
 | `/api/agent/events` | 更新 Agent 对话、工具活动和待确认请求 |
 
-`ui-shell` 提供左下角的设置入口和 `registerSettings`，内置通用、外观两页，Agent 插件注册自己的设置页。启动页面和外观保存在浏览器。页面通过 `navigate` 传递一次性的运行、事项或会话定位信息，工作台与 Apps 按需使用 Agent 插件提供的跳转入口。
+窗口宽度不超过 760px 时，`ui-shell` 将导航移到底部居中，侧栏按钮放在 Flowx 旁，主题和设置放在右上角。鼠标悬停侧栏按钮或主内容区左边缘时，侧栏浮在主内容上方，保留当前焦点。点击按钮展开后，主内容和底部导航暂时禁止交互。切换页面或跨过宽度断点时收起侧栏。
+
+`ui-shell` 提供设置入口和 `registerSettings`，内置通用、外观两页，Agent 插件注册自己的设置页。页面的 [`ctx.storage`](extensions.md#插件存储) 通过客户端模块服务读写 `flowx.db` 中独立于主机插件的页面分区。启动页面、外观、左栏宽度和导航标签顺序随启动清单下发。页面通过 `navigate` 传递一次性的运行、事项或会话定位信息，工作台与 Apps 按需使用 Agent 插件提供的跳转入口。
+
+`ui-shell` 将导航顺序保存为页面 ID 数组 `navOrder`。渲染时跳过未注册的页面，未记录的页面按默认的 `order` 和名称排在末尾。拖动只调整可见标签的顺序，给暂时缺失的插件保留原位置。页面注册或卸载时取消正在进行的拖动，当前页面卸载时回到工作流页。
 
 ## 独立 CLI 和 macOS 工作台
 
@@ -158,10 +174,11 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 根目录的 [macOS 工程](../src-tauri/tauri.conf.json)独立管理应用生命周期。安装 Node.js 26 或更高版本、pnpm、Rust 和 Xcode 命令行工具，首次运行前执行 `pnpm install`。
 
-- **开发** 在仓库根目录执行 `pnpm dev` 或 `pnpm tauri dev`。如果 PATH 中已有 Tauri CLI，也可直接运行 `tauri dev`。开发版使用本机 Node 执行 `packages/host/src/cli.ts`，读取根目录配置和插件源码，无需预先构建 CLI 或另起 Web 服务。终端会显示访问地址、配置文件和数据目录。默认开发数据位于 `~/Library/Application Support/app.flowx.desktop/dev/data/`。客户端插件文件变更会热更新，修改主机 TS 或插件清单后需重新运行命令。
+- **开发** 在仓库根目录执行 `pnpm dev` 或 `pnpm tauri dev`。如果 PATH 中已有 Tauri CLI，也可直接运行 `tauri dev`。开发版使用本机 Node 执行 `packages/host/src/cli.ts`，读取根目录配置和插件源码，无需预先构建 CLI 或另起 Web 服务。终端会显示访问地址、配置文件和数据目录。默认与 `pnpm flowx` 共用仓库的 `data/`。客户端插件文件变更会热更新，修改主机 TS 或插件清单后需重新运行命令。
 - **打包** `pnpm build:mac` 先运行 `pnpm build:cli`，再将完整分发目录打包进 `src-tauri/target/release/bundle/macos/Flowx.app`。本机构建使用临时签名，未公证。
+- **正式发布** [CI](../.github/workflows/ci.yml) 校验版本标签并打包带有更新公钥的应用。正式版在启动主机前和运行期间每 6 小时检查一次更新。客户端通过 GitHub Release 正文和 `latest.json` 判断最低可用版本，记录到应用数据根目录的 `minimum-version` 文件。强制更新期间，工作台无法打开或操作。应用在安装前验证更新包签名与版本，重启时关闭原主机。更新操作仅由原生进程发起，工作台和插件没有安装权限。详见[发布和更新](release.md)。
 
-桌面端锁定应用数据目录后，以 `--managed` 启动一份主机。正式版使用随包 CLI，默认数据位于 `~/Library/Application Support/app.flowx.desktop/data/`。主机仅监听 `127.0.0.1`，优先复用上次的端口以保留 Web 偏好。首次启动或端口已占用时由系统分配端口。应用等待子进程发出 `FLOWX_READY`，所有窗口共用该地址和同一份工作台。退出时关闭子进程标准输入，主机按正常流程停机。客户端可通过[窗口服务](extensions.md#桌面窗口)打开指定页面和调整窗口。
+桌面端锁定应用数据目录后，以 `--managed` 启动或复用主机。正式版与独立 CLI 默认共用 `~/Library/Application Support/Flowx-App/data/`。新启动的托管主机仅监听 `127.0.0.1`，优先复用上次的端口。首次启动或端口已占用时由系统分配端口。应用等待子进程发出 `FLOWX_READY`，所有窗口共用该地址和同一份工作台。最先启动的入口负责主机生命周期。关闭复用该主机的窗口不会停止原主机。客户端可通过[窗口服务](extensions.md#桌面窗口)打开指定页面和调整窗口。
 
 ## 部署与备份
 

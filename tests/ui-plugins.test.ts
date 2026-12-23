@@ -155,6 +155,12 @@ test('desktop navigation fits 5½ tabs by default and keeps at least five when r
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const compact = Object.assign(new window.EventTarget(), { matches: false })
   Object.assign(window, { matchMedia: () => compact, innerWidth: 1200 })
+  const writes: Array<[string, number?]> = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, '/flowx/storage/ui-shell?key=navWidth')
+    writes.push([init.method!, init.body ? JSON.parse(String(init.body)).value : undefined])
+    return Response.json({ ok: true })
+  })
   const kernel = await boot({
     plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
   })
@@ -186,16 +192,16 @@ test('desktop navigation fits 5½ tabs by default and keeps at least five when r
   assert.equal(width(), initial)
   pointer('pointermove', 345)
   assert.equal(width(), initial + 50)
-  assert.equal(window.localStorage.getItem('flowx.navWidth'), null)
+  assert.equal(writes.length, 0)
   pointer('pointermove', 10)
   assert.equal(width(), five)
   pointer('pointerup', 10)
-  assert.equal(window.localStorage.getItem('flowx.navWidth'), String(five))
+  assert.equal(kernel.manifest.preferences.navWidth, five)
   pointer('pointermove', 500)
   assert.equal(width(), five)
   handle.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight' }))
   assert.equal(width(), five + 10)
-  assert.equal(window.localStorage.getItem('flowx.navWidth'), String(five + 10))
+  assert.equal(kernel.manifest.preferences.navWidth, five + 10)
   pointer('pointerdown', 280)
   pointer('pointermove', 1100)
   assert.equal(width(), 600)
@@ -208,20 +214,168 @@ test('desktop navigation fits 5½ tabs by default and keeps at least five when r
   assert.equal(width(), 600)
   handle.dispatchEvent(new window.MouseEvent('dblclick'))
   assert.equal(width(), initial)
-  assert.equal(window.localStorage.getItem('flowx.navWidth'), null)
+  await waitFor(() => writes.length === 4, 'nav width persisted')
+  assert.deepEqual(writes, [['PUT', five], ['PUT', five + 10], ['PUT', 600], ['DELETE', undefined]])
+})
+
+test('tab drags preview, cancel or save once without switching pages, and sync across windows', async t => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const compact = Object.assign(new window.EventTarget(), { matches: false })
+  Object.assign(window, { matchMedia: () => compact })
+  const writes: string[][] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, '/flowx/storage/ui-shell?key=navOrder')
+    assert.equal(init.method, 'PUT')
+    writes.push(JSON.parse(String(init.body)).value)
+    return Response.json({ ok: true })
+  })
+  const kernel = await boot({
+    plugins: [{ name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }],
+  })
+  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restoreDom() })
+  const list = document.querySelector<HTMLElement>('.fx-nav-list')!
+  const order = () => Array.from(list.children, item => item.getAttribute('data-nav'))
+  const plugins = list.querySelector<HTMLElement>('[data-nav="plugins"]')!
+  const sidebar = document.querySelector('.fx-page-sidebar')!
+  const pointer = (type: string, clientX: number, pointerId = 1, pointerType = 'mouse') =>
+    plugins.firstElementChild!.dispatchEvent(new window.PointerEvent(type, {
+      bubbles: true, pointerId, pointerType, clientX,
+    }))
+  const click = () => plugins.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }))
+  pointer('pointerdown', 80)
+  pointer('pointermove', 20, 2)
+  pointer('pointermove', 77)
+  assert.equal(plugins.style.transform, '')
+  pointer('pointermove', 25)
+  assert.ok(plugins.classList.contains('dragging'))
+  assert.ok(list.firstElementChild!.getAttribute('style')?.includes('52px'))
+  pointer('pointercancel', 25)
+  assert.equal(plugins.style.transform, '')
+  assert.deepEqual(order(), ['main', 'plugins'])
+
+  pointer('pointerdown', 80)
+  pointer('pointermove', 25)
+  window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
+  pointer('pointerup', 25)
+  assert.deepEqual(order(), ['main', 'plugins'])
+  pointer('pointerdown', 80)
+  pointer('pointermove', 25)
+  assert.equal(writes.length, 0)
+  pointer('pointerup', 25)
+  click()
+  assert.deepEqual(order(), ['plugins', 'main'])
+  assert.deepEqual(writes, [['plugins', 'main']])
+  assert.ok(sidebar.isConnected)
+  assert.equal(list.querySelector('.fx-nav-highlight')?.parentElement?.dataset.nav, 'main')
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'navOrder' })
+  assert.equal(list.firstElementChild, plugins, 'own write leaves the button in place')
+
+  compact.matches = true
+  compact.dispatchEvent(new window.Event('change'))
+  assert.equal(list.previousElementSibling?.className, 'fx-shell-main')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  pointer('pointerdown', 25, 1, 'touch')
+  pointer('pointermove', 77, 1, 'touch')
+  pointer('pointerup', 77, 1, 'touch')
+  assert.deepEqual(order(), ['plugins', 'main'], 'a swipe does not reorder')
+  pointer('pointerdown', 25, 1, 'touch')
+  t.mock.timers.tick(310)
+  pointer('pointermove', 77, 1, 'touch')
+  pointer('pointerup', 77, 1, 'touch')
+  assert.deepEqual(order(), ['main', 'plugins'])
+  plugins.focus()
+  plugins.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, altKey: true, key: 'ArrowLeft' }))
+  assert.deepEqual(order(), ['plugins', 'main'])
+  assert.equal(document.activeElement, plugins)
+  t.mock.timers.reset()
+  await waitFor(() => writes.length === 3, 'tab moves persisted')
+  pointer('pointerdown', 25)
+  pointer('pointermove', 77)
+  kernel.manifest.preferences = { navOrder: null }
+  kernel.emit('storage', { plugin: 'ui-shell' })
+  window.dispatchEvent(new window.PointerEvent('pointerup', { pointerId: 1, clientX: 77 }))
+  assert.deepEqual(order(), ['main', 'plugins'])
+  assert.equal(writes.length, 3)
+  assert.ok(sidebar.isConnected)
+  list.querySelector<HTMLElement>('[data-nav="plugins"]')!.click()
+  assert.equal(list.querySelector('.active')?.getAttribute('data-nav'), 'plugins')
+  list.querySelector<HTMLElement>('[data-nav="main"]')!.click()
+})
+
+test('compact sidebar previews on hover and stays open after a click', async t => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  const compact = Object.assign(new window.EventTarget(), { matches: true })
+  Object.assign(window, { matchMedia: () => compact })
+  const kernel = await boot({
+    plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
+  })
+  t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restoreDom() })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const toggle = find('.fx-nav-toggle')
+  toggle.style.display = 'flex' // jsdom doesn't apply the compact media query when checking focusability.
+  const main = find('.fx-shell-main')
+  const nav = find('.fx-nav-list')
+  const sidebar = find('.fx-page-sidebar')
+  const pointer = (node: HTMLElement, type: string, init: PointerEventInit = {}) =>
+    node.dispatchEvent(new window.PointerEvent(type, { pointerType: 'mouse', ...init }))
+  const expanded = () => toggle.getAttribute('aria-expanded') === 'true'
+  pointer(main, 'pointermove', { clientX: 1 })
+  assert.ok(!expanded(), 'empty pages have no preview')
+  const item = document.createElement('button')
+  sidebar.append(item)
+  pointer(toggle, 'pointerenter', { pointerType: 'touch' })
+  pointer(main, 'pointermove', { clientX: 1, buttons: 1 })
+  assert.ok(!expanded(), 'touch and drag do not trigger hover')
+
+  const active = find('[data-nav="main"]')
+  active.focus()
+  pointer(toggle, 'pointerenter')
+  assert.ok(expanded())
+  assert.equal(document.activeElement, active)
+  assert.ok(!main.inert && !nav.inert)
+  pointer(toggle, 'pointerleave')
+  t.mock.timers.tick(50)
+  pointer(sidebar, 'pointerenter')
+  t.mock.timers.tick(300)
+  assert.ok(expanded())
+  pointer(sidebar, 'pointerleave')
+  t.mock.timers.tick(300)
+  assert.ok(!expanded())
+
+  pointer(main, 'pointermove', { clientX: 1 })
+  assert.ok(expanded())
+  pointer(main, 'pointermove', { clientX: 450 })
+  t.mock.timers.tick(300)
+  assert.ok(!expanded())
+  pointer(toggle, 'pointerenter')
+  toggle.click()
+  pointer(toggle, 'pointerleave')
+  t.mock.timers.tick(300)
+  assert.ok(expanded() && main.inert && nav.inert)
+  assert.equal(document.activeElement, item)
+  item.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  assert.ok(!expanded() && !main.inert && !nav.inert)
+  assert.equal(document.activeElement, toggle)
+  toggle.click()
+  toggle.click()
+  assert.ok(!expanded())
+  toggle.click()
+  find('.fx-nav-scrim').click()
+  assert.ok(!expanded())
 })
 
 test('navigation restores its saved width without overwriting it in a narrower window', async t => {
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   Object.assign(window, { innerWidth: 900 })
-  window.localStorage.setItem('flowx.navWidth', '520')
   const kernel = await boot({
+    preferences: { navWidth: 520 },
     plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
   })
   t.after(() => { kernel.plugins.get('ui-shell').context.dispose(); restoreDom() })
   const nav = document.querySelector<HTMLElement>('.fx-shell-nav')!
   assert.equal(nav.style.getPropertyValue('--fx-nav-width'), '450px')
-  assert.equal(window.localStorage.getItem('flowx.navWidth'), '520')
+  assert.equal(kernel.manifest.preferences.navWidth, 520)
   Object.assign(window, { innerWidth: 1200 })
   window.dispatchEvent(new window.Event('resize'))
   assert.equal(nav.style.getPropertyValue('--fx-nav-width'), '520px')
@@ -230,8 +384,9 @@ test('navigation restores its saved width without overwriting it in a narrower w
 test('theme waves originate at the icon, honor reduced motion, and cannot undo newer choices', async t => {
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const root = document.documentElement
-  window.localStorage.setItem('flowx.theme', 'dark')
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
   const kernel = await boot({
+    preferences: { theme: 'dark' },
     plugins: [{ name: 'ui-shell', url: pathToFileURL(join(process.cwd(), 'plugins/ui-shell/client.js')).href }],
   })
   const shell = kernel.plugins.get('ui-shell').context
@@ -286,12 +441,14 @@ test('theme waves originate at the icon, honor reduced motion, and cannot undo n
   reduced = false
   button.click()
   paint()
-  window.dispatchEvent(new window.StorageEvent('storage', { key: 'flowx.theme', newValue: 'light' }))
+  kernel.manifest.preferences = { theme: 'light' }
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'theme' })
   assert.equal(waves[2].skipped, true)
   waves[2].update()
   assert.equal(button.value, 'light')
   assert.equal(root.style.colorScheme, 'light')
-  window.dispatchEvent(new window.StorageEvent('storage', { key: 'flowx.theme', newValue: null }))
+  kernel.manifest.preferences = { theme: null }
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'theme' })
   assert.equal(button.value, 'system')
   assert.equal(root.style.colorScheme, 'light dark')
   button.click()
@@ -339,6 +496,7 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = String(input)
     requests.push(`${init?.method || 'GET'} ${url}`)
+    if (url === '/flowx/storage/ui-shell?key=theme') return Response.json({ ok: true })
     if (url === '/api/nodes') return jsonResponse({
       nodes: [{ name: 'bash', plugin: 'flowx-node-bash' }],
       triggers: [{ type: 'trigger.manual', title: '手动触发', plugin: 'flowx-api' }],
@@ -404,7 +562,7 @@ export function apply(ctx) {
 
   const compact = Object.assign(new window.EventTarget(), { matches: false })
   Object.assign(window, { matchMedia: () => compact })
-  await boot({
+  const kernel = await boot({
     title: 'plugins test',
     kernel: '/flowx/client-kernel.js',
     plugins: [
@@ -430,7 +588,7 @@ export function apply(ctx) {
     theme.click()
     assert.equal(theme.value, value)
     icons.add(icon())
-    assert.equal(window.localStorage.getItem('flowx.theme'), value)
+    assert.equal(kernel.manifest.preferences.theme, value)
     assert.equal(document.documentElement.style.colorScheme, value === 'system' ? 'light dark' : value)
   }
   cycleTheme('light')
@@ -452,7 +610,9 @@ export function apply(ctx) {
   compact.matches = true
   compact.dispatchEvent(new window.Event('change'))
   assert.equal(main.nextElementSibling, nav)
-  assert.equal(brand.closest('.fx-shell-nav'), toggle.parentElement)
+  assert.equal(brand.nextElementSibling, toggle)
+  assert.equal(toggle.nextElementSibling, theme)
+  assert.equal(theme.nextElementSibling, document.querySelector('.fx-open-settings'))
   assert.equal(nav.querySelector('[aria-current="page"]'), mainNav)
   toggle.click()
   assert.equal(main.inert, true)
@@ -460,6 +620,7 @@ export function apply(ctx) {
   compact.matches = false
   compact.dispatchEvent(new window.Event('change'))
   assert.equal(brand.parentElement!.nextElementSibling, nav)
+  assert.equal(brand.nextElementSibling, theme)
   assert.equal(toggle.getAttribute('aria-expanded'), 'false')
   assert.equal(main.inert, false)
   assert.equal(nav.inert, false)
@@ -525,11 +686,13 @@ export function apply(ctx) {
   action('reload-plugin').click()
   await waitFor(() => page.textContent?.includes('已重新加载 demo-installed'), 'host plugin reloaded')
   assert.ok(requests.includes('POST /api/plugins/reload'))
-  window.confirm = () => false
   action('remove-plugin').click()
+  assert.match(find('dialog.fx-modal').textContent, /demo-installed.*\n.*永久删除安装目录/)
+  find('dialog.fx-modal button').click()
+  await Promise.resolve()
   assert.ok(!requests.includes('POST /api/plugins/remove'))
-  window.confirm = () => true
   action('remove-plugin').click()
+  find('dialog.fx-modal .fx-btn-danger').click()
   await waitFor(() => !action('remove-plugin'), 'plugin deleted')
   assert.ok(page.querySelector('[data-plugin-folder]'))
   assert.equal(find('.fx-plugin-row').dataset.pluginName, 'flowx-api')
@@ -634,6 +797,10 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
     document.querySelector('[data-plugin-name="demo-hot"] .fx-plugin-status')?.textContent ?? '',
     /运行中/,
   )
+  find('[data-action="remove-plugin"]').click()
+  assert.ok(find('dialog.fx-modal'))
+  find('[data-nav="main"]').click()
+  await waitFor(() => !find('dialog.fx-modal'), 'unmount cancels the plugin dialog')
 })
 
 test('the marketplace switches Git sources, filters listings and opens installed plugin details', async t => {
@@ -717,8 +884,13 @@ test('the marketplace switches Git sources, filters listings and opens installed
   assert.match(document.querySelector('.fx-plugin-notice')!.textContent!, /已热加载/)
   market().click()
   await waitFor(() => result()?.textContent === '已安装 · 查看', 'remembered market')
-  window.confirm = () => true
   button('.fx-market .fx-btn-danger').click()
+  assert.ok(document.querySelector('dialog.fx-modal')!.textContent.includes(custom.url))
+  button('dialog.fx-modal button').click()
+  await Promise.resolve()
+  assert.ok(added)
+  button('.fx-market .fx-btn-danger').click()
+  button('dialog.fx-modal .fx-btn-danger').click()
   await waitFor(() => result()?.textContent === '安装本地示例', 'market removed')
   assert.equal(added, false)
   assert.equal(input('市场仓库').value, 'flowx')

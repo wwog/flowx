@@ -42,7 +42,7 @@ export function fieldElement(node, key, property, required, value, state) {
   const label = h('div', { class: 'fx-field-label' },
     h('span', { text: property.title || key }),
     required ? h('span', { class: 'fx-field-req', text: '*' }) : null,
-    !node.type.startsWith('tmm.') && property.title && property.title !== key ? h('span', { class: 'fx-small fx-muted', text: key }) : null)
+    !/^(tmm|weixin)\./.test(node.type) && property.title && property.title !== key ? h('span', { class: 'fx-small fx-muted', text: key }) : null)
   const field = h('div', { class: 'fx-field' }, label,
     property.description ? h('div', { class: 'fx-field-desc', text: property.description }) : null)
   if (property.editor === 'tmm-members') {

@@ -1,0 +1,8 @@
+{
+  "name": "flowx-github",
+  "version": "0.1.0",
+  "description": "关注 GitHub 仓库，在页面和工作流里查看仓库概况、Issue、PR 和发布版本。",
+  "entry": "./index.mjs",
+  "hotReload": true,
+  "client": "./client.js"
+}

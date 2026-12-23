@@ -135,6 +135,7 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   assert.equal(initial.plugins.some((plugin) => plugin.name === 'flowx-nav-test'), false)
 
   const html = await (await host.url('/')).text()
+  assert.match(html, /<link rel="icon" href="data:image\/png;base64,iVBORw0KGgo/)
   assert.match(html, /<script type="importmap">/)
   assert.match(html, /"events":"\/flowx\/client-events"/)
   assert.match(html, /\/flowx\/client\/ui-shell\.js\?rev=/)
@@ -142,6 +143,10 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   const dropdown = await host.url('/flowx/vendor/dropdown.js')
   assert.equal(dropdown.status, 200)
   assert.match(await dropdown.text(), /export function dropdown/)
+  assert.ok(html.includes('"@flowx/client-modules/modal":"/flowx/vendor/modal.js"'))
+  const modal = await host.url('/flowx/vendor/modal.js')
+  assert.equal(modal.status, 200)
+  assert.match(await modal.text(), /export function confirmModal/)
   const vendor = await host.url('/flowx/vendor/react.js')
   assert.equal(vendor.status, 200)
   assert.match(vendor.headers.get('content-type') ?? '', /javascript/)
@@ -295,4 +300,51 @@ test('browser imports share a revision and only resolve published plugin sources
   assert.equal(modules.refresh(), false)
   modules.remove('demo')
   assert.equal((await host.url(updated)).status, 404)
+})
+
+test('client KV persists JSON by plugin, streams invalidations and keeps host keys private', async t => {
+  const options = { enabledPlugins: ['flowx-server', 'flowx-client-modules', 'ui-shell', 'ui-plugins'] }
+  let h = await startExampleHost(options)
+  const sse = await openSse(h.base + '/flowx/client-events')
+  t.after(async () => { await sse.close(); await h.host.stop() })
+  const fiber = h.host.ctx.plugin({
+    name: 'ui-plugins',
+    apply(ctx) {
+      assert.throws(() => ctx.storage.set('secret', 'bad'), /during registration/)
+    },
+  })
+  const storage = fiber.ctx.storage
+  storage.set('secret', 'private')
+  const path = '/flowx/storage/ui-plugins'
+  const key = '?key=' + encodeURIComponent('a:&/城市')
+  const value = { nested: [1, false, null, '</script>'] }
+  assert.deepEqual(await (await h.url(path + '?key=secret')).json(), {})
+  assert.equal((await h.url(path + key, { method: 'PUT', body: { value } })).status, 200)
+  assert.deepEqual(await (await h.url(path)).json(), { entries: [['a:&/城市', value]] })
+  assert.deepEqual(await (await h.url('/flowx/storage/ui-shell' + key)).json(), {})
+  assert.equal((await h.url('/flowx/storage/unknown')).status, 404)
+  assert.equal((await h.url(path + '?key=', { method: 'DELETE' })).status, 400)
+  assert.equal((await h.url(path + key, { method: 'PUT', body: {} })).status, 400)
+  const event = await sse.waitForEvent(e => e.event === 'storage', 'storage invalidation')
+  assert.deepEqual(event.data, { plugin: 'ui-plugins', key: 'a:&/城市' })
+  const theme = '/flowx/storage/ui-shell?key=theme'
+  await h.url(theme, { method: 'PUT', body: { value: 'dark' } })
+  const change = await sse.waitForEvent(e => e.data.preferences?.theme === 'dark', 'theme change')
+  assert.equal(change.data.plugin, 'ui-shell')
+  const navOrder = ['plugins', 'unloaded-page', 'main']
+  await h.url('/flowx/storage/ui-shell?key=navOrder', { method: 'PUT', body: { value: navOrder } })
+  const reordered = await sse.waitForEvent(e => e.data.key === 'navOrder', 'navigation order')
+  assert.deepEqual(reordered.data.preferences.navOrder, navOrder)
+  assert.doesNotMatch(await (await h.url('/')).text(), /private|nested|localStorage/)
+  await sse.close()
+  await h.host.stop()
+  assert.throws(() => storage.get('secret'), /inactive/)
+  h = await startExampleHost({ ...options, dataDir: h.dataDir })
+  assert.ok((await (await h.url('/')).text()).includes('"navOrder":' + JSON.stringify(navOrder)))
+  assert.deepEqual(await (await h.url(path + key)).json(), { value })
+  assert.equal(h.host.ctx.plugin({ name: 'ui-plugins', apply() {} }).ctx.storage.get('secret'), 'private')
+  await h.url(path + key, { method: 'PUT', body: { value: null } })
+  assert.deepEqual(await (await h.url(path + key)).json(), { value: null })
+  await h.url(path + key, { method: 'DELETE' })
+  assert.deepEqual(await (await h.url(path + key)).json(), {})
 })

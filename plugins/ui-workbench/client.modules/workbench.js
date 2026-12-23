@@ -39,8 +39,9 @@ function onEditorKeyDown(app, event) {
   else clearSelection(app)
 }
 
-export function createWorkbench(agentLink) {
+export function createWorkbench(agentLink, storage) {
   const app = {
+    storage,
     state: createState(),
     rootEl: null,
     eventSource: null,
@@ -101,6 +102,7 @@ export function createWorkbench(agentLink) {
     }
     listen(document, 'focusin', dismissMenu)
     listen(document, 'pointerdown', (app, event) => {
+      if (event.target.closest?.('.fx-modal')) return
       dismissMenu(app, event)
       const focused = document.activeElement
       if (focused?.matches('[data-workflow-title]') && !event.target.closest?.('.fx-workflow-title')) focused.blur()

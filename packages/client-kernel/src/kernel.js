@@ -169,6 +169,51 @@ class SlotRegistry {
   }
 }
 
+// Serialize a plugin's requests so an earlier write cannot overtake a later one.
+function clientStorage(plugin, on) {
+  const path = '/flowx/storage/' + encodeURIComponent(plugin)
+  let pending
+  const listeners = new Set()
+  on('storage', change => {
+    if (change.plugin && change.plugin !== plugin) return
+    for (const listener of listeners) listener(change.key)
+  })
+  function request(method, key, value) {
+    async function run() {
+      const url = key === undefined ? path : path + '?key=' + encodeURIComponent(key)
+      const response = await fetch(url, {
+        method, body,
+        headers: body ? { 'content-type': 'application/json' } : undefined,
+        keepalive: method !== 'GET' && (!body || new Blob([body]).size < 65536),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error?.message || '保存或读取插件数据失败')
+      return data
+    }
+    // Take a snapshot before waiting for previous requests, including on pagehide.
+    const body = method === 'PUT' ? JSON.stringify({ value }) : undefined
+    const result = pending ? pending.then(run) : run()
+    const done = () => { if (pending === tail) pending = undefined }
+    const tail = result.then(done, done)
+    pending = tail
+    return result
+  }
+  function check(key) {
+    if (typeof key !== 'string' || !key) throw new TypeError('Storage key must be a non-empty string')
+    return key
+  }
+  return {
+    async get(key) { return (await request('GET', check(key))).value },
+    async entries() { return (await request('GET')).entries },
+    async set(key, value) { await request('PUT', check(key), value) },
+    async delete(key) { await request('DELETE', check(key)) },
+    onChange(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+}
+
 class ClientKernel {
   constructor(manifest, root) {
     this.manifest = manifest
@@ -276,6 +321,7 @@ class ClientKernel {
         }
       },
     }
+    base.storage = clientStorage(pluginName, base.on)
     return new Proxy(base, {
       get(target, property, receiver) {
         if (typeof property === 'symbol') return Reflect.get(target, property, receiver)
@@ -294,7 +340,9 @@ class ClientKernel {
       const onSnapshot = (event) => {
         try {
           const data = JSON.parse(event.data)
-          if (!data || !Array.isArray(data.plugins)) return
+          if (data.preferences) this.manifest.preferences = data.preferences
+          if (data.preferences || data.plugin) this.emit('storage', data)
+          if (!Array.isArray(data.plugins)) return
           void this.updateModules(data.plugins).catch((error) => {
             console.error('[flowx client] module update failed:', error)
           })
@@ -303,6 +351,7 @@ class ClientKernel {
         }
       }
       source.addEventListener('hello', onSnapshot)
+      source.addEventListener('storage', onSnapshot)
       source.addEventListener('modules', onSnapshot)
     } catch (error) {
       console.error('[flowx client] cannot watch client modules:', error)

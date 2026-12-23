@@ -44,7 +44,7 @@ export function parseSmartValue(raw) {
 }
 
 export function messageField(node, key) {
-  if (node.type !== 'tmm.send') return
+  if (node.type !== 'tmm.send' && node.type !== 'weixin.send') return
   const type = node.config?.messageType || 'text'
   if (key === 'text') return type === 'image' ? 'hidden' : type === 'text' ? 'required' : 'optional'
   if (key === 'path') return type === 'image' ? 'required' : 'hidden'

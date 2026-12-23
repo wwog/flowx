@@ -24,8 +24,15 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
     turn: 'turn', chat: 'chat', title: '修复登录', created: 1, status: 'completed', project: 'p', issue,
     archived: true, canUndo: true, workspace: { branch: 'refs/heads/main', path: 'here', merged: 'abc123' } }
   let settings = { archiveDays: 3, concurrency: 1 }
+  let undo = 0
   t.mock.method(globalThis, 'fetch', async (path: string, init?: RequestInit) => {
     const data = init?.body && JSON.parse(String(init.body))
+    if (path === '/flowx/storage/ui-workbench') return Response.json({ entries: [] })
+    if (path === '/flowx/storage/ui-shell?key=theme') {
+      assert.equal(init?.method, 'PUT')
+      assert.deepEqual(data, { value: 'dark' })
+      return Response.json({ ok: true })
+    }
     if (path === '/api/agent/settings') {
       if (data) settings = data
       return Response.json(settings)
@@ -40,6 +47,10 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
     }
     if (path === '/api/agent/tasks/turn/open') {
       task.archived = false
+      return Response.json({ chat: task.chat, project: task.project })
+    }
+    if (path === '/api/agent/tasks/turn/undo') {
+      undo++
       return Response.json({ chat: task.chat, project: task.project })
     }
     if (path === '/api/agent') return Response.json({
@@ -99,6 +110,11 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   await click('.fx-explorer-item .fx-btn')
   await wait('[aria-label="Agent 撤回"]')
   assert.match((await wait('.ag-task')).textContent!, /已归档/)
+  await click('[aria-label="Agent 撤回"]')
+  assert.match((await wait('.fx-modal')).textContent, /main.*abc123/)
+  await click('.fx-modal button')
+  assert.equal(undo, 0)
+  assert.ok(document.querySelector('.fx-explorer dialog[open]'))
   await click('[aria-label="Agent 会话"]')
   assert.equal((await wait('.ag-user')).textContent, '原会话内容')
   assert.equal(task.archived, false)
@@ -117,4 +133,9 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   assert.ok(back)
   back.click()
   assert.equal((await wait('.ag-user')).textContent, '原会话内容')
+  await click('[aria-label="Agent 队列"]')
+  await click('[aria-label="Agent 撤回"]')
+  await click('.fx-modal .fx-btn-danger')
+  await wait('.ag-user')
+  assert.equal(undo, 1)
 })

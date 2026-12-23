@@ -1,3 +1,4 @@
+import { confirmModal, copyModal } from '@flowx/client-modules/modal'
 import { discardDraft, flushAutosave, restoreDraft } from './autosave.js'
 import { renderWorkflowTree } from '../views/workflow-tree.js'
 import { closeHistory, openHistory } from './history.js'
@@ -27,13 +28,18 @@ export async function loadAll(app) {
   state.error = null
   renderEditor(app)
   try {
-    const [workflowsBody] = await Promise.all([
+    const [workflowsBody, entries] = await Promise.all([
       apiRequest('/workflows'),
+      app.storage.entries().catch(error => {
+        console.error('工作流草稿读取失败', error)
+        return []
+      }),
       refreshNodes(app),
     ])
     state.workflows = (workflowsBody.workflows || []).filter((item) => item.graph).map(viewWorkflow)
+    const drafts = new Map(entries)
     for (const workflow of state.workflows) {
-      restoreDraft(workflow)
+      restoreDraft(app, workflow, drafts.get(`draft:${workflow.id}`))
       if (workflow.edit?.pending) void flushAutosave(app, workflow)
     }
     const preferred =
@@ -153,11 +159,23 @@ export async function recoverRun(app, target, confirmResult) {
   const { runId, nodeName } = target
   const body = { callIndex: Number(target.callIndex), attempt: Number(target.attempt) }
   if (confirmResult) {
-    const raw = window.prompt(`仅在已核实 ${nodeName} 执行成功时，填写该步骤的 JSON 输出。提交后将直接继续下游步骤。`)
-    if (raw === null) return
-    try { body.output = JSON.parse(raw) }
-    catch { return showToast(app, '请填写有效的 JSON 输出', 'error') }
-  } else if (!window.confirm(`确定重新执行 ${nodeName}？请先核实上一次执行结果，避免重复写入。`)) return
+    const input = document.createElement('textarea')
+    input.setAttribute('aria-label', '步骤的 JSON 输出')
+    input.placeholder = '填写 JSON 输出'
+    input.rows = 6
+    input.spellcheck = false
+    if (!await confirmModal(app.rootEl, {
+      title: '补录已核实的结果', action: '提交并继续', input,
+      message: `仅在已核实 ${nodeName} 执行成功时，填写该步骤的 JSON 输出。提交后将直接继续下游步骤。`,
+      validate(value) {
+        try { body.output = JSON.parse(value) }
+        catch { return '请填写有效的 JSON 输出' }
+      },
+    })) return
+  } else if (!await confirmModal(app.rootEl, {
+    title: '重新执行步骤', action: '重新执行', danger: true,
+    message: `确定重新执行 ${nodeName}？请先核实上一次执行结果，避免重复写入。`,
+  })) return
   try {
     await apiRequest(`/runs/${encodeURIComponent(runId)}/${confirmResult ? 'confirm' : 'retry'}`, { method: 'POST', body })
     await refreshRuns(app, { forceDetail: true })
@@ -203,7 +221,7 @@ export async function copyWorkflowId(app, id) {
     await window.navigator.clipboard.writeText(id)
     showToast(app, '已复制工作流 ID', 'success')
   } catch {
-    window.prompt('无法访问剪贴板，请手动复制工作流 ID', id)
+    await copyModal(app.rootEl, id, '复制工作流 ID')
   }
 }
 
@@ -284,17 +302,22 @@ export async function importWorkflow(app, file) {
 
 export async function deleteWorkflow(app, id) {
   const { state } = app
-  const index = state.workflows.findIndex((item) => item.id === id)
+  const workflow = state.workflows.find((item) => item.id === id)
+  if (!workflow || state.busy || state.loading) return
+  if (!await confirmModal(app.rootEl, {
+    title: '删除工作流', action: '确认删除', danger: true,
+    message: `确定删除工作流「${workflow.title}」？\nID：${id}\n\n将永久删除画布文件。执行历史会保留，已启动的运行将继续。`,
+  })) return
+  // Polling can prepend newly discovered workflows while the dialog is open.
+  const index = state.workflows.indexOf(workflow)
   if (index < 0 || state.busy || state.loading) return
-  const workflow = state.workflows[index]
-  if (!window.confirm(`确定删除工作流「${workflow.title}」？\nID：${id}\n\n将永久删除画布文件。执行历史会保留，已启动的运行将继续。`)) return
   const active = workflow === state.workflow
   state.busy = 'delete'
   if (active) app.rootEl.inert = true
   renderWorkflowTree(app)
   try {
     await apiRequest(`/workflows/${encodeURIComponent(id)}`, { method: 'DELETE' })
-    discardDraft(workflow)
+    discardDraft(app, workflow)
     state.workflows.splice(index, 1)
     state.overview.delete(id)
   } catch (error) {

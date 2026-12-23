@@ -1,3 +1,4 @@
+import { confirmModal } from '@flowx/client-modules/modal'
 import { createElement as h, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, button, Dropdown } from './ui.js'
@@ -62,10 +63,13 @@ function TaskRow({ task, shell, open, projectName }) {
   const [error, fail] = useState('')
   const { issue, workspace: ws, undoOf, canUndo } = task
   const status = task.waiting ? 'waiting' : task.status
-  async function act(action) {
+  async function act(action, owner) {
     if (busy) return
-    if (action === 'undo' && !window.confirm('让 Agent 从 ' + ws.branch.slice(11) + ' 最新提交创建独立 worktree，撤回 ' +
-      ws.merged.slice(0, 10) + ' 的修复？你可以在会话中审查并决定是否合并。')) return
+    if (action === 'undo' && !await confirmModal(owner, {
+      title: 'Agent 撤回', action: '发起撤回', danger: true,
+      message: '让 Agent 从 ' + ws.branch.slice(11) + ' 最新提交创建独立 worktree，撤回 ' +
+        ws.merged.slice(0, 10) + ' 的修复？你可以在会话中审查并决定是否合并。',
+    })) return
     wait(true)
     fail('')
     try {
@@ -91,7 +95,7 @@ function TaskRow({ task, shell, open, projectName }) {
       button('执行历史', () => history(shell, task), undefined, { title: task.runId }),
       open && issue && shell.pages().includes('apps') && button(issueName(issue), () => showIssue(shell, issue)),
       open && ['queued', 'running'].includes(task.status) && button(status === 'queued' ? '取消排队' : '停止', () => act('stop'), undefined, { disabled: busy }),
-      canUndo && button('Agent 撤回', () => act('undo'), undefined, { disabled: busy, className: 'ag-undo' })),
+      canUndo && button('Agent 撤回', event => act('undo', event.currentTarget), undefined, { disabled: busy, className: 'ag-undo' })),
     error && h('div', { role: 'alert', className: 'ag-task-error' }, error))
 }
 

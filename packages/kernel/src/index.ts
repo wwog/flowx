@@ -191,7 +191,24 @@ export class Fiber {
   }
 }
 
+export interface PluginStorage {
+  get(key: string): unknown
+  set(key: string, value: unknown): void
+  delete(key: string): void
+  entries(prefix?: string): Array<[string, unknown]>
+}
+
+type StorageFactory = (ctx: Context) => PluginStorage
+const storageInstance = Symbol('plugin storage')
+
 export class Context {
+  private [storageInstance]?: PluginStorage
+
+  get storage(): PluginStorage {
+    if (!this.kernel.storageFor) throw new Error('Plugin storage is unavailable in this kernel')
+    return this[storageInstance] ??= this.kernel.storageFor(this)
+  }
+
   readonly kernel: Kernel
   readonly fiber: Fiber
   readonly config: unknown
@@ -269,7 +286,10 @@ export class Kernel {
   private needsResolve = false
   private shuttingDown = false
 
-  constructor() {
+  readonly storageFor?: StorageFactory
+
+  constructor(storageFor?: StorageFactory) {
+    this.storageFor = storageFor
     const rootPlugin: PluginLike = { name: 'root', inject: [], apply() {} }
     this.rootFiber = new Fiber(this, undefined, rootPlugin, undefined)
     this.rootFiber.state = 'active'
@@ -441,6 +461,6 @@ export class Kernel {
   }
 }
 
-export function createKernel(): Kernel {
-  return new Kernel()
+export function createKernel(storageFor?: StorageFactory): Kernel {
+  return new Kernel(storageFor)
 }

@@ -1,4 +1,5 @@
 import { dropdown } from '@flowx/client-modules/dropdown'
+import { installTabReorder } from './client.modules/nav.js'
 
 export const inject = ['slots']
 
@@ -7,7 +8,6 @@ const TAB_GAP = 2
 const NAV_PADDING = 8
 const MIN_NAV_WIDTH = 2 * NAV_PADDING + 1 + 5 * TAB_SIZE + 4 * TAB_GAP
 const DEFAULT_NAV_WIDTH = MIN_NAV_WIDTH + TAB_GAP + TAB_SIZE / 2
-const NAV_WIDTH_KEY = 'flowx.navWidth'
 
 const CSS = `
 :root {
@@ -155,6 +155,7 @@ button { cursor: pointer; }
 }
 .fx-nav-item {
   position: relative; flex: none; width: ${TAB_SIZE}px; height: ${TAB_SIZE}px; padding-inline: 2px;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 .fx-nav-highlight {
   position: absolute; inset: 0; z-index: -1; pointer-events: none;
@@ -164,6 +165,13 @@ button { cursor: pointer; }
 .fx-nav-item-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-nav-item:is(.active, :hover) { color: var(--fx-ink); }
 .fx-nav-item:not(.active):hover { background: var(--fx-hover); }
+.fx-nav-list.reordering .fx-nav-item.dragging {
+  z-index: 1; cursor: grabbing; color: var(--fx-ink); background: var(--fx-panel);
+  box-shadow: inset 0 0 0 1px var(--fx-border-strong), 0 2px 6px var(--fx-shadow-deep);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fx-nav-list.reordering .fx-nav-item:not(.dragging) { transition: transform 140ms ease-out; }
+}
 .fx-nav-toggle:is(:hover, [aria-expanded="true"]) {
   background: var(--fx-tint); color: var(--fx-ink);
 }
@@ -319,6 +327,23 @@ button { cursor: pointer; }
 .fx-btn-danger { color: var(--fx-red); border-color: var(--fx-red-line); background: var(--fx-red-bg); }
 .fx-btn-danger:hover { background: var(--fx-red-bg); border-color: var(--fx-red-line); }
 .fx-btn-sm { padding: 6px 10px; font-size: 11.5px; border-radius: 8px; }
+
+.fx-modal {
+  width: min(440px, 92vw); max-height: 90vh; padding: 22px 24px; overflow: auto;
+  color: var(--fx-ink); background: var(--fx-card); border: 1px solid var(--fx-border);
+  border-radius: 16px; box-shadow: 0 12px 44px var(--fx-shadow-deep); overflow-wrap: anywhere;
+}
+.fx-modal::backdrop { background: var(--fx-scrim); }
+.fx-modal h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.fx-modal p { margin: 10px 0 0; color: var(--fx-label); white-space: pre-wrap; line-height: 1.65; }
+.fx-modal footer { display: flex; justify-content: end; gap: 8px; margin-top: 20px; }
+.fx-modal textarea {
+  display: block; width: 100%; margin-top: 14px; padding: 10px; resize: vertical;
+  font: 13px/1.55 var(--fx-mono); background: var(--fx-input); border-radius: 9px;
+  border: 1px solid var(--fx-border-strong); outline-color: var(--fx-focus);
+}
+.fx-modal textarea[aria-invalid] { border-color: var(--fx-red); outline-color: var(--fx-red); }
+.fx-modal [role=alert]:not(:empty) { margin-top: 6px; color: var(--fx-red); }
 
 /* Apps and plugin management */
 .fx-settings {
@@ -961,7 +986,6 @@ function navIcon(path) {
   return svg
 }
 
-const THEME_KEY = 'flowx.theme'
 const themes = {
   system: ['跟随系统', 'M5 3h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm7 14v4m-4 0h8'],
   light: ['浅色', 'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19'],
@@ -971,7 +995,7 @@ const themes = {
 const themeOrder = Object.keys(themes)
 const nextTheme = value => themeOrder[(themeOrder.indexOf(value) + 1) % themeOrder.length]
 
-function themePicker() {
+function themePicker(ctx, save) {
   const button = el('button', 'fx-theme-picker')
   button.type = 'button'
   const root = document.documentElement
@@ -1002,7 +1026,7 @@ function themePicker() {
   function cycle() {
     clearWave()
     button.value = nextTheme(button.value)
-    try { window.localStorage.setItem(THEME_KEY, button.value) } catch { /* Keep the in-memory choice. */ }
+    save('theme', button.value)
     if (!window.requestAnimationFrame || !window.CSS?.registerProperty ||
         window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       return render()
@@ -1045,29 +1069,27 @@ function themePicker() {
     button.value = Object.hasOwn(themes, value) ? value : 'system'
     render()
   }
-  let saved
-  try { saved = window.localStorage.getItem(THEME_KEY) } catch { /* Storage may be unavailable. */ }
-  apply(saved)
+  apply(ctx.manifest.preferences?.theme)
   button.onclick = cycle
-  const sync = event => {
-    if (event.key === THEME_KEY || event.key === null) apply(event.newValue)
-  }
-  window.addEventListener('storage', sync)
+  ctx.storage.onChange(key => {
+    if (key && key !== 'theme') return
+    const theme = ctx.manifest.preferences?.theme ?? 'system'
+    if (theme !== button.value) apply(theme)
+  })
   return {
     button,
     choose(value) {
       apply(value)
-      try { window.localStorage.setItem(THEME_KEY, button.value) } catch {}
+      save('theme', button.value)
     },
     dispose() {
       clearWave()
       button.onclick = null
-      window.removeEventListener('storage', sync)
     },
   }
 }
 
-function installNavResizer(nav, compact) {
+function installNavResizer(nav, compact, ctx, save) {
   const handle = el('div', 'fx-nav-resizer')
   handle.tabIndex = 0
   handle.title = '拖动调整左栏宽度，双击恢复默认宽度'
@@ -1077,18 +1099,19 @@ function installNavResizer(nav, compact) {
   handle.setAttribute('aria-valuemin', MIN_NAV_WIDTH)
   nav.append(handle)
 
-  let preferredWidth = DEFAULT_NAV_WIDTH
-  try {
-    const saved = Number(window.localStorage.getItem(NAV_WIDTH_KEY))
-    if (Number.isFinite(saved) && saved >= MIN_NAV_WIDTH) preferredWidth = saved
-  } catch { /* Storage may be unavailable. */ }
-  function saveWidth() {
-    try {
-      if (preferredWidth === DEFAULT_NAV_WIDTH) window.localStorage.removeItem(NAV_WIDTH_KEY)
-      else window.localStorage.setItem(NAV_WIDTH_KEY, String(preferredWidth))
-    } catch { /* Keep the in-memory choice. */ }
+  function savedWidth() {
+    const value = ctx.manifest.preferences?.navWidth
+    return Number.isFinite(value) && value >= MIN_NAV_WIDTH ? value : DEFAULT_NAV_WIDTH
   }
-
+  let preferredWidth = savedWidth()
+  function saveWidth() {
+    save('navWidth', preferredWidth === DEFAULT_NAV_WIDTH ? undefined : preferredWidth)
+  }
+  ctx.storage.onChange(key => {
+    if (drag || (key && key !== 'navWidth')) return
+    preferredWidth = savedWidth()
+    render()
+  })
   let drag
   const maxWidth = () => Math.max(MIN_NAV_WIDTH, Math.floor(window.innerWidth / 2))
   const width = () => Math.min(preferredWidth, maxWidth())
@@ -1155,6 +1178,7 @@ function windowDrag(desktop, event) {
   if (event.defaultPrevented || event.button !== 0 || event.clientY < 0 || event.clientY >= 50 ||
       event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
   for (const node of event.composedPath()) {
+    if (node === event.currentTarget) break
     if (!(node instanceof Element)) continue
     if (node.matches(NO_WINDOW_DRAG) || node.onclick || node.onmousedown || node.onpointerdown ||
         node.ondblclick || node.isContentEditable) return
@@ -1179,7 +1203,13 @@ export function apply(ctx) {
     const shell = el('div', 'fx-shell')
     const nav = el('div', 'fx-shell-nav')
     const brand = el('div', 'fx-brand-row')
-    const theme = themePicker()
+    function save(key, value) {
+      const prefs = ctx.manifest.preferences ??= {}
+      prefs[key] = value
+      const write = value === undefined ? ctx.storage.delete(key) : ctx.storage.set(key, value)
+      write.catch(error => console.error('偏好保存失败', error))
+    }
+    const theme = themePicker(ctx, save)
     brand.append(el('div', 'fx-nav-brand', 'Flowx'), theme.button)
     const desktop = ctx.get('desktop')
     if (desktop) {
@@ -1195,6 +1225,11 @@ export function apply(ctx) {
     settings.append(navIcon('M10 3h4l.6 2.2 2 .9 2-1.1 2.3 3.5-1.7 1.7v3.6l1.7 1.7-2.3 3.5-2-1.1-2 .9L14 21h-4l-.6-2.2-2-.9-2 1.1-2.3-3.5 1.7-1.7v-3.6L3.1 8.5 5.4 5l2 1.1 2-.9ZM15.4 12a3.4 3.4 0 1 1-6.8 0 3.4 3.4 0 1 1 6.8 0'), el('span', '', '设置'))
     settings.onclick = () => navigate('settings')
     const navList = el('nav', 'fx-nav-list')
+    const cancelTabDrag = installTabReorder(navList, TAB_SIZE + TAB_GAP, ids => {
+      // Only permute live pages. A temporarily absent plugin keeps its slot.
+      let index = 0
+      save('navOrder', navOrder().map(id => pages.has(id) ? ids[index++] : id))
+    })
     const highlight = el('span', 'fx-nav-highlight')
     highlight.setAttribute('aria-hidden', 'true')
     let slide
@@ -1264,8 +1299,9 @@ export function apply(ctx) {
       if (restoreFocus) toggle.focus()
     }
     document.addEventListener('keydown', dismissSidebar)
-    const disposeResizer = installNavResizer(nav, compact)
+    const disposeResizer = installNavResizer(nav, compact, ctx, save)
     const layoutNav = () => {
+      cancelTabDrag()
       closeSidebar()
       if (compact?.matches) {
         brand.insertBefore(toggle, theme.button)
@@ -1290,9 +1326,8 @@ export function apply(ctx) {
     let section = 'general'
     let destination
     let destroyed = false
-    let startup = 'main'
-    try { startup = window.localStorage.getItem('flowx.startup') || 'main' } catch {}
-    const initialPage = desktop?.page || startup
+    const startup = () => ctx.manifest.preferences?.startup || 'main'
+    const initialPage = desktop?.page || startup()
     let pendingStartup = activeView === 'main' && initialPage !== 'main'
     if (pendingStartup && pages.has(initialPage)) {
       activeView = initialPage
@@ -1320,19 +1355,20 @@ export function apply(ctx) {
       return { node, inner }
     }
     function general() {
-      const { node, inner } = preferences('通用设置', '这些偏好保存在当前浏览器。')
+      const { node, inner } = preferences('通用设置', '连接到同一主机的窗口共用这些偏好。')
       const group = el('div', 'fx-pref-group')
       const row = el('div', 'fx-pref-row')
       const info = el('div')
       info.append(el('strong', '', '启动页面'), el('p', '', '每次打开 Flowx 时显示的页面。'))
       const options = [...pages.values()].filter(p => p.id !== 'settings').map(p => [p.id, p.label])
-      row.append(info, dropdown({ label: '启动页面', options, value: startup, onChange(value) {
-        startup = value
-        try { window.localStorage.setItem('flowx.startup', value) } catch {}
-      } }))
+      const selector = dropdown({ label: '启动页面', options, value: startup(), onChange: value => save('startup', value) })
+      const dispose = ctx.storage.onChange(key => {
+        if (!key || key === 'startup') selector.setOptions(options, startup())
+      })
+      row.append(info, selector)
       group.append(row)
       inner.append(group)
-      return node
+      return { node, dispose }
     }
     function appearance() {
       const { node, inner } = preferences('外观设置', '选择工作台的配色，或跟随系统自动切换。')
@@ -1375,22 +1411,32 @@ export function apply(ctx) {
       return sections.get(section).slot
     }
 
+    function navOrder() {
+      const saved = ctx.manifest.preferences?.navOrder
+      const order = new Set(Array.isArray(saved) ? saved.filter(id =>
+        typeof id === 'string' && id !== 'settings' && PAGE_ID_PATTERN.test(id)) : [])
+      const defaults = [...pages.values()].filter(page => page.id !== 'settings').sort(
+        (left, right) => left.order - right.order || left.label.localeCompare(right.label),
+      )
+      for (const page of defaults) order.add(page.id)
+      return [...order]
+    }
     const renderNav = () => {
       if (destroyed) return
+      cancelTabDrag()
       if (!pages.has(activeView)) activeView = 'main'
       navList.replaceChildren()
       if (activeView === 'settings') settings.setAttribute('aria-current', 'page')
       else settings.removeAttribute('aria-current')
-      const items = [...pages.values()].sort(
-        (left, right) => left.order - right.order || left.label.localeCompare(right.label),
-      )
-      for (const page of items) {
-        if (page.id === 'settings') continue
+      for (const id of navOrder()) {
+        const page = pages.get(id)
+        if (!page) continue
         const button = document.createElement('button')
         button.type = 'button'
         button.className = 'fx-nav-item'
         button.dataset.nav = page.id
-        button.title = page.label
+        button.title = page.label + '（拖动或按 Alt + ← / → 调整顺序）'
+        button.setAttribute('aria-keyshortcuts', 'Alt+ArrowLeft Alt+ArrowRight')
         const icon = el('span', 'fx-nav-item-icon')
         icon.append(page.iconPath ? navIcon(page.iconPath) :
           page.id === 'main' || page.id === 'plugins' ? navIcon(page.icon) : page.icon)
@@ -1402,9 +1448,16 @@ export function apply(ctx) {
           button.setAttribute('aria-current', 'page')
           selectNav(button, false)
         }
-        button.addEventListener('click', () => navigate(page.id))
+        button.addEventListener('click', () => {
+          if (pages.get(id) === page) navigate(id)
+        })
       }
     }
+    ctx.storage.onChange(key => {
+      if (key && key !== 'navOrder') return
+      const ids = navOrder().filter(id => pages.has(id))
+      if (ids.some((id, index) => navList.children[index]?.dataset.nav !== id)) renderNav()
+    })
     const renderMain = () => {
       if (destroyed) return
       if (!pages.has(activeView)) activeView = 'main'
@@ -1546,6 +1599,7 @@ export function apply(ctx) {
       stopPageTransition()
       slide?.cancel()
       theme.dispose()
+      cancelTabDrag()
       disposeResizer()
       clearTimeout(hidePreview)
       document.removeEventListener('keydown', dismissSidebar)

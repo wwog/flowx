@@ -1,11 +1,12 @@
 import type { Context, Disposer } from '@flowx/kernel'
-import type { NodeDefinition, NodeEffect } from '@flowx/sdk'
+import { z, type NodeDefinition, type NodeEffect } from '@flowx/sdk'
 
 export type AnyNodeDefinition = NodeDefinition<any, any>
 
 const EFFECTS: readonly NodeEffect[] = ['pure', 'idempotent', 'external']
 
 export interface NodesService {
+  readonly z: typeof z
   /** Effect-owned by the calling plugin; unregisters when that plugin unloads. */
   register(definition: AnyNodeDefinition): Disposer
   get(name: string): AnyNodeDefinition | undefined
@@ -21,6 +22,7 @@ export interface RegisteredNode {
 }
 
 export class NodesRegistry implements NodesService {
+  readonly z = z
   private readonly ctx: Context
   private readonly registry = new Map<string, AnyNodeDefinition>()
   private readonly origins = new Map<string, { plugin: string; builtin: boolean }>()

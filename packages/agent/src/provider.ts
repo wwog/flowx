@@ -155,6 +155,8 @@ export interface AgentsService {
   /** Validate before showing a QR code. Invoke the returned function inside the grant transaction. */
   prepareChannel(input: { name: string; title: string; project: string; provider: string; mode: string }): () => string
   attachChannel(chat: string, signal: AbortSignal, channel: AgentChannel): {
+    received(messageId: string): boolean
+    refresh(): void
     receive(message: ChannelMessage): Promise<void>
   }
   sessions(query: SessionQuery): { chat: string; title: string; running: boolean; updated: number }[]

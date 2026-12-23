@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 root="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+export FLOWX_APP_DATA_DIR="${FLOWX_APP_DATA_DIR:-$HOME/Library/Application Support/Flowx-App}"
 if [ "${1:-}" = start ]; then shift; fi
 if [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = --managed ]; }; then
-  export FLOWX_APP_DATA_DIR="${FLOWX_APP_DATA_DIR:-$HOME/Library/Application Support/app.flowx.cli}"
   set -- start "$@" "$root/flowx.config.json"
 fi
 exec "$root/bin/node" "$root/node_modules/@flowx/host/src/cli.js" "$@"

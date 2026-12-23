@@ -1,3 +1,4 @@
+import { confirmModal } from '@flowx/client-modules/modal'
 import { css } from './client.modules/style.js'
 import { h, icon, apiRequest } from './client.modules/ui.js'
 import { details, status } from './client.modules/details.js'
@@ -307,7 +308,11 @@ async function managePlugin(plugin, operation) {
   if (remove) {
     const detail = installed ? `将永久删除安装目录及其内容：${plugin.dir}` : '仅从 flowx 移除，保留外部目录中的文件。'
     const restart = plugin.active && plugin.hasHostEntry && !plugin.hotReloadable ? '\n正在运行的 host 插件将在重启后停止。' : ''
-    if (!window.confirm(`确定要${action}插件「${name}」吗？\n${detail}${restart}`)) return
+    if (!await confirmModal(view.root, {
+      title: action + '插件', action: '确认' + action, danger: true,
+      message: `确定要${action}插件「${name}」吗？\n${detail}${restart}`,
+    })) return
+    if (state.busy || state.loading || !state.plugins.includes(plugin)) return
   }
   state.busy = `正在${action} ${name}…`
   state.notice = null

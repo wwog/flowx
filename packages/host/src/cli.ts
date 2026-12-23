@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import manifest from '../../../package.json' with { type: 'json' }
 import { loadHostConfig, startHost } from './index.ts'
+import { claimHost } from './host-lock.ts'
 import { probePlugin } from './plugin-check.ts'
 
 const USAGE = `flowx — workflows, nodes and a journal in one host
@@ -16,7 +17,7 @@ Only test trusted plugins. Test executes host code in a temporary process
 with filesystem and network access. Check validates entries without running them.
 
 Options:
-  --managed        pick a loopback port, report readiness and stop on stdin EOF
+  --managed        start or reuse a loopback host and report readiness until stdin EOF
   -h, --help       show this help
   -v, --version    show the version
 
@@ -62,6 +63,8 @@ async function start(args: string[]) {
   let portFile: string | undefined
   try {
     const config = loadHostConfig(args[0], process.env.FLOWX_APP_DATA_DIR)
+    const publish = await claimHost(config.dataDir, managed)
+    if (!publish) return
     if (managed) {
       portFile = join(config.dataDir, 'managed-port')
       const saved = existsSync(portFile) ? Number(readFileSync(portFile, 'utf8')) : 0
@@ -71,6 +74,7 @@ async function start(args: string[]) {
       }
     }
     host = await startHost(config)
+    publish(host.url)
   } catch (error) {
     if (
       error instanceof Error &&

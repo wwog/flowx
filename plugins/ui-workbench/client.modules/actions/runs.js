@@ -86,7 +86,7 @@ export async function refreshRuns(app, options = {}) {
     let viewedDetail
     if (!hist.open) {
       const active = activeRun(runs.filter((run) => !state.dismissedRunIds.has(run.runId)))
-      if (active && !state.busy && !app.dragState && !app.connectState &&
+      if (active && !state.busy && !app.dragState && !app.connectState && !document.querySelector('.fx-modal[open]') &&
           !app.rootEl.querySelector('dialog[open], input:focus, textarea:focus, .fx-dropdown:focus, [data-sidebar] .invalid')) {
         viewedDetail = await openHistory(app, active.runId, { live: true })
       } else if (runListChanged) {

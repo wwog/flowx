@@ -1,3 +1,5 @@
+import { confirmModal } from '@flowx/client-modules/modal'
+
 const base = '/marketplace/repositories'
 
 export function apply(ctx) {
@@ -81,7 +83,7 @@ export function apply(ctx) {
       })))
       remove.hidden = id === 'flowx'
       info.textContent = [repo.url, repo.ref, repo.dir, result && result.source !== 'local' && result.revision.slice(0, 8)].filter(Boolean).join(' · ')
-      notice(result?.source === 'local' ? '远端仓库暂不可用，当前显示随源码提供的本地示例。'
+      notice(result?.source === 'local' ? '远端市场暂不可用或尚未发布全部插件，当前显示源码中的本地示例。'
         : result?.source === 'local-index' ? '正在使用随附的市场索引，插件将从上方 Git 仓库下载。' : '')
       search.value = ''
       renderList()
@@ -137,9 +139,12 @@ export function apply(ctx) {
       })
     }
 
-    function removeRepo() {
+    async function removeRepo() {
       const id = source.value
-      if (!window.confirm('确定移除这个市场仓库吗？已安装的插件将保留。')) return
+      if (!await confirmModal(source, {
+        title: '移除市场仓库', action: '确认移除', danger: true,
+        message: `确定移除「${source.selectedOptions[0].textContent}」吗？已安装的插件将保留。`,
+      })) return
       return change('正在移除…', async () => {
         await apiRequest(base + '/' + id, { method: 'DELETE', signal })
         if (signal.aborted) return

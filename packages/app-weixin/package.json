@@ -8,6 +8,7 @@
     "@flowx/apps": "workspace:*",
     "@flowx/kernel": "workspace:*",
     "@flowx/server": "workspace:*",
+    "@flowx/sqlite": "workspace:*",
     "qrcode-generator": "2.0.4"
   },
   "exports": {

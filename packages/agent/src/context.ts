@@ -12,6 +12,7 @@ const pluginGuide = (dataDir: string) => [
   '导出 inject 服务名数组和同步 apply(ctx, config)。热加载仅注入 nodes、server，使用 register、route、provide、effect；effect 返回同步清理函数。',
   '节点用 ctx.nodes.register({name,title,description,input,output,effect,execute})。自带 Zod 4，返回 JSON，尊重 exec.signal。effect 选 pure、idempotent 或 external，不设 builtin。',
   '页面注入 slots、shell，用 ctx.shell.registerPage({id,label,icon,order}, view)，view 返回 DOM 或 {node,dispose}。',
+  '业务数据、配置、偏好、草稿及持久缓存统一走运行时 ctx.storage，禁止 localStorage、sessionStorage、IndexedDB、Cookie、Cache API 等浏览器存储。按插件名保存 JSON，get(key)、set(key, value)、delete(key)、entries()，主机同步调用，页面使用 await。主机与页面分区独立，凭据只留在主机，共享业务数据走主机 API。',
   '插件测试代码只能放在该插件自己的源码目录内。用 flowx_plugins 检查并用模拟输入测试。测试无沙箱。按用户要求安装或重载，遵守项目权限。',
 ].join('\n')
 

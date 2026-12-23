@@ -6,18 +6,12 @@ import { JSDOM } from 'jsdom'
 // @ts-expect-error browser kernel has no type declarations
 import { boot } from '../packages/client-kernel/src/kernel.js'
 
-test('Apps filters, validates token forms, probes, disconnects and authorizes in a popup without asking for application credentials', async t => {
+test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a dialog without opening popups', async t => {
   const dom = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost/#apps/connected' })
   const assigned: string[] = []
-  let blocked = true
-  let closed = false
-  const opened: string[] = []
-  const popup = {
-    opener: {} as unknown, location: { replace(url: string) { opened.push(url) } },
-    close() { closed = true },
-  }
+  let granted = false
+  let cancelled = 0
   const window = {
-    open: () => blocked ? null : popup,
     location: { hash: dom.window.location.hash, pathname: '/', assign: (url: string) => assigned.push(url) },
     history: dom.window.history,
     addEventListener: dom.window.addEventListener.bind(dom.window),
@@ -84,14 +78,19 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
       return Response.json({ ok: true })
     }
     if (url === '/api/apps/one/authorization') {
-      assert.deepEqual(JSON.parse(String(init.body)), { ticket: 'receipt', cancel: false })
+      const { ticket, cancel } = JSON.parse(String(init.body))
+      assert.equal(ticket, 'receipt')
+      if (cancel) {
+        cancelled++
+        return Response.json({ status: 'cancelled' })
+      }
+      if (!granted) return Response.json({ status: 'pending' })
       expired = false
       connected = true
       return Response.json({ status: 'connected' })
     }
     assert.equal(url, '/api/apps/one/connect')
-    if (!blocked) {
-      assert.equal(popup.opener, null)
+    if (init.body) {
       assert.deepEqual(JSON.parse(String(init.body)), { popup: true })
       return Response.json({ url: 'https://example.org/consent', ticket: 'receipt' })
     }
@@ -199,6 +198,21 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
   assert.equal(find('[data-filter="all"] .fx-side-count').textContent, '2')
   find('.fx-apps-row button').click()
   await flush()
+  const link = find('dialog[open] a') as HTMLAnchorElement
+  assert.equal(link.href, 'https://example.org/consent')
+  assert.equal(link.target, '_blank')
+  assert.ok(link.relList.contains('noopener'))
+  assert.deepEqual(assigned, [])
+  find('dialog[open]').dispatchEvent(new dom.window.Event('cancel', { cancelable: true }))
+  await flush()
+  assert.equal(cancelled, 1)
+  assert.equal(connected, false)
+  assert.equal(document.querySelector('dialog[open]'), null)
+  find('.fx-apps-row button').click()
+  await flush()
+  find('dialog[open] button:nth-child(2)').click()
+  await flush()
+  assert.equal(cancelled, 2)
   assert.equal(document.querySelector('dialog[open]'), null)
   assert.deepEqual(assigned, ['https://example.org/authorize'])
   find('[data-nav="plugins"]').click()
@@ -214,13 +228,11 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
   configured = true
   find('[data-nav="apps"]').click()
   await flush()
-  blocked = false
+  granted = true
   find('.fx-apps-row button').click()
   assert.equal(document.querySelector('dialog[open]'), null)
   await flush()
   assert.equal(document.querySelector('dialog[open]'), null)
-  assert.deepEqual(opened, ['https://example.org/consent'])
-  assert.equal(closed, true)
   assert.equal(assigned.length, 1)
   assert.match(find('.fx-apps-message').textContent, /已保存/)
   assert.match(find('.fx-apps-row').textContent, /已连接 · Team/)
@@ -235,7 +247,7 @@ test('Apps filters, validates token forms, probes, disconnects and authorizes in
   find('.fx-apps-row button').click()
   find('dialog .fx-btn-primary').click()
   await flush()
-  assert.equal(opened.length, 2)
+  assert.equal(expired, false)
   assert.equal(document.querySelector('dialog[open]'), null)
 })
 

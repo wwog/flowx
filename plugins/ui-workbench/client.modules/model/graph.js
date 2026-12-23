@@ -71,7 +71,11 @@ export function configSummary(node) {
   if (node.type === 'flow.loop') {
     return `循环 ${String(config.count ?? 1)} 次`
   }
-  if (node.type.startsWith('tmm.')) {
+  if (node.type === 'weixin.receive') {
+    const kind = { text: '文字', image: '图片' }[config.messageType] || '新消息'
+    return truncate('等待' + kind + (config.filter ? ' · ' + config.filter : ''), 50)
+  }
+  if (node.type.startsWith('tmm.') || node.type === 'weixin.send') {
     const chat = node.fieldLabels?.chatId?.label !== config.chatId && node.fieldLabels?.chatId?.label
     const content = node.type === 'tmm.card' ? config.title : node.type === 'tmm.receive'
       ? (config.replyTo ? '等待关联回复' : config.filter || '等待新消息') : config.messageType === 'image' ? '图片' : config.text

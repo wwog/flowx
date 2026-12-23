@@ -1,4 +1,4 @@
-import { allowNodeEdit, scheduleAutosave } from './autosave.js'
+import { editNode, scheduleAutosave } from './autosave.js'
 import { defaultPosition, insertionPosition } from '../canvas/layout.js'
 import {
   connectOutput,
@@ -18,7 +18,11 @@ export function addNode(app, type, next) {
   if (!state.draft) return
   const node = createNode(state, type)
   if (!node) return showToast(app, `未知节点类型：${type}`, 'error')
-  if (!allowNodeEdit(app, type)) return
+  return editNode(app, () => insertStep(app, node, next), { addedType: type })
+}
+
+function insertStep(app, node, next) {
+  const { state } = app
   const result = insertNode(state, node, next, (downstream) =>
     downstream && next.anchor
       ? insertionPosition(app, next.fromId, downstream, next.anchor)
@@ -34,7 +38,7 @@ export function addNode(app, type, next) {
   state.helpNodeId = null
   scheduleAutosave(app)
   renderEditor(app)
-  if (result.downstream && isLoopNodeType(type)) showToast(app, '已接回原下游，请连接循环体。')
+  if (result.downstream && isLoopNodeType(node.type)) showToast(app, '已接回原下游，请连接循环体。')
   if (!next) showToast(app, `已添加「${node.title}」，可拖右侧端口连接下一步`)
 }
 

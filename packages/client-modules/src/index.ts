@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { Context } from '@flowx/kernel'
 import type { HttpResult } from '@flowx/server'
-import { HttpResult as Result, openSse, type SseStream } from '@flowx/server'
+import { HttpError, HttpResult as Result, openSse, type SseStream } from '@flowx/server'
 import { clientKernelPath } from '@flowx/client-kernel'
 import { readClientSources, type ClientSources, sharedImports, vendorFiles } from './sources.ts'
 
@@ -162,27 +162,24 @@ export class ClientModules implements ClientModulesService {
   }
 }
 
-function shellHtml(manifest: ClientModulesService): string {
-  const json = JSON.stringify(manifest.bootManifest())
+const favicon = readFileSync(new URL('./favicon.png', import.meta.url), 'base64')
+
+function shellHtml(manifest: ClientModulesService, preferences: Record<string, unknown>): string {
+  const theme = preferences.theme
+  const scheme = theme === 'light' || theme === 'dark' ? ` style="color-scheme: ${theme}"` : ''
+  const json = JSON.stringify({ ...manifest.bootManifest(), preferences })
     .replaceAll('<', '\\u003c')
     .replaceAll('>', '\\u003e')
     .replaceAll('&', '\\u0026')
     .replaceAll('\u2028', '\\u2028')
     .replaceAll('\u2029', '\\u2029')
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN"${scheme}>
   <head>
     <meta charset="utf-8" />
     <meta name="color-scheme" content="light dark" />
-    <script>
-      // Honor an explicit choice before the browser fetches the view plugins.
-      try {
-        const theme = localStorage.getItem('flowx.theme')
-        if (theme === 'light' || theme === 'dark') document.documentElement.style.colorScheme = theme
-      } catch {}
-    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23f6b951'/%3E%3Cpath fill='none' stroke='%23191a1d' stroke-width='2' stroke-linejoin='round' d='M4 4h6v5H4zM14 15h6v5h-6zM7 9v5a3.5 3.5 0 0 0 3.5 3.5H14'/%3E%3C/svg%3E" />
+    <link rel="icon" href="data:image/png;base64,${favicon}" />
     <title>${escapeHtml(manifest.bootManifest().title)}</title>
     <script type="importmap">${importMap()}</script>
   </head>
@@ -256,8 +253,49 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     return () => clearInterval(heartbeat)
   })
 
+  // Client data belongs to this service, never to the plugin's private host namespace.
+  const preferences = () => {
+    const theme = ctx.storage.get('ui-shell:theme')
+    const navWidth = ctx.storage.get('ui-shell:navWidth')
+    const navOrder = ctx.storage.get('ui-shell:navOrder')
+    const startup = ctx.storage.get('ui-shell:startup')
+    return {
+      theme: theme === 'dark' || theme === 'light' || theme === 'system' ? theme : undefined,
+      navWidth: typeof navWidth === 'number' ? navWidth : undefined,
+      navOrder: Array.isArray(navOrder) ? navOrder.filter(id => typeof id === 'string') : undefined,
+      startup: typeof startup === 'string' ? startup : undefined,
+    }
+  }
+  for (const method of ['GET', 'PUT', 'DELETE']) {
+    ctx.server.route(method, '/flowx/storage/:plugin', request => {
+      const plugin = request.params.plugin
+      if (!plugin || !modules.entry(plugin)) throw new HttpError(404, 'NOT_FOUND', 'Unknown client plugin')
+      const prefix = encodeURIComponent(plugin) + ':'
+      const key = request.query.get('key')
+      const headers = { 'cache-control': 'no-store' }
+      if (method === 'GET' && key === null) {
+        const entries = ctx.storage.entries(prefix).map(([k, value]) => [k.slice(prefix.length), value])
+        return Result.json({ entries }, { headers })
+      }
+      if (!key || key.includes('\0')) throw new HttpError(400, 'INVALID_KEY', 'Expected a non-empty storage key')
+      if (method === 'GET') return Result.json({ value: ctx.storage.get(prefix + key) }, { headers })
+      if (method === 'PUT') {
+        const body = request.body
+        if (!body || typeof body !== 'object' || !('value' in body)) {
+          throw new HttpError(400, 'INVALID_VALUE', 'Expected a JSON value')
+        }
+        ctx.storage.set(prefix + key, body.value)
+      } else {
+        ctx.storage.delete(prefix + key)
+      }
+      const change = { plugin, key, preferences: plugin === 'ui-shell' ? preferences() : undefined }
+      for (const stream of streams) stream.send('storage', change)
+      return Result.json({ ok: true }, { headers })
+    })
+  }
+
   ctx.server.route('GET', '/', () => {
-    return Result.html(shellHtml(modules), {
+    return Result.html(shellHtml(modules, preferences()), {
       headers: {
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
@@ -272,7 +310,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   ctx.server.route('GET', '/flowx/client-events', (request) => {
     const stream = openSse(request)
     streams.add(stream)
-    stream.send('hello', { plugins: modules.list() })
+    stream.send('hello', { plugins: modules.list(), preferences: preferences() })
     stream.onClose(() => {
       streams.delete(stream)
     })

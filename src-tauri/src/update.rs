@@ -151,10 +151,10 @@ async fn check(app: &AppHandle, path: &Path, known: Option<&Version>) -> Result<
     let mut forced = known.is_some_and(|v| v > current);
     if let Some(v) = floor.filter(|v| v > current) {
         forced = true;
-        if known.is_none_or(|previous| &v > previous) {
-            if let Err(e) = record_minimum(path, &v) {
-                eprintln!("Cannot persist required version: {e}");
-            }
+        if known.is_none_or(|previous| &v > previous)
+            && let Err(e) = record_minimum(path, &v)
+        {
+            eprintln!("Cannot persist required version: {e}");
         }
     }
     let notes = display_notes(notes);
@@ -327,4 +327,40 @@ pub fn start(app: &AppHandle) -> Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn force_directive_is_hidden_and_requires_its_own_line() {
+        let marker = MARKER.trim();
+        let notes = format!("新版本\r\n\r\n{marker}\r\n");
+        assert!(required(&notes));
+        assert_eq!(display_notes(&notes), "新版本");
+        assert!(!required(&format!("示例 `{marker}`")));
+        assert!(!required("<!-- force-update -->"));
+        assert!(!required("强制更新"));
+    }
+
+    #[test]
+    fn required_floor_survives_intermediate_releases_and_restarts() {
+        let latest = Version::new(1, 11, 0);
+        let floor = minimum(&latest, "修复", Some("1.10.0")).unwrap().unwrap();
+        assert!(floor > Version::new(1, 9, 0));
+        assert!(floor < latest);
+        assert_eq!(
+            minimum(&latest, MARKER, Some("1.10.0")).unwrap(),
+            Some(latest.clone())
+        );
+        assert_eq!(minimum(&latest, "修复", None).unwrap(), None);
+        assert!(minimum(&latest, "", Some("2.0.0")).is_err());
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("minimum-version");
+        record_minimum(&file, &floor).unwrap();
+        assert_eq!(read_minimum(&file).unwrap(), Some(floor));
+        record_minimum(&file, &latest).unwrap();
+        assert_eq!(read_minimum(&file).unwrap(), Some(latest));
+    }
 }

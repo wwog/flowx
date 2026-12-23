@@ -192,6 +192,7 @@ export function resolvePluginConfig(
     case 'flowx-apps':
     case 'flowx-app-jira':
     case 'flowx-app-tapd':
+    case 'flowx-app-weixin':
     case 'flowx-run-store-sqlite':
       return { ...base, dataDir: host.dataDir }
     case 'flowx-blobs':

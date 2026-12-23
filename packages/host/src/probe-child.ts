@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createKernel } from '@flowx/kernel'
+import { pluginStorage } from './storage.ts'
 import { NodesRegistry, prepareSuspension, validateNodeValue, type AnyNodeDefinition } from '@flowx/runtime'
 import { readPluginManifest, loadHostPlugin } from './loader.ts'
 import { reloadablePlugin } from './hot-contract.ts'
@@ -34,7 +35,7 @@ async function test(): Promise<ProbeReport> {
     options.config.dataDir = join(process.cwd(), 'data')
   }
   const manifest = readPluginManifest('plugin')
-  const kernel = createKernel()
+  const kernel = createKernel(ctx => pluginStorage(ctx, ':memory:'))
   const ctx = kernel.rootContext
   const nodes = new NodesRegistry(ctx)
   const routes = new Set<string>()
