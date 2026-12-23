@@ -174,7 +174,9 @@ test('polling discovers the first workflow and subsequent additions while the wo
   const host = await startExampleHost({ workflowDir: makeTempDir('ui-discover-') })
   t.after(() => host.host.stop())
   const { root, row } = mountWorkbench(t, host)
+  assert.equal(root.querySelector('.fx-sidebar'), null)
   await waitFor(() => root.textContent?.includes('还没有工作流'), 'empty workbench')
+  assert.equal(root.querySelector('.fx-sidebar'), null)
   const create = (id: string) => host.host.ctx.definitions.saveGraph({ id, nodes: [], edges: [] })
   create('first')
   await waitFor(() => row('first')?.hasAttribute('aria-current'), 'first canvas')
@@ -1427,6 +1429,7 @@ test('workflow menu actions use the chosen row and preserve unrelated editor sta
     assert.equal(root.querySelector('[data-action="close-history"]'), null)
     assert.equal(root.querySelector('[data-workflow-title]'), null)
     assert.match(root.textContent!, /还没有工作流/)
+    assert.equal(root.querySelector('.fx-sidebar'), null)
     assert.ok(root.querySelector<HTMLButtonElement>('[data-action="run"]')!.disabled)
     workbench.navigation.querySelector<HTMLButtonElement>('[data-action="new-workflow"]')!.click()
     await waitFor(() => root.querySelector('[data-workflow-title]'), 'created after empty state')
@@ -1514,7 +1517,7 @@ test('toolbar deletes the selection and context menu deletes only the clicked no
   assert.deepEqual(saved().edges, [])
 })
 
-test('node settings reserve scrollbar space with help collapsed and expanded', async t => {
+test('node settings keep the default navigation width and reserve scrollbar space when help opens', async t => {
   const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
   const kernel = await boot({ plugins: [{ name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }] })
   t.after(() => {
@@ -1525,10 +1528,18 @@ test('node settings reserve scrollbar space with help collapsed and expanded', a
   const state = Object.assign(createState(), {
     loading: false, workflow: { id: 'example' }, selectedNodeId: node.id, draft: { nodes: [node], edges: [] },
   })
+  const nav = document.querySelector<HTMLElement>('.fx-shell-nav')!
+  const defaultWidth = nav.style.getPropertyValue('--fx-nav-width')
+  nav.querySelector('.fx-nav-resizer')!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight' }))
+  assert.notEqual(nav.style.getPropertyValue('--fx-nav-width'), defaultWidth)
   for (const open of [false, true]) {
     state.helpNodeId = open ? node.id : null
     const panel = renderEditorPanel(state)
     document.body.append(panel)
+    const panelStyle = window.getComputedStyle(panel)
+    assert.equal(panelStyle.width, defaultWidth)
+    assert.equal(panelStyle.flexGrow, '0')
+    assert.equal(panelStyle.flexShrink, '0')
     assert.equal(!!panel.querySelector('[data-help-popover]'), open)
     const style = window.getComputedStyle(panel.querySelector('.fx-side-scroll'))
     assert.equal(style.overflow, 'auto')

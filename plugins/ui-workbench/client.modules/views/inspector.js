@@ -156,23 +156,19 @@ function renderEdgeInspector(state, edge) {
 }
 
 function renderSidebar(state) {
-  if (state.loading) {
-    return h('div', { class: 'fx-side-scroll' }, h('div', { class: 'fx-palette-empty', text: '加载中…' }))
-  }
-  if (!state.workflow) {
-    return h('div', { class: 'fx-side-scroll' }, h('div', { class: 'fx-palette-empty', text: '选择一个工作流。' }))
-  }
+  if (state.loading || !state.workflow || !state.draft) return null
   const node = selectedNode(state)
   if (node) return renderNodeInspector(state, node)
   const edge = selectedEdge(state)
   if (edge) return renderEdgeInspector(state, edge)
-  return renderPaletteSidebar(state)
+  return state.paletteOpen ? renderPaletteSidebar(state) : null
 }
 
 export function renderEditorPanel(state) {
-  if (state.draft && !state.paletteOpen && !selectedNode(state) && !selectedEdge(state)) return null
+  const content = renderSidebar(state)
+  if (!content) return null
   return h('aside', { class: 'fx-sidebar fx-editor-panel' },
-    h('div', { 'data-sidebar': '', class: 'fx-sidebar-inner' }, renderSidebar(state)))
+    h('div', { 'data-sidebar': '', class: 'fx-sidebar-inner' }, content))
 }
 
 export function renderSidebarOnly(app) {

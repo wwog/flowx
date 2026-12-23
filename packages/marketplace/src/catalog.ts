@@ -30,9 +30,9 @@ function relativePath(value: unknown): value is string {
 }
 
 function validUrl(value: string, local: boolean): boolean {
+  if (!value.startsWith('https://') && !(local && value.startsWith('file:///'))) return false
   const url = URL.parse(value)
-  return !!url && (url.protocol === 'https:' || (local && url.protocol === 'file:' && !url.hostname)) &&
-    !url.username && !url.password && !url.search && !url.hash
+  return !!url && !url.username && !url.password && (!local || (!url.search && !url.hash && url.pathname !== '/'))
 }
 
 export function repositoryInput(body: Record<string, unknown>) {

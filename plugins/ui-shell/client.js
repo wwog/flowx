@@ -540,7 +540,7 @@ button { cursor: pointer; }
 
 /* ---------- sidebar ---------- */
 .fx-sidebar {
-  width: 432px; flex: 0 0 432px; min-height: 0; background: var(--fx-panel); border-left: 1px solid var(--fx-border);
+  width: ${DEFAULT_NAV_WIDTH}px; flex: none; min-height: 0; background: var(--fx-panel); border-left: 1px solid var(--fx-border);
   display: flex; flex-direction: column; min-width: 0;
 }
 .fx-edge-panel-left {
@@ -885,12 +885,10 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
 .fx-node-run-context-prev-text { font-family: var(--fx-mono); font-size: 9.5px; color: var(--fx-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 @media (max-width: 1100px) {
-  .fx-sidebar { width: 360px; flex-basis: 360px; }
   .fx-wf-meta { display: none; }
 }
 @media (max-width: 820px) {
   .fx-topbar { gap: 8px; padding: 0 10px; }
-  .fx-sidebar { width: 320px; flex-basis: 320px; }
   .fx-playbar { width: calc(100% - 24px); }
   .fx-playbar-info { display: none; }
 }

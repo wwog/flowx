@@ -127,15 +127,37 @@ async function openSettings(ctx) {
 - `resize(width, height, label?)` 使用逻辑像素，范围为 360×300 至 8192×8192。`focus(label?)`、`minimize(label?)`、`toggleMaximize(label?)`、`close(label?)` 和调整大小在省略标识时操作当前窗口。`startDragging()` 可在鼠标按下时拖动当前窗口。
 - 操作均返回 Promise。窗口服务只向本次启动的本机工作台开放，所有已加载的客户端插件都可使用。请只安装可信插件。
 
+## 插件市场与仓库格式
+
+在 **插件 → 插件市场** 选择仓库，搜索插件名称或简介，确认来源可信后点击 **下载并安装**。如果主机已有同名插件，页面会提供详情入口。市场不会覆盖它。移除自定义仓库会保留已安装的副本。
+
+点击 **添加仓库**，填写 HTTPS Git 地址或主机可访问的本地 Git 地址（如 `file:///Users/me/my-market`）。可以指定分支或标签，留空时使用仓库默认分支。市场目录也可留空，默认使用仓库根目录。点击 **验证并添加** 后，主机调用 Git 读取并验证索引，成功后保存仓库设置。
+
+市场根目录放一个 UTF-8 编码的 `index.jsonl`，每个插件独占一行。文件上限 1 MiB，忽略空行。例如本项目的[默认索引](../examples/external-plugins/index.jsonl)中有以下条目。
+
+```jsonl
+{"name":"flowx-city-weather","title":"城市天气","version":"0.1.0","description":"搜索并绑定城市，在「天气」页查看实时气温、风速和未来七天预报。","dir":"flowx-city-weather","image":"flowx-city-weather/icon.svg"}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `name` | 必填。与 `plugin.json` 一致，在本索引中唯一 |
+| `dir` | 必填。相对市场根目录的插件文件夹，须直接包含 `plugin.json`。目录和插件文件不能使用符号链接 |
+| `title`、`description` | 可选。显示名称和简介，省略标题时显示插件名 |
+| `version` | 可选。填写时必须与 `plugin.json` 一致 |
+| `image` | 可选。HTTPS 图片地址或相对市场根目录的 PNG、JPEG、WebP、GIF、SVG 文件。本地缩略图每张上限 256 KiB，每次合计上限 4 MiB |
+
+默认市场读取 `https://github.com/wwog/flowx.git` 的 `main` 分支，市场目录为 `examples/external-plugins`。远端索引暂不可读时，页面会标明使用随附索引，插件仍从远端下载。源码版在仓库无法连接且本地副本齐全时会显示 **安装本地示例**。仓库提交或索引来源发生变化时，刷新后再安装。
+
 ## 安装、停用与移除
 
 | 来源 | 配置或位置 | 行为 |
 | --- | --- | --- |
 | 系统 `system` | 配置文件旁的 `plugins/` | 管理页面只读，可用 `enabledPlugins` 限定启用名单 |
 | 外部 `external` | `externalPluginDirs` | 原地开发。移除后保留源码，名称记录在 `plugin-state.json` 的 `removed` 中 |
-| 已安装 `installed` | `<dataDir>/plugins/<name>` | 从本机路径、浏览器选择的文件夹或 Git 仓库复制。删除会移除安装副本 |
+| 已安装 `installed` | `<dataDir>/plugins/<name>` | 从插件市场、本机路径、浏览器选择的文件夹或 Git 仓库复制。删除会移除安装副本 |
 
-在工作台加载[天气示例](../examples/external-plugins/flowx-city-weather)时，可从路径安装 `examples/external-plugins/flowx-city-weather`。若要直接修改示例源码并观察更新，可改为在配置顶层加入 `"externalPluginDirs": ["examples/external-plugins"]` 后重启。两种方式只选一种，主机在筛选启用名单之前就会拒绝同名插件。
+使用[天气示例](../examples/external-plugins/flowx-city-weather)时，可以从市场安装，也可从路径安装 `examples/external-plugins/flowx-city-weather`。若要直接修改示例源码并观察更新，可先删除安装副本，在配置顶层加入 `"externalPluginDirs": ["examples/external-plugins"]` 后重启。主机在筛选启用名单之前就会拒绝同名插件。
 
 `plugin.json` 必须有非空的 `name` 和 `version`。安装时名称以英文字母或数字开头，其余可用字母、数字、点、下划线和连字符。入口须位于插件目录内。按需在主机配置文件的 `plugins.<插件名>` 对象中传递参数，例如 Webhook 路由。没有参数时可省略整个 `plugins` 字段。普通主机插件可导出 `Config.safeParse` 校验配置。
 

@@ -89,3 +89,23 @@ test('only the data directory owns workflow files, including after restart', asy
   t.after(() => restarted.stop())
   assert.equal(restarted.ctx.definitions.get('saved')?.revision, record.revision)
 })
+
+test('desktop development runs the source CLI on loopback and reports its isolated data directory', () => {
+  const dir = makeTempDir('desktop-dev-')
+  const app = join(dir, 'Application Support', 'dev')
+  symlinkSync(join(process.cwd(), 'plugins'), join(dir, 'plugins'), 'dir')
+  writeFileSync(join(dir, 'flowx.config.json'), JSON.stringify({
+    enabledPlugins: ['flowx-server'],
+  }))
+  const cli = join(process.cwd(), 'packages/host/src/cli.ts')
+  const output = execFileSync(process.execPath, [cli, 'start', '--managed', 'flowx.config.json'], {
+    cwd: dir, encoding: 'utf8', input: '', timeout: 10000,
+    env: { ...process.env, FLOWX_APP_DATA_DIR: app, FLOWX_DESKTOP_DEV: '1' },
+  })
+  const ready = output.match(/^FLOWX_READY (http:\/\/127\.0\.0\.1:\d+)$/m)
+  assert.ok(ready, output)
+  assert.ok(output.includes(`flowx dev: ${ready[1]}`))
+  assert.ok(output.includes(join(app, 'data')))
+  assert.ok(existsSync(join(app, 'data/managed-port')))
+  assert.equal(existsSync(join(dir, 'data')), false)
+})

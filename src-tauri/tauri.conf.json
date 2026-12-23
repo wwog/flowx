@@ -3,7 +3,6 @@
   "productName": "Flowx",
   "identifier": "app.flowx.desktop",
   "build": {
-    "beforeDevCommand": { "script": "pnpm build:cli", "wait": true },
     "beforeBuildCommand": "pnpm build:cli"
   },
   "app": {
@@ -13,7 +12,10 @@
     "active": true,
     "targets": ["app"],
     "icon": ["icons/icon.icns"],
-    "resources": { "../dist/cli/": "cli/" },
-    "macOS": { "minimumSystemVersion": "14.0", "signingIdentity": "-" }
+    "macOS": {
+      "files": { "Resources/cli": "../dist/cli" },
+      "minimumSystemVersion": "14.0",
+      "signingIdentity": "-"
+    }
   }
 }

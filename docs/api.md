@@ -61,6 +61,20 @@
 | POST | `/api/plugins/install/local` | body `{ path }`（host 本机文件夹）或 `{ files: [{ path, contentBase64 }] }`（浏览器选择的文件夹）。复制到 `<dataDir>/plugins/<name>`。返回 `restartRequired` / `hotReloaded` |
 | POST | `/api/plugins/install/git` | body `{ url, ref? }`。`git clone --depth 1` 后校验并复制到 `<dataDir>/plugins/<name>`。返回 `restartRequired` / `hotReloaded` |
 
+## 插件市场
+
+内置插件 `flowx-marketplace` 提供下列接口。仓库对象含 `id`、`url`、`ref` 和 `dir`。默认仓库 ID 为 `flowx`。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/marketplace/repositories` | 返回 `{ repositories }`，只读取仓库配置 |
+| POST | `/api/marketplace/repositories` | 提交 `{ url, ref?, dir? }`，验证[市场索引](extensions.md#插件市场与仓库格式)后保存并返回该仓库的插件列表 |
+| DELETE | `/api/marketplace/repositories/:id` | 移除自定义仓库，保留已安装插件。默认仓库不可移除 |
+| GET | `/api/marketplace/repositories/:id/plugins` | 返回 `{ repository, revision, source, plugins }`。相对路径图片转为 data URL |
+| POST | `/api/marketplace/repositories/:id/install` | 提交 `{ name, revision }`。成功返回 `{ ok, plugin, installedDir, restartRequired, hotReloaded }`。仓库更新或同名冲突返回 409 |
+
+列表的 `source` 表示取用的内容。`git` 表示索引和插件均来自仓库，`local-index` 表示随附索引与远端插件，`local` 表示源码中的本地示例。安装时须原样传回列表的 `revision`，由主机根据索引确定插件目录。
+
 ## Agent
 
 | 方法 | 路径 | 说明 |

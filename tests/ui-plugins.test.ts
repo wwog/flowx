@@ -600,3 +600,92 @@ test('plugins page marks client-only plugins as hot reloadable and reports a hot
     /运行中/,
   )
 })
+
+test('the marketplace switches Git sources, filters listings and opens installed plugin details', async t => {
+  const restoreDom = installDom('<!doctype html><div id="flowx-root"></div>')
+  t.after(() => {
+    for (const record of (window as any).__FLOWX_CLIENT__?.plugins.values() ?? []) record.context.dispose()
+    restoreDom()
+  })
+  const base = '/api/marketplace/repositories'
+  const builtin = { id: 'flowx', url: 'https://example.org/default.git' }
+  const custom = { id: 'custom', url: 'https://example.org/market.git', ref: 'main', dir: 'extras' }
+  const item = { name: 'demo-market', title: '测试页面', description: '查询内容', image: 'https://example.org/icon.png', version: '2' }
+  const plugin = { ...item, dir: '/plugins/demo-market', source: 'installed', enabled: true, active: true, hasClient: true }
+  const remote = { repository: custom, plugins: [item], revision: 'abcd1234', source: 'git' }
+  let added = false
+  let installed = false
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/plugins') return jsonResponse({ plugins: installed ? [plugin] : [] })
+    if (url === '/api/nodes') return jsonResponse({ nodes: [] })
+    calls++
+    if (url === base && init.method === 'GET') return jsonResponse({ repositories: added ? [builtin, custom] : [builtin] })
+    if (url === base + '/flowx/plugins') return jsonResponse({
+      repository: builtin, plugins: [{ name: 'builtin-example', title: '<b>本地示例</b>' }], revision: 'local-123', source: 'local',
+    })
+    if (url === base && init.method === 'POST') {
+      const { id, ...fields } = custom
+      assert.deepEqual(JSON.parse(String(init.body)), fields)
+      added = true
+      return jsonResponse(remote)
+    }
+    if (url === base + '/custom/plugins') return jsonResponse(remote)
+    if (url === base + '/custom/install') {
+      assert.equal(init.method, 'POST')
+      assert.deepEqual(JSON.parse(String(init.body)), { name: item.name, revision: remote.revision })
+      installed = true
+      return jsonResponse({ plugin, hotReloaded: true, restartRequired: false })
+    }
+    if (url === base + '/custom' && init.method === 'DELETE') {
+      added = false
+      return jsonResponse({ ok: true })
+    }
+    throw new Error('Unexpected request ' + url)
+  })
+  await boot({
+    title: 'market test', kernel: '', events: '',
+    plugins: ['flowx-marketplace', 'ui-plugins', 'ui-shell'].map(name => ({
+      name, url: pathToFileURL(join(process.cwd(), 'plugins', name, 'client.js')).href,
+    })),
+  })
+  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
+  const market = () => button('[data-action="show-marketplace"]')
+  const input = (label: string) => document.querySelector<HTMLInputElement>('[aria-label="' + label + '"]')!
+  const result = () => button('.fx-market-item button')
+  button('[data-nav="plugins"]').click()
+  await waitFor(() => !market().disabled, 'market button')
+  assert.equal(calls, 0)
+  market().click()
+  await waitFor(() => result(), 'default repository')
+  assert.equal(result().textContent, '安装本地示例')
+  assert.equal(document.querySelector('.fx-market-item h2')?.textContent, '<b>本地示例</b>')
+  assert.equal(document.querySelector('.fx-market-item b'), null)
+  assert.ok(button('.fx-market .fx-btn-danger').hidden)
+  button('.fx-market [aria-expanded]').click()
+  input('市场 Git 仓库地址').value = custom.url
+  input('市场分支或标签').value = custom.ref
+  input('市场根目录').value = custom.dir
+  button('.fx-market-form button').click()
+  await waitFor(() => result()?.textContent === '下载并安装', 'custom repository')
+  assert.equal(input('市场仓库').value, 'custom')
+  assert.equal(document.querySelector('.fx-market-item img')?.getAttribute('src'), item.image)
+  const search = input('搜索市场插件')
+  search.value = 'no match'
+  search.dispatchEvent(new window.Event('input'))
+  assert.ok(!result())
+  search.value = '查询'
+  search.dispatchEvent(new window.Event('input'))
+  result().click()
+  await waitFor(() => document.querySelector('.fx-plugin-details'), 'installed market plugin')
+  assert.ok(installed)
+  assert.match(document.querySelector('.fx-plugin-notice')!.textContent!, /已热加载/)
+  market().click()
+  await waitFor(() => result()?.textContent === '已安装 · 查看', 'remembered market')
+  window.confirm = () => true
+  button('.fx-market .fx-btn-danger').click()
+  await waitFor(() => result()?.textContent === '安装本地示例', 'market removed')
+  assert.equal(added, false)
+  assert.equal(input('市场仓库').value, 'flowx')
+  assert.ok(document.querySelector('[data-plugin-name="demo-market"]'))
+})

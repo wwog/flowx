@@ -27,12 +27,11 @@ fn ready_url(line: &str) -> Option<Url> {
 
 impl Host {
     pub fn launch(app: &AppHandle) -> Result<(Self, Url), Box<dyn std::error::Error>> {
-        #[cfg(dev)]
-        let cli = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dist/cli");
-        #[cfg(not(dev))]
-        let cli = app.path().resource_dir()?.join("cli");
         let data = match std::env::var_os("FLOWX_APP_DATA_DIR") {
             Some(path) => PathBuf::from(path),
+            #[cfg(dev)]
+            None => app.path().app_data_dir()?.join("dev"),
+            #[cfg(not(dev))]
             None => app.path().app_data_dir()?,
         };
         if !data.is_absolute() {
@@ -42,11 +41,15 @@ impl Host {
         let lock = File::create(data.join("host.lock"))?;
         lock.try_lock()
             .map_err(|_| "Flowx is already running in this data directory")?;
-        let child = Command::new(cli.join("flowx"))
-            .arg("start")
-            .arg("--managed")
-            .arg(cli.join("flowx.config.json"))
-            .current_dir(&data)
+        #[cfg(dev)]
+        let mut command = dev_command();
+        #[cfg(not(dev))]
+        let mut command = {
+            let mut command = Command::new(app.path().resource_dir()?.join("cli/flowx"));
+            command.args(["start", "--managed"]).current_dir(&data);
+            command
+        };
+        let child = command
             .env("FLOWX_APP_DATA_DIR", &data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -78,6 +81,24 @@ impl Host {
     }
 }
 
+#[cfg(dev)]
+fn dev_command() -> Command {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let mut command = Command::new("node");
+    command
+        .current_dir(root)
+        .args([
+            "packages/host/src/cli.ts",
+            "start",
+            "--managed",
+            "flowx.config.json",
+        ])
+        .env("FLOWX_DESKTOP_DEV", "1");
+    command
+}
+
 impl Drop for Host {
     fn drop(&mut self) {
         // EOF requests an orderly stop, including if the parent process crashes.
@@ -97,6 +118,25 @@ impl Drop for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(dev)]
+    #[test]
+    fn development_launches_the_source_host_from_the_workspace() {
+        let command = dev_command();
+        let cwd = command.get_current_dir().unwrap();
+        assert_eq!(command.get_program(), "node");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "packages/host/src/cli.ts",
+                "start",
+                "--managed",
+                "flowx.config.json",
+            ]
+        );
+        assert!(cwd.join("packages/host/src/cli.ts").is_file());
+        assert!(cwd.join("flowx.config.json").is_file());
+    }
 
     #[test]
     fn only_uses_the_childs_loopback_listener() {

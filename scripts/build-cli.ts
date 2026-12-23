@@ -82,6 +82,8 @@ export async function assembleCli(dest: string) {
   copy(process.execPath, 'bin/node')
   copy(resolve(process.execPath, '../../LICENSE'), 'bin/LICENSE')
   copy('flowx.config.json')
+  copy('examples/external-plugins/index.jsonl')
+  copy('examples/external-plugins/flowx-city-weather/icon.svg')
   copy('scripts/flowx', 'flowx')
   chmodSync(join(dest, 'flowx'), 0o755)
 }

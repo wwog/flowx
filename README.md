@@ -37,13 +37,23 @@ pnpm flowx
 
 编辑工作流文件时，条件节点的出边须用 `fromPort` 指定 `true` 或 `false`。详见[画板连线规则](docs/canvas-connections.md)。
 
+没有工作流时，画布占满左栏以外的区域。打开工作流后，点击「添加节点」或选中节点即可打开右侧面板。面板宽度固定为左栏的默认宽度。
+
 右键点击左侧列表中的工作流，可复制 ID、克隆、导出或删除它。用键盘选中该行后按 Shift+F10 也能打开菜单。
 
 也可以手动导入[成都天气早报](examples/basic/workflows/daily-weather-0900.flowx.json)，启用后每天北京时间 9 点用 `curl` 查询天气。可以在工作台关闭自动触发。
 
 > 默认页面和 API 无需登录。脚本和主机插件可以使用本机权限，请只运行可信内容，勿将端口直接开放给不可信网络。
 
+## 从插件市场安装城市天气
+
+主机装好 Git 后，打开 **插件 → 插件市场**，在默认市场搜索 `flowx-city-weather`，点击 **下载并安装**。默认配置下，导航栏会直接出现 **天气**。打开后选择城市，即可查看实时天气和七天预报。
+
+市场由内置插件 `flowx-marketplace` 提供。默认仓库指向本项目的 [examples/external-plugins](examples/external-plugins)。点击 **添加仓库** 可接入其他 Git 仓库，市场根目录的 [index.jsonl](examples/external-plugins/index.jsonl) 每行描述一个插件。详见[插件市场与仓库格式](docs/extensions.md#插件市场与仓库格式)。
+
 ## 配置与 CLI 构建
+
+在 macOS 上开发工作台时，安装依赖后可在根目录执行 `pnpm dev`。它会直接从源码启动主机和桌面窗口。开发数据与正式版分开保存，详见[开发与打包](docs/architecture.md#独立-cli-和-macos-工作台)。
 
 [默认配置](flowx.config.json)只需指定标题、数据目录和监听地址。首次启动会创建 `data/workflows/`，工作台保存的文件都在这里。系统插件固定放在配置文件旁的 `plugins/`，通过工作台安装的插件存放在 `data/plugins/`。只有需要传递插件参数时才填写可选的 `plugins` 对象，详见[插件配置](docs/extensions.md#安装停用与移除)。
 

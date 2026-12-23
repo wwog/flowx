@@ -77,8 +77,9 @@ function installPage() {
 
 let view
 
-function selectPlugin(name) {
+function selectPlugin(name, marketOpen = false) {
   state.selected = name
+  view.marketOpen = marketOpen
   state.notice = null
   view.closeSidebar()
   view.root.scrollTop = 0
@@ -119,21 +120,29 @@ function renderList() {
 
 function render() {
   if (!view) return
-  const { root, install, refresh, slots } = view
+  const { root, install, market, marketOpen, refresh, slots } = view
   const plugin = state.plugins.find(item => item.name === state.selected)
-  if (!plugin) install.setAttribute('aria-current', 'page')
+  if (!plugin && !marketOpen) install.setAttribute('aria-current', 'page')
   else install.removeAttribute('aria-current')
+  if (marketOpen) market.setAttribute('aria-current', 'page')
+  else market?.removeAttribute('aria-current')
+  if (market) market.disabled = !!state.busy || state.loading
   install.disabled = !!state.busy
   refresh.disabled = state.loading || !!state.busy
   renderList()
   view.request?.abort()
   view.request = new AbortController()
   const notice = state.busy ? { kind: 'info', message: state.busy } : state.notice
+  const content = marketOpen
+    ? !state.loading && view.marketplace({
+        h, icon, apiRequest, installed, selectPlugin, plugins: state.plugins, signal: view.request.signal,
+      })
+    : plugin ? details(plugin, slots.describePlugin?.(plugin.name), refresh.disabled, view.request.signal) : installPage()
   root.replaceChildren(h('div', { class: 'fx-settings-inner' },
     notice && h('div', { class: 'fx-plugin-notice ' + notice.kind, role: 'status', text: notice.message }),
     state.error && h('div', { class: 'fx-plugin-notice error', role: 'alert' }, state.error,
       h('button', { class: 'fx-btn', 'data-action': 'reload-plugins', text: '重试' })),
-    plugin ? details(plugin, slots.describePlugin?.(plugin.name), refresh.disabled, view.request.signal) : installPage()))
+    content))
 }
 
 async function loadPlugins() {
@@ -172,6 +181,7 @@ function readFileBase64(file) {
 
 async function installed(result) {
   if (view) {
+    view.marketOpen = false
     state.selected = result.plugin.name
     view.search.value = ''
     view.root.scrollTop = 0
@@ -334,8 +344,11 @@ async function onClick(event) {
   else if (action === 'install-git') await installGit()
 }
 
-function createView({ sidebar, closeSidebar }, slots) {
+function createView({ sidebar, closeSidebar }, slots, marketplace) {
   const root = h('div', { class: 'fx-plugins-page fx-settings', 'data-plugins-page': '' })
+  const market = marketplace && h('button', {
+    class: 'fx-side-row', 'data-action': 'show-marketplace', onClick: () => selectPlugin(null, true),
+  }, icon('market', 18), '插件市场')
   const install = h('button', {
     class: 'fx-side-row', 'data-action': 'show-install', onClick: () => selectPlugin(null),
   }, icon('add', 18), '安装插件')
@@ -345,13 +358,13 @@ function createView({ sidebar, closeSidebar }, slots) {
   }, icon('refresh'))
   const search = h('input', { type: 'search', placeholder: '搜索已安装插件', 'aria-label': '搜索已安装插件', onInput: renderList })
   const list = h('div', { class: 'fx-plugin-list', role: 'group', 'aria-label': '已安装插件' })
-  sidebar.append(h('div', { class: 'fx-plugin-sidebar' },
+  sidebar.append(h('div', { class: 'fx-plugin-sidebar' }, market,
     h('div', { class: 'fx-plugin-toolbar' }, install, refresh),
     h('label', { class: 'fx-plugin-search' }, icon('search'), search), list))
   root.addEventListener('input', onInput)
   root.addEventListener('change', onChange)
   root.addEventListener('click', onClick)
-  view = { root, install, refresh, search, list, closeSidebar, slots }
+  view = { root, install, refresh, search, list, closeSidebar, slots, market, marketplace }
   state.selected = null
   state.notice = null
   void loadPlugins()
@@ -367,5 +380,5 @@ export function apply(ctx) {
     document.head.append(style)
     return () => style.remove()
   })
-  ctx.slots.register('plugins', props => createView(props, ctx.slots))
+  ctx.slots.register('plugins', props => createView(props, ctx.slots, ctx.get('pluginMarketplace')))
 }

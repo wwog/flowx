@@ -96,7 +96,8 @@ async function start(args: string[]) {
   } else {
     console.log('flowx host is running, but no HTTP server plugin is enabled.')
   }
-  if (!managed) {
+  if (!managed || process.env.FLOWX_DESKTOP_DEV === '1') {
+    if (managed) console.log(`flowx dev: ${host.url}`)
     console.log(`config: ${host.config.configPath}`)
     console.log(`data:   ${host.config.dataDir}`)
     console.log('Press Ctrl+C to stop.')
