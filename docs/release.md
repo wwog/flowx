@@ -54,7 +54,9 @@ git push origin "$tag"
 
 ## CI 与交付
 
-[GitHub Actions 工作流](../.github/workflows/ci.yml)在 PR、主分支推送、版本标签和手动运行时执行校验。只有原仓库推送 `v*` 标签才会进入发布任务。CI 使用 macOS arm64、Node 26、仓库指定的 pnpm 和冻结的依赖锁文件。
+[Flowx Tests](../.github/workflows/ci.yml) 在主分支推送、PR 和手动运行时使用 Ubuntu 做类型检查、Node 测试和 Rust 格式检查。此流程没有桌面构建、签名或发布步骤。两个流程均使用 Node 26、仓库指定的 pnpm 和冻结的依赖锁文件。
+
+只有向原仓库推送 `v主版本.次版本.修订号` 标签才触发 [Flowx Desktop Release](../.github/workflows/release.yml)。标签不会再触发 Flowx Tests。发布任务在同一台 macOS arm64 运行器上校验版本、运行完整测试（含 macOS CLI 和桌面测试）、打包并发布。先推主分支再推标签时，Actions 列表会分别显示测试和发布两条记录。
 
 发布任务会先构建 CLI，再生成桌面应用、DMG 和签名更新包。CI 从历次已发布的稳定版说明中查找最高强制版本，生成更新清单。发布前用相同公钥确认错误版本会被拒绝，并将真实更新包安装到临时目录，检查应用签名和内置 CLI。全部通过后才创建公开 Release 并标为 Latest。
 

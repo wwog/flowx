@@ -176,7 +176,7 @@ RSS 订阅器保存来源、最近的文章和已读状态。GitHub 助手只保
 
 - **开发** 在仓库根目录执行 `pnpm dev` 或 `pnpm tauri dev`。如果 PATH 中已有 Tauri CLI，也可直接运行 `tauri dev`。开发版使用本机 Node 执行 `packages/host/src/cli.ts`，读取根目录配置和插件源码，无需预先构建 CLI 或另起 Web 服务。终端会显示访问地址、配置文件和数据目录。默认与 `pnpm flowx` 共用仓库的 `data/`。客户端插件文件变更会热更新，修改主机 TS 或插件清单后需重新运行命令。
 - **打包** `pnpm build:mac` 先运行 `pnpm build:cli`，再将完整分发目录打包进 `src-tauri/target/release/bundle/macos/Flowx.app`。本机构建使用临时签名，未公证。
-- **正式发布** [CI](../.github/workflows/ci.yml) 校验版本标签并打包带有更新公钥的应用。RC 只写在发布标题和说明中，标签和更新清单沿用同一组数字版本号。发行版在启动主机前和运行期间每 6 小时检查一次更新。客户端通过 GitHub Release 正文和 `latest.json` 判断最低可用版本，记录到应用数据根目录的 `minimum-version` 文件。强制更新期间，工作台无法打开或操作。应用在安装前验证更新包签名与版本，重启时关闭原主机。更新操作仅由原生进程发起，工作台和插件没有安装权限。详见[发布和更新](release.md)。
+- **正式发布** [普通 CI](../.github/workflows/ci.yml) 只做检查和测试。推送数字版本标签后，[桌面发布流程](../.github/workflows/release.yml) 在同一台 Mac 上校验版本、运行测试并打包带有更新公钥的应用。RC 只写在发布标题和说明中，标签和更新清单沿用同一组数字版本号。发行版在启动主机前和运行期间每 6 小时检查一次更新。客户端通过 GitHub Release 正文和 `latest.json` 判断最低可用版本，记录到应用数据根目录的 `minimum-version` 文件。强制更新期间，工作台无法打开或操作。应用在安装前验证更新包签名与版本，重启时关闭原主机。更新操作仅由原生进程发起，工作台和插件没有安装权限。详见[发布和更新](release.md)。
 
 桌面端锁定应用数据目录后，以 `--managed` 启动或复用主机。正式版与独立 CLI 默认共用 `~/Library/Application Support/Flowx-App/data/`。新启动的托管主机仅监听 `127.0.0.1`，优先复用上次的端口。首次启动或端口已占用时由系统分配端口。应用等待子进程发出 `FLOWX_READY`，所有窗口共用该地址和同一份工作台。最先启动的入口负责主机生命周期。关闭复用该主机的窗口不会停止原主机。客户端可通过[窗口服务](extensions.md#桌面窗口)打开指定页面和调整窗口。
 

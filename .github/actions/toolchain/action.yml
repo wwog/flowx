@@ -1,5 +1,5 @@
-name: Flowx build tools
-description: Prepare the macOS arm64 build environment
+name: Flowx toolchain
+description: Install Node, workspace dependencies and Rust tools
 runs:
   using: composite
   steps:
@@ -10,7 +10,6 @@ runs:
     - shell: bash
       run: |
         set -euo pipefail
-        test "$(uname -m)" = arm64
         npm install --global --ignore-scripts "$(node --print "require('./package.json').packageManager")"
         pnpm install --frozen-lockfile
         rustup toolchain install stable --profile minimal --component rustfmt
