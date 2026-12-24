@@ -60,8 +60,8 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
     if (path === '/api/agent/chats/chat') return Response.json({ requests: [], turns: [
       { id: task.turn, status: 'completed', input: { images: [], text: '原会话内容' }, items: [], task },
     ] })
-    if (path === '/api/apps') return Response.json([{ id: 'tapd', view: 'projects', name: 'TAPD',
-      icon: { path: 'M0 0h8' }, category: '项目', status: 'connected', workspaces: [{ name: 'Test', site: '' }] }])
+    if (path === '/api/apps' || path === '/api/apps?local=1') return Response.json([{ id: 'tapd', view: 'projects', name: 'TAPD',
+      icon: '/api/apps/tapd/icon', category: '项目', status: 'connected', workspaces: [{ name: 'Test', site: '' }] }])
     if (path === '/api/apps/tapd/catalog') return Response.json({ total: 1, items: data.project
       ? [{ id: issue.id, kind: 'bug', title: task.title }] : [{ key: '42', name: 'Demo' }] })
     if (path === '/api/apps/tapd/issue') return Response.json({ title: task.title, description: '事项详情' })

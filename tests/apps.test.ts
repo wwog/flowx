@@ -11,6 +11,8 @@ import { makeTempDir } from './helpers.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
 import { hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
 
+const testIcon = new URL('../packages/client-modules/src/favicon.png', import.meta.url)
+
 const enabledPlugins = ['flowx-server', 'flowx-apps', 'flowx-app-tapd', 'flowx-app-jira']
 const local = {
   enabledPlugins,
@@ -67,6 +69,11 @@ test('Apps discovers only loaded connectors and protects account operations', as
   const apps = await (await h.url('/api/apps')).json()
   assert.equal(apps.length, 1)
   assert.equal(apps[0].id, 'tapd')
+  assert.equal(apps[0].icon, '/api/apps/tapd/icon')
+  const icon = await h.url(apps[0].icon)
+  assert.equal(icon.headers.get('content-type'), 'image/svg+xml')
+  assert.match(await icon.text(), /^<svg\b/)
+  assert.equal((await h.url('/api/apps/jira/icon')).status, 404)
   assert.equal(apps[0].view, 'projects')
   assert.equal(apps[0].oauth, false)
   assert.match(apps[0].token.help.url, /personal_token/)
@@ -84,11 +91,12 @@ test('Apps discovers only loaded connectors and protects account operations', as
 test('Apps requires a category and view even for a local connector without a details endpoint', async t => {
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
   h.host.ctx.plugin({ name: 'category-app', inject: ['apps'], apply(ctx) {
-    const local = { id: 'tool', name: 'Tool', description: '', category: '其他', icon: { path: '', color: '' }, async local() {} }
+    const local = { id: 'tool', name: 'Tool', description: '', category: '其他', icon: testIcon, async local() {} }
     // @ts-expect-error JS plugins must also declare the view at runtime
     assert.throws(() => ctx.apps.register(local), /category view/)
     assert.throws(() => ctx.apps.register({ ...local, view: ' ' }), /category view/)
     assert.throws(() => ctx.apps.register({ ...local, category: ' ', view: 'tool' }), /needs a category/)
+    assert.throws(() => ctx.apps.register({ ...local, view: 'tool', icon: new URL('https://example.org/icon.png') }), /local PNG/)
     ctx.apps.register({ ...local, view: 'tool' })
   } })
   assert.ok((await h.url('/api/apps/tool/connect', post)).ok)
@@ -105,7 +113,7 @@ test('Local checks honor connector ownership, cancellation and disconnect during
   const reading = Promise.withResolvers<void>()
   const ready = Promise.withResolvers<void>()
   const connector = {
-    id: 'local', name: 'Local', category: 'test', description: 'test', view: 'local', icon: { path: '', color: '' },
+    id: 'local', name: 'Local', category: 'test', description: 'test', view: 'local', icon: testIcon,
     async local() { checking.resolve(); await ready.promise },
     async localDetails() { reading.resolve(); await ready.promise; return { email: 'old@example.org' } },
   }
@@ -142,7 +150,7 @@ test('replacing a pending scan with OAuth rejects the late grant without consumi
   const outcomes: boolean[] = []
   h.host.ctx.plugin({ name: 'mixed-app', inject: ['apps'], apply(ctx) {
     ctx.apps.register({
-      id: 'mixed', name: 'Mixed', category: 'test', view: 'mixed', description: '', icon: { path: '', color: '' },
+      id: 'mixed', name: 'Mixed', category: 'test', view: 'mixed', description: '', icon: testIcon,
       qr: {
         async probe() {},
         async start() {
@@ -452,6 +460,10 @@ test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale
   assert.match(await attempt.callback(), /授权成功/)
   clock.mock.mockImplementation(() => now + 61000)
   const service = h.host.ctx.apps
+  const preview = await (await h.url('/api/apps?local=1')).text()
+  assert.equal(count, 1)
+  assert.match(preview, /Team/)
+  assert.doesNotMatch(preview, /access-1|rotation-1|test-SECRET|private-user-id/)
   const values = await Promise.all([service.connection('jira'), service.connection('jira')])
   assert.equal(count, 2)
   assert.equal(values[0]?.accessToken, 'access-2')

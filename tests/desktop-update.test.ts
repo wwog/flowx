@@ -16,11 +16,11 @@ const modal = () => find('dialog.fx-update[open]')
 const button = () => find('.fx-update-button')
 const tick = () => sleep(0)
 
-async function desktop(t: TestContext, enabled = true) {
+async function desktop(t: TestContext, manual = false) {
   const { window } = new JSDOM('<!doctype html><div id="flowx-root"></div>', {
     url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true,
   })
-  const snapshot = { revision: 0, phase: 'idle', current: '0.1.0', forced: false, checking: false, notes: '' }
+  const snapshot = { revision: 0, phase: 'idle', current: '0.1.0', manual, forced: false, checking: false, notes: '' }
   const actions: { action: string, version: string | null }[] = []
   const media = Object.assign(new window.EventTarget(), { matches: false })
   Object.assign(window, {
@@ -51,7 +51,7 @@ async function desktop(t: TestContext, enabled = true) {
   window.eval(asset('src/desktop.js')
     .replace('__FLOWX_ORIGIN__', window.location.origin)
     .replace('__FLOWX_LABEL__', 'main')
-    .replace('__FLOWX_PLUGINS__', () => JSON.stringify(enabled ? [plugin] : [])))
+    .replace('__FLOWX_PLUGINS__', () => JSON.stringify([plugin])))
   kernel = await boot({ plugins: [shell] })
   assert.equal(actions.length, 0, 'boot completes before the updater contacts the desktop')
   await kernel.reloadQueue
@@ -71,13 +71,65 @@ async function desktop(t: TestContext, enabled = true) {
   }
 }
 
-test('a desktop without an update feed registers neither the plugin nor its settings', async t => {
-  const { actions, kernel } = await desktop(t, false)
-  kernel.get('shell').navigate('settings')
-  assert.equal(kernel.plugins.has('ui-update'), false)
-  assert.equal(button(), null)
-  assert.equal(find('[data-section=updates]'), null)
-  assert.deepEqual(actions, [])
+for (const manual of [false, true]) {
+  test('tray opens software updates and checks once, manual installation: ' + manual, async t => {
+    const { actions } = await desktop(t, manual)
+    window.dispatchEvent(new window.Event('flowx-check-update'))
+    await tick()
+    assert.equal(find('[data-section=updates]').getAttribute('aria-current'), 'page')
+    assert.deepEqual(actions.map(a => a.action), ['start', 'check'])
+  })
+}
+
+test('local desktop builds check on opening software updates and link to the official installer', async t => {
+  const { actions, kernel, change } = await desktop(t, true)
+  assert.deepEqual(actions.map(a => a.action), ['start'])
+  kernel.get('shell').navigate('settings', { section: 'updates' })
+  assert.equal(find('[data-section=updates]').textContent, '软件更新')
+  assert.equal(actions.at(-1)?.action, 'check')
+  await change({ phase: 'manual', latest: { version: '0.2.0', notes: '### 修复\n- **测试** <img src=x onerror=alert(1)>' } })
+  const text = find('.fx-settings').textContent
+  assert.match(text, /当前版本 0\.1\.0/)
+  assert.match(text, /最新版本 0\.2\.0/)
+  assert.match(text, /需手动安装/)
+  assert.match(text, /更新日志/)
+  assert.equal(find('.fx-update-log h3').textContent, '修复')
+  assert.equal(find('.fx-update-log li strong').textContent, '测试')
+  assert.equal(find('.fx-update-log img'), null)
+  assert.deepEqual([...document.querySelectorAll<HTMLAnchorElement>('.fx-update a')].filter(a => !a.hidden).map(a => a.href),
+    ['https://github.com/wwog/flowx/releases/latest', 'https://github.com/wwog/flowx/releases', 'https://github.com/wwog/flowx'])
+  assert.equal(find('.fx-update .fx-btn-primary').hidden, true)
+  assert.equal(button().hidden, true)
+  assert.equal(modal(), null)
+  await change({ phase: 'checkFailed', checkFailed: true })
+  assert.match(find('.fx-settings').textContent, /上次检查结果/)
+  assert.match(find('.fx-settings').textContent, /最新版本 0\.2\.0/)
+  assert.ok(actions.every(a => ['start', 'status', 'check'].includes(a.action)))
+})
+
+test('software updates show the published notes even on the latest installed version', async t => {
+  const { kernel, change } = await desktop(t)
+  const notes = '## Flowx 0.1.0 RC\n\n### 改进\n- ' + '正文'.repeat(350) + '结尾'
+  await change({ phase: 'current', latest: { version: '0.1.0', notes } })
+  kernel.get('shell').navigate('settings', { section: 'updates' })
+  assert.match(find('.fx-settings').textContent, /最新版本 0\.1\.0/)
+  assert.match(find('.fx-settings').textContent, /已是最新版本/)
+  assert.match(find('.fx-update-log').textContent, /结尾/)
+  assert.equal(find('.fx-update .fx-btn-primary').hidden, true)
+  assert.equal(button().hidden, true)
+  assert.equal(modal(), null)
+})
+
+test('a newer changelog does not change the version already downloaded for restart', async t => {
+  const { kernel, change, actions } = await desktop(t)
+  await change({ phase: 'ready', version: '0.2.0', notes: '旧版', latest: { version: '0.3.0', notes: '新版' } })
+  find('dialog footer .fx-btn').click()
+  kernel.get('shell').navigate('settings', { section: 'updates' })
+  assert.match(find('.fx-settings').textContent, /最新版本 0\.3\.0/)
+  assert.match(find('.fx-settings').textContent, /0\.2\.0 将在重启后生效/)
+  assert.equal(find('.fx-update-log').textContent, '新版')
+  find('.fx-settings .fx-btn-primary').click()
+  assert.deepEqual(actions.at(-1), { action: 'restart', version: '0.2.0' })
 })
 
 test('checks run after boot, fail silently, and can be retried from settings', async t => {

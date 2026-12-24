@@ -56,7 +56,7 @@ const jira = {
   },
   category: '项目管理',
   view: 'projects',
-  icon: { color: '#1769ec', path: 'M2 11h8a3 3 0 0 1 3 3v8a4 4 0 0 1-4-4v-3H6a4 4 0 0 1-4-4M6 6h9a3 3 0 0 1 3 3v9a4 4 0 0 1-4-4v-4h-4a4 4 0 0 1-4-4M11 1h9a3 3 0 0 1 3 3v9a4 4 0 0 1-4-4V5h-4a4 4 0 0 1-4-4' },
+  icon: new URL('./icon.svg', import.meta.url),
   token: {
     fields: [
       { name: 'url', label: '服务地址', type: 'url', required: true, placeholder: 'https://team.atlassian.net' },

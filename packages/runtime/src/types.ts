@@ -111,6 +111,7 @@ export interface StartOptions {
 }
 
 export interface WorkflowsService {
+  activity(): Record<'running' | 'waiting' | 'retry_wait' | 'interrupted', number>
   start(definitionId: string, input?: unknown, options?: StartOptions): Promise<{ runId: string }>
   resume(waitId: string, payload: unknown, key?: symbol): Promise<{ runId: string }>
   cancel(runId: string, reason?: string): Promise<void>

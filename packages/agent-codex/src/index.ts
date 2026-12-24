@@ -210,7 +210,7 @@ export function apply(ctx: Context, raw: unknown) {
   const connector: Connector = {
     id: appId, name: 'ChatGPT-Codex', category: 'AI 助手', view: 'codex',
     description: '沿用本机 Codex 登录。聊天和工作流使用独立的 Flowx 会话。',
-    icon: { color: '#202123', path: 'M5 3h14a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3zm1 5 4 4-4 4 1.5 1.5L13 12 7.5 6.5zM13 15v2h5v-2z' },
+    icon: new URL('./icon.png', import.meta.url),
     onReset() {
       for (const { rpc } of channelServers.values()) rpc.close()
     },
@@ -218,12 +218,20 @@ export function apply(ctx: Context, raw: unknown) {
       const rpc = create()
       try { await models(rpc) } finally { rpc.close() }
     },
-    async localDetails() {
+    async aiSubscription(signal) {
+      signal.throwIfAborted()
       const rpc = create()
+      const stop = () => rpc.close()
+      signal.addEventListener('abort', stop, { once: true })
       try {
         const account = await checkAccount(rpc)
-        return { ...await rpc.ready, ...await subscription(rpc, account) }
-      } finally { rpc.close() }
+        const details = { ...await rpc.ready, ...await subscription(rpc, account) }
+        const { windows, plan, balance } = details
+        return { details, quota: account?.type === 'chatgpt' ? { windows, plan, balance } : undefined }
+      } finally {
+        signal.removeEventListener('abort', stop)
+        rpc.close()
+      }
     },
   }
   // Keep the provider usable when Apps is absent or loaded after this plugin.

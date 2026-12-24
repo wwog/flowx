@@ -124,7 +124,7 @@ test('The festival plugin serves its local artwork as WebP', async t => {
   }
 })
 
-test('Only the first window can claim the current festival intro, even across restarts', async t => {
+test('Each host start grants one intro per festival across concurrent windows', async t => {
   const first = await hostFor(t, options)
   const now = new Date(2026, 11, 23, 23, 59, 59)
   t.mock.timers.enable({ apis: ['Date'], now: now.getTime() })
@@ -137,15 +137,39 @@ test('Only the first window can claim the current festival intro, even across re
   for (const body of [null, {}, { ...current, id: 'spring' }, { ...current, date: '2025-12-25' }]) {
     assert.deepEqual(await claim(body), { play: false })
   }
-  const results = await Promise.all([claim(current), claim(current)])
-  assert.deepEqual(results.map(result => result.play).sort(), [false, true])
+  const claimOnce = async (host: typeof first) => {
+    const results = await Promise.all([claim(current, host), claim(current, host)])
+    assert.deepEqual(results.map(result => result.play).sort(), [false, true])
+    assert.deepEqual(await claim(current, host), { play: false })
+  }
+  await claimOnce(first)
+  t.mock.timers.tick(1000)
+  assert.deepEqual(await claim(current), { play: false })
   await first.host.stop()
   const second = await hostFor(t, { ...options, dataDir: first.dataDir })
-  assert.deepEqual(await claim(current, second), { play: false })
+  await claimOnce(second)
+  assert.deepEqual(await claim({ preview: true }, second), { play: false })
   t.mock.timers.setTime(new Date(2026, 11, 28).getTime())
   assert.deepEqual(await claim(current, second), { play: false })
+  t.mock.timers.setTime(new Date(2026, 11, 30).getTime())
+  assert.deepEqual(await claim({ id: 'new-year', date: '2027-01-01' }, second), { play: true })
   t.mock.timers.setTime(new Date(2027, 11, 25).getTime())
   assert.deepEqual(await claim({ ...current, date: '2027-12-25' }, second), { play: true })
+})
+
+test('Restored development previews play once on startup without claiming the automatic festival', async t => {
+  const now = new Date(2026, 11, 25)
+  t.mock.timers.enable({ apis: ['Date'], now: now.getTime() })
+  const first = await hostFor(t, options)
+  const preview = async (host: typeof first) =>
+    (await host.url('/api/festivals/intro', { method: 'POST', body: { preview: true } })).json()
+  assert.deepEqual(await preview(first), { play: true })
+  assert.deepEqual(await preview(first), { play: false })
+  assert.deepEqual(await (await first.url('/api/festivals/intro', {
+    method: 'POST', body: { id: 'christmas', date: '2026-12-25' },
+  })).json(), { play: true })
+  await first.host.stop()
+  assert.deepEqual(await preview(await hostFor(t, { ...options, dataDir: first.dataDir })), { play: true })
 })
 
 test('Published JS makes the festival picker unavailable regardless of environment', async () => {

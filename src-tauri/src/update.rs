@@ -12,6 +12,7 @@ use tauri::{AppHandle, Manager, async_runtime::block_on};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const MARKER: &str = include_str!("../../releases/force-marker.txt");
+const MANIFEST: &str = "https://github.com/wwog/flowx/releases/latest/download/latest.json";
 const INTERVAL: Duration = Duration::from_secs(6 * 3600);
 const RETRIES: u32 = 3;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -22,6 +23,7 @@ enum Phase {
     #[default]
     Idle,
     Current,
+    Manual,
     CheckFailed,
     Available,
     Downloading,
@@ -31,11 +33,19 @@ enum Phase {
     InstallFailed,
 }
 
+#[derive(Clone, PartialEq, Serialize)]
+struct Latest {
+    version: String,
+    notes: String,
+}
+
 #[derive(Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     revision: u64,
     current: String,
+    manual: bool,
+    latest: Option<Latest>,
     phase: Phase,
     checking: bool,
     check_failed: bool,
@@ -85,13 +95,17 @@ impl Session {
         true
     }
 
-    fn finish_check(&mut self, result: Result<Option<Offer>>) {
+    fn finish_check(&mut self, result: Result<Checked>) {
         if !self.view.checking {
             return;
         }
         self.view.checking = false;
         self.view.check_failed = result.is_err();
         let downloading = self.view.phase == Phase::Downloading;
+        let result = result.map(|checked| {
+            self.view.latest = Some(checked.latest);
+            checked.offer
+        });
         match result {
             Ok(Some(offer)) => {
                 let same = self.view.version.as_ref() == Some(&offer.update.version);
@@ -117,7 +131,11 @@ impl Session {
                 self.update = None;
                 self.view.version = None;
                 self.view.notes.clear();
-                self.view.phase = Phase::Current;
+                self.view.phase = if self.view.manual {
+                    Phase::Manual
+                } else {
+                    Phase::Current
+                };
             }
             _ if self.update.is_none() => self.view.phase = Phase::CheckFailed,
             _ => {}
@@ -188,7 +206,7 @@ pub fn blocked(app: &AppHandle) -> bool {
     })
 }
 
-pub fn setup(app: &AppHandle) -> bool {
+fn enable_installation(app: &AppHandle) -> bool {
     if cfg!(dev) || !app.config().plugins.0.contains_key("updater") {
         return false;
     }
@@ -196,16 +214,21 @@ pub fn setup(app: &AppHandle) -> bool {
         eprintln!("Could not enable desktop updates: {error}");
         return false;
     }
-    let updates = Updates::default();
-    updates.session.lock().unwrap().view.current = app.package_info().version.to_string();
-    app.manage(updates);
     true
 }
 
-pub fn plugins(app: &AppHandle) -> String {
-    if app.try_state::<Updates>().is_none() {
-        return "[]".into();
-    }
+pub fn setup(app: &AppHandle) {
+    let updates = Updates::default();
+    let view = Snapshot {
+        current: app.package_info().version.to_string(),
+        manual: !enable_installation(app),
+        ..Default::default()
+    };
+    updates.session.lock().unwrap().view = view;
+    app.manage(updates);
+}
+
+pub fn plugins() -> String {
     let plugin: serde_json::Value =
         serde_json::from_str(include_str!("../plugins/ui-update/plugin.json")).unwrap();
     serde_json::json!([{
@@ -244,7 +267,7 @@ fn display_notes(notes: &str) -> String {
         .replace(MARKER.trim(), "")
         .trim()
         .chars()
-        .take(600)
+        .take(65536)
         .collect()
 }
 
@@ -257,13 +280,12 @@ struct Release {
 }
 
 // Read the exact tag corresponding to the manifest even if another release went live.
-async fn release_notes(version: &str) -> Option<String> {
+async fn release_notes(client: &reqwest::Client, version: &str) -> Option<String> {
     let tag = format!("v{version}");
-    let release = reqwest::Client::new()
+    let release = client
         .get(format!(
             "https://api.github.com/repos/wwog/flowx/releases/tags/{tag}"
         ))
-        .header("User-Agent", "Flowx-Desktop")
         .timeout(Duration::from_secs(4))
         .send()
         .await
@@ -311,21 +333,74 @@ struct Offer {
     forced: bool,
 }
 
-async fn check(app: &AppHandle, path: &Path, known: Option<&Version>) -> Result<Option<Offer>> {
-    let updater = app
-        .updater_builder()
-        .timeout(Duration::from_secs(5))
+struct Checked {
+    latest: Latest,
+    offer: Option<Offer>,
+}
+
+// Read the public metadata even when Tauri would return "no update". Only an
+// updater configured by the release build may turn it into an installable offer.
+async fn fetch_manifest() -> Result<(reqwest::Client, serde_json::Value)> {
+    // reqwest shares the updater's rustls-no-provider feature. A manual build
+    // never enters the updater's HTTP client setup, so initialize ring here.
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        #[allow(
+            deprecated,
+            reason = "Use the same ring provider as tauri-plugin-updater"
+        )]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("Flowx-Desktop")
+        .https_only(true)
+        .timeout(Duration::from_secs(15))
         .build()?;
-    let Some(mut update) = updater.check().await? else {
-        return Ok(None);
+    let manifest = client
+        .get(MANIFEST)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok((client, manifest))
+}
+
+fn metadata(manifest: &serde_json::Value) -> Result<Latest> {
+    let value = manifest["version"]
+        .as_str()
+        .ok_or("Missing release version")?;
+    let version = Version::parse(value)?;
+    if !version.pre.is_empty() || !version.build.is_empty() {
+        return Err("Unexpected release version".into());
+    }
+    Ok(Latest {
+        version: version.to_string(),
+        notes: display_notes(manifest["notes"].as_str().unwrap_or_default()),
+    })
+}
+
+async fn check(
+    app: &AppHandle,
+    path: &Path,
+    known: Option<&Version>,
+    manual: bool,
+) -> Result<Checked> {
+    let (client, manifest) = fetch_manifest().await?;
+    let mut latest = metadata(&manifest)?;
+    let candidate = if manual {
+        None
+    } else {
+        app.updater_builder().build()?.restore_update(manifest)?
+    };
+    let Some(mut update) = candidate else {
+        return Ok(Checked {
+            latest,
+            offer: None,
+        });
     };
     let version = Version::parse(&update.version)?;
-    if !version.pre.is_empty()
-        || !version.build.is_empty()
-        || update.download_url.as_str()
-            != format!(
-                "https://github.com/wwog/flowx/releases/download/v{version}/Flowx.app.tar.gz"
-            )
+    if update.download_url.as_str()
+        != format!("https://github.com/wwog/flowx/releases/download/v{version}/Flowx.app.tar.gz")
     {
         return Err("Unexpected release or asset URL".into());
     }
@@ -333,7 +408,7 @@ async fn check(app: &AppHandle, path: &Path, known: Option<&Version>) -> Result<
         return Err("A newer required update was previously announced".into());
     }
     let published = update.body.as_deref().unwrap_or_default();
-    let live = release_notes(&update.version).await;
+    let live = release_notes(&client, &update.version).await;
     let notes = live.as_deref().unwrap_or(published);
     let floor = minimum(
         &version,
@@ -357,13 +432,17 @@ async fn check(app: &AppHandle, path: &Path, known: Option<&Version>) -> Result<
             eprintln!("Cannot persist required version: {e}");
         }
     }
-    let notes = display_notes(notes);
+    latest.notes = display_notes(notes);
     update.timeout = Some(Duration::from_secs(600));
-    Ok(Some(Offer {
-        update,
-        notes,
-        forced,
-    }))
+    let notes = latest.notes.chars().take(600).collect();
+    Ok(Checked {
+        latest,
+        offer: Some(Offer {
+            update,
+            notes,
+            forced,
+        }),
+    })
 }
 
 fn retry<T>(mut operation: impl FnMut() -> Result<T>, sleep: impl Fn(Duration)) -> Result<T> {
@@ -378,26 +457,26 @@ fn retry<T>(mut operation: impl FnMut() -> Result<T>, sleep: impl Fn(Duration)) 
 }
 
 fn check_in_background(app: &AppHandle) {
-    if !change(app, Session::begin_check) {
+    let Some(manual) = change(app, |s| s.begin_check().then_some(s.view.manual)) else {
         return;
-    }
+    };
     let app = app.clone();
     thread::spawn(move || {
         let path = app.state::<AppDirectory>().path.join("minimum-version");
         let result = retry(
             || {
-                let known = read_minimum(&path)?;
+                let known = if manual { None } else { read_minimum(&path)? };
                 let pending = known
                     .as_ref()
                     .is_some_and(|v| v > &app.package_info().version);
                 if pending {
                     change(&app, |s| s.view.forced = true);
                 }
-                let offer = block_on(check(&app, &path, known.as_ref()))?;
-                if pending && offer.is_none() {
+                let checked = block_on(check(&app, &path, known.as_ref(), manual))?;
+                if pending && checked.offer.is_none() {
                     return Err("Required release is unavailable".into());
                 }
-                Ok(offer)
+                Ok(checked)
             },
             thread::sleep,
         );
@@ -481,7 +560,12 @@ pub fn update_action(
     version: Option<String>,
 ) -> std::result::Result<Snapshot, String> {
     let updates = app.try_state::<Updates>().ok_or("Updates are disabled")?;
+    let manual = updates.session.lock().unwrap().view.manual;
     match action {
+        Action::Download | Action::Restart if manual => {
+            return Err("Manual installation only".into());
+        }
+        Action::Start if manual => {}
         Action::Start => updates.started.call_once(|| {
             let app = app.clone();
             thread::spawn(move || {
@@ -520,6 +604,53 @@ mod tests {
     use super::*;
     use tauri::test::{mock_builder, mock_context, noop_assets};
 
+    fn checked(offer: Option<Offer>) -> Result<Checked> {
+        let latest = Latest {
+            version: offer
+                .as_ref()
+                .map_or("0.1.0".into(), |o| o.update.version.clone()),
+            notes: "Release notes".into(),
+        };
+        Ok(Checked { latest, offer })
+    }
+
+    #[test]
+    fn local_and_current_builds_keep_public_notes_without_an_installable_update() {
+        let notes = format!("{}\n{}\nend", "长".repeat(650), MARKER.trim());
+        for manual in [false, true] {
+            let latest =
+                metadata(&serde_json::json!({ "version": "0.1.5", "notes": notes })).unwrap();
+            assert!(latest.notes.ends_with("end"));
+            assert!(!latest.notes.contains(MARKER.trim()));
+            let mut session = Session::default();
+            session.view.manual = manual;
+            session.view.current = if manual { "0.1.2" } else { "0.1.5" }.into();
+            assert!(session.begin_check());
+            session.finish_check(Ok(Checked {
+                latest: latest.clone(),
+                offer: None,
+            }));
+            assert_eq!(
+                session.view.phase,
+                if manual {
+                    Phase::Manual
+                } else {
+                    Phase::Current
+                }
+            );
+            assert!(session.begin_download("0.1.5").is_none());
+            assert!(session.begin_install(true).is_none());
+            assert!(session.begin_check());
+            session.finish_check(Err("offline".into()));
+            assert!(session.view.check_failed);
+            assert!(session.view.latest.as_ref() == Some(&latest));
+            assert!(!session.view.forced);
+        }
+        for value in ["0.2.0-rc.1", "0.1.5+test", "other"] {
+            assert!(metadata(&serde_json::json!({ "version": value })).is_err());
+        }
+    }
+
     fn offered(forced: bool) -> Session {
         let mut context = mock_context(noop_assets());
         context.package_info_mut().version = Version::new(0, 1, 0);
@@ -543,7 +674,7 @@ mod tests {
             .unwrap();
         let mut session = Session::default();
         assert!(session.begin_check());
-        session.finish_check(Ok(Some(Offer {
+        session.finish_check(checked(Some(Offer {
             update,
             forced,
             notes: String::new(),
@@ -588,7 +719,7 @@ mod tests {
         assert!(!s.view.checking);
         assert!(s.begin_check());
         assert!(!s.begin_check());
-        s.finish_check(Ok(None));
+        s.finish_check(checked(None));
         assert_eq!(s.view.phase, Phase::Current);
         assert!(s.begin_check());
         s.view.forced = true;
@@ -596,7 +727,7 @@ mod tests {
         assert_eq!(s.view.phase, Phase::CheckFailed);
         assert!(s.view.forced);
         assert!(s.begin_check());
-        s.finish_check(Ok(None));
+        s.finish_check(checked(None));
         assert_eq!(s.view.phase, Phase::CheckFailed);
         assert!(s.view.forced);
     }
@@ -643,7 +774,7 @@ mod tests {
         assert!(s.begin_check());
         let mut newer = s.begin_download("0.2.0").unwrap();
         newer.version = "0.3.0".into();
-        s.finish_check(Ok(Some(Offer {
+        s.finish_check(checked(Some(Offer {
             update: newer,
             forced: true,
             notes: String::new(),

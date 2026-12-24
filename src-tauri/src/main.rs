@@ -2,6 +2,7 @@ mod decoration;
 mod host;
 #[cfg(target_os = "macos")]
 mod tapd;
+mod tray;
 mod update;
 mod window_state;
 
@@ -101,7 +102,7 @@ fn open(
     let script = include_str!("desktop.js")
         .replace("__FLOWX_ORIGIN__", &origin.ascii_serialization())
         .replace("__FLOWX_LABEL__", label)
-        .replace("__FLOWX_PLUGINS__", &update::plugins(app));
+        .replace("__FLOWX_PLUGINS__", &update::plugins());
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title("Flowx")
         .visible(false)
@@ -223,20 +224,27 @@ async fn window_action(
 
 fn start_workbench(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let (host, base) = Host::launch(app)?;
-    let mut capability = CapabilityBuilder::new("workbench")
+    update::setup(app);
+    let capability = CapabilityBuilder::new("workbench")
         .local(false)
         .remote(base.to_string())
         .window("*")
-        .permission("allow-workbench-windows");
-    if update::setup(app) {
-        capability = capability.permission("allow-workbench-updates");
-    }
+        .permission("allow-workbench-windows")
+        .permission("allow-workbench-updates");
     app.add_capability(capability)?;
+    app.add_capability(
+        CapabilityBuilder::new("status-panel")
+            .local(false)
+            .remote(base.to_string())
+            .window("__status")
+            .permission("allow-status-panel"),
+    )?;
     app.manage(Desktop {
         base: base.clone(),
         host: Mutex::new(Some(host)),
     });
     open(app, &base, "main", None, 1320, 860)?;
+    tray::setup(app, &base)?;
     Ok(())
 }
 
@@ -254,6 +262,7 @@ fn main() {
     builder
         .invoke_handler(tauri::generate_handler![
             window_action,
+            tray::status_action,
             update::update_action
         ])
         .setup(|app| {
@@ -268,15 +277,23 @@ fn main() {
             } if update::defer_exit(app) => {
                 api.prevent_exit();
             }
-            RunEvent::WindowEvent {
-                event: tauri::WindowEvent::CloseRequested { api, .. },
-                ..
-            } if update::blocked(app) || (workbench_count(app) == 1 && update::defer_exit(app)) => {
-                api.prevent_close();
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => {
+                let _ = tray::restore(app);
             }
             RunEvent::WindowEvent { label, event, .. } if valid_id(&label, false) => {
-                if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = &event {
+                    if update::blocked(app) {
+                        api.prevent_close();
+                        return;
+                    }
                     window_state::save(app, Some(&label));
+                    if label == "main" {
+                        api.prevent_close();
+                        if let Some(main) = app.get_webview_window(&label) {
+                            let _ = main.minimize();
+                        }
+                    }
                 }
                 decoration::track(app, &label, &event);
                 if matches!(event, tauri::WindowEvent::Destroyed)

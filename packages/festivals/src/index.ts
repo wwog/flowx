@@ -61,16 +61,21 @@ export function apply(ctx: Context) {
     }) : HttpResult.text('Unknown decoration', { status: 404 })
   })
   ctx.server.route('GET', '/api/festivals', () => festivalState(new Date()))
+  // Share playback across windows, but only for the lifetime of this host.
+  const played = new Set<string>()
   ctx.server.route('POST', '/api/festivals/intro', ({ body }) => {
-    const { active } = festivalState(new Date())
-    if (!active || !body || typeof body !== 'object' ||
-        !('id' in body) || body.id !== active.id || !('date' in body) || body.date !== active.date) {
+    if (!body || typeof body !== 'object') return { play: false }
+    const { development, active } = festivalState(new Date())
+    if (development && 'preview' in body && body.preview === true) {
+      if (played.size) return { play: false }
+      played.add('preview')
+      return { play: true }
+    }
+    if (!active || !('id' in body) || body.id !== active.id ||
+        !('date' in body) || body.date !== active.date || played.has(active.date)) {
       return { play: false }
     }
-    // Keep the read and write synchronous so two windows cannot both claim the intro.
-    const key = 'intro:' + active.date
-    if (ctx.storage.get(key)) return { play: false }
-    ctx.storage.set(key, true)
+    played.add(active.date)
     return { play: true }
   })
 }

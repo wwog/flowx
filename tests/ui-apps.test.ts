@@ -27,13 +27,13 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
   const modes: string[] = []
   let bound = false
   let checked = false
-  const icon = { path: 'M0 0h1v1Z', color: '#888' }
+  const icon = '/api/apps/one/icon'
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/apps') return Response.json([
+    if (url === '/api/apps' || url === '/api/apps?local=1') return Response.json([
       { id: 'one', name: 'Alpha', view: 'projects', category: '项目管理', icon, status: expired ? 'expired' : connected ? 'connected' : 'disconnected', label: 'Team', oauth: configured,
         workspaces: [{ name: 'Space', site: 'one', account: 'Alex' }, { name: 'Other', site: 'two', account: 'Alex' }],
         redirectUri: 'http://127.0.0.1:18781/api/apps/one/callback' },
-      { id: 'two', name: 'Beta', view: 'projects', category: '其他', icon, status: bound ? 'connected' : 'disconnected', token: {
+      { id: 'two', name: 'Beta', view: 'projects', category: '其他', icon: '/api/apps/two/icon', status: bound ? 'connected' : 'disconnected', token: {
         fields: [{ name: 'url', type: 'url', label: '服务地址', required: true }], hint: '验证账户',
       }, method: bound ? 'token' : undefined, label: 'Beta account' },
     ])
@@ -96,11 +96,17 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
   assert.equal(document.querySelectorAll('.fx-apps-group').length, 2)
   assert.equal(find('.fx-page-sidebar [data-filter="connected"] .fx-side-count').textContent, '1')
   const workspace = find('.fx-apps-account')
+  for (const parent of [workspace, find('.fx-apps-row')]) {
+    const image = parent.querySelector('img.fx-apps-icon')!
+    assert.equal(image.getAttribute('src'), icon)
+    assert.equal(image.getAttribute('alt'), '')
+  }
   assert.equal(workspace.textContent, 'Alpha - Space · Alex')
   assert.equal(document.querySelectorAll('.fx-apps-account').length, 2)
   workspace.click()
   await flush()
   assert.equal(find('.fx-explorer h1').textContent, 'Space')
+  assert.equal(find('.fx-explorer-head img.fx-apps-icon').getAttribute('src'), icon)
   assert.match(find('.fx-explorer-row').textContent, /Application/)
   find('.fx-explorer-row').click()
   await flush()
@@ -113,6 +119,11 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
   find('[role=option]:last-child').click()
   await flush()
   assert.equal(types.textContent, 'Bug')
+  const pane = find('.fx-apps')
+  pane.scrollTop = 143
+  find('.fx-apps-account[aria-current]').click()
+  assert.equal(pane.scrollTop, 143)
+  assert.equal(find('.fx-explorer-type'), types)
   assert.deepEqual(modes, ['local', 'local', 'local'])
   const buttons = document.querySelectorAll<HTMLButtonElement>('.fx-explorer-head button')
   buttons[0].click()
@@ -128,9 +139,10 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
   find('.fx-explorer-row').click()
   await flush()
   assert.equal(find('.fx-explorer-description').textContent, '<img src=x>')
-  assert.equal(document.querySelector('.fx-explorer img'), null)
+  assert.equal(document.querySelector('.fx-explorer-detail img'), null)
   find('.fx-explorer-detail button').click()
   find('[data-filter="connected"]').click()
+  assert.equal(pane.scrollTop, 0)
   assert.equal(document.querySelector('.fx-explorer'), null)
   assert.equal(document.querySelectorAll('.fx-apps-row').length, 1)
   assert.match(find('.fx-apps-row').textContent!, /Alpha/)
@@ -144,6 +156,8 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
   const input = find('.fx-apps-search input') as HTMLInputElement
   input.value = 'BET'
   input.dispatchEvent(new window.Event('input'))
+  find('[data-filter="all"]').click()
+  assert.equal(input.value, 'BET')
   assert.equal(document.querySelectorAll('.fx-apps-row').length, 1)
   find('.fx-apps-row button').click()
   assert.match(find('dialog[open]').textContent, /验证账户/)
@@ -247,11 +261,11 @@ test('Desktop Apps opens OAuth in the default browser immediately and updates in
   let connected = false
   const response = Promise.withResolvers<Response>()
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/apps') return Response.json([{
-      id: 'jira', name: 'Jira', category: '项目管理', view: 'projects', icon: { path: '', color: '#888' },
+    if (url === '/api/apps' || url === '/api/apps?local=1') return Response.json([{
+      id: 'jira', name: 'Jira', category: '项目管理', view: 'projects', icon: '/api/apps/jira/icon',
       oauth: true, status: connected ? 'connected' : 'disconnected',
     }, {
-      id: 'token', name: 'Token', category: '项目管理', view: 'projects', icon: { path: '', color: '#888' },
+      id: 'token', name: 'Token', category: '项目管理', view: 'projects', icon: '/api/apps/token/icon',
       token: { fields: [], help: { url: 'https://example.org/tokens', label: '获取令牌' } }, status: 'disconnected',
     }])
     if (url === '/api/apps/token/token-help') {
@@ -296,27 +310,94 @@ test('Desktop Apps opens OAuth in the default browser immediately and updates in
   assert.equal(window.location.href, 'http://localhost/')
 })
 
+test('Apps renders on the first click and on return while live reads are pending', async t => {
+  const start = appsClient(t)
+  const app = { id: 'one', name: 'Tool', category: '项目管理', view: 'projects', icon: '/api/apps/one/icon' }
+  const live = Promise.withResolvers<Response>()
+  const requests: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    requests.push(url)
+    if (url === '/api/apps?local=1') return Response.json([{ ...app, status: 'disconnected', oauth: true }])
+    if (requests.length === 2) return live.promise
+    return new Response(null, { status: 503 })
+  })
+  await start(['ui-projects', 'flowx-apps', 'ui-shell'])
+  await flush()
+  assert.deepEqual(requests, ['/api/apps?local=1'])
+  find('[data-nav="apps"]').click()
+  assert.match(find('.fx-apps-row').textContent, /Tool.*＋ 连接/)
+  const input = find('.fx-apps-search input') as HTMLInputElement
+  assert.equal(input.disabled, false)
+  input.value = 'tool'
+  input.dispatchEvent(new window.Event('input'))
+  live.resolve(Response.json([{ ...app, status: 'connected', label: 'Fresh' }]))
+  await flush()
+  assert.equal(input.value, 'tool')
+  assert.equal(find('.fx-apps-account').textContent, 'Tool - Fresh')
+  find('[data-nav="plugins"]').click()
+  find('[data-nav="apps"]').click()
+  assert.match(find('.fx-apps-row').textContent, /Fresh/)
+  await flush()
+  assert.match(find('.fx-apps-row').textContent, /Fresh/)
+  assert.match(find('.fx-apps-message').textContent, /刷新失败.*重试/)
+  assert.deepEqual(requests, ['/api/apps?local=1', '/api/apps', '/api/apps'])
+})
+
 test('a late Apps list cannot restore a stale account after the page refreshes', async t => {
   const start = appsClient(t)
-  const stale = Promise.withResolvers<Response>()
+  const stale = Promise.withResolvers<void>()
   let loads = 0
-  const app = { id: 'one', name: 'Tool', category: '项目管理', view: 'projects', icon: { path: '', color: '' } }
-  t.mock.method(globalThis, 'fetch', async () => ++loads === 1 ? stale.promise
-    : Response.json([{ ...app, status: 'disconnected', oauth: true }]))
+  const app = { id: 'one', name: 'Tool', category: '项目管理', view: 'projects', icon: '/api/apps/one/icon' }
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/apps?local=1' || ++loads === 1) {
+      await stale.promise
+      return Response.json([{ ...app, status: 'connected', label: 'Old' }])
+    }
+    return Response.json([{ ...app, status: 'disconnected', oauth: true }])
+  })
   await start(['ui-projects', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
   await flush()
   window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }))
   await flush()
   assert.match(find('.fx-apps-row').textContent, /＋ 连接/)
-  stale.resolve(Response.json([{ ...app, status: 'connected', label: 'Old' }]))
+  stale.resolve()
   await flush()
   assert.equal(find('[data-filter="connected"] .fx-side-count').textContent, '0')
   assert.doesNotMatch(find('.fx-apps-row').textContent, /Old/)
+  find('[data-nav="plugins"]').click()
+  find('[data-nav="apps"]').click()
+  assert.match(find('.fx-apps-row').textContent, /＋ 连接/)
+})
+
+test('a background Apps refresh keeps an open account view when another app changes', async t => {
+  const start = appsClient(t)
+  const live = Promise.withResolvers<Response>()
+  const codex = { id: 'codex', name: 'Codex', view: 'codex', method: 'local', category: 'AI',
+    status: 'connected', icon: '/api/apps/codex/icon' }
+  let reads = 0
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/apps?local=1') return Response.json([codex])
+    if (url === '/api/apps') return live.promise
+    assert.equal(url, '/api/apps/codex/details')
+    reads++
+    return Response.json({ login: 'ChatGPT', windows: [] })
+  })
+  await start(['flowx-apps', 'flowx-agent-codex', 'ui-shell'])
+  await flush()
+  find('[data-nav="apps"]').click()
+  find('[data-filter="local:codex"]').click()
+  const details = find('.fx-codex')
+  assert.ok(details)
+  live.resolve(Response.json([codex, { ...codex, id: 'other', name: 'Other', status: 'disconnected' }]))
+  await flush()
+  assert.equal(find('[data-filter="all"] .fx-side-count').textContent, '2')
+  assert.equal(find('.fx-codex'), details)
+  assert.equal(reads, 1)
 })
 
 test('Apps reports missing category renderers and keeps existing connections manageable', async t => {
   const start = appsClient(t)
-  const meta = { view: 'missing', category: '其他', icon: { path: '', color: '#777' }, qr: true }
+  const meta = { view: 'missing', category: '其他', icon: '/api/apps/one/icon', qr: true }
   t.mock.method(globalThis, 'fetch', async () => Response.json([
     { ...meta, id: 'one', name: 'Alpha', status: 'disconnected' },
     { ...meta, id: 'two', name: 'Beta', status: 'connected', label: 'Team', workspaces: [] },
@@ -340,8 +421,8 @@ test('disconnect can retry a failed preview, rechecks changed schedules and neve
   let previews = 0
   let confirmations = 0
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/apps') return Response.json([{ id: 'test', name: 'App', view: 'projects', status: 'connected',
-      category: '项目管理', icon: { path: '', color: '' } }])
+    if (url === '/api/apps' || url === '/api/apps?local=1') return Response.json([{ id: 'test', name: 'App', view: 'projects', status: 'connected',
+      category: '项目管理', icon: '/api/apps/test/icon' }])
     if (url === '/api/apps/test/disconnect-preview') {
       if (++previews === 1) throw new Error('offline')
       return Response.json({ fingerprint: 'plan-' + previews, workflows: previews === 2 ? [] : [
@@ -381,9 +462,9 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
   let reads = 0
   const actions: string[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/apps') return Response.json([{
+    if (url === '/api/apps' || url === '/api/apps?local=1') return Response.json([{
       id: 'codex', method: 'local', name: 'ChatGPT-Codex', category: 'AI 助手', description: '本机 Codex',
-      status, view: 'codex', icon: { path: 'M1 1', color: '#333' },
+      status, view: 'codex', icon: '/api/apps/codex/icon',
     }])
     assert.equal(init.method, 'POST')
     if (url.endsWith('/disconnect')) assert.deepEqual(JSON.parse(String(init.body)), { confirmation: 'empty' })
@@ -467,8 +548,8 @@ test('TAPD cancels on method switches and closes the dialog after a confirmed We
   let binding: unknown
   let aborted = false
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/apps') return Response.json([{
-      id: 'tapd', name: 'TAPD', view: 'projects', category: '项目管理', icon: { path: '', color: '#888' },
+    if (url === '/api/apps' || url === '/api/apps?local=1') return Response.json([{
+      id: 'tapd', name: 'TAPD', view: 'projects', category: '项目管理', icon: '/api/apps/tapd/icon',
       qr: true, scanner: '企业微信', token: { fields: [] }, status: binding ? 'connected' : 'disconnected',
       method: scanStatus === 2 ? 'qr' : binding ? 'token' : undefined,
     }])
@@ -522,4 +603,68 @@ test('TAPD cancels on method switches and closes the dialog after a confirmed We
   assert.deepEqual(scans.slice(3), [{}, { ticket: 'first' }, { ticket: 'first' }])
   click('管理')
   assert.match(document.querySelector('dialog')!.textContent, /连接方式 · 扫码/)
+})
+
+test('Codex details reopen instantly and refresh silently at shared deadlines only while visible', async t => {
+  const start = appsClient(t)
+  const app = { id: 'codex', name: 'Codex', method: 'local', category: 'AI', status: 'connected',
+    view: 'codex', icon: '/api/apps/codex/icon' }
+  let reads = 0
+  const refreshed = Promise.withResolvers<Response>()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const visibility = (visibilityState: DocumentVisibilityState) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: visibilityState })
+    document.dispatchEvent(new window.Event('visibilitychange'))
+  }
+  visibility('visible')
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.startsWith('/api/apps/codex/details')) {
+      if (++reads === 2) return Response.json({ login: 'ChatGPT', windows: [{ minutes: 300, used: 20 }] },
+        { headers: { 'x-flowx-refreshing': '1' } })
+      if (reads === 3) return refreshed.promise
+      return Response.json({ login: 'ChatGPT', windows: [{ minutes: 300, used: 20 }] },
+        { headers: { 'x-flowx-updated-at': String(Date.now()), 'x-flowx-next-read': String(Date.now() + 30000) } })
+    }
+    return Response.json([app])
+  })
+  await start(['flowx-apps', 'flowx-agent-codex', 'ui-shell'], { startup: 'apps' })
+  await flush()
+  const side = '[data-filter="local:codex"]'
+  find(side).click()
+  await flush()
+  find('[data-filter="all"]').click()
+  find(side).click()
+  assert.match(find('.fx-codex').textContent, /剩余 80%/)
+  find('.fx-codex-head button').click()
+  assert.equal(reads, 1)
+  const previous = find('.fx-codex-meter')
+  t.mock.timers.tick(29_999)
+  assert.equal(reads, 1)
+  t.mock.timers.tick(1)
+  await flush()
+  t.mock.timers.tick(180)
+  assert.equal(reads, 3)
+  assert.equal(find('.fx-codex-meter'), previous)
+  assert.ok(find('.fx-codex [aria-busy=true]'))
+  assert.doesNotMatch(find('.fx-codex').textContent, /正在读取|刷新中/)
+  assert.match(find('.fx-codex').textContent, /剩余 80%/)
+  refreshed.resolve(Response.json({ login: 'ChatGPT', windows: [{ minutes: 300, used: 32 }] },
+    { headers: { 'x-flowx-next-read': String(Date.now() + 30_000 - 180) } }))
+  await flush()
+  assert.match(find('.fx-codex').textContent, /剩余 68%/)
+  assert.equal(find('.fx-codex [aria-busy=true]'), null)
+  t.mock.timers.tick(30_000 - 180)
+  await flush()
+  assert.equal(reads, 4)
+  visibility('hidden')
+  t.mock.timers.tick(90_000)
+  assert.equal(reads, 4)
+  visibility('visible')
+  await flush()
+  assert.equal(reads, 5)
+  find('[data-filter="all"]').click()
+  visibility('hidden')
+  t.mock.timers.tick(60_000)
+  visibility('visible')
+  assert.equal(reads, 5)
 })

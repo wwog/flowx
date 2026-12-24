@@ -146,7 +146,7 @@ export function apply(ctx) {
     }
 
     function switchList(show) {
-      if (busy) return
+      if (busy || (show === showingUpdates && browse.hasAttribute('aria-pressed'))) return
       showingUpdates = show
       browse.setAttribute('aria-pressed', String(!show))
       available.setAttribute('aria-pressed', String(show))

@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { api, button, Dropdown, icon } from './ui.js'
 
 export function Sidebar({ data, project, chatId, section, select, open, showQueue }) {
-  const [search, filter] = useState(null)
+  const [search, filter] = useState('')
   const [fold, collapse] = useState({})
   const [more, expand] = useState({})
   const matches = text => !search || text.toLowerCase().includes(search.trim().toLowerCase())
@@ -26,16 +26,15 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
     : chat.running ? h('i', { className: chat.waiting ? 'ag-wait' : 'ag-spin', title: chat.waiting ? '等待确认' : '进行中' })
       : !chat.channel && button('管理对话', () => open({ type: 'chat', chat }), icon('more'), { className: 'ag-hover' }))
   return h('aside', { className: 'ag-side' },
-    h('div', { className: 'ag-tools' },
-      button('新聊天', () => project ? select(project.id) : open({ type: 'add' }), [icon('new'), '新聊天']),
-      button('搜索对话', () => filter(search === null ? '' : null), icon('search'))),
+    h('input', { className: 'ag-search', type: 'search', value: search, placeholder: '搜索项目或聊天',
+      'aria-label': '搜索项目或聊天', onChange: e => filter(e.target.value),
+      onKeyDown: e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) filter('') } }),
+    button('新聊天', () => project ? select(project.id) : open({ type: 'add' }), [icon('new'), '新聊天'], { className: 'ag-new' }),
     h('div', { className: 'ag-row' + (section === 'queue' ? ' selected' : '') },
       button('Agent 队列', showQueue, [icon('menu'), 'Agent 队列'], { className: 'ag-label' }),
       queued.some(t => t.waiting) && h('i', { className: 'ag-wait', title: '等待确认' }),
       queued.length > 0 && h('span', { className: 'fx-side-count' }, queued.length)),
     channels.filter(c => c.connected && matches(c.title)).map(row('channel')),
-    search !== null && h('input', { autoFocus: true, type: 'search', value: search, placeholder: '搜索项目或聊天',
-      onChange: e => filter(e.target.value), onKeyDown: e => { if (e.key === 'Escape') filter(null) } }),
     h('div', { className: 'ag-tree fx-scroll' },
       h('div', { className: 'ag-section' }, '项目', button('添加项目', () => open({ type: 'add' }), icon('plus'))),
       groups.map(({ p, current, chats, expanded, visible }) => {
@@ -56,8 +55,8 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
       }),
       !!recent.length && h('div', { className: 'ag-section' }, '最近'),
       recent.map(row('recent')),
-      search !== null && channels.some(c => !c.connected) && button('通讯会话历史', () => open({ type: 'channels' })),
-      search !== null && button('已归档对话', () => open({ type: 'archive' }))))
+      channels.some(c => !c.connected) && button('通讯会话历史', () => open({ type: 'channels' })),
+      button('已归档对话', () => open({ type: 'archive' }))))
 }
 
 function Binding({ source, project, update, connect }) {

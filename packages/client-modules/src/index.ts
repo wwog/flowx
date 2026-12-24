@@ -248,11 +248,15 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   // Client data belongs to this service, never to the plugin's private host namespace.
   const preferences = () => {
     const theme = ctx.storage.get('ui-shell:theme')
+    const uiFont = ctx.storage.get('ui-shell:uiFont')
+    const codeFont = ctx.storage.get('ui-shell:codeFont')
     const navWidth = ctx.storage.get('ui-shell:navWidth')
     const navOrder = ctx.storage.get('ui-shell:navOrder')
     const startup = ctx.storage.get('ui-shell:startup')
     return {
       theme: theme === 'dark' || theme === 'light' || theme === 'system' ? theme : undefined,
+      uiFont: typeof uiFont === 'string' && uiFont.length <= 80 ? uiFont : undefined,
+      codeFont: typeof codeFont === 'string' && codeFont.length <= 80 ? codeFont : undefined,
       navWidth: typeof navWidth === 'number' ? navWidth : undefined,
       navOrder: Array.isArray(navOrder) ? navOrder.filter(id => typeof id === 'string') : undefined,
       startup: typeof startup === 'string' ? startup : undefined,
@@ -291,6 +295,12 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       return { ok: true }
     })
   }
+
+  // Same-origin document for the desktop panel. Its UI is bundled with the shell.
+  ctx.server.route('GET', '/flowx/status', () => Result.html(
+    '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Flowx</title><body></body></html>',
+    { headers: { 'cache-control': 'no-store' } },
+  ))
 
   ctx.server.route('GET', '/', () => {
     const manifest = modules.bootManifest()

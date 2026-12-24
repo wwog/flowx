@@ -118,6 +118,10 @@ async function fixture(t: TestContext) {
   const next = await (await scan({ dev: true })).json()
   assert.equal((await scan({ ticket: first.ticket })).status, 409)
   assert.deepEqual(await (await scan({ ticket: next.ticket })).json(), { status: 2 })
+  const preview = await (await h.url('/api/apps?local=1')).text()
+  assert.equal(profile.requests, 0)
+  assert.match(preview, /开发环境/)
+  assert.doesNotMatch(preview, /secret-token|once|alice|private/)
   const apps = await (await h.url('/api/apps')).text()
   assert.match(apps, /"connected"/)
   assert.doesNotMatch(apps, /secret-token|once|alice|private/)
@@ -158,7 +162,7 @@ test('TMM account view shows a nickname and local data root, refreshes and disap
     assert.ok(ready())
   }
   const entry = '.fx-apps-account'
-  await waitFor(() => !!find(entry))
+  await waitFor(() => find(entry)?.textContent === 'TMM - 小林')
   assert.equal(find(entry).textContent, 'TMM - 小林')
   assert.equal(find('.fx-apps-state').textContent, '已连接 · 小林 · 开发环境')
   assert.equal(find('.fx-tmm'), null)
@@ -397,15 +401,15 @@ test('Apps QR dialog refreshes on environment change and cancels its ticket on c
   })
   const requests: unknown[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/apps') return Response.json([{ id: 'tmm', name: 'TMM', category: '即时通讯',
-      status: 'disconnected', view: 'tmm', qr: true, scanEnvironment: true, icon: { path: '', color: '#777' } }])
+    if (url === '/api/apps' || url === '/api/apps?local=1') return Response.json([{ id: 'tmm', name: 'TMM', category: '即时通讯',
+      status: 'disconnected', view: 'tmm', qr: true, scanEnvironment: true, icon: '/api/apps/tmm/icon' }])
     assert.equal(url, '/api/apps/tmm/scan')
     requests.push(JSON.parse(String(init.body)))
     return Response.json({ ticket: String(requests.length), image: 'data:image/gif;base64,AA==', expires: Date.now() + 30000 })
   })
   type Page = { node: HTMLElement; dispose(): void }
   let page!: Page
-  apply({ get: (key: string) => key === 'apps.view.tmm' ? () => {} : undefined,
+  apply({ effect: (setup: () => () => void) => t.after(setup()), get: (key: string) => key === 'apps.view.tmm' ? () => {} : undefined,
     shell: { registerPage(_: unknown, render: (props: { sidebar: HTMLElement }) => Page) {
     page = render({ sidebar: document.createElement('div') })
   } } })

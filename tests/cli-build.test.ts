@@ -116,7 +116,22 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     const apps = await (await fetch(url + '/api/apps')).json()
     return apps.find((app: { id: string }) => app.id === 'jira')
   }
-  const tapd = (await (await fetch(first.url + '/api/apps')).json()).find((app: { id: string }) => app.id === 'tapd')
+  const catalog = await (await fetch(first.url + '/api/apps')).json()
+  for (const id of ['jira', 'tapd', 'weixin', 'tmm', 'codex']) {
+    const app = catalog.find((item: { id: string }) => item.id === id)
+    assert.equal(app.icon, '/api/apps/' + id + '/icon')
+    const image = await fetch(first.url + app.icon)
+    if (id === 'jira' || id === 'tapd') {
+      assert.equal(image.headers.get('content-type'), 'image/svg+xml')
+      assert.match(await image.text(), /^<svg\b[^>]*viewBox=/)
+    } else {
+      assert.equal(image.headers.get('content-type'), 'image/png')
+      const png = Buffer.from(await image.arrayBuffer())
+      assert.equal(png.toString('ascii', 1, 4), 'PNG')
+      assert.ok(png.readUInt32BE(16) >= 256 && png.readUInt32BE(20) >= 256)
+    }
+  }
+  const tapd = catalog.find((app: { id: string }) => app.id === 'tapd')
   assert.ok(!tapd.qr && tapd.token, 'Managed CLI alone has no desktop plugin channel')
   assert.ok(!existsSync(join(bundle, 'plugins/flowx-app-tapd/native')))
   const jira = await getJira(first.url)

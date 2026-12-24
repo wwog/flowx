@@ -6,7 +6,7 @@ import { settings } from './client.modules/settings.js'
 
 export const inject = ['shell']
 
-function mountScene(ctx, festival, occurrence, dismiss) {
+function mountScene(ctx, festival, intro, dismiss) {
   const root = document.documentElement
   root.dataset.festival = festival.id
   const layer = h('div', { class: 'fx-fest-overlay', 'aria-hidden': 'true' })
@@ -27,13 +27,13 @@ function mountScene(ctx, festival, occurrence, dismiss) {
     document.removeEventListener('visibilitychange', welcome)
     if (!motion.enabled()) return
     try {
-      const { play } = await apiRequest('/festivals/intro', { method: 'POST', body: occurrence })
+      const { play } = await apiRequest('/festivals/intro', { method: 'POST', body: intro })
       if (play && !disposed) motion.intro()
     } catch (error) {
-      console.warn('[flowx-festivals] 首次动画不可用', error)
+      console.warn('[flowx-festivals] 节日开场动画不可用', error)
     }
   }
-  if (occurrence) {
+  if (intro) {
     if (ctx.root.hasAttribute('inert')) {
       observer = new window.MutationObserver(welcome)
       observer.observe(ctx.root, { attributeFilter: ['inert'] })
@@ -76,7 +76,7 @@ export function apply(ctx) {
       save('hiddenDecoration.' + nativeView, state.occasion)
     }
   }
-  function display(id, occurrence) {
+  function display(id, intro) {
     const item = festivals[id]
     // Window visibility can change without replacing the scene or replaying its intro.
     const view = item?.ornament != null && !state.hiddenDecoration ? id : null
@@ -87,12 +87,12 @@ export function apply(ctx) {
         console.warn('[flowx-festivals] 窗饰不可用', error)
       })
     }
-    const key = id && id + '/' + (occurrence?.date ?? 'preview')
+    const key = id && id + '/' + (intro?.date ?? 'preview')
     if (key === activeKey) return
     scene?.dispose()
     activeKey = key
     state.current = item ? Object.freeze({ id, name: item.name, date: item.date, greeting: item.greeting }) : undefined
-    scene = id ? mountScene(ctx, state.current, occurrence, dismiss) : undefined
+    scene = id ? mountScene(ctx, state.current, intro, dismiss) : undefined
     ctx.emit('festivals/change', state.current)
   }
   async function refresh() {
@@ -105,6 +105,7 @@ export function apply(ctx) {
       if (disposed || request !== revision) return
       const prefs = Object.fromEntries(entries)
       const { enabled, preview } = prefs
+      const startup = !state.calendar
       state.calendar = calendar
       state.enabled = enabled !== false
       state.selected = calendar.development && typeof preview === 'string' && Object.hasOwn(festivals, preview)
@@ -116,7 +117,8 @@ export function apply(ctx) {
         ? id : undefined
       state.hiddenDecoration = canDecorate && festivals[id]?.ornament != null && prefs['hiddenDecoration.' + id] === state.occasion
         ? id : undefined
-      display(state.enabled && !state.dismissed && Object.hasOwn(festivals, id) ? id : undefined, auto ? calendar.active : null)
+      const intro = auto ? calendar.active : startup ? { preview: true } : null
+      display(state.enabled && !state.dismissed && Object.hasOwn(festivals, id) ? id : undefined, intro)
       // The storage notification can supersede the read started by save().
       if (pendingPreview && pendingPreview === state.current?.id) scene.replay()
       pendingPreview = undefined

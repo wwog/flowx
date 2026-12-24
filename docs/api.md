@@ -42,6 +42,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/events` | SSE 流：`hello`、`run-event`、`nodes-changed`。15s 注释心跳 |
+| GET | `/api/status/events` | SSE 首次连接和重连发 `hello`，数量变化发 `status`。完整快照含 `workflows`、`running`、`waiting`、`retry_wait` 和 `interrupted` 计数，不含运行内容。`bindings-changed` 通知面板清除订阅显示缓存 |
 | POST | `/api/runs` | body `{ definitionId, revision?, input?, target? }` → `{ runId }`。手动执行，跳过触发器。指定 revision 时仅允许启动匹配的当前版本，版本已变更或删除返回 412 |
 | GET | `/api/runs/:runId/terminal` | 当前 Bash 调用的 SSE 流。连接时和输出更新时发送 `terminal` 快照，字段为 `runId, callIndex, attempt, chunks`。每个片段含 `stream`（stdout 或 stderr）和 `chunk` 文本。最多保留 64 段、8192 个 UTF-16 码元。调用结束发送 `end` 并关闭，无在途 Bash 调用返回 204 |
 | GET | `/api/runs?status=&definitionId=` | run 快照列表。指定 `definitionId` 且不按状态筛选时，加 `overview=1` 可同时获取所有工作流的启用状态、在途状态和下次定时时间。因依赖问题自动停用的工作流另带 `autoPaused: true`，是否已可开启以 `needsManualEnable` 为准 |
@@ -62,6 +63,12 @@
 
 `/api/events`、`/flowx/client-events` 和 `/api/agent/events` 每 15 秒发送一次注释心跳。运行变化通知不补发，重连后应重新查询快照。`GET /api/runs/:runId` 从同一份日志生成运行状态和事件列表。微信绑定状态变化触发 `nodes-changed`，重新查询 `GET /api/nodes` 可获取当前可用的[微信节点](apps.md#微信工作流节点)。普通等待用 `resume` 应答，微信收取节点的等待只由插件处理。外部结果未知的中断用 `confirm` 补录已核实的结果，或经人工判断后用 `retry` 重试。详见[运行时状态与事件](runtime.md)。
 
+## 主机存储用量
+
+`flowx-api` 提供只读的 `GET /api/storage/usage`。统计范围固定为主机数据目录，不接受路径参数。返回 `dataDir`、总字节数 `total` 和各类字节数 `bytes`。分类为工作流文件 `workflows`、插件安装目录 `plugins`、共享数据库 `database`、运行附件 `blobs`、Agent 文件 `agent` 和其他文件 `other`。跳过符号链接。部分条目读取失败时返回 `partial: true`。
+
+顶层 `workflows` 明细含 `name`、`bytes` 和已登记工作流的 `id`，`plugins` 明细含目录名 `name`、目录路径 `dir` 和 `bytes`。两组均按字节数降序排列。
+
 ## 页面插件存储
 
 页面通过 [`ctx.storage`](extensions.md#插件存储) 访问当前已发布的页面插件分区。键须按 URL 查询参数编码。插件主机端的私有键不通过此接口提供。
@@ -80,7 +87,7 @@
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
 | GET | `/api/festivals` | 返回 `{ development, active, refreshAfterMs }`。没有节日时 `active` 为 `null`，否则为 `{ id, date }`，其中 `date` 为节日当天的公历日期 `YYYY-MM-DD`。刷新间隔为距主机下一次本地午夜的毫秒数 |
-| POST | `/api/festivals/intro` | 传入自动日历的 `{ id, date }`。仅匹配当前节日且尚未播放时返回 `{ play: true }` 并记下日期，其余情况返回 `{ play: false }` |
+| POST | `/api/festivals/intro` | 传入自动日历的 `{ id, date }`。每次主机启动后，每个节日仅首次匹配当前日历的请求返回 `{ play: true }`。开发版恢复预览时可传 `{ preview: true }`，仅在本次启动尚未播放时获准，保留自动模式的播放机会。其余请求返回 `{ play: false }` |
 | GET | `/api/festivals/<file>.webp` | 读取[图集清单](../packages/festivals/src/artwork.ts)中的两张云朵图集和两张装饰图集 |
 | GET | `/api/festivals/decoration/:view` | 返回透明窗饰的独立 HTML。允许的视图包括 `spring-left`、`spring-right`、`spring-top`、`new-year`、`labour`、`national` 和 `christmas`，其他名称返回 404 |
 
@@ -171,6 +178,8 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/apps` | 应用、分类 `category`、视图名 `view`、可选站点 `workspaces`、可用连接方式、回调地址及绑定状态，不返回凭据。扫码绑定的 `method` 为 `qr`，`scanner` 指定扫码应用，`scanEnvironment` 控制环境选择。当前主机不提供已保存的扫码方式时状态为 `unavailable`。微信提供可选的 Agent 项目 `projects` 和已连接会话 `agentChat` |
+| GET | `/api/apps/:id/icon` | 列表字段 `icon` 指向此同源地址。返回已加载连接插件的 PNG 或 SVG 图标，应用不存在时返回 404 |
+| GET | `/api/apps?local=1` | 只读本机绑定和展示信息，供导航预读。跳过 OAuth 刷新和扫码账号资料查询，昵称及连接状态以完整列表为准 |
 | POST | `/api/apps/:id/projects`、`/issues`、`/issue`（同一应用前缀） | 按 `site` 查询项目，传 `project` 和可选 `cursor` 分页读取事项，传 `project` 和 `id` 读取详情。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/catalog` | Jira、TAPD 本地目录。`mode` 可选 `local`、`sync` 或 `full`，需要 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/options` | 读取 Jira、TAPD 节点字段候选项，需要 `X-Flowx-Apps: 1` |
@@ -178,7 +187,8 @@
 | POST | `/api/apps/tmm/profile` | 读取当前登录昵称、环境、TMM 数据根目录和本机会话数量，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/tmm/options` | 从已连接账号读取会话选项，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/bind` | 启用令牌方式后，JSON 提交 `token` 和插件声明的表单字段，验证后绑定，需 `X-Flowx-Apps: 1` |
-| POST | `/api/apps/:id/details` | 按需读取已连接本机应用的详情，内容由插件提供，无请求体，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/details` | 按需读取已连接本机应用的详情，内容由插件提供，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/quotas` | 需 `X-Flowx-Apps: 1`。按需返回支持订阅查询的已连接应用数组。每项含 `id`、`name` 及 `quota`，其中 `plan`、`balance` 可选，`windows` 含周期分钟数、已用百分比和重置时间戳（毫秒）。登录方式不支持时 `quota` 为 null，提供方失败时返回 `unavailable: true` |
 | POST | `/api/apps/:id/probe` | 重新检测本机应用、已绑定的扫码会话或原地址和原凭据对应的令牌，无请求体，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/connect` | 本机应用检测成功返回 `{"ok":true}`。OAuth 返回 `url` 和查询用的 `ticket`。本机桌面端传入 `{"openBrowser":true}` 时，由主机自动打开系统默认浏览器，只返回 `ticket`。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/token-help` | 本机主机打开连接插件声明的 HTTPS 令牌帮助地址，无请求体，需 `X-Flowx-Apps: 1` |
@@ -186,6 +196,8 @@
 | GET | `/api/apps/:id/callback` | 桌面端首次访问携带一次性 `start`，取得临时 Cookie 后跳转到服务商。服务商回调时校验 state 和 Cookie，返回授权结果并尝试关闭页面 |
 | POST | `/api/apps/:id/disconnect-preview` | 只读预览将停用的已启用定时工作流。返回 `{ workflows: [{ id, title }], fingerprint }`，没有受影响的工作流时返回空列表。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/disconnect` | 禁用本机应用连接或删除远端绑定，使未完成的连接尝试失效。可传 `{ confirmation: fingerprint }` 核对预览。若列表已变化，返回 409 `APP_WORKFLOWS_CHANGED` 并保留连接。需 `X-Flowx-Apps: 1` |
+
+AI 订阅的 `details` 和 `quotas` 按绑定共享 30 秒缓存。默认不传请求体。响应头 `X-Flowx-Next-Read` 指出下次可查询时间（毫秒时间戳）。收到 `X-Flowx-Refreshing: 1` 时可先展示缓存，再向原接口提交 `{ "wait": true }` 等待当前任务。详情的 `X-Flowx-Updated-At` 是上次成功时间。刷新失败且已有缓存时，详情返回 `X-Flowx-Stale: 1`，额度列表的对应项标记 `stale: true`。
 
 令牌绑定、本机连接、扫码成功（`status: 2`）和 OAuth 授权完成（`status: "connected"`）的响应可另带 `workflowsToEnable: [{ id, title }]`。仅返回此前自动停用、当前仍依赖该应用且所有依赖均已恢复、编译检查通过的工作流。最先引起停用的依赖可以是其他 Apps 或插件。空名单省略。重新检测连接不会触发此提醒。
 

@@ -7,3 +7,8 @@ commands.allow = ["window_action"]
 identifier = "allow-workbench-updates"
 description = "Inspect and apply the desktop application's verified release"
 commands.allow = ["update_action"]
+
+[[permission]]
+identifier = "allow-status-panel"
+description = "Update the menu bar and restore the main window"
+commands.allow = ["status_action"]

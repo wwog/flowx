@@ -1,7 +1,8 @@
 export const inject = []
 
 export function apply(ctx) {
-  ctx.provide('apps.view.codex', details)
+  const snapshots = new WeakMap()
+  ctx.provide('apps.view.codex', props => details(props, snapshots))
 }
 
 const CSS = `
@@ -17,6 +18,15 @@ const CSS = `
 }
 .fx-codex-section { margin: 26px 0 10px; justify-content: space-between; }
 .fx-codex-section h2 { margin: 0; }
+.fx-codex [aria-busy=true] .fx-codex-section small::before {
+  content: ''; display: inline-block; vertical-align: -1px; margin-right: 6px; width: 10px; height: 10px;
+  border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%;
+  animation: fx-codex-spin .8s linear infinite;
+}
+@keyframes fx-codex-spin { to { transform: rotate(1turn) } }
+@media (prefers-reduced-motion: reduce) {
+  .fx-codex [aria-busy=true] .fx-codex-section small::before { animation: none; }
+}
 .fx-codex-section small, .fx-codex-caption { color: var(--fx-muted); font-size: 12px; }
 .fx-codex-box { background: var(--fx-card); border: 1px solid var(--fx-border); border-radius: 15px; padding: 20px; }
 .fx-codex-account { overflow-wrap: anywhere; font-size: 15px; user-select: text; }
@@ -68,7 +78,7 @@ function period(minutes, index) {
   return minutes + ' 分钟额度'
 }
 
-function details({ app, el, button, icon, post, manage }) {
+function details({ app, el, button, icon, post, manage }, snapshots) {
   const node = el('div', 'fx-codex')
   const head = el('header', 'fx-codex-head')
   const name = el('div', 'fx-apps-info')
@@ -115,9 +125,9 @@ function details({ app, el, button, icon, post, manage }) {
     return line
   }
 
-  function render(data) {
+  function render({ data, updatedAt, stale }) {
     const section = el('div', 'fx-codex-section')
-    section.append(el('h2', '', '订阅与用量'), el('small', '', '更新于 ' + time(new Date())))
+    section.append(el('h2', '', '订阅与用量'), el('small', '', (stale ? '刷新失败 · 上次更新 ' : '更新于 ') + time(new Date(updatedAt))))
     const box = el('div', 'fx-codex-box')
     const account = el('div', 'fx-codex-account')
     if (data.plan) account.append(el('span', 'fx-codex-plan', data.plan.replaceAll('_', ' ')))
@@ -145,23 +155,69 @@ function details({ app, el, button, icon, post, manage }) {
     body.replaceChildren(section, box, el('h2', '', '基本信息'), info)
   }
 
+  let timer
+  function schedule() {
+    clearTimeout(timer)
+    if (disposed || document.visibilityState === 'hidden') return
+    const delay = snapshots.get(app)?.nextRead - Date.now()
+    timer = setTimeout(load, delay > 0 ? delay : 30_000)
+  }
   async function load() {
-    if (disposed || refresh.disabled) return
+    if (disposed || refresh.disabled || document.visibilityState === 'hidden') return
+    const cached = snapshots.get(app)
+    if (cached && !body.childElementCount) render(cached)
+    if (cached?.nextRead > Date.now()) return schedule()
+    clearTimeout(timer)
     refresh.disabled = true
-    refresh.textContent = '刷新中…'
-    if (!body.childElementCount) body.append(el('p', 'fx-codex-note', '正在读取订阅与用量…'))
+    const loading = setTimeout(() => {
+      body.setAttribute('aria-busy', 'true')
+      if (!body.childElementCount) body.append(el('p', 'fx-codex-note', '正在读取订阅与用量…'))
+    }, 150)
     try {
-      const { ok, result } = await post(app, 'details')
-      if (disposed) return
-      if (ok) render(result)
-      else body.replaceChildren(el('p', 'fx-codex-error', result.error?.message || '无法读取应用详情，请重试。'))
+      for (const wait of [false, true]) {
+        const { ok, result, headers } = await post(app, 'details', wait ? { wait: true } : undefined)
+        if (disposed) return
+        if (!ok) {
+          if (result.error?.code === 'DETAILS_UNAVAILABLE' && snapshots.has(app)) {
+            render({ ...snapshots.get(app), stale: true })
+            return
+          }
+          snapshots.delete(app)
+          body.replaceChildren(el('p', 'fx-codex-error', result.error?.message || '无法读取应用详情，请重试。'))
+          return
+        }
+        const refreshing = headers.get('x-flowx-refreshing') === '1'
+        const snapshot = {
+          data: result, updatedAt: Number(headers.get('x-flowx-updated-at')) || Date.now(),
+          nextRead: refreshing ? 0 : Number(headers.get('x-flowx-next-read')),
+          stale: headers.get('x-flowx-stale') === '1',
+        }
+        snapshots.set(app, snapshot)
+        if (!refreshing || !body.querySelector('.fx-codex-section')) render(snapshot)
+        if (!refreshing || document.visibilityState === 'hidden') break
+      }
     } catch {
-      if (!disposed) body.replaceChildren(el('p', 'fx-codex-error', '无法读取应用详情，请检查连接后刷新。'))
+      if (disposed) return
+      const previous = snapshots.get(app)
+      if (previous) render({ ...previous, stale: true })
+      else body.replaceChildren(el('p', 'fx-codex-error', '无法读取应用详情，请检查连接后刷新。'))
     } finally {
-      refresh.textContent = '刷新'
+      clearTimeout(loading)
+      body.removeAttribute('aria-busy')
       refresh.disabled = false
+      schedule()
     }
   }
+  function onVisibilityChange() {
+    if (document.visibilityState === 'hidden') clearTimeout(timer)
+    else load()
+  }
+  document.addEventListener('visibilitychange', onVisibilityChange)
   load()
-  return { node, dispose() { disposed = true; node.remove() } }
+  return { node, dispose() {
+    disposed = true
+    clearTimeout(timer)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    node.remove()
+  } }
 }

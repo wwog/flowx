@@ -1,5 +1,6 @@
 export const inject = ['desktop', 'shell', 'slots']
 
+const repo = 'https://github.com/wwog/flowx'
 const iconPath = 'M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4'
 const css = `
 .fx-update-button {
@@ -28,8 +29,15 @@ const css = `
 }
 .fx-update .fx-update-issue { color:var(--fx-red) }
 .fx-update .fx-pref-row > div { min-width:0; overflow-wrap:anywhere }
-.fx-update .fx-pref-row + div { border-top:1px solid var(--fx-border); padding:18px 0 }
-.fx-update .fx-pref-row + div button { margin-top:16px }
+.fx-update .fx-pref-row { gap:12px }
+.fx-update .fx-pref-row > div { flex:1 1 180px }
+.fx-update .fx-pref-row a { font-size:13px; color:var(--fx-blue); text-decoration:none }
+.fx-update .fx-pref-row a:hover { text-decoration:underline }
+.fx-update .fx-update-log { border-top:1px solid var(--fx-border); padding:0 0 18px; overflow-wrap:anywhere; font-size:13px; line-height:1.7 }
+.fx-update .fx-update-log h3 { margin:16px 0 5px; font-size:14px }
+.fx-update .fx-update-log ul { margin:4px 0; padding-left:20px }
+.fx-update .fx-update-log li + li { margin-top:6px }
+.fx-update .fx-update-log code { background:var(--fx-panel-2); padding:1px 4px; border-radius:4px }
 .fx-modal.fx-update[closedby=none]::backdrop { background:#10121b80; backdrop-filter:blur(3px) }
 `
 
@@ -47,6 +55,38 @@ function button(text, action, primary = false) {
   return node
 }
 
+function link(text, path) {
+  const node = el('a', '', text + ' ↗')
+  node.href = repo + path
+  node.target = '_blank'
+  node.rel = 'noopener noreferrer'
+  return node
+}
+
+// Release text is remote. Only format the headings, lists and inline spans
+// used by Flowx release notes. Never create links or HTML from the feed.
+function renderLog(container, notes) {
+  container.replaceChildren()
+  let list
+  for (const line of notes.split(/\r?\n/)) {
+    if (!line.trim() || /^## Flowx /.test(line)) continue
+    const bullet = line.startsWith('- ')
+    if (!bullet) list = null
+    if (bullet && !list) {
+      list = el('ul')
+      container.append(list)
+    }
+    const node = el(bullet ? 'li' : line.startsWith('### ') ? 'h3' : 'p')
+    for (const part of line.replace(/^(### |- )/, '').split(/(`[^`]+`|\*\*[^*]+\*\*)/g)) {
+      if (part.startsWith('`') && part.endsWith('`') && part.length > 2) node.append(el('code', '', part.slice(1, -1)))
+      else if (part.startsWith('**') && part.endsWith('**') && part.length > 4) node.append(el('strong', '', part.slice(2, -2)))
+      else node.append(part)
+    }
+    ;(list || container).append(node)
+  }
+  container.hidden = !container.childElementCount
+}
+
 function size(bytes) {
   return (bytes / 1048576).toFixed(1) + ' MB'
 }
@@ -55,6 +95,8 @@ function describe({ phase, version, forced, downloaded, total, checking }) {
   const release = 'Flowx ' + version
   const automatic = '下载完成后将自动重启 Flowx。'
   switch (phase) {
+    case 'manual':
+      return { title: '请从 GitHub 下载发行版。' }
     case 'available':
       return { label: '更新 Flowx', compact: '更新', title: forced ? '必须更新才能继续使用 Flowx' : '发现新版本',
         message: forced ? '请更新至 ' + release + '。' + automatic : release + ' 已可下载。', action: '下载更新', command: 'download' }
@@ -166,9 +208,10 @@ export function apply(ctx) {
   }
   dialog.onclose = () => { if (locked()) show() }
 
-  ctx.shell.registerSettings('updates', '更新', iconPath, () => {
+  ctx.shell.registerSettings('updates', '软件更新', iconPath, () => {
     const node = el('div', 'fx-settings fx-update')
     const inner = el('div', 'fx-settings-inner')
+    const introduction = el('p')
     const group = el('div', 'fx-pref-group')
     const row = el('div', 'fx-pref-row')
     const about = el('div')
@@ -178,30 +221,64 @@ export function apply(ctx) {
     const check = button('检查更新', () => send('check'))
     about.append(version, status)
     row.append(about, check)
+    const latestRow = el('div', 'fx-pref-row')
+    const latest = el('strong')
     const offer = el('div')
     const info = details()
     const action = button('', () => send(describe(state).command), true)
-    offer.append(info.title, info.message, info.progress, info.notes, action)
-    group.append(row, offer)
-    inner.append(el('h1', '', '更新'), el('p', '', 'Flowx 会在后台自动检查新版本。'), group)
+    const download = link('下载发行版', '/releases/latest')
+    offer.append(latest, info.message, info.progress)
+    latestRow.append(offer, action, download)
+    group.append(row, latestRow)
+    const history = el('div', 'fx-pref-group')
+    const logRow = el('div', 'fx-pref-row')
+    const logTitle = el('strong', '', '更新日志')
+    logRow.append(logTitle, link('全部版本', '/releases'))
+    const log = el('div', 'fx-update-log')
+    log.hidden = true
+    history.append(logRow, log)
+    const project = el('div', 'fx-pref-group')
+    const repoRow = el('div', 'fx-pref-row')
+    repoRow.append(el('strong', '', '项目仓库'), link('wwog/flowx', ''))
+    project.append(repoRow)
+    inner.append(el('h1', '', '软件更新'), introduction, group, history, project)
     node.append(inner)
+    let shownNotes
     settings = data => {
-      version.textContent = '当前版本' + (state.current ? ' ' + state.current : '')
+      introduction.textContent = state.manual
+        ? '此版本未启用应用内安装。请从 GitHub 下载发行版，拖入「应用程序」后从那里打开。'
+        : 'Flowx 会在后台检查更新。点击「下载更新」后，重启或正常退出即可安装。'
+      version.textContent = '当前版本 ' + (state.current || '—')
       const failed = state.checkFailed || state.phase === 'checkFailed'
-      status.textContent = issue || (state.checking ? '正在检查更新…' : failed ? '检查更新失败，请检查网络连接后重试。' :
-        state.version ? '可用版本 ' + state.version : state.phase === 'current' ? data.title : '')
+      const published = state.latest?.version
+      latest.textContent = '最新版本 ' + (published || (failed ? '暂时无法获取' : '—'))
+      status.textContent = issue || (state.checking ? '正在检查更新…' : failed
+        ? '检查更新失败。' + (published ? '下方显示上次检查结果。' : '请检查网络连接后重试。')
+        : state.manual ? '需手动安装' : data.title)
       status.classList.toggle('fx-update-issue', !!issue || (failed && !state.checking))
       check.textContent = state.checking ? '检查中…' : failed || issue ? '重试' : '检查更新'
       check.disabled = busy || state.checking || ['downloading', 'installing'].includes(state.phase)
-      offer.hidden = !state.version
       info.update(state, data)
-      action.hidden = !data.action
+      if (!state.version) info.message.hidden = true
+      action.hidden = !state.version || !data.action
       action.textContent = data.action || ''
       action.disabled = busy
+      download.hidden = !state.manual && !failed && !issue
+      logTitle.textContent = '更新日志' + (published ? ' · ' + published : '')
+      const notes = state.latest?.notes || ''
+      if (shownNotes !== notes) {
+        shownNotes = notes
+        renderLog(log, notes)
+      }
     }
     settings(describe(state))
+    checkManualBuild()
     return { node, dispose() { settings = null } }
   })
+
+  function checkManualBuild() {
+    if (settings && state.manual && state.phase === 'idle' && !state.checking) send('check')
+  }
 
   function render() {
     const data = describe(state)
@@ -243,6 +320,7 @@ export function apply(ctx) {
       state = next
       issue = null
       render()
+      if (action === 'start') checkManualBuild()
       if (locked() || (changed && ['ready', 'downloadFailed', 'installFailed'].includes(state.phase))) show()
       else if (!state.version) close()
     } catch {
@@ -258,11 +336,18 @@ export function apply(ctx) {
     }
   }
   const sync = () => send('status')
+  const checkFromMenu = () => {
+    if (locked()) return show()
+    ctx.shell.navigate('settings', { section: 'updates' })
+    if (!busy && !state.checking) send('check')
+  }
+  window.addEventListener('flowx-check-update', checkFromMenu)
   window.addEventListener('flowx-update', sync)
   send('start')
   ctx.effect(() => () => {
     disposed = true
     window.removeEventListener('flowx-update', sync)
+    window.removeEventListener('flowx-check-update', checkFromMenu)
     if (dialog.open) dialog.close?.()
     dialog.remove()
     style.remove()

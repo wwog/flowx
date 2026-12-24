@@ -17,7 +17,7 @@ const tapd = {
   description: '浏览项目、需求、任务和缺陷',
   category: '项目管理',
   view: 'projects',
-  icon: { color: '#008dc7', path: 'M2 4h20l-2.5 4H14l-2 12H7.5l2-12H4z' },
+  icon: new URL('./icon.svg', import.meta.url),
   token: {
     fields: [],
     hint: '粘贴个人令牌，连接后自动获取你参与的 TAPD 项目。',

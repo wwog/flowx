@@ -1058,12 +1058,17 @@ test('Codex details are opt-in, handle missing quota data and never return raw a
   const h = await hostFor(t, config)
   const binary = config.plugins['flowx-agent-codex'].binary
   const call = (action = 'details') => h.url('/api/apps/codex/' + action, { method: 'POST', headers: { 'x-flowx-apps': '1' } })
+  const quotas = async () => (await h.url('/api/apps/quotas', { method: 'POST', headers: { 'x-flowx-apps': '1' } })).json()
+  assert.deepEqual(await quotas(), [])
   assert.equal((await call()).status, 409)
   assert.equal((await call('connect')).status, 200)
   assert.equal((await h.url('/api/apps/codex/details', { method: 'POST' })).status, 403)
   const list = await (await h.url('/api/apps')).json()
   assert.equal(list[0].view, 'codex')
   assert.doesNotMatch(JSON.stringify(list), /private@example|codex\.mjs|prolite/)
+  assert.deepEqual(await quotas(), [{ id: 'codex', name: 'ChatGPT-Codex', quota: {
+    plan: 'prolite', balance: '0', windows: [{ minutes: 300, used: 12, resetAt: 1800000000000 }, { minutes: 10080, used: 0 }],
+  } }])
   const result = await call()
   assert.equal(result.headers.get('cache-control'), 'no-store')
   assert.deepEqual(await result.json(), {
@@ -1072,12 +1077,18 @@ test('Codex details are opt-in, handle missing quota data and never return raw a
     balance: '0', resets: 0, daily: { date: '2026-12-22', tokens: 12345 },
   })
   writeFileSync(binary + '.no-limits', '')
+  assert.equal((await (await call()).json()).windows.length, 2, 'the panel and details share the same snapshot')
+  assert.equal((await call('disconnect')).status, 200)
+  assert.equal((await call('connect')).status, 200)
   const partial = await (await call()).json()
   assert.equal(partial.plan, 'prolite')
   assert.deepEqual(partial.windows, [])
   assert.equal(partial.daily.tokens, 12345)
   assert.doesNotMatch(JSON.stringify(partial), /exclude-me/)
   writeFileSync(binary + '.key', '')
+  assert.equal((await call('disconnect')).status, 200)
+  assert.equal((await call('connect')).status, 200)
+  assert.equal((await quotas())[0].quota, null)
   assert.deepEqual(await (await call()).json(), {
     version: '0.179.0', location: binary, login: 'API Key', windows: [],
   })

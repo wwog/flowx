@@ -1,8 +1,10 @@
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { createHash, randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import type { Context, Disposer } from '@flowx/kernel'
 import { HttpError, HttpResult, isLoopbackHost, type FlowxRequest } from '@flowx/server'
 import { listenCallback, openBrowser } from './callback.ts'
+import { SubscriptionCache, type AiSubscription } from './subscription.ts'
 import { connectionStore } from './store.ts'
 import { readClients, type OAuthClient } from './clients.ts'
 import { parseBinding, verifyBinding, type TokenMethod } from './token.ts'
@@ -57,6 +59,8 @@ interface ScanApproval {
   finish(connected: boolean): void
 }
 
+export type { AiQuota, AiSubscription } from './subscription.ts'
+
 export interface Connector {
   qr?: {
     hint?: string
@@ -74,11 +78,14 @@ export interface Connector {
   category: string
   /** The client must provide apps.view.<view> for the connected app. */
   view: string
-  icon: { path: string; color: string }
+  /** Local PNG or SVG packaged with the connector. */
+  icon: URL
   /** A local tool manages its own credentials. Probe without starting a job. */
   local?: () => Promise<void>
   /** Display-safe data read only when the connected local app's view is opened. */
   localDetails?: () => Promise<unknown>
+  /** One read for both the quota summary and the optional local details view. */
+  aiSubscription?(signal: AbortSignal): Promise<AiSubscription>
   token?: TokenMethod
   oauth?: OAuthMethod
   onReset?(): void
@@ -138,10 +145,24 @@ interface Registration {
   tokenMethod?: TokenMethod
   receipt?: { ticket: string; status: Outcome }
   probeFailed?: boolean
-  localEpoch?: symbol
+  subscription?: SubscriptionCache
+  bindingEpoch?: symbol
   verifying?: symbol
   pending?: ScanAttempt | OAuthAttempt
   refreshing?: Promise<Connection | undefined>
+}
+
+function resetSubscription(app: Registration) {
+  app.subscription?.dispose()
+  app.subscription = undefined
+}
+
+function subscription(app: Registration) {
+  return app.subscription ??= new SubscriptionCache(signal => app.connector.aiSubscription!(signal))
+}
+
+function waitForRefresh(req: FlowxRequest) {
+  return (req.body as { wait?: boolean } | undefined)?.wait === true
 }
 
 type Outcome = 'connected' | 'cancelled' | 'failed' | 'invalid'
@@ -237,6 +258,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       app.connector.onReset?.()
     })
     app.refreshing = app.verifying = undefined
+    resetSubscription(app)
+    app.bindingEpoch = Symbol()
     app.probeFailed = false
     queueMicrotask(() => ctx.emit('flowx/bindings-changed'))
   }
@@ -308,13 +331,13 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   // publishes status. A rebind or disconnect invalidates every prior caller.
   async function checked<T>(app: Registration, check: () => Promise<T>, commit: (result: T) => void,
     probe: boolean, signal?: AbortSignal) {
-    const epoch = app.localEpoch
+    const epoch = app.bindingEpoch
     const wasFailed = app.probeFailed
     const attempt = app.verifying = Symbol()
     try {
       const result = await check()
       signal?.throwIfAborted()
-      if (app.localEpoch !== epoch || apps.get(app.connector.id) !== app ||
+      if (app.bindingEpoch !== epoch || apps.get(app.connector.id) !== app ||
           (!app.connector.local && app.verifying !== attempt)) {
         throw new HttpError(409, 'SUPERSEDED', '连接已变更，请重试')
       }
@@ -324,7 +347,10 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       }
       return result
     } catch (error) {
-      if (probe && !signal?.aborted && app.verifying === attempt) app.probeFailed = true
+      if (probe && !signal?.aborted && app.verifying === attempt) {
+        resetSubscription(app)
+        app.probeFailed = true
+      }
       throw error
     } finally {
       if (app.verifying === attempt) app.verifying = undefined
@@ -338,7 +364,10 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     if (!reconnect && store.local(app.owner) === false) {
       throw new HttpError(409, 'LOCAL_DISCONNECTED', connector.name + ' 已断开，请在 Apps 中重新连接')
     }
-    if (reconnect) app.localEpoch = Symbol()
+    if (reconnect) {
+      resetSubscription(app)
+      app.bindingEpoch = Symbol()
+    }
     return checked(app, check, () => {
       if (!store.local(app.owner)) {
         store.setLocal(app.owner, true)
@@ -416,6 +445,9 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       if (typeof connector.view !== 'string' || !/^[a-z][a-z0-9_-]*$/.test(connector.view)) {
         throw new Error('app needs a valid category view: ' + id)
       }
+      if (connector.icon?.protocol !== 'file:' || !/\.(png|svg)$/.test(connector.icon.pathname)) {
+        throw new Error('app needs a local PNG or SVG icon: ' + id)
+      }
       const port = oauth?.callbackPort
       if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
         throw new Error('Invalid OAuth callbackPort for ' + id)
@@ -432,6 +464,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         apps.set(id, app)
         return () => {
           finish(app)
+          resetSubscription(app)
           app.refreshing = app.verifying = undefined
           apps.delete(id)
         }
@@ -440,12 +473,24 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   }
   ctx.provide('apps', service)
 
-  ctx.server.route('GET', '/api/apps', async () => {
+  ctx.server.route('GET', '/api/apps/:id/icon', ({ params }) => {
+    const icon = apps.get(params.id)?.connector.icon
+    if (!icon) throw new HttpError(404, 'UNKNOWN_APP', '未找到该应用')
+    return new HttpResult(readFileSync(icon), {
+      headers: {
+        'content-type': icon.pathname.endsWith('.svg') ? 'image/svg+xml' : 'image/png',
+        'cache-control': 'private, max-age=3600',
+      },
+    })
+  })
+
+  ctx.server.route('GET', '/api/apps', async req => {
+    const localOnly = req.query.get('local') === '1'
     return Promise.all([...apps.values()].map(async app => {
-      const { id, name, description, category, view, icon } = app.connector
+      const { id, name, description, category, view } = app.connector
       const token = app.tokenMethod
       const meta = {
-        id, name, description, category, view, icon, oauth: !!app.credentials,
+        id, name, description, category, view, icon: `/api/apps/${id}/icon`, oauth: !!app.credentials,
         qr: app.connector.qr && true,
         scanHint: app.connector.qr?.hint, scanner: app.connector.qr?.scanner,
         scanEnvironment: app.connector.qr?.environment,
@@ -460,9 +505,11 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
             status: enabled === false ? 'disconnected'
             : app.probeFailed ? 'unverified' : enabled ? 'connected' : 'disconnected' }
         }
-        let grant = await connection(id)
+        // Navigation prefetch must not rotate OAuth tokens or contact profile services.
+        const local = localOnly ? store.read(app.owner) : undefined
+        let grant = localOnly ? local && binding(app, local)?.value : await connection(id)
         let unverified = false
-        if (grant?.method === 'qr' && app.connector.qr?.profile) {
+        if (!localOnly && grant?.method === 'qr' && app.connector.qr?.profile) {
           const profile = await app.connector.qr.profile(grant)
           const { label, accountName } = profile
           unverified = !!profile.unverified
@@ -471,7 +518,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
           }
           grant = { ...grant, label, accountName }
         }
-        const saved = grant ?? store.read(app.owner)
+        const saved = grant ?? (localOnly ? local : store.read(app.owner))
         return {
           ...meta,
           agentChat: grant?.method === 'qr' ? app.connector.qr?.agentChat?.(grant) : undefined,
@@ -488,14 +535,54 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     }))
   })
 
-  post('details', async app => {
-    if (!app.connector.localDetails) throw new HttpError(404, 'NO_DETAILS', '此应用未提供本机详情')
+  ctx.server.route('POST', '/api/apps/quotas', async req => {
+    checkRequest(req)
+    const wait = waitForRefresh(req)
+    const connected = (app: Registration) => {
+      if (app.probeFailed) return false
+      if (app.connector.local) return store.local(app.owner) === true
+      const grant = store.read(app.owner)
+      return grant && binding(app, grant)
+    }
+    const providers = [...apps.values()].filter(app => app.connector.aiSubscription && connected(app))
+    const results = await Promise.all(providers.map(async app => {
+      const cache = subscription(app)
+      const { id, name } = app.connector
+      const state = await cache.read(wait)
+      const value = state.data
+        ? { id, name, quota: state.data.quota ?? null, ...(state.stale && { stale: true }) }
+        : { id, name, unavailable: true }
+      return { app, cache, state, value }
+    }))
+    const current = results.filter(({ app, cache }) => apps.get(app.connector.id) === app
+      && app.subscription === cache && connected(app))
+    if (current.some(({ state }) => state.refreshing)) req.response.setHeader('x-flowx-refreshing', '1')
+    if (current.length) req.response.setHeader('x-flowx-next-read', Math.min(...current.map(({ state }) => state.nextRead)))
+    return current.map(({ value }) => value)
+  })
+
+  post('details', async (app, req) => {
+    const { local, localDetails, aiSubscription } = app.connector
+    if (!local || (!localDetails && !aiSubscription)) throw new HttpError(404, 'NO_DETAILS', '此应用未提供本机详情')
     if (!store.local(app.owner) || app.probeFailed) throw new HttpError(409, 'NOT_CONNECTED', '请先连接并验证本机应用')
-    const epoch = app.localEpoch
-    const result = await app.connector.localDetails().catch(() => {
-      throw new HttpError(503, 'DETAILS_UNAVAILABLE', '无法读取应用详情，请重新检测本机连接')
-    })
-    if (apps.get(app.connector.id) !== app || app.localEpoch !== epoch || app.probeFailed) {
+    const epoch = app.bindingEpoch
+    const unavailable = () => new HttpError(503, 'DETAILS_UNAVAILABLE', '无法读取应用详情，请重新检测本机连接')
+    let result: unknown
+    if (aiSubscription) {
+      const cache = subscription(app)
+      const state = await cache.read(waitForRefresh(req))
+      if (app.subscription !== cache) throw new HttpError(409, 'SUPERSEDED', '连接已变更，请重试')
+      if (!state.data) throw unavailable()
+      if (state.data.details === undefined) throw new HttpError(404, 'NO_DETAILS', '此应用未提供本机详情')
+      req.response.setHeader('x-flowx-updated-at', state.updatedAt)
+      req.response.setHeader('x-flowx-next-read', state.nextRead)
+      if (state.refreshing) req.response.setHeader('x-flowx-refreshing', '1')
+      if (state.stale) req.response.setHeader('x-flowx-stale', '1')
+      result = state.data.details
+    } else {
+      result = await app.connector.localDetails!().catch(() => { throw unavailable() })
+    }
+    if (apps.get(app.connector.id) !== app || app.bindingEpoch !== epoch || app.probeFailed) {
       throw new HttpError(409, 'SUPERSEDED', '连接已变更，请重试')
     }
     return result
@@ -734,7 +821,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     }
     finish(app)
     if (app.connector.local) {
-      app.localEpoch = Symbol()
+      resetSubscription(app)
+      app.bindingEpoch = Symbol()
       app.verifying = undefined
       app.probeFailed = false
       store.setLocal(app.owner, false)

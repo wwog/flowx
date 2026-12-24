@@ -81,10 +81,11 @@ function installPage() {
 let view
 
 function selectPlugin(name, marketOpen = false) {
+  view.closeSidebar()
+  if (name === state.selected && marketOpen === !!view.marketOpen) return
   state.selected = name
   view.marketOpen = marketOpen
   state.notice = null
-  view.closeSidebar()
   view.root.scrollTop = 0
   render()
 }
@@ -182,6 +183,11 @@ async function loadPlugins() {
   try {
     const body = await apiRequest('/plugins')
     state.plugins = body.plugins || []
+    if (view?.pluginDir) {
+      state.selected = state.plugins.find(item => item.source === 'installed' && item.dir === view.pluginDir)?.name
+      if (!state.selected) state.notice = { kind: 'info', message: '未找到该目录对应的已安装插件。' }
+      view.pluginDir = undefined
+    }
     if (!state.plugins.some(item => item.name === state.selected)) state.selected = null
     state.installedDir = body.installedDir || ''
   } catch (error) {
@@ -412,7 +418,7 @@ function updateBadge(count) {
   return h('span', { class: 'fx-plugin-update-count', role: 'status', 'aria-label': label, title: label, text: count })
 }
 
-function createView({ sidebar, closeSidebar }, ctx, count) {
+function createView({ sidebar, closeSidebar, target }, ctx, count) {
   const marketplace = ctx.get('pluginMarketplace')
   const root = h('div', { class: 'fx-plugins-page fx-settings', 'data-plugins-page': '' })
   const market = marketplace && h('button', {
@@ -433,7 +439,7 @@ function createView({ sidebar, closeSidebar }, ctx, count) {
   root.addEventListener('input', onInput)
   root.addEventListener('change', onChange)
   root.addEventListener('click', onClick)
-  view = { root, install, refresh, search, list, closeSidebar, ctx, slots: ctx.slots, market, marketplace }
+  view = { root, install, refresh, search, list, closeSidebar, ctx, slots: ctx.slots, market, marketplace, pluginDir: target?.pluginDir }
   state.selected = null
   state.notice = null
   void loadPlugins()

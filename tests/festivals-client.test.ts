@@ -25,7 +25,9 @@ async function until(check: () => unknown) {
   assert.fail('Timed out waiting for ' + check)
 }
 
-async function workbench(t: TestContext, { development = false, desktop = false, reduced = false } = {}) {
+async function workbench(t: TestContext, {
+  development = false, desktop = false, reduced = false, preview = 'auto',
+} = {}) {
   const { window } = new JSDOM('<div id="flowx-root" inert></div>', { url: 'http://localhost', pretendToBeVisual: true })
   const { document, Node, Element } = window
   Object.assign(globalThis, { window, document, Node, Element })
@@ -37,7 +39,7 @@ async function workbench(t: TestContext, { development = false, desktop = false,
     matchMedia: (query: string) => Object.assign(new window.EventTarget(), { matches: query.includes('prefers-reduced-motion') }),
   })
   const calendar = { development, active: christmas as typeof christmas | null, refreshAfterMs: 86400000 }
-  const prefs = new Map<string, unknown>([['preview', development ? 'auto' : 'spring']])
+  const prefs = new Map<string, unknown>([['preview', preview]])
   const intros: unknown[] = []
   let bursts = 0
   Object.assign(Element.prototype, {
@@ -93,11 +95,25 @@ async function workbench(t: TestContext, { development = false, desktop = false,
   find('#flowx-root')!.removeAttribute('inert')
   if (!reduced) {
     await until(() => intros.length)
-    assert.deepEqual(intros, [christmas])
+    assert.deepEqual(intros, [development && preview !== 'auto' ? { preview: true } : christmas])
   }
   kernel.get('shell').navigate('settings', { section: 'festivals' })
   return { root, find, click, kernel, prefs, intros, calendar, sync, decorations, bursts: () => bursts }
 }
+
+test('a saved preview plays after the splash and stays quiet on subsequent refreshes', async t => {
+  const { root, intros, bursts, sync, click } = await workbench(t, { development: true, preview: 'spring' })
+  assert.equal(root.dataset.festival, 'spring')
+  const opening = bursts()
+  assert.ok(opening > 0)
+  sync()
+  document.dispatchEvent(new window.Event('visibilitychange'))
+  await sleep(20)
+  assert.deepEqual(intros, [{ preview: true }])
+  assert.equal(bursts(), opening)
+  click('.fx-fest-replay')
+  assert.ok(bursts() > opening)
+})
 
 test('development preview switches artwork, preserves the Agent draft and cleans up on hot removal', async t => {
   const { root, find, click, kernel, prefs, intros, sync, bursts } = await workbench(t, { development: true })
@@ -108,7 +124,7 @@ test('development preview switches artwork, preserves the Agent draft and cleans
   const opening = bursts()
   assert.ok(opening > 0)
   click('.fx-fest-choice[value="spring"]')
-  await until(() => find('[value="spring"][aria-pressed=true]:enabled'))
+  await until(() => find('[value="spring"][aria-pressed=true][aria-disabled=false]'))
   assert.equal(root.dataset.festival, 'spring')
   assert.equal(prefs.get('preview'), 'spring')
   assert.equal(intros.length, 1)
@@ -133,6 +149,47 @@ test('development preview switches artwork, preserves the Agent draft and cleans
   assert.equal(input.value, '/创建插件 ')
 })
 
+test('festival settings keep the same banner, focused choice and latest scroll through saves and sync', async t => {
+  const { find, click, calendar, kernel, prefs, sync } = await workbench(t, { development: true, desktop: true })
+  const pane = find('.fx-settings')!
+  const banner = find('.fx-fest-banner')!
+  const art = find('.fx-fest-banner .fx-fest-mascot')!
+  const choice = find('[value=national]') as HTMLButtonElement
+  // jsdom has no layout. Check the reserved grid tracks as well as node identity.
+  const tracks = () => window.getComputedStyle(banner).gridTemplateRows
+  const reserved = tracks()
+  assert.match(reserved, /minmax/)
+  assert.equal(window.getComputedStyle(banner).getPropertyValue('overflow-anchor'), 'none')
+  calendar.active = null
+  pane.scrollTop = 138
+  sync()
+  await until(() => art.hidden && banner.textContent?.includes('等待'))
+  assert.equal(tracks(), reserved)
+  choice.focus({ preventScroll: true })
+  choice.click()
+  assert.equal(choice.disabled, false)
+  assert.equal(choice.getAttribute('aria-disabled'), 'true')
+  click('[value=spring]')
+  click('[role=switch]')
+  pane.scrollTop = 97
+  await until(() => choice.getAttribute('aria-disabled') === 'false' && !art.hidden)
+  assert.equal(prefs.get('preview'), 'national')
+  assert.equal(prefs.has('enabled'), false)
+  assert.equal(document.activeElement, choice)
+  assert.equal(pane.scrollTop, 97)
+  closeDecoration('national')
+  await until(() => find('.fx-fest-restore-decoration[aria-disabled=false]'))
+  assert.equal(tracks(), reserved)
+  click('.fx-fest-restore-decoration')
+  await until(() => !find('.fx-fest-restore-decoration'))
+  click('[data-section=festivals]')
+  kernel.get('shell').navigate('settings', { section: 'festivals' })
+  assert.equal(find('.fx-settings'), pane)
+  assert.equal(find('[value=national]'), choice)
+  assert.equal(find('.fx-fest-banner .fx-fest-mascot'), art)
+  assert.equal(pane.scrollTop, 97)
+})
+
 test('only the five major holidays mount window decorations and every preview has a distinct mascot', async t => {
   const { root, find, click, intros, decorations } = await workbench(t, { development: true, desktop: true })
   const major = new Set(['new-year', 'labour', 'national', 'christmas', 'spring'])
@@ -143,7 +200,7 @@ test('only the five major holidays mount window decorations and every preview ha
     const id = choice.value
     art.add(festivals[id].art.join('/'))
     choice.click()
-    await until(() => choice.getAttribute('aria-pressed') === 'true' && !choice.disabled)
+    await until(() => choice.matches('[aria-pressed=true][aria-disabled=false]'))
     assert.equal(root.dataset.festival, id)
     assert.equal(find('.fx-fest-banner strong')?.textContent, festivals[id].name)
     assert.equal(decorations.at(-1), major.has(id) ? id : null)
@@ -168,7 +225,7 @@ test('closing a desktop decoration preserves the mounted scene and restoring it 
   closeDecoration('spring')
   closeDecoration('christmas')
   closeDecoration('christmas')
-  await until(() => find('.fx-fest-restore-decoration:enabled'))
+  await until(() => find('.fx-fest-restore-decoration[aria-disabled=false]'))
   assert.equal(prefs.get(key), christmas.date)
   assert.equal(prefs.has('dismissed.christmas'), false)
   assert.equal(prefs.has('hiddenDecoration.spring'), false)
@@ -184,7 +241,7 @@ test('closing a desktop decoration preserves the mounted scene and restoring it 
   // Another desktop window changes the same preference.
   prefs.set(key, christmas.date)
   sync(key)
-  await until(() => find('.fx-fest-restore-decoration:enabled'))
+  await until(() => find('.fx-fest-restore-decoration[aria-disabled=false]'))
   prefs.delete(key)
   sync(key)
   await until(() => decorations.at(-1) === 'christmas')
@@ -204,7 +261,7 @@ test('pin and window dismissals are independent even when triggered together and
   const { root, calendar, click, sync, prefs, find, decorations } = await workbench(t, { desktop: true })
   closeDecoration('christmas')
   click('.fx-fest-dismiss')
-  await until(() => find('.fx-fest-restore:enabled'))
+  await until(() => find('.fx-fest-restore[aria-disabled=false]'))
   assert.equal(prefs.get('dismissed.christmas'), christmas.date)
   assert.equal(prefs.get('hiddenDecoration.christmas'), christmas.date)
   assert.equal(find('.fx-fest-overlay, .fx-fest-pin'), null)
@@ -214,11 +271,11 @@ test('pin and window dismissals are independent even when triggered together and
   await sleep(20)
   assert.equal(root.dataset.festival, undefined)
   click('.fx-fest-restore')
-  await until(() => find('.fx-fest-dismiss') && find('.fx-fest-restore-decoration:enabled'))
+  await until(() => find('.fx-fest-dismiss') && find('.fx-fest-restore-decoration[aria-disabled=false]'))
   assert.equal(prefs.has('dismissed.christmas'), false)
   assert.equal(decorations.at(-1), null)
   click('.fx-fest-dismiss')
-  await until(() => find('.fx-fest-restore:enabled'))
+  await until(() => find('.fx-fest-restore[aria-disabled=false]'))
   calendar.active = { id: 'new-year', date: '2027-01-01' }
   sync()
   await until(() => root.dataset.festival === 'new-year')
@@ -233,24 +290,24 @@ test('pin and window dismissals are independent even when triggered together and
 test('a hidden preview window stays hidden for that preview only and ignores stale and minor holiday events', async t => {
   const { root, calendar, click, prefs, find, decorations } = await workbench(t, { desktop: true, development: true })
   click('[value=spring]')
-  await until(() => find('[value=spring][aria-pressed=true]:enabled'))
+  await until(() => find('[value=spring][aria-pressed=true][aria-disabled=false]'))
   closeDecoration('spring')
-  await until(() => find('.fx-fest-restore-decoration:enabled'))
+  await until(() => find('.fx-fest-restore-decoration[aria-disabled=false]'))
   assert.equal(prefs.get('hiddenDecoration.spring'), 'preview')
   assert.equal(decorations.at(-1), null)
   click('[value=qixi]')
-  await until(() => find('[value=qixi][aria-pressed=true]:enabled'))
+  await until(() => find('[value=qixi][aria-pressed=true][aria-disabled=false]'))
   closeDecoration('spring')
   closeDecoration('qixi')
   assert.equal(find('.fx-fest-restore-decoration'), null)
   click('[value=spring]')
-  await until(() => find('.fx-fest-restore-decoration:enabled'))
+  await until(() => find('.fx-fest-restore-decoration[aria-disabled=false]'))
   assert.equal(root.dataset.festival, 'spring')
   assert.equal(prefs.has('hiddenDecoration.qixi'), false)
   assert.equal(decorations.at(-1), null)
   calendar.active = { id: 'spring', date: '2027-02-06' }
   click('[value=auto]')
-  await until(() => find('[value=auto][aria-pressed=true]:enabled'))
+  await until(() => find('[value=auto][aria-pressed=true][aria-disabled=false]'))
   assert.equal(decorations.at(-1), 'spring')
   assert.equal(find('.fx-fest-restore-decoration'), null)
 })
@@ -260,17 +317,17 @@ test('web previews ignore desktop preferences and dismiss independently of the a
   closeDecoration('christmas')
   prefs.set('hiddenDecoration.spring', 'preview')
   click('[value=spring]')
-  await until(() => find('[value=spring][aria-pressed=true]:enabled'))
+  await until(() => find('[value=spring][aria-pressed=true][aria-disabled=false]'))
   assert.equal(find('.fx-fest-restore-decoration'), null)
   assert.equal(prefs.has('hiddenDecoration.christmas'), false)
   click('.fx-fest-dismiss')
-  await until(() => find('.fx-fest-restore:enabled'))
+  await until(() => find('.fx-fest-restore[aria-disabled=false]'))
   assert.equal(prefs.get('dismissed.spring'), 'preview')
   click('[value=qixi]')
-  await until(() => find('[value=qixi][aria-pressed=true]:enabled'))
+  await until(() => find('[value=qixi][aria-pressed=true][aria-disabled=false]'))
   assert.equal(root.dataset.festival, 'qixi')
   click('[value=spring]')
-  await until(() => find('.fx-fest-restore:enabled'))
+  await until(() => find('.fx-fest-restore[aria-disabled=false]'))
   assert.equal(root.dataset.festival, undefined)
   click('[value=auto]')
   await until(() => root.dataset.festival === 'christmas')
@@ -278,19 +335,19 @@ test('web previews ignore desktop preferences and dismiss independently of the a
 })
 
 test('release ignores stored previews, supports only the switch and follows host dates after reconnection', async t => {
-  const { root, find, click, calendar, prefs, kernel, intros } = await workbench(t, { desktop: true })
+  const { root, find, click, calendar, prefs, kernel, intros } = await workbench(t, { desktop: true, preview: 'spring' })
   assert.equal(root.dataset.festival, 'christmas')
   assert.ok(find('.fx-fest-pin'))
   assert.equal(find('.fx-fest-preview'), null)
   click('[role=switch]')
-  await until(() => find('[role=switch][aria-checked=false]:enabled'))
+  await until(() => find('[role=switch][aria-checked=false][aria-disabled=false]'))
   assert.equal(prefs.get('enabled'), false)
   assert.equal(prefs.get('preview'), 'spring')
   assert.equal(find('.fx-fest-overlay, .fx-fest-lights, .fx-fest-pin'), null)
   assert.equal(root.style.colorScheme, 'dark')
   calendar.active = null
   click('[role=switch]')
-  await until(() => find('[role=switch][aria-checked=true]:enabled'))
+  await until(() => find('[role=switch][aria-checked=true][aria-disabled=false]'))
   assert.equal(root.dataset.festival, undefined)
   calendar.active = { id: 'new-year', date: '2027-01-01' }
   kernel.emit('storage', { preferences: {} })

@@ -762,7 +762,6 @@ test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with 
   assert.equal(find('[aria-label="管理对话"]'), null)
   find('[aria-label="新聊天"]').click()
   await until(() => !!find('.ag-empty'))
-  find('[aria-label="搜索对话"]').click()
   await until(() => !!find('[aria-label="通讯会话历史"]'))
   find('[aria-label="通讯会话历史"]').click()
   await until(() => !!find('.ag-dialog [aria-label="查看"]'))

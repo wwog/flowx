@@ -8,6 +8,7 @@ import { HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/se
 import { exportDirectory } from '@flowx/server/export'
 import { canvasOnly, saveExport } from './transfer.ts'
 import { registerTerminals, terminalPrompts } from './terminal.ts'
+import { storageUsage } from './storage.ts'
 
 function fail(error: unknown): never {
   if (error instanceof HttpError) throw error
@@ -44,13 +45,28 @@ function objectBody(request: FlowxRequest, required = true): Record<string, unkn
   return body as Record<string, unknown>
 }
 
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, config: unknown): void {
   const workflows = ctx.workflows
   const definitions = ctx.definitions
   registerTerminals(ctx)
+  const count = () => definitions.catalog?.('', 0).total ?? definitions.list().length
+  let total: number | undefined
+  const status = () => ({ workflows: total ??= count(), ...workflows.activity() })
+  const broadcast = eventStream(ctx, '/api/status/events', status)
+  ctx.on('flowx/definitions-changed', () => {
+    if (total === undefined) return
+    total = count()
+    broadcast('status', status())
+  })
+  ctx.on('flowx/activity-changed', () => {
+    if (total !== undefined) broadcast('status', status())
+  })
   const send = eventStream(ctx, '/api/events', () => ({ now: new Date().toISOString() }))
   ctx.on('flowx/nodes-changed', () => send('nodes-changed'))
-  ctx.on('flowx/bindings-changed', () => send('nodes-changed'))
+  ctx.on('flowx/bindings-changed', () => {
+    send('nodes-changed')
+    broadcast('bindings-changed')
+  })
   ctx.on('flowx/run-event', ({ runId, event }: { runId: string; event: JournalEvent }) => {
     const { seq, ts, type, data } = event
     send('run-event', { runId, seq, ts, type, callIndex: data.callIndex, node: data.node })
@@ -69,6 +85,11 @@ export function apply(ctx: Context): void {
       }
     })
   }
+
+  const { dataDir } = config as { dataDir: string }
+  let scan: ReturnType<typeof storageUsage> | undefined
+  add('GET', '/api/storage/usage', () =>
+    scan ??= storageUsage(dataDir, definitions.list()).finally(() => { scan = undefined }))
 
   add('GET', '/api/definitions', () => ({ definitions: definitions.list() }))
 

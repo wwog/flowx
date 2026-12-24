@@ -85,7 +85,7 @@ export function apply(ctx: Context, raw: unknown) {
     view: 'tmm',
     workspaces: grant => [{ site: '', name: grant.accountName ?? grant.label }],
     description: '扫码连接 TMM，向会话发送消息并等待回复。',
-    icon: { color: '#176ee9', path: 'M3 3h18v13H10l-6 5v-5H3zM7 6v2h4v5h2V8h4V6z' },
+    icon: new URL('./icon.png', import.meta.url),
     qr: {
       environment: true,
       async profile(grant) {

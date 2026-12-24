@@ -19,7 +19,8 @@ const css = `
 .fx-file-picker input[type=text] { flex:1; min-width:0; background:var(--fx-input); border:1px solid var(--fx-border-strong);
   padding:8px; border-radius:9px; font:13px var(--fx-mono) }
 .fx-picker-list { overflow:auto; height:min(340px,48dvh); min-height:60px; border-block:1px solid var(--fx-border); padding:6px 0 }
-.fx-picker-list button { width:100%; text-align:left; gap:9px }
+.fx-picker-list button,.fx-picker-list .fx-picker-file { width:100%; text-align:left; gap:9px }
+.fx-picker-list .fx-picker-file { display:flex; align-items:center; padding:7px 10px; color:var(--fx-label) }
 .fx-picker-list button[aria-pressed=true] { background:var(--fx-tint) }
 .fx-picker-list span { flex:1; overflow-wrap:anywhere; white-space:pre-wrap }
 .fx-picker-list svg:first-child { color:var(--fx-blue) }
@@ -44,7 +45,7 @@ function icon(name) {
     strokeLinecap: 'round', strokeLinejoin: 'round', strokeWidth: 1.6, 'aria-hidden': true }, h('path', { d: icons[name] }))
 }
 
-function FilePicker({ mode, initial, onClose, caption, note, onDownload }) {
+function FilePicker({ mode, initial, onClose, caption, note, onDownload, browse }) {
   const dialog = useRef(null)
   const address = useRef(null)
   const [query, request] = useState({ path: initial, hidden: false, offset: 0 })
@@ -110,7 +111,9 @@ function FilePicker({ mode, initial, onClose, caption, note, onDownload }) {
         onChange: e => edit(e.target.value) }),
       h('button', { disabled: loading || !path }, '前往')),
     h('div', { className: 'fx-picker-list fx-scroll', 'aria-busy': loading, key: list?.cwd },
-      list?.entries.map(entry => h('button', { key: entry.path, title: entry.path,
+      list?.entries.map(entry => browse && !entry.directory
+        ? h('div', { key: entry.path, className: 'fx-picker-file' }, icon('file'), h('span', null, entry.name))
+        : h('button', { key: entry.path, title: entry.path,
         'aria-pressed': entry.directory ? undefined : selected === entry.path,
         onClick: () => entry.directory ? navigate(entry.path) : select(entry.path),
         onDoubleClick: entry.directory ? undefined : () => onClose(entry.path) },
@@ -124,8 +127,8 @@ function FilePicker({ mode, initial, onClose, caption, note, onDownload }) {
       h('label', null, h('input', { type: 'checkbox', checked: query.hidden,
         onChange: e => navigate(list?.cwd ?? query.path, e.target.checked) }), '显示隐藏项'),
       onDownload && h('button', { onClick: onDownload }, '浏览器下载'),
-      h('button', { onClick: cancel }, '取消'),
-      h('button', { className: 'fx-picker-confirm', disabled: !result, onClick: () => onClose(result) },
+      h('button', { onClick: cancel }, browse ? '关闭' : '取消'),
+      !browse && h('button', { className: 'fx-picker-confirm', disabled: !result, onClick: () => onClose(result) },
         onDownload ? '保存到当前文件夹' : folder ? '选择当前文件夹' : '选择文件'))), document.body)
 }
 
@@ -133,16 +136,28 @@ export function apply(ctx) {
   ctx.provide('filePicker', FilePicker)
   let close
   ctx.effect(() => () => close?.(null))
-  ctx.provide('pickExportDirectory', ({ caption, note }) => new Promise(resolve => {
-    close?.(null)
-    const root = createRoot(document.createElement('div'))
-    const finish = result => {
-      close = null
-      root.unmount()
-      resolve(result)
-    }
-    close = finish
-    root.render(h(FilePicker, { mode: 'directory', caption, note,
-      onDownload: () => finish({ download: true }), onClose: directory => finish(directory && { directory }) }))
-  }))
+  function openPicker(props, signal) {
+    return new Promise(resolve => {
+      close?.(null)
+      const root = createRoot(document.createElement('div'))
+      const cancel = () => finish(null)
+      const finish = result => {
+        if (close !== finish) return
+        signal?.removeEventListener('abort', cancel)
+        close = null
+        root.unmount()
+        resolve(result)
+      }
+      close = finish
+      signal?.addEventListener('abort', cancel, { once: true })
+      root.render(h(FilePicker, { ...props, onClose: finish,
+        onDownload: props.browse ? undefined : () => finish({ download: true }) }))
+    })
+  }
+  ctx.provide('pickExportDirectory', async ({ caption, note }) => {
+    const result = await openPicker({ mode: 'directory', caption, note })
+    return typeof result === 'string' ? { directory: result } : result
+  })
+  ctx.provide('browseDirectory', (initial, signal) =>
+    openPicker({ mode: 'file', initial, caption: '浏览主机目录', browse: true }, signal))
 }

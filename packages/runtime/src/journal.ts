@@ -1,9 +1,9 @@
 import { isValidBlobId, type BlobStore } from '@flowx/blobs'
 import type { Context } from '@flowx/kernel'
 import { FlowxError } from '@flowx/sdk'
-import { foldRun } from './fold.ts'
+import { foldRun, statusFromTail } from './fold.ts'
 import { canonicalJson } from './json.ts'
-import type { JournalEvent, NewJournalEvent, RunStore, RunSummary } from './types.ts'
+import type { JournalEvent, NewJournalEvent, RunStatus, RunStore, RunSummary } from './types.ts'
 
 const payloadKeys = ['input', 'output', 'payload', 'responseSchema', 'trigger', 'error', 'upstream']
 const triggerKeys = ['type', 'plugin', 'triggerId', 'parentRunId', 'hook']
@@ -71,6 +71,8 @@ function decode(event: JournalEvent, blobs?: BlobStore): JournalEvent {
 
 /** Storage projections and conditional writes share the same journal format. */
 export class RunJournal {
+  private readonly counts = { running: 0, waiting: 0, retry_wait: 0, interrupted: 0 }
+  private readonly active = new Map<string, keyof typeof this.counts>()
   private readonly ctx: Context
   private readonly store: RunStore
   private readonly threshold: number
@@ -79,6 +81,29 @@ export class RunJournal {
     this.ctx = ctx
     this.store = ctx.runStore
     this.threshold = threshold
+  }
+
+  // Reuse the recovery pass. Only unfinished runs occupy memory.
+  recover() {
+    const runs = this.summaries()
+    for (const { runId, status } of runs) this.track(runId, status)
+    return runs
+  }
+
+  activity() {
+    return { ...this.counts }
+  }
+
+  private track(runId: string, status: RunStatus) {
+    const previous = this.active.get(runId)
+    if (previous === status) return false
+    if (previous) this.counts[previous]--
+    if (status === 'running' || status === 'waiting' || status === 'retry_wait' || status === 'interrupted') {
+      this.active.set(runId, status)
+      this.counts[status]++
+      return true
+    }
+    return this.active.delete(runId)
   }
 
   read(runId: string) {
@@ -119,6 +144,7 @@ export class RunJournal {
       written = this.store.append(runId, [encoded])[0]
     }
     if (!written) return undefined
+    if (this.track(runId, statusFromTail(written.type))) this.ctx.emit('flowx/activity-changed')
     this.ctx.emit('flowx/run-event', { runId, event: { ...written, data: event.data } })
     return written.seq
   }

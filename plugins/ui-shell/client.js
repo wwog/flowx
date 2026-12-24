@@ -1,6 +1,8 @@
 import { el, h } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { installTabReorder } from './client.modules/nav.js'
+import { installFonts } from './client.modules/fonts.js'
+import { storageSettings, storageStyles } from './client.modules/storage.js'
 
 export const inject = ['slots']
 
@@ -54,8 +56,10 @@ const CSS = `
   --fx-shadow-deep: light-dark(#17191c22, #0009);
   --fx-scrim: light-dark(#24272b36, #020307a6);
   --fx-scroll: light-dark(#0002, #ffffff26);
-  --fx-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  --fx-sans: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+  --fx-mono: var(--fx-default-mono);
+  --fx-sans: var(--fx-default-sans);
+  --fx-default-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --fx-default-sans: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
 }
 * { box-sizing: border-box; }
@@ -67,6 +71,7 @@ body {
 }
 #flowx-root { height: 100vh; width: 100vw; }
 button, input, textarea, select { font: inherit; color: inherit; }
+:where(pre, code, kbd, samp) { font-family: var(--fx-mono); }
 button { cursor: pointer; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -155,7 +160,8 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
       transparent calc(var(--fx-wave-radius) + 14px));
   }
 }
-.fx-nav-brand { font-size: 18px; font-weight: 650; letter-spacing: -.5px; line-height: 24px; }
+.fx-nav-brand { display: flex; align-items: center; height: 24px; font-size: 18px; }
+.fx-nav-brand > svg { height: .9em; width: auto; pointer-events: none; }
 .fx-nav-list {
   display: flex; flex: none; overflow-x: auto; gap: ${TAB_GAP}px; padding-bottom: 8px; isolation: isolate;
   border-bottom: 1px solid var(--fx-border);
@@ -274,6 +280,11 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   border-radius:9px; padding:8px 10px; font-size:14px;
 }
 .fx-pref-row .fx-dropdown { width:150px }
+.fx-fonts { margin-top:10px }
+.fx-fonts .fx-dropdown { width:min(190px,100%) }
+.fx-settings .fx-fonts p { font-size:15px; color:var(--fx-label); overflow-wrap:anywhere }
+.fx-settings .fx-font-note { font-size:13px; margin-top:12px }
+${storageStyles}
 .fx-pref-actions { display:flex; gap:16px; align-items:center; justify-content:end; margin-top:20px; color:var(--fx-muted) }
 .fx-theme-options { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin:16px 0 }
 .fx-theme-options button { background:transparent; border:1px solid var(--fx-border); border-radius:14px; padding:10px; font-size:13px }
@@ -1054,6 +1065,20 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
 }
 `
 
+function wordmark() {
+  const mark = h('svg', {
+    viewBox: '0 0 114 32', role: 'img', 'aria-label': 'Flowx',
+    fill: 'none', stroke: 'currentColor', 'stroke-width': 5.4,
+    'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+  },
+    h('path', { d: 'M3 28L6 10Q7 4.5 13 4.5H21M5 16H17' }),
+    h('path', { d: 'M30 3.5L27 22Q26.2 27 29 28' }),
+    h('path', { d: 'M47 10.5C35.5 10.5 33 28.5 44.5 28.5S58.5 10.5 47 10.5Z' }),
+    h('path', { d: 'M63 11V23C63 31 69 30 71 23L75 11.5L76.5 23C77.5 32 83.5 29 86.5 20Q88 15 88 11' }),
+    h('path', { d: 'M97 11C102 12.5 101 26.5 107.5 28M111 11C106 13 99 26 93 28' }))
+  return h('div', { class: 'fx-nav-brand' }, mark)
+}
+
 function navIcon(path) {
   return h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': 'true' },
     h('path', {
@@ -1291,7 +1316,8 @@ export function apply(ctx) {
       write.catch(error => console.error('偏好保存失败', error))
     }
     const theme = themePicker(ctx, save)
-    brand.append(el('div', 'fx-nav-brand', 'Flowx'), theme.button)
+    const fontSettings = installFonts(ctx, save)
+    brand.append(wordmark(), theme.button)
     const desktop = ctx.get('desktop')
     if (desktop) {
       shell.classList.add('fx-desktop')
@@ -1427,7 +1453,7 @@ export function apply(ctx) {
         if (section === id) section = 'general'
         if (!destroyed && activeView === 'settings' && sections.size) renderMain()
       })
-      if (activeView === 'settings' && id !== 'general' && id !== 'appearance') renderMain()
+      if (activeView === 'settings' && owner !== ctx) renderMain()
     }
     function preferences(title, hint) {
       const node = el('div', 'fx-settings')
@@ -1453,7 +1479,7 @@ export function apply(ctx) {
       return { node, dispose }
     }
     function appearance() {
-      const { node, inner } = preferences('外观设置', '选择工作台的配色，或跟随系统自动切换。')
+      const { node, inner } = preferences('外观设置', '选择工作台的主题、界面字体和代码字体。')
       const choices = el('div', 'fx-theme-options')
       for (const [key, [name, path]] of Object.entries(themes)) {
         const button = el('button')
@@ -1472,10 +1498,16 @@ export function apply(ctx) {
       update()
       theme.button.addEventListener('themechange', update)
       inner.append(el('h2', '', '主题'), choices)
-      return { node, dispose: () => theme.button.removeEventListener('themechange', update) }
+      const disposeFonts = fontSettings(inner)
+      return { node, dispose() {
+        theme.button.removeEventListener('themechange', update)
+        disposeFonts()
+      } }
     }
     registerSettings('general', '通用设置', 'M4 7h5m4 0h7M4 17h10m4 0h2M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0', general)
     registerSettings('appearance', '外观设置', themes.light[1], appearance)
+    registerSettings('storage', '数据管理', 'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12c0 4 18 4 18 0V6M3 12c0 4 18 4 18 0',
+      () => storageSettings(preferences('数据管理', '查看 Flowx 在这台主机上的存储用量，管理工作流和插件。'), ctx, navigate, sections.has('agent')))
     function settingsMenu(target) {
       if (sections.has(target?.section)) section = target.section
       sidebar.append(el('div', 'fx-side-heading', '设置'))
@@ -1485,6 +1517,7 @@ export function apply(ctx) {
         button.append(navIcon(item.iconPath), item.label)
         if (section === item.id) button.setAttribute('aria-current', 'page')
         button.onclick = () => {
+          if (section === item.id) return closeSidebar()
           section = item.id
           renderMain()
         }
@@ -1588,6 +1621,8 @@ export function apply(ctx) {
       if (!pages.has(id)) throw new Error(`unknown shell page "${id}"`)
       pendingStartup = false
       if (activeView === id && !target) return
+      if (activeView === 'settings' && id === activeView && target?.section === section &&
+          Object.keys(target).length === 1 && !destination) return closeSidebar()
       destination = target
       if (id === 'settings') {
         settings.setAttribute('aria-current', 'page')

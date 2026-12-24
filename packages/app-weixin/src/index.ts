@@ -203,7 +203,7 @@ export function apply(ctx: Context, config: unknown) {
     id: 'weixin', name: '微信', category: '即时通讯',
     view: 'weixin',
     description: '扫码绑定微信 ClawBot，在「微信 · OpenClaw」会话与 Flowx Agent 对话。两端提问的最终回复都会发到微信。',
-    icon: { color: '#07b85b', path: 'M10 3C5 3 1 6 1 10c0 2.2 1.3 4.2 3.5 5.6L4 19l3.4-1.8 1.6.3a7 7 0 0 1-.6-2.7c0-4 3.7-7.1 8.3-7.1l1.6.1C17.1 5 13.9 3 10 3Zm-3 4a1 1 0 1 1 0 2 1 1 0 1 1 0-2Zm6 0a1 1 0 1 1 0 2 1 1 0 1 1 0-2ZM16.5 9C12.8 9 10 11.6 10 14.8s2.8 5.7 6.5 5.7l2-.2 2.7 1.4-.5-2.6c1.5-1 2.3-2.6 2.3-4.3C23 11.6 20.2 9 16.5 9ZM14 12a1 1 0 1 1 0 2 1 1 0 1 1 0-2Zm5 0a1 1 0 1 1 0 2 1 1 0 1 1 0-2Z' },
+    icon: new URL('./icon.png', import.meta.url),
     qr: {
       hint: '用本人微信扫码后，请先给 ClawBot 发文字或图片。Codex 只读访问所选目录，微信对话和记忆独立保存在 wechat_claw。审批请在 Flowx 处理。',
       projects: () => ctx.agents.channelProjects(),

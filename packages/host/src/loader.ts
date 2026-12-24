@@ -188,6 +188,7 @@ export function resolvePluginConfig(
       return { dataDir: host.dataDir, pluginDir: manifest.dir }
     case 'flowx-marketplace':
       return { dataDir: host.dataDir, configDir: host.configDir }
+    case 'flowx-api':
     case 'flowx-apps':
     case 'flowx-agent-codex':
     case 'flowx-app-jira':

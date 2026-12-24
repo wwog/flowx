@@ -529,7 +529,10 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
   const kernel = await start(['ui-shell', mainPlugin, 'ui-plugins'])
 
   const brand = document.querySelector('.fx-nav-brand')!
-  assert.equal(brand.textContent, 'Flowx')
+  const wordmark = brand.querySelector('svg[role="img"]')!
+  assert.equal(wordmark.getAttribute('aria-label'), 'Flowx')
+  assert.equal(wordmark.getAttribute('stroke'), 'currentColor')
+  assert.ok(wordmark.querySelector('path'))
   const nav = document.querySelector<HTMLElement>('.fx-nav-list')!
   assert.equal(brand.parentElement!.nextElementSibling, nav)
   assert.equal(nav.children.length, 2)
@@ -598,6 +601,10 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
   await waitFor(() => page.textContent?.includes('每日播报'), 'direct workflow reference')
   assert.equal(theme.value, 'dark')
   const detail = find('.fx-plugin-details')
+  page.scrollTop = 148
+  find('.fx-plugin-row[aria-current]').click()
+  assert.equal(page.scrollTop, 148)
+  assert.equal(find('.fx-plugin-details'), detail)
   cycleTheme('system')
   assert.equal(find('.fx-plugin-details'), detail)
   cycleTheme('light')
@@ -612,6 +619,7 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
   assert.equal(page.querySelector('[data-action="toggle-plugin"]'), null)
   assert.equal(page.querySelector('[data-plugin-folder]'), null)
   find('[data-action="show-install"]').click()
+  assert.equal(page.scrollTop, 0)
   const pathInput = page.querySelector('[data-plugin-path]') as HTMLInputElement
   pathInput.value = '/tmp/demo-installed'
   pathInput.dispatchEvent(new (window as any).Event('input', { bubbles: true }))
@@ -918,6 +926,10 @@ test('the marketplace switches Git sources, filters listings and opens installed
   assert.ok(!result())
   search.value = '查询'
   search.dispatchEvent(new window.Event('input'))
+  market().click()
+  button('.fx-market-tabs button').click()
+  assert.equal(input('搜索市场插件'), search)
+  assert.equal(search.value, '查询')
   result().click()
   await waitFor(() => button('dialog.fx-modal'), 'market approval')
   assert.match(button('dialog.fx-modal').textContent, /market.git.*demo.query.*demo-page/)

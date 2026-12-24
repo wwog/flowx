@@ -44,6 +44,8 @@ export async function assembleCli(dest: string) {
   }
   for (const file of [
     'client-kernel/src/kernel.js', 'client-modules/src/favicon.png', 'client-modules/vendor/react.js',
+    'app-jira/src/icon.svg', 'app-tapd/src/icon.svg', 'app-tmm/src/icon.png',
+    'app-weixin/src/icon.png', 'agent-codex/src/icon.png',
     ...festivalArtwork.map(file => 'festivals/src/' + file),
   ]) {
     copy('packages/' + file, 'node_modules/@flowx/' + file)

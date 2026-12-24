@@ -1,4 +1,4 @@
-import { el, groupBy, h, workflowImpact } from '@flowx/client-modules/ui'
+import { apiRequest, el, groupBy, h, workflowImpact } from '@flowx/client-modules/ui'
 import { remindToEnableWorkflows } from '@flowx/client-modules/modal'
 export const inject = ['slots', 'shell']
 
@@ -16,7 +16,7 @@ const CSS = `
 .fx-apps-group:first-child { margin-top: 22px; }
 .fx-apps-row { display: flex; align-items: center; gap: 14px; padding: 18px 0; }
 .fx-apps-row + .fx-apps-row { border-top: 1px solid var(--fx-border); }
-.fx-apps-icon { flex: none; width: 42px; height: 42px; color: white; padding: 9px; border-radius: 12px; }
+.fx-apps-icon { flex: none; width: 42px; height: 42px; object-fit: contain; }
 .fx-apps-info { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .fx-apps-info strong { font-size: 15px; font-weight: 600; }
 .fx-apps-info p { margin: 2px 0 0; font-size: 13px; }
@@ -28,7 +28,7 @@ const CSS = `
 .fx-apps-filter span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-apps-filter[data-filter="attention"] svg { color: var(--fx-amber); }
 .fx-apps-filter.fx-apps-account { padding-left: 24px; }
-.fx-apps-filter .fx-apps-icon { width: 18px; height: 18px; padding: 3px; border-radius: 5px; }
+.fx-apps-filter .fx-apps-icon { width: 26px; height: 20px; margin-inline: -4px; }
 .fx-apps dialog {
   width: min(430px, 92vw); padding: 24px; color: inherit; background: var(--fx-card);
   border: 1px solid var(--fx-border); border-radius: 18px; box-shadow: 0 12px 44px var(--fx-shadow-deep);
@@ -56,7 +56,7 @@ const CSS = `
   .fx-apps-row { gap: 10px; flex-wrap: wrap; padding: 15px 0; }
   .fx-apps-info { flex-basis: 130px; }
   .fx-apps-row button { margin-left: auto; }
-  .fx-apps-icon { width: 36px; height: 36px; padding: 8px; border-radius: 10px; }
+  .fx-apps-icon { width: 36px; height: 36px; }
 }
 `
 
@@ -68,11 +68,8 @@ function externalLink(href, label, style = '') {
   return h('a', { href, target: '_blank', rel: 'noopener noreferrer', class: style, text: label + ' ↗' })
 }
 
-function icon({ path, color }) {
-  return h('svg', {
-    viewBox: '0 0 24 24', 'aria-hidden': 'true',
-    class: color && 'fx-apps-icon', style: color && { backgroundColor: color },
-  }, h('path', { d: path, fill: color && 'currentColor' }))
+function icon(src) {
+  return h('img', { class: 'fx-apps-icon', src, alt: '' })
 }
 
 const results = new Map([
@@ -82,7 +79,7 @@ const results = new Map([
   ['invalid', '授权请求已失效，请重新连接。'],
 ])
 
-function page(ctx, { sidebar, closeSidebar, target }) {
+function page(ctx, { sidebar, closeSidebar, target }, cache) {
   let issue = target?.issue
   const root = el('section', 'fx-apps fx-settings')
   const inner = el('div', 'fx-settings-inner')
@@ -330,6 +327,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
   // Counts describe the whole catalog. Search narrows the current view.
   let filter = issue ? 'workspace:' + JSON.stringify([issue.app, issue.site]) : 'all'
   function select(key) {
+    if (filter === key) return closeSidebar()
     filter = key
     if (!busy) notice('')
     input.value = ''
@@ -484,23 +482,54 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     }
   }
 
-  async function load() {
+  function display(apps, background = false) {
+    const previous = catalog?.get(filter)
+    if (background && catalog && JSON.stringify(catalog.get('all').items) === JSON.stringify(apps)) return
+    catalog = buildCatalog(apps)
+    input.disabled = false
+    // A late list update must not restart an account view the user just opened.
+    if (background && view && JSON.stringify(previous.app) === JSON.stringify(catalog.get(filter)?.app)) {
+      renderFilters()
+    } else render()
+  }
+
+  async function load({ opening = false } = {}) {
     if (disposed) return
     clearTimeout(expiryTimer)
     loading?.abort()
     const request = loading = new AbortController()
     try {
-      const response = await fetch('/api/apps', { signal: request.signal })
-      if (!response.ok) throw new Error()
-      const apps = await response.json()
+      // Issue links need the current workspace before consuming the target.
+      if (!opening) {
+        // A binding may have changed. Don't reuse the old list on a quick return.
+        cache.prefetch.abort()
+        cache.apps = undefined
+      } else if (!issue && !catalog) {
+        if (cache.apps) display(cache.apps)
+        else cache.ready.then(() => {
+          if (!request.signal.aborted && !catalog && cache.apps) display(cache.apps)
+        })
+      }
+      const apps = await apiRequest('/apps', { signal: request.signal })
       if (request.signal.aborted) return
-      catalog = buildCatalog(apps)
-      input.disabled = false
-      render()
+      cache.prefetch.abort()
+      display(apps, opening)
+      cache.apps = apps
       const next = Math.min(...apps.filter(a => a.status === 'connected' && a.expiresAt).map(a => a.expiresAt))
       if (Number.isFinite(next)) expiryTimer = setTimeout(load, Math.min(2147483647, Math.max(1000, next - Date.now())))
-    } catch {
+    } catch (error) {
       if (request.signal.aborted) return
+      request.abort()
+      if (opening && catalog && error.status !== 401 && error.status !== 403) {
+        notice('刷新失败，当前显示上次读取的应用。', true)
+        message.append(button('重试', '', () => { notice(''); load({ opening: true }) }))
+        return
+      }
+      cache.prefetch.abort()
+      cache.apps = catalog = undefined
+      view?.dispose()
+      view = undefined
+      list.hidden = false
       sidebar.replaceChildren()
       input.disabled = true
       list.replaceChildren(el('p', '', '无法加载应用。'), button('重试', '', load))
@@ -513,7 +542,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       body: JSON.stringify(data), signal,
     })
     const result = await response.json()
-    return { ok: response.ok, result }
+    return { ok: response.ok, result, headers: response.headers }
   }
 
   async function waitForAuthorization(app, { ticket, url }) {
@@ -618,7 +647,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     }
   }
   window.addEventListener('pageshow', onReturn)
-  load()
+  load({ opening: true })
   return { node: root, dispose() {
     disposed = true
     loading?.abort()
@@ -631,8 +660,16 @@ function page(ctx, { sidebar, closeSidebar, target }) {
 }
 
 export function apply(ctx) {
+  const cache = { prefetch: new AbortController() }
+  ctx.effect(() => {
+    const { signal } = cache.prefetch
+    cache.ready = apiRequest('/apps?local=1', { signal }).then(apps => {
+      if (!signal.aborted && Array.isArray(apps)) cache.apps = apps
+    }, () => {})
+    return () => cache.prefetch.abort()
+  })
   ctx.shell.registerPage({
     id: 'apps', label: 'Apps', order: 5, sidebar: true,
     iconPath: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
-  }, props => page(ctx, props))
+  }, props => page(ctx, props, cache))
 }

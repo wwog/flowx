@@ -15,16 +15,23 @@ const css = `
 .fx-fest-switch[aria-checked=true]::after { transform:translateX(18px) }
 .fx-fest-heading button:disabled, .fx-fest-preview button:disabled, .fx-fest-banner button:disabled { opacity:.55; cursor:default }
 .fx-fest-banner {
+  /* The browser must not anchor the pane to a changing, vertically centered child. */
+  overflow-anchor:none;
   position:relative; overflow:hidden; border-radius:18px; margin:23px 0 0; isolation:isolate;
   background:linear-gradient(164deg, var(--fest-sky, var(--fx-panel-2)), var(--fx-card));
-  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px;
-  padding:16px; min-height:102px; box-shadow:inset 0 0 0 1px var(--fx-border);
+  display:grid; place-items:center; gap:5px; padding:16px;
+  --fest-size:clamp(68px,12cqw,98px);
+  grid-template-rows:minmax(var(--fest-size),auto) minmax(27px,auto) minmax(18px,auto);
+  box-shadow:inset 0 0 0 1px var(--fx-border);
 }
+.fx-fest-banner [hidden] { display:none }
+.fx-fest-banner .fx-fest-placeholder { grid-area:1 / 1 / -1 / -1 }
+.fx-fest-visual { display:flex; align-items:center; gap:12px; text-align:center }
 .fx-fest-banner strong { font-size:18px; font-weight:600 }
 .fx-fest-banner small, .fx-fest-choice small { color:var(--fx-muted); font-size:12px }
-.fx-fest-banner .fx-fest-mascot { width:clamp(68px,12cqw,98px) }
+.fx-fest-banner .fx-fest-mascot { width:var(--fest-size) }
 .fx-fest-banner button {
-  font-size:13px; color:var(--fx-blue); padding:6px 12px; background:var(--fx-tint); margin-top:6px;
+  flex:none; font-size:13px; color:var(--fx-blue); padding:6px 12px; background:var(--fx-tint);
 }
 .fx-fest-banner button:enabled:hover { background:var(--fx-hover) }
 .fx-fest-toolbar { margin:26px 0 12px; flex-wrap:wrap }
@@ -50,8 +57,6 @@ const css = `
 .fx-settings .fx-fest-error { color:var(--fx-red) }
 @media (prefers-reduced-motion:no-preference) {
   .fx-fest-switch::after { transition:transform .18s }
-  .fx-fest-choice .fx-fest-mascot { transition:transform .22s ease-out }
-  .fx-fest-choice:hover:enabled .fx-fest-mascot { transform:translateY(-3px) rotate(-4deg) }
 }
 @media (prefers-reduced-motion:reduce), (forced-colors:active) { .fx-fest-replay { display:none } }
 @container (max-width:480px) {
@@ -64,15 +69,24 @@ const css = `
 export function settings({ subscribe, save, replay, restore, canDecorate, restoreDecoration }) {
   const toggle = h('button', { class: 'fx-fest-switch', role: 'switch', 'aria-label': '开启节日氛围',
     onclick: () => save('enabled', toggle.getAttribute('aria-checked') !== 'true') })
-  const banner = h('div', { class: 'fx-fest-banner', role: 'status' })
-  const error = h('p', { class: 'fx-fest-error', role: 'alert' })
+  const mascot = () => h('span', { class: 'fx-fest-mascot', 'aria-hidden': 'true' })
+  const art = mascot()
+  const name = h('strong')
+  const date = h('small')
+  const placeholder = h('div', { class: 'fx-fest-placeholder' })
+  const error = h('div', { class: 'fx-fest-error', role: 'alert' })
+  const visual = h('div', { class: 'fx-fest-visual' }, art, error)
+  const banner = h('div', { class: 'fx-fest-banner', role: 'status' }, visual, name, date, placeholder)
   const inner = h('div', { class: 'fx-settings-inner' },
     h('header', { class: 'fx-fest-heading' }, h('h1', {}, '节日氛围'), toggle),
     h('p', {}, '节日前后各两天自动显示，重叠时优先显示较晚的节日。将鼠标移到 Flowx 角标上可关闭本次氛围。',
       canDecorate && '单独关闭窗饰会保留主题和动效。'),
-    error, banner)
+    banner)
   const node = h('div', { class: 'fx-settings' }, h('style', {}, css), inner)
-  const mascot = () => h('span', { class: 'fx-fest-mascot', 'aria-hidden': 'true' })
+  // A transient native disabled state would blur the focused control and flash every card.
+  inner.addEventListener('click', event => {
+    if (event.target.closest('[aria-disabled=true]')) event.stopPropagation()
+  }, true)
   let preview
   const reopen = h('button', { class: 'fx-fest-restore', onclick: restore }, '恢复本次氛围')
   const showDecoration = h('button', { class: 'fx-fest-restore-decoration', onclick: restoreDecoration }, '恢复本次窗饰')
@@ -87,25 +101,31 @@ export function settings({ subscribe, save, replay, restore, canDecorate, restor
       grid,
       h('p', {}, '预览会同步到其他开发窗口。选择「跟随日期」恢复自动切换。'))
   }
+  function updateText(element, text) {
+    if (element.textContent !== text) element.textContent = text
+  }
   const dispose = subscribe(({ calendar, enabled, selected, current, dismissed, hiddenDecoration, busy, message }) => {
-    toggle.disabled = !calendar || busy
+    toggle.disabled = !calendar
+    toggle.setAttribute('aria-disabled', String(busy || toggle.disabled))
     toggle.setAttribute('aria-checked', String(enabled))
-    error.textContent = message
+    updateText(error, message)
     error.hidden = !message
-    if (dismissed) {
-      reopen.disabled = busy
-      banner.replaceChildren(h('strong', {}, '已关闭本次' + festivals[dismissed].name + '氛围'),
-        h('small', {}, '其他节日仍会自动显示'), reopen)
-    } else if (current) {
-      banner.replaceChildren(mascot(), h('strong', {}, current.name),
-        h('small', {}, current.date + (selected === 'auto' ? ' · 自动显示' : ' · 预览中')))
-      if (hiddenDecoration) {
-        showDecoration.disabled = busy
-        banner.append(showDecoration)
-      }
-    } else {
-      banner.textContent = !calendar ? '正在读取节日日历…' : enabled ? '已开启，等待下一个节日' : '节日氛围已关闭'
+    // Keep the same three tracks through saves, storage echoes and changes of date.
+    const action = dismissed ? reopen : current && hiddenDecoration ? showDecoration : null
+    for (const button of [reopen, showDecoration]) {
+      if (button !== action) button.remove()
+      else if (!button.parentNode) visual.append(button)
+      button.setAttribute('aria-disabled', String(busy))
     }
+    art.hidden = !current || !!message
+    name.hidden = date.hidden = !current && !dismissed
+    updateText(name, dismissed ? '已关闭本次' + festivals[dismissed].name + '氛围' : current?.name ?? '')
+    updateText(date, dismissed ? '其他节日仍会自动显示' : current
+      ? current.date + (selected === 'auto' ? ' · 自动显示' : ' · 预览中') : '')
+    placeholder.hidden = !!(current || dismissed || message)
+    visual.hidden = !placeholder.hidden
+    updateText(placeholder, placeholder.hidden ? '' : !calendar ? '正在读取节日日历…'
+      : enabled ? '已开启，等待下一个节日' : '节日氛围已关闭')
     if (!calendar?.development) {
       preview?.remove()
       preview = undefined
@@ -117,7 +137,8 @@ export function settings({ subscribe, save, replay, restore, canDecorate, restor
     }
     for (const button of preview.querySelectorAll('.fx-fest-toolbar button, .fx-fest-choice')) {
       if (button.value) button.setAttribute('aria-pressed', String(button.value === selected))
-      button.disabled = !enabled || busy || (!button.value && !current)
+      button.disabled = !enabled || (!button.value && !current)
+      button.setAttribute('aria-disabled', String(busy || button.disabled))
     }
   })
   return { node, dispose }

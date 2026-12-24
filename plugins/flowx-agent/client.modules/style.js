@@ -17,9 +17,14 @@ export const css = `
 :is(.fx-agent,.ag-side) button:disabled { cursor:default; opacity:.35 }
 :is(.fx-agent,.ag-side) svg { flex:none }
 .ag-side { color:var(--ag-label) }
-.ag-tools,.ag-section,.ag-row,.ag-head,.ag-line,.ag-context,.ag-bottom,.ag-working,.ag-images { display:flex; align-items:center }
-.ag-tools { padding-top:4px }
-.ag-tools button:first-child { margin-right:auto; font-weight:500; gap:8px }
+.ag-search {
+  appearance:none; flex:none; min-width:0; height:31px; margin:4px 0 2px; padding:0 8px; border:0; border-radius:8px;
+  outline:none; background:transparent; color:var(--ag-ink); font-size:13px;
+}
+.ag-search::placeholder { color:var(--ag-muted) }
+.ag-search:focus { background:var(--fx-hover) }
+.ag-side button.ag-new { justify-content:start; padding:0 8px; height:31px; font-weight:500; gap:7px }
+.ag-section,.ag-row,.ag-head,.ag-line,.ag-context,.ag-bottom,.ag-working,.ag-images { display:flex; align-items:center }
 .ag-section { padding:8px; height:37px; justify-content:space-between; color:var(--ag-muted) }
 .ag-section button { margin-right:-7px }
 .ag-tree { overflow-y:auto; padding-bottom:18px; min-height:0; flex:1 }
@@ -229,7 +234,7 @@ export const css = `
 .ag-error { width:var(--ag-width); color:var(--fx-red); margin:8px auto; font-size:13px; overflow-wrap:anywhere; max-height:20vh; overflow:auto }
 .ag-dialog .ag-error { width:100% }
 .ag-error button { text-decoration:underline }
-:is(.ag-dialog,.ag-request,.ag-side) :is(input,.fx-dropdown) { width:100%; border-radius:9px; padding:8px 10px; margin:7px 0; border:1px solid var(--fx-border-strong); background:var(--fx-input); color:var(--ag-ink); font-size:13px }
+:is(.ag-dialog,.ag-request) :is(input,.fx-dropdown) { width:100%; border-radius:9px; padding:8px 10px; margin:7px 0; border:1px solid var(--fx-border-strong); background:var(--fx-input); color:var(--ag-ink); font-size:13px }
 @media(max-width:850px){
   .ag-empty h1 { font-size:23px }
 }
