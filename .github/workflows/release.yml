@@ -41,7 +41,12 @@ jobs:
         run: FLOWX_CLI_ARCHIVE="$CLI_ARCHIVE" pnpm test
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
-      - name: Build signed update, app and notarized distribution when configured
+      - name: Compile the desktop application before loading signing secrets
+        run: |
+          set -euo pipefail
+          node scripts/release.ts config "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.json"
+          pnpm tauri build --no-bundle --config "$RUNNER_TEMP/release.json"
+      - name: Sign and bundle desktop downloads and updates
         id: desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -55,8 +60,13 @@ jobs:
         run: |
           set -euo pipefail
           : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater private key}"
-          if [[ -n "$APPLE_CERTIFICATE$APPLE_SIGNING_IDENTITY$APPLE_ID$APPLE_PASSWORD$APPLE_TEAM_ID" ]]; then
-            : "${APPLE_CERTIFICATE:?}" "${APPLE_SIGNING_IDENTITY:?}" "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
+          if [[ -n "$APPLE_CERTIFICATE$APPLE_CERTIFICATE_PASSWORD$APPLE_SIGNING_IDENTITY$APPLE_ID$APPLE_PASSWORD$APPLE_TEAM_ID" ]]; then
+            : "${APPLE_CERTIFICATE:?}" "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_SIGNING_IDENTITY:?}" "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
+            # Apple tools may include account or certificate details in diagnostics.
+            if ! bash scripts/sign-macos-cli.sh >/dev/null 2>&1; then
+              echo "::error::Could not sign the embedded Node runtime or native module."
+              exit 1
+            fi
             bundles=app,dmg
           else
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
@@ -65,7 +75,15 @@ jobs:
             echo "adhoc=true" >> "$GITHUB_OUTPUT"
           fi
           node scripts/release.ts config "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.json"
-          pnpm tauri build --bundles "$bundles" --config "$RUNNER_TEMP/release.json"
+          if ! pnpm tauri bundle --bundles "$bundles" --config "$RUNNER_TEMP/release.json" >/dev/null 2>&1; then
+            echo "::error::Desktop packaging, signing or notarization failed."
+            exit 1
+          fi
+          if [[ "$bundles" == app,dmg ]]; then
+            app=src-tauri/target/release/bundle/macos/Flowx.app
+            xcrun stapler validate "$app"
+            spctl --assess --type execute "$app"
+          fi
       - name: Package and verify DMG with first-launch instructions
         if: steps.desktop.outputs.adhoc == 'true'
         run: |
@@ -96,6 +114,8 @@ jobs:
           shasum -a 256 *.dmg *.tar.gz *.sig latest.json > SHA256SUMS
           shasum -a 256 -c SHA256SUMS
       - name: Check first launch and Jira binding in both desktop downloads
+        env:
+          FLOWX_VERIFY_DEVELOPER_ID: ${{ steps.desktop.outputs.adhoc != 'true' }}
         run: |
           set -euo pipefail
           work="$(mktemp -d "$RUNNER_TEMP/flowx-packages.XXXXXX")"

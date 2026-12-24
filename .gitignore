@@ -18,3 +18,7 @@ node_modules/
 /dist/release/
 *.key
 *.key.pub
+*.p12
+*.pfx
+*.p8
+*.keychain-db

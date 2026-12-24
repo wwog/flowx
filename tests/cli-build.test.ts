@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:https'
@@ -15,6 +15,28 @@ import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 
 const archive = process.env.FLOWX_CLI_ARCHIVE
 const desktop = process.env.FLOWX_DESKTOP_APP
+
+test('notarized desktop and embedded executables share a Developer ID and load the native SDK', {
+  skip: process.env.FLOWX_VERIFY_DEVELOPER_ID !== 'true',
+}, () => {
+  assert.ok(desktop)
+  const cli = join(desktop, 'Contents/Resources/cli')
+  const node = join(cli, 'bin/node')
+  const addon = join(cli, nativeDir, nativeFile)
+  let team: string | undefined
+  for (const file of [desktop, node, addon]) {
+    execFileSync('codesign', ['--verify', '--strict', file], { stdio: 'pipe' })
+    const result = spawnSync('codesign', ['-dvvv', file], { encoding: 'utf8' })
+    assert.equal(result.status, 0)
+    const id = /^TeamIdentifier=([A-Z0-9]{10})$/m.exec(result.stderr)?.[1]
+    assert.ok(id && (team === undefined || id === team), 'Unexpected signing team for ' + file)
+    team = id
+    assert.ok(/^Authority=Developer ID Application:/m.test(result.stderr), file)
+    assert.ok(/^Timestamp=/m.test(result.stderr) && result.stderr.includes('(runtime)'), file)
+  }
+  execFileSync('xcrun', ['stapler', 'validate', desktop], { stdio: 'pipe' })
+  execFileSync(node, ['-e', "if (typeof require(process.argv[1]).JsImSdk.create !== 'function') process.exit(1)", addon])
+})
 
 // Exercise the unmodified release host over HTTPS without a real account or an external request.
 async function jiraFixture(t: TestContext, dir: string) {
