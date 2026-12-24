@@ -2,8 +2,50 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { hostFor, startExampleHost } from './host-helpers.ts'
+import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
 import { makeTempDir, writeConfirmation, writeLoopWorkflow } from './helpers.ts'
+
+test('import checks this host without running steps, rewriting foreign references or rejecting templates', async t => {
+  const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent'] })
+  const { projects } = await (await h.url('/api/agent')).json()
+  const nodes = [
+    { id: 'greet', type: 'agent.call', config: { project: 'other-machine', text: '{{input.weather}}' } },
+    { id: 'lookup', type: 'agent.sessions', config: { project: 'other-machine', taskKey: 'morning' } },
+    { id: 'valid', type: 'agent.call', config: { project: projects[0].id, text: 'hello' } },
+    { id: 'free', type: 'agent.call', config: { text: 'hello' } },
+    { id: 'dynamic', type: 'agent.call', config: { project: '{{input.project}}', provider: '{{input.provider}}',
+      text: 'hello', issue: '{{input.issue}}', worktree: '{{input.worktree}}' } },
+    { id: 'resume', type: 'agent.call', config: { strategy: 'resume', chat: 'remote-chat', text: 'hello' } },
+    { id: 'provider', type: 'agent.call', config: { provider: 'absent', text: 'hello' } },
+    { id: 'repo', type: 'agent.call', config: { text: 'hello', worktree: true } },
+    { id: 'issue', type: 'agent.call', config: { text: 'hello', project: projects[0].id,
+      issue: { app: 'jira', project: 'APP', id: 'APP-1' } } },
+    { id: 'child', type: 'workflow.call', config: { definitionId: 'foreign-workflow' } },
+    { id: 'unknown', type: 'missing.plugin' },
+    { id: 'bad', type: 'delay', config: { durationMs: -1 } },
+    { id: 'wait', type: 'delay', config: { durationMs: '{{input.delay}}' } },
+  ]
+  const edges = nodes.slice(1).map((node, i) => ({ id: 'e' + i, from: nodes[i].id, to: node.id }))
+  const graph = { nodes, edges }
+  const result = await h.url('/api/workflows/import', { method: 'POST', body: { id: 'shared', graph } })
+  assert.equal(result.status, 200)
+  const { workflow } = await result.json()
+  assert.deepEqual(workflow.graph, graph)
+  const path = '/api/workflows/' + workflow.id
+  assert.deepEqual(workflow.check.issues.map((issue: any) => issue.nodeId),
+    ['greet', 'lookup', 'resume', 'provider', 'repo', 'issue', 'child', 'unknown', 'bad'])
+  assert.match(workflow.check.issues[0].message, /找不到项目/)
+  assert.match(workflow.check.issues[2].message, /会话/)
+  assert.match(workflow.check.issues[5].message, /事项与本地项目绑定不匹配/)
+  assert.match(workflow.check.issues[6].message, /子工作流/)
+  assert.deepEqual((await (await h.url(path)).json()).workflow.check, workflow.check)
+  assert.deepEqual((await (await h.url('/api/workflows')).json()).workflows[0].check, workflow.check)
+  assert.equal((await (await h.url(path + '/export')).json()).check, undefined)
+  assert.deepEqual(await h.host.ctx.workflows.list(), [])
+  assert.deepEqual((await (await h.url('/api/agent')).json()).chats, [])
+  const saved = await h.url(path + '/graph', { method: 'PUT', body: { nodes: [nodes[3]], edges: [] } })
+  assert.deepEqual((await saved.json()).workflow.check.issues, [])
+})
 
 test('workflow files round-trip the current title and graph without reusing identity or enabling timers', async (t) => {
   const workflowDir = makeTempDir('workflow-transfer-')

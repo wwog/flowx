@@ -5,12 +5,14 @@ import { renderWorkflowTree } from '../views/workflow-tree.js'
 import { closeHistory } from './history.js'
 import { refreshRuns, trackManualRun } from './runs.js'
 import { updateRunControls } from '../views/topbar.js'
-import { triggerMetaFor, uniqueNodeId } from '../model/graph.js'
+import { nodeDisplayTitle, triggerMetaFor, uniqueNodeId } from '../model/graph.js'
 import { defaultConfigFromSchema } from '../model/values.js'
 import { applyWorkflow, viewWorkflow } from '../model/workflow.js'
 import { showToast } from '../ui/toast.js'
 import { renderEditor } from '../views/editor.js'
 import { renderPaletteListOnly } from '../views/palette.js'
+import { nodeWarnings, refreshCatalogCards } from '../views/node-card.js'
+import { truncate } from '../shared/format.js'
 
 // A catalog change must not replace the graph, selection or an in-progress form.
 export async function refreshNodes(app) {
@@ -18,9 +20,21 @@ export async function refreshNodes(app) {
   const catalog = await apiRequest('/nodes')
   if (!app.rootEl || app.nodeRequest !== request) return
   app.state.nodeMeta = catalog.nodes || []
+  app.state.disabledNodes = new Map((catalog.disabledNodes || []).map(node => [node.name, node.plugin]))
   app.state.retrySchema = catalog.retrySchema || null
   app.state.triggerMeta = catalog.triggers || []
   renderPaletteListOnly(app)
+  refreshCatalogCards(app)
+  if (app.state.workflow) await refreshCheck(app, app.state.workflow)
+}
+
+async function refreshCheck(app, workflow) {
+  const request = workflow.checkRequest = Symbol()
+  const { workflow: saved } = await apiRequest('/workflows/' + encodeURIComponent(workflow.id))
+  if (!app.rootEl || workflow.checkRequest !== request || workflow.revision !== saved.revision) return
+  if (JSON.stringify(saved.check) === JSON.stringify(workflow.check)) return
+  workflow.check = saved.check
+  if (app.state.workflow === workflow) refreshCatalogCards(app, { checksOnly: true })
 }
 
 export async function loadAll(app) {
@@ -69,6 +83,7 @@ export async function selectWorkflow(app, id) {
   state.error = null
   applyWorkflow(state, workflow)
   renderEditor(app)
+  void refreshCheck(app, workflow).catch(() => { app.retryNodes = true })
   await refreshRuns(app, { silent: true })
 }
 
@@ -130,7 +145,7 @@ export async function runWorkflow(app, target) {
     if (app.rootEl && !state.history.open) trackManualRun(app, result.runId)
   } catch (error) {
     const message = error.code === 'INVALID_GRAPH'
-      ? '画布已保存，请补齐步骤和连线后再运行'
+      ? `画布已保存，请补齐步骤和连线后再运行（${truncate(error.message, 160)}）`
       : `运行失败：${error instanceof Error ? error.message : String(error)}`
     showToast(app, message, 'error')
   } finally {
@@ -279,7 +294,15 @@ export async function importWorkflow(app, file) {
     if (!app.rootEl) return
     void flushAutosave(app)
     openNewWorkflow(app, workflow)
-    showToast(app, workflow.triggersEnabled ? '已导入工作流' : '已导入工作流，自动触发已关闭', 'success')
+    const problems = state.draft.nodes.flatMap(node => {
+      const [warning] = nodeWarnings(state, node)
+      return warning ? [`「${nodeDisplayTitle(state, node)}」${warning.message}`] : []
+    })
+    const incompleteReason = workflow.check?.incompleteReason
+    const trigger = workflow.triggersEnabled ? '' : '，自动触发已关闭'
+    const result = problems.length ? `${problems.length} 个节点需处理。${truncate(problems[0], 160)}`
+      : incompleteReason ? `画布未完成，请检查步骤和连线（${truncate(incompleteReason, 120)}）` : '本机配置检查通过'
+    showToast(app, `已导入工作流${trigger}。${result}`, problems.length || incompleteReason ? 'error' : 'success')
   } catch (error) {
     let reason = error.message
     if (error instanceof SyntaxError) reason = '文件不是有效的 JSON'

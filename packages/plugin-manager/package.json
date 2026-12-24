@@ -9,6 +9,7 @@
   "dependencies": {
     "@flowx/host": "workspace:*",
     "@flowx/kernel": "workspace:*",
+    "@flowx/runtime": "workspace:*",
     "@flowx/server": "workspace:*"
   }
 }

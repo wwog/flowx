@@ -69,6 +69,7 @@ export function mockEventSource(t: TestContext) {
     emit(type: string, data: unknown) {
       this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) }))
     }
+    close() {}
   }
   const sources: Source[] = []
   Object.defineProperty(globalThis, 'EventSource', { configurable: true, value: Source })

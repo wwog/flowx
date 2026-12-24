@@ -18,7 +18,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/definitions` | 当前定义列表（id、revision、title…） |
-| GET | `/api/workflows` | 画布列表，每项包含 `id/title/description/revision/triggers/triggersEnabled/hasExternalTrigger/graph` |
+| GET | `/api/workflows` | 画布列表，每项包含 `id/title/description/revision/triggers/triggersEnabled/hasExternalTrigger/graph/check` |
 | GET | `/api/workflows/:id` | 单个 workflow（含 graph/triggers） |
 | GET | `/api/workflows/:id/export` | 下载当前画布 JSON，字段为 `id`、可选的 `title` 和 `description`、`graph: { nodes, edges }` |
 | POST | `/api/workflows/import` | 请求体直接传导出的 JSON 对象，成功返回 `{ ok, workflow }`，包含新 ID |
@@ -27,8 +27,10 @@
 | PUT | `/api/workflows/:id/title` | 用 `{ title: string }` 更新工作流显示名称，返回 `{ ok, title }` |
 | PUT | `/api/workflows/:id/triggers` | 用 `{ enabled: boolean }` 切换当前工作流的自动触发，返回 `{ ok, enabled }` |
 | PUT | `/api/workflows/:id/graph` | 接收 `{ title?, description?, nodes, edges, confirmStop? }`。需要确认停止时返回 409（`TRIGGERS_ENABLED` 或 `RUN_ACTIVE`），用户同意后带 `confirmStop: true` 重提。校验后写入画布文件并返回 `{ ok, workflow }`。允许连线未完成。重复 ID、无效端口或非法连线返回 400 `INVALID_GRAPH`。保存或删除时发现源文件内容已变更，返回 409 `INVALID_STATE`。画布保存、删除和触发开关可带 `If-Match: "当前 revision"`，版本不匹配返回 412 `REVISION_CHANGED`。`If-Match: *` 仅要求工作流存在。带条件且目标不存在返回 412 `DEFINITION_NOT_FOUND` |
-| GET | `/api/nodes` | 节点面板元数据：已注册节点的 `name/title/description/effect/builtin/plugin/help/inputSchema/outputSchema`、重试配置 `retrySchema`，以及 `trigger.schedule`/`trigger.manual` 的配置 schema（同样带 `builtin/plugin`） |
+| GET | `/api/nodes` | 可用节点的 `name/title/description/effect/builtin/plugin/help/inputSchema/outputSchema`、重试配置 `retrySchema` 和两类触发器的配置 schema。另有 `disabledNodes: [{ name, plugin }]` 标识已停用且当前无可用提供者的类型 |
 | GET | `/api/triggers` | 触发器描述列表（没有 triggers 服务时为空数组） |
+
+导入、克隆、读取和保存返回的工作流含 `check.issues`。每项包含 `nodeId`、`kind`、`message` 和可选的 `field`。其中 `plugin` 表示插件不可用，`input` 表示固定输入不符合要求，`local` 表示节点的本机检查发现问题。未完成画布另有 `check.incompleteReason`。本机问题不阻止导入和保存，非法连线等结构错误仍返回 400。导出文件和运行快照不包含 `check`。
 
 ## 运行与等待
 
@@ -73,12 +75,15 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/plugins` | `{ plugins, installedDir }`，含来源（system / external / installed）、版本、描述、目录、入口、修改时间、启用和加载状态。已加载的主机插件另有 `host`，含状态、提供与依赖的服务名、直接依赖方 |
-| POST | `/api/plugins/enabled` | body `{ name, enabled: boolean }`，返回插件状态、`restartRequired` 和 `hotReloaded` |
+| POST | `/api/plugins/preview/stop` | body `{ name, remove: boolean }`，停用传 `false`，删除或移除传 `true`。只读返回 `{ nodes, workflows, runCount, fingerprint }`。各工作流带 `id/title/revision/disableTriggers` |
+| POST | `/api/plugins/enabled` | body `{ name, enabled: boolean, confirmation? }`，返回插件状态、`restartRequired` 和 `hotReloaded` |
 | POST | `/api/plugins/reload` | body `{ name }`，从已启用的外部目录或安装副本重新加载主机插件。忙时返回 409，预检失败返回 400 |
-| POST | `/api/plugins/remove` | body `{ name }`，删除安装副本或移除外部引用，返回 `restartRequired` |
+| POST | `/api/plugins/remove` | body `{ name, confirmation? }`，删除安装副本或移除外部引用，返回 `restartRequired` |
 | POST | `/api/plugins/preview/local`、`/api/plugins/preview/git` | 与对应安装接口使用相同来源参数。返回 `{ plugin, currentVersion?, registrations, fingerprint }`，不执行或发布插件。页面批准后将 `fingerprint` 加入安装请求，内容或本地状态变化返回 409 |
 | POST | `/api/plugins/install/local` | body `{ path }`（host 本机文件夹）或 `{ files: [{ path, contentBase64 }] }`（浏览器选择的文件夹）。复制到 `<dataDir>/plugins/<name>`。返回 `restartRequired` / `hotReloaded` |
 | POST | `/api/plugins/install/git` | body `{ url, ref? }`。`git clone --depth 1` 后校验并复制到 `<dataDir>/plugins/<name>`。返回 `restartRequired` / `hotReloaded` |
+
+若停用或移除需要关闭自动触发或取消任务，先展示预览，再把用户确认的 `fingerprint` 作为 `confirmation` 提交。缺少确认或预览已变化时返回 409 `PLUGIN_STOP_REQUIRED`，须重新预览。取消后等待节点退出，清理超过 5 秒返回 409 `PLUGIN_BUSY`。已取消的运行保持终态。缺少节点时，开启工作流自动触发会返回 400 `NODE_NOT_FOUND`。
 
 ## 插件市场
 

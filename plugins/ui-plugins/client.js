@@ -299,19 +299,53 @@ async function onChange(event) {
   }
 }
 
+function stopNotice(plan) {
+  if (!plan?.nodes.length) return ''
+  if (!plan.workflows.length) return '当前没有工作流使用此插件的节点。'
+  const names = plan.workflows.map(workflow => `「${workflow.title}」`).join('、')
+  const automatic = plan.workflows.filter(workflow => workflow.disableTriggers).length
+  const effects = [
+    automatic && `关闭 ${automatic} 个工作流的自动触发`,
+    plan.runCount && `取消 ${plan.runCount} 个未结束的任务`,
+  ].filter(Boolean)
+  return [
+    `关联工作流（${plan.workflows.length}）${names}`,
+    effects.length ? `确认后将停止关联工作流，${effects.join('，')}。` : '当前没有需要停止的任务或自动触发。',
+    '画布和执行历史会保留。' + (automatic ? '恢复插件后，需手动重新开启自动触发。' : ''),
+  ].join('\n')
+}
+
 async function managePlugin(plugin, operation) {
-  if (!plugin || state.busy || state.loading) return
+  if (!plugin || state.busy || state.loading || view.previewing) return
   const { name, enabled } = plugin
   const installed = plugin.source === 'installed'
   const remove = operation === 'remove-plugin'
   const reload = operation === 'reload-plugin'
   const action = reload ? '重新加载' : remove ? (installed ? '删除' : '移除') : (enabled ? '停用' : '启用')
-  if (remove) {
+  let plan
+  if (!reload && plugin.hasHostEntry && plugin.active && enabled) {
+    const current = view
+    const { signal } = view.request
+    current.previewing = true
+    try {
+      plan = await apiRequest('/plugins/preview/stop', { method: 'POST', body: { name, remove }, signal })
+      if (signal.aborted) return
+    } catch (error) {
+      if (!signal.aborted) {
+        state.notice = { kind: 'error', message: `无法确认工作流影响范围：${error.message}` }
+        render()
+      }
+      return
+    } finally {
+      current.previewing = false
+    }
+  }
+  if (remove || plan?.nodes.length) {
     const detail = installed ? `将永久删除安装目录及其内容：${plugin.dir}` : '仅从 flowx 移除，保留外部目录中的文件。'
-    const restart = plugin.active && plugin.hasHostEntry && !plugin.hotReloadable ? '\n正在运行的 host 插件将在重启后停止。' : ''
+    const restart = plugin.active && plugin.hasHostEntry && !plugin.hotReloadable && '主机插件将在重启后卸载。'
     if (!await confirmModal(view.root, {
       title: action + '插件', action: '确认' + action, danger: true,
-      message: `确定要${action}插件「${name}」吗？\n${detail}${restart}`,
+      message: [`确定要${action}插件「${name}」吗？`, remove && detail, restart, stopNotice(plan)].filter(Boolean).join('\n'),
     })) return
     if (state.busy || state.loading || !state.plugins.includes(plugin)) return
   }
@@ -320,7 +354,7 @@ async function managePlugin(plugin, operation) {
   render()
   try {
     const result = await apiRequest(reload ? '/plugins/reload' : remove ? '/plugins/remove' : '/plugins/enabled', {
-      method: 'POST', body: remove || reload ? { name } : { name, enabled: !enabled },
+      method: 'POST', body: { name, enabled: remove || reload ? undefined : !enabled, confirmation: plan?.fingerprint },
     })
     state.notice = {
       kind: result.restartRequired ? 'info' : 'success',

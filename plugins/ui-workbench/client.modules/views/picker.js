@@ -97,13 +97,15 @@ async function agentOptions(key, values) {
     return { items: (model?.efforts || []).map(value => ({ value, label: value })) }
   }
   const { projects, providers, chats } = await apiRequest('/agent')
-  if (key === 'project') return { items: projects.map(p => ({ value: p.id, label: p.name, description: p.cwd })) }
+  if (key === 'project') return { items: [
+    { value: '', label: '不绑定项目' },
+    ...projects.map(p => ({ value: p.id, label: p.name, description: p.cwd })),
+  ] }
   if (key === 'provider') return { items: providers.map(p => ({ value: p.id, label: p.name })) }
   if (key === 'mode') {
     const modes = providers.find(p => p.id === provider)?.modes || []
     return { items: modes.filter(m => !m.confirmation).map(m => ({ value: m.id, label: m.name, description: m.hint })) }
   }
-  if (!values.project) throw new Error('请先选择本地项目')
   return { items: chats.filter(c => c.project === values.project && c.provider === provider && c.resumable && !c.running)
     .map(c => ({ value: c.id, label: c.title, description: c.id })) }
 }
@@ -130,7 +132,7 @@ export function choiceField(node, key, property, input, field, state) {
         })
       }, item => {
         input.value = item.value
-        display(item)
+        display(item.value === '' ? null : item)
         changed(input)
       }, remoteSearch, selectOnly)
     } })
@@ -152,6 +154,7 @@ export function choiceField(node, key, property, input, field, state) {
     input.dataset.selectedValue = item?.value || ''
     if (!selectOnly) open.textContent = item ? '更换' : '选择'
   }
+  if (property.agentOptions && key === 'project') input.dataset.configKind = 'optional-string'
   if (selectOnly) {
     input.type = 'hidden'
     input.dataset.configKind = 'enum'

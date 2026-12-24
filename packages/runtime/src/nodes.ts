@@ -1,5 +1,5 @@
 import type { Context, Disposer } from '@flowx/kernel'
-import { z, type NodeDefinition, type NodeEffect } from '@flowx/sdk'
+import { FlowxError, z, type NodeDefinition, type NodeEffect } from '@flowx/sdk'
 
 export type AnyNodeDefinition = NodeDefinition<any, any>
 
@@ -13,6 +13,9 @@ export interface NodesService {
   list(): AnyNodeDefinition[]
   /** Registered definitions together with their source plugin and built-in flag. */
   entries(): RegisteredNode[]
+  pluginTypes(plugin: string): Set<string>
+  setPluginState(plugin: string, state: 'enabled' | 'disabled' | 'removed', names?: string[]): void
+  disabledNodes(): { name: string; plugin: string }[]
 }
 
 export interface RegisteredNode {
@@ -25,6 +28,8 @@ export class NodesRegistry implements NodesService {
   readonly z = z
   private readonly ctx: Context
   private readonly registry = new Map<string, RegisteredNode>()
+  // Ordinary host plugins can remain loaded until restart. Hide their registrations immediately.
+  private readonly unavailable = new Map<string, string[]>()
 
   constructor(ctx: Context) {
     this.ctx = ctx
@@ -65,16 +70,44 @@ export class NodesRegistry implements NodesService {
   }
 
   get(name: string): AnyNodeDefinition | undefined {
-    return this.registry.get(name)?.definition
+    const entry = this.registry.get(name)
+    if (entry && !this.unavailable.has(entry.plugin)) return entry.definition
   }
 
   list(): AnyNodeDefinition[] {
-    return Array.from(this.registry.values(), entry => entry.definition)
+    return this.entries().map(entry => entry.definition)
   }
 
   entries(): RegisteredNode[] {
-    return Array.from(this.registry.values(), entry => ({ ...entry }))
+    return Array.from(this.registry.values()).filter(entry => !this.unavailable.has(entry.plugin))
+      .map(entry => ({ ...entry }))
   }
+
+  pluginTypes(plugin: string) {
+    const types = new Set<string>()
+    if (!this.unavailable.has(plugin)) {
+      for (const [type, entry] of this.registry) if (entry.plugin === plugin) types.add(type)
+    }
+    return types
+  }
+
+  setPluginState(plugin: string, state: 'enabled' | 'disabled' | 'removed', names: string[] = []): void {
+    this.unavailable.delete(plugin)
+    if (state === 'disabled') this.unavailable.set(plugin, names)
+    if (state === 'removed' && this.pluginTypes(plugin).size) this.unavailable.set(plugin, [])
+  }
+
+  disabledNodes() {
+    return Array.from(this.unavailable).flatMap(([plugin, names]) =>
+      names.filter(name => !this.get(name)).map(name => ({ name, plugin })))
+  }
+}
+
+export function missingNodeError(nodes: NodesService, name: string) {
+  const owner = nodes.disabledNodes().find(node => node.name === name)
+  return new FlowxError('NODE_NOT_FOUND', owner
+    ? `节点「${name}」所需插件「${owner.plugin}」已停用，请启用`
+    : `节点「${name}」缺少运行插件`)
 }
 
 declare module '@flowx/kernel' {

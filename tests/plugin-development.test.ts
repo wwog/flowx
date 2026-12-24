@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync,
 import { join } from 'node:path'
 import test from 'node:test'
 import { probePlugin } from '../packages/host/src/index.ts'
-import { makeTempDir, sleep, writeSteps } from './helpers.ts'
+import { makeTempDir, sleep, writeGraph, writeSteps } from './helpers.ts'
 import { BASE_ENABLED, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
 
 const name = 'demo-live'
@@ -174,6 +174,118 @@ test('mixed host updates keep one live fiber, preserve the old revision on failu
   assert.equal((await post(h, 'remove', { name })).restartRequired, false)
   assert.equal(existsSync(installed), false)
   assert.equal(h.host.ctx.get('demoValue'), undefined)
+})
+
+test('confirmed plugin stops use current triggers and pinned runs, leaving unrelated drivers alone', async t => {
+  const dir = makeTempDir()
+  writePlugin(dir, '1', code.replace("'demo.live'", "['demo', 'live'].join('.')"))
+  const workflowDir = makeTempDir()
+  const timer = { id: 'timer', type: 'trigger.schedule', config: { cron: '0 9 * * *' } }
+  const delay = { id: 'delay', type: 'delay', config: { durationMs: 60000 } }
+  writeGraph(workflowDir, { id: 'daily', title: '每日播报', graph: {
+    nodes: [timer, delay, { id: 'query', type: 'demo.live' }],
+    edges: [{ id: 'a', from: 'timer', to: 'delay' }, { id: 'b', from: 'delay', to: 'query' }],
+  } })
+  writeSteps(workflowDir, 'old', ['human.confirm', { question: '继续？' }], ['demo.live'])
+  writeSteps(workflowDir, 'other', ['delay', delay.config])
+  let h = await startExampleHost({ ...config, workflowDir })
+  t.after(() => h.host.stop())
+  await post(h, 'install/local', { path: dir })
+  const { definitions, workflows } = h.host.ctx
+  const revision = definitions.get('daily')!.revision
+  const old = await workflows.start('old')
+  await workflows.waitForIdle()
+  definitions.saveGraph({ id: 'old', nodes: [timer, delay], edges: [{ id: 'a', from: 'timer', to: 'delay' }] })
+  const preview = (remove = false) => post(h, 'preview/stop', { name, remove })
+  const disable = (confirmation?: string, status = 200) =>
+    post(h, 'enabled', { name, enabled: false, confirmation }, status)
+  const first = await preview()
+  assert.equal(first.runCount, 1)
+  assert.equal((await disable(undefined, 409)).error.code, 'PLUGIN_STOP_REQUIRED')
+  const daily = await workflows.start('daily')
+  const other = await workflows.start('other')
+  assert.equal((await disable(first.fingerprint, 409)).error.code, 'PLUGIN_STOP_REQUIRED')
+  assert.equal(definitions.triggersEnabled('daily'), true)
+  assert.equal((await workflows.get(old.runId))?.status, 'waiting')
+  const plan = await preview()
+  assert.deepEqual(plan.nodes, ['demo.live'])
+  assert.equal(plan.runCount, 2)
+  assert.deepEqual(plan.workflows.map((w: any) => [w.title, w.disableTriggers]), [['每日播报', true], ['old', false]])
+  const consumer = h.host.ctx.plugin({ name: 'consumer', inject: ['demoValue'], apply() {} })
+  assert.equal((await disable(plan.fingerprint, 409)).error.code, 'PLUGIN_BUSY')
+  assert.equal(definitions.triggersEnabled('daily'), true)
+  assert.equal((await workflows.get(daily.runId))?.status, 'running')
+  consumer.dispose()
+  await disable(plan.fingerprint)
+  assert.equal(definitions.triggersEnabled('daily'), false)
+  assert.equal(definitions.get('daily')!.revision, revision)
+  assert.equal(definitions.triggersEnabled('old'), true)
+  assert.equal((await workflows.get(old.runId))?.status, 'cancelled')
+  assert.equal((await workflows.get(daily.runId))?.status, 'cancelled')
+  assert.equal((await workflows.get(other.runId))?.status, 'running')
+  await workflows.cancel(other.runId)
+  await workflows.waitForIdle()
+  const catalog = async () => (await h.url('/api/nodes')).json()
+  const disabled = [{ name: 'demo.live', plugin: name }]
+  assert.deepEqual((await catalog()).disabledNodes, disabled)
+  const triggers = () => h.url('/api/workflows/daily/triggers', { method: 'PUT', body: { enabled: true } })
+  assert.equal((await (await triggers()).json()).error.code, 'NODE_NOT_FOUND')
+  await h.host.stop()
+  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  assert.deepEqual((await catalog()).disabledNodes, disabled, 'dynamic node provider survives restart')
+  assert.equal(h.host.ctx.definitions.triggersEnabled('daily'), false)
+  await post(h, 'enabled', { name, enabled: true })
+  assert.equal(h.host.ctx.definitions.triggersEnabled('daily'), false)
+  assert.deepEqual((await catalog()).disabledNodes, [])
+  assert.ok(h.host.ctx.nodes.get('demo.live'))
+  assert.equal((await triggers()).status, 200)
+  await post(h, 'remove', { name, confirmation: (await preview()).fingerprint }, 409)
+  await post(h, 'remove', { name, confirmation: (await preview(true)).fingerprint })
+  assert.equal(h.host.ctx.definitions.triggersEnabled('daily'), false)
+  assert.deepEqual((await catalog()).disabledNodes, [])
+  assert.equal(h.host.ctx.nodes.get('demo.live'), undefined)
+  await post(h, 'install/local', { path: dir })
+  assert.ok(h.host.ctx.nodes.get('demo.live'))
+})
+
+test('plugin teardown waits for abort cleanup and never cancels work started after confirmation', async t => {
+  const dir = makeTempDir()
+  writePlugin(dir, '1', `
+    export const inject = ['nodes']
+    export function apply(ctx) {
+      let active = 0
+      ctx.effect(() => () => { if (active) throw Error('disposed while executing') })
+      ctx.nodes.register({
+        name: 'demo.live', input: ctx.nodes.z.unknown(), output: ctx.nodes.z.null(), effect: 'pure',
+        execute(input, exec) {
+          active++
+          return new Promise(resolve => exec.signal.addEventListener('abort', () => {
+            setTimeout(() => { active--; resolve(null) }, 20)
+          }))
+        },
+      })
+    }
+  `)
+  const workflowDir = makeTempDir()
+  writeSteps(workflowDir, 'test', ['demo.live'])
+  const h = await hostFor(t, { ...config, externalPluginDirs: [dir], workflowDir })
+  const { ctx } = h.host
+  const first = await ctx.workflows.start('test')
+  const stop = async (status: number) => {
+    const { fingerprint } = await post(h, 'preview/stop', { name })
+    return post(h, 'enabled', { name, enabled: false, confirmation: fingerprint }, status)
+  }
+  const release = ctx.on('flowx/run-event', ({ event }) => {
+    if (event.type === 'run/cancelled') void ctx.workflows.start('test', {}, { runId: 'later' })
+  })
+  assert.equal((await stop(409)).error.code, 'PLUGIN_STOP_REQUIRED')
+  release()
+  assert.equal((await ctx.workflows.get(first.runId))?.status, 'cancelled')
+  assert.equal((await ctx.workflows.get('later'))?.status, 'running')
+  assert.ok(ctx.nodes.get('demo.live'))
+  await stop(200)
+  assert.equal((await ctx.workflows.get('later'))?.status, 'cancelled')
+  assert.equal(ctx.nodes.get('demo.live'), undefined)
 })
 
 test('live changes respect dependents, unfinished runs, in-flight HTTP handlers and concurrent changes', async t => {

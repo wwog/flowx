@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import type { Fiber, Kernel, PluginLike } from '@flowx/kernel'
-import type { WorkflowsService } from '@flowx/runtime'
+import type { NodesService, WorkflowsService } from '@flowx/runtime'
 import { HttpError } from '@flowx/server'
 import type { ResolvedHostConfig } from './config.ts'
 import { reloadablePlugin } from './hot-contract.ts'
@@ -101,9 +101,9 @@ export class HotPlugins {
     return true
   }
 
-  private guard(name: string, startup: boolean) {
+  // Check host constraints before asking the runtime to cancel any work.
+  checkUnload(name: string) {
     this.shutdown.signal.throwIfAborted()
-    if (startup) return
     if (this.starting || this.blocked.has(name)) busy('插件尚未就绪或清理失败，请检查后重启')
     const current = this.live.get(name)
     if (current?.requests.size) busy('插件仍有正在处理的请求，请稍后重试')
@@ -112,8 +112,15 @@ export class HotPlugins {
     if (owner?.dependents.length) {
       busy('其他插件依赖该插件提供的服务，无法热切换')
     }
+  }
+
+  private guard(name: string, startup: boolean, unloading: boolean) {
+    this.shutdown.signal.throwIfAborted()
+    if (startup) return
+    this.checkUnload(name)
     const workflows = this.kernel.getService<WorkflowsService>('workflows')
-    if (workflows && !workflows.canChangePlugins?.()) busy('存在未结束的工作流，请结束后重试')
+    const types = unloading ? this.kernel.getService<NodesService>('nodes')?.pluginTypes(name) : undefined
+    if (workflows && !workflows.canChangePlugins?.(types)) busy('存在未结束的工作流，请结束后重试')
   }
 
   private async prepare(source: PluginManifest, startup: boolean, signal: AbortSignal): Promise<Revision> {
@@ -158,14 +165,14 @@ export class HotPlugins {
     const startup = !!options.startup
     const signal = options.signal ? AbortSignal.any([this.shutdown.signal, options.signal]) : this.shutdown.signal
     const previous = this.live.get(name)
-    this.guard(name, startup)
+    if (source) this.guard(name, startup, false)
     const next = source ? await this.prepare(source, startup, signal) : undefined
     let replacement: Live | undefined
     let switching = false
     let publish: (() => void) | undefined
     try {
       signal.throwIfAborted()
-      this.guard(name, startup)
+      this.guard(name, startup, !source)
       if (next?.plugin.inject?.some(dep => !this.kernel.hasService(dep))) {
         throw new Error('Missing required host service: ' + next.plugin.inject.join(', '))
       }

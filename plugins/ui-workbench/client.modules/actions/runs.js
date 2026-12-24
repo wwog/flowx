@@ -60,7 +60,7 @@ async function refreshManualRun(app, pending, options, runListChanged) {
   if (!isLiveRun(run)) {
     clearPendingRun(state)
     updateRunControls(app)
-    showRunResult(app, run)
+    showRunResult(app, detail)
   } else if ((ready || (run.wait && !run.wait.managed)) && canShowLiveView(app)) {
     return openHistory(app, run.runId, { live: true, detail })
   }

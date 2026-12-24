@@ -25,5 +25,5 @@ export function showToast(app, message, kind = '') {
     app.toastTimer = null
     state.toast = null
     renderToastOnly(app)
-  }, 3200)
+  }, kind === 'error' ? 6000 : 3200)
 }

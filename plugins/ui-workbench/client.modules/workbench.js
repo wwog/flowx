@@ -92,6 +92,8 @@ export function createWorkbench(agentLink, storage) {
     }
     navigation?.appendChild(app.tree)
     if (app.rootEl) {
+      // A plugin change may have updated card heights while the canvas was detached.
+      void refreshNodes(app).catch(() => { app.retryNodes = true })
       if (target?.runId) void visitRun(target)
       else void refreshRuns(app, { silent: true })
       return app.rootEl

@@ -88,6 +88,11 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       help: '同步调用 definitionId 指定的工作流，子工作流不会执行自己的触发器；input 会传给子工作流。返回 { runId, status, output }。恢复时重接同一子运行。子运行中断时请先核实并处理子运行，父运行会自动继续。取消父运行也会取消未完成的子运行。',
       effect: 'idempotent',
       builtin: true,
+      checkConfig({ definitionId }, dynamic) {
+        if (!dynamic.has('definitionId') && typeof definitionId === 'string' && definitionId && !ctx.definitions.get(definitionId)) {
+          return '本机找不到子工作流，请导入后填写本机的工作流 ID'
+        }
+      },
       input: z.object({
         definitionId: z.string().min(1).describe('被调用工作流的 definition id'),
         input: z.unknown().optional().describe('传给被调用工作流的 input'),

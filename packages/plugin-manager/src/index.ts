@@ -22,6 +22,7 @@ import {
 } from '@flowx/host'
 import { fingerprint, registrations } from './preview.ts'
 import { isNewer } from './version.ts'
+import { pauseDisabledWorkflows, stopPlan, stopWorkflows } from './workflows.ts'
 
 export { isNewer }
 const execFileAsync = promisify(execFile)
@@ -244,6 +245,7 @@ function validateGitUrl(raw: unknown): string {
 }
 
 class PluginManager {
+  private readonly ctx: Context
   readonly installedDir: string
   private readonly dataDir: string
   private readonly system: PluginManifest[]
@@ -254,7 +256,8 @@ class PluginManager {
   private changing = false
   private external?: PluginManifest[]
 
-  constructor(config: PluginManagerConfig) {
+  constructor(ctx: Context, config: PluginManagerConfig) {
+    this.ctx = ctx
     this.dataDir = config.dataDir
     this.installedDir = join(config.dataDir, 'plugins')
     this.system = discoverPlugins([config.systemPluginDir])
@@ -262,6 +265,36 @@ class PluginManager {
     if (config.enabledPlugins) this.enabled = new Set(config.enabledPlugins)
     this.state = readPluginState(config.dataDir)
     this.revisions = config.revisions
+  }
+
+  restoreDisabledNodes() {
+    if (!this.state.disabled.length || !this.ctx.nodes) return
+    for (const plugin of this.list().plugins) {
+      if (plugin.source === 'system' || !this.state.disabled.includes(plugin.name) || !plugin.hasHostEntry) continue
+      // Dynamic registrations are known only after apply. Never execute a disabled plugin.
+      const stored = this.ctx.storage.get('nodes:' + plugin.name)
+      try {
+        const names = Array.isArray(stored) ? stored : registrations(readPluginManifest(plugin.dir)).nodes
+        this.ctx.nodes.setPluginState(plugin.name, 'disabled', names)
+      } catch (error) {
+        console.warn('Could not read disabled plugin registrations', plugin.name, error)
+      }
+    }
+    pauseDisabledWorkflows(this.ctx)
+  }
+
+  previewStop(body: unknown) {
+    const { name, remove } = objectBody(body)
+    const { nodes, workflows, stop, fingerprint } = stopPlan(this.ctx, this.managed(name), remove === true)
+    return { nodes, workflows, runCount: stop.length, fingerprint }
+  }
+
+  private async prepareStop(plugin: PluginInfo, remove: boolean, confirmation: unknown, signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (this.revisions.hasRevision(plugin.name)) this.revisions.checkUnload(plugin.name)
+    const names = await stopWorkflows(this.ctx, plugin, remove, confirmation)
+    if (names.length && !remove) this.ctx.storage.set('nodes:' + plugin.name, names)
+    return names
   }
 
   private externalManifests() {
@@ -339,7 +372,7 @@ class PluginManager {
   }
 
   async setEnabled(body: unknown, signal: AbortSignal): Promise<InstallResult> {
-    const { name, enabled } = objectBody(body)
+    const { name, enabled, confirmation } = objectBody(body)
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled must be boolean')
     const plugin = this.managed(name)
     if (enabled && !plugin.allowed) {
@@ -347,9 +380,15 @@ class PluginManager {
     }
     const disabled = this.state.disabled.filter((item) => item !== name)
     if (!enabled) disabled.push(plugin.name)
-    const save = () => this.save({ ...this.state, disabled })
+    const names = enabled ? [] : await this.prepareStop(plugin, false, confirmation, signal)
+    const save = () => {
+      this.save({ ...this.state, disabled })
+      if (enabled) this.ctx.nodes?.setPluginState(plugin.name, 'enabled')
+      else if (names.length) this.ctx.nodes?.setPluginState(plugin.name, 'disabled', names)
+    }
     if (plugin.active === enabled || (!plugin.hotReloadable && !this.revisions.hasRevision(plugin.name))) {
       save()
+      if (plugin.hasHostEntry) this.ctx.emit('flowx/nodes-changed')
       return this.result({ ...plugin, enabled }, false, plugin.active !== enabled)
     }
     const candidate = enabled ? validateStagedPlugin(plugin.dir) : undefined
@@ -369,13 +408,22 @@ class PluginManager {
   }
 
   async remove(body: unknown, signal: AbortSignal) {
-    const plugin = this.managed(objectBody(body).name)
-    const remove = () => this.removeFiles(plugin)
+    const { name, confirmation } = objectBody(body)
+    const plugin = this.managed(name)
+    await this.prepareStop(plugin, true, confirmation, signal)
+    const remove = () => {
+      this.removeFiles(plugin)
+      this.ctx.nodes?.setPluginState(plugin.name, 'removed')
+      // Cleanup must not roll back the fiber after removal has committed.
+      try { this.ctx.storage.delete('nodes:' + plugin.name) }
+      catch (error) { console.warn('Could not clear plugin registrations', plugin.name, error) }
+    }
     if (this.revisions.hasRevision(plugin.name)) {
       await this.revisions.change(plugin.name, undefined, remove, { signal })
       return { ok: true, restartRequired: false }
     }
     remove()
+    if (plugin.hasHostEntry) this.ctx.emit('flowx/nodes-changed')
     if (plugin.active && plugin.hasClient) this.revisions.changeClient(plugin.name)
     return { ok: true, restartRequired: this.revisions.active(plugin.name) }
   }
@@ -654,7 +702,8 @@ class PluginManager {
 }
 
 export function apply(ctx: Context, rawConfig: unknown): void {
-  const manager = new PluginManager(rawConfig as PluginManagerConfig)
+  const manager = new PluginManager(ctx, rawConfig as PluginManagerConfig)
+  ctx.on('flowx/host-ready', () => manager.restoreDisabledNodes())
   const lifetime = new AbortController()
   ctx.effect(() => () => lifetime.abort())
   const operation = (signal: AbortSignal) => AbortSignal.any([signal, lifetime.signal])
@@ -683,6 +732,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     const services = new Map(ctx.kernel.pluginServices().map(host => [host.name, host]))
     return { ...catalog, plugins: catalog.plugins.map(plugin => ({ ...plugin, host: services.get(plugin.name) })) }
   })
+  ctx.server.route('POST', '/api/plugins/preview/stop', request => manager.previewStop(request.body))
   ctx.server.route('POST', '/api/plugins/enabled', request =>
     change(() => manager.setEnabled(request.body, operation(request.signal))))
   ctx.server.route('POST', '/api/plugins/remove', request =>

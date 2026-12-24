@@ -2,17 +2,10 @@ import { renderSidebarOnly } from '../views/inspector.js'
 import { editNode, flushAutosave, scheduleAutosave } from '../actions/autosave.js'
 import { historySelectStep, scheduleHistoryTick } from '../actions/playback.js'
 import { selectedNode } from '../model/graph.js'
-import { parseSmartValue } from '../model/values.js'
+import { parseSmartValue, sameValue } from '../model/values.js'
 import { refreshNodeCard } from '../views/node-card.js'
 import { renderPaletteListOnly } from '../views/palette.js'
 import { updateRetrySummary } from '../views/retry.js'
-
-function sameValue(a, b) {
-  if (a === b) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
-  const keys = Object.keys(a)
-  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameValue(a[key], b[key]))
-}
 
 function editField(app, apply) {
   return editNode(app, apply, { cancel: () => renderSidebarOnly(app) })
@@ -54,7 +47,7 @@ function parseConfigInput(app, target, node) {
   } else if (kind === 'number') {
     value = target.value === '' ? undefined : Number(target.value)
     if (value !== undefined && !Number.isFinite(value)) return
-  } else if (kind === 'enum') {
+  } else if (kind === 'enum' || kind === 'optional-string') {
     value = target.value || undefined
   } else if (kind === 'json' || kind === 'smart') {
     const errorLabel = target.parentElement?.querySelector('[data-field-error]')

@@ -23,7 +23,7 @@ import { foldRun, interruptedStep, isTerminalStatus, toRunView, type RunFold } f
 import { canonicalJson, sha256 } from './json.ts'
 import { decideFailure } from './retry.ts'
 import type { DefinitionsService } from './definitions.ts'
-import type { AnyNodeDefinition, NodesService } from './nodes.ts'
+import { missingNodeError, type AnyNodeDefinition, type NodesService } from './nodes.ts'
 import type {
   JournalEvent,
   ListRunsFilter,
@@ -97,7 +97,7 @@ export class RuntimeService implements WorkflowsService {
   private readonly nodes: NodesService
   // Presence means a driver owns the run. True queues one additional pass.
   private readonly drives = new Map<string, boolean>()
-  private readonly idleWaiters: Array<() => void> = []
+  private readonly idleWaiters = new Set<() => void>()
   private readonly abortControllers = new Map<string, AbortController>()
   private readonly retryTimers = new Map<string, NodeJS.Timeout>()
   private shuttingDown = false
@@ -257,7 +257,7 @@ export class RuntimeService implements WorkflowsService {
     }
     const name = String(step.started.node)
     const node = this.nodes.get(name)
-    if (!node) throw new FlowxError('NODE_NOT_FOUND', `node type "${name}" is not installed`)
+    if (!node) throw missingNodeError(this.nodes, name)
     return { node, started: step.started, seq: step.seq }
   }
 
@@ -338,17 +338,38 @@ export class RuntimeService implements WorkflowsService {
     return this.journal.read(runId)
   }
 
-  // Called in the same synchronous turn as the plugin switch. A suspended or
-  // interrupted run may still dispatch a node from its pinned definition.
-  canChangePlugins(): boolean {
+  runsUsingNodes(types: ReadonlySet<string>): RunSummary[] | undefined {
+    const affected: RunSummary[] = []
+    for (const run of this.journal.summaries()) {
+      // A cancelled node can still be cleaning up after receiving its abort signal.
+      if (isTerminalStatus(run.status) && !this.drives.has(run.runId)) continue
+      const record = this.definitions.get(run.definitionId, run.revision)
+      if (!record) return undefined
+      if (this.definitions.load(record).graph.nodes.some(node => types.has(node.type))) affected.push(run)
+    }
+    return affected
+  }
+
+  // Only unloading has a fixed set of node types. A replacement can introduce new types.
+  canChangePlugins(unloading?: ReadonlySet<string>): boolean {
+    if (unloading?.size) return !this.shuttingDown && this.runsUsingNodes(unloading)?.length === 0
     if (this.shuttingDown || this.drives.size) return false
     return this.journal.summaries().every(run => isTerminalStatus(run.status))
   }
 
-  waitForIdle(): Promise<void> {
-    if (this.shuttingDown || !this.drives.size) return Promise.resolve()
-    return new Promise((resolve) => {
-      this.idleWaiters.push(resolve)
+  waitForIdle(runIds?: ReadonlySet<string>, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const check = () => {
+        if (!signal?.aborted && !this.shuttingDown &&
+            (runIds ? [...runIds].some(id => this.drives.has(id)) : this.drives.size)) return
+        this.idleWaiters.delete(check)
+        signal?.removeEventListener('abort', check)
+        if (signal?.aborted) reject(signal.reason)
+        else resolve()
+      }
+      this.idleWaiters.add(check)
+      signal?.addEventListener('abort', check)
+      check()
     })
   }
 
@@ -392,7 +413,7 @@ export class RuntimeService implements WorkflowsService {
     for (const id of this.retryTimers.keys()) this.clearRetry(id)
     for (const controller of this.abortControllers.values()) controller.abort('shutdown')
     this.abortControllers.clear()
-    for (const resolve of this.idleWaiters.splice(0)) resolve()
+    for (const check of this.idleWaiters) check()
   }
 
   private readFold(runId: string): RunFold | undefined {
@@ -444,7 +465,7 @@ export class RuntimeService implements WorkflowsService {
       console.error(`[flowx] drive failed for run ${runId}:`, error)
     } finally {
       this.drives.delete(runId)
-      if (!this.drives.size) for (const resolve of this.idleWaiters.splice(0)) resolve()
+      for (const check of this.idleWaiters) check()
     }
   }
 
@@ -511,7 +532,7 @@ export class RuntimeService implements WorkflowsService {
       const node = this.nodes.get(name)
       let parsedInput: JsonValue
       try {
-        if (!node) throw new FlowxError('NODE_NOT_FOUND', `node type "${name}" is not installed`)
+        if (!node) throw missingNodeError(this.nodes, name)
         parsedInput = validateNodeValue(node, 'input', rawInput)
       } catch (error) {
         append({ type: 'step/failed', data: { ...meta, error: serializeError(error) } })
@@ -660,7 +681,7 @@ export class RuntimeService implements WorkflowsService {
         if (record.type === 'step/started') {
           const node = this.nodes.get(name)
           if (!node) {
-            return interruptOpenStep(index, new FlowxError('NODE_NOT_FOUND', `node type "${name}" is not installed`))
+            return interruptOpenStep(index, missingNodeError(this.nodes, name))
           }
           // Only the immediately preceding decision authorizes this exact attempt.
           const authorized = tail.type === 'run/retried' && tail.data.callIndex === index && tail.data.attempt === attempt

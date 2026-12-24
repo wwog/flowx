@@ -47,6 +47,7 @@ test('inspector selects Jira options, preserves labels, inserts described variab
       projects: [{ id: 'p1', name: 'Repo', cwd: '/tmp/test' }, { id: 'p2', name: 'Other', cwd: '/tmp/other' }],
       providers: [{ id: 'codex', name: 'Codex' }],
       chats: [
+        { id: 'morning', project: '', provider: 'codex', title: '早安', resumable: true },
         { id: 'ok', project: 'p1', provider: 'codex', title: 'Fix', resumable: true },
         { id: 'other', project: 'p2', provider: 'codex', title: 'Other', resumable: true },
         { id: 'old', project: 'p1', provider: 'codex', title: 'Legacy', resumable: false },
@@ -145,6 +146,14 @@ test('inspector selects Jira options, preserves labels, inserts described variab
   await tick()
   assert.equal(saves.at(-1)![5]!.config!.chat, 'ok')
   await choose('本地项目', 'p2')
+  assert.equal(nodes[5]!.config!.chat, undefined)
+  assert.equal(find('[data-config-key="project"]').closest('.fx-field')!.querySelector('.fx-field-req'), null)
+  await choose('本地项目', '')
+  assert.equal(saves.at(-1)![5]!.config!.project, undefined)
+  assert.equal(nodes[5]!.fieldLabels?.project, undefined)
+  await choose('会话', 'morning')
+  assert.equal(saves.at(-1)![5]!.config!.chat, 'morning')
+  await choose('本地项目', 'p1')
   assert.equal(nodes[5]!.config!.chat, undefined)
 })
 

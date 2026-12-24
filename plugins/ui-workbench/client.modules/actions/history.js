@@ -2,7 +2,7 @@ import { apiRequest } from '@flowx/client-modules/ui'
 import { createHistory } from '../model/state.js'
 import { runSnapshot } from '../model/trace.js'
 import { applyHistoryDetail } from './history-data.js'
-import { STATUS_LABELS } from '../shared/format.js'
+import { STATUS_LABELS, truncate } from '../shared/format.js'
 import { stopHistoryPlayback } from './playback.js'
 import { clearPendingRun, isLiveRun, LIVE_VIEW_DELAY_MS } from '../model/history.js'
 import { showToast } from '../ui/toast.js'
@@ -32,8 +32,17 @@ export async function openHistory(app, runId, { live = false, detail } = {}) {
   return refreshHistoryDetail(app)
 }
 
-export function showRunResult(app, run) {
-  showToast(app, `运行${STATUS_LABELS[run.status]}`, run.status === 'failed' ? 'error' : '')
+export function showRunResult(app, { run, steps, workflow }) {
+  const failed = run.status === 'failed' || run.status === 'interrupted'
+  const status = `运行${STATUS_LABELS[run.status]}`
+  if (!failed) return showToast(app, status)
+  const step = steps.findLast(s => run.failedCallIndex != null ? s.callIndex === run.failedCallIndex
+    : !s.handled && (s.status === 'failed' || s.status === 'interrupted'))
+  const node = step && workflow?.graph.nodes.find(n => n.id === step.graphNodeId)
+  const label = node?.title || step?.graphNodeId
+  const error = step?.error || step?.interruptedError
+  const reason = error?.message || run.error?.message || error?.code || run.error?.code || '请查看执行历史中的错误详情'
+  showToast(app, `${status}：${label ? '「' + truncate(label, 48) + '」' : ''}${truncate(reason, 240)}`, 'error')
 }
 
 function displayDetail(app, body) {
@@ -51,7 +60,7 @@ function displayDetail(app, body) {
     const finish = () => {
       if (!app.rootEl || hist !== state.history) return
       closeHistory(app)
-      showRunResult(app, run)
+      showRunResult(app, body)
     }
     const remaining = hist.visibleUntil - Date.now()
     if (remaining <= 0) return finish()

@@ -98,6 +98,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
   if (!defaultProjectDir) mkdirSync(initial, { recursive: true })
   const selfCwd = directory(initial)
   if (!db.prepare('SELECT 1 FROM agent_projects LIMIT 1').get()) add(selfCwd)
+  // The empty key groups unbound chats for queueing and history. It is never a selectable directory.
+  db.exec("INSERT OR IGNORE INTO agent_projects(id,cwd,name,bindings) VALUES ('','','未绑定项目','{}')")
   const completed = `EXISTS (SELECT 1 FROM agent_turns WHERE chat=agent_chats.id AND status='completed') AS completed`
   const channel = '(SELECT name FROM agent_channels WHERE chat=agent_chats.id) AS channel'
   function saveChat(chat: Chat) {
@@ -126,7 +128,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     },
     projects(id?: string): Project[] {
       const where = id === undefined ? 'ORDER BY rowid' : 'AND id=?'
-      return db.prepare('SELECT id,cwd,name,bindings FROM agent_projects WHERE hidden=0 ' + where)
+      return db.prepare("SELECT id,cwd,name,bindings FROM agent_projects WHERE hidden=0 AND id<>'' " + where)
         .all(...(id === undefined ? [] : [id]))
         .map(row => ({ ...row, self: row.cwd === selfCwd, name: row.cwd === selfCwd ? 'flowx' : row.name,
           bindings: JSON.parse(String(row.bindings)) }) as Project)
@@ -165,7 +167,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         WHERE w.task_key=? AND c.project=? AND c.provider=? AND c.owner=? AND c.archived=0
           AND (t.status IN ('running','queued') OR CASE WHEN ? THEN t.status='completed' ELSE c.session IS NOT NULL END)
         GROUP BY c.id ORDER BY MAX(w.rowid) DESC LIMIT 50`)
-        .all(query.taskKey, query.project, query.provider, owner, Number(messages)) as unknown as { chat: string; title: string; updated: number }[]
+        .all(query.taskKey, query.project ?? '', query.provider, owner, Number(messages)) as unknown as { chat: string; title: string; updated: number }[]
     },
     start(chat: Chat, turn: Turn, input: TurnInput, origin?: TaskOrigin, message?: string) {
       withTransaction(db, () => {

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Context } from '@flowx/kernel'
 import { projectSources, type ProjectService } from '@flowx/projects'
 import { HttpError, eventStream, type FlowxRequest } from '@flowx/server'
@@ -78,12 +80,55 @@ export function apply(ctx: Context, raw: unknown) {
     if (ids.length) send('refresh')
   }
   function sessions(query: SessionQuery) {
-    project(query.project)
+    if (query.project) project(query.project)
     const { owner, provider: agent } = provider(query.provider)
     return store.sessions(query, owner, agent.history === 'messages').map(item => ({ ...item, running: active.has(item.chat) }))
   }
   ctx.provide<AgentsService>('agents', {
     sessions,
+    checkWorkflow(config, dynamic) {
+      const field = (name: string) => typeof config[name] === 'string' ? config[name].trim() : ''
+      const projectId = field('project')
+      if (!dynamic.has('project')) {
+        if (projectId) {
+          const local = store.projects(projectId)[0]
+          if (!local) return '本机找不到项目，请重新选择本地项目或取消绑定'
+          try {
+            if (directory(local.cwd) !== local.cwd) return '项目目录已变化，请重新添加本地项目'
+          } catch {
+            return '本机无法访问项目目录，请重新选择本地项目'
+          }
+          if (config.issue && !dynamic.has('issue')) {
+            try {
+              const issue = config.issue as IssueLink
+              checkBinding(local, { ...issue, site: issue.site ?? '' })
+            } catch {
+              return '事项与本地项目绑定不匹配，请检查事项来源和项目设置'
+            }
+          }
+        } else if (config.issue || config.worktree === true) {
+          return '关联事项或使用独立 worktree 需要选择本地项目'
+        }
+      }
+      const agent = dynamic.has('provider') ? undefined : providers.get(field('provider') || 'codex')
+      if (!agent && !dynamic.has('provider')) return '本机找不到指定的 Agent，请启用对应插件或重新选择'
+      if (agent && !dynamic.has('mode')) {
+        const mode = field('mode')
+        const permission = mode ? agent.provider.modes.find(m => m.id === mode) : agent.provider.modes[0]
+        if (!permission || permission.confirmation) return '该 Agent 不支持此工作流权限模式，请重新选择'
+      }
+      if (dynamic.has('strategy')) return
+      if (config.strategy === 'reuse' && !field('taskKey')) return '按任务复用需要填写任务键'
+      if (dynamic.has('chat')) return
+      const id = field('chat')
+      if (config.strategy !== 'resume') return id ? '指定会话时请选择「指定会话续聊」' : undefined
+      if (!id) return '指定续聊需要选择会话'
+      const entry = store.chat(id)
+      if (!entry || !canResume(entry)) return '本机找不到可续聊的会话，请重新选择或新建会话'
+      if ((!dynamic.has('project') && entry.project !== projectId) || (agent && entry.provider !== agent.provider.id)) {
+        return '指定会话与项目或 Agent 不匹配，请重新选择'
+      }
+    },
     channelProjects: () => store.projects().map(({ id, name, cwd }) => ({ id, name, cwd })),
     prepareChannel({ name, title, project: id, provider: agent, mode }) {
       const { owner, provider: current } = provider(agent)
@@ -405,9 +450,9 @@ export function apply(ctx: Context, raw: unknown) {
       }
       if (direct) return deliverText(input.text)
       // Resolve mutable context when the job gets its slot, not when it queues.
-      const current = project(entry.project)
-      if (origin?.issue) checkBinding(current, origin.issue)
-      const bindings = Object.entries(current.bindings).map(([app, p]) => ({ app, key: p.key }))
+      const current = entry.project ? project(entry.project) : undefined
+      if (current && origin?.issue) checkBinding(current, origin.issue)
+      const bindings = Object.entries(current?.bindings ?? {}).map(([app, p]) => ({ app, key: p.key }))
       if (agent.history === 'messages') input.history = store.messages(entry.id)
       let text = channel || ordinaryProject ? input.text : expandCommand(input.text, dataDir)
       if (message?.loadImages) {
@@ -468,9 +513,12 @@ export function apply(ctx: Context, raw: unknown) {
     if ((direct || message) && !existing?.channel) invalid('请选择已连接的通讯应用会话')
     if (existing) idle(existing.id)
     if (existing?.channel && !channels.has(existing.id)) invalid('此会话已断开，请在 Apps 重新连接')
-    const value = project(string(data.project))
+    const unbound = (origin || existing?.project === '') && (data.project === undefined || data.project === '')
+    const value = unbound ? undefined : project(string(data.project))
+    const projectId = value?.id ?? ''
+    if (!value && (origin?.issue || origin?.worktree)) invalid('关联事项或使用独立 worktree 需要选择本地项目')
     const { provider: agent, owner } = provider(string(data.provider))
-    if (existing && (existing.project !== value.id || existing.provider !== agent.id || existing.owner !== owner)) {
+    if (existing && (existing.project !== projectId || existing.provider !== agent.id || existing.owner !== owner)) {
       invalid('不能跨项目或插件续聊')
     }
     if (origin && existing && !canResume(existing)) {
@@ -483,7 +531,7 @@ export function apply(ctx: Context, raw: unknown) {
         runId: previous.runId, callIndex: previous.callIndex, attempt: previous.attempt, issue: previous.issue, worktree: true, followup: true }
       else if (!origin.worktree) invalid('独立 worktree 会话续聊时需继续启用 worktree')
     }
-    if (origin?.issue) checkBinding(value, origin.issue)
+    if (value && origin?.issue) checkBinding(value, origin.issue)
     if (origin?.worktree && existing && agent.history !== 'messages') invalid('此提供者不支持在新 worktree 中恢复消息')
     const text = string(data.text, 200000)
     const images = data.images ?? []
@@ -495,16 +543,18 @@ export function apply(ctx: Context, raw: unknown) {
     if (!permission) invalid('无效的权限模式')
     if (origin && permission.confirmation) invalid('此权限模式需要在 Agent 页面手动确认')
     const entry: Chat = {
-      id: existing?.id ?? randomUUID(), project: value.id, provider: agent.id, owner, channel: existing?.channel,
+      id: existing?.id ?? randomUUID(), project: projectId, provider: agent.id, owner, channel: existing?.channel,
       title: existing?.title ?? text.split('\n')[0].slice(0, 64), updated: Date.now(), mode,
       model: direct ? existing?.model : data.model ? string(data.model) : undefined,
       effort: direct ? existing?.effort : data.effort ? string(data.effort) : undefined,
     }
-    if (directory(value.cwd) !== value.cwd) invalid('项目路径已变更，请重新添加目录')
+    const cwd = value?.cwd ?? join(directory(dataDir), 'agent-workspaces', entry.id)
+    if (!value) mkdirSync(cwd, { recursive: true })
+    if (directory(cwd) !== cwd) invalid('项目路径已变更，请重新添加目录')
     if (existing?.mode !== mode) grants.delete(entry.id)
     return run(entry, agent, { ...options, origin }, {
       session: agent.history === 'messages' ? undefined : existing?.session ?? undefined,
-      cwd: value.cwd, text, images, mode, model: entry.model, effort: entry.effort,
+      cwd, text, images, mode, model: entry.model, effort: entry.effort,
     })
   }
 

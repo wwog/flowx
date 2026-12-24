@@ -5,6 +5,7 @@ export function viewWorkflow(workflow) {
   return {
     id: workflow.id,
     revision: workflow.revision,
+    check: workflow.check,
     triggers: workflow.triggers || [],
     triggersEnabled: workflow.triggersEnabled !== false,
     hasExternalTrigger: workflow.hasExternalTrigger,

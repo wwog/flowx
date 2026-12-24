@@ -414,6 +414,8 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 .fx-node-errors { margin-top: 12px; padding: 6px 10px; background: var(--fx-red-bg); color: var(--fx-red); border-radius: 9px; }
 .fx-node-errors > div { display: flex; gap: 6px; align-items: center; padding: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
 .fx-node-errors svg { flex: none; }
+.fx-node-errors:has(.fx-missing-plugin, .fx-local-issue) { background: var(--fx-amber-bg); }
+.fx-node-errors :is(.fx-missing-plugin, .fx-local-issue) { color: var(--fx-amber); font-weight: 550; }
 .fx-node.control-node { padding-right: 50px; }
 .fx-port-label {
   position: absolute; right: 14px; transform: translateY(-50%); font-size: 9.5px; color: var(--fx-muted);
@@ -611,7 +613,10 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   font-size: 12px; box-shadow: 0 12px 34px var(--fx-shadow-deep); max-width: min(600px, 80%); text-align: center;
   animation: fx-toast-in .18s ease-out;
 }
-.fx-toast.error { border-color: var(--fx-red-line); background: var(--fx-red-bg); color: var(--fx-red); }
+.fx-toast.error {
+  border-color: var(--fx-red-line); background: var(--fx-red-bg); color: var(--fx-red);
+  width: max-content; overflow-wrap: anywhere; text-wrap: balance;
+}
 .fx-toast.success { border-color: light-dark(#acd8bf, #2f5e47); background: var(--fx-green-bg); color: var(--fx-green); }
 @keyframes fx-toast-in { from { opacity: 0; transform: translate(-50%, -6px); } to { opacity: 1; transform: translate(-50%, 0); } }
 

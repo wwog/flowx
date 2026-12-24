@@ -1,6 +1,6 @@
 import type { Context } from '@flowx/kernel'
 import {
-  commitGraphSave, externalTriggerIds, foldRun, nodeCatalog, planGraphSave, toRunView,
+  checkWorkflow, commitGraphSave, externalTriggerIds, foldRun, nodeCatalog, planGraphSave, setWorkflowTriggers, toRunView,
   type DefinitionRecord, type DefinitionSummary, type JournalEvent, type RunStatus, type RunSummary,
 } from '@flowx/runtime'
 import { FlowxError, type GraphRunTarget, type GraphWorkflowSpec, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
@@ -69,7 +69,7 @@ export function apply(ctx: Context): void {
 
   add('GET', '/api/definitions', () => ({ definitions: definitions.list() }))
 
-  const workflowView = (record: DefinitionSummary | DefinitionRecord) => {
+  const workflowView = (record: DefinitionSummary | DefinitionRecord, editor = false) => {
     const definition = definitions.load('artifact' in record ? record : definitions.get(record.id, record.revision)!)
     return {
       id: record.id,
@@ -79,12 +79,13 @@ export function apply(ctx: Context): void {
       createdAt: record.createdAt,
       triggers: definition.triggers,
       graph: definition.graph,
+      ...(editor && { check: checkWorkflow(ctx.nodes, definition) }),
     }
   }
 
   // Current trigger settings are independent of the revision pinned to a run.
   const editorView = (record: DefinitionSummary | DefinitionRecord, external = externalTriggerIds(ctx)) => ({
-    ...workflowView(record),
+    ...workflowView(record, true),
     hasExternalTrigger: external.has(record.id),
     triggersEnabled: definitions.triggersEnabled(record.id),
   })
@@ -152,7 +153,7 @@ export function apply(ctx: Context): void {
     checkRevision(request.params.id, request.headers['if-match'])
     const { enabled } = objectBody(request)
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled must be a boolean')
-    definitions.setTriggersEnabled(request.params.id ?? '', enabled)
+    setWorkflowTriggers(ctx, request.params.id ?? '', enabled)
     return { ok: true, enabled }
   })
 

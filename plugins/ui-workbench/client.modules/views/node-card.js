@@ -1,5 +1,5 @@
 import { h } from '@flowx/client-modules/ui'
-import { messageField } from '../model/values.js'
+import { messageField, sameValue } from '../model/values.js'
 import { drawEdges, edgeColor } from '../canvas/edges.js'
 import {
   activeGraph,
@@ -17,10 +17,12 @@ import { renderNodeIcon } from '../ui/icons.js'
 import { originBadge } from './origin.js'
 import { renderTerminal } from './terminal.js'
 
-function updateRequiredFields(state, card, node) {
-  const schema = triggerMetaFor(state, node.type)?.configSchema || nodeMetaFor(state, node.type)?.inputSchema
-  const missing = []
-  if (typeof node.title === 'string' && !node.title.trim()) missing.push('节点标题')
+export function nodeWarnings(state, node) {
+  const meta = nodeMetaFor(state, node.type)
+  const schema = triggerMetaFor(state, node.type)?.configSchema || meta?.inputSchema
+  const warnings = []
+  const missingKeys = new Set()
+  if (typeof node.title === 'string' && !node.title.trim()) warnings.push({ message: '请填写「节点标题」' })
   const required = new Set(schema?.required || [])
   for (const key of Object.keys(schema?.properties || {})) {
     if (messageField(node, key) === 'required') required.add(key)
@@ -28,33 +30,66 @@ function updateRequiredFields(state, card, node) {
   for (const key of required) {
     const value = node.config?.[key]
     if (value == null || (Array.isArray(value) && !value.length && messageField(node, key) === 'required') || (typeof value === 'string' && !value.trim())) {
-      missing.push(schema.properties?.[key]?.title || key)
+      warnings.push({ message: `请填写「${schema.properties?.[key]?.title || key}」` })
+      missingKeys.add(key)
     }
   }
-  card.classList.toggle('invalid', missing.length > 0)
+  if (!node.type.startsWith('trigger.') && !meta) {
+    const message = state.disabledNodes.has(node.type) ? '缺少运行插件，请启用' : '缺少运行插件'
+    warnings.push({ message, className: 'fx-missing-plugin' })
+    return warnings
+  }
+  // A saved diagnostic is stale as soon as its config changes, even during a pending PUT.
+  for (const issue of state.workflow?.check?.issues || []) {
+    if (issue.nodeId !== node.id || issue.kind === 'plugin' || missingKeys.has(issue.field)) continue
+    const saved = state.workflow.graph.nodes.find(n => n.id === node.id)
+    if (saved?.type === node.type && sameValue(saved.config, node.config)) {
+      warnings.push({ message: issue.message, className: 'fx-local-issue' })
+    }
+  }
+  return warnings
+}
+
+function updateNodeErrors(state, card, node) {
+  const warnings = nodeWarnings(state, node)
+  const invalid = warnings.length > 0
+  card.classList.toggle('invalid', invalid)
   const summary = card.querySelector('.fx-node-config')
-  summary.hidden = missing.length > 0
+  summary.hidden = invalid
   card.querySelector('.fx-node-errors')?.remove()
-  if (!missing.length) return
+  if (!invalid) return
   const errors = h('div', { class: 'fx-node-errors', role: 'alert' })
-  for (const field of missing) {
-    errors.appendChild(h('div', {},
+  for (const { message, className } of warnings) {
+    errors.appendChild(h('div', { class: className },
       h('svg', { width: 15, height: 15, viewBox: '0 0 20 20', 'aria-hidden': 'true' },
         h('path', { d: 'M10 18a8 8 0 1 1 0-16 8 8 0 1 1 0 16ZM10 6v4.5M10 14v.1',
           stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', fill: 'none' })),
-      `请填写「${field}」`,
+      message,
     ))
   }
   summary.after(errors)
 }
 
+function nodeHeading(state, node, history) {
+  const isTrigger = node.type.startsWith('trigger.')
+  const effect = isTrigger ? '触发器' : EFFECT_LABELS[nodeMetaFor(state, node.type)?.effect]
+  const description = !history && nodeDisplayDescription(state, node)
+  return [
+    h('div', { class: 'fx-node-head' },
+      renderNodeIcon(node.type, 'fx-node-icon'),
+      h('div', { class: 'fx-node-heading' },
+        h('div', { class: 'fx-node-title', text: nodeDisplayTitle(state, node) }),
+        h('div', { class: 'fx-node-type', text: node.type })),
+      effect && h('span', { class: `fx-node-tag${isTrigger ? ' trigger' : ''}`, text: effect })),
+    originBadge(state, node.type, 'fx-node-origin'),
+    description && h('div', { class: 'fx-node-desc', text: description }),
+  ].filter(Boolean)
+}
+
 export function renderNodeCard(state, node, options = {}) {
   const historyMode = options.history === true
   const historyInfo = historyMode ? options.historyInfo || historyNodeInfo(state, node) : null
-  const meta = nodeMetaFor(state, node.type)
   const isTrigger = node.type.startsWith('trigger.')
-  const effectLabel = isTrigger ? '触发器' : EFFECT_LABELS[meta?.effect] || ''
-  const icon = renderNodeIcon(node.type, 'fx-node-icon')
   const outputPorts =
     node.type === 'flow.if'
       ? [
@@ -90,22 +125,7 @@ export function renderNodeCard(state, node, options = {}) {
         width: `${nodeCardWidth(node.type)}px`,
       },
     },
-    h(
-      'div',
-      { class: 'fx-node-head' },
-      icon,
-      h(
-        'div',
-        { class: 'fx-node-heading' },
-        h('div', { class: 'fx-node-title', text: nodeDisplayTitle(state, node) }),
-        h('div', { class: 'fx-node-type', text: node.type }),
-      ),
-      effectLabel ? h('span', { class: `fx-node-tag${isTrigger ? ' trigger' : ''}`, text: effectLabel }) : null,
-    ),
-    originBadge(state, node.type, 'fx-node-origin'),
-    !historyMode && nodeDisplayDescription(state, node)
-      ? h('div', { class: 'fx-node-desc', text: nodeDisplayDescription(state, node) })
-      : null,
+    nodeHeading(state, node, historyMode),
     historyMode ? null : h('div', { class: 'fx-node-config', text: configSummary(node) }),
   )
   if (historyMode) {
@@ -163,7 +183,7 @@ export function renderNodeCard(state, node, options = {}) {
       )
     }
   }
-  if (!historyMode) updateRequiredFields(state, card, node)
+  if (!historyMode) updateNodeErrors(state, card, node)
   const edges = activeGraph(state)?.edges || []
   if (!isTrigger) {
     const incoming = edges.filter((edge) => edge.to === node.id)
@@ -221,7 +241,25 @@ export function refreshNodeCard(app, nodeId) {
   if (config) {
     el.querySelector('.fx-terminal')?.remove()
     config.textContent = configSummary(node)
-    updateRequiredFields(state, el, node)
+    updateNodeErrors(state, el, node)
     drawEdges(app)
   }
+}
+
+// Keep the card and its ports mounted during drag, and leave inspector inputs alone.
+export function refreshCatalogCards(app, { checksOnly = false } = {}) {
+  const { state } = app
+  if (state.history.open || !state.draft) return
+  const nodes = new Map(state.draft.nodes.map(node => [node.id, node]))
+  for (const card of app.rootEl.querySelectorAll('.fx-node')) {
+    const node = nodes.get(card.dataset.nodeId)
+    if (!node) continue
+    if (!checksOnly && !node.type.startsWith('trigger.')) {
+      card.querySelector('.fx-node-origin')?.remove()
+      card.querySelector('.fx-node-desc')?.remove()
+      card.querySelector('.fx-node-head').replaceWith(...nodeHeading(state, node, false))
+    }
+    updateNodeErrors(state, card, node)
+  }
+  drawEdges(app)
 }

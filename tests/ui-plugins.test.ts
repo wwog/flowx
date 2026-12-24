@@ -488,11 +488,19 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
       assert.deepEqual(JSON.parse(init.body), { name: installedPlugin.name })
       return Response.json({ ok: true, restartRequired: false })
     }
+    if (url === '/api/plugins/preview/stop') return Response.json({
+      nodes: ['demo.query'], workflows: [{ id: 'daily', title: '每日播报', disableTriggers: true }],
+      runCount: 2, fingerprint: JSON.parse(init.body).remove ? 'remove-plan' : 'disable-plan',
+    })
     if (url === '/api/plugins/enabled' && init?.method === 'POST') {
+      if (installedPlugin.active && !JSON.parse(init.body).enabled) {
+        assert.equal(JSON.parse(init.body).confirmation, 'disable-plan')
+      }
       installedPlugin.enabled = JSON.parse(init.body).enabled
       return Response.json({ ok: true, restartRequired: installedPlugin.enabled })
     }
     if (url === '/api/plugins/remove' && init?.method === 'POST') {
+      assert.equal(JSON.parse(init.body).confirmation, 'remove-plan')
       installed = false
       return Response.json({ ok: true, restartRequired: false })
     }
@@ -636,12 +644,29 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
   action('reload-plugin').click()
   await waitFor(() => page.textContent?.includes('已重新加载 demo-installed'), 'host plugin reloaded')
   assert.ok(requests.includes('POST /api/plugins/reload'))
+  const toggles = () => requests.filter(request => request === 'POST /api/plugins/enabled').length
+  action('toggle-plugin').click()
+  await waitFor(() => find('dialog.fx-modal'), 'disable confirmation')
+  assert.match(find('dialog.fx-modal').textContent, /每日播报[\s\S]*停止关联工作流.*关闭 1 个工作流的自动触发.*取消 2 个未结束的任务/)
+  find('dialog.fx-modal button').click()
+  await Promise.resolve()
+  assert.equal(toggles(), 2, 'cancelled disable never reached the host')
+  action('toggle-plugin').click()
+  await waitFor(() => find('dialog.fx-modal'), 'recheck disable')
+  find('dialog.fx-modal .fx-btn-danger').click()
+  await waitFor(() => action('toggle-plugin').textContent === '启用', 'disable confirmed')
+  assert.equal(toggles(), 3)
+  action('toggle-plugin').click()
+  await waitFor(() => action('toggle-plugin').textContent === '停用', 'enabled again')
   action('remove-plugin').click()
+  await waitFor(() => find('dialog.fx-modal'), 'delete confirmation')
   assert.match(find('dialog.fx-modal').textContent, /demo-installed.*\n.*永久删除安装目录/)
+  assert.match(find('dialog.fx-modal').textContent, /每日播报/)
   find('dialog.fx-modal button').click()
   await Promise.resolve()
   assert.ok(!requests.includes('POST /api/plugins/remove'))
   action('remove-plugin').click()
+  await waitFor(() => find('dialog.fx-modal'), 'recheck delete')
   find('dialog.fx-modal .fx-btn-danger').click()
   await waitFor(() => !action('remove-plugin'), 'plugin deleted')
   assert.ok(page.querySelector('[data-plugin-folder]'))

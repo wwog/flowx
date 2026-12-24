@@ -23,7 +23,7 @@ function transitions(plugin) {
   if (plugin.allowed === false) return '启用前需将插件加入 enabledPlugins 并重启 Flowx。' + removal
   if (plugin.hotReloadable && plugin.hasHostEntry) {
     const source = plugin.source === 'installed' ? '从安装副本重新加载。开发目录有修改时，请从该目录重新安装。' : '从原目录重新加载。'
-    return source + '有未结束的工作流、在途请求或服务依赖时暂不切换。' + removal
+    return source + '停用或移除前会确认需要停止的关联工作流。重新加载前需结束所有任务。有在途请求或服务依赖时暂不切换。' + removal
   }
   return timing + removal
 }

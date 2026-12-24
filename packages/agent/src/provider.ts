@@ -110,7 +110,7 @@ export interface AgentProvider {
 }
 
 export interface SessionQuery {
-  project: string
+  project?: string
   provider: string
   taskKey: string
 }
@@ -127,7 +127,7 @@ export interface IssueLink {
 export interface AgentCall {
   issue?: IssueLink
   worktree?: boolean
-  project: string
+  project?: string
   provider: string
   text: string
   strategy: 'new' | 'resume' | 'reuse'
@@ -167,6 +167,7 @@ export interface ChannelMessage {
 
 export interface AgentsService {
   register(provider: AgentProvider): Disposer
+  checkWorkflow(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
   channelProjects(): { id: string; name: string; cwd: string }[]
   /** Validate before showing a QR code. Invoke the returned function inside the grant transaction. */
   prepareChannel(input: { name: string; title: string; project: string; provider: string; mode: string }): () => string

@@ -1,6 +1,6 @@
 import type { Context } from '@flowx/kernel'
 import {
-  commitGraphSave, foldRun, externalTriggerIds, inspectCanvas, nodeCatalog, planGraphSave,
+  commitGraphSave, foldRun, externalTriggerIds, inspectCanvas, nodeCatalog, planGraphSave, setWorkflowTriggers,
   type DefinitionRecord, type SaveGraphSpec,
 } from '@flowx/runtime'
 import { isPluginCommand } from './context.ts'
@@ -104,7 +104,7 @@ async function workflow(ctx: Context, action: string, args: Args, approve: Appro
     if (typeof args.enabled !== 'boolean') throw new Error('需要布尔值 enabled')
     await approve(args.enabled ? '开启自动触发' : '关闭自动触发', key + ' ' + (previous?.title ?? ''))
     check()
-    definitions.setTriggersEnabled(key, args.enabled)
+    setWorkflowTriggers(ctx, key, args.enabled)
     return { id: key, triggersEnabled: args.enabled }
   }
   fields(args, 'id', 'title', 'description', 'graph', ...(action === 'update' ? ['revision'] : []))

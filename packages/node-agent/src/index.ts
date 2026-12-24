@@ -9,7 +9,7 @@ function choice(title: string, ...depends: string[]) {
 }
 
 const scope = {
-  project: z.string().trim().min(1).meta(choice('本地项目')),
+  project: z.string().trim().optional().meta({ ...choice('本地项目'), description: '留空不绑定项目' }),
   provider: z.string().trim().optional().meta({ ...choice('Agent'), default: 'codex' }),
 }
 const task = z.string().trim().max(512)
@@ -23,8 +23,9 @@ const session = z.object({
 export function apply(ctx: Context) {
   ctx.nodes.register(defineNode({
     name: 'agent.call', title: 'Agent · 调用', builtin: true, effect: 'external',
-    description: '在本地项目中发送消息并等待 Agent 回复。',
-    help: 'new 总是新建。resume 仅续聊指定的 Flowx 会话。reuse 按任务键复用最近关联的会话，未命中则新建。三种方式都可记录任务键。关联事项可传入已绑定项目的 tapd.get 或 jira.get 完整输出。启用独立 worktree 后从当前分支创建工作区，变更需在 Agent 页确认后才合并。审批或提问请到 Agent 页面处理。中断后请核对执行结果再重试。',
+    description: '发送消息并等待 Agent 回复。',
+    checkConfig: (config, dynamic) => ctx.agents.checkWorkflow(config, dynamic),
+    help: '本地项目留空时使用会话独立目录。关联事项和独立 worktree 需要选择项目。new 总是新建。resume 仅续聊指定的 Flowx 会话。reuse 按任务键复用最近关联的会话，未命中则新建。三种方式都可记录任务键。关联事项可传入已绑定项目的 tapd.get 或 jira.get 完整输出。启用独立 worktree 后从当前分支创建工作区，变更需在 Agent 页确认后才合并。审批或提问请到 Agent 页面处理。中断后请核对执行结果再重试。',
     input: z.object({
       ...scope,
       strategy: z.enum(['new', 'resume', 'reuse']).optional().meta({ title: '会话策略', default: 'new',
@@ -54,7 +55,8 @@ export function apply(ctx: Context) {
   ctx.nodes.register(defineNode({
     name: 'agent.sessions', title: 'Agent · 查询任务会话', builtin: true, effect: 'idempotent',
     description: '按项目、Agent 和任务键查找关联会话。',
-    help: '任务键由工作流定义，建议包含来源、站点、项目、事项类型、编号和用途。最多返回最近关联的 50 条未归档会话。可将 found 交给条件判断，将 chat 交给指定会话续聊。',
+    checkConfig: ({ project, provider }, dynamic) => ctx.agents.checkWorkflow({ project, provider }, dynamic),
+    help: '本地项目留空时只查询未绑定项目的会话。任务键由工作流定义，建议包含来源、站点、项目、事项类型、编号和用途。最多返回最近关联的 50 条未归档会话。可将 found 交给条件判断，将 chat 交给指定会话续聊。',
     input: z.object({ ...scope, taskKey: task.min(1).meta(taskLabel) }),
     output: z.object({
       found: z.boolean().describe('是否找到会话'), chat: z.string().describe('最近关联的会话 ID，未命中为空'),

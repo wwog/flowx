@@ -119,7 +119,7 @@ export function Queue({ data, shell, open }) {
       sections.map(([title, items]) => items.length ? h('div', { key: title },
         h('h2', null, title + ' · ' + items.length),
         items.map(task => h(TaskRow, { key: task.turn, task, shell, open,
-          projectName: data.projects.find(p => p.id === task.project)?.name }))) : null)))
+          projectName: data.projects.find(p => p.id === task.project)?.name ?? task.projectName }))) : null)))
 }
 
 function IssueTasks({ issue, shell }) {

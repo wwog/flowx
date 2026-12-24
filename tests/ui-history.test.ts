@@ -1,13 +1,14 @@
 /// <reference lib="dom" />
 import { resolveObjectURL } from 'node:buffer'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir, hostname, userInfo } from 'node:os'
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { boot, installDom, withoutMapGroupBy } from './dom.ts'
+import { boot, installDom, mockEventSource, withoutMapGroupBy } from './dom.ts'
 import { z } from '@flowx/sdk'
-import { hostFor, type TestHost } from './host-helpers.ts'
-import { waitFor, makeTempDir, sleep, writeConfirmation, writeLoopWorkflow, writeSteps } from './helpers.ts'
+import { BASE_ENABLED, hostFor, type TestHost } from './host-helpers.ts'
+import { waitFor, makeTempDir, sleep, writeConfirmation, writeGraph, writeLoopWorkflow, writeSteps } from './helpers.ts'
 
 // The browser workbench is a plain JS module and intentionally has no d.ts.
 // @ts-expect-error -- JS client plugin without declarations
@@ -471,6 +472,7 @@ test('finished live runs restore the editor while completed history stays open',
     button.click()
     await waitFor(() => !button.isConnected && action('run')?.disabled === false, id + ' returned to editor')
     assert.equal(root.querySelector('[data-world]'), canvas, 'fast run did not replace the editor')
+    if (status === 'failed') assert.match(root.querySelector('.fx-toast')!.textContent, /运行失败：.*durationMs/)
     assert.equal(root.querySelector('.fx-history-topbar, [data-playbar], [data-run-panel]'), null)
     action('toggle-runpanel').click()
     assert.ok(root.querySelector(`.fx-run-row .${status}`))
@@ -1387,11 +1389,54 @@ test('workbench exports pending edits and opens a new workflow only after succes
   selected = content
   upload()
   await waitFor(() => root.querySelector('.fx-toast')?.textContent.includes('已导入'), 'import complete')
+  assert.match(root.querySelector('.fx-toast.success')!.textContent!, /本机配置检查通过/)
   const imported = root.querySelector<HTMLInputElement>('[data-workflow-title]')!
   assert.equal(imported.value, '示例/流程（导入）')
   assert.ok(row(imported.dataset.workflowTitle!).hasAttribute('aria-current'))
   assert.match(root.querySelector('[data-node-id="step1"]')!.textContent, /before-export/)
   assert.equal(host.host.ctx.definitions.list().length, 3)
+})
+
+test('import marks a foreign Agent project, explains a failed run and clears the warning on a local selection', async t => {
+  const host = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent'] })
+  const { root, workbench, domWindow } = mountWorkbench(t, host)
+  const selected = JSON.stringify({ id: 'morning', graph: { nodes: [
+    { id: 'greet', type: 'agent.call', title: '早安问候', config: { project: 'foreign', text: 'hello' } },
+  ], edges: [] } })
+  t.mock.method(domWindow.HTMLInputElement.prototype, 'click', function (this: HTMLInputElement) {
+    Object.defineProperty(this, 'files', { value: [new File([selected], 'morning.flowx.json')] })
+    this.dispatchEvent(new domWindow.Event('change'))
+  })
+  const upload = await waitFor(() => workbench.navigation.querySelector<HTMLButtonElement>('[data-action="import-workflow"]:not(:disabled)'), 'ready')
+  upload.click()
+  const warning = await waitFor(() => root.querySelector('.fx-node.invalid[data-node-id="greet"] .fx-local-issue'), 'project warning')
+  assert.match(warning.textContent!, /找不到项目.*重新选择/)
+  assert.match(root.querySelector('.fx-toast.error')!.textContent!, /已导入.*1 个节点.*找不到项目/)
+  assert.deepEqual(await host.host.ctx.workflows.list(), [])
+  root.querySelector<HTMLButtonElement>('[data-action="run"]')!.click()
+  await waitFor(() => root.querySelector('.fx-toast.error')?.textContent.includes('运行失败：'), 'failed result')
+  assert.match(root.querySelector('.fx-toast.error')!.textContent!, /早安问候.*找不到项目/)
+  const card = root.querySelector<HTMLElement>('[data-node-id="greet"]')!
+  card.dispatchEvent(new domWindow.MouseEvent('pointerdown', { bubbles: true }))
+  card.dispatchEvent(new domWindow.MouseEvent('pointerup', { bubbles: true }))
+  const input = root.querySelector<HTMLInputElement>('[data-config-key="project"]')!
+  assert.equal(input.value, 'foreign')
+  const set = (value: string) => {
+    input.value = value
+    input.dispatchEvent(new domWindow.Event('change', { bubbles: true }))
+  }
+  const { projects } = await (await host.url('/api/agent')).json()
+  const { definitions } = host.host.ctx
+  const id = definitions.list()[0].id
+  set(projects[0].id)
+  await waitFor(() => definitions.load(definitions.get(id)!).graph.nodes[0].config?.project === projects[0].id, 'local project saved')
+  assert.equal(root.querySelector('.fx-node.invalid'), null)
+  set('foreign-again')
+  await waitFor(() => root.querySelector('.fx-node.invalid .fx-local-issue'), 'rechecked after save')
+  set('')
+  await waitFor(() => !definitions.load(definitions.get(id)!).graph.nodes[0].config?.project, 'unbound saved')
+  assert.equal(root.querySelector('.fx-node.invalid'), null)
+  assert.equal(root.querySelector('[data-config-key="project"]'), input)
 })
 
 test('workflow menu actions use the chosen row and preserve unrelated editor state', async (t) => {
@@ -1967,21 +2012,76 @@ test('the node menu opts into reuse for one single step and links back to its so
   assert.equal(single.callCount, 1)
 })
 
+test('disabled, restored and removed nodes update existing cards, automatic triggers and failure reasons', async t => {
+  const dataDir = makeTempDir('ui-plugin-state-')
+  const name = 'sample-provider'
+  const plugin = join(dataDir, 'plugins', name)
+  mkdirSync(plugin, { recursive: true })
+  writeFileSync(join(plugin, 'plugin.json'), JSON.stringify({
+    name, version: '1', entry: 'index.mjs', registrations: { nodes: ['sample.query'] },
+  }))
+  writeFileSync(join(plugin, 'index.mjs'), `
+    export const inject = ['nodes']
+    export function apply({ nodes }) {
+      nodes.register({ name: 'sample.query', input: nodes.z.unknown(), output: nodes.z.null(),
+        effect: 'pure', execute() { return null } })
+    }
+  `)
+  writeFileSync(join(dataDir, 'plugin-state.json'), JSON.stringify({ disabled: [name], removed: [] }))
+  const workflowDir = makeTempDir('ui-plugin-flow-')
+  writeGraph(workflowDir, { id: 'daily', graph: {
+    nodes: [
+      { id: 'timer', type: 'trigger.schedule', config: { cron: '0 9 * * *' } },
+      { id: 'query', type: 'sample.query', title: '查询', config: { city: '成都' } },
+    ],
+    edges: [{ id: 'a', from: 'timer', to: 'query' }],
+  } })
+  const options = { dataDir, workflowDir, enabledPlugins: [...BASE_ENABLED, name] }
+  const cold = await hostFor(t, options)
+  assert.equal(cold.host.ctx.definitions.triggersEnabled('daily'), false)
+  assert.deepEqual((await (await cold.url('/api/nodes')).json()).disabledNodes, [{ name: 'sample.query', plugin: name }])
+  await cold.url('/api/plugins/enabled', { method: 'POST', body: { name, enabled: true } })
+  await cold.host.stop()
+  const host = await hostFor(t, options)
+  const sources = mockEventSource(t)
+  host.host.ctx.on('flowx/nodes-changed', () => sources[0].emit('nodes-changed', {}))
+  const { root, workbench } = mountWorkbench(t, host)
+  const card = await waitFor(() => root.querySelector<HTMLElement>('.fx-node[data-node-id="query"]'), 'query card')
+  const warning = () => card.querySelector('.fx-missing-plugin')?.textContent
+  const change = async (enabled?: boolean) => {
+    const response = await host.url('/api/plugins/' + (enabled === undefined ? 'remove' : 'enabled'),
+      { method: 'POST', body: { name, enabled } })
+    assert.equal(response.status, 200)
+  }
+  assert.equal(warning(), undefined)
+  await change(false)
+  await waitFor(() => warning() === '缺少运行插件，请启用', 'disabled in current canvas')
+  assert.ok(card.classList.contains('invalid'))
+  assert.match(card.textContent, /sample-provider/)
+  assert.equal(root.querySelector('.trigger-node.invalid'), null)
+  root.querySelector<HTMLButtonElement>('[data-action="run"]')!.click()
+  await waitFor(() => root.querySelector('.fx-toast.error')?.textContent.includes('sample-provider'), 'failure names provider')
+  assert.match(root.querySelector('.fx-toast.error')!.textContent, /运行失败：.*sample.query.*已停用，请启用/)
+  await change(true)
+  await waitFor(() => !card.classList.contains('invalid'), 'restored plugin clears warning')
+  assert.equal(warning(), undefined)
+  await change(false)
+  await waitFor(() => warning() === '缺少运行插件，请启用', 'disabled again')
+  await change()
+  await waitFor(() => warning() === '缺少运行插件', 'removed in current canvas')
+  assert.ok(card.classList.contains('invalid'))
+  assert.ok(card.isConnected)
+  assert.equal(card.querySelector('.fx-node-origin'), null)
+  assert.equal(workbench.drafts.size, 0)
+  root.querySelector<HTMLButtonElement>('[data-action="run"]')!.click()
+  await waitFor(() => root.querySelector('.fx-toast.error')?.textContent.endsWith('缺少运行插件'), 'missing plugin reason')
+})
+
 test('node catalog events update an open palette without replacing the editor or its search', async t => {
   const workflowDir = makeTempDir('ui-node-catalog-')
   writeConfirmation(workflowDir)
   const host = await hostFor(t, { workflowDir })
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'EventSource')
-  let events: EventTarget
-  class Source extends EventTarget {
-    constructor() { super(); events = this }
-    close() {}
-  }
-  Object.defineProperty(globalThis, 'EventSource', { value: Source, configurable: true })
-  t.after(() => {
-    if (previous) Object.defineProperty(globalThis, 'EventSource', previous)
-    else delete (globalThis as any).EventSource
-  })
+  const sources = mockEventSource(t)
   const { root } = mountWorkbench(t, host)
   const button = await waitFor(() => root.querySelector<HTMLElement>('[data-action="add-node-focus"]'), 'palette button')
   button.click()
@@ -1995,12 +2095,12 @@ test('node catalog events update an open palette without replacing the editor or
       ctx.nodes.register({ name: 'demo.live', input: z.unknown(), output: z.null(), effect: 'pure', execute: () => null })
     },
   })
-  events!.dispatchEvent(new Event('nodes-changed'))
+  sources[0].emit('nodes-changed', {})
   const card = () => root.querySelector('[data-palette-card="demo.live"]')
   await waitFor(card, 'new plugin node')
   assert.match(card()!.textContent!, /demo-plugin/)
   fiber.dispose()
-  events!.dispatchEvent(new Event('nodes-changed'))
+  sources[0].emit('nodes-changed', {})
   await waitFor(() => !card(), 'unloaded plugin node')
   assert.equal(root.querySelector('[data-palette-search]'), search)
   assert.equal(search.value, 'demo.live')

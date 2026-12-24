@@ -81,7 +81,8 @@ export function Agent({ sidebar, shell, state, css, FilePicker }) {
   const chat = data.chats.find(c => c.id === selection.chat) ?? data.channels.find(c => c.id === selection.chat)
   const disconnected = chat?.connected === false
   const channelId = chat?.channel && chat.id
-  const project = data.projects.find(p => p.id === (chat?.project || selection.project)) ?? data.projects[0]
+  const project = chat?.project === '' ? { id: '', name: '未绑定项目', bindings: {} }
+    : data.projects.find(p => p.id === (chat?.project || selection.project)) ?? data.projects[0]
   const provider = chat ? data.providers.find(p => p.id === chat.provider) :
     data.providers.find(p => p.id === selection.provider) ?? data.providers[0]
   const key = chat?.id || project?.id
@@ -137,7 +138,7 @@ export function Agent({ sidebar, shell, state, css, FilePicker }) {
     finally { wait(false) }
   }
 
-  const settings = project && !project.self ? () => open({ type: 'project', project }) : null
+  const settings = project?.id && !project.self ? () => open({ type: 'project', project }) : null
   function suggest(text) {
     change({ text: text + (draft.text || '') })
     input.current?.focus()

@@ -2,7 +2,7 @@ import type { Context } from '@flowx/kernel'
 import { parseWorkflowCanvas, retryPolicySchema, type WorkflowGraphNode } from '@flowx/sdk'
 import type { SaveGraphSpec } from './definitions.ts'
 import { canonicalJson } from './json.ts'
-import type { NodesService } from './nodes.ts'
+import { missingNodeError, type NodesService } from './nodes.ts'
 
 function hasNodeEdits(previous: WorkflowGraphNode[], nodes: WorkflowGraphNode[]): boolean {
   const byId = new Map(previous.map(node => [node.id, node]))
@@ -25,6 +25,16 @@ export function externalTriggerIds(ctx: Context) {
 
 export function inspectCanvas({ id, title, description, nodes, edges }: SaveGraphSpec) {
   return parseWorkflowCanvas({ id, title, description, graph: { nodes, edges } })
+}
+
+export function setWorkflowTriggers(ctx: Context, id: string, enabled: boolean) {
+  const record = enabled && ctx.definitions.get(id)
+  if (record) {
+    const missing = ctx.definitions.load(record).graph.nodes.find(node =>
+      !node.type.startsWith('trigger.') && !ctx.nodes.get(node.type))
+    if (missing) throw missingNodeError(ctx.nodes, missing.type)
+  }
+  ctx.definitions.setTriggersEnabled(id, enabled)
 }
 
 export async function planGraphSave(ctx: Context, spec: SaveGraphSpec) {
@@ -62,6 +72,7 @@ export function nodeCatalog(registry: NodesService) {
   }
   return {
     retrySchema: retryPolicySchema.toJSONSchema(),
+    disabledNodes: registry.disabledNodes(),
     nodes: registry.entries().map(({ definition: node, plugin, builtin }) => ({
       name: node.name,
       title: node.title ?? node.name,

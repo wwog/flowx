@@ -40,6 +40,65 @@ function register(h: TestHost, run: AgentProvider['run']) {
   } })
 }
 
+test('Agent nodes without a project keep their own directories, sessions and queue history', async t => {
+  const workflowDir = makeTempDir('unbound-agent-')
+  const query = { provider: 'fixture', taskKey: 'morning' }
+  const input = { ...query, strategy: 'reuse' as const, text: 'Hello' }
+  writeSteps(workflowDir, 'greet', ['agent.call', input])
+  writeSteps(workflowDir, 'lookup', ['agent.sessions', { ...query, project: '  ' }])
+  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-node-agent']
+  let h = await startExampleHost({ enabledPlugins, workflowDir })
+  t.after(() => h.host.stop())
+  const dirs: string[] = []
+  const run: AgentProvider['run'] = async ({ cwd, text }, sink) => {
+    dirs.push(cwd)
+    sink.item({ id: 'reply', type: 'message', text })
+  }
+  register(h, run)
+  async function execute(name: string) {
+    const { workflows } = h.host.ctx
+    const { runId } = await workflows.start(name, {})
+    await workflows.waitForIdle()
+    const result = (await workflows.get(runId))!
+    assert.equal(result.status, 'completed', JSON.stringify(result.error))
+    return result.output as any
+  }
+  const [project] = (await read(h)).projects
+  const first = await execute('greet')
+  assert.equal(first.text, input.text)
+  assert.equal(dirs[0], join(h.dataDir, 'agent-workspaces', first.chat))
+  assert.ok(existsSync(dirs[0]))
+  assert.equal((await execute('lookup')).chat, first.chat)
+  const meta = await read(h)
+  assert.deepEqual(meta.projects, [project])
+  assert.equal(meta.chats[0].project, '')
+  assert.equal(meta.tasks[0].projectName, '未绑定项目')
+  assert.equal((await read(h, '/tasks/' + first.turn + '/open', {})).chat, first.chat)
+  await h.host.stop()
+  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  register(h, run)
+  assert.equal((await execute('greet')).chat, first.chat)
+  assert.equal(dirs[1], dirs[0])
+  const { agents } = h.host.ctx
+  const origin = { runId: 'test', callIndex: 1 }
+  const signal = new AbortController().signal
+  const fresh = await agents.call({ ...input, strategy: 'new' }, origin, signal)
+  assert.notEqual(dirs[2], dirs[0])
+  const bound = await agents.call({ ...input, project: project.id }, origin, signal)
+  assert.equal(bound.reused, false)
+  assert.equal(dirs[3], project.cwd)
+  assert.equal(agents.sessions(query)[0].chat, fresh.chat)
+  assert.equal(agents.sessions({ ...query, project: project.id })[0].chat, bound.chat)
+  const resume = { ...input, strategy: 'resume' as const, chat: first.chat }
+  await assert.rejects(agents.call({ ...resume, project: project.id }, origin, signal), /跨项目/)
+  await assert.rejects(agents.call({ ...resume, chat: bound.chat }, origin, signal), /跨项目/)
+  await assert.rejects(agents.call({ ...input, worktree: true }, origin, signal), /选择本地项目/)
+  await assert.rejects(agents.call({ ...input, issue }, origin, signal), /选择本地项目/)
+  assert.equal((await agents.call(resume, origin, signal)).chat, first.chat)
+  assert.equal((await read(h, '/turns', { ...resume, project: '' })).chat, first.chat)
+  assert.equal((await api(h, '/turns', { ...input, project: '' })).status, 400)
+})
+
 test('Workflow queue reserves chats, cancels pending calls, separates projects and interrupts on restart', async t => {
   const enabledPlugins = ['flowx-server', 'flowx-agent']
   let h = await startExampleHost({ enabledPlugins })

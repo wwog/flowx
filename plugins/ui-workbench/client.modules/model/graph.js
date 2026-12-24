@@ -41,7 +41,7 @@ export function originFor(state, type) {
   const meta = nodeMetaFor(state, type) || triggerMetaFor(state, type)
   return {
     builtin: meta?.builtin === true,
-    plugin: typeof meta?.plugin === 'string' ? meta.plugin : '',
+    plugin: meta?.plugin || state.disabledNodes?.get(type) || '',
   }
 }
 

@@ -95,6 +95,8 @@ export interface NodeDefinition<Input = unknown, Output = unknown> {
   graphContext?: boolean
   input: z.ZodType<Input>
   output: z.ZodType<Output>
+  /** Read-only local checks on raw canvas config. Dynamic fields depend on runtime templates. */
+  checkConfig?(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
   /**
    * Return the node output, or call `exec.suspend(payload)` (which never
    * returns).  `void` is allowed so a suspending execute can look natural.
@@ -491,6 +493,11 @@ function templatePath(scope: Record<string, unknown>, expression: string): unkno
     throw new FlowxError('GRAPH_TEMPLATE_ERROR', `template path "${expression}" is undefined`)
   }
   return current
+}
+
+export function hasGraphTemplate(value: unknown): boolean {
+  if (typeof value === 'string') return /\{\{\s*([^{}]+?)\s*\}\}/.test(value)
+  return !!value && typeof value === 'object' && Object.values(value).some(hasGraphTemplate)
 }
 
 export function resolveGraphTemplate(value: unknown, scope: Record<string, unknown>): unknown {

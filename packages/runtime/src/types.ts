@@ -123,9 +123,11 @@ export interface WorkflowsService {
   listWaits(filter?: ListWaitsFilter): Promise<WaitView[]>
   getWait(waitId: string): Promise<WaitView | undefined>
   getEvents(runId: string): Promise<JournalEvent[]>
-  canChangePlugins?(): boolean
-  /** Resolves when no driver is currently running. Useful for tests and shutdown. */
-  waitForIdle(): Promise<void>
+  /** Pinned revisions that can still call one of these types. Unknown revisions block unloading. */
+  runsUsingNodes(types: ReadonlySet<string>): RunSummary[] | undefined
+  canChangePlugins?(unloading?: ReadonlySet<string>): boolean
+  /** Wait for all drivers, or just the specified runs, to finish. */
+  waitForIdle(runIds?: ReadonlySet<string>, signal?: AbortSignal): Promise<void>
 }
 
 declare module '@flowx/kernel' {

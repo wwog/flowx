@@ -3,6 +3,7 @@ import { confirmModal } from '@flowx/client-modules/modal'
 import { activeRun } from '../model/history.js'
 import { clone } from '../model/values.js'
 import { renderEditor } from '../views/editor.js'
+import { refreshCatalogCards } from '../views/node-card.js'
 import { refreshRuns } from './runs.js'
 import { renderTriggerSwitch, showTriggerSwitch, updateSaveStatus } from '../views/topbar.js'
 import { updateWorkflowStatuses } from '../views/workflow-tree.js'
@@ -123,7 +124,10 @@ async function writeGraph(app, workflow, edit) {
         body: { nodes: edit.draft.nodes, edges: edit.draft.edges, confirmStop: confirmed },
       })
       if (workflow.edit !== edit) return
+      const recheck = workflow.check?.issues.length || saved.check?.issues.length
       workflow.graph = saved.graph
+      workflow.check = saved.check
+      if (recheck && app.rootEl && app.state.workflow === workflow) refreshCatalogCards(app, { checksOnly: true })
       workflow.revision = saved.revision
       workflow.triggers = saved.triggers
       workflow.hasExternalTrigger = saved.hasExternalTrigger
