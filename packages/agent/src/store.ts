@@ -68,6 +68,13 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       owner TEXT NOT NULL, session TEXT, title TEXT NOT NULL, model TEXT, effort TEXT, mode TEXT NOT NULL,
       updated INTEGER NOT NULL, archived INTEGER DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS agent_chat_times (
+      chat TEXT PRIMARY KEY REFERENCES agent_chats(id), started_at INTEGER, last_message_at INTEGER
+    );
+    CREATE TRIGGER IF NOT EXISTS agent_chat_created AFTER INSERT ON agent_chats
+    BEGIN
+      INSERT INTO agent_chat_times(chat, started_at) VALUES (NEW.id, NEW.updated);
+    END;
     CREATE TABLE IF NOT EXISTS agent_turns (
       id TEXT PRIMARY KEY, chat TEXT NOT NULL REFERENCES agent_chats(id), input TEXT NOT NULL,
       status TEXT NOT NULL, items TEXT NOT NULL, error TEXT
@@ -102,6 +109,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
   db.exec("INSERT OR IGNORE INTO agent_projects(id,cwd,name,bindings) VALUES ('','','未绑定项目','{}')")
   const completed = `EXISTS (SELECT 1 FROM agent_turns WHERE chat=agent_chats.id AND status='completed') AS completed`
   const channel = '(SELECT name FROM agent_channels WHERE chat=agent_chats.id) AS channel'
+  const messageTime = db.prepare(`INSERT INTO agent_chat_times(chat,last_message_at) VALUES (?,?)
+    ON CONFLICT(chat) DO UPDATE SET last_message_at=excluded.last_message_at`)
   function saveChat(chat: Chat) {
     db.prepare(`INSERT INTO agent_chats (id,project,provider,owner,title,model,effort,mode,updated)
       VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,
@@ -157,6 +166,14 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       return db.prepare(`SELECT *,${completed},${channel} FROM agent_chats
         WHERE id=? AND (archived=0 OR ? OR id IN (SELECT chat FROM agent_channels))`).get(id, Number(includeArchived)) as unknown as Chat | undefined
     },
+    // Only inspect the requested transcript. Deltas replace the same message in items.
+    chatSummary(id: string) {
+      return db.prepare(`SELECT started_at AS startedAt, last_message_at AS lastMessageAt,
+        (SELECT count(*) FROM agent_turns WHERE chat=c.id) +
+        (SELECT count(*) FROM agent_turns t, json_each(t.items) i
+          WHERE t.chat=c.id AND i.value->>'type'='message' AND length(i.value->>'text')>0) AS messageCount
+        FROM agent_chats c LEFT JOIN agent_chat_times a ON a.chat=c.id WHERE c.id=?`).get(id)
+    },
     edit(id: string, title: string, archive: boolean) {
       db.prepare('UPDATE agent_chats SET title=?, archived=? WHERE id=?').run(title, Number(archive), id)
     },
@@ -174,6 +191,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         saveChat(chat)
         db.prepare("INSERT INTO agent_turns(id,chat,input,status,items) VALUES (?,?,?,?,'[]')")
           .run(turn.id, chat.id, JSON.stringify(message ? { ...input, source: chat.channel } : input), turn.status)
+        messageTime.run(chat.id, chat.updated)
         if (message) db.prepare('INSERT INTO agent_channel_messages(chat,message,turn) VALUES (?,?,?)')
           .run(chat.id, message, turn.id)
         if (origin) tasks.create(turn.id, origin, chat.updated)
@@ -187,12 +205,16 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     session(id: string, session: string) {
       db.prepare('UPDATE agent_chats SET session=? WHERE id=?').run(session, id)
     },
-    save(turn: Turn) {
-      const saved = db.prepare("UPDATE agent_turns SET status=?,items=?,error=? WHERE id=? AND status IN ('queued','running')")
-        .run(turn.status, JSON.stringify(turn.items), turn.error ?? null, turn.id)
-      if (saved.changes && turn.status !== 'running' && turn.status !== 'queued') {
-        db.prepare('UPDATE agent_chats SET updated=? WHERE id=?').run(Date.now(), turn.chat)
-      }
+    save(turn: Turn, messageAt?: number) {
+      withTransaction(db, () => {
+        const saved = db.prepare("UPDATE agent_turns SET status=?,items=?,error=? WHERE id=? AND status IN ('queued','running')")
+          .run(turn.status, JSON.stringify(turn.items), turn.error ?? null, turn.id)
+        if (!saved.changes) return
+        if (messageAt !== undefined) messageTime.run(turn.chat, messageAt)
+        if (turn.status !== 'running' && turn.status !== 'queued') {
+          db.prepare('UPDATE agent_chats SET updated=? WHERE id=?').run(Date.now(), turn.chat)
+        }
+      })
     },
     messages(id: string): HistoryMessage[] {
       // Only read conversational text. Tool details, binary attachments and approvals stay local.

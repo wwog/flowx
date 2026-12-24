@@ -79,10 +79,12 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     const running = () => turn.status === 'running' && !signal.aborted
     store.start(entry, turn, input, origin, options.message?.id)
     let timer: NodeJS.Timeout | undefined
+    let messageAt: number | undefined
     function flush(refresh = false) {
       clearTimeout(timer)
       timer = undefined
-      store.save(turn)
+      store.save(turn, messageAt)
+      messageAt = undefined
       send('turn', { turn, requests: requests(job) })
       if (refresh) send('refresh')
     }
@@ -119,6 +121,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (turn.status !== 'running') return
         // An interrupted provider may still report how an existing tool stopped.
         if (signal.aborted && (item.type !== 'activity' || items.get(item.id)?.status !== 'inProgress')) return
+        if (item.type === 'message' && item.text && item.text !== items.get(item.id)?.text) messageAt = Date.now()
         items.set(item.id, item)
         timer ??= setTimeout(flush, 80)
       },

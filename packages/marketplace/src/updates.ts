@@ -4,7 +4,7 @@ import { HttpError } from '@flowx/server'
 import type { Listing, Repository } from './catalog.ts'
 import type { Catalog } from './repository.ts'
 
-type Candidate = Pick<Listing, 'name' | 'title' | 'description'> & { version: string }
+type Candidate = Pick<Listing, 'name' | 'title' | 'description' | 'types'> & { version: string }
 type Update = Candidate & Pick<Catalog, 'revision' | 'source' | 'repository'> & { updateFrom: string }
 type ReadCatalog = (repo: Repository, signal: AbortSignal, previous?: Catalog) => Promise<Catalog>
 
@@ -43,8 +43,8 @@ export class MarketUpdates {
   // Keep thumbnails in SQLite and only retain the fields needed by the badges.
   private index({ repository, revision, source, plugins }: Catalog) {
     const entries = new Map<string, Candidate>()
-    for (const { name, version, title, description } of plugins) {
-      if (version) entries.set(name, { name, version, title, description })
+    for (const { name, version, title, description, types } of plugins) {
+      if (version) entries.set(name, { name, version, title, description, types })
     }
     this.indexes.set(repository.id, { revision, source, entries })
   }

@@ -369,6 +369,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (!Object.hasOwn(bindings, app)) invalid('请先绑定项目')
     return source(app).issue(bindings[app], string(data.id))
   })
+  ctx.server.route('GET', '/api/agent/chats/:id/summary', req => store.chatSummary(chat(req.params.id).id))
   ctx.server.route('GET', '/api/agent/chats/:id', req => {
     const { id } = chat(req.params.id)
     const job = active.get(id)

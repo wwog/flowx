@@ -19,6 +19,8 @@ export interface Listing {
   name: string
   title?: string
   description: string
+  types?: string[]
+  banner?: string
   dir: string
   version?: string
   image?: string
@@ -54,7 +56,7 @@ export function parseIndex(text: string): Listing[] {
     const invalid = (message: string) => new HttpError(400, 'INVALID_INDEX', `index.jsonl 第 ${i + 1} 行${message}`)
     let item
     try { item = JSON.parse(line) } catch { throw invalid('不是有效的 JSON') }
-    const { name, title, version, description = '', dir, image } = item ?? {}
+    const { name, title, version, description = '', types = [], banner, dir, image } = item ?? {}
     if (typeof name !== 'string' || !pluginNamePattern.test(name)) throw invalid('的插件名无效')
     if (entries.has(name)) throw invalid('的插件名重复：' + name)
     if (!relativePath(dir)) throw invalid('的插件目录无效')
@@ -64,7 +66,13 @@ export function parseIndex(text: string): Listing[] {
     if (image !== undefined && !relativePath(image) && !(typeof image === 'string' && validUrl(image, false))) {
       throw invalid('的图片地址无效')
     }
-    entries.set(name, { name, description, dir, ...(title && { title }), ...(version && { version }), ...(image && { image }) })
+    if (!Array.isArray(types) || types.some(type => typeof type !== 'string')) throw invalid('的插件类型须为字符串数组')
+    if (banner !== undefined && (typeof banner !== 'string' || !banner.trim())) throw invalid('的推荐文案无效')
+    const labels = [...new Set(types.map(type => type.trim()).filter(Boolean))]
+    entries.set(name, {
+      name, description, dir, ...(title && { title }), ...(version && { version }), ...(image && { image }),
+      ...(labels.length && { types: labels }), ...(banner && { banner: banner.trim() }),
+    })
   }
   return [...entries.values()]
 }

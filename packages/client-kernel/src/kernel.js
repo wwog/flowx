@@ -328,6 +328,7 @@ class ClientKernel {
           if (!Array.isArray(data.plugins)) return
           void this.updateModules(data.plugins).catch((error) => {
             console.error('[flowx client] module update failed:', error)
+            this.showReloadError(error)
           })
         } catch (error) {
           console.error('[flowx client] invalid client-modules event:', error)
@@ -450,9 +451,8 @@ class ClientKernel {
 
   showReloadError(error) {
     if (typeof document === 'undefined' || !document.body) return
-    let element = document.getElementById('flowx-reload-error')
-    if (!element) {
-      element = document.createElement('div')
+    if (!this.reloadError) {
+      const element = document.createElement('div')
       element.id = 'flowx-reload-error'
       element.setAttribute('role', 'alert')
       element.style.cssText = [
@@ -460,26 +460,52 @@ class ClientKernel {
         'right:16px',
         'bottom:16px',
         'z-index:2147483647',
-        'max-width:520px',
+        'box-sizing:border-box',
+        'max-width:min(520px, calc(100vw - 32px))',
         'padding:12px 14px',
         'border:1px solid var(--fx-red-line, #6a3636)',
         'border-radius:10px',
         'background:var(--fx-red-bg, #251618)',
         'color:var(--fx-red, #ffc0c0)',
         'font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace',
-        'white-space:pre-wrap',
         'box-shadow:0 12px 32px rgba(0,0,0,.35)',
       ].join(';')
+      const header = document.createElement('div')
+      header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:6px;font:600 13px var(--fx-sans,system-ui)'
+      header.textContent = 'Flowx 插件热重载失败'
+      const restart = document.createElement('button')
+      restart.type = 'button'
+      restart.textContent = '重启'
+      const desktop = this.get('desktop')
+      restart.title = desktop ? '重启 Flowx 应用' : '重新加载当前工作台'
+      restart.style.cssText = 'flex:none;width:76px;height:30px;border:1px solid currentColor;border-radius:7px;background:transparent;color:inherit;font:inherit;cursor:pointer'
+      const message = document.createElement('div')
+      message.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto;overscroll-behavior:contain'
+      const status = document.createElement('div')
+      restart.addEventListener('click', async () => {
+        restart.disabled = true
+        restart.textContent = '重启中…'
+        status.textContent = ''
+        try {
+          if (desktop) await desktop.restart()
+          else window.location.reload()
+        } catch (reason) {
+          restart.disabled = false
+          restart.textContent = '重启'
+          status.textContent = `重启失败：${reason?.message ?? reason}`
+        }
+      })
+      header.append(restart)
+      element.append(header, message, status)
       document.body.appendChild(element)
+      this.reloadError = { element, message }
     }
-    element.textContent = `flowx 插件热重载失败：\n${
-      error instanceof Error ? error.message : String(error)
-    }`
+    this.reloadError.message.textContent = error instanceof Error ? error.message : String(error)
   }
 
   clearReloadError() {
-    if (typeof document === 'undefined') return
-    document.getElementById('flowx-reload-error')?.remove()
+    this.reloadError?.element.remove()
+    this.reloadError = undefined
   }
 }
 

@@ -1,7 +1,9 @@
 import { confirmModal } from '@flowx/client-modules/modal'
+import { recommendations } from './client.modules/banner.js'
+import { marketGrid, typesOf } from './client.modules/grid.js'
+import { styles } from './client.modules/style.js'
 
 const base = '/marketplace/repositories'
-const versionLabel = version => version.startsWith('v') ? version : 'v' + version
 
 function origin({ repository, source, revision }) {
   if (source === 'local') return 'Flowx 本地示例'
@@ -33,7 +35,7 @@ export function apply(ctx) {
     apiRequest(base + '/' + id + '/plugins', { signal: lifetime.signal })
       .then(result => { entry.result = result }, error => { entry.error = error.message })
       .finally(() => {
-        if (!lifetime.signal.aborted && selected === id && !showingUpdates && catalogs.get(id) === entry) syncViews()
+        if (!lifetime.signal.aborted && (showingUpdates || selected === id) && catalogs.get(id) === entry) syncViews()
       })
     return entry
   }
@@ -75,21 +77,25 @@ export function apply(ctx) {
   }) => {
     let catalog
     let busy = false
+    let type = ''
+    const grid = marketGrid(h, icon, scrollContainer, signal)
+    const banner = recommendations(h, grid.logo, name => grid.reveal(name, true), signal)
+    const { list } = grid
     const pending = new Map()
     const messages = new Map()
     const source = h('select', { class: 'fx-plugin-input', 'aria-label': '市场仓库', onChange: () => {
       selected = source.value
-      search.value = ''
+      resetFilters()
       notice('')
       syncSummary()
     } })
-    const refresh = h('button', { class: 'fx-btn', 'data-action': 'refresh-market', onClick: () => {
+    const refresh = h('button', { class: 'fx-market-refresh', title: '刷新当前仓库', 'aria-label': '刷新当前仓库', 'data-action': 'refresh-market', onClick: () => {
       if (!source.value) return refreshUpdates()
       return change('', async () => {
         await apiRequest(base + '/' + source.value + '/refresh', { method: 'POST', signal })
         if (!signal.aborted) await refreshUpdates()
       })
-    } }, icon('refresh'), '刷新')
+    } }, icon('refresh'))
     const remove = h('button', { class: 'fx-btn fx-btn-danger', onClick: removeRepo }, '移除仓库')
     const browse = h('button', { type: 'button', onClick: () => switchList(false), text: '浏览市场' })
     const available = h('button', {
@@ -103,19 +109,21 @@ export function apply(ctx) {
         notice('')
       }),
     }, icon('refresh'), '重新检测')
-    const controls = h('div', { class: 'fx-plugin-install-row' }, source, refresh, remove)
-    const info = h('p', { class: 'fx-market-source' })
+    const info = h('span', { class: 'fx-market-source' })
+    const controls = h('div', { class: 'fx-market-controls' },
+      h('div', { class: 'fx-market-repo' }, source, refresh), remove)
     const hint = h('div', { class: 'fx-plugin-notice info', hidden: true })
     const status = h('div', { role: 'status', hidden: true })
-    const list = h('div', { class: 'fx-market-list' })
+    const categories = h('div', { class: 'fx-market-types', role: 'group', 'aria-label': '插件类型' })
     const search = h('input', {
-      type: 'search', class: 'fx-plugin-input', placeholder: '搜索名称或简介', 'aria-label': '搜索市场插件', onInput: renderList,
+      type: 'search', placeholder: '搜索插件', 'aria-label': '搜索市场插件', onInput: renderList,
     })
-    const count = h('span', { class: 'fx-plugin-hint' })
+
     const updateAll = h('button', {
       class: 'fx-btn fx-btn-primary', 'data-action': 'update-all', onClick: () => install(updates(), true),
     })
-    const filters = h('div', { class: 'fx-plugin-install-row', hidden: true }, search, count, updateAll)
+    const filters = h('div', { class: 'fx-market-filters', hidden: true },
+      categories, h('label', { class: 'fx-plugin-search' }, icon('search'), search))
     const field = (label, placeholder, required = false) => h('input', {
       class: 'fx-plugin-input', 'aria-label': label, placeholder, required, autocomplete: 'off',
     })
@@ -154,15 +162,34 @@ export function apply(ctx) {
       recheck.hidden = !show
       form.hidden = true
       add.setAttribute('aria-expanded', 'false')
-      search.value = ''
+      resetFilters()
       notice('')
       syncSummary()
     }
 
+    function resetFilters() {
+      search.value = ''
+      type = ''
+    }
+
+    function renderTypes(entries) {
+      const labels = new Set(entries.flatMap(typesOf))
+      if (!labels.has(type)) type = ''
+      const choices = ['', ...labels]
+      if (categories.children.length !== choices.length ||
+          choices.some((label, i) => categories.children[i].value !== label)) {
+        categories.replaceChildren(...choices.map(value => h('button', {
+          value, text: value || '全部', onClick: () => {
+            type = value
+            renderList()
+          },
+        })))
+      }
+      for (const button of categories.children) button.setAttribute('aria-pressed', String(button.value === type))
+    }
+
     function renderList() {
-      // Capture each render separately so a pending download never undoes a user's scroll.
       const scrollTop = scrollContainer.scrollTop
-      const rows = []
       const entries = showingUpdates ? summary.plugins : catalog?.plugins
       filters.hidden = !entries?.length
       available.textContent = '可更新（' + summary.count + '）'
@@ -174,17 +201,20 @@ export function apply(ctx) {
           : '汇总所有市场，每个插件只显示最高版本。' +
             (summary.failed.length ? '有 ' + summary.failed.length + ' 个市场刷新失败，列表可能不是最新的。' : '')
       }
-      if (!entries) return list.replaceChildren()
-      const total = updates().length
+      const total = entries ? updates().length : 0
       const locked = busy || (showingUpdates && (summary.checking || summary.unavailable))
       updateAll.hidden = !total
       updateAll.disabled = locked || !total
       updateAll.textContent = '一键更新全部（' + total + '）'
+      if (entries) renderTypes(entries)
       const query = search.value.trim().toLowerCase()
-      const results = entries.filter(item =>
-        [item.title, item.name, item.description].join(' ').toLowerCase().includes(query))
-      count.textContent = results.length + ' 个插件'
-      if (!results.length && (!showingUpdates || !locked)) {
+      const results = (entries || []).filter(item =>
+        (!type || typesOf(item).includes(type)) &&
+        [item.title, item.name, item.description, ...typesOf(item)].join(' ').toLowerCase().includes(query))
+      banner.reset(!showingUpdates && !query && !type && catalog
+        ? catalogs.get(selected).result.plugins.filter(item => item.banner).slice(0, 3) : [])
+      const rows = []
+      if (entries && !results.length && (!showingUpdates || !locked)) {
         rows.push(h('p', { text: query ? '没有匹配的插件' : showingUpdates ? '暂无可更新的插件' : '仓库中还没有插件' }))
       }
       for (const item of results) {
@@ -192,36 +222,23 @@ export function apply(ctx) {
         const phase = pending.get(item.name)
         const message = messages.get(item.name)
         const market = showingUpdates ? item : catalog
-        const version = item.updateFrom ? '可更新 · ' + versionLabel(item.updateFrom) + ' → ' + versionLabel(item.version)
-          : item.version && versionLabel(item.version)
-        const logo = h('div', { class: 'fx-market-icon' }, icon('box', 24))
-        if (item.image) logo.replaceChildren(h('img', {
-          alt: '', referrerpolicy: 'no-referrer', loading: 'lazy', onError: () => logo.replaceChildren(icon('box', 24)),
-          src: item.image,
+        const actions = h('div', { class: 'fx-plugin-actions' },
+          phase && h('button', {
+            class: 'fx-btn fx-btn-primary', disabled: true, 'aria-busy': 'true', 'aria-label': item.name + ' ' + phase,
+          }, h('span', { class: 'fx-market-spinner', 'aria-hidden': 'true' }), phase),
+          !phase && item.updateFrom && h('button', {
+            class: 'fx-btn fx-btn-primary', disabled: locked, onClick: () => install([item]), text: '更新',
+          }),
+          !phase && (current ? h('button', { class: 'fx-btn', disabled: busy, onClick: () => selectPlugin(item.name) },
+            current.source === 'installed' ? '已安装 · 查看' : '查看已有插件')
+            : !item.updateFrom && h('button', { class: 'fx-btn fx-btn-primary', disabled: busy, onClick: () => install([item]) },
+              market.source === 'local' ? '安装本地示例' : '安装')))
+        rows.push(grid.update(item, {
+          phase, message: message?.repository === market.repository.id ? message : undefined,
+          source: showingUpdates && origin(item), actions,
         }))
-        rows.push(h('article', { class: 'fx-market-item' }, logo,
-          h('div', { class: 'fx-market-text' },
-            h('h2', { text: item.title || item.name }),
-            h('div', { class: item.updateFrom ? 'fx-market-new' : 'fx-plugin-hint',
-              text: [item.title && item.name, version].filter(Boolean).join(' · ') }),
-            h('p', { text: item.description }),
-            showingUpdates && h('div', { class: 'fx-plugin-hint', text: '来源 · ' + origin(item) }),
-            message?.repository === market.repository.id && h('div', {
-              class: 'fx-market-message', role: message.error ? 'alert' : 'status', text: message.text,
-            })),
-          h('div', { class: 'fx-plugin-actions' },
-            phase && h('button', {
-              class: 'fx-btn fx-btn-primary', disabled: true, 'aria-busy': 'true', 'aria-label': item.name + ' ' + phase,
-            }, h('span', { class: 'fx-market-spinner', 'aria-hidden': 'true' }), phase),
-            !phase && item.updateFrom && h('button', {
-              class: 'fx-btn fx-btn-primary', disabled: locked, onClick: () => install([item]), text: '更新',
-            }),
-            !phase && (current ? h('button', { class: 'fx-btn', disabled: busy, onClick: () => selectPlugin(item.name) },
-              current.source === 'installed' ? '已安装 · 查看' : '查看已有插件')
-              : !item.updateFrom && h('button', { class: 'fx-btn fx-btn-primary', disabled: busy, onClick: () => install([item]) },
-                catalog.source === 'local' ? '安装本地示例' : '安装')))))
       }
-      list.replaceChildren(...rows)
+      grid.commit(rows)
       scrollContainer.scrollTop = scrollTop
     }
 
@@ -239,6 +256,7 @@ export function apply(ctx) {
     function syncSummary() {
       if (busy || signal.aborted) return
       hint.hidden = true
+      info.hidden = !showingUpdates
       if (showingUpdates) return renderList()
       const current = summary.catalogs.find(item => item.repository.id === selected)
         || summary.catalogs.find(item => summary.repositories[item.repository.id]) || summary.catalogs[0]
@@ -250,6 +268,7 @@ export function apply(ctx) {
       }))
       remove.hidden = !selected || selected === 'flowx'
       refresh.disabled = !!current?.checking
+      refresh.setAttribute('aria-busy', String(!!current?.checking))
       const entry = current && cachedCatalog(current, apiRequest)
       catalog = entry?.result
       if (catalog && catalog.revision === current.revision) {
@@ -261,6 +280,7 @@ export function apply(ctx) {
       const repo = current?.repository
       info.textContent = repo ? [repo.url, repo.ref, repo.dir, catalog && catalog.source !== 'local' && catalog.revision.slice(0, 8)]
         .filter(Boolean).join(' · ') : ''
+      source.title = info.textContent
       hint.textContent = catalogHint(current, entry)
       hint.hidden = !hint.textContent
       renderList()
@@ -298,7 +318,7 @@ export function apply(ctx) {
         form.reset()
         form.hidden = true
         add.setAttribute('aria-expanded', 'false')
-        search.value = ''
+        resetFilters()
         notice('')
       })
     }
@@ -314,7 +334,7 @@ export function apply(ctx) {
         if (signal.aborted) return
         selected = 'flowx'
         await refreshUpdates()
-        search.value = ''
+        resetFilters()
         notice('')
       })
     }
@@ -425,42 +445,10 @@ export function apply(ctx) {
     return h('section', { class: 'fx-market' },
       h('style', { text: styles }),
       h('header', { class: 'fx-plugin-heading' }, h('h1', { text: '插件市场' }), add),
-      h('p', { text: '仅安装来自可信仓库的插件。插件可能立即运行，并访问本机文件和网络。' }),
+      h('p', { class: 'fx-market-warning', text: '仅安装来自可信仓库的插件。插件可能立即运行，并访问本机文件和网络。' }),
+      form,
       h('div', { class: 'fx-market-tabs' },
-        h('div', { role: 'group', 'aria-label': '插件列表' }, browse, available), recheck),
-      form, controls,
-      info, hint, status, filters, list)
+        h('div', { role: 'group', 'aria-label': '插件列表' }, browse, available), controls, recheck),
+      info, hint, status, filters, banner.root, updateAll, list)
   })
 }
-
-const styles = `
-.fx-market [hidden] { display: none; }
-.fx-market-tabs { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 18px 0 12px; flex-wrap: wrap; }
-.fx-market-tabs [role=group] { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--fx-panel-2); }
-.fx-market-tabs [aria-pressed] { padding: 6px 13px; border: 0; border-radius: 8px; font-size: 13px; color: var(--fx-muted); background: transparent; }
-.fx-market-tabs [aria-pressed=true] { color: var(--fx-ink); background: var(--fx-card); box-shadow: 0 1px 4px var(--fx-shadow); font-weight: 550; }
-.fx-market-form { margin-top: 18px; padding: 16px; border: 1px solid var(--fx-border); border-radius: 14px; }
-.fx-market .fx-market-source { font-size: 12px; margin: 7px 0 20px; }
-.fx-market .fx-plugin-input { color: var(--fx-ink); }
-.fx-market-list { margin-top: 15px; }
-.fx-market-item { display: flex; gap: 16px; align-items: center; padding: 19px 0; border-top: 1px solid var(--fx-border); }
-.fx-market-text { flex: 1; min-width: 0; }
-.fx-market-message { margin-top: 6px; font-size: 12px; color: var(--fx-muted); }
-.fx-market-message[role=alert] { color: var(--fx-red); }
-.fx-market-item button[aria-busy=true] { cursor: progress; opacity: .8; }
-.fx-market-spinner {
-  width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent;
-  border-radius: 50%; animation: fx-market-spin .75s linear infinite;
-}
-@keyframes fx-market-spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .fx-market-spinner { animation: none; } }
-.fx-market-new { font-size: 12px; font-weight: 600; color: var(--fx-green); }
-.fx-market-text h2 { margin: 0 0 3px; font-size: 16px; }
-.fx-market-text p, .fx-market-form p { font-size: 13px; }
-.fx-market-icon { width: 56px; height: 56px; flex: none; display: grid; place-items: center; background: var(--fx-panel-2); border-radius: 13px; }
-.fx-market-icon img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
-@container (max-width: 460px) {
-  .fx-market-item { align-items: start; display: grid; grid-template-columns: auto 1fr; gap: 12px; }
-  .fx-market-item .fx-plugin-actions { grid-column: 2; justify-self: start; }
-}
-`

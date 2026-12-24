@@ -1080,7 +1080,7 @@ test('the marketplace switches Git sources, filters listings and opens installed
   await start(marketPlugins)
   const market = () => button('[data-action="show-marketplace"]')
   const input = (label: string) => document.querySelector<HTMLInputElement>('[aria-label="' + label + '"]')!
-  const result = () => button('.fx-market-item button')
+  const result = () => button('.fx-market-item .fx-plugin-actions button')
   button('[data-nav="plugins"]').click()
   await waitFor(() => !market().disabled, 'market button')
   assert.equal(calls, 0)
@@ -1209,7 +1209,7 @@ test('market downloads have independent spinners, stacked approvals and inline e
     throw new Error('Unexpected request ' + url)
   })
   const kernel = await start(marketPlugins)
-  const action = (index: number) => button('.fx-market-item:nth-child(' + index + ') button')
+  const action = (index: number) => button('.fx-market-item:nth-child(' + index + ') .fx-plugin-actions button')
   const dialogs = () => [...document.querySelectorAll<HTMLDialogElement>('dialog.fx-modal[open]')]
   const approveTop = () => dialogs().at(-1)!.querySelector<HTMLButtonElement>('.fx-btn-primary')!.click()
   button('[data-nav="plugins"]').click()
