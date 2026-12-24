@@ -65,7 +65,11 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
       checked = true
       return Response.json({ ok: true })
     }
+    if (url === '/api/apps/one/disconnect-preview') return Response.json({
+      workflows: [{ id: 'daily', title: '成都天气早安报' }, { id: 'team', title: '项目日报' }], fingerprint: 'preview',
+    })
     if (url === '/api/apps/one/disconnect') {
+      assert.deepEqual(JSON.parse(String(init.body)), { confirmation: 'preview' })
       connected = false
       return Response.json({ ok: true })
     }
@@ -168,6 +172,10 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
   find('.fx-apps-row button').click()
   find('dialog .fx-btn-danger').click()
   assert.equal(connected, true)
+  assert.ok(find('dialog .fx-btn-danger').hasAttribute('disabled'))
+  await flush()
+  assert.match(find('dialog[open]').textContent, /2 个定时工作流将自动停用.*重新连接后需手动开启/)
+  assert.deepEqual([...document.querySelectorAll('dialog li')].map(item => item.textContent), ['成都天气早安报', '项目日报'])
   find('dialog .fx-btn-danger').click()
   await flush()
   assert.equal(connected, false)
@@ -325,6 +333,45 @@ test('Apps reports missing category renderers and keeps existing connections man
   assert.doesNotMatch(find('dialog[open]').textContent, /重新授权/)
 })
 
+test('disconnect can retry a failed preview, rechecks changed schedules and never disconnects on cancel', async t => {
+  const start = appsClient(t)
+  let previews = 0
+  let confirmations = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/apps') return Response.json([{ id: 'test', name: 'App', view: 'projects', status: 'connected',
+      category: '项目管理', icon: { path: '', color: '' } }])
+    if (url === '/api/apps/test/disconnect-preview') {
+      if (++previews === 1) throw new Error('offline')
+      return Response.json({ fingerprint: 'plan-' + previews, workflows: previews === 2 ? [] : [
+        { id: 'a', title: '同名' }, { id: 'b', title: '同名' }, { id: 'c', title: '<img src=x>' },
+      ] })
+    }
+    assert.equal(url, '/api/apps/test/disconnect')
+    assert.equal(JSON.parse(String(init.body)).confirmation, 'plan-2')
+    confirmations++
+    return Response.json({ error: { code: 'APP_WORKFLOWS_CHANGED' } }, { status: 409 })
+  })
+  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { startup: 'apps' })
+  await flush()
+  find('.fx-apps-row button').click()
+  find('dialog .fx-btn-danger').click()
+  await flush()
+  assert.match(find('dialog[open]').textContent, /无法检查/)
+  assert.equal(find('dialog .fx-btn-danger'), null)
+  find('dialog button:last-child').click()
+  await flush()
+  assert.doesNotMatch(find('dialog').textContent, /定时工作流|手动开启/)
+  find('dialog .fx-btn-danger').click()
+  await flush()
+  assert.match(find('dialog[open]').textContent, /列表已更新/)
+  assert.deepEqual([...document.querySelectorAll('dialog li')].map(item => item.textContent),
+    ['同名 · a', '同名 · b', '<img src=x>'])
+  assert.equal(find('dialog img'), null)
+  find('dialog button:first-child').click()
+  assert.equal(find('dialog[open]'), null)
+  assert.equal(confirmations, 1)
+})
+
 test('local ChatGPT-Codex connects directly, shows failures and rechecks without credential forms or popups', async t => {
   const start = appsClient(t)
   const open = t.mock.method(window, 'open', () => null)
@@ -337,8 +384,10 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
       status, view: 'codex', icon: { path: 'M1 1', color: '#333' },
     }])
     assert.equal(init.method, 'POST')
-    assert.equal(init.body, undefined)
+    if (url.endsWith('/disconnect')) assert.deepEqual(JSON.parse(String(init.body)), { confirmation: 'empty' })
+    else assert.equal(init.body, undefined)
     assert.equal(new Headers(init.headers).get('x-flowx-apps'), '1')
+    if (url === '/api/apps/codex/disconnect-preview') return Response.json({ workflows: [], fingerprint: 'empty' })
     if (url === '/api/apps/codex/details') {
       reads++
       const windows = [{ minutes: 300, used: 12, resetAt: 1800000000000 }, { minutes: 10080, used: 0 }]
@@ -393,6 +442,9 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
   assert.equal(find('.fx-codex-location').textContent, '/local/bin/codex')
   find('.fx-codex-head button:last-child').click()
   find('dialog .fx-btn-danger').click()
+  await flush()
+  assert.doesNotMatch(find('dialog[open]').textContent, /工作流|手动开启/)
+  assert.equal(find('dialog .fx-apps-impact'), null)
   find('dialog .fx-btn-danger').click()
   await flush()
   assert.equal(document.querySelector(side), null)

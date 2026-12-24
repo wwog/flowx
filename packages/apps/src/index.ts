@@ -1,5 +1,5 @@
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type { Context, Disposer } from '@flowx/kernel'
 import { HttpError, HttpResult, isLoopbackHost, type FlowxRequest } from '@flowx/server'
 import { listenCallback, openBrowser } from './callback.ts'
@@ -113,8 +113,8 @@ export interface AppsService {
   checkLocal<T>(connector: Connector, check: () => Promise<T>, signal?: AbortSignal): Promise<T>
   /** Host-only. Returns a live grant, refreshing it when supported. */
   connection(id: string): Promise<Connection | undefined>
-  /** A stored binding can outlive a temporary loss of connectivity. */
-  hasBinding(id: string): boolean
+  /** A failed probe preserves the binding. An unloaded connector has unknown status. */
+  hasBinding(id: string): boolean | undefined
   checkBinding(id: string, config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
   isCurrent(id: string, grant: Connection): boolean
   /** Restore a QR session synchronously before workflow recovery. */
@@ -340,7 +340,10 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     }
     if (reconnect) app.localEpoch = Symbol()
     return checked(app, check, () => {
-      if (!store.local(app.owner)) store.setLocal(app.owner, true)
+      if (!store.local(app.owner)) {
+        store.setLocal(app.owner, true)
+        queueMicrotask(() => ctx.emit('flowx/bindings-changed'))
+      }
     }, true, signal)
   }
 
@@ -358,12 +361,19 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     connection, checkRequest,
     hasBinding(id) {
       const app = apps.get(id)
-      return !!app && store.has(app.owner)
+      if (!app) return
+      // A local tool can be used before its first check. Only an explicit disconnect blocks it.
+      return app.connector.local ? store.local(app.owner) !== false : store.has(app.owner)
     },
     checkBinding(id, config, dynamic) {
       const app = apps.get(id)
       if (!app) return `找不到应用「${id}」，请启用对应插件`
       const { connector } = app
+      if (connector.local) {
+        if (!service.hasBinding(id)) return `${connector.name} 已断开，请在 Apps 中重新连接`
+        if (app.probeFailed) return `${connector.name} 连接不可用，请在 Apps 中重新检测`
+        return
+      }
       const grant = store.read(app.owner)
       if (!grant) return `${connector.name} 未绑定，请在 Apps 中连接`
       if (app.probeFailed || !binding(app, grant)) {
@@ -701,7 +711,18 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     return complete(app, pending, req.query, req.headers.cookie)
   }, { public: true })
 
-  post('disconnect', app => {
+  function disconnectPlan(app: Registration) {
+    const workflows = ctx.workflows?.schedulesUsingApp(app.connector.id) ?? []
+    const fingerprint = createHash('sha256').update(JSON.stringify([app.owner, workflows])).digest('hex')
+    return { workflows, fingerprint }
+  }
+
+  post('disconnect-preview', disconnectPlan)
+  post('disconnect', (app, req) => {
+    const confirmation = (req.body as { confirmation?: unknown } | undefined)?.confirmation
+    if (confirmation !== undefined && confirmation !== disconnectPlan(app).fingerprint) {
+      throw new HttpError(409, 'APP_WORKFLOWS_CHANGED', '关联的定时工作流已变化，请重新确认')
+    }
     finish(app)
     if (app.connector.local) {
       app.localEpoch = Symbol()
@@ -709,6 +730,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       app.probeFailed = false
       store.setLocal(app.owner, false)
       app.connector.onReset?.()
+      ctx.emit('flowx/bindings-changed')
     } else replace(app)
     return { ok: true }
   })

@@ -1,0 +1,9 @@
+{
+  "name": "@flowx/plugin-festivals",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@flowx/festivals": "workspace:*"
+  }
+}

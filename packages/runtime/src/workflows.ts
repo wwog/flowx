@@ -22,6 +22,7 @@ import type {
 import { foldRun, interruptedStep, isTerminalStatus, toRunView, type RunFold } from './fold.ts'
 import { canonicalJson, sha256 } from './json.ts'
 import { decideFailure } from './retry.ts'
+import { affectedSchedules } from './editor.ts'
 import type { DefinitionsService } from './definitions.ts'
 import { missingNodeError, type AnyNodeDefinition, type NodesService } from './nodes.ts'
 import type {
@@ -336,6 +337,10 @@ export class RuntimeService implements WorkflowsService {
 
   async getEvents(runId: string): Promise<JournalEvent[]> {
     return this.journal.read(runId)
+  }
+
+  schedulesUsingApp(id: string) {
+    return affectedSchedules(this.ctx, id)
   }
 
   runsUsingNodes(types: ReadonlySet<string>): RunSummary[] | undefined {

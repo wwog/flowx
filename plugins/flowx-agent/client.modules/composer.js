@@ -11,7 +11,7 @@ const read = file => new Promise((resolve, reject) => {
 })
 
 export function Composer({ project, projects, commands = [], select, settings, open, draft, change, models, provider, providers,
-  chooseProvider, busy, running, submit, stop, fail, chat, input, FilePicker }) {
+  chooseProvider, busy, running, submit, stop, fail, chat, input, FilePicker, greeting }) {
   const files = useRef(null)
   const speech = useRef(null)
   const [recording, record] = useState(false)
@@ -133,7 +133,8 @@ export function Composer({ project, projects, commands = [], select, settings, o
         images.map((src, i) => button('移除图片 ' + (i + 1), () => change({ images: images.filter((_, n) => i !== n) }),
           [h('img', { src, alt: '附件' }), icon('close', 14)], { key: i }))),
       h('textarea', { ref: input, rows: 2, value: draft.text || '', 'aria-label': '发送消息', autoFocus: true,
-        placeholder: '向 ' + (provider?.name || 'Agent') + ' 提问' + (commands.length ? '，输入 / 使用指令' : ''),
+        placeholder: (greeting ? greeting + '！' : '') + '向 ' + (provider?.name || 'Agent') + ' 提问' +
+          (commands.length ? '，输入 / 使用指令' : ''),
         title: commands.length ? '输入 / 使用指令' : '向 Agent 提问',
         'aria-controls': matches.length ? 'ag-commands' : undefined,
         'aria-activedescendant': matches.length ? 'ag-command-' + (highlight % matches.length) : undefined,

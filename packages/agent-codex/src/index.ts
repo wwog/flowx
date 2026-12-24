@@ -265,6 +265,7 @@ export function apply(ctx: Context, raw: unknown) {
   }
   ctx.agents.register({
     id: appId, name: 'Codex', supportsMcp: true, history: 'messages',
+    get requiresApp() { return ctx.apps ? appId : undefined },
     modes: [
       { id: 'ask', name: '由我批准', hint: '需要额外权限时询问我' },
       { id: 'auto', name: '帮我批准', hint: '由 Codex 审核额外权限请求' },

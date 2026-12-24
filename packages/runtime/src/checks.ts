@@ -82,6 +82,18 @@ function checkInput(node: AnyNodeDefinition, config: Record<string, unknown>, dy
   return errors
 }
 
+function dynamicFields(node: AnyNodeDefinition, config: Record<string, unknown>) {
+  return new Set(Object.keys(config).filter(key => !node.graphContext && hasGraphTemplate(config[key])))
+}
+
+export function requiredApp(node: AnyNodeDefinition, config: Record<string, unknown>, dynamic?: ReadonlySet<string>) {
+  const resolve = node.requiresApp
+  if (typeof resolve !== 'function') return resolve
+  const id = resolve(structuredClone(config), dynamic ?? dynamicFields(node, config))
+  if (id !== undefined && (typeof id !== 'string' || !id.trim())) throw new TypeError('invalid app ID')
+  return id
+}
+
 // Diagnostics describe the current machine, never the saved graph or a pinned run.
 export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinition, { stepsOnly = false } = {}) {
   const issues: NodeIssue[] = []
@@ -102,8 +114,14 @@ export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinitio
     }
     const node = entry.definition
     try {
-      if (entry.unavailable) issues.push({ nodeId, kind: 'local', message: entry.unavailable.message })
-      const dynamic = new Set(Object.keys(config).filter(key => !node.graphContext && hasGraphTemplate(config[key])))
+      const dynamic = dynamicFields(node, config)
+      let dependency = entry.unavailable?.message
+      if (!dependency && node.requiresApp) {
+        const app = requiredApp(node, config, dynamic)
+        if (app) dependency = nodes.checkBinding(app, structuredClone(config), dynamic)
+      }
+      if (dependency !== undefined && typeof dependency !== 'string') throw new TypeError()
+      if (dependency) issues.push({ nodeId, kind: 'local', message: dependency })
       const errors = checkInput(node, config, dynamic)
       for (const [field, message] of errors) issues.push({ nodeId, kind: 'input', field, message })
       const message = node.checkConfig?.(structuredClone(config), dynamic)

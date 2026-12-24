@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { boot, installDom, mockEventSource, withoutMapGroupBy } from './dom.ts'
 import { z } from '@flowx/sdk'
+import { connectionStore } from '../packages/apps/src/store.ts'
 import { BASE_ENABLED, hostFor, type TestHost } from './host-helpers.ts'
 import { waitFor, makeTempDir, sleep, writeConfirmation, writeGraph, writeLoopWorkflow, writeSteps } from './helpers.ts'
 
@@ -2040,7 +2041,9 @@ test('unavailable Weixin keeps its schema and refreshes both warnings and the sc
   writeSteps(workflowDir, 'notify', ['trigger.schedule', { cron: '0 9 * * *' }], ['weixin.send', { text: '日报' }])
   writeSteps(workflowDir, 'receive', ['trigger.schedule', { cron: '0 9 * * *' }], ['weixin.receive'])
   writeSteps(workflowDir, 'other', ['delay', { durationMs: 5 }])
-  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-node-weixin'] })
+  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-agent',
+    'flowx-app-weixin', 'flowx-node-weixin'] })
+  const store = connectionStore(host.dataDir)
   const { ctx } = host.host
   const sources = mockEventSource(t)
   ctx.on('flowx/nodes-changed', () => sources[0].emit('nodes-changed', {}))
@@ -2060,6 +2063,8 @@ test('unavailable Weixin keeps its schema and refreshes both warnings and the sc
   assert.equal(input.value, '日报')
   assert.match(panel.textContent, /微信未绑定/)
   const bind = () => ctx.plugin({ name: 'bound-weixin', apply(scope) {
+    store.save('flowx-app-weixin:weixin', { method: 'qr', sessionId: 'demo', fields: {}, label: 'demo', resourceIds: [] })
+    scope.effect(() => () => store.remove('flowx-app-weixin:weixin'))
     scope.provide('weixin', { chatId: 'demo', receive: () => () => {} })
   } })
   const session = bind()
@@ -2083,6 +2088,35 @@ test('unavailable Weixin keeps its schema and refreshes both warnings and the sc
   assert.match(row('receive').textContent, /已停用/)
   assert.ok(input.isConnected)
   assert.equal(input.value, '日报')
+})
+
+test('an Apps disconnect refreshes existing project cards and the sidebar without removing the node type', async t => {
+  const workflowDir = makeTempDir('ui-project-binding-')
+  writeSteps(workflowDir, 'projects', ['trigger.schedule', { cron: '0 9 29 2 *' }], ['tapd.projects'])
+  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-tapd', 'flowx-node-tapd'] })
+  const { ctx } = host.host
+  const store = connectionStore(host.dataDir)
+  const bind = () => {
+    store.save('flowx-app-tapd:tapd', { method: 'token', fields: {}, accessToken: 'test', label: 'Team', resourceIds: [] })
+    ctx.emit('flowx/bindings-changed')
+  }
+  bind()
+  assert.ok((await host.url('/api/workflows/projects/triggers', { method: 'PUT', body: { enabled: true } })).ok)
+  const sources = mockEventSource(t)
+  ctx.on('flowx/bindings-changed', () => sources[0].emit('nodes-changed', {}))
+  const { root, row } = mountWorkbench(t, host)
+  const card = await waitFor(() => root.querySelector<HTMLElement>('.fx-node[data-node-id="step2"]'), 'catalog step')
+  const toggle = () => root.querySelector<HTMLButtonElement>('[role="switch"]')!
+  assert.equal(toggle().getAttribute('aria-checked'), 'true')
+  assert.ok((await host.url('/api/apps/tapd/disconnect', { method: 'POST', headers: { 'x-flowx-apps': '1' } })).ok)
+  await waitFor(() => card.classList.contains('invalid') && toggle().disabled, 'unbound project node')
+  assert.match(card.textContent, /TAPD 未绑定/)
+  assert.match(row('projects').textContent, /已停用.*编译错误/)
+  assert.ok(ctx.nodes.get('tapd.projects'))
+  bind()
+  await waitFor(() => !card.classList.contains('invalid') && !toggle().disabled, 'project connection restored')
+  assert.equal(toggle().getAttribute('aria-checked'), 'false')
+  assert.doesNotMatch(row('projects').textContent, /编译错误/)
 })
 
 test('a runtime failure explains the failed step in the toast and history without creating an editor warning', async t => {

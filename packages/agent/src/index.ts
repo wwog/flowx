@@ -86,6 +86,7 @@ export function apply(ctx: Context, raw: unknown) {
   }
   ctx.provide<AgentsService>('agents', {
     sessions,
+    requiredApp: id => providers.get(id)?.provider.requiresApp,
     checkWorkflow(config, dynamic) {
       const field = (name: string) => typeof config[name] === 'string' ? config[name].trim() : ''
       const projectId = field('project')

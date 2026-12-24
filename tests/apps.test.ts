@@ -77,6 +77,8 @@ test('Apps discovers only loaded connectors and protects account operations', as
   assert.equal((await h.url('/api/apps/jira/connect', post)).status, 404)
   assert.equal((await h.url('/api/apps/tapd/connect', post)).status, 409)
   assert.equal((await h.url('/api/apps/tapd/disconnect', { method: 'POST' })).status, 403)
+  assert.equal((await h.url('/api/apps/tapd/disconnect-preview', { method: 'POST' })).status, 403)
+  assert.deepEqual((await (await h.url('/api/apps/tapd/disconnect-preview', post)).json()).workflows, [])
 })
 
 test('Apps requires a category and view even for a local connector without a details endpoint', async t => {

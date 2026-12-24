@@ -33,8 +33,6 @@ const localHelp = '仅读取本机已同步数据。将 items 传给数组迭代
 const syncHelp = '等待同步结束后返回本地总数、时间和警告。全部失败时节点报错。可用定时触发器安排执行时间。'
 
 export function registerCatalogNodes(ctx: Context, app: string, label: string, multiSite = false) {
-  const checkConfig = (config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>) =>
-    ctx.apps.checkBinding(app, config, dynamic)
   const service = () => ctx.get<ProjectService>('projects:' + app)!
   const parent = multiSite ? ['site'] : []
   const option = (title: string, depends: string[], remoteSearch = false) =>
@@ -44,7 +42,7 @@ export function registerCatalogNodes(ctx: Context, app: string, label: string, m
   } : {}
   const project = z.string().trim().min(1).meta(option('项目', parent, true))
   ctx.nodes.register(defineNode({
-    checkConfig,
+    requiresApp: app,
     name: app + '.syncProjects', title: label + ' · 同步项目', builtin: true, effect: 'idempotent',
     description: '同步当前连接的项目清单。',
     help: '新增和更新可见项目，移除已不可见项目及其本地事项。事项内容由同步事项节点单独获取。' + syncHelp,
@@ -55,7 +53,7 @@ export function registerCatalogNodes(ctx: Context, app: string, label: string, m
     },
   }))
   ctx.nodes.register(defineNode({
-    checkConfig,
+    requiresApp: app,
     name: app + '.syncIssues', title: label + ' · 同步事项', builtin: true, effect: 'idempotent',
     description: '按项目增量同步事项。',
     help: '首次同步会遍历全部事项。勾选完整同步可核对删除和迁移。项目选项来自本地项目清单。' + syncHelp,
@@ -67,7 +65,7 @@ export function registerCatalogNodes(ctx: Context, app: string, label: string, m
     },
   }))
   ctx.nodes.register(defineNode({
-    checkConfig,
+    requiresApp: app,
     name: app + '.projects', title: label + ' · 查询本地项目', builtin: true, effect: 'idempotent',
     description: '按名称或编号搜索本地项目。',
     help: localHelp + '迭代时可把每个项目的 key 交给同步事项节点。',
@@ -82,7 +80,7 @@ export function registerCatalogNodes(ctx: Context, app: string, label: string, m
     },
   }))
   ctx.nodes.register(defineNode({
-    checkConfig,
+    requiresApp: app,
     name: app + '.issues', title: label + ' · 查询本地事项', builtin: true, effect: 'idempotent',
     description: '按类型、编号、标题、状态或处理人查找本地事项。',
     help: localHelp + '可将单条的 id 和 kind 传入读取事项详情节点。',
@@ -95,5 +93,4 @@ export function registerCatalogNodes(ctx: Context, app: string, label: string, m
       return { app, site, project: input.project, total, syncedAt, warnings, items, hasMore: next < total, next: next < total ? next : 0 }
     },
   }))
-  return checkConfig
 }

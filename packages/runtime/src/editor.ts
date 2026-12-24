@@ -3,7 +3,7 @@ import { parseWorkflowCanvas, retryPolicySchema, type WorkflowGraphNode } from '
 import type { SaveGraphSpec } from './definitions.ts'
 import { canonicalJson } from './json.ts'
 import type { NodesService } from './nodes.ts'
-import { inputSchema, scheduleError } from './checks.ts'
+import { inputSchema, requiredApp, scheduleError } from './checks.ts'
 
 function hasNodeEdits(previous: WorkflowGraphNode[], nodes: WorkflowGraphNode[]): boolean {
   const byId = new Map(previous.map(node => [node.id, node]))
@@ -38,20 +38,43 @@ export function setWorkflowTriggers(ctx: Context, id: string, enabled: boolean) 
   if (enabled) ctx.emit('flowx/triggers-enabled', id)
 }
 
-// Binding changes affect future starts on the current graph, never a pinned run.
-export function disableUnavailableSchedules(ctx: Context) {
-  if (ctx.get<{ ready: boolean }>('hostLifecycle')?.ready === false) return
-  const types = new Set(ctx.nodes.entries(true)
-    .filter(entry => entry.unavailable?.disableSchedule === true).map(entry => entry.definition.name))
-  if (!types.size) return
-  for (const { id, revision } of ctx.definitions.list()) {
+// Preview and shutdown both consider the current graph, never a pinned run.
+export function affectedSchedules(ctx: Context, disconnectingApp?: string) {
+  const workflows: { id: string; title: string }[] = []
+  const dependencies = new Map(ctx.nodes.entries(true)
+    .filter(entry => entry.unavailable?.disableSchedule === true || entry.definition.requiresApp)
+    .map(entry => [entry.definition.name, entry]))
+  if (!dependencies.size) return workflows
+  const unbound = new Map<string, boolean>()
+  function shouldDisable({ type, config = {} }: WorkflowGraphNode) {
+    const entry = dependencies.get(type)
+    if (!entry) return false
+    if (!disconnectingApp && entry.unavailable?.disableSchedule === true) return true
+    let app: string | undefined
+    try {
+      app = requiredApp(entry.definition, config)
+    } catch {
+      // A broken selector is reported by checkWorkflow. Only a confirmed disconnect changes the switch.
+      return false
+    }
+    if (!app) return false
+    if (disconnectingApp) return app === disconnectingApp
+    if (!unbound.has(app)) unbound.set(app, ctx.apps?.hasBinding(app) === false)
+    return unbound.get(app)
+  }
+  for (const { id, revision, title } of ctx.definitions.list()) {
     if (!ctx.definitions.triggersEnabled(id)) continue
     const definition = ctx.definitions.load(ctx.definitions.get(id, revision)!)
-    if (definition.triggers.some(trigger => trigger.type === 'schedule') &&
-        definition.graph.nodes.some(node => types.has(node.type))) {
-      ctx.definitions.setTriggersEnabled(id, false)
+    if (definition.triggers.some(trigger => trigger.type === 'schedule') && definition.graph.nodes.some(shouldDisable)) {
+      workflows.push({ id, title: title || id })
     }
   }
+  return workflows
+}
+
+export function disableUnavailableSchedules(ctx: Context) {
+  if (ctx.get<{ ready: boolean }>('hostLifecycle')?.ready === false) return
+  for (const { id } of affectedSchedules(ctx)) ctx.definitions.setTriggersEnabled(id, false)
 }
 
 export async function planGraphSave(ctx: Context, spec: SaveGraphSpec) {

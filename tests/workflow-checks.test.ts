@@ -3,6 +3,7 @@ import test from 'node:test'
 import type { WorkflowGraphNode } from '@flowx/sdk'
 import { connectionStore } from '../packages/apps/src/store.ts'
 import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+import { makeTempDir, writeSteps } from './helpers.ts'
 
 const timer = { id: 'timer', type: 'trigger.schedule', config: { cron: '0 8 * * *', timezone: 'Asia/Shanghai' } }
 const delay = { id: 'wait', type: 'delay', config: { durationMs: 1 } }
@@ -74,6 +75,7 @@ test('all app nodes declare local binding checks, and dependent inputs follow th
   }
   const issues = await preview(specs)
   for (const node of specs) {
+    assert.equal(host.host.ctx.nodes.entry(node.type)?.definition.requiresApp, node.type.split('.')[0], node.type)
     const binding = issues.find(i => i.nodeId === node.id && i.kind === 'local')
     assert.match(binding?.message ?? '', /未绑定/, node.type)
   }
@@ -97,5 +99,64 @@ test('all app nodes declare local binding checks, and dependent inputs follow th
   assert.deepEqual(jira.map(i => i.nodeId), ['foreign'])
   assert.match(jira[0].message, /站点/)
   assert.doesNotMatch(JSON.stringify(jira), /private/)
+  assert.deepEqual(await host.host.ctx.workflows.list(), [])
+})
+
+test('unbinding a project app disables only its schedules, including shared catalogs and mixed workflows', async t => {
+  const workflowDir = makeTempDir('project-bindings-')
+  const schedule: [string, Record<string, string>] = ['trigger.schedule', { cron: '0 9 29 2 *' }]
+  writeSteps(workflowDir, 'jira', schedule, ['jira.projects'], ['jira.get', { issue: 'APP-1' }])
+  writeSteps(workflowDir, 'tapd', schedule, ['tapd.projects'])
+  writeSteps(workflowDir, 'both', schedule, ['jira.syncProjects'], ['tapd.list', { project: '42', kind: 'bug' }])
+  writeSteps(workflowDir, 'manual', ['tapd.projects'])
+  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-schedule', 'flowx-apps',
+    'flowx-app-jira', 'flowx-node-jira', 'flowx-app-tapd', 'flowx-node-tapd'],
+    plugins: { 'flowx-app-jira': { allowToken: true } } })
+  const network = globalThis.fetch
+  let offline = false
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith(host.base)) return network(url, init)
+    if (offline) throw new Error('offline')
+    if (url === 'https://jira.example.org/rest/api/2/myself') return Response.json({ displayName: 'Test' })
+    assert.equal(url, 'https://api.tapd.cn/users/info')
+    return Response.json({ status: 1, data: { nick: 'Test' } })
+  })
+  const app = (id: string, action: string, confirmation?: string) => host.url('/api/apps/' + id + '/' + action, {
+    method: 'POST', headers: { 'x-flowx-apps': '1' },
+    body: action === 'bind' ? { token: 'test-token', ...(id === 'jira' && { url: 'https://jira.example.org' }) } : { confirmation },
+  })
+  const preview = async (id: string) => (await app(id, 'disconnect-preview')).json()
+  const enable = (id: string) => host.url('/api/workflows/' + id + '/triggers', { method: 'PUT', body: { enabled: true } })
+  const status = () => ['jira', 'tapd', 'both', 'manual'].map(id => host.host.ctx.definitions.triggersEnabled(id))
+  assert.deepEqual(status(), [false, false, false, true])
+  for (const id of ['jira', 'tapd']) assert.ok((await app(id, 'bind')).ok)
+  const empty = await preview('jira')
+  assert.deepEqual(empty.workflows, [])
+  host.host.ctx.definitions.setDisplayTitle('jira', '事项日报')
+  for (const id of ['jira', 'tapd', 'both']) assert.ok((await enable(id)).ok)
+  const stale = await app('jira', 'disconnect', empty.fingerprint)
+  assert.equal(stale.status, 409)
+  assert.equal((await stale.json()).error.code, 'APP_WORKFLOWS_CHANGED')
+  assert.equal(host.host.ctx.apps.hasBinding('jira'), true)
+  offline = true
+  assert.equal((await app('jira', 'probe')).status, 502)
+  const plan = await preview('jira')
+  assert.deepEqual(plan.workflows, [{ id: 'both', title: 'both' }, { id: 'jira', title: '事项日报' }])
+  assert.deepEqual(status(), [true, true, true, true])
+  assert.ok((await app('jira', 'disconnect', plan.fingerprint)).ok)
+  assert.deepEqual(status(), [false, true, false, true])
+  assert.deepEqual((await preview('tapd')).workflows, [{ id: 'tapd', title: 'tapd' }])
+  assert.match((await (await enable('both')).json()).error.message, /Jira 未绑定/)
+  offline = false
+  assert.ok((await app('jira', 'bind')).ok)
+  assert.deepEqual(status(), [false, true, false, true])
+  assert.ok((await enable('both')).ok)
+  assert.ok((await app('tapd', 'disconnect')).ok)
+  assert.deepEqual(status(), [false, false, false, true])
+  assert.match((await (await enable('both')).json()).error.message, /TAPD 未绑定/)
+  assert.ok((await app('tapd', 'bind')).ok)
+  assert.deepEqual(status(), [false, false, false, true])
+  assert.ok((await enable('tapd')).ok)
+  assert.deepEqual(status(), [false, true, false, true])
   assert.deepEqual(await host.host.ctx.workflows.list(), [])
 })

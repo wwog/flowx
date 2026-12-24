@@ -19,6 +19,7 @@ export interface NodesService {
   /** Registered definitions together with their source plugin and built-in flag. */
   entry(name: string): RegisteredNode | undefined
   entries(includeUnavailable?: boolean): RegisteredNode[]
+  checkBinding(id: string, config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
   pluginTypes(plugin: string): Set<string>
   setPluginState(plugin: string, state: 'enabled' | 'disabled' | 'removed', names?: string[]): void
   disabledNodes(): { name: string; plugin: string }[]
@@ -56,6 +57,10 @@ export class NodesRegistry implements NodesService {
       if (definition[hook] !== undefined && typeof definition[hook] !== 'function') {
         throw new TypeError(`node "${definition.name}" needs a function for ${hook}`)
       }
+    }
+    const app = definition.requiresApp
+    if (app !== undefined && typeof app !== 'function' && (typeof app !== 'string' || !app.trim())) {
+      throw new TypeError(`node "${definition.name}" needs an app ID or a function for requiresApp`)
     }
     if (definition.fieldRules !== undefined && !fieldRules.safeParse(definition.fieldRules).success) {
       throw new TypeError(`node "${definition.name}" has invalid fieldRules`)
@@ -105,6 +110,11 @@ export class NodesRegistry implements NodesService {
 
   list(): AnyNodeDefinition[] {
     return this.entries().map(entry => entry.definition)
+  }
+
+  checkBinding(id: string, config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>) {
+    if (!this.ctx.apps) return '请先启用 Apps 插件'
+    return this.ctx.apps.checkBinding(id, config, dynamic)
   }
 
   entries(includeUnavailable = false): RegisteredNode[] {

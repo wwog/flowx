@@ -109,6 +109,8 @@ export interface NodeDefinition<Input = unknown, Output = unknown> {
   }>
   /** Explain a temporarily unavailable registration. Keep its schema for existing cards. */
   unavailable?(): NodeUnavailable | undefined
+  /** Apps connector needed by this step. Return undefined for a runtime-only selection. */
+  requiresApp?: string | ((config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>) => string | undefined)
   /** Synchronous, read-only local checks on raw config. Defer dynamic fields to execution. */
   checkConfig?(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
   /**

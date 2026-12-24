@@ -99,6 +99,8 @@ export interface TurnSink {
 export interface AgentProvider {
   id: string
   name: string
+  /** Apps connector required to start a turn. Local session lookup does not need it. */
+  readonly requiresApp?: string
   supportsMcp?: boolean
   /** Restore context from Flowx messages instead of a provider session handle. */
   history?: 'messages'
@@ -167,6 +169,7 @@ export interface ChannelMessage {
 
 export interface AgentsService {
   register(provider: AgentProvider): Disposer
+  requiredApp(provider: string): string | undefined
   checkWorkflow(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
   channelProjects(): { id: string; name: string; cwd: string }[]
   /** Validate before showing a QR code. Invoke the returned function inside the grant transaction. */

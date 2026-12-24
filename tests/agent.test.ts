@@ -988,12 +988,19 @@ test('local Codex app checks access, never stores credentials and keeps Agent no
   const enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-apps', 'flowx-node-agent']
   const workflowDir = makeTempDir('codex-app-')
   writeSteps(workflowDir, 'chat', ['agent.call', { ...prompt, project: '{{input.project}}', text: 'work' }])
+  const timer: [string, Record<string, string>] = ['trigger.schedule', { cron: '0 9 29 2 *' }]
+  writeSteps(workflowDir, 'scheduled', timer, ['agent.call', { text: 'work' }])
+  writeSteps(workflowDir, 'explicit', timer, ['agent.call', prompt])
+  writeSteps(workflowDir, 'dynamic', timer, ['agent.call', { provider: '{{input.provider}}', text: 'work' }])
+  writeSteps(workflowDir, 'lookup', timer, ['agent.sessions', { provider: 'codex', taskKey: 'lookup' }])
   const start = (dataDir?: string) => startExampleHost({ ...config, enabledPlugins, workflowDir, dataDir })
   let h = await start()
   t.after(() => h.host.stop())
   const project = (await json(h)).projects[0].id
   const post = (action: string) => h.url('/api/apps/codex/' + action, { method: 'POST', headers: { 'x-flowx-apps': '1' } })
   const state = async () => (await (await h.url('/api/apps')).json())[0]
+  const enable = () => h.url('/api/workflows/scheduled/triggers', { method: 'PUT', body: { enabled: true } })
+  const enabled = (id: string) => h.host.ctx.definitions.triggersEnabled(id)
   async function run() {
     const { workflows } = h.host.ctx
     const { runId } = await workflows.start('chat', { project })
@@ -1011,7 +1018,16 @@ test('local Codex app checks access, never stores credentials and keeps Agent no
   assert.equal(existsSync(join(h.dataDir, 'apps.key')), false)
   assert.equal((await json(h)).chats.length, 0)
   assert.equal((await run()).status, 'completed')
+  assert.ok((await enable()).ok)
+  assert.equal(enabled('explicit'), true)
+  assert.deepEqual((await (await post('disconnect-preview')).json()).workflows, [
+    { id: 'explicit', title: 'explicit' }, { id: 'scheduled', title: 'scheduled' },
+  ])
   assert.equal((await post('disconnect')).status, 200)
+  assert.equal(enabled('scheduled'), false)
+  assert.equal(enabled('explicit'), false)
+  for (const id of ['chat', 'lookup', 'dynamic']) assert.equal(enabled(id), true, id)
+  assert.match((await (await enable()).json()).error.message, /ChatGPT-Codex 已断开/)
   await h.host.stop()
   h = await start(h.dataDir)
   assert.equal((await state()).status, 'disconnected')
@@ -1019,11 +1035,16 @@ test('local Codex app checks access, never stores credentials and keeps Agent no
   assert.ok(h.host.ctx.nodes.get('agent.call'))
   assert.match((await run()).error!.message, /已断开/)
   assert.equal((await post('connect')).status, 200)
+  assert.equal(enabled('scheduled'), false)
+  assert.ok((await enable()).ok)
+  assert.equal(enabled('scheduled'), true)
+  assert.equal(enabled('explicit'), false)
   assert.equal((await post('probe')).status, 200)
   const binary = config.plugins['flowx-agent-codex'].binary
   writeFileSync(binary + '.empty', '')
   assert.equal((await post('probe')).status, 503)
   assert.equal((await state()).status, 'unverified')
+  assert.equal(enabled('scheduled'), true)
   assert.match((await run()).error!.message, /没有可用模型/)
   writeFileSync(binary + '.offline', '')
   assert.match(await (await post('connect')).text(), /尚未登录/)

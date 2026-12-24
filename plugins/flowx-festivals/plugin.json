@@ -1,0 +1,7 @@
+{
+  "name": "flowx-festivals",
+  "version": "0.1.0",
+  "description": "按公历和农历节日装点工作台，管理节日氛围与首次登场动画",
+  "entry": "./src/index.ts",
+  "client": "./client.js"
+}

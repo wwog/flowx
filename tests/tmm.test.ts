@@ -176,6 +176,8 @@ test('TMM account view shows a nickname and local data root, refreshes and disap
   assert.equal(find(entry).textContent, 'TMM - 小溪')
   find('.fx-tmm-head button:last-child').click()
   find('dialog .fx-btn-danger').click()
+  await waitFor(() => !!find('dialog .fx-btn-danger:enabled'))
+  assert.doesNotMatch(find('dialog').textContent, /工作流|手动开启/)
   find('dialog .fx-btn-danger').click()
   await waitFor(() => !find(entry))
   assert.equal(find('.fx-tmm'), null)
@@ -278,6 +280,28 @@ test('TMM scan, session options, send receipt, failure, disconnect and UI fields
   assert.deepEqual(JSON.parse(select.value), { message: '{{notify}}', action: 'yes' })
   await h.url('/api/apps/tmm/disconnect', post)
   assert.equal((await h.url('/api/apps/tmm/options', post)).status, 409)
+})
+
+test('TMM disconnect turns off scheduled cards even without the scheduler plugin and a new scan leaves them off', async t => {
+  const { h, sent } = await fixture(t)
+  const { definitions } = h.host.ctx
+  definitions.saveGraph({ id: 'daily', nodes: [
+    { id: 'timer', type: 'trigger.schedule', config: { cron: '0 8 * * *' } },
+    { id: 'card', type: 'tmm.card', config: { chatId: 'g_team', html: '<p>早安</p>' } },
+  ], edges: [{ id: 'edge', from: 'timer', to: 'card' }] })
+  const enable = () => h.url('/api/workflows/daily/triggers', { method: 'PUT', body: { enabled: true } })
+  assert.ok((await enable()).ok)
+  assert.ok((await h.url('/api/apps/tmm/disconnect', post)).ok)
+  assert.equal(definitions.triggersEnabled('daily'), false)
+  assert.equal(definitions.triggersEnabled('card'), true)
+  assert.match((await (await enable()).json()).error.message, /TMM 未绑定/)
+  const scan = (body: unknown) => h.url('/api/apps/tmm/scan', { ...post, body })
+  const { ticket } = await (await scan({ dev: true })).json()
+  assert.deepEqual(await (await scan({ ticket })).json(), { status: 2 })
+  assert.equal(definitions.triggersEnabled('daily'), false)
+  assert.ok((await enable()).ok)
+  assert.equal(definitions.triggersEnabled('daily'), true)
+  assert.deepEqual(sent, [])
 })
 
 test('only cards use custom HTML, even without buttons, and ordinary sends use native methods', async t => {

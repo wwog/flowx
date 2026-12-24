@@ -363,6 +363,15 @@ importers:
         specifier: workspace:*
         version: link:../server
 
+  packages/festivals:
+    dependencies:
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/server':
+        specifier: workspace:*
+        version: link:../server
+
   packages/file-picker:
     dependencies:
       '@flowx/kernel':
@@ -714,6 +723,12 @@ importers:
       '@flowx/sqlite':
         specifier: workspace:*
         version: link:../../packages/sqlite
+
+  plugins/flowx-festivals:
+    dependencies:
+      '@flowx/festivals':
+        specifier: workspace:*
+        version: link:../../packages/festivals
 
   plugins/flowx-file-picker:
     dependencies:

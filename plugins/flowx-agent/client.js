@@ -10,6 +10,10 @@ export const inject = ['slots', 'shell']
 
 export function apply(ctx) {
   const state = { drafts: new Map() }
+  const festivals = {
+    subscribe: listener => ctx.on('festivals/change', listener),
+    snapshot: () => ctx.get('festivals')?.current(),
+  }
   ctx.provide('agent.openStep', async step => {
     const target = await api('/tasks/step', step)
     if (ctx.shell.activeView() === 'main') ctx.shell.navigate('agent', target)
@@ -30,7 +34,7 @@ export function apply(ctx) {
     const node = document.createElement('div')
     node.className = 'fx-agent'
     const root = createRoot(node)
-    root.render(h(Agent, { sidebar, shell: ctx.shell, state, css, FilePicker: ctx.get('filePicker') }))
+    root.render(h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, FilePicker: ctx.get('filePicker') }))
     return { node, dispose: () => root.unmount() }
   })
 }

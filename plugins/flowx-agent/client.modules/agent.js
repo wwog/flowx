@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { createElement as h, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { api, button, icon, Menu } from './ui.js'
 import { Sidebar, Dialog } from './projects.js'
@@ -66,7 +66,8 @@ function useChatStream(id, refresh, fail) {
   return { history, offline }
 }
 
-export function Agent({ sidebar, shell, state, css, FilePicker }) {
+export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
+  const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
   const [data, setData] = useState(empty)
   const [selection, setSelection] = useState(state.selection || {})
   const [models, setModels] = useState([])
@@ -161,7 +162,9 @@ export function Agent({ sidebar, shell, state, css, FilePicker }) {
         change({ text })
         input.current?.focus()
       } : undefined }) :
-      h('div', { className: 'ag-empty' }, icon('agent', 51),
+      h('div', { className: 'ag-empty' }, festival
+        ? h('span', { className: 'fx-fest-mascot', role: 'img', 'aria-label': festival.name + ' Agent' })
+        : icon('agent', 51),
         project ? h('h1', null, project.self ? '想怎样改进 ' : '想在 ',
           h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },
             data.projects.map(p => button(p.name, () => select(p.id), undefined, { key: p.id })),
@@ -182,6 +185,7 @@ export function Agent({ sidebar, shell, state, css, FilePicker }) {
     !queue && project && !disconnected && h(Composer, { key, project, projects: data.projects, FilePicker,
       commands: project.self && !chat?.channel ? data.commands : [], settings, select, open, draft, change, provider, models,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null }); select(project.id, null, id) },
+      greeting: !chat && festival?.greeting,
       busy: busy || chat?.running || (chat && history?.id !== chat.id), running, submit, stop, fail, chat, input }),
     dialog && h(Dialog, { dialog, close: () => open(null), data, update: refresh, select, shell, FilePicker,
       insert: text => change({ text: (draft.text ? draft.text + '\n' : '') + text }) }))

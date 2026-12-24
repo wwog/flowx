@@ -41,7 +41,10 @@ export async function assembleCli(dest: string) {
   for (const file of ['host/src/cli', 'host/src/probe-child', 'node-js/src/worker']) {
     entries['node_modules/@flowx/' + file] = 'packages/' + file + '.ts'
   }
-  for (const file of ['client-kernel/src/kernel.js', 'client-modules/src/favicon.png', 'client-modules/vendor/react.js']) {
+  for (const file of [
+    'client-kernel/src/kernel.js', 'client-modules/src/favicon.png', 'client-modules/vendor/react.js',
+    'festivals/src/mascots.webp', 'festivals/src/winter.webp', 'festivals/src/landscapes.webp',
+  ]) {
     copy('packages/' + file, 'node_modules/@flowx/' + file)
   }
 

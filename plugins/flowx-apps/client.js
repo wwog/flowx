@@ -44,6 +44,12 @@ const CSS = `
 .fx-apps dialog a { display: inline-block; margin-top: 10px; color: var(--fx-blue); text-underline-offset: 3px; }
 .fx-apps dialog a.fx-btn { display: inline-flex; margin: 0; color: var(--fx-inverse); text-decoration: none; }
 .fx-apps dialog p { overflow-wrap: anywhere; }
+.fx-apps-impact { margin: 16px 0; font-size: 14px; }
+.fx-apps-impact strong { color: var(--fx-amber); }
+.fx-apps-impact ul { margin: 8px 0; padding-left: 22px; max-height: min(28vh, 220px); overflow: auto; }
+.fx-apps-impact li { padding: 3px 0; overflow-wrap: anywhere; }
+.fx-apps-impact li::marker { color: var(--fx-amber); }
+.fx-apps-impact small { color: var(--fx-muted); }
 .fx-apps dialog .fx-apps-feedback { color: var(--fx-amber); }
 .fx-apps dialog .fx-apps-feedback:empty { display: none; }
 .fx-apps dialog .fx-btn-danger { margin-right: auto; }
@@ -216,7 +222,35 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     if (app.token) showDialog(app, 'bind')
   }
 
-  function showDialog(app, mode) {
+  async function previewDisconnect(app, actions, feedback, changed) {
+    const confirm = button('确认断开', 'fx-btn-danger')
+    confirm.disabled = true
+    actions.append(confirm)
+    feedback.textContent = '正在检查…'
+    try {
+      const { ok, result } = await post(app, 'disconnect-preview')
+      if (disposed || !dialog.open || !dialog.contains(confirm)) return
+      if (!ok || !Array.isArray(result.workflows) || !result.fingerprint) throw new Error()
+      const { workflows, fingerprint } = result
+      if (workflows.length) {
+        const titles = groupBy(workflows, item => item.title)
+        feedback.before(h('div', { class: 'fx-apps-impact' },
+          h('strong', {}, '以下 ' + workflows.length + ' 个定时工作流将自动停用'),
+          h('ul', { 'aria-label': '将停用的定时工作流' }, workflows.map(({ title, id }) =>
+            h('li', {}, title, titles.get(title).length > 1 && h('small', {}, ' · ' + id)))),
+          '重新连接后需手动开启。'))
+      }
+      feedback.textContent = changed && workflows.length ? '列表已更新，请重新确认。' : ''
+      confirm.onclick = () => change(app, 'disconnect', { confirmation: fingerprint })
+      confirm.disabled = false
+    } catch {
+      if (disposed || !dialog.open || !dialog.contains(confirm)) return
+      feedback.textContent = '无法检查断开连接的影响，请重试。'
+      confirm.replaceWith(button('重试', '', () => showDialog(app, 'disconnect', changed)))
+    }
+  }
+
+  function showDialog(app, mode, changed = false) {
     stopScan?.()
     const title = h('h2', { id: 'fx-apps-dialog-title', text: mode === 'disconnect' ? '断开 ' + app.name + '？' : app.name })
     const form = el('form')
@@ -227,7 +261,8 @@ function page(ctx, { sidebar, closeSidebar, target }) {
     if (mode === 'disconnect') {
       form.append(el('p', '', app.method === 'local' ? '断开后 Flowx 将停止发起新调用，本机应用的登录状态保持不变。'
         : '这会删除本机保存的连接。若要撤销授权，请前往应用的账户设置。'))
-      actions.append(button('取消', '', close), button('确认断开', 'fx-btn-danger', () => change(app, 'disconnect')))
+      actions.append(button('取消', '', close))
+      previewDisconnect(app, actions, feedback, changed)
     } else if (mode === 'manage') {
       form.append(el('p', '', app.method === 'local' ? app.description : app.label || '请重新验证连接。'))
       if (app.qr && app.token && app.method) {
@@ -548,6 +583,10 @@ function page(ctx, { sidebar, closeSidebar, target }) {
         return
       }
       if (!ok) {
+        if (action === 'disconnect' && result.error?.code === 'APP_WORKFLOWS_CHANGED') {
+          showDialog(app, 'disconnect', true)
+          return
+        }
         if (action === 'probe' || app.method === 'local') await load()
         if (feedback === message) message.classList.add('error')
         feedback.textContent = result.error?.message || '操作失败，请重试。'

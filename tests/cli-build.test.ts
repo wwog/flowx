@@ -104,6 +104,13 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     throw new Error('Missing readiness message: ' + log)
   }
   const first = await start()
+  const calendar = await (await fetch(first.url + '/api/festivals')).json()
+  assert.equal(calendar.development, false)
+  for (const image of ['mascots', 'winter', 'landscapes']) {
+    const art = await fetch(first.url + '/api/festivals/' + image + '.webp')
+    assert.equal(art.headers.get('content-type'), 'image/webp')
+    assert.equal(Buffer.from(await art.arrayBuffer()).toString('ascii', 8, 12), 'WEBP')
+  }
   const getJira = async (url: string) => {
     const apps = await (await fetch(url + '/api/apps')).json()
     return apps.find((app: { id: string }) => app.id === 'jira')
@@ -124,7 +131,7 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   assert.equal(binding.status, 200, await binding.text())
   assert.equal((await getJira(first.url)).status, 'connected')
   for (const path of ['/', '/flowx/client-kernel.js', '/flowx/vendor/react.js', '/flowx/client/ui-shell.js',
-    '/flowx/client/flowx-apps.js', '/flowx/client/ui-projects.js']) {
+    '/flowx/client/flowx-apps.js', '/flowx/client/ui-projects.js', '/flowx/client/flowx-festivals.js']) {
     const response = await fetch(first.url + path)
     assert.equal(response.status, 200, path)
     assert.ok((await response.text()).length)

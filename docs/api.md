@@ -70,6 +70,16 @@
 
 `/flowx/client-events` 的 `storage` 事件携带 `plugin`、`key`。工作台偏好随 `hello` 和 `ui-shell` 的变更一并发送。其他页面数据由订阅方按需读取。
 
+## 节日氛围
+
+| 方法 | 路径 | 行为 |
+| --- | --- | --- |
+| GET | `/api/festivals` | 返回 `{ development, active, refreshAfterMs }`。没有节日时 `active` 为 `null`，否则为 `{ id, date }`，其中 `date` 为节日当天的 `YYYY-MM-DD`。刷新间隔为距主机下一次本地午夜的毫秒数 |
+| POST | `/api/festivals/intro` | 传入自动日历的 `{ id, date }`。仅匹配当前节日且尚未播放时返回 `{ play: true }` 并记下日期，其余情况返回 `{ play: false }` |
+| GET | `/api/festivals/{mascots,winter,landscapes}.webp` | 读取随插件发布的透明图集 |
+
+开关和预览保存在 `flowx-festivals` 的页面分区。日历接口始终返回主机日期对应的节日，独立于预览选择。
+
 ## 插件管理
 
 | 方法 | 路径 | 说明 |
@@ -164,7 +174,8 @@
 | POST | `/api/apps/:id/token-help` | 本机主机打开连接插件声明的 HTTPS 令牌帮助地址，无请求体，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/authorization` | 传入 `ticket` 获取授权进度，附加 `cancel: true` 可取消，需 `X-Flowx-Apps: 1` |
 | GET | `/api/apps/:id/callback` | 桌面端首次访问携带一次性 `start`，取得临时 Cookie 后跳转到服务商。服务商回调时校验 state 和 Cookie，返回授权结果并尝试关闭页面 |
-| POST | `/api/apps/:id/disconnect` | 禁用本机应用连接或删除远端绑定，使未完成的连接尝试失效，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/disconnect-preview` | 只读预览将停用的已启用定时工作流。返回 `{ workflows: [{ id, title }], fingerprint }`，没有受影响的工作流时返回空列表。需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/disconnect` | 禁用本机应用连接或删除远端绑定，使未完成的连接尝试失效。可传 `{ confirmation: fingerprint }` 核对预览。若列表已变化，返回 409 `APP_WORKFLOWS_CHANGED` 并保留连接。需 `X-Flowx-Apps: 1` |
 
 ## 客户端路由
 

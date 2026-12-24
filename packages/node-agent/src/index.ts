@@ -24,6 +24,11 @@ export function apply(ctx: Context) {
   ctx.nodes.register(defineNode({
     name: 'agent.call', title: 'Agent · 调用', builtin: true, effect: 'external',
     description: '发送消息并等待 Agent 回复。',
+    requiresApp({ provider }, dynamic) {
+      if (dynamic.has('provider')) return
+      const id = typeof provider === 'string' ? provider.trim() : ''
+      return ctx.agents.requiredApp(id || 'codex')
+    },
     checkConfig: (config, dynamic) => ctx.agents.checkWorkflow(config, dynamic),
     help: '本地项目留空时使用会话独立目录。关联事项和独立 worktree 需要选择项目。new 总是新建。resume 仅续聊指定的 Flowx 会话。reuse 按任务键复用最近关联的会话，未命中则新建。三种方式都可记录任务键。关联事项可传入已绑定项目的 tapd.get 或 jira.get 完整输出。启用独立 worktree 后从当前分支创建工作区，变更需在 Agent 页确认后才合并。审批或提问请到 Agent 页面处理。中断后请核对执行结果再重试。',
     input: z.object({
