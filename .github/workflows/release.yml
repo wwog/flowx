@@ -1,8 +1,8 @@
 name: Flowx Desktop and CLI Release
-run-name: Release Flowx ${{ github.ref_name }}
+run-name: Release Flowx v0.1.8 (signing retry)
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v0.1.8-build.1']
 
 permissions:
   contents: read
@@ -19,6 +19,7 @@ jobs:
     permissions:
       contents: write
     env:
+      RELEASE_TAG: v0.1.8
       TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
       CLI_ARCHIVE: dist/release/flowx-cli-darwin-arm64.tar.gz
       DESKTOP_DMG: dist/release/Flowx-darwin-arm64.dmg
@@ -26,11 +27,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Confirm original release source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "60fd9618c07e044798ffdf1baac3d1c63f280c2f"
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/release.yml' ':!scripts/sign-macos-cli.sh'
+          test "$(git ls-remote origin 'refs/tags/v0.1.8^{}' | cut -f1)" = "60fd9618c07e044798ffdf1baac3d1c63f280c2f"
       - uses: ./.github/actions/toolchain
       - name: Validate version and release notes
         run: |
           test "$(uname -m)" = arm64
-          node scripts/release.ts check "$GITHUB_REF_NAME"
+          node scripts/release.ts check "$RELEASE_TAG"
       - run: pnpm typecheck
       - name: Build and archive standalone macOS arm64 CLI
         run: |
@@ -45,7 +53,7 @@ jobs:
       - name: Compile the desktop application before loading signing secrets
         run: |
           set -euo pipefail
-          node scripts/release.ts config "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.json"
+          node scripts/release.ts config "$RELEASE_TAG" > "$RUNNER_TEMP/release.json"
           pnpm tauri build --no-bundle --config "$RUNNER_TEMP/release.json"
       - name: Sign and bundle desktop downloads and updates
         id: desktop
@@ -61,45 +69,26 @@ jobs:
         run: |
           set -euo pipefail
           : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater private key}"
-          if [[ -n "$APPLE_CERTIFICATE$APPLE_CERTIFICATE_PASSWORD$APPLE_SIGNING_IDENTITY$APPLE_ID$APPLE_PASSWORD$APPLE_TEAM_ID" ]]; then
-            : "${APPLE_CERTIFICATE:?}" "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_SIGNING_IDENTITY:?}" "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
-            # Apple tools may include account or certificate details in diagnostics.
-            if ! bash scripts/sign-macos-cli.sh >/dev/null 2>&1; then
-              echo "::error::Could not sign the embedded Node runtime or native module."
-              exit 1
-            fi
-            bundles=app,dmg
-          else
-            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
-            echo "::warning::No Apple credentials configured. The application will be ad-hoc signed and not notarized."
-            bundles=app
-            echo "adhoc=true" >> "$GITHUB_OUTPUT"
-          fi
-          node scripts/release.ts config "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.json"
+          : "${APPLE_CERTIFICATE:?}" "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_SIGNING_IDENTITY:?}"
+          : "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
+          exec 3>&1
+          source scripts/sign-macos-cli.sh >/dev/null 2>&1
+          bundles=app,dmg
+          node scripts/release.ts config "$RELEASE_TAG" > "$RUNNER_TEMP/release.json"
           if ! pnpm tauri bundle --bundles "$bundles" --config "$RUNNER_TEMP/release.json" >/dev/null 2>&1; then
             echo "::error::Desktop packaging, signing or notarization failed."
             exit 1
           fi
-          if [[ "$bundles" == app,dmg ]]; then
-            app=src-tauri/target/release/bundle/macos/Flowx.app
-            xcrun stapler validate "$app"
-            spctl --assess --type execute "$app"
-          fi
-      - name: Package and verify DMG with first-launch instructions
-        if: steps.desktop.outputs.adhoc == 'true'
-        run: |
-          set -euo pipefail
-          bundle=src-tauri/target/release/bundle
-          python3 -m venv "$RUNNER_TEMP/dmg"
-          "$RUNNER_TEMP/dmg/bin/python" -m pip install --only-binary=:all: --require-hashes -r scripts/dmg/requirements.txt
-          "$RUNNER_TEMP/dmg/bin/python" scripts/dmg/build.py "$bundle/macos/Flowx.app" \
-            "$bundle/dmg/Flowx_${GITHUB_REF_NAME#v}_aarch64.dmg"
+          stage="notarization verification"
+          app=src-tauri/target/release/bundle/macos/Flowx.app
+          xcrun stapler validate "$app"
+          spctl --assess --type execute "$app"
       - name: Verify app and prepare downloads
         run: |
           set -euo pipefail
           bundle=src-tauri/target/release/bundle
           codesign --verify --deep --strict "$bundle/macos/Flowx.app"
-          test "$(dist/cli/flowx --version)" = "flowx ${GITHUB_REF_NAME#v}"
+          test "$(dist/cli/flowx --version)" = "flowx ${RELEASE_TAG#v}"
           cp "$bundle/dmg/"*.dmg "$DESKTOP_DMG"
           cp "$bundle/macos/Flowx.app.tar.gz" "$bundle/macos/Flowx.app.tar.gz.sig" dist/release/
       - name: Generate release manifest and check version history
@@ -108,7 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            node scripts/release.ts manifest "$GITHUB_REF_NAME" > dist/release/latest.json
+            node scripts/release.ts manifest "$RELEASE_TAG" > dist/release/latest.json
       - name: Verify updater package with the embedded public key
         run: |
           cargo run --locked --manifest-path src-tauri/Cargo.toml --example verify-release -- "$RUNNER_TEMP/release.json"
@@ -117,7 +106,7 @@ jobs:
           shasum -a 256 -c SHA256SUMS
       - name: Check first launch and Jira binding in both desktop downloads
         env:
-          FLOWX_VERIFY_DEVELOPER_ID: ${{ steps.desktop.outputs.adhoc != 'true' }}
+          FLOWX_VERIFY_DEVELOPER_ID: 'true'
         run: |
           set -euo pipefail
           work="$(mktemp -d "$RUNNER_TEMP/flowx-packages.XXXXXX")"
@@ -134,8 +123,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          title="$(node scripts/release.ts title "$GITHUB_REF_NAME")"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
-            --title "$title" --notes-file "releases/$GITHUB_REF_NAME.md" \
+          title="$(node scripts/release.ts title "$RELEASE_TAG")"
+          gh release create "$RELEASE_TAG" --verify-tag --latest \
+            --title "$title" --notes-file "releases/$RELEASE_TAG.md" \
             "$CLI_ARCHIVE" "$DESKTOP_DMG" dist/release/Flowx.app.tar.gz \
             dist/release/Flowx.app.tar.gz.sig dist/release/latest.json dist/release/SHA256SUMS
