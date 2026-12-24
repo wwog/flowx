@@ -76,11 +76,11 @@ export const styles = `
 }
 .fx-market-countdown { animation: fx-market-countdown 3s linear both; }
 /* Slide the full pill through its clipped track to keep the leading edge round. */
-@keyframes fx-market-countdown { from { transform: translateX(calc(100% - 6px)); } to { transform: translateX(0); } }
+@keyframes fx-market-countdown { from { transform: translateX(calc(6px - 100%)); } to { transform: translateX(0); } }
 .fx-market-hidden :is(.fx-market-countdown, .fx-market-track) { animation-play-state: paused; }
 @media (prefers-reduced-motion: no-preference) {
   .fx-market-bar { transition: width .32s ease; }
-  .fx-market-dots [aria-pressed=true] .fx-market-bar:empty::before { width: 6px; margin-left: auto; }
+  .fx-market-dots [aria-pressed=true] .fx-market-bar:empty::before { width: 6px; }
 }
 .fx-market-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100px, 100%), 1fr)); gap: 12px 6px; margin-top: 16px; }
 .fx-market-list > p { grid-column: 1 / -1; }

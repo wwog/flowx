@@ -15,12 +15,10 @@ function scope(binding: ChannelBinding) {
   return createHash('sha256').update(JSON.stringify([binding.space, binding.project, binding.spaceOwner])).digest('hex')
 }
 
-export function channelHome(dataDir: string, binding: ChannelBinding) {
-  const { space } = binding
-  if (!space || !/^[a-z][a-z0-9_-]{0,63}$/.test(space)) throw new Error('无效的通讯项目名称')
+export function channelHome(dataDir: string) {
   const local = process.env.CODEX_HOME || join(homedir(), '.codex')
   let path = realpathSync(dataDir)
-  for (const part of ['codex', space, scope(binding)]) {
+  for (const part of ['codex', 'channels']) {
     path = join(path, part)
     if (!existsSync(path)) mkdirSync(path, { mode: 0o700 })
     if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) {
@@ -63,7 +61,8 @@ export async function channelProject(rpc: Connection, storage: PluginStorage, bi
       !Number.isSafeInteger(channelThreadKeep) || channelThreadKeep < 1) {
     throw new Error('请检查 Codex 通讯会话的线程轮数和保留数量')
   }
-  const key = 'flowx:' + binding.space + ':' + scope(binding)
+  if (!binding.space || !/^[a-z][a-z0-9_-]{0,63}$/.test(binding.space)) throw new Error('无效的通讯项目名称')
+  const key = 'flowx:channels:' + binding.space + ':' + scope(binding)
   const saved = storage.get(key) as Space | undefined
   const { project } = saved
     ? await rpc.call('project/read', { projectId: saved.projectId })

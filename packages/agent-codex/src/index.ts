@@ -52,17 +52,16 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
   let timeout: NodeJS.Timeout | undefined
   function stop() {
     clearTimeout(timeout)
-    if (!threadId) return rpc.close()
-    timeout = setTimeout(() => rpc.close(), 5000)
-    if (turnId) {
-      void rpc.call('turn/interrupt', { threadId, turnId }).catch(() => rpc.close())
-    }
+    for (const request of approvals.values()) request.abort()
+    if (!threadId || !turnId) return
+    timeout = setTimeout(() => done.resolve(new Error('Codex 中断超时')), 5000)
+    void rpc.call('turn/interrupt', { threadId, turnId }, 5000).catch(done.resolve)
   }
   const queued: Event[] = []
   function receive(event: Event) {
     const { id, method, params: p } = event
-    if (!threadId || p?.threadId !== threadId) {
-      if (id != null) rpc.unsupported(id)
+    if (signal.aborted && id != null) {
+      rpc.unsupported(id)
       return
     }
     if (!turnId) {
@@ -81,7 +80,12 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
         approvals.delete(id)
         if (result) rpc.write({ id, result })
         else rpc.unsupported(id)
-      }).catch(() => rpc.close(new Error('Codex 请求格式异常')))
+      }).catch(() => {
+        if (!controller.signal.aborted) {
+          rpc.unsupported(id)
+          done.resolve(new Error('Codex 请求格式异常'))
+        }
+      })
     } else if (method === 'serverRequest/resolved') {
       approvals.get(p.requestId)?.abort()
       approvals.delete(p.requestId)
@@ -89,7 +93,7 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
       done.resolve(p.turn)
     } else record(event)
   }
-  const unlisten = rpc.listen(receive, done.resolve)
+  let unlisten: (() => void) | undefined
   signal.addEventListener('abort', stop, { once: true })
   try {
     signal.throwIfAborted()
@@ -121,10 +125,12 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
       : await rpc.call('thread/start', { ...config, ephemeral: !project,
         projectId: project?.projectId, allowProviderModelFallback: false })
     threadId = result.thread.id
+    if (!threadId) throw new Error('Codex 未返回线程 ID')
+    unlisten = rpc.listen(threadId, receive, done.resolve)
     if (!project && (result.thread.ephemeral !== true || result.thread.path != null)) {
       throw new Error('Codex 未确认临时会话，已停止发送。请检查本机 Codex 版本')
     }
-    if (!threadId || result.cwd !== input.cwd ||
+    if (result.cwd !== input.cwd ||
         (input.model && result.model !== input.model) || result.approvalPolicy !== policy ||
         result.sandbox?.type !== expected ||
         (result.approvalsReviewer ?? 'user') !== reviewer) {
@@ -158,19 +164,19 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
     signal.throwIfAborted()
     await project?.complete(threadId, turnId)
   } finally {
-    unlisten()
     clearTimeout(timeout)
-    for (const request of approvals.values()) request.abort()
     signal.removeEventListener('abort', stop)
-  }
-  if (input.channel) {
-    // Release the loaded thread so resume can install the next turn's MCP credentials.
-    const result = await rpc.call('thread/unsubscribe', { threadId }, 2500).catch(() => undefined)
-    if (result?.status !== 'unsubscribed') rpc.close()
+    for (const request of approvals.values()) request.abort()
+    if (unlisten) {
+      unlisten()
+      // Never resume a loaded thread with the previous turn's MCP credentials.
+      const result = await rpc.call('thread/unsubscribe', { threadId }, 2500).catch(() => undefined)
+      if (result?.status !== 'unsubscribed') rpc.retire(new Error('Codex 未释放线程，请重试'))
+    }
   }
 }
 
-interface ChannelServer {
+interface SharedServer {
   rpc: Connection
   login?(): Promise<void>
   checking?: Promise<Model[]>
@@ -180,58 +186,53 @@ interface ChannelServer {
 export function apply(ctx: Context, raw: unknown) {
   const options = raw as ChannelOptions & { binary?: string; dataDir: string }
   const { binary, dataDir } = options
-  const open = new Set<Connection>()
-  const channelServers = new Map<ChannelBinding, ChannelServer>()
-  function create() {
-    const rpc = connect(binary)
-    open.add(rpc)
-    void rpc.ended.then(() => open.delete(rpc))
-    return rpc
+  let ordinary: SharedServer | undefined
+  let channels: SharedServer | undefined
+  function projectServer(): SharedServer {
+    if (!ordinary || ordinary.rpc.closed) ordinary = { rpc: connect(binary) }
+    return ordinary
   }
-  function channelServer(binding: ChannelBinding): ChannelServer {
+  const bindings = new Map<ChannelBinding, () => void>()
+  function channelServer(binding: ChannelBinding): SharedServer {
     binding.signal.throwIfAborted()
-    const home = binding.space ? channelHome(dataDir, binding) : undefined
-    const existing = channelServers.get(binding)
-    if (existing) return existing
-    const server = home ? privateServer(binary, home) : { rpc: connect(binary) }
-    const { rpc } = server
-    open.add(rpc)
-    const stop = () => rpc.close()
-    channelServers.set(binding, server)
-    binding.signal.addEventListener('abort', stop, { once: true })
-    void rpc.ended.then(() => {
-      open.delete(rpc)
-      binding.signal.removeEventListener('abort', stop)
-      channelServers.delete(binding)
-    })
-    return server
+    const home = channelHome(dataDir)
+    if (!channels || channels.rpc.closed) {
+      channels = privateServer(binary, home, () => projectServer().rpc)
+    }
+    if (!bindings.has(binding)) {
+      const detach = () => {
+        bindings.delete(binding)
+        if (!bindings.size) channels?.rpc.close()
+      }
+      bindings.set(binding, detach)
+      binding.signal.addEventListener('abort', detach, { once: true })
+    }
+    return channels
   }
-  ctx.effect(() => () => { for (const rpc of open) rpc.close() })
+  function reset() {
+    for (const [binding, detach] of bindings) binding.signal.removeEventListener('abort', detach)
+    bindings.clear()
+    channels?.rpc.close()
+    ordinary?.rpc.close()
+  }
+  ctx.effect(() => reset)
   const connector: Connector = {
     id: appId, name: 'ChatGPT-Codex', category: 'AI 助手', view: 'codex',
     description: '沿用本机 Codex 登录。聊天和工作流使用独立的 Flowx 会话。',
     icon: new URL('./icon.png', import.meta.url),
-    onReset() {
-      for (const { rpc } of channelServers.values()) rpc.close()
-    },
+    onReset: reset,
     async local() {
-      const rpc = create()
-      try { await models(rpc) } finally { rpc.close() }
+      await models(projectServer().rpc)
     },
     async aiSubscription(signal) {
       signal.throwIfAborted()
-      const rpc = create()
-      const stop = () => rpc.close()
-      signal.addEventListener('abort', stop, { once: true })
-      try {
-        const account = await checkAccount(rpc)
-        const details = { ...await rpc.ready, ...await subscription(rpc, account) }
-        const { windows, plan, balance } = details
-        return { details, quota: account?.type === 'chatgpt' ? { windows, plan, balance } : undefined }
-      } finally {
-        signal.removeEventListener('abort', stop)
-        rpc.close()
-      }
+      const rpc = projectServer().rpc
+      const account = await checkAccount(rpc)
+      signal.throwIfAborted()
+      const details = { ...await rpc.ready, ...await subscription(rpc, account) }
+      signal.throwIfAborted()
+      const { windows, plan, balance } = details
+      return { details, quota: account?.type === 'chatgpt' ? { windows, plan, balance } : undefined }
     },
   }
   // Keep the provider usable when Apps is absent or loaded after this plugin.
@@ -241,35 +242,25 @@ export function apply(ctx: Context, raw: unknown) {
   })
 
   async function withCodex<T>(action: (rpc: Connection, list: Model[]) => Promise<T>, signal?: AbortSignal, channel?: ChannelBinding) {
-    let rpc: Connection | undefined
-    let reusable = false
-    const stop = () => rpc?.close()
     async function verify() {
       signal?.throwIfAborted()
-      const server = channel && channelServer(channel)
-      rpc = server?.rpc ?? create()
-      signal?.addEventListener('abort', stop, { once: true })
-      try {
-        if (!server) return await models(rpc)
-        // Opening the model picker must not switch credentials mid-turn.
-        if (!signal && server.catalog) return server.catalog
-        server.checking ??= (async () => {
-          await server.login?.()
-          server.catalog = await models(server.rpc)
-          return server.catalog
-        })().finally(() => { server.checking = undefined })
-        return await server.checking
-      } finally { signal?.removeEventListener('abort', stop) }
+      const server = channel ? channelServer(channel) : projectServer()
+      const { rpc } = server
+      // A model picker must not switch credentials in the middle of a turn.
+      if (channel && !signal && server.catalog) return { rpc, list: server.catalog }
+      server.checking ??= (async () => {
+        server.catalog = undefined
+        await server.login?.()
+        server.catalog = await models(rpc)
+        return server.catalog
+      })().finally(() => { server.checking = undefined })
+      return { rpc, list: await server.checking }
     }
-    try {
-      const apps = ctx.get<AppsService>('apps')
-      const list = await (apps ? apps.checkLocal(connector, verify, signal) : verify())
-      const result = await action(rpc!, list)
-      reusable = !!channel && !signal?.aborted
-      return result
-    } finally {
-      if (!reusable) rpc?.close()
-    }
+    const apps = ctx.get<AppsService>('apps')
+    const { rpc, list } = await (apps ? apps.checkLocal(connector, verify, signal) : verify())
+    signal?.throwIfAborted()
+    channel?.signal.throwIfAborted()
+    return action(rpc, list)
   }
   ctx.agents.register({
     id: appId, name: 'Codex', supportsMcp: true, history: 'messages',
@@ -282,7 +273,7 @@ export function apply(ctx: Context, raw: unknown) {
         confirmation: 'Codex 可以在这台计算机上读写工作区以外的文件、运行命令和访问网络，无需逐次批准。此设置会在当前对话中保留，直到你切换权限。' },
     ],
     models: channel => withCodex(async (_, list) => channel?.space ? channelModels(list) : list,
-      undefined, channel?.space ? channel : undefined),
+      undefined, channel),
     run: (input, sink) => withCodex((rpc, available) => {
       const list = input.channel?.space ? channelModels(available) : available
       const model = input.model ? list.find(m => m.id === input.model) : list.find(m => m.default)

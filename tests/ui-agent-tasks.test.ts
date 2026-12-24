@@ -25,6 +25,8 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
     archived: true, canUndo: true, workspace: { branch: 'refs/heads/main', path: 'here', merged: 'abc123' } }
   let settings = { archiveDays: 3, concurrency: 1 }
   let undo = 0
+  let pinned = false
+  let personal = '手动聊天'
   t.mock.method(globalThis, 'fetch', async (path: string, init?: RequestInit) => {
     const data = init?.body && JSON.parse(String(init.body))
     if (path === '/flowx/storage/ui-workbench') return Response.json({ entries: [] })
@@ -53,10 +55,26 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
       undo++
       return Response.json({ chat: task.chat, project: task.project })
     }
+    if (path === '/api/agent/chats/chat/pin') {
+      assert.equal(data.pinned, !pinned)
+      pinned = data.pinned
+      return Response.json({ ok: true })
+    }
+    if (path === '/api/agent/chats/personal/edit') {
+      assert.deepEqual(data, data.archive ? { archive: true } : { title: '新的会话名' })
+      personal = data.title ?? ''
+      return Response.json({ ok: true })
+    }
     if (path === '/api/agent') return Response.json({
       tasks: [task], settings, providers: [], sources: [], projects: [{ id: 'p', name: 'Demo', bindings: {} }],
-      channels: [], chats: task.archived ? [] : [{ id: task.chat, title: task.title, project: 'p', provider: 'test' }],
+      channels: [], chats: task.archived ? [] : [
+        { id: task.chat, title: task.title, project: 'p', provider: 'test', pinned, workflowRun: { definitionId: workflow.id, runId: task.runId } },
+        ...(personal ? [{ id: 'personal', title: personal, project: 'p', provider: 'test', workflowRun: null }] : []),
+      ],
     })
+    if (path === '/api/agent/chats/personal') return Response.json({ requests: [], turns: [
+      { id: 'other', status: 'completed', input: { images: [], text: '手动内容' }, items: [] },
+    ] })
     if (path === '/api/agent/chats/chat') return Response.json({ requests: [], turns: [
       { id: task.turn, status: 'completed', input: { images: [], text: '原会话内容' }, items: [], task },
     ] })
@@ -118,6 +136,56 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   await click('[aria-label="Agent 会话"]')
   assert.equal((await wait('.ag-user')).textContent, '原会话内容')
   assert.equal(task.archived, false)
+  await click('.ag-nested [aria-label="手动聊天"]')
+  await wait('.ag-nested .selected [aria-label="手动聊天"]')
+  const tree = await wait('.ag-tree')
+  tree.scrollTop = 75
+  const contextMenu = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 300 })
+  assert.equal((await wait('.ag-nested .ag-workflow')).dispatchEvent(contextMenu), false)
+  const menu = await wait('.ag-chat-menu')
+  assert.deepEqual([...menu.querySelectorAll('[role=menuitem]')].map(item => item.textContent), ['置顶', '重命名', '归档'])
+  assert.equal(document.querySelector('.ag-chat .ag-hover'), null)
+  assert.equal(menu.style.left, '120px')
+  assert.equal(menu.style.top, '300px')
+  assert.equal(menu.style.transformOrigin, '0px 0px')
+  await click('[role=menuitem][aria-label="置顶"]')
+  await wait('.ag-tree > .ag-chat .ag-pinned')
+  assert.equal(tree.firstElementChild!.textContent, '置顶')
+  assert.equal(tree.scrollTop, 75)
+  assert.equal(document.querySelectorAll('.ag-pinned').length, 2)
+  assert.equal(document.querySelector('.ag-chat.selected')?.textContent, '手动聊天')
+  const pinnedLabel = await wait('.ag-tree > .ag-chat .ag-label')
+  pinnedLabel.getBoundingClientRect = () => new window.DOMRect(40, 180, 200, 31)
+  pinnedLabel.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }))
+  const unpin = await wait('[role=menuitem][aria-label="取消置顶"]')
+  assert.equal(unpin.parentElement!.style.left, '52px')
+  assert.equal(unpin.parentElement!.style.top, '211px')
+  unpin.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await sleep(15)
+  assert.equal(document.querySelector('[role=menu]'), null)
+  assert.equal(document.activeElement, pinnedLabel)
+  pinnedLabel.dispatchEvent(contextMenu)
+  await click('[role=menuitem][aria-label="取消置顶"]')
+  await wait('.ag-tree > .ag-chat .ag-label[aria-label="修复登录"]')
+  await sleep(15)
+  assert.equal(document.querySelector('.ag-pinned'), null)
+  assert.equal(tree.scrollTop, 75)
+  assert.equal(document.querySelector('.ag-chat.selected')?.textContent, '手动聊天')
+  for (const selector of ['.ag-nested .ag-chat', '.ag-tree > .ag-chat']) {
+    const mark = await wait(selector + ' button.ag-workflow')
+    assert.ok(mark.querySelector('svg path'))
+    assert.equal(mark.hasAttribute('title'), false)
+    const label = await wait(selector + ' .ag-workflow + .ag-label')
+    assert.equal(label.querySelector('[data-scroll-title]')?.textContent, task.title)
+    assert.equal(label.getAttribute('aria-description'), '工作流创建')
+    mark.click()
+    assert.match((await wait('.fx-history-kv')).textContent!, /run-19/)
+    await wait('[data-workflow-id=repair][aria-current]')
+    await click('[data-nav=agent]')
+    assert.equal((await wait('.ag-user')).textContent, '手动内容')
+    await wait('.ag-nested .selected [aria-label="手动聊天"]')
+  }
+  await click('.ag-nested .ag-workflow + .ag-label')
   await click('[aria-label=查看事项]')
   await wait('.fx-explorer-description')
   await click('.fx-explorer-detail button')
@@ -138,4 +206,26 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   await click('.fx-modal .fx-btn-danger')
   await wait('.ag-user')
   assert.equal(undo, 1)
+
+  const other = await wait('.ag-nested [aria-label="手动聊天"]')
+  other.dispatchEvent(contextMenu)
+  const pin = await wait('.ag-chat-menu [aria-label="置顶"]')
+  pin.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  const rename = await wait('.ag-chat-menu [aria-label="重命名"]')
+  assert.equal(document.activeElement, rename)
+  rename.click()
+  const name = await wait('#ag-dialog-value') as HTMLInputElement
+  assert.equal(name.value, '手动聊天')
+  assert.equal(document.querySelector('.ag-chat-menu'), null)
+  assert.equal(document.querySelector('.ag-dialog .ag-danger'), null)
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(name, '新的会话名')
+  name.dispatchEvent(new window.Event('input', { bubbles: true }))
+  await click('.ag-dialog button[type=submit]')
+  const renamed = await wait('.ag-tree > .ag-chat [aria-label="新的会话名"]')
+  assert.equal(document.querySelectorAll('.ag-chat [aria-label="新的会话名"]').length, 2)
+  renamed.dispatchEvent(contextMenu)
+  await click('.ag-chat-menu [aria-label="归档"]')
+  for (let i = 0; i < 100 && renamed.isConnected; i++) await sleep(10)
+  assert.equal(document.querySelector('.ag-chat [aria-label="新的会话名"]'), null)
+  assert.equal(document.querySelector('.ag-chat.selected')?.textContent, task.title)
 })

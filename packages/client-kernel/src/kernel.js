@@ -410,6 +410,7 @@ class ClientKernel {
 
     if (failures.length) this.showReloadError(new Error(failures.join('\n')))
     else this.clearReloadError()
+    this.emit('modules-changed')
   }
 
   async activateModules(modules, startup = false) {

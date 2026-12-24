@@ -204,11 +204,11 @@ export function apply(ctx: Context, config: unknown) {
     view: 'weixin',
     description: '扫码绑定微信 ClawBot，在「微信 · OpenClaw」会话与 Flowx Agent 对话。两端提问的最终回复都会发到微信。',
     icon: new URL('./icon.png', import.meta.url),
+    agentChat: grant => session && grant.method === 'qr'
+      ? { project: grant.fields.project, chat: grant.fields.chat } : undefined,
     qr: {
-      hint: '用本人微信扫码后，请先给 ClawBot 发文字或图片。Codex 只读访问所选目录，微信对话和记忆独立保存在 wechat_claw。审批请在 Flowx 处理。',
+      hint: '用本人微信扫码后，请先给 ClawBot 发文字或图片。Codex 只读访问所选目录，微信对话保存在 wechat_claw 项目，记忆目录与其他通讯渠道共用。审批请在 Flowx 处理。',
       projects: () => ctx.agents.channelProjects(),
-      agentChat: grant => session
-        ? { project: grant.fields.project, chat: grant.fields.chat } : undefined,
       async profile(grant) {
         return { label: warning || grant.label, unverified: !!warning }
       },

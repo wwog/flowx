@@ -112,6 +112,12 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
       if (rev === version.current) setData(result)
     } catch (e) { if (rev === version.current) fail(e.message) }
   }
+  async function updateChat(chat, action, fields) {
+    try {
+      await api('/chats/' + encodeURIComponent(chat.id) + '/' + action, fields)
+      await refresh()
+    } catch (e) { fail(e.message) }
+  }
 
   useEffect(() => {
     let live = true
@@ -147,7 +153,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   return h('div', { className: 'ag-main' },
     h('style', null, css),
-    createPortal(h(Sidebar, { data, project, chatId: chat?.id, section: selection.section, select,
+    createPortal(h(Sidebar, { data, project, chatId: chat?.id, section: selection.section, select, shell, updateChat,
       showQueue: () => select(project?.id, null, provider?.id, 'queue'), open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
     queue ? h(Queue, { data, shell, open: t => select(t.project, { id: t.chat, turn: t.turn }) }) :
     h('header', { className: 'ag-head fx-titlebar' },

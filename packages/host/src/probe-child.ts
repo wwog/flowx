@@ -50,6 +50,23 @@ async function test(): Promise<ProbeReport> {
       })
     },
   })
+  // Hot connectors only register during preflight. Never signal host-ready,
+  // open credentials, poll external services or run a workflow here.
+  const apps = new Set<string>()
+  if (manifest.hotReload) {
+    ctx.provide('apps', {
+      register({ id }: { id: string }) {
+        if (!id || apps.has(id)) throw new Error('Duplicate or invalid app: ' + id)
+        return kernel.currentFiber!.ctx.effect(() => {
+          apps.add(id)
+          return () => { apps.delete(id) }
+        })
+      },
+    })
+    ctx.provide('definitions', {})
+    ctx.provide('workflows', {})
+  }
+  const baseline = new Set(kernel.serviceNames())
   const report: ProbeReport = { ok: false, phase: 'import' }
   try {
     const plugin = await loadHostPlugin(manifest)
@@ -60,7 +77,7 @@ async function test(): Promise<ProbeReport> {
     if (fiber.state !== 'active') throw fiber.error ?? new Error('Plugin did not start')
     if (kernel.errors.length) throw kernel.errors[0]!.error
     report.nodes = nodes.list().map(node => node.name)
-    report.services = kernel.serviceNames().filter(s => s !== 'server' && s !== 'nodes')
+    report.services = kernel.serviceNames().filter(s => !baseline.has(s))
     report.routes = [...routes]
     if (options.node) {
       report.phase = 'execute'
@@ -71,7 +88,7 @@ async function test(): Promise<ProbeReport> {
     report.phase = 'cleanup'
     fiber.dispose()
     if (kernel.errors.length) throw kernel.errors[0]!.error
-    if (nodes.list().length || routes.size || kernel.serviceNames().length !== 2) {
+    if (nodes.list().length || routes.size || apps.size || kernel.serviceNames().length !== baseline.size) {
       throw new Error('Plugin left registered resources after disposal')
     }
     await new Promise<void>(resolve => setImmediate(resolve))

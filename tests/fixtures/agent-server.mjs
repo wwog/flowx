@@ -5,10 +5,16 @@ import { existsSync, writeFileSync } from 'node:fs'
 
 const option = name => existsSync(process.argv[1] + '.' + name)
 assert.equal(process.env.CODEX_THREAD_ID, undefined)
-assert.deepEqual(process.argv.slice(2), ['app-server', '--stdio'])
+assert.deepEqual(process.argv.slice(2, 4), ['app-server', '--stdio'])
+const isolated = process.argv.includes('cli_auth_credentials_store="ephemeral"')
 const write = data => console.log(JSON.stringify(data))
-const session = { threadId: 'remote-thread', turnId: 'remote-turn' }
-const send = (method, params, id) => write({ id, method, params: { ...session, ...params } })
+let session
+const loaded = new Map()
+const requests = new Map()
+const send = (method, params, id) => {
+  if (id != null) requests.set(id, session.threadId)
+  write({ id, method, params: { ...session, ...params } })
+}
 const complete = status => send('turn/completed', { turn: { status, id: session.turnId } })
 let initialized = false
 let threads = 0
@@ -94,6 +100,19 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue
   }
   assert.ok(initialized)
+  if (method === 'config/read') {
+    assert.ok(isolated)
+    reply({ config: { cli_auth_credentials_store: 'ephemeral', sqlite_home: process.env.CODEX_HOME,
+      features: { memories: true }, memories: { use_memories: true, generate_memories: true, disable_on_external_context: false } } })
+  }
+  if (method === 'getAuthStatus') {
+    assert.ok(!isolated)
+    reply({ authMethod: 'apikey', authToken: 'fixture' })
+  }
+  if (method === 'account/login/start') {
+    assert.ok(isolated)
+    reply({ type: 'apiKey' })
+  }
   if (method === 'account/read') reply({ requiresOpenaiAuth: true, userId: 'exclude-me',
     account: option('offline') ? null : option('key') ? { type: 'apiKey' } :
       { type: 'chatgpt', email: 'private@example.org', planType: 'prolite', workspaceName: 'Test team' } })
@@ -120,17 +139,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     serviceTiers: [{ id: 'priority' }], supportedReasoningEfforts: [{ reasoningEffort: 'high' }], defaultReasoningEffort: 'high' }] })
   if (method?.startsWith('thread/')) assert.ok(['thread/start', 'thread/inject_items', 'thread/unsubscribe'].includes(method))
   if (method === 'thread/start') {
-    assert.equal(released, threads)
-    if (++threads > 1) {
-      session.threadId = 'remote-thread-' + threads
-      send('item/completed', { threadId: 'remote-thread', item: { type: 'agentMessage', id: 'old', text: 'stale' } })
-    }
+    assert.equal(released + loaded.size, threads)
+    session = { threadId: 'remote-thread-' + ++threads, turnId: 'remote-turn' }
+    if (threads > 1) send('item/completed', { threadId: 'unloaded-thread', item: { type: 'agentMessage', id: 'old', text: 'stale' } })
     history = []
     assert.equal(p.ephemeral, true)
     assert.equal(p.threadId, undefined)
     assert.equal(p.dynamicTools, undefined)
     assert.equal('serviceTier' in p, false)
     config = p
+    loaded.set(session.threadId, { session, config, history })
     const full = p.sandbox === 'danger-full-access'
     assert.equal(p.approvalPolicy, full ? 'never' : 'on-request')
     const type = full ? 'dangerFullAccess' : p.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite'
@@ -138,9 +156,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       approvalsReviewer: p.approvalsReviewer,
       sandbox: { type: p.model === 'bad' ? 'dangerFullAccess' : p.model === 'restricted' ? 'workspaceWrite' : type } })
   }
+  const target = p?.threadId ?? (!method && requests.get(id))
+  if (target) ({ session, config, history } = loaded.get(target))
   if (method === 'thread/unsubscribe') {
-    assert.equal(p.threadId, session.threadId)
-    assert.equal(config.sandbox, 'read-only')
+    assert.ok(loaded.delete(p.threadId))
     released++
     reply({ status: 'unsubscribed' })
   }
@@ -153,7 +172,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(item.content.length, 1)
       assert.equal(item.content[0].type, item.role === 'user' ? 'input_text' : 'output_text')
     }
-    history = p.items.map(item => [item.role, item.content[0].text])
+    history.push(...p.items.map(item => [item.role, item.content[0].text]))
     if (config.model === 'no-history') write({ id, error: { message: 'unsupported' } })
     else reply({})
   }

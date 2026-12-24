@@ -67,7 +67,6 @@ export interface Connector {
     scanner?: string
     environment?: boolean
     projects?(): { id: string; name: string; cwd: string }[]
-    agentChat?(grant: ScanGrant): { project: string; chat: string } | undefined
     start(options: { dev: boolean; project?: string; signal: AbortSignal }): Promise<Scan>
     probe(grant: ScanGrant): Promise<void>
     profile?(grant: ScanGrant): Promise<Pick<Grant, 'label' | 'accountName'> & { unverified?: boolean }>
@@ -86,6 +85,7 @@ export interface Connector {
   localDetails?: () => Promise<unknown>
   /** One read for both the quota summary and the optional local details view. */
   aiSubscription?(signal: AbortSignal): Promise<AiSubscription>
+  agentChat?(grant: Connection): { project: string; chat: string } | undefined
   token?: TokenMethod
   oauth?: OAuthMethod
   onReset?(): void
@@ -521,7 +521,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         const saved = grant ?? (localOnly ? local : store.read(app.owner))
         return {
           ...meta,
-          agentChat: grant?.method === 'qr' ? app.connector.qr?.agentChat?.(grant) : undefined,
+          agentChat: grant ? app.connector.agentChat?.(grant) : undefined,
           status: saved?.method === 'qr' && !app.connector.qr ? 'unavailable'
             : app.probeFailed || unverified ? 'unverified' : grant ? 'connected' : saved ? 'expired' : 'disconnected',
           workspaces: grant && !app.probeFailed && !unverified

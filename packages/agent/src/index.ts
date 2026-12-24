@@ -378,6 +378,12 @@ export function apply(ctx: Context, raw: unknown) {
     return { turns, requests: requests(job) }
   })
   ctx.server.route('GET', '/api/agent/archive', () => store.chats(true))
+  post('/chats/:id/pin', (data, id) => {
+    if (typeof data.pinned !== 'boolean') invalid('请指定是否置顶')
+    store.pin(chat(id).id, data.pinned)
+    send('refresh')
+    return { ok: true }
+  })
   post('/chats/:id/restore', (_, id) => {
     if (!store.restore(id)) throw new HttpError(404, 'UNKNOWN_CHAT', '未找到已归档的对话')
     send('refresh')

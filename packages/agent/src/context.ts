@@ -9,7 +9,7 @@ const pluginGuide = (dataDir: string) => [
   '创建或更新独立的 flowx 外部插件。需求为空先询问。只按需查接口，不扫描数据目录或读取凭据。',
   `源码放在 ${JSON.stringify(pluginSourceDir(dataDir))}/<name>，自带依赖，无链接。勿直接写安装目录 ${JSON.stringify(join(dataDir, 'plugins'))}。`,
   'plugin.json 示例 {"name":"my-plugin","version":"0.1.0","entry":"./index.mjs","hotReload":true}。纯页面用 client 代替 entry，也可混合。',
-  '导出 inject 服务名数组和同步 apply(ctx, config)。热加载仅注入 nodes、server，使用 register、route、provide、effect；effect 返回同步清理函数。',
+  '导出 inject 服务名数组和同步 apply(ctx, config)。热加载可注入 nodes、server、apps、definitions、workflows。注册资源使用 register、route、provide、effect，effect 返回同步清理函数。',
   '节点用 ctx.nodes.register({name,title,description,input,output,effect,execute})。自带 Zod 4，返回 JSON，尊重 exec.signal。effect 选 pure、idempotent 或 external，不设 builtin。',
   '页面注入 slots、shell，用 ctx.shell.registerPage({id,label,icon,order}, view)，view 返回 DOM 或 {node,dispose}。',
   '业务数据、配置、偏好、草稿及持久缓存统一走运行时 ctx.storage，禁止 localStorage、sessionStorage、IndexedDB、Cookie、Cache API 等浏览器存储。按插件名保存 JSON，get(key)、set(key, value)、delete(key)、entries()，主机同步调用，页面使用 await。主机与页面分区独立，凭据只留在主机，共享业务数据走主机 API。',

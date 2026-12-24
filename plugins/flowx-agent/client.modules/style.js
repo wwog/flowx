@@ -27,7 +27,7 @@ export const css = `
 .ag-section,.ag-row,.ag-head,.ag-line,.ag-context,.ag-bottom,.ag-working,.ag-images { display:flex; align-items:center }
 .ag-section { padding:8px; height:37px; justify-content:space-between; color:var(--ag-muted) }
 .ag-section button { margin-right:-7px }
-.ag-tree { overflow-y:auto; padding-bottom:18px; min-height:0; flex:1 }
+.ag-tree { overflow-y:auto; overflow-anchor:none; padding-bottom:18px; min-height:0; flex:1 }
 .ag-group { margin-bottom:10px }
 .ag-row { height:31px; border-radius:10px; gap:2px; padding:0 8px }
 .ag-row:hover,.ag-row.selected { background:var(--ag-tint); color:var(--ag-ink) }
@@ -38,7 +38,11 @@ export const css = `
 .ag-row .ag-hover { display:none; padding:3px; height:auto }
 .ag-row:is(:hover,:focus-within) .ag-hover { display:flex }
 @media(hover:none){ .ag-row .ag-hover { display:flex } }
-.ag-nested .ag-chat .ag-label { padding-left:24px }
+:is(.fx-agent,.ag-side) button.ag-workflow { flex:none; width:24px; height:24px; padding:0; color:var(--fx-muted); cursor:pointer }
+:is(.fx-agent,.ag-side) button.ag-workflow:is(:hover,:focus-visible) { color:var(--ag-ink) }
+.ag-chat .ag-workflow { margin:0 2px 0 -4px }
+.ag-pinned { display:flex; align-items:center; margin:0 3px; color:var(--ag-muted) }
+.ag-nested .ag-chat .ag-label:first-child { padding-left:24px }
 .ag-nested .ag-more { color:var(--ag-muted); padding-left:32px }
 .ag-origin { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:4px; text-align:right; color:var(--ag-muted); overflow-wrap:anywhere; margin-bottom:5px }
 .ag-origin button,.ag-origin small,.ag-origin span { font-size:12px; overflow-wrap:anywhere }
@@ -115,6 +119,12 @@ export const css = `
 .ag-model-list small { display:block; padding:6px 9px 2px; border-top:1px solid var(--ag-line); font-size:12px }
 .ag-title .ag-popup { top:calc(100% + 6px); bottom:auto; left:50%; transform:translateX(-50%); max-height:35vh }
 .ag-popup > button { display:flex; width:100%; justify-content:space-between; padding:6px 9px; overflow-wrap:anywhere }
+.ag-side .ag-chat-menu { position:fixed; bottom:auto; z-index:90; min-width:128px; border-radius:11px }
+.ag-side .ag-chat-menu > button { justify-content:flex-start; gap:9px; padding:7px 10px; color:var(--ag-ink) }
+@media (prefers-reduced-motion:no-preference) {
+  .ag-chat-menu { animation:ag-chat-menu-in 150ms cubic-bezier(.2,.8,.2,1) }
+  @keyframes ag-chat-menu-in { from { opacity:0; transform:scale(.92) } }
+}
 .ag-popup > small { display:block; padding:5px 9px; font-size:12px; color:var(--ag-muted) }
 .ag-commands { width:370px; max-width:100%; bottom:calc(100% + 8px) }
 .ag-commands button { justify-content:start; gap:12px }

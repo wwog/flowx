@@ -66,14 +66,16 @@ export function connect(binary?: string, isolated?: PrivateServer) {
   const pending = new Map<number, { resolve(value: Payload): void; reject(error: Error): void }>()
   let sequence = 0
   let failure: Error | undefined
-  let listener: { receive(event: Event): void; disconnect(error: Error): void } | undefined
+  const listeners = new Map<string, { receive(event: Event): void; disconnect(error: Error): void }>()
+  let retiring: Error | undefined
   const ended = Promise.withResolvers<Error>()
 
   function close(error = new Error('Codex 已断开，请在 Apps 中重新检测 ChatGPT-Codex')) {
     if (failure) return
     failure = error
     ended.resolve(error)
-    listener?.disconnect(error)
+    for (const listener of listeners.values()) listener.disconnect(error)
+    listeners.clear()
     for (const job of pending.values()) job.reject(error)
     pending.clear()
     child.stdin.end()
@@ -103,8 +105,13 @@ export function connect(binary?: string, isolated?: PrivateServer) {
         return
       }
       if (data.method) {
-        if (listener) listener.receive(data)
-        else if (data.id != null) unsupported(data.id)
+        const listener = listeners.get(data.params?.threadId)
+        if (listener) {
+          try { listener.receive(data) } catch {
+            if (data.id != null) unsupported(data.id)
+            listener.disconnect(new Error('Codex 线程消息格式异常'))
+          }
+        } else if (data.id != null) unsupported(data.id)
         return
       }
       const job = pending.get(data.id)
@@ -123,7 +130,12 @@ export function connect(binary?: string, isolated?: PrivateServer) {
     if (failure) throw failure
     const id = ++sequence
     const result = Promise.withResolvers<Payload>()
-    const timer = setTimeout(() => close(new Error('Codex ' + method + ' 超时')), timeoutMs)
+    const timer = setTimeout(() => {
+      if (!pending.delete(id)) return
+      const error = new Error('Codex ' + method + ' 超时')
+      result.reject(error)
+      retire(error)
+    }, timeoutMs)
     pending.set(id, result)
     write({ id, method, params })
     try {
@@ -131,6 +143,12 @@ export function connect(binary?: string, isolated?: PrivateServer) {
     } finally {
       clearTimeout(timer)
     }
+  }
+  // A lost reply can leave an unknown loaded thread. Drain other active
+  // threads before replacing this process, never interrupt their work.
+  function retire(error: Error) {
+    retiring ??= error
+    if (!listeners.size) close(retiring)
   }
   const ready = call('initialize', {
     clientInfo: { name: 'flowx', version: '0.1.0' }, capabilities: { experimentalApi: true },
@@ -142,13 +160,19 @@ export function connect(binary?: string, isolated?: PrivateServer) {
     const version = /\/(\d+\.\d+\.\d+[\w.+-]*)\b/.exec(result.userAgent)?.[1]
     return { version, location: isAbsolute(file) ? file : undefined }
   })
+  void ready.catch(close)
   return {
-    ready, call, close, write, unsupported, ended: ended.promise,
-    listen(receive: (event: Event) => void, disconnect: (error: Error) => void) {
-      if (failure) throw failure
-      if (listener) throw new Error('Codex 已有正在执行的轮次')
-      listener = { receive, disconnect }
-      return () => { listener = undefined }
+    ready, call, close, retire, write, unsupported, ended: ended.promise,
+    get closed() { return !!failure },
+    get busy() { return listeners.size > 0 },
+    listen(threadId: string, receive: (event: Event) => void, disconnect: (error: Error) => void) {
+      if (failure || retiring) throw failure ?? retiring
+      if (listeners.has(threadId)) throw new Error('Codex 线程已有正在执行的轮次')
+      listeners.set(threadId, { receive, disconnect })
+      return () => {
+        listeners.delete(threadId)
+        if (retiring && !listeners.size) close(retiring)
+      }
     },
   }
 }

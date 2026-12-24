@@ -122,11 +122,6 @@ export function registerNodes(ctx, current) {
     input: trigger, output: message, effect: 'pure',
     execute() { throw new Error('消息触发器只能用作工作流入口') },
   })
-  ctx.plugin({
-    name: 'telegram-trigger-info', inject: ['triggers'],
-    apply(scope) {
-      scope.triggers.register({ name: 'telegram', title: 'Telegram · 消息触发', plugin: 'flowx-telegram' })
-    },
-  })
+  ctx.triggers?.register({ name: 'telegram', title: 'Telegram · 消息触发' })
   return { resumeKey, trigger }
 }

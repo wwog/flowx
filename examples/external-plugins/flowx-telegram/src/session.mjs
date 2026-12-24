@@ -102,6 +102,17 @@ export function connect(ctx, grant, nodes) {
     void drain()
   }
 
+  function setProject(project) {
+    if (project) {
+      const create = ctx.agents?.prepareChannel({ name: 'Telegram', title: 'Telegram · ' + grant.label,
+        project, provider: 'codex', mode: 'read-only' })
+      if (!create) throw new Error('请先启用 Agent 和 Codex 插件。')
+      if (saved.project !== project || !saved.chat) save({ project, chat: create() })
+      else if (attached) return
+    } else save({ chat: null, project: null })
+    attach()
+  }
+
   function authorize(message) {
     const { from, chat, text = '' } = message
     if (!from || from.is_bot || !Number.isSafeInteger(from.id) || !Number.isSafeInteger(chat?.id)) return false
@@ -109,8 +120,14 @@ export function connect(ctx, grant, nodes) {
     if (chat.type === 'private' && chat.id === from.id) {
       if (/^\/start(?:@\w+)?(?:\s|$)/.test(text)) {
         if (!saved.owner && ticket && ticket.expires > Date.now() && text === '/start ' + ticket.code) {
+          const { project } = ticket
           ticket = undefined
           save({ owner: user, name: from.username ? '@' + from.username : from.first_name || user })
+          if (project) {
+            try { setProject(project) } catch {
+              agentError = '私聊已绑定。请检查本机项目和 Codex 提供者，再选择项目启用专属会话。'
+            }
+          }
         }
         return false
       }
@@ -130,29 +147,29 @@ export function connect(ctx, grant, nodes) {
   function settings(body) {
     check()
     const { action, group, project } = body
-    if (action !== 'status' && body.binding !== binding) return { error: '连接已更换，请刷新详情。' }
-    if (action === 'pair' && !saved.owner) {
-      ticket = { code: randomBytes(24).toString('base64url'), expires: Date.now() + 300000 }
+    if (!['status', 'setup'].includes(action) && body.binding !== binding) return { error: '连接已更换，请刷新详情。' }
+    const projects = ctx.agents?.channelProjects().map(({ id, name }) => ({ id, name })) ?? []
+    if (ticket?.expires <= Date.now()) ticket = undefined
+    if (!saved.owner && (action === 'pair' || (action === 'setup' && !ticket))) {
+      const selected = project ?? projects[0]?.id ?? ''
+      if (selected && !projects.some(p => p.id === selected)) return { error: '请选择可用的 Agent 项目。' }
+      ticket = { code: randomBytes(24).toString('base64url'), expires: Date.now() + 300000, project: selected }
     } else if (action === 'allow' && saved.candidate && saved.candidate.id === group) {
       save({ groups: [...saved.groups, saved.candidate], candidate: null })
     } else if (action === 'remove') {
       save({ groups: saved.groups.filter(g => g.id !== group) })
     } else if (action === 'agent' && saved.owner) {
-      if (project) {
-        const create = ctx.agents?.prepareChannel({ name: 'Telegram', title: 'Telegram · ' + grant.label,
-          project, provider: 'codex', mode: 'read-only' })
-        if (!create) return { error: '请先启用 Agent 和 Codex 插件。' }
-        if (saved.project !== project || !saved.chat) save({ project, chat: create() })
-      } else save({ chat: null, project: null })
-      attach()
-    } else if (action !== 'status') return { error: '设置已变化，请刷新后重试。' }
+      setProject(project)
+    } else if (!['status', 'setup'].includes(action)) return { error: '设置已变化，请刷新后重试。' }
     const link = ticket && ticket.expires > Date.now() && !saved.owner
       ? 'https://t.me/' + grant.label.slice(1) + '?start=' + ticket.code : ''
     return { ...saved, link, warning: warning || agentError, connected: !!attached,
-      projects: ctx.agents?.channelProjects().map(({ id, name }) => ({ id, name })) ?? [] }
+      projects, pendingProject: ticket?.project }
   }
 
-  const live = { binding, signal, api, saved, authorize, target, agent, check, settings, stop: () => controller.abort() }
+  const live = { binding, signal, api, saved, authorize, target, agent, check, settings,
+    agentChat: () => attached && { project: saved.project, chat: saved.chat },
+    stop: () => controller.abort() }
   try { attach() } catch { agentError = '无法恢复 Agent 会话，请重新选择项目。' }
 
   async function monitor() {

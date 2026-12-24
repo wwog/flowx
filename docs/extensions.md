@@ -152,7 +152,7 @@ async function openSettings(ctx) {
 
 点击 **插件** 默认进入市场。选择仓库，按类型筛选或搜索名称、简介和类型。插件可以属于多个类型，没填类型或类型列表为空时归入 **其他**。图标右下角的绿色勾表示本机已有该插件，名称前的蓝点表示有可用更新。将指针停在图标上或用 Tab 键选中插件即可查看简介、安装状态和版本变化。按 Esc 可收起详情。
 
-浏览全部插件时，列表上方按索引顺序展示最多三个推荐插件。点击横幅会把显示名称填入搜索框，按唯一插件名精确筛选。编辑搜索词后恢复普通搜索。点击搜索框右侧的 **×** 可清除搜索词和类型筛选，恢复当前仓库的全部插件和横幅。在「可更新」页清空搜索时仍只显示可更新的插件。每条推荐停留 3 秒，白色指示条从右向左增长。填满后，下一条从右侧推入，也可点击圆点切换。启用系统的减少动态效果时只手动切换。搜索、按类型筛选或查看更新时隐藏推荐。
+浏览全部插件时，列表上方按索引顺序展示最多三个推荐插件。点击横幅会把显示名称填入搜索框，按唯一插件名精确筛选。编辑搜索词后恢复普通搜索。点击搜索框右侧的 **×** 可清除搜索词和类型筛选，恢复当前仓库的全部插件和横幅。在「可更新」页清空搜索时仍只显示可更新的插件。每条推荐停留 3 秒，白色指示条从左向右增长。填满后，下一条从右侧推入，也可点击圆点切换。启用系统的减少动态效果时只手动切换。搜索、按类型筛选或查看更新时隐藏推荐。
 
 点击未安装的插件图标开始下载。图标中央显示进度环，下方标明当前步骤。可以继续点击其他图标并发下载。失败时悬停或聚焦可查看原因。多个审批窗叠放时，从最上面的窗口开始，逐个核对来源与注册信息，再点击 **批准安装** 或取消。安装成功后保留当前列表、搜索词和滚动位置，点击有蓝点的图标开始更新，点击没有蓝点的已安装插件打开详情。也可以随时从侧栏查看已安装插件的详情。移除自定义仓库会保留已安装的副本。
 
@@ -190,11 +190,11 @@ async function openSettings(ctx) {
 
 ## 画布插件触发器
 
-普通主机插件可通过 `ctx.nodes.register` 声明 `trigger.<类型>`，保留名为 `manual`、`schedule` 和 `workflow`。目录将节点的输入 schema 作为触发配置，固定值按普通节点检查，配置在运行前读取，不能引用运行变量。触发器只作入口，图执行跳过其 `execute`。由插件监听事件、去重并调用 `ctx.workflows.start(id, input, { trigger: { type, triggerId } })`，其中 `type` 去掉 `trigger.`，`triggerId` 是已连线的入口 ID。自动触发开关和应用依赖由工作台统一检查。示例见 [Telegram 触发器](../examples/external-plugins/flowx-telegram/src/updates.mjs)。
+主机插件可通过 `ctx.nodes.register` 声明 `trigger.<类型>`，保留名为 `manual`、`schedule` 和 `workflow`。目录将节点的输入 schema 作为触发配置，固定值按普通节点检查，配置在运行前读取，不能引用运行变量。触发器只作入口，图执行跳过其 `execute`。由插件监听事件、去重并调用 `ctx.workflows.start(id, input, { trigger: { type, triggerId } })`，其中 `type` 去掉 `trigger.`，`triggerId` 是已连线的入口 ID。自动触发开关和应用依赖由工作台统一检查。示例见 [Telegram 触发器](../examples/external-plugins/flowx-telegram/src/updates.mjs)。
 
 ## 市场插件的节点和页面
 
-[Telegram](apps.md#telegram) 使用普通主机插件，安装或更新后须重启，连接入口在 Apps。城市天气、RSS、GitHub 和 [Astra 开屏动画](#开屏动画)支持热加载。前三者在导航栏中打开，Astra 在设置中使用。下表的列表查询默认取 10 条，`limit` 可设为 1 至 50，结果含 `items` 和 `count`。
+[Telegram](apps.md#telegram) 支持热加载，安装后直接在 Apps 连接。城市天气、RSS、GitHub 和 [Astra 开屏动画](#开屏动画)支持热加载。前三者在导航栏中打开，Astra 在设置中使用。下表的列表查询默认取 10 条，`limit` 可设为 1 至 50，结果含 `items` 和 `count`。
 
 | 节点 | 输入和结果 |
 | --- | --- |
@@ -239,6 +239,10 @@ async function openSettings(ctx) {
 ## 主机热加载
 
 `plugin.json` 的可选布尔字段 `hotReload` 仅对 `external`、`installed` 的主机入口生效。系统插件不允许通过管理器替换。热加载插件的[生命周期接口](../packages/host/src/hot-contract.ts)开放 `config`、同步 `effect`、`provide` 和 `storage`。声明注入 `nodes` 后可用 `ctx.nodes.z` 定义 Zod schema 并用 `ctx.nodes.register` 注册节点。声明注入 `server` 后可用 `ctx.server.route` 注册接口、用 `new ctx.server.HttpError(status, code, message)` 返回错误。资源归当前 Fiber。节点不能声明内置标记，服务不能覆盖核心服务，不能通过热切换触发其他插件的依赖装配。普通插件仍沿用完整 Context。
+
+热加载连接器声明注入 `apps` 后，可同步注册自己的应用，检查本地请求和当前授权。可用时还提供 `agents` 的通讯项目、创建和挂接会话方法及 `blobs` 的读写方法。声明 `nodes` 后可查询自己的节点并登记触发器说明。注入 `definitions` 可枚举工作流 ID、版本、触发器开关、本插件触发器及连线起点。注入 `workflows` 可查询和恢复本插件等待、启动本插件触发器。参见 [Telegram](../examples/external-plugins/flowx-telegram/index.mjs)。
+
+监听 `flowx/host-ready` 后再启动轮询，预检不发送此事件。另可监听 `flowx/bindings-changed` 与 `flowx/nodes-changed`，节点可用性变化时发出后者。用同步 `ctx.effect` 清理函数中止请求并释放会话。
 
 业务数据和页面偏好的保存方法见[插件存储](#插件存储)。
 

@@ -37,7 +37,7 @@ export function AgentSettings({ shell, css, FilePicker }) {
     h('h1', null, 'Agent 设置'), h('p', null, '对这台主机上的所有项目生效。'),
     values && h('form', { onSubmit: submit },
       h('div', { className: 'fx-pref-group' },
-        setting('archiveDays', '工作流会话归档天数', '默认闲置 3 天后归档，填 0 关闭。手动新建的聊天和进行中的任务会保留。从事项恢复会话后重新计时。', 0, 3650),
+        setting('archiveDays', '工作流会话归档天数', '默认闲置 3 天后归档，填 0 关闭。置顶、手动创建和进行中的会话会保留。取消置顶后按上次活动时间计算，恢复归档后重新计时。', 0, 3650),
         setting('concurrency', '每个项目的并发数', '独立 worktree 任务可同时运行 1 到 8 个。同一事项和直接写入项目目录的任务依次执行。', 1, 8)),
       h('div', { className: 'fx-pref-actions' }, saved && h('span', { role: 'status' }, '已保存'),
         h('button', { className: 'fx-btn fx-btn-primary', disabled: busy }, '保存设置'))),

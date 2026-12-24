@@ -162,23 +162,24 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目（`self: true` 标记默认的 flowx 项目）、项目对话 `chats`、通讯会话 `channels`、设置和任务（全部在途及最近 50 个未归档的已结束任务）。通讯会话带有 `projectName`、`connected` 和在线时可选的 `space`，暂不能发送时由 `sendBlocked` 给出原因。断开后只可查阅历史。模型接口可带 `?channel=<已连接的通讯会话 ID>` 获取该会话的默认模型和推理强度 |
+| GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目（`self: true` 标记默认的 flowx 项目）、项目对话 `chats`、通讯会话 `channels`、设置和任务（全部在途及最近 50 个未归档的已结束任务）。`chats` 和 `channels` 的 `pinned` 表示是否置顶。`chats` 中的 `workflowRun` 提供创建会话的首轮 `definitionId` 和 `runId`，手动会话为 `null`。通讯会话带有 `projectName`、`connected` 和在线时可选的 `space`，暂不能发送时由 `sendBlocked` 给出原因。断开后只可查阅历史。模型接口可带 `?channel=<已连接的通讯会话 ID>` 获取该会话的默认模型和推理强度 |
 | GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新 |
 | GET | `/api/agent/chats/:id/summary` | 会话开始时间 `startedAt`、消息条数 `messageCount` 和最后消息时间 `lastMessageAt`。时间为 Unix 毫秒，未记录时为 `null`。不返回消息正文 |
 | GET | `/api/agent/sources/:app` | 已连接应用的候选项目 |
 | POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |
-| GET | `/api/agent/archive` | 已归档项目对话。通讯会话不参与普通改名、归档和恢复 |
+| GET | `/api/agent/archive` | 已归档项目对话，含与 `chats` 相同的首轮运行信息 `workflowRun`。通讯会话不参与普通改名、归档和恢复 |
 | GET、POST | `/api/agent/settings` | 读取或保存完整设置。整数 `archiveDays` 为 0 到 3650，默认 3，0 关闭归档。整数 `concurrency` 为 1 到 8，默认 1 |
 | POST | `/api/agent/tasks/issue` | 传 `app`、`site`、`project`、`id` 和 TAPD 的 `kind`，列出对应事项的任务，含已归档会话。TAPD 的 `site` 可省略 |
 | POST | `/api/agent/tasks/:id/open`、`/api/agent/tasks/step` | 前者按轮次 ID 传空对象，后者传 `runId`、`callIndex`、`attempt`。必要时恢复原会话，返回 `project`、`chat`、`turn` |
 | POST | `/api/agent/tasks/:id/undo` | 以已合并的修复轮次 ID 和空对象创建撤回任务，返回新任务的 `project`、`chat`、`turn`。重复撤回返回 409，合并需在会话中另行确认 |
+| POST | `/api/agent/chats/:id/pin` | 传入布尔字段 `pinned` 置顶或取消置顶。可在运行期间操作。置顶期间不自动归档，取消置顶不改变会话活动时间 |
 | POST | `/api/agent/turns`、`/api/agent/chats/:id/{interrupt,reply,edit,restore}` | 发消息、停止指定轮次、回复审批或提问、改名、归档或恢复。已连接的通讯会话可传 `direct: true` 直发文本给绑定账号。缺少微信回复凭据时，直发返回 409 `CHANNEL_NOT_READY`，普通提问记录 `input.localOnly: true` |
 
 ## Apps 与应用插件
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/apps` | 应用、分类 `category`、视图名 `view`、可选站点 `workspaces`、可用连接方式、回调地址及绑定状态，不返回凭据。扫码绑定的 `method` 为 `qr`，`scanner` 指定扫码应用，`scanEnvironment` 控制环境选择。当前主机不提供已保存的扫码方式时状态为 `unavailable`。微信提供可选的 Agent 项目 `projects` 和已连接会话 `agentChat` |
+| GET | `/api/apps` | 应用、分类 `category`、视图名 `view`、可选站点 `workspaces`、可用连接方式、回调地址及绑定状态，不返回凭据。扫码绑定的 `method` 为 `qr`，`scanner` 指定扫码应用，`scanEnvironment` 控制环境选择。当前主机不提供已保存的扫码方式时状态为 `unavailable`。微信扫码提供可选的 Agent 项目 `projects`。微信和 Telegram 等已挂接专属会话的连接器可返回 `agentChat`，包含 `project` 和 `chat` |
 | GET | `/api/apps/:id/icon` | 列表字段 `icon` 指向此同源地址。返回已加载连接插件的 PNG 或 SVG 图标，应用不存在时返回 404 |
 | GET | `/api/apps?local=1` | 只读本机绑定和展示信息，供导航预读。跳过 OAuth 刷新和扫码账号资料查询，昵称及连接状态以完整列表为准 |
 | POST | `/api/apps/:id/projects`、`/issues`、`/issue`（同一应用前缀） | 按 `site` 查询项目，传 `project` 和可选 `cursor` 分页读取事项，传 `project` 和 `id` 读取详情。需 `X-Flowx-Apps: 1` |

@@ -1226,6 +1226,18 @@ test('market tiles show read-only information on hover and focus, combine type a
   assert.equal(banner.querySelectorAll('.fx-market-dots button').length, 3)
   assert.equal(banner.querySelector('b'), null)
   assert.match(slide.textContent, /<b>alpha/)
+  // The progress fill enters from the left, while the next page enters from the right.
+  const rules = document.querySelector<HTMLStyleElement>('.fx-market style')!.sheet!.cssRules
+  const offsets = (name: string) => {
+    const animation = [...rules].find(rule => rule instanceof window.CSSKeyframesRule && rule.name === name) as CSSKeyframesRule
+    return [...animation.cssRules].map(frame => (frame as CSSKeyframeRule).style.transform)
+  }
+  const fill = offsets('fx-market-countdown')
+  const push = offsets('fx-market-push')
+  assert.match(fill[0], /-100%/)
+  assert.match(fill[1], /translateX\(0(px)?\)/)
+  assert.match(push[0], /translateX\(0(px)?\)/)
+  assert.match(push[1], /-100%/)
   assert.ok(countdown())
   finish('.fx-market-countdown')
   assert.equal(countdown(), null)

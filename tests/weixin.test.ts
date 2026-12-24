@@ -698,7 +698,7 @@ test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with 
   const account = find('[data-filter="category:即时通讯"] + .fx-apps-account')
   const app = await f.meta()
   assert.equal(account.textContent, '微信 - ' + app.label)
-  account.click()
+  assert.equal(account.getAttribute('aria-current'), 'page')
   assert.equal(find('.fx-weixin h1').textContent, '微信 · OpenClaw')
   assert.match(find('.fx-weixin').textContent, /wechat_claw/)
   assert.ok(find('.fx-weixin').textContent.includes(app.projects[0].cwd))

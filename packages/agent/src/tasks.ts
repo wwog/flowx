@@ -80,6 +80,7 @@ export function taskStore(db: FlowxDatabase) {
       if (!archiveDays) return []
       // A workflow may resume a personal chat. Only the first turn determines ownership.
       return db.prepare(`UPDATE agent_chats AS c SET archived=1 WHERE archived=0 AND updated<=?
+        AND NOT EXISTS (SELECT 1 FROM agent_chat_pins WHERE chat=c.id)
         AND (SELECT id FROM agent_turns WHERE chat=c.id ORDER BY rowid LIMIT 1) IN (SELECT turn FROM agent_workflow_turns)
         AND NOT EXISTS (SELECT 1 FROM agent_turns WHERE chat=c.id AND status IN ('queued','running'))
         RETURNING id`).all(now - archiveDays * 86400000).map(row => String(row.id))

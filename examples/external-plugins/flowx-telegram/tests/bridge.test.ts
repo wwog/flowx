@@ -91,7 +91,8 @@ async function fixture(t: TestContext) {
   }
   async function bind() {
     assert.equal((await request('bind', { token })).ok, true)
-    const { link } = await settings('pair')
+    const { link } = await settings('setup')
+    assert.equal((await settings('setup')).link, link)
     const text = '/start ' + new URL(link).searchParams.get('start')
     await update(message(text, 42, -9))
     assert.equal((await status()).owner, undefined)
@@ -157,6 +158,32 @@ test('Apps, private pairing, group authorization, redaction and lifecycle', asyn
   assert.ok(!(await f.status()).owner)
 })
 
+test('project changes invalidate private links and workflow-only pairing creates no chat', async t => {
+  const f = await fixture(t)
+  assert.equal((await f.request('bind', { token })).ok, true)
+  const first = await f.settings('setup')
+  assert.equal(first.pendingProject, first.projects[0].id)
+  const next = await f.settings('pair', { project: '' })
+  assert.notEqual(next.link, first.link)
+  const start = (link: string) => f.update(message('/start ' + new URL(link).searchParams.get('start')))
+  await start(first.link)
+  assert.ok(!(await f.status()).owner)
+  await start(next.link)
+  const data = await f.status()
+  assert.equal(data.owner, '91')
+  assert.equal(data.link, '')
+  assert.equal(data.connected, false)
+  assert.equal(data.chat, undefined)
+  assert.deepEqual((await (await f.h.url('/api/agent')).json()).channels, [])
+  const enabled = await f.settings('agent', { project: first.pendingProject })
+  assert.ok(enabled.connected)
+  await f.h.url('/api/agent/turns', { method: 'POST', headers: { 'x-flowx-agent': '1' },
+    body: { chat: enabled.chat, project: enabled.project, provider: 'codex', text: 'direct', direct: true } })
+  await until(() => f.calls.at(-1)?.input.text === 'direct')
+  assert.equal(f.calls.at(-1)?.input.chat_id, '91')
+  assert.equal(f.prompts.length, 0)
+})
+
 test('exclusive managed waits, attachments, persisted offset and message triggers', async t => {
   const f = await fixture(t)
   await f.bind()
@@ -216,7 +243,9 @@ test('Codex channel stays private and persists, waits and triggers take preceden
   const f = await fixture(t)
   await f.bind()
   const project = (await f.status()).projects[0].id
-  const data = await f.settings('agent', { project })
+  const data = await f.status()
+  assert.equal(data.project, project)
+  assert.deepEqual((await (await f.h.url('/api/apps')).json())[0].agentChat, { project, chat: data.chat })
   assert.ok(data.connected, JSON.stringify(data))
   await f.update(message('private picture', 91, 91, { photo: [{ file_id: 'id' }] }))
   await until(() => f.calls.at(-1).input.text === 'reply private picture')

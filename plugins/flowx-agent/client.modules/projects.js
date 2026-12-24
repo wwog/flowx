@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { apiRequest, titleDetails } from '@flowx/client-modules/ui'
 import { api, button, Dropdown, icon } from './ui.js'
 
@@ -11,9 +11,16 @@ const dateTime = new Intl.DateTimeFormat('zh-CN', {
 })
 const formatTime = time => time == null ? '未记录' : dateTime.format(time)
 
+function workflowLink(shell, chat) {
+  if (!chat.workflowRun) return null
+  return button('查看「' + chat.title + '」的执行记录', () => shell.navigate('main', chat.workflowRun),
+    icon('workflow', 14), { className: 'ag-workflow', title: undefined })
+}
+
 function chatLabel(chat) {
   return {
     className: 'ag-label', title: undefined,
+    'aria-description': chat.workflowRun ? '工作流创建' : undefined,
     ref(node) {
       if (!node) return
       titleDetails.set(node, async signal => {
@@ -29,14 +36,76 @@ function chatLabel(chat) {
   }
 }
 
-export function Sidebar({ data, project, chatId, section, select, open, showQueue }) {
+function ChatMenu({ target, chat, dismiss, updateChat, open }) {
+  const ref = useRef(null)
+  useLayoutEffect(() => {
+    const node = ref.current
+    const { x, y } = target
+    const left = Math.max(8, x + node.offsetWidth + 8 <= window.innerWidth ? x : x - node.offsetWidth)
+    const top = Math.max(8, y + node.offsetHeight + 8 <= window.innerHeight ? y : y - node.offsetHeight)
+    node.style.left = left + 'px'
+    node.style.top = top + 'px'
+    node.style.transformOrigin = (x - left) + 'px ' + (y - top) + 'px'
+    node.firstElementChild.focus({ preventScroll: true })
+    const outside = e => { if (!node.contains(e.target)) dismiss(null) }
+    const close = () => dismiss(null)
+    document.addEventListener('pointerdown', outside, true)
+    window.addEventListener('blur', close)
+    window.addEventListener('resize', close)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      window.removeEventListener('blur', close)
+      window.removeEventListener('resize', close)
+    }
+  }, [target, dismiss])
+  function item(label, glyph, run, disabled = false) {
+    return button(label, () => {
+      dismiss(null)
+      run()
+    }, [icon(glyph, 15), label], { role: 'menuitem', title: undefined, tabIndex: -1, disabled })
+  }
+  const busy = chat.running || chat.queued
+  return h('div', { className: 'ag-popup ag-chat-menu', role: 'menu', 'aria-label': '会话操作', ref,
+    onBlur(e) { if (!e.currentTarget.contains(e.relatedTarget)) dismiss(null) },
+    onKeyDown(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        dismiss(null)
+        target.trigger.focus({ preventScroll: true })
+      } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        e.preventDefault()
+        const items = [...e.currentTarget.querySelectorAll('button:enabled')]
+        const next = items.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1)
+        const index = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (next + items.length) % items.length
+        items[index].focus({ preventScroll: true })
+      }
+    },
+  },
+  item(chat.pinned ? '取消置顶' : '置顶', chat.pinned ? 'unpin' : 'pin', () => updateChat(chat, 'pin', { pinned: !chat.pinned })),
+  !chat.channel && item('重命名', 'rename', () => open({ type: 'rename', chat }), busy),
+  !chat.channel && item('归档', 'archive', () => updateChat(chat, 'edit', { archive: true }), busy))
+}
+
+export function Sidebar({ data, project, chatId, section, select, open, showQueue, shell, updateChat }) {
   const [search, filter] = useState('')
   const [fold, collapse] = useState({})
   const [more, expand] = useState({})
+  const [menu, setMenu] = useState(null)
+  function showMenu(e, chat) {
+    e.preventDefault()
+    const trigger = e.target.closest('button') || e.currentTarget.querySelector('.ag-label')
+    const rect = trigger.getBoundingClientRect()
+    const keyboard = e.type === 'keydown' || (!e.clientX && !e.clientY)
+    setMenu({ id: chat.id, trigger,
+      x: keyboard ? rect.left + 12 : e.clientX, y: keyboard ? rect.bottom : e.clientY })
+  }
   const matches = text => !search || text.toLowerCase().includes(search.trim().toLowerCase())
   const queued = (data.tasks || []).filter(t => ['queued', 'running'].includes(t.status))
   const channels = data.channels
-  const recent = data.chats.filter(c => matches(c.title)).slice(0, search ? undefined : 20)
+  const pinned = data.chats.filter(c => c.pinned && matches(c.title))
+  const recent = data.chats.filter(c => !c.pinned && matches(c.title)).slice(0, search ? undefined : 20)
+  const menuChat = menu && (data.chats.find(c => c.id === menu.id) || channels.find(c => c.connected && c.id === menu.id))
   const groups = data.projects.map(p => {
     const current = project?.id === p.id
     const chats = data.chats.filter(c => c.project === p.id && (matches(p.name) || matches(c.title)))
@@ -45,14 +114,17 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
     return { p, current, chats, expanded, visible }
   })
   const inProject = groups.some(group => group.visible.some(c => c.id === chatId))
-  const selected = !inProject || (section === 'recent' && recent.some(c => c.id === chatId)) ? 'recent' : 'project'
-  const row = source => chat => h('div', { key: chat.id, className: 'ag-row ag-chat' +
+  const selected = !inProject || (section === 'recent' && (pinned.some(c => c.id === chatId) || recent.some(c => c.id === chatId))) ? 'recent' : 'project'
+  const row = source => chat => h('div', { key: chat.id, onContextMenu: e => showMenu(e, chat),
+    onKeyDown: e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showMenu(e, chat) },
+    className: 'ag-row ag-chat' +
     (chatId === chat.id && (source === 'channel' || source === selected) ? ' selected' : '') },
+    workflowLink(shell, chat),
     button(chat.title, () => select(chat.project, chat, chat.provider, source),
       [chat.channel && icon('chat'), scrollTitle(chat.title)], chatLabel(chat)),
+    chat.pinned && h('i', { className: 'ag-pinned', role: 'img', 'aria-label': '已置顶' }, icon('pin', 13)),
     chat.queued ? h('small', { className: 'fx-side-count' }, '排队中')
-    : chat.running ? h('i', { className: chat.waiting ? 'ag-wait' : 'ag-spin', title: chat.waiting ? '等待确认' : '进行中' })
-      : !chat.channel && button('管理对话', () => open({ type: 'chat', chat }), icon('more'), { className: 'ag-hover' }))
+    : chat.running && h('i', { className: chat.waiting ? 'ag-wait' : 'ag-spin', title: chat.waiting ? '等待确认' : '进行中' }))
   return h('aside', { className: 'ag-side' },
     h('input', { className: 'ag-search', type: 'search', value: search, placeholder: '搜索项目或聊天',
       'aria-label': '搜索项目或聊天', onChange: e => filter(e.target.value),
@@ -63,7 +135,9 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
       queued.some(t => t.waiting) && h('i', { className: 'ag-wait', title: '等待确认' }),
       queued.length > 0 && h('span', { className: 'fx-side-count' }, queued.length)),
     channels.filter(c => c.connected && matches(c.title)).map(row('channel')),
-    h('div', { className: 'ag-tree fx-scroll' },
+    h('div', { className: 'ag-tree fx-scroll', onScroll: () => setMenu(null) },
+      !!pinned.length && h('div', { className: 'ag-section' }, '置顶'),
+      pinned.map(row('recent')),
       h('div', { className: 'ag-section' }, '项目', button('添加项目', () => open({ type: 'add' }), icon('plus'))),
       groups.map(({ p, current, chats, expanded, visible }) => {
         if (!matches(p.name) && !chats.length) return null
@@ -87,7 +161,8 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
       !!recent.length && h('div', { className: 'ag-section' }, '最近'),
       recent.map(row('recent')),
       channels.some(c => !c.connected) && button('通讯会话历史', () => open({ type: 'channels' })),
-      button('已归档对话', () => open({ type: 'archive' }))))
+      button('已归档对话', () => open({ type: 'archive' }))),
+    menuChat && h(ChatMenu, { target: menu, chat: menuChat, dismiss: setMenu, updateChat, open }))
 }
 
 function Binding({ source, project, update, connect }) {
@@ -163,14 +238,19 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
   useEffect(() => {
     const el = ref.current
     el.showModal()
+    if (type === 'rename') {
+      const input = el.querySelector('#ag-dialog-value')
+      input.focus({ preventScroll: true })
+      input.select()
+    }
     return () => el.close()
   }, [])
   const labels = {
     add: ['添加项目', '项目目录绝对路径', '添加'],
-    project: ['项目设置'], chat: ['管理对话', '对话标题', '保存'], archive: ['已归档对话'], channels: ['通讯会话历史'],
+    project: ['项目设置'], rename: ['重命名会话', '会话标题', '保存'], archive: ['已归档对话'], channels: ['通讯会话历史'],
     issue: ['引用工作项', source === 'tapd' ? '缺陷 ID' : '工作项键，如 FLOW-123', '插入输入框'],
   }[type]
-  async function submit(remove) {
+  async function submit() {
     wait(true)
     fail('')
     try {
@@ -181,8 +261,8 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
         const { id } = await api('/projects', { cwd: value })
         await update()
         select(id)
-      } else if (type === 'chat') {
-        await api('/chats/' + chat.id + '/edit', { archive: remove, title: value })
+      } else if (type === 'rename') {
+        await api('/chats/' + encodeURIComponent(chat.id) + '/edit', { title: value })
         await update()
       } else {
         await api('/projects/' + project.id + '/hide', {})
@@ -201,7 +281,7 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
         button('查看', () => { select(entry.project, entry); close() }))))
     : type === 'archive' ? h('div', null,
       archive?.length === 0 && h('p', null, '暂无已归档对话'),
-      archive?.map(entry => h('div', { key: entry.id, className: 'ag-line' }, scrollTitle(entry.title),
+      archive?.map(entry => h('div', { key: entry.id, className: 'ag-line' }, workflowLink(shell, entry), scrollTitle(entry.title),
         button('恢复', () => restore(entry), undefined, { disabled: busy }))))
     : type === 'project' ? h('div', null, h('p', null, project.cwd),
       data.sources.map(s => h(Binding, { key: s.id, source: s, project,
@@ -209,9 +289,9 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
         update: p => { setProject(p); update() },
       })),
       !data.sources.length && h('p', null, '启用 Apps 和项目连接插件后即可绑定。'),
-      h('footer', null, button('从列表移除', () => submit(true), undefined, { className: 'ag-danger', disabled: busy }),
+      h('footer', null, button('从列表移除', submit, undefined, { className: 'ag-danger', disabled: busy }),
         button('完成', close, undefined, { className: 'ag-primary' })))
-    : h('form', { onSubmit: e => { e.preventDefault(); submit(false) } },
+    : h('form', { onSubmit: e => { e.preventDefault(); submit() } },
       type === 'issue' && h(Dropdown, {
         label: '工作项来源', value: source, onChange: setSource,
         options: bindings.map(id => [id, id + ' · ' + project.bindings[id].key]),
@@ -219,11 +299,11 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
       h('label', { htmlFor: 'ag-dialog-value' }, labels[1]),
       h('div', { className: 'ag-line' },
         h('input', { id: 'ag-dialog-value', autoFocus: true, required: true, value, onChange: e => set(e.target.value),
-          placeholder: type === 'add' ? '/Users/me/projects/my-app' : labels[1] }),
+          maxLength: type === 'rename' ? 100 : undefined, placeholder: type === 'add' ? '/Users/me/projects/my-app' : labels[1] }),
         type === 'add' && FilePicker && button('选择文件夹', () => browse(true), [icon('open'), '浏览'], { disabled: busy })),
       type === 'add' && h('small', null, '使用运行 flowx 的计算机上的目录。Agent 将在这里工作。'),
-      h('footer', null, chat && button('归档对话', () => submit(true), undefined, { className: 'ag-danger', disabled: busy }),
-        h('button', { className: 'ag-primary', disabled: busy || !value.trim() }, busy ? '处理中…' : labels[2]))),
+      h('footer', null, type === 'rename' && button('取消', close),
+        h('button', { type: 'submit', className: 'ag-primary', disabled: busy || !value.trim() }, busy ? '处理中…' : labels[2]))),
     browsing && h(FilePicker, { mode: 'directory', initial: value.trim() || undefined,
       onClose: path => { browse(false); if (path) { set(path); fail('') } } }),
     error && h('div', { className: 'ag-error' }, error))

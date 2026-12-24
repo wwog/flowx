@@ -393,7 +393,7 @@ test('Codex checks full access on resume and ignores legacy speed settings', asy
   assert.match(failed.turns[0].error, /权限不匹配/)
 })
 
-test('a channel owns a dedicated Codex server across local and incoming turns, isolated from ordinary chats', async t => {
+test('channels share one Codex server and project turns share a second, with independent interrupts', async t => {
   const config = options()
   const host = await hostFor(t, { ...config, workflowDir: makeTempDir(),
     enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-apps'] })
@@ -427,16 +427,30 @@ test('a channel owns a dedicated Codex server across local and incoming turns, i
   assert.notEqual(ordinary.pid, first.pid)
   assert.equal(ordinary.sandbox, 'workspace-write')
   assert.ok(ordinary.tools.includes('flowx_workflow'))
-  await closed(ordinary.pid)
+  assert.equal((await info()).pid, ordinary.pid)
   await channel.receive({ id: 'from-phone', text: 'process info' })
   assert.equal(sent.length, 2)
   assert.deepEqual(JSON.parse(sent[1]), { ...first, threads: 2, released: 1, previous: ['process info'] })
   const pending = await json(host, '/turns', { ...prompt, project, text: 'approve' })
   const request = (await until(host, pending.chat, s => s.requests.length)).requests[0]
+  const other = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project, provider: 'codex', mode: 'read-only' })()
+  const telegram = new AbortController()
+  agents.attachChannel(other, telegram.signal, { async send() {} })
+  const waiting = await json(host, '/turns', { ...prompt, project, chat, text: 'wait' })
+  await until(host, chat, s => s.turns.at(-1).items.length > 0 && s.turns.at(-1).status === 'running')
+  const [second, parallel] = await Promise.all([info(other), info()])
+  assert.equal(second.pid, first.pid)
+  assert.deepEqual(second.previous, [])
+  assert.equal(parallel.pid, ordinary.pid)
   connection.abort()
+  await until(host, chat, s => s.turns.at(-1).id === waiting.turn && s.turns.at(-1).status === 'interrupted')
+  assert.equal((await info(other)).pid, first.pid)
+  telegram.abort()
   await closed(first.pid)
   assert.equal((await json(host, '/chats/' + pending.chat)).requests[0].id, request.id)
   await json(host, '/chats/' + pending.chat + '/interrupt', { turn: pending.turn })
+  await until(host, pending.chat, s => s.turns[0].status === 'interrupted')
+  assert.equal((await info()).pid, ordinary.pid)
 
   const next = attach()
   const resumed = await info(chat)
@@ -450,6 +464,7 @@ test('a channel owns a dedicated Codex server across local and incoming turns, i
   assert.equal(recovered.previous.length, 3)
   assert.equal((await host.url('/api/apps/codex/disconnect', { method: 'POST', headers: { 'x-flowx-apps': '1' } })).status, 200)
   await closed(recovered.pid)
+  await closed(ordinary.pid)
   next.connection.abort()
 })
 
@@ -492,6 +507,34 @@ async function clawProject(t: test.TestContext, turns = 2) {
     rebind() { controller.abort(); chat = create(); channel = attach(chat) },
   }
 }
+
+test('Weixin and Telegram share a process but keep separate native projects, threads and history', async t => {
+  const f = await clawProject(t)
+  const { agents } = f.host.host.ctx
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const chat = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project,
+    provider: 'codex', mode: 'read-only' })()
+  const replies: string[] = []
+  const telegram = agents.attachChannel(chat, controller.signal, {
+    space: 'telegram', spaceOwner: 'bot:person', async send(text) { replies.push(text) },
+  })
+  await Promise.all([f.receive('weixin'), telegram.receive({ id: 'first', text: 'telegram' })])
+  const { projects, threads } = f.state()
+  assert.equal(projects.length, 2)
+  assert.equal(projects[0].pid, projects[1].pid)
+  assert.deepEqual(projects.map((p: any) => p.name).sort(), ['telegram', 'wechat_claw'])
+  assert.notEqual(projects[0].metadata.flowx, projects[1].metadata.flowx)
+  assert.doesNotMatch(JSON.stringify(projects), /bot:person/)
+  assert.equal(threads.length, 2)
+  assert.notEqual(threads[0].projectId, threads[1].projectId)
+  assert.deepEqual(replies, ['answer telegram'])
+  await Promise.all([f.receive('next'), telegram.receive({ id: 'second', text: 'next telegram' })])
+  assert.deepEqual(replies, ['answer telegram', 'answer next telegram'])
+  const weixin = f.state().threads.find((item: any) => item.turns[0].text === 'weixin')
+  assert.deepEqual(weixin.turns.map((turn: any) => turn.text), ['weixin', 'next'])
+  assert.equal(f.state().threads.length, 2)
+})
 
 test('ClawBot resumes its native project after restart, rotates with context and archives only old owned threads', async t => {
   const f = await clawProject(t)
@@ -538,7 +581,7 @@ test('ClawBot uses a private home, refreshes through local Codex and refuses a s
   const f = await clawProject(t)
   await f.receive('first')
   const { home } = f.state()
-  assert.ok(home.startsWith(join(realpathSync(f.host.dataDir), 'codex', 'wechat_claw')))
+  assert.ok(home.startsWith(join(realpathSync(f.host.dataDir), 'codex', 'channels')))
   assert.notEqual(home, process.env.CODEX_HOME)
   assert.equal(existsSync(join(home, 'auth.json')), false)
   f.update({ refresh: 'workspace' })
@@ -573,21 +616,15 @@ test('ClawBot fails closed before login if isolation or memory cannot be verifie
   assert.equal(f.state().threads[0].turns.length, 1)
 })
 
-test('channel memory directories follow the project and account and reject redirected storage', () => {
+test('shared channel home rejects redirected storage', () => {
   const data = makeTempDir()
-  const binding = { signal: new AbortController().signal, name: '微信', chat: 'first',
-    space: 'wechat_claw', project: 'one', spaceOwner: 'private-account' }
-  const home = channelHome(data, binding)
-  assert.equal(home, channelHome(data, { ...binding, chat: 'new-scan' }))
-  assert.notEqual(home, channelHome(data, { ...binding, project: 'two' }))
-  assert.notEqual(home, channelHome(data, { ...binding, spaceOwner: 'other-account' }))
-  assert.doesNotMatch(home, /private-account/)
-  assert.throws(() => channelHome(data, { ...binding, space: '../bad' }))
+  const home = channelHome(data)
+  assert.equal(home, join(realpathSync(data), 'codex', 'channels'))
   symlinkSync(makeTempDir(), join(home, 'memories_v2'), 'dir')
-  assert.throws(() => channelHome(data, binding), /不能共用/)
+  assert.throws(() => channelHome(data), /不能共用/)
   const redirected = makeTempDir()
   symlinkSync(data, join(redirected, 'codex'), 'dir')
-  assert.throws(() => channelHome(redirected, binding), /独立/)
+  assert.throws(() => channelHome(redirected), /独立/)
 })
 
 test('ClawBot skips moved or busy threads, rejects a wrong project and never resumes failed messages', async t => {

@@ -93,7 +93,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
   const title = el('h1', '', '全部应用')
   const intro = el('p', '', '管理保存在本机的应用连接。')
   inner.append(title, intro, search, message, list, dialog)
-  let view
+  let view, activeRenderer
   root.append(el('style', '', CSS), inner)
   let catalog
   let disposed = false
@@ -186,7 +186,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
             dialog.close()
             notice(app.name + ' 已连接。')
             remindAfterConnect(app, result)
-            return load()
+            return load({ connected: app.id })
           }
           if (result.status === 3) {
             status.textContent = code ? '验证码不正确，请重新输入' : '请在下方输入手机上显示的数字验证码'
@@ -404,7 +404,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
     renderFilters()
     const entry = catalog.get(filter)
     view?.dispose()
-    view = undefined
+    view = activeRenderer = undefined
     for (const item of [title, intro, search, list]) item.hidden = !!entry.app
     if (entry.app) {
       const show = renderer(entry.app)
@@ -415,7 +415,9 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
         list.replaceChildren(el('p', 'fx-apps-state', missingView(entry.app)), button('管理', '', manage))
         return
       }
+      activeRenderer = show
       view = show({ ...entry, el, button, icon, post, manage, openChat: openChat(entry.app),
+        setAgentChat: chat => { entry.app.agentChat = chat },
         issue, issueTasks: ctx.get('agent.issueTasks'),
         probe: () => change(entry.app, 'probe'),
         authorize: app => change(app, 'connect') })
@@ -482,18 +484,29 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
     }
   }
 
-  function display(apps, background = false) {
+  function display(apps, background = false, connected) {
     const previous = catalog?.get(filter)
-    if (background && catalog && JSON.stringify(catalog.get('all').items) === JSON.stringify(apps)) return
+    const sameRenderer = !previous?.app || renderer(previous.app) === activeRenderer
+    if (background && sameRenderer && catalog && JSON.stringify(catalog.get('all').items) === JSON.stringify(apps)) return
     catalog = buildCatalog(apps)
     input.disabled = false
+    if (connected) {
+      const current = catalog.get(filter)?.app?.id === connected
+      const destination = [...catalog].find(([, item]) => item.app?.id === connected)
+      if (destination && !current) {
+        filter = destination[0]
+        input.value = ''
+        closeSidebar()
+        root.scrollTop = 0
+      }
+    }
     // A late list update must not restart an account view the user just opened.
-    if (background && view && JSON.stringify(previous.app) === JSON.stringify(catalog.get(filter)?.app)) {
+    if (background && sameRenderer && view && JSON.stringify(previous.app) === JSON.stringify(catalog.get(filter)?.app)) {
       renderFilters()
     } else render()
   }
 
-  async function load({ opening = false } = {}) {
+  async function load({ opening = false, connected } = {}) {
     if (disposed) return
     clearTimeout(expiryTimer)
     loading?.abort()
@@ -513,7 +526,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
       const apps = await apiRequest('/apps', { signal: request.signal })
       if (request.signal.aborted) return
       cache.prefetch.abort()
-      display(apps, opening)
+      display(apps, opening, connected)
       cache.apps = apps
       const next = Math.min(...apps.filter(a => a.status === 'connected' && a.expiresAt).map(a => a.expiresAt))
       if (Number.isFinite(next)) expiryTimer = setTimeout(load, Math.min(2147483647, Math.max(1000, next - Date.now())))
@@ -571,7 +584,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
         if (disposed) return
         if (result.status !== 'pending') {
           notice(results.get(result.status) || results.get('invalid'), !['connected', 'cancelled'].includes(result.status))
-          await load()
+          await load({ connected: result.status === 'connected' ? app.id : undefined })
           return result
         }
         if (!cancel) await new Promise(resolve => {
@@ -626,8 +639,9 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
         return
       }
       notice(app.name + { connect: ' 已连接。', bind: ' 已连接。', probe: ' 连接正常。', disconnect: ' 已断开。' }[action])
-      if (action === 'connect' || action === 'bind') remindAfterConnect(app, result)
-      await load()
+      const connected = action === 'connect' || action === 'bind'
+      if (connected) remindAfterConnect(app, result)
+      await load({ connected: connected ? app.id : undefined })
     } catch {
       if (feedback === message) message.classList.add('error')
       feedback.textContent = '操作失败，请检查网络后重试。'
@@ -647,9 +661,11 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
     }
   }
   window.addEventListener('pageshow', onReturn)
+  cache.refresh = () => { if (!busy && !dialog.open) load({ opening: true }) }
   load({ opening: true })
   return { node: root, dispose() {
     disposed = true
+    cache.refresh = undefined
     loading?.abort()
     cancelAuthorization?.()
     stopScan?.()
@@ -667,6 +683,11 @@ export function apply(ctx) {
       if (!signal.aborted && Array.isArray(apps)) cache.apps = apps
     }, () => {})
     return () => cache.prefetch.abort()
+  })
+  ctx.on('modules-changed', () => {
+    cache.prefetch.abort()
+    cache.apps = undefined
+    cache.refresh?.()
   })
   ctx.shell.registerPage({
     id: 'apps', label: 'Apps', order: 5, sidebar: true,

@@ -194,7 +194,11 @@ export class HotPlugins {
           // could still be running, including after a partially failed apply.
           if (error instanceof CleanupFailed) throw error
           if (replacement) unload(replacement.fiber)
-          if (previous) this.live.set(name, this.start(previous))
+          if (previous) {
+            const restored = this.start(previous)
+            this.live.set(name, restored)
+            this.kernel.emit('flowx/hot-ready', restored.fiber.id)
+          }
         }
       } catch (rollback) {
         const cleanup = rollback instanceof CleanupFailed
@@ -228,6 +232,7 @@ export class HotPlugins {
       }
       if (source) this.manifests.set(name, source)
       else this.manifests.delete(name)
+      if (replacement) this.kernel.emit('flowx/hot-ready', replacement.fiber.id)
       this.kernel.emit('flowx/nodes-changed')
     }
   }

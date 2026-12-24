@@ -409,7 +409,7 @@ test('Apps QR dialog refreshes on environment change and cancels its ticket on c
   })
   type Page = { node: HTMLElement; dispose(): void }
   let page!: Page
-  apply({ effect: (setup: () => () => void) => t.after(setup()), get: (key: string) => key === 'apps.view.tmm' ? () => {} : undefined,
+  apply({ on() {}, effect: (setup: () => () => void) => t.after(setup()), get: (key: string) => key === 'apps.view.tmm' ? () => {} : undefined,
     shell: { registerPage(_: unknown, render: (props: { sidebar: HTMLElement }) => Page) {
     page = render({ sidebar: document.createElement('div') })
   } } })

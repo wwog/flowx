@@ -23,12 +23,13 @@ test('Apps refresh preserves selected project, focus and both scrollers and igno
   const pending: any[] = []
   const data = { binding: '1', owner: '1', name: 'Test', projects: [{ id: 'a', name: 'Project A' }],
     groups: [{ id: '-1', name: 'Group 1' }, { id: '-2', name: 'Group 2' }] }
-  const view = render!({ el, icon: () => el('img', ''), button, app: { label: '@test_bot' }, manage() {},
+  const view = render!({ el, icon: () => el('img', ''), button, app: { label: '@test_bot' }, manage() {}, setAgentChat() {},
     post: (_app: any, _path: string, body: any, signal: AbortSignal) =>
       new Promise(resolve => pending.push({ body, signal, done: (result = data) => resolve({ ok: true, result }) })) })
   t.after(view.dispose)
   document.body.append(view.node)
   const tick = () => new Promise(resolve => setImmediate(resolve))
+  assert.equal(pending[0].body.action, 'setup')
   pending.shift().done()
   await tick()
   const projects = document.querySelector('select')!

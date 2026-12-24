@@ -20,11 +20,14 @@ export function apply(ctx) {
   ctx.apps.register({
     id: 'telegram', name: 'Telegram', category: '即时通讯', view: 'telegram',
     icon: new URL('./icon.svg', import.meta.url),
-    description: '连接专用机器人，收发消息、启动工作流或与 Codex 对话。验证后请从左侧 Telegram 入口绑定本人。',
+    description: '连接专用机器人，收发消息、启动工作流或与 Codex 对话。验证后将引导你绑定本人私聊。',
     token: {
       fields: [], verify,
       help: { label: '打开 BotFather', url: 'https://t.me/BotFather' },
-      hint: '在 @BotFather 发送 /newbot 创建专用机器人，粘贴 Bot Token。请勿共用已配置 Webhook 或正在轮询的机器人。验证后从左侧 Telegram 入口绑定本人。',
+      hint: '在 @BotFather 发送 /newbot 创建专用机器人，粘贴 Bot Token。请勿共用已配置 Webhook 或正在轮询的机器人。验证后请在详情页完成私聊绑定。',
+    },
+    agentChat() {
+      return live?.agentChat()
     },
     checkConfig(grant, config, dynamic) {
       const state = ctx.storage.get('connection')

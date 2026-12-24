@@ -72,6 +72,7 @@ test('Agent nodes without a project keep their own directories, sessions and que
   assert.equal((await execute('lookup')).chat, first.chat)
   const meta = await read(h)
   const title = meta.chats[0].title
+  assert.deepEqual(meta.chats[0].workflowRun, { definitionId: 'greet', runId: meta.tasks[0].runId })
   assert.match(title, /^成都天气早安报 · \d\d-\d\d \d\d:\d\d:\d\d$/)
   assert.equal(meta.tasks[0].title, title)
   assert.equal((await execute('lookup')).items[0].title, title)
@@ -84,7 +85,9 @@ test('Agent nodes without a project keep their own directories, sessions and que
   register(h, run)
   h.host.ctx.definitions.setDisplayTitle('greet', '新的工作流名称')
   assert.equal((await execute('greet')).chat, first.chat)
-  assert.equal((await read(h)).chats[0].title, title)
+  const reused = (await read(h)).chats[0]
+  assert.equal(reused.title, title)
+  assert.deepEqual(reused.workflowRun, meta.chats[0].workflowRun)
   assert.equal(dirs[1], dirs[0])
   const { agents } = h.host.ctx
   const origin = { runId: 'test', callIndex: 1 }
@@ -117,16 +120,51 @@ test('workflow chat titles use the first task time, preserving personal chats an
     const turn = { id, chat: id, items: [], status: 'completed' as const }
     store.start(chat, turn, input, id === 'personal' ? undefined :
       { ...origin, workflowTitle: id === 'unnamed' ? undefined : origin.workflowTitle })
-    store.start({ ...chat, updated: Date.now() }, { ...turn, id: id + '-next' }, input, { ...origin, workflowTitle: '其他工作流' })
+    store.start({ ...chat, updated: Date.now() }, { ...turn, id: id + '-next' }, input,
+      { ...origin, definitionId: 'other', runId: 'later', workflowTitle: '其他工作流' })
   }
   assert.equal(store.chat('first')!.title, '天气简报 · 02-03 09:04:02')
   assert.equal(store.chat('second')!.title, '天气简报 · 02-03 09:04:09')
   assert.equal(store.chat('personal')!.title, input.text.slice(0, 64))
+  assert.equal(store.chats().find(chat => chat.id === 'personal')!.workflowRun, null)
   assert.equal(store.chat('unnamed')!.title, 'daily · 02-03 09:04:24')
   store.edit('first', '自定义标题', true)
   assert.equal(store.chats(true)[0].title, '自定义标题')
+  assert.deepEqual(store.chats(true)[0].workflowRun, { definitionId: 'daily', runId: 'r' })
   store.restore('first')
   assert.equal(store.chat('first')!.title, '自定义标题')
+  assert.deepEqual(store.chats().find(chat => chat.id === 'first')!.workflowRun, { definitionId: 'daily', runId: 'r' })
+})
+
+test('chat pins survive restart, preserve activity and can change while a turn is running', async t => {
+  const enabledPlugins = ['flowx-server', 'flowx-agent']
+  let h = await startExampleHost({ enabledPlugins })
+  t.after(() => h.host.stop())
+  const store = agentStore(h.dataDir)
+  const project = store.projects()[0].id
+  for (const [i, id] of ['first', 'second', 'latest'].entries()) {
+    const chat = { id, project, title: id, mode: 'test', provider: 'test', owner: 'test', updated: 100 + i }
+    store.start(chat, { chat: id, id, items: [], status: 'completed' }, { text: id, images: [] })
+  }
+  const order = async () => (await read(h)).chats.map((chat: any) => [chat.id, chat.pinned, chat.updated])
+  assert.equal((await api(h, '/chats/first/pin', { pinned: 'true' })).status, 400)
+  assert.equal((await api(h, '/chats/missing/pin', { pinned: true })).status, 404)
+  for (const id of ['first', 'second', 'first']) await read(h, '/chats/' + id + '/pin', { pinned: true })
+  assert.deepEqual(await order(), [['second', true, 101], ['first', true, 100], ['latest', false, 102]])
+  await h.host.stop()
+  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  assert.deepEqual(await order(), [['second', true, 101], ['first', true, 100], ['latest', false, 102]])
+  await read(h, '/chats/second/pin', { pinned: false })
+  assert.deepEqual(await order(), [['first', true, 100], ['latest', false, 102], ['second', false, 101]])
+  const gate = Promise.withResolvers<void>()
+  register(h, async () => gate.promise)
+  const { chat } = await read(h, '/turns', { text: 'running', provider: 'fixture', project })
+  try {
+    await read(h, '/chats/' + chat + '/pin', { pinned: true })
+    const current = (await read(h)).chats[0]
+    assert.equal(current.id, chat)
+    assert.ok(current.pinned && current.running)
+  } finally { gate.resolve() }
 })
 
 test('Workflow queue reserves chats, cancels pending calls, separates projects and interrupts on restart', async t => {
@@ -195,24 +233,30 @@ test('cancelled providers cannot send late updates and queued prompts read curre
     ['before', null, '项目绑定 [{"app":"jira","key":"NEW"}]\n\nsecond'])
 })
 
-test('Automatic archive uses first turn ownership, respects active chats and resets on restoration', async t => {
+test('Automatic archive skips pinned and active chats, keeps idle time on unpin and resets it on restore', async t => {
   const dir = makeTempDir('agent-archive-')
   const store = agentStore(dir)
   const project = store.projects()[0].id
   const origin = { runId: 'run', callIndex: 1, issue }
   const day = 86400000
-  for (const id of ['user', 'flow', 'pending', 'busy']) {
+  for (const id of ['user', 'flow', 'pinned', 'pending', 'busy']) {
     const chat = { id, project, title: id, mode: 'test', provider: 'test', owner: 'test', updated: 1 }
     const turn = { chat: id, id, items: [], status: 'running' as const }
     const input = { text: id, images: [] }
     store.start(chat, turn, input, id === 'user' ? undefined : origin)
     store.save({ ...turn, status: 'completed' })
     store.start(chat, { ...turn, id: id + '2', status: id === 'pending' ? 'queued' : 'running' }, input, id === 'user' ? origin : undefined)
-    if (['flow', 'user'].includes(id)) store.save({ ...turn, id: id + '2', status: 'completed' })
+    if (['flow', 'user', 'pinned'].includes(id)) store.save({ ...turn, id: id + '2', status: 'completed' })
   }
   const now = Date.now()
+  const lastActivity = store.chat('pinned')!.updated
+  store.pin('pinned', true)
   assert.deepEqual(store.tasks.archive(now + 2 * day), [])
   assert.deepEqual(store.tasks.archive(now + 3 * day), ['flow'])
+  assert.deepEqual(store.tasks.archive(now + 30 * day), [])
+  store.pin('pinned', false)
+  assert.equal(store.chat('pinned')!.updated, lastActivity)
+  assert.deepEqual(store.tasks.archive(now + 30 * day), ['pinned'])
   assert.ok(store.restore('flow'))
   assert.ok(store.chat('flow')!.updated >= now)
   store.tasks.configure(0, 2)

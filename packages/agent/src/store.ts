@@ -75,6 +75,9 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     CREATE TABLE IF NOT EXISTS agent_chat_times (
       chat TEXT PRIMARY KEY REFERENCES agent_chats(id), started_at INTEGER, last_message_at INTEGER
     );
+    CREATE TABLE IF NOT EXISTS agent_chat_pins (
+      chat TEXT PRIMARY KEY REFERENCES agent_chats(id)
+    );
     CREATE TRIGGER IF NOT EXISTS agent_chat_created AFTER INSERT ON agent_chats
     BEGIN
       INSERT INTO agent_chat_times(chat, started_at) VALUES (NEW.id, NEW.updated);
@@ -105,6 +108,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
   db.exec(`
     CREATE TEMP VIEW IF NOT EXISTS agent_named_chats AS
     SELECT c.id,c.project,c.provider,c.owner,c.session,c.model,c.effort,c.mode,c.updated,c.archived,
+      a.definition_id AS definitionId,w.run_id AS runId,
       CASE WHEN a.turn IS NOT NULL AND c.title=agent_input_title(substr(t.input->>'text',1,64))
         THEN coalesce(nullif(trim(a.workflow_title),''),a.definition_id,'工作流') || ' · ' ||
           strftime('%m-%d %H:%M:%S',a.created/1000,'unixepoch','localtime')
@@ -112,6 +116,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     FROM agent_chats c
     LEFT JOIN agent_turns t ON t.rowid=(SELECT rowid FROM agent_turns WHERE chat=c.id ORDER BY rowid LIMIT 1)
     LEFT JOIN agent_tasks a ON a.turn=t.id
+    LEFT JOIN agent_workflow_turns w ON w.turn=t.id
   `)
   function add(path: string) {
     const cwd = directory(path)
@@ -160,21 +165,29 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         .map(row => ({ ...row, self: row.cwd === selfCwd, name: row.cwd === selfCwd ? 'flowx' : row.name,
           bindings: JSON.parse(String(row.bindings)) }) as Project)
     },
+    pin(id: string, pinned: boolean) {
+      if (pinned) db.prepare('INSERT OR IGNORE INTO agent_chat_pins(chat) VALUES (?)').run(id)
+      else db.prepare('DELETE FROM agent_chat_pins WHERE chat=?').run(id)
+    },
     chats(archived = false, canResume?: (chat: Chat) => boolean) {
-      return db.prepare(`SELECT id,project,provider,title,model,effort,mode,updated,owner,session,${completed} FROM agent_named_chats c
+      return db.prepare(`SELECT id,project,provider,title,definitionId,runId,model,effort,mode,updated,owner,session,
+        pins.rowid AS pinOrder,${completed} FROM agent_named_chats c LEFT JOIN agent_chat_pins pins ON pins.chat=c.id
         WHERE archived=? AND id NOT IN (SELECT chat FROM agent_channels)
-          AND project IN (SELECT id FROM agent_projects WHERE hidden=0) ORDER BY updated DESC`).all(Number(archived))
+          AND project IN (SELECT id FROM agent_projects WHERE hidden=0) ORDER BY pinOrder DESC,updated DESC`).all(Number(archived))
         .map(row => {
-          const { owner, session, completed, ...summary } = row
-          return { ...summary, id: String(row.id), title: String(row.title), resumable: !!canResume?.(row as unknown as Chat) }
+          const { owner, session, completed, definitionId, runId, pinOrder, ...summary } = row
+          return { ...summary, id: String(row.id), title: String(row.title), pinned: pinOrder != null,
+            workflowRun: runId ? { definitionId, runId } : null,
+            resumable: !!canResume?.(row as unknown as Chat) }
         })
     },
     channels() {
       // Channel history belongs to the binding even after the project is hidden.
       return db.prepare(`SELECT c.id,c.project,p.name AS projectName,c.provider,c.title,c.model,c.effort,c.mode,c.updated,
-          a.name AS channel FROM agent_channels a JOIN agent_chats c ON c.id=a.chat
-          JOIN agent_projects p ON p.id=c.project ORDER BY c.updated DESC, c.rowid DESC`).all()
-        .map(row => ({ ...row, id: String(row.id) }))
+          a.name AS channel,pins.rowid AS pinOrder FROM agent_channels a JOIN agent_chats c ON c.id=a.chat
+          LEFT JOIN agent_chat_pins pins ON pins.chat=c.id
+          JOIN agent_projects p ON p.id=c.project ORDER BY pinOrder DESC, c.updated DESC, c.rowid DESC`).all()
+        .map(({ pinOrder, ...row }) => ({ ...row, id: String(row.id), pinned: pinOrder != null }))
     },
     restore(id: string) {
       return db.prepare(`UPDATE agent_chats SET archived=0,updated=? WHERE id=? AND archived=1

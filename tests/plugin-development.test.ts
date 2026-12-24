@@ -116,6 +116,39 @@ test('hot plugins share host schemas and HTTP errors but keep separate durable J
   assert.deepEqual(await (await h.url('/demo/beta')).json(), { value: 2 })
 })
 
+test('hot Apps connectors only start after commit and recover their own registration after rollback', async t => {
+  const h = await hostFor(t, config)
+  const dir = makeTempDir()
+  const source = `
+    export const inject = ['apps', 'server', 'nodes', 'workflows']
+    export function apply(ctx) {
+      ctx.apps.register({ id: 'demo', name: 'Demo', category: 'Tools', view: 'demo',
+        icon: new URL('./icon.svg', import.meta.url), local: async () => {} })
+      ctx.on('flowx/host-ready', () => ctx.storage.set('starts', (ctx.storage.get('starts') ?? 0) + 1))
+      ctx.server.route('GET', '/demo/ready', async () => {
+        let foreign = false
+        try { await ctx.apps.connection('jira'); foreign = true } catch {}
+        return { starts: ctx.storage.get('starts'), foreign, builtin: !!ctx.nodes.entry('bash'),
+          connected: !!await ctx.apps.connection('demo') }
+      })
+    }
+  `
+  writePlugin(dir, 'one', source)
+  writeFileSync(join(dir, 'icon.svg'), '<svg/>')
+  const install = (status = 200) => post(h, 'install/local', { path: dir }, status)
+  const count = async () => (await (await h.url('/api/apps?local=1')).json()).filter((a: any) => a.id === 'demo').length
+  assert.equal((await install()).hotReloaded, true)
+  const ready = async () => (await h.url('/demo/ready')).json()
+  assert.deepEqual(await ready(), { starts: 1, foreign: false, builtin: false, connected: false })
+  writePlugin(dir, 'broken', source.replace('/demo/ready', '/api/plugins'))
+  await install(500)
+  assert.equal(await count(), 1)
+  assert.equal((await ready()).starts, 2)
+  await post(h, 'enabled', { name, enabled: false })
+  assert.equal(await count(), 0)
+  assert.equal((await h.url('/demo/ready')).status, 404)
+})
+
 test('mixed host updates keep one live fiber, preserve the old revision on failure and survive restart', async t => {
   const workflowDir = makeTempDir()
   writeSteps(workflowDir, 'demo', ['demo.live', { text: 'hello' }])

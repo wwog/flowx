@@ -20,7 +20,8 @@ const model = (model, isDefault = false, hidden = false) => ({
   model, isDefault, hidden, defaultReasoningEffort: 'low',
   supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort })),
 })
-let config, current, loggedIn, waiting
+let loggedIn, waiting
+const loaded = new Map()
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params: p, result } = JSON.parse(line)
   const state = existsSync(file) ? JSON.parse(readFileSync(file)) : { threads: [], archives: [] }
@@ -29,6 +30,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const reply = result => send({ id, result })
   const fail = message => send({ id, error: { message } })
   const thread = state.threads.find(t => t.id === p?.threadId)
+  const project = state.projects?.find(item => item.id === (p?.projectId ?? thread?.projectId))
   if (method?.startsWith('project/') || method?.startsWith('thread/') || method === 'turn/start') {
     assert.ok(isolated && loggedIn)
   }
@@ -83,21 +85,23 @@ for await (const line of createInterface({ input: process.stdin })) {
         : { data: [model('gpt-6.9', true)], nextCursor: 'page2' })
       break
     case 'project/create':
-      assert.equal(p.name, 'wechat_claw')
+      assert.ok(['wechat_claw', 'telegram'].includes(p.name))
       assert.equal(p.idempotencyKey, p.metadata.flowx)
-      assert.equal(state.project, undefined)
-      state.project = { ...p, id: 'native-project' }
+      state.projects ??= []
+      assert.ok(!state.projects.some(item => item.metadata.flowx === p.idempotencyKey))
+      state.project = { ...p, id: 'native-project-' + state.projects.length, pid: process.pid }
+      state.projects.push(state.project)
       save()
       reply({ project: state.project })
       break
     case 'project/read':
-      assert.equal(p.projectId, state.project.id)
-      reply({ project: state.project })
+      assert.equal(p.projectId, project.id)
+      reply({ project })
       break
     case 'thread/list':
-      assert.equal(p.projectId, state.project.id)
+      assert.equal(p.projectId, project.id)
       assert.equal(p.archived, false)
-      assert.equal(p.cwd, state.project.roots[0].path)
+      assert.equal(p.cwd, project.roots[0].path)
       assert.ok(p.includedThreadIds.length && p.includedThreadIds.length <= 100)
       // Include an unexpected thread to ensure a remote response cannot claim ownership.
       reply({ data: [...state.threads.filter(t => !t.archived && p.includedThreadIds.includes(t.id)),
@@ -110,15 +114,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     case 'thread/start':
     case 'thread/resume': {
-      assert.equal(p.cwd, state.project.roots[0].path)
+      assert.equal(p.cwd, project.roots[0].path)
       assert.equal(p.sandbox, 'read-only')
       assert.equal(p.approvalPolicy, 'on-request')
       assert.equal(p.config['features.memories'], true)
-      assert.equal(current, undefined)
-      config = p
+      let current
       if (method === 'thread/start') {
         assert.equal(p.ephemeral, false)
-        assert.equal(p.projectId, state.project.id)
+        assert.equal(p.projectId, project.id)
         current = 'thread-' + state.threads.length
         state.threads.push({ id: current, ephemeral: false, projectId: p.projectId, cwd: p.cwd,
           status: { type: 'idle' }, turns: [], history: [] })
@@ -129,6 +132,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         assert.ok(!thread.archived)
         current = thread.id
       }
+      assert.ok(!loaded.has(current))
+      loaded.set(current, p)
       const result = state.threads.find(t => t.id === current)
       reply({ thread: state.mismatch ? { ...result, projectId: 'other' } : result,
         model: p.model, cwd: p.cwd, sandbox: { type: 'readOnly' }, approvalPolicy: p.approvalPolicy })
@@ -147,8 +152,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       reply({})
       break
     case 'turn/start': {
-      assert.equal(current, thread.id)
-      assert.equal(p.model, config.model)
+      assert.equal(p.model, loaded.get(thread.id).model)
       assert.equal(thread.memory, 'enabled')
       const text = p.input[0].text
       const turnId = 'turn-' + thread.turns.length
@@ -165,7 +169,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     }
     case 'thread/archive':
-      assert.notEqual(current, p.threadId)
+      assert.ok(!loaded.has(p.threadId))
       assert.equal(thread.status.type, 'idle')
       if (state.failArchive) { fail('archive unavailable'); break }
       state.archives.push(thread.id)
@@ -174,8 +178,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       reply({})
       break
     case 'thread/unsubscribe':
-      assert.equal(current, thread.id)
-      current = undefined
+      assert.ok(loaded.delete(thread.id))
       reply({ status: 'unsubscribed' })
       break
     default: assert.fail(method)

@@ -258,11 +258,18 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await wait('[aria-label="停止"]')
   assert.deepEqual(sent, { text: '测试', provider: 'codex', effort: 'xhigh', model: 'm', project: 'p', mode: 'full-access', images: [] })
   await wait('.ag-nested .ag-chat.selected')
+  assert.equal(find('.ag-chat .ag-workflow'), null)
   for (const selector of ['.ag-group > .ag-row', '.ag-nested .ag-chat', '.ag-tree > .ag-chat']) {
     assert.ok(find(selector + ' .ag-label [data-scroll-title] bdi'))
     assert.ok(!find(selector + ' .ag-label')!.hasAttribute('title'))
   }
   const chatLabel = find('.ag-nested .ag-chat .ag-label')!
+  chatLabel.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 150 }))
+  const pin = await wait('.ag-chat-menu [aria-label="置顶"]:enabled')
+  assert.ok(find('.ag-chat-menu [aria-label="重命名"]:disabled'))
+  assert.ok(find('.ag-chat-menu [aria-label="归档"]:disabled'))
+  pin.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await sleep(15)
   const sidebar = find('.fx-page-sidebar')!
   sidebar.getBoundingClientRect = () => new window.DOMRect(0, 80, 300, 600)
   sidebar.closest('.fx-shell-nav')!.getBoundingClientRect = () => new window.DOMRect(0, 0, 310, 700)

@@ -33,7 +33,7 @@ const css = `
 }
 `
 
-function details(ctx, { app, el, button, icon, manage, post }) {
+function details(ctx, { app, el, button, icon, manage, post, setAgentChat }) {
   const node = el('section', 'fx-tg')
   const lifetime = new AbortController()
   let data, pending, timer
@@ -61,7 +61,7 @@ function details(ctx, { app, el, button, icon, manage, post }) {
   }
 
   const account = section('本人私聊')
-  const pair = button('生成绑定链接', 'fx-btn-primary', () => request('pair'))
+  const pair = button('生成绑定链接', '', () => request('pair', { project: projects.value }))
   const profile = row(account, '等待绑定', '请用本人的 Telegram 账号打开链接并点击 Start。', pair)
   const linkRow = el('div', 'tg-line tg-block')
   const link = el('a', 'fx-btn fx-btn-primary', '打开 Telegram ↗')
@@ -77,12 +77,19 @@ function details(ctx, { app, el, button, icon, manage, post }) {
 
   const agent = section('Codex 专属会话')
   const open = button('打开会话', '', () => ctx.shell.navigate('agent', { project: data.project, chat: data.chat }))
-  const chat = row(agent, '未启用', '只读访问所选项目，按账号和项目独立保存记忆。私聊文字和图片交给 Codex，最终回复发回本人。审批留在 Flowx。', open)
+  const chat = row(agent, '未启用', '绑定私聊后，Codex 只读访问所选项目。私聊文字和图片交给 Codex，最终回复发回本人。审批留在 Flowx。', open)
   const controls = el('div', 'tg-line tg-block')
   const projects = el('select', 'fx-input')
   projects.setAttribute('aria-label', 'Agent 项目')
   const save = button('保存设置', 'fx-btn-primary', () => request('agent', { project: projects.value }))
-  projects.onchange = () => { save.disabled = !data?.owner || projects.value === (data.project || '') }
+  projects.onchange = () => {
+    if (data.owner) save.disabled = projects.value === (data.project || '') && (!data.chat || data.connected)
+    else {
+      linkRow.hidden = true
+      projects.disabled = pair.disabled = true
+      request('pair', { project: projects.value })
+    }
+  }
   controls.append(projects, save)
   agent.append(controls)
 
@@ -102,8 +109,8 @@ function details(ctx, { app, el, button, icon, manage, post }) {
   function render(next) {
     const previous = data
     data = next
-    profile.label.textContent = data.owner ? data.name + ' · ' + data.owner : '等待绑定'
-    profile.sub.textContent = data.owner ? '已绑定本人。切换账号请通过管理重新绑定机器人。' : '请用本人的 Telegram 账号打开链接并点击 Start。'
+    profile.label.textContent = data.owner ? data.name + ' · ' + data.owner : '请完成私聊绑定'
+    profile.sub.textContent = data.owner ? '已绑定本人。切换账号请通过管理重新绑定机器人。' : '确认下方项目后，用本人账号打开 Telegram 并点击 Start（开始）。'
     pair.hidden = !!data.owner
     pair.disabled = false
     pair.textContent = data.link ? '重新生成' : '生成绑定链接'
@@ -114,11 +121,16 @@ function details(ctx, { app, el, button, icon, manage, post }) {
       command.value = data.link ? '/start ' + new URL(data.link).searchParams.get('start') : ''
     }
     open.hidden = !data.connected
+    setAgentChat(data.connected ? { project: data.project, chat: data.chat } : undefined)
     chat.label.textContent = data.connected ? '已启用 · ' + (data.projects.find(p => p.id === data.project)?.name || app.label)
-      : data.projects.length ? '未启用' : '请先在 Agent 添加本地项目'
-    if (JSON.stringify(data.projects) !== JSON.stringify(previous?.projects) || data.project !== previous?.project) {
-      const selected = previous && data.project === previous.project ? projects.value : data.project
-      const options = [{ id: '', name: '关闭自动回复' }, ...data.projects].map(p => {
+      : !data.projects.length ? '请先在 Agent 添加本地项目'
+        : data.pendingProject ? '绑定私聊后自动开启' : '未启用'
+    if (JSON.stringify(data.projects) !== JSON.stringify(previous?.projects) || data.project !== previous?.project ||
+        data.pendingProject !== previous?.pendingProject || data.owner !== previous?.owner) {
+      const selected = data.owner
+        ? previous?.owner && data.project === previous.project ? projects.value : data.project
+        : data.pendingProject ?? projects.value
+      const options = [{ id: '', name: '仅使用工作流' }, ...data.projects].map(p => {
         const option = el('option', '', p.name)
         option.value = p.id
         option.selected = p.id === selected
@@ -126,8 +138,9 @@ function details(ctx, { app, el, button, icon, manage, post }) {
       })
       projects.replaceChildren(...options)
     }
-    projects.disabled = !data.owner
-    projects.onchange()
+    projects.disabled = !data.projects.length
+    save.hidden = !data.owner
+    save.disabled = projects.value === (data.project || '') && (!data.chat || data.connected)
     const visible = new Set()
     for (const item of [...data.groups, ...(data.candidate ? [data.candidate] : [])]) {
       const action = item === data.candidate ? 'allow' : 'remove'
@@ -165,15 +178,16 @@ function details(ctx, { app, el, button, icon, manage, post }) {
       status.textContent = data.warning || (data.owner ? '已连接 · 正在接收消息' : '机器人已连接，请绑定本人以启用收发。')
     } catch (error) {
       if (signal.aborted) return
+      if (action === 'pair') projects.disabled = pair.disabled = false
       status.classList.add('error')
       status.textContent = error.message || '无法读取设置'
     } finally {
       if (!signal.aborted) {
         pending = undefined
-        timer = setTimeout(() => request('status'), data?.link ? 1500 : 6000)
+        timer = setTimeout(() => request(data ? 'status' : 'setup'), data?.link ? 1500 : 6000)
       }
     }
   }
-  request('status')
+  request('setup')
   return { node, dispose() { lifetime.abort(); clearTimeout(timer); node.remove() } }
 }
