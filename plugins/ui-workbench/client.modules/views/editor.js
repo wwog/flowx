@@ -28,7 +28,7 @@ export function renderEditor(app) {
   // Live updates and playback replace the canvas. Leave the modal mounted so
   // its focus, filters and in-flight page request survive those updates.
   const picker = rootEl.querySelector('.fx-run-picker')
-  if (picker && picker.dataset.definitionId === state.selectedWorkflowId) {
+  if (picker && (picker.dataset.editorId ?? null) === state.selectedWorkflowId) {
     for (const child of [...rootEl.children]) if (child !== picker) child.remove()
     rootEl.prepend(...page)
   } else {

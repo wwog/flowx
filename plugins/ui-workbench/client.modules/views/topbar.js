@@ -4,6 +4,7 @@ import { scheduleProblem } from '../model/diagnostics.js'
 import { icon } from '../ui/icons.js'
 import { activeRun } from '../model/history.js'
 import { renderCancelRun, renderRunPanel } from './run-panel.js'
+import { interruptionButton } from './interrupted.js'
 
 function setSaveStatus(status, edit) {
   const error = edit?.error
@@ -95,6 +96,7 @@ export function renderTopbar(state) {
       }), icon('edit', 14)),
     status,
     h('div', { class: 'fx-top-actions' },
+      state.workflow && interruptionButton(state, state.workflow),
       h('button', {
         class: 'fx-btn fx-btn-ghost', 'data-action': 'toggle-runpanel',
         'aria-expanded': String(state.runPanelOpen), disabled: !state.workflow,

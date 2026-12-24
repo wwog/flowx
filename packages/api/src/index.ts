@@ -324,8 +324,12 @@ export function apply(ctx: Context, config: unknown): void {
 
     // Keep live runs visible even when newer, completed runs fill the first page.
     const active = new Map<string, string>()
+    const interrupted = new Map<string, number>()
     const activeRuns: RunSummary[] = []
     for (const run of all) {
+      if (run.status === 'interrupted') {
+        interrupted.set(run.definitionId, (interrupted.get(run.definitionId) ?? 0) + 1)
+      }
       if (run.status !== 'running' && run.status !== 'waiting' && run.status !== 'retry_wait') continue
       if (run.definitionId === definitionId) activeRuns.push(run)
       if (run.status === 'running' || !active.has(run.definitionId)) {
@@ -339,6 +343,7 @@ export function apply(ctx: Context, config: unknown): void {
       const triggersEnabled = !autoPaused && definitions.triggersEnabled(id)
       return {
         id, triggersEnabled, ...(autoPaused && { autoPaused }), status: active.get(id) ?? null,
+        interrupted: interrupted.get(id) ?? 0,
         nextRunAt: triggersEnabled ? times?.get(id) ?? null : null,
       }
     })

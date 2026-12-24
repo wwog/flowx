@@ -12,6 +12,7 @@ import {
 import { refreshRuns } from '../actions/runs.js'
 import { clearSelection, selectNode } from '../actions/selection.js'
 import {
+  browseRuns,
   cancelRun,
   cloneWorkflow,
   copyWorkflowId,
@@ -32,7 +33,6 @@ import { fitView, revealSelectedNode, worldEl } from '../canvas/viewport.js'
 import { selectedEdge, selectedNode } from '../model/graph.js'
 import { editNode, scheduleAutosave } from '../actions/autosave.js'
 import { replaceRunPanel } from '../views/editor.js'
-import { showRunPicker } from '../views/history/run-picker.js'
 import { renderSidebarOnly } from '../views/inspector.js'
 import { closeWorkflowMenu } from '../views/workflow-tree.js'
 import { closeToolbarMenu } from '../views/world.js'
@@ -61,13 +61,10 @@ export async function onClick(app, event) {
       scheduleAutosave(app)
     })
   } else if (action === 'browse-runs') {
-    if (state.runPanelOpen) {
-      state.runPanelOpen = false
-      replaceRunPanel(app)
-    }
-    showRunPicker(app, (runId) => {
-      if (runId !== state.history.runId) void openHistory(app, runId)
-    })
+    browseRuns(app)
+  } else if (action === 'browse-interrupted') {
+    app.get('shell')?.closeSidebar()
+    browseRuns(app, { interrupted: true, definitionId: actionEl.dataset.id, opener: actionEl })
   } else if (action === 'open-history') {
     void openHistory(app, actionEl.dataset.runId || null, { live: !!actionEl.closest('[data-active-run]') })
   } else if (action === 'close-history') {

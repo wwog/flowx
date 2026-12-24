@@ -61,6 +61,56 @@ test('navigation moves one highlight, skips stale page updates and respects redu
   main.click()
 })
 
+test('built-in icons replay in place, cancel on navigation and respect reduced motion', async t => {
+  const start = setupClient(t)
+  const page = (name: string, id: string) => ({ name, url: moduleUrl(`
+    export const inject = ['shell']
+    export function apply(ctx) {
+      ctx.shell.registerPage({ id: '${id}', sidebar: true, iconPath: 'M1 1h2' }, () => document.createElement('article'))
+    }
+  `) })
+  const kernel = await start(['ui-shell', page('flowx-agent', 'agent'), page('flowx-apps', 'apps'), page('other', 'weather')])
+  const plays: { part: SVGElement, frames: Keyframe[] | PropertyIndexedKeyframes, cancelled: boolean }[] = []
+  Object.assign(window.SVGElement.prototype, {
+    animate(this: SVGElement, frames: Keyframe[] | PropertyIndexedKeyframes) {
+      const play = { part: this, frames, cancelled: false }
+      plays.push(play)
+      return { cancel() { play.cancelled = true } }
+    },
+  })
+  const tab = (id: string) => button(`[data-nav="${id}"]`)
+  const activate = (id: string, action = () => tab(id).click()) => {
+    const previous = plays.length
+    action()
+    assert.equal(tab(id).getAttribute('aria-current'), 'page')
+    assert.ok(plays.slice(0, previous).every(play => play.cancelled))
+    const current = plays.slice(previous)
+    assert.ok(current.every(play => tab(id).contains(play.part) && !play.cancelled))
+    return current.map(play => JSON.stringify(play.frames))
+  }
+  assert.match(activate('main')[0], /strokeDashoffset/)
+  assert.match(activate('agent', () => kernel.get('shell').navigate('agent', { project: 'p' }))[0], /translateY/)
+  const article = find('article')
+  const sidebar = find('.fx-page-sidebar')
+  sidebar.scrollTop = 120
+  assert.equal(activate('agent').length, 2)
+  assert.equal(find('article'), article)
+  assert.equal(find('.fx-page-sidebar'), sidebar)
+  assert.equal(sidebar.scrollTop, 120)
+  const tiles = activate('apps')
+  assert.equal(tiles.length, 4)
+  assert.ok(tiles.every(frames => frames.includes('scale')))
+  assert.match(activate('plugins')[0], /rotate/)
+  assert.match(activate('settings')[0], /360deg/)
+  assert.match(activate('settings')[0], /360deg/)
+  assert.deepEqual(activate('weather'), [])
+  assert.equal(tab('weather').querySelector('path')?.getAttribute('d'), 'M1 1h2')
+  Object.assign(window, { matchMedia: () => ({ matches: true }) })
+  for (const id of ['main', 'agent', 'apps', 'plugins', 'settings', 'settings']) {
+    assert.deepEqual(activate(id), [])
+  }
+})
+
 test('web navigation suppresses selection while editors and page content remain selectable', async t => {
   const start = setupClient(t)
   await start(['ui-shell'])

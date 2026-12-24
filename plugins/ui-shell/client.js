@@ -1,5 +1,6 @@
 import { el, h } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
+import { navIcon, pageIcon, pluginsIcon, settingsIcon, workflowIcon } from './client.modules/icons.js'
 import { installTabReorder } from './client.modules/nav.js'
 import { installFonts } from './client.modules/fonts.js'
 import { storageSettings, storageStyles } from './client.modules/storage.js'
@@ -221,6 +222,19 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   gap: 4px 8px; padding: 9px 8px; margin-bottom: 3px;
 }
 .fx-workflow-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 14px; font-weight: 500; }
+.fx-workflow-item { position: relative; }
+.fx-interrupted {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  color: var(--fx-amber); background: var(--fx-amber-bg); border: 1px solid transparent;
+  border-radius: 7px; white-space: nowrap; font-size: 11px; font-weight: 550;
+  font-variant-numeric: tabular-nums; padding: 3px 6px;
+}
+.fx-interrupted:hover { border-color: var(--fx-amber-line); }
+.fx-workflow-item .fx-interrupted { position: absolute; right: 8px; top: 6px; }
+.fx-workflow-item .fx-interrupted[hidden] { display: none; }
+.fx-workflow-item:has(.fx-interrupted:not([hidden])) .fx-workflow-name { padding-right: 96px; }
+.fx-top-actions .fx-interrupted { width: 92px; padding-block: 6px; font-size: 12px; }
+.fx-top-actions .fx-interrupted[hidden] { visibility: hidden; display: inline-flex; }
 .fx-workflow-row:is(:hover, [aria-expanded="true"]),
 :is(.fx-workflow-menu, .fx-node-menu) button:is(:hover, :focus-visible) { background: var(--fx-hover); }
 .fx-workflow-row[aria-current], .fx-workflow-new:hover { background: var(--fx-tint); color: var(--fx-ink); }
@@ -1059,6 +1073,8 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
   .fx-editor-actions .fx-workflow-title { max-width: 100%; }
 }
 @media (max-width: 700px) {
+  .fx-top-actions .fx-interrupted { width: 72px; font-size: 11px; }
+  .fx-top-actions .fx-interrupted svg { display: none; }
   .fx-editor-actions .fx-btn { padding: 8px; }
   .fx-editor-actions .fx-top-actions { gap: 2px; }
   .fx-editor-actions .fx-btn svg { display: none; }
@@ -1077,14 +1093,6 @@ function wordmark() {
     h('path', { d: 'M63 11V23C63 31 69 30 71 23L75 11.5L76.5 23C77.5 32 83.5 29 86.5 20Q88 15 88 11' }),
     h('path', { d: 'M97 11C102 12.5 101 26.5 107.5 28M111 11C106 13 99 26 93 28' }))
   return h('div', { class: 'fx-nav-brand' }, mark)
-}
-
-function navIcon(path) {
-  return h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': 'true' },
-    h('path', {
-      d: path, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8,
-      'stroke-linejoin': 'round', 'stroke-linecap': 'round',
-    }))
 }
 
 const themes = {
@@ -1329,7 +1337,8 @@ export function apply(ctx) {
     settings.dataset.nav = 'settings'
     settings.title = '设置'
     settings.setAttribute('aria-label', '设置')
-    settings.append(navIcon('M10 3h4l.6 2.2 2 .9 2-1.1 2.3 3.5-1.7 1.7v3.6l1.7 1.7-2.3 3.5-2-1.1-2 .9L14 21h-4l-.6-2.2-2-.9-2 1.1-2.3-3.5 1.7-1.7v-3.6L3.1 8.5 5.4 5l2 1.1 2-.9ZM15.4 12a3.4 3.4 0 1 1-6.8 0 3.4 3.4 0 1 1 6.8 0'), el('span', '', '设置'))
+    const gear = settingsIcon()
+    settings.append(gear.node, el('span', '', '设置'))
     settings.onclick = () => navigate('settings')
     const navList = el('nav', 'fx-nav-list')
     const cancelTabDrag = installTabReorder(navList, TAB_SIZE + TAB_GAP, ids => {
@@ -1429,10 +1438,10 @@ export function apply(ctx) {
     ctx.slots.define('plugins')
 
     const pages = new Map([
-      ['main', { id: 'main', label: '工作流', icon: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14', slot: 'main', order: 0 }],
-      ['plugins', { id: 'plugins', label: '插件', icon: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6m-3-3v6', slot: 'plugins', sidebar: true, order: 10 }],
+      ['main', { id: 'main', label: '工作流', icon: workflowIcon(), slot: 'main', order: 0 }],
+      ['plugins', { id: 'plugins', label: '插件', icon: pluginsIcon(), slot: 'plugins', sidebar: true, order: 10 }],
     ])
-    pages.set('settings', { id: 'settings', label: '设置', sidebar: true })
+    pages.set('settings', { id: 'settings', label: '设置', icon: gear, sidebar: true })
     const sections = new Map()
     let section = 'general'
     let destination
@@ -1553,8 +1562,7 @@ export function apply(ctx) {
         button.title = page.label + '（拖动或按 Alt + ← / → 调整顺序）'
         button.setAttribute('aria-keyshortcuts', 'Alt+ArrowLeft Alt+ArrowRight')
         const icon = el('span', 'fx-nav-item-icon')
-        icon.append(page.iconPath ? navIcon(page.iconPath) :
-          page.id === 'main' || page.id === 'plugins' ? navIcon(page.icon) : page.icon)
+        icon.append(page.icon.node)
         button.appendChild(icon)
         button.appendChild(el('span', 'fx-nav-item-label', page.label))
         if (page.badge) button.append(page.badge)
@@ -1617,8 +1625,15 @@ export function apply(ctx) {
       pageTransition = undefined
       document.documentElement.classList.remove('fx-page-switch')
     }
+    let iconAnimations = []
     const navigate = (id, target) => {
       if (!pages.has(id)) throw new Error(`unknown shell page "${id}"`)
+      const animate = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      if (activeView !== id || !target) {
+        for (const animation of iconAnimations) animation.cancel()
+        const icon = pages.get(id).icon
+        iconAnimations = animate && icon.node.animate && icon.play ? icon.play() : []
+      }
       pendingStartup = false
       if (activeView === id && !target) return
       if (activeView === 'settings' && id === activeView && target?.section === section &&
@@ -1629,7 +1644,6 @@ export function apply(ctx) {
         highlight.remove()
       } else settings.removeAttribute('aria-current')
       stopPageTransition()
-      const animate = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
       activeView = id
       for (const button of navList.querySelectorAll('[data-nav]')) {
         button.classList.toggle('active', button.dataset.nav === id)
@@ -1678,14 +1692,15 @@ export function apply(ctx) {
       if (ctx.slots.names().includes(slot)) throw new Error(`slot "${slot}" is already defined`)
       const label =
         typeof meta.label === 'string' && meta.label.length > 0 ? meta.label : id
-      const icon = typeof meta.icon === 'string' ? meta.icon : '◆'
+      const textIcon = typeof meta.icon === 'string' ? meta.icon : '◆'
       const order =
         typeof meta.order === 'number' && Number.isFinite(meta.order) ? meta.order : 100
       const caller = ctx.slots.caller()
       ctx.slots.define(slot)
       ctx.slots.register(slot, view)
       const iconPath = typeof meta.iconPath === 'string' ? meta.iconPath : undefined
-      pages.set(id, { id, label, icon, iconPath, slot, order, sidebar: meta.sidebar === true })
+      const icon = pageIcon(caller.pluginName, id, iconPath, textIcon)
+      pages.set(id, { id, label, icon, slot, order, sidebar: meta.sidebar === true })
       caller.effect(() => () => {
         if (pages.get(id)?.slot === slot) pages.delete(id)
         const wasActive = activeView === id
@@ -1724,6 +1739,7 @@ export function apply(ctx) {
       destroyed = true
       stopPageTransition()
       slide?.cancel()
+      for (const animation of iconAnimations) animation.cancel()
       theme.dispose()
       cancelTabDrag()
       disposeResizer()

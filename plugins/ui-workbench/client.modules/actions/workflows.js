@@ -3,14 +3,15 @@ import { confirmModal, copyModal } from '@flowx/client-modules/modal'
 import { discardDraft, flushAutosave, restoreDraft } from './autosave.js'
 import { showPendingReminders } from './reminders.js'
 import { renderWorkflowTree, updateWorkflowStatuses } from '../views/workflow-tree.js'
-import { closeHistory } from './history.js'
+import { closeHistory, openHistory } from './history.js'
 import { refreshRuns, trackManualRun } from './runs.js'
 import { renderTriggerSwitch, updateRunControls } from '../views/topbar.js'
 import { nodeDisplayTitle, triggerMetaFor, uniqueNodeId } from '../model/graph.js'
 import { defaultConfigFromSchema } from '../model/values.js'
 import { applyWorkflow, isPendingEnable, viewWorkflow } from '../model/workflow.js'
 import { showToast } from '../ui/toast.js'
-import { renderEditor } from '../views/editor.js'
+import { renderEditor, replaceRunPanel } from '../views/editor.js'
+import { showRunPicker } from '../views/history/run-picker.js'
 import { renderPaletteListOnly } from '../views/palette.js'
 import { refreshCatalogCards } from '../views/node-card.js'
 import { nodeWarnings } from '../model/diagnostics.js'
@@ -94,6 +95,27 @@ export async function loadAll(app) {
     if (state.history.open) renderWorkflowTree(app)
     renderEditor(app)
   }
+}
+
+export function browseRuns(app, { interrupted = false, definitionId, opener } = {}) {
+  const { state, rootEl } = app
+  if (!interrupted) {
+    definitionId = state.history.run?.definitionId || state.selectedWorkflowId
+    if (!definitionId) return
+  }
+  if (state.runPanelOpen) {
+    state.runPanelOpen = false
+    replaceRunPanel(app)
+  }
+  rootEl.querySelector('.fx-run-picker')?.remove()
+  showRunPicker(app, (run, query) => {
+    // Keep the editor and its draft in place until a record is chosen.
+    if (run.definitionId !== state.selectedWorkflowId && state.workflows.some(item => item.id === run.definitionId)) {
+      void selectWorkflow(app, run.definitionId)
+    }
+    state.history.query = query
+    if (run.runId !== state.history.runId) void openHistory(app, run.runId)
+  }, { definitionId, interrupted, opener })
 }
 
 export async function selectWorkflow(app, id) {

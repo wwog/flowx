@@ -670,6 +670,5 @@ export function apply(ctx) {
   })
   ctx.shell.registerPage({
     id: 'apps', label: 'Apps', order: 5, sidebar: true,
-    iconPath: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   }, props => page(ctx, props, cache))
 }

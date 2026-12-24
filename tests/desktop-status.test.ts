@@ -100,13 +100,19 @@ test('background panel updates the tray, only reads AI on focus and handles offl
   })
   window.eval(readFileSync(new URL('../src-tauri/src/status.js', import.meta.url), 'utf8'))
   await sleep(0)
-  const status = (name: string, running: number) => events.dispatchEvent(new window.MessageEvent(name, {
-    data: JSON.stringify({ workflows: 4, running, waiting: 1, retry_wait: 2, interrupted: 0 }),
+  const status = (name: string, running: number, interrupted = 0) => events.dispatchEvent(new window.MessageEvent(name, {
+    data: JSON.stringify({ workflows: 4, running, waiting: 1, retry_wait: 2, interrupted }),
   }))
   status('hello', 0)
   status('status', 1)
   await sleep(0)
   assert.deepEqual(actions.at(-1), { type: 'status', workflows: 4, running: 1, waiting: 3, interrupted: 0 })
+  const history = document.querySelector<HTMLButtonElement>('#history')!
+  assert.ok(history.disabled)
+  status('status', 1, 2)
+  assert.equal(history.textContent, '2已中断')
+  history.click()
+  assert.deepEqual(actions.at(-1), { type: 'openInterrupted' })
   assert.equal(reads, 0)
   window.dispatchEvent(new window.Event('flowx-panel-open'))
   await sleep(0)
@@ -143,6 +149,7 @@ test('background panel updates the tray, only reads AI on focus and handles offl
   await sleep(0)
   assert.equal(reads, 4)
   events.dispatchEvent(new window.Event('error'))
+  assert.ok(history.disabled)
   assert.equal(document.getElementById('running')!.textContent, '—')
   status('hello', 0)
   assert.equal(document.getElementById('health')!.textContent, '主机在线')

@@ -28,6 +28,7 @@ pub enum Action {
     },
     Offline,
     Open,
+    OpenInterrupted,
     Hide,
 }
 
@@ -59,9 +60,17 @@ pub fn status_action(window: WebviewWindow, action: Action) -> Result<(), String
     let app = window.app_handle();
     let (title, tooltip) = match action {
         Action::Hide => return hide(&window).map_err(|e| e.to_string()),
-        Action::Open => {
+        Action::Open | Action::OpenInterrupted => {
             hide(&window).map_err(|e| e.to_string())?;
-            return restore(app).map_err(|e| e.to_string());
+            restore(app).map_err(|e| e.to_string())?;
+            if matches!(action, Action::OpenInterrupted) {
+                let main = app
+                    .get_webview_window("main")
+                    .ok_or("Missing main window")?;
+                main.eval("window.__flowxOpenInterrupted = true; window.dispatchEvent(new Event('flowx-open-interrupted'))")
+                    .map_err(|e| e.to_string())?;
+            }
+            return Ok(());
         }
         Action::Offline => (Some(" 离线".into()), "Flowx · 暂时无法连接主机".into()),
         Action::Status {

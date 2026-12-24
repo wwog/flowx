@@ -4,26 +4,27 @@ import { icon } from '../../ui/icons.js'
 
 const PAGE_SIZE = 10
 
-function renderRun(run, current, choose) {
-  const source = triggerLabel(run)
+function renderRun(run, current, choose, workflowNames) {
+  const source = workflowNames ? workflowNames.get(run.definitionId) || run.definitionId : triggerLabel(run)
   return h('button', {
     class: 'fx-run-result', 'data-run-id': run.runId, title: run.runId,
-    'aria-current': current ? 'true' : undefined, onclick: () => choose(run.runId),
+    'aria-current': current ? 'true' : undefined, onclick: () => choose(run),
   },
   h('time', { datetime: run.createdAt, text: formatDateTime(run.createdAt, true) }),
   h('span', { class: `fx-badge ${run.status}`, text: STATUS_LABELS[run.status] || run.status }),
-  h('span', { class: 'fx-run-source', text: source, title: source }),
+  h('span', { class: 'fx-run-source', text: source,
+    title: workflowNames && source !== run.definitionId ? `${source} · ${run.definitionId}` : source }),
   h('code', { text: shortRev(run.runId) }),
   current ? h('span', { text: '当前' }) : icon('next', 14))
 }
 
-export function showRunPicker(app, onChoose) {
+export function showRunPicker(app, onChoose, { definitionId, interrupted, opener }) {
   const { state, rootEl } = app
-  const definitionId = state.selectedWorkflowId
-  if (!definitionId || rootEl.querySelector('.fx-run-picker')) return
-  const query = { status: '', trigger: '', q: '', page: 1, ...state.history.query }
+  const workflowNames = !definitionId && new Map(state.workflows.map(item => [item.id, item.title]))
+  const title = definitionId ? state.workflows.find(item => item.id === definitionId)?.title || definitionId : '所有工作流 · 已中断'
+  const query = { status: '', trigger: '', q: '', page: 1, ...(interrupted ? { status: 'interrupted' } : state.history.query) }
   const dialog = h('dialog', {
-    class: 'fx-run-picker', 'aria-label': '查询执行历史', 'data-definition-id': definitionId,
+    class: 'fx-run-picker', 'aria-label': '查询执行历史', 'data-editor-id': state.selectedWorkflowId,
   })
   const results = h('div', { class: 'fx-run-results' })
   const count = h('span', { role: 'status' })
@@ -55,13 +56,14 @@ export function showRunPicker(app, onChoose) {
     window.clearTimeout(timer)
     dialog.close?.()
     dialog.remove()
-    rootEl.querySelector(state.history.open ? '[data-action="browse-runs"]' : '[data-action="toggle-runpanel"]')?.focus()
+    const fallback = state.history.open ? '[data-action="browse-runs"]' : '[data-action="toggle-runpanel"]'
+    const focus = opener?.isConnected && !opener.hidden ? opener : rootEl.querySelector(fallback)
+    focus?.focus({ preventScroll: true })
   }
 
-  function choose(runId) {
-    state.history.query = { ...query }
+  function choose(run) {
     dismiss()
-    onChoose(runId)
+    onChoose(run, { ...query, page: definitionId ? query.page : 1 })
   }
 
   function filter(name, label, options) {
@@ -94,7 +96,8 @@ export function showRunPicker(app, onChoose) {
 
     async function fetchPage() {
       if (!dialog.isConnected) return
-      const params = new URLSearchParams({ definitionId, page: target, pageSize: PAGE_SIZE })
+      const params = new URLSearchParams({ page: target, pageSize: PAGE_SIZE })
+      if (definitionId) params.set('definitionId', definitionId)
       for (const key of ['status', 'trigger', 'q']) if (query[key]) params.set(key, query[key])
       let body
       try {
@@ -122,24 +125,25 @@ export function showRunPicker(app, onChoose) {
           text: query.q || query.status || query.trigger ? '没有符合条件的执行记录' : '暂无执行记录' }))
         return
       }
-      results.append(...body.runs.map((run) => renderRun(run, run.runId === state.history.runId, choose)))
+      results.append(...body.runs.map((run) => renderRun(run, run.runId === state.history.runId, choose, workflowNames)))
     }
   }
 
   dialog.append(
     h('div', { class: 'fx-picker-head' },
       h('h2', { text: '执行历史' }),
-      h('span', { class: 'fx-run-source', text: state.workflow.title }),
+      h('span', { class: 'fx-run-source', text: title }),
       h('button', { class: 'fx-icon-btn', 'aria-label': '关闭查询', onclick: dismiss }, icon('close'))),
     h('div', { class: 'fx-run-search' }, search,
       h('button', { class: 'fx-btn fx-btn-sm', text: '查询', onclick: () => load(1) }),
       h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm', text: '重置', onclick: () => {
-        query.status = query.trigger = search.value = ''
+        if (definitionId) query.status = ''
+        query.trigger = search.value = ''
         load(1)
       } })),
-    filter('status', '状态', STATUS_LABELS),
+    ...(definitionId ? [filter('status', '状态', STATUS_LABELS)] : []),
     filter('trigger', '触发方式', TRIGGER_LABELS),
-    h('div', { class: 'fx-run-columns' }, ['开始时间', '状态', '触发方式', '运行 ID'].map((text) => h('span', { text }))),
+    h('div', { class: 'fx-run-columns' }, ['开始时间', '状态', definitionId ? '触发方式' : '工作流', '运行 ID'].map((text) => h('span', { text }))),
     results,
     h('div', { class: 'fx-run-pages' }, count, previous, page, pages, next),
   )
@@ -153,6 +157,6 @@ export function showRunPicker(app, onChoose) {
   rootEl.append(dialog)
   if (dialog.showModal) dialog.showModal()
   else dialog.setAttribute('open', '')
-  search.focus()
+  search.focus({ preventScroll: true })
   load(query.page)
 }

@@ -1,6 +1,7 @@
 import { h } from '@flowx/client-modules/ui'
 import { hasAutomaticTrigger, isPendingEnable } from '../model/workflow.js'
 import { icon } from '../ui/icons.js'
+import { interruptionButton, updateInterruption } from './interrupted.js'
 
 function nextRunText(iso) {
   const date = new Date(iso)
@@ -36,11 +37,16 @@ function updateStatus(row, item, info) {
 // Polls only touch the status line, preserving scroll position and keyboard focus.
 export function updateWorkflowStatuses(app) {
   const { state, tree } = app
+  const top = app.rootEl?.querySelector('.fx-interrupted')
+  if (top && state.workflow) updateInterruption(top, state.workflow, state.overview.get(state.workflow.id))
   if (!tree) return
   const items = new Map(state.workflows.map((item) => [item.id, item]))
   for (const row of tree.querySelectorAll('[data-workflow-id]')) {
     const item = items.get(row.dataset.workflowId)
-    if (item) updateStatus(row, item, state.overview.get(item.id))
+    if (!item) continue
+    const info = state.overview.get(item.id)
+    updateStatus(row, item, info)
+    updateInterruption(row.parentElement.querySelector('.fx-interrupted'), item, info)
   }
 }
 
@@ -119,7 +125,7 @@ export function renderWorkflowTree(app) {
     h('span', { class: 'fx-workflow-name', text: title }),
     h('span', { class: 'fx-workflow-status' }))
     updateStatus(row, item, state.overview.get(item.id))
-    return row
+    return h('div', { class: 'fx-workflow-item' }, row, interruptionButton(state, item))
   })
   const scroll = tree.scrollTop
   const disabled = state.loading || state.busy !== null

@@ -4,7 +4,7 @@ import { commitTitle } from './actions/title.js'
 import { connectEvents, discoverWorkflows, refreshRuns } from './actions/runs.js'
 import { clearSelection } from './actions/selection.js'
 import { openHistory } from './actions/history.js'
-import { acceptImports, loadAll, refreshNodes, selectWorkflow } from './actions/workflows.js'
+import { acceptImports, browseRuns, loadAll, refreshNodes, selectWorkflow } from './actions/workflows.js'
 import { droppedFiles } from './transfer/files.js'
 import { reviewImports } from './transfer/dialog.js'
 import { clearConnection } from './canvas/edges.js'
@@ -100,9 +100,22 @@ export function createWorkbench(ctx) {
     void app.importFiles(entries)
   })
 
+  function openInterrupted() {
+    delete window.__flowxOpenInterrupted
+    const shell = app.get('shell')
+    const target = { interrupted: true }
+    if (!app.rootEl?.isConnected || shell && shell.activeView() !== 'main') return shell?.navigate('main', target)
+    shell?.closeSidebar()
+    app.target = target
+    void visitWorkflow(target)
+  }
+  listen(window, 'flowx-open-interrupted', openInterrupted)
+  if (window.__flowxOpenInterrupted) queueMicrotask(openInterrupted)
+
   async function visitWorkflow(target) {
     await app.ready
-    if (!app.rootEl || app.target !== target) return
+    if (!app.rootEl?.isConnected || app.target !== target) return
+    if (target.interrupted) return browseRuns(app, { interrupted: true })
     const { definitionId, runId } = target
     if (definitionId && !app.state.workflows.some(item => item.id === definitionId)) {
       await discoverWorkflows(app)
@@ -132,7 +145,7 @@ export function createWorkbench(ctx) {
     if (app.rootEl) {
       // A plugin change may have updated card heights while the canvas was detached.
       void refreshNodes(app).catch(() => { app.retryNodes = true })
-      if (target?.runId || target?.definitionId) void visitWorkflow(target)
+      if (target?.runId || target?.definitionId || target?.interrupted) void visitWorkflow(target)
       else void refreshRuns(app, { silent: true })
       return app.rootEl
     }
@@ -175,7 +188,7 @@ export function createWorkbench(ctx) {
     listen(window, 'pointerup', onPointerUp)
     listen(window, 'pointercancel', onPointerUp)
     app.ready = loadAll(app)
-    if (target?.runId || target?.definitionId) void visitWorkflow(target)
+    if (target?.runId || target?.definitionId || target?.interrupted) void visitWorkflow(target)
     connectEvents(app, () => {
       void refreshNodes(app).catch(() => { app.retryNodes = true })
     })

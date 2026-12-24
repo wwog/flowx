@@ -2537,6 +2537,90 @@ test('editing retry while a timer is armed asks first and cancels only on confir
   assert.equal(ctx.definitions.load(ctx.definitions.get('guard')!).graph.nodes[0]!.retry?.maxAttempts, 5)
 })
 
+test('interruption badges and the tray reach older runs across workflows without retrying them', async t => {
+  const workflowDir = makeTempDir('ui-interrupted-')
+  for (const id of ['alpha', 'beta']) writeSteps(workflowDir, id, ['probe'])
+  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'ui-shell', 'ui-workbench'] })
+  const { ctx } = host.host
+  let calls = 0
+  ctx.plugin({ inject: ['nodes'], apply(c) {
+    c.nodes.register({
+      name: 'probe', effect: 'external', input: z.object({}), output: z.string(),
+      execute() { calls++; throw Object.assign(new Error('unknown'), { kind: 'uncertain' }) },
+    })
+  } })
+  const { runId } = await ctx.workflows.start('beta')
+  await ctx.workflows.start('alpha')
+  await ctx.workflows.start('alpha')
+  await ctx.workflows.waitForIdle()
+  await sleep(5)
+  ctx.definitions.setDisplayTitle('beta', '每日简报')
+  for (let i = 0; i < 6; i++) {
+    ctx.runStore.append('recent-' + i, [
+      { type: 'run/created', data: { definitionId: 'beta', revision: ctx.definitions.get('beta')!.revision } },
+      { type: 'run/completed', data: { output: 'ok' } },
+    ])
+  }
+  const restore = installDom(undefined, true)
+  const sources = mockEventSource(t)
+  const network = globalThis.fetch
+  let details = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const response = await network(url.startsWith('/') ? host.base + url : url, init)
+    if (url === '/api/runs/' + runId) details++
+    return response
+  })
+  const plugins = ['ui-shell', 'ui-workbench'].map(name => ({
+    name, url: new URL(`../plugins/${name}/client.js`, import.meta.url).href,
+  }))
+  const kernel = await boot({ plugins })
+  t.after(() => { kernel.disposePlugins(); restore() })
+  const find = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
+  const badge = (id: string) => find(`.fx-workflow-tree .fx-interrupted[data-id="${id}"]`)
+  const rows = () => [...document.querySelectorAll<HTMLButtonElement>('.fx-run-result')]
+  await waitFor(() => badge('beta')?.textContent === '已中断 1', 'older interruption')
+  assert.equal(badge('alpha').textContent, '已中断 2')
+  find('[data-workflow-id=alpha]').click()
+  const editor = find('.fx-main')
+  const tree = find('.fx-workflow-tree')
+  tree.scrollTop = 56
+  badge('beta').click()
+  await waitFor(() => rows().length === 1, 'single workflow')
+  assert.equal(rows()[0]!.dataset.runId, runId)
+  assert.ok(find('[data-filter=status][value=interrupted][aria-pressed=true]'))
+  find('[aria-label=关闭查询]').click()
+  assert.equal(find('.fx-main'), editor)
+  assert.equal(document.activeElement, badge('beta'))
+  assert.equal(tree.scrollTop, 56)
+  find('.fx-top-actions .fx-interrupted').click()
+  await waitFor(() => rows().length === 2, 'active workflow')
+  find('[aria-label=关闭查询]').click()
+  find('[data-nav=plugins]').click()
+  window.dispatchEvent(new window.Event('flowx-open-interrupted'))
+  await waitFor(() => rows().length === 3, 'all interruptions from tray')
+  assert.doesNotMatch(find('.fx-run-picker').textContent, /undefined/)
+  assert.ok(find('[data-nav=main].active'))
+  assert.ok(find('[data-workflow-id=alpha][aria-current]'))
+  const result = rows().find(row => row.dataset.runId === runId)!
+  assert.match(result.textContent, /每日简报/)
+  result.click()
+  await waitFor(() => find('.fx-history-topbar .interrupted'), 'interrupted history')
+  assert.ok(find('[data-workflow-id=beta][aria-current]'))
+  const retry = find('[data-action=retry-run]')
+  retry.focus()
+  const before = details
+  sources.find(source => source.url === '/api/events')!.emit('run-event', {})
+  await waitFor(() => details > before, 'poll older interruption')
+  assert.equal(document.activeElement, retry)
+  assert.equal(find('[data-action=retry-run]'), retry)
+  find('[data-action=cancel-run]').click()
+  await waitFor(() => badge('beta').hidden && find('.fx-history-topbar .cancelled'), 'resolved interruption')
+  find('[data-action=close-history]').click()
+  assert.ok(find('.fx-top-actions .fx-interrupted').hidden)
+  assert.equal(badge('alpha').textContent, '已中断 2')
+  assert.equal(calls, 3)
+})
+
 test('interrupted external work can be verified once through the panel, without another execution', async t => {
   const workflowDir = makeTempDir()
   writeSteps(workflowDir, 'check', ['probe'])

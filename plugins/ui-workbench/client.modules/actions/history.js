@@ -71,7 +71,7 @@ function displayDetail(app, body) {
   renderEditor(app)
 }
 
-export async function refreshHistoryDetail(app) {
+export async function refreshHistoryDetail(app, { background = false } = {}) {
   const { state } = app
   const hist = state.history
   const runId = hist.runId
@@ -80,6 +80,10 @@ export async function refreshHistoryDetail(app) {
   try {
     const body = runSnapshot(await apiRequest(`/runs/${encodeURIComponent(runId)}`))
     if (hist !== state.history || token !== hist.loadToken || !app.rootEl) return
+    // Older interruptions are polled outside the recent page. Keep the recovery controls mounted
+    // until an event is appended, including when the user has a confirmation dialog open.
+    if (background && !hist.error && hist.run?.status === 'interrupted' &&
+        body.run.status === 'interrupted' && hist.events.length === body.events.length) return body
     displayDetail(app, body)
     return body
   } catch (error) {

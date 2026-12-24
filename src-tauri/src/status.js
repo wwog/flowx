@@ -28,11 +28,15 @@
     #health.offline, .warn { color:var(--warn) }
     main { display:grid; grid-template-columns:repeat(4,1fr); border:1px solid var(--line);
       border-radius:12px; background:var(--card); box-shadow:inset 0 1px 0 #fff2; padding:10px 0; text-align:center }
-    main div + div { border-left:1px solid var(--line) }
+    main > :not(:first-child) { border-left:1px solid var(--line) }
     main b { display:block; font-size:19px; line-height:1.25; margin-bottom:2px }
     #running.active { color:var(--accent) }
     button { font:inherit; cursor:pointer; border:0; border-radius:8px; font-weight:550 }
     button:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+    #history { background:none; border-radius:0; padding:0; font-weight:inherit; color:inherit }
+    #history:disabled { cursor:default }
+    #history:enabled span { color:var(--warn); text-decoration:underline; text-underline-offset:3px }
+    #history:enabled:hover { background:var(--line) }
     #refresh { padding:2px 4px; margin-left:auto; background:none; color:var(--accent); font-size:12px }
     #refresh:hover { background:var(--line) }
     #refresh:disabled { color:var(--muted); cursor:default }
@@ -117,7 +121,7 @@
         <div><b id="workflows">—</b><span>工作流</span></div>
         <div><b id="running">—</b><span>运行中</span></div>
         <div><b id="waiting">—</b><span>等待中</span></div>
-        <div><b id="interrupted">—</b><span>已中断</span></div>
+        <button id="history" disabled title="查看所有工作流的中断记录"><b id="interrupted">—</b><span>已中断</span></button>
       </main>
       <section><b>AI 订阅剩余</b><button id="refresh">刷新</button></section>
       <div id="providers" aria-live="polite"></div>
@@ -136,6 +140,7 @@
       get('waiting').title = snapshot ? snapshot.waiting + ' 等待响应，' + snapshot.retry_wait + ' 等待重试' : ''
       get('running').classList.toggle('active', !!running)
       get('interrupted').classList.toggle('warn', !!snapshot?.interrupted)
+      get('history').disabled = !snapshot?.interrupted
       health.textContent = !snapshot ? '主机离线' : running ? '正在运行' : '主机在线'
       health.classList.toggle('offline', !snapshot)
       send(snapshot ? { type:'status', ...counts } : { type:'offline' })
@@ -213,6 +218,7 @@
       }
     }
     refresh.onclick = load
+    get('history').onclick = () => send({ type:'openInterrupted' })
     get('open').onclick = () => send({ type:'open' })
     window.addEventListener('keydown', event => {
       if (event.key === 'Escape') send({ type:'hide' })

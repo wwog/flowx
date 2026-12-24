@@ -105,6 +105,10 @@ export async function refreshRuns(app, options = {}) {
   app.refreshRunsInFlight = true
   try {
     if (!workflowId) {
+      if (state.history.open && !state.history.loading && (options.forceDetail ||
+          isLiveRun(state.history.run) || state.history.run?.status === 'interrupted')) {
+        await refreshHistoryDetail(app, { background: !options.forceDetail })
+      }
       await discoverWorkflows(app)
       return
     }
@@ -161,7 +165,7 @@ export async function refreshRuns(app, options = {}) {
         ? runChanged(listed, current)
         : isLiveRun(current) || current?.status === 'interrupted'
       if (!hist.loading && (changed || options.forceDetail)) {
-        viewedDetail = await refreshHistoryDetail(app)
+        viewedDetail = await refreshHistoryDetail(app, { background: !options.forceDetail })
       }
     }
     if (!app.rootEl || state.selectedWorkflowId !== workflowId || pending !== state.pendingRun) return
