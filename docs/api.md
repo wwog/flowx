@@ -26,7 +26,7 @@
 | POST | `/api/workflows/:id/clone` | 无需请求体。克隆当前已保存的工作流，返回 `{ ok, workflow }`，含副本的新 ID |
 | DELETE | `/api/workflows/:id` | 删除画布文件和当前登记，保留版本快照与运行记录，返回 `{ ok: true }`。文件已被外部修改时返回 409 |
 | PUT | `/api/workflows/:id/title` | 用 `{ title: string }` 更新工作流显示名称，返回 `{ ok, title }` |
-| PUT | `/api/workflows/:id/triggers` | 用 `{ enabled: boolean, expectedEnabled?: boolean }` 设置自动触发。当前开关与 `expectedEnabled` 不一致时返回 409 `TRIGGERS_CHANGED`。对自动停用的工作流写入 `enabled: false` 即保持停用并清除恢复标识。成功返回 `{ ok, enabled }` |
+| PUT | `/api/workflows/:id/triggers` | 用 `{ enabled: boolean, expectedEnabled?: boolean, expectedAutoPaused?: boolean }` 设置自动触发。如果传入的预期开关值或自动停用状态与当前记录不一致，返回 409 `TRIGGERS_CHANGED`。对自动停用的工作流写入 `enabled: false` 即保持停用并清除恢复标识。成功返回 `{ ok, enabled }` |
 | PUT | `/api/workflows/:id/graph` | 接收 `{ title?, description?, nodes, edges, confirmStop? }`。需要确认停止时返回 409（`TRIGGERS_ENABLED` 或 `RUN_ACTIVE`），用户同意后带 `confirmStop: true` 重提。校验后写入画布文件并返回 `{ ok, workflow }`。允许连线未完成。重复 ID、无效端口或非法连线返回 400 `INVALID_GRAPH`。保存或删除时发现源文件内容已变更，返回 409 `INVALID_STATE`。画布保存、删除和触发开关可带 `If-Match: "当前 revision"`，版本不匹配返回 412 `REVISION_CHANGED`。`If-Match: *` 仅要求工作流存在。带条件且目标不存在返回 412 `DEFINITION_NOT_FOUND` |
 | GET | `/api/nodes` | 可用节点的 `name/title/description/effect/builtin/plugin/help/inputSchema/outputSchema`、重试配置 `retrySchema` 和两类触发器的配置 schema。另有 `disabledNodes: [{ name, plugin }]` 标识已停用且当前无可用提供者的类型 |
 | GET | `/api/triggers` | 触发器描述列表（没有 triggers 服务时为空数组） |

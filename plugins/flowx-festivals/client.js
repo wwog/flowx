@@ -12,9 +12,8 @@ function mountScene(ctx, festival, occurrence, dismiss) {
   const layer = h('div', { class: 'fx-fest-overlay', 'aria-hidden': 'true' })
   document.body.append(layer)
   const removeOrnaments = mountOrnaments(layer, festival.id)
-  const title = '关闭本次' + festival.name + '氛围'
   document.querySelector('.fx-fest-pin')?.append(
-    h('button', { type: 'button', class: 'fx-fest-dismiss', title, 'aria-label': title, onclick: dismiss },
+    h('button', { type: 'button', class: 'fx-fest-dismiss', 'aria-label': '关闭本次' + festival.name + '氛围', onclick: dismiss },
       h('svg', { width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': 'true' },
         h('path', { d: 'M2 2l8 8m0-8-8 8', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round' }))))
   const motion = mountMotion(layer, festival.id)
@@ -58,8 +57,10 @@ function mountScene(ctx, festival, occurrence, dismiss) {
 
 export function apply(ctx) {
   const listeners = new Set()
+  const saving = new Set()
   const state = { calendar: null, enabled: true, selected: 'auto', busy: false, message: '' }
   const desktop = ctx.get('desktop')
+  const canDecorate = typeof desktop?.setDecoration === 'function'
   let scene, activeKey, timer, pendingPreview, nativeView
   let revision = 0
   let disposed = false
@@ -71,12 +72,15 @@ export function apply(ctx) {
     if (state.current) save('dismissed.' + state.current.id, state.occasion)
   }
   function closeDecoration(event) {
-    if (event.detail === state.current?.id) dismiss()
+    if (nativeView && nativeView === event.detail && nativeView === state.current?.id) {
+      save('hiddenDecoration.' + nativeView, state.occasion)
+    }
   }
   function display(id, occurrence) {
     const item = festivals[id]
-    const view = item?.ornament != null ? id : null
-    if (desktop?.setDecoration && nativeView !== view) {
+    // Window visibility can change without replacing the scene or replaying its intro.
+    const view = item?.ornament != null && !state.hiddenDecoration ? id : null
+    if (canDecorate && nativeView !== view) {
       nativeView = view
       desktop.setDecoration(view).catch(error => {
         if (nativeView === view) nativeView = undefined
@@ -110,6 +114,8 @@ export function apply(ctx) {
       state.occasion = id && calendar.active?.id === id ? calendar.active.date : 'preview'
       state.dismissed = state.enabled && Object.hasOwn(festivals, id) && prefs['dismissed.' + id] === state.occasion
         ? id : undefined
+      state.hiddenDecoration = canDecorate && festivals[id]?.ornament != null && prefs['hiddenDecoration.' + id] === state.occasion
+        ? id : undefined
       display(state.enabled && !state.dismissed && Object.hasOwn(festivals, id) ? id : undefined, auto ? calendar.active : null)
       // The storage notification can supersede the read started by save().
       if (pendingPreview && pendingPreview === state.current?.id) scene.replay()
@@ -127,19 +133,21 @@ export function apply(ctx) {
     update()
   }
   async function save(key, value) {
-    if (state.busy || (key === 'preview' && !state.calendar?.development)) return
+    if (disposed || saving.has(key) || (key === 'preview' && !state.calendar?.development)) return
+    saving.add(key)
     state.busy = true
     update()
     try {
       if (value === undefined) await ctx.storage.delete(key)
       else await ctx.storage.set(key, value)
       if (disposed) return
-      pendingPreview = key === 'preview' && value !== 'auto' ? value : undefined
+      if (key === 'preview') pendingPreview = value !== 'auto' ? value : undefined
       await refresh()
     } catch {
       state.message = '保存失败，请检查主机连接后重试。'
     } finally {
-      state.busy = false
+      saving.delete(key)
+      state.busy = saving.size > 0
       update()
     }
   }
@@ -152,12 +160,16 @@ export function apply(ctx) {
         listener(state)
         return () => listeners.delete(listener)
       },
-      save, replay: () => scene?.replay(), restore: () => {
+      save, canDecorate, replay: () => scene?.replay(), restore: () => {
         if (state.dismissed) save('dismissed.' + state.dismissed)
+      },
+      restoreDecoration: () => {
+        if (state.hiddenDecoration) save('hiddenDecoration.' + state.hiddenDecoration)
       },
     }))
   ctx.storage.onChange(key => {
-    if (!key || key === 'preview' || key === 'enabled' || key.startsWith('dismissed.')) refresh()
+    if (!key || key === 'preview' || key === 'enabled' || key.startsWith('dismissed.') ||
+        (canDecorate && key.startsWith('hiddenDecoration.'))) refresh()
   })
   ctx.effect(() => {
     const style = h('style', {}, themeStyles)

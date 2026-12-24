@@ -3,6 +3,7 @@ mod host;
 #[cfg(target_os = "macos")]
 mod tapd;
 mod update;
+mod window_state;
 
 use host::Host;
 use serde::Deserialize;
@@ -25,6 +26,9 @@ enum Action {
         view: Option<String>,
     },
     DismissDecoration,
+    OpenExternal {
+        url: Url,
+    },
     Open {
         label: String,
         page: Option<String>,
@@ -59,6 +63,14 @@ fn valid_id(value: &str, page: bool) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b) || (page && b == b'.'))
 }
 
+fn external_link(base: &Url, url: &Url) -> bool {
+    match url.scheme() {
+        "http" | "https" => url.origin() != base.origin(),
+        "mailto" | "tel" => true,
+        _ => false,
+    }
+}
+
 fn size(width: u32, height: u32) -> Result<LogicalSize<u32>, String> {
     if !(360..=8192).contains(&width) || !(300..=8192).contains(&height) {
         return Err("Window size must be between 360×300 and 8192×8192".into());
@@ -90,16 +102,28 @@ fn open(
         .replace("__FLOWX_ORIGIN__", &origin.ascii_serialization())
         .replace("__FLOWX_LABEL__", label)
         .replace("__FLOWX_PLUGINS__", &update::plugins(app));
-    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title("Flowx")
         .visible(false)
         .background_color(tauri::window::Color(4, 6, 13, 255))
         .title_bar_style(TitleBarStyle::Overlay)
         .hidden_title(true)
         .traffic_light_position(LogicalPosition::new(16., 20.))
-        .inner_size(size.width as f64, size.height as f64)
-        .min_inner_size(360., 300.)
-        .center()
+        .min_inner_size(360., 300.);
+    let builder = match window_state::load(app, label) {
+        Some(frame) => {
+            let builder = builder.inner_size(frame.size.width as f64, frame.size.height as f64);
+            if frame.reachable(app) {
+                builder.position(frame.position.x as f64, frame.position.y as f64)
+            } else {
+                builder.prevent_overflow().center()
+            }
+        }
+        None => builder
+            .inner_size(size.width as f64, size.height as f64)
+            .center(),
+    };
+    let window = builder
         .initialization_script(script)
         .on_navigation(move |url| url.origin() == origin && url.path() == "/")
         .build()
@@ -155,6 +179,12 @@ async fn window_action(
         Action::SetDecoration { view } => return decoration::set(&window, &state.base, view),
         Action::DismissDecoration => unreachable!(),
         Action::FirstFrame => show_initial_frame(&window),
+        Action::OpenExternal { url } => {
+            if !external_link(&state.base, &url) {
+                return Err("Unsupported external link".into());
+            }
+            return open::that_detached(url.as_str()).map_err(|e| e.to_string());
+        }
         Action::Open {
             label,
             page,
@@ -245,6 +275,9 @@ fn main() {
                 api.prevent_close();
             }
             RunEvent::WindowEvent { label, event, .. } if valid_id(&label, false) => {
+                if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                    window_state::save(app, Some(&label));
+                }
                 decoration::track(app, &label, &event);
                 if matches!(event, tauri::WindowEvent::Destroyed)
                     && workbench_count(app) == 0
@@ -255,6 +288,7 @@ fn main() {
             }
             RunEvent::Exit => {
                 if let Some(desktop) = app.try_state::<Desktop>() {
+                    window_state::save(app, None);
                     desktop.host.lock().unwrap().take();
                 }
                 if let Some(directory) = app.try_state::<host::AppDirectory>() {
@@ -268,6 +302,35 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_external_web_mail_and_phone_links_reach_the_system_opener() {
+        let base = Url::parse("http://127.0.0.1:4567/").unwrap();
+        for href in [
+            "https://open-meteo.com/",
+            "http://example.com/",
+            "mailto:me@example.org",
+            "tel:+123456",
+        ] {
+            let Action::OpenExternal { url } = serde_json::from_value(serde_json::json!({
+                "type": "openExternal", "url": href
+            }))
+            .unwrap() else {
+                panic!("wrong action")
+            };
+            assert!(external_link(&base, &url));
+        }
+        for href in [
+            "/?page=settings",
+            "/api/nodes",
+            "file:///tmp/file",
+            "javascript:alert(1)",
+            "data:text/html,test",
+            "custom:action",
+        ] {
+            assert!(!external_link(&base, &base.join(href).unwrap()));
+        }
+    }
 
     #[test]
     fn window_arguments_are_bounded_and_do_not_accept_urls() {

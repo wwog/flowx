@@ -8,6 +8,7 @@ publish = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+open = "5"
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -18,7 +19,9 @@ tauri-plugin-updater = "2.14.1"
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 block2 = "0.6"
+dispatch2 = "0.3"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent", "NSGraphics", "NSResponder", "NSScreen", "NSTrackingArea", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSHTTPCookie", "NSPropertyList", "NSData", "NSDictionary", "NSArray", "NSString", "NSURL", "NSError"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKHTTPCookieStore", "WKWebsiteDataStore", "WKWebViewConfiguration", "block2"] }
 

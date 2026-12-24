@@ -139,6 +139,8 @@ async function openSettings(ctx) {
 ```
 
 - `desktop.label` 是当前窗口标识，主窗口为 `main`。`open` 要求提供唯一的 `label`，同名窗口已存在时将其聚焦。`page` 是可选的已注册页面 ID，只能打开当前工作台内的页面。窗口标识和页面 ID 均以字母或数字开头，允许英文字母、数字、下划线和连字符，最长 80 个字符。页面 ID 还可包含点。
+- `open` 的 `width` 和 `height` 用于首次打开。再次打开同名窗口时，桌面版优先恢复上次保存的尺寸和位置。需要主动调整已打开的窗口时，调用 `resize`。
+- 页面可直接使用 `<a href="…">`。点击跨源 HTTP 或 HTTPS 链接时，桌面版会调用系统默认浏览器。`mailto:` 和 `tel:` 交给系统对应的应用处理。同源链接、带 `download` 的链接和已调用 `preventDefault()` 的点击沿用页面原有行为。
 - `resize(width, height, label?)` 使用逻辑像素，范围为 360×300 至 8192×8192。`focus(label?)`、`minimize(label?)`、`toggleMaximize(label?)`、`close(label?)` 和调整大小在省略标识时操作当前窗口。`startDragging()` 可在鼠标按下时拖动当前窗口。
 - 页面标题栏可使用包含 `h1` 的 `header`，自定义标题栏可加 `fx-titlebar` 类。网页版和桌面版的标题栏与侧栏导航文字均不可选中。输入框和可编辑区域可以正常选字。
 - 桌面版标题栏的文字和空白处、窗口顶部 50 个 CSS 像素内的空白区均响应鼠标左键拖动和双击最大化。按钮、链接、可编辑区域、分隔条、带交互角色的控件及其子元素保留自身操作。插件可在容器上标记 `data-no-drag` 或在处理 `mousedown` 时调用 `event.preventDefault()`，避免触发窗口拖动。

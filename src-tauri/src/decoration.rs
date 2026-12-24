@@ -1,7 +1,11 @@
 use tauri::{
-    AppHandle, Manager, PhysicalPosition, PhysicalSize, Url, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::position;
 
 const PREFIX: &str = "__decoration-";
 const PATH: &str = "/api/festivals/decoration/";
@@ -73,18 +77,16 @@ fn placement(piece: &str, owner: Rect, screen: Rect) -> Option<Rect> {
             }
         }
         "christmas" => {
-            let side = (above.max(right) + 28).min(120);
-            if side < 48 {
+            if above.max(right) < 20 {
                 return None;
             }
-            let x = if above < side / 2 {
-                owner.right() - 28
-            } else {
-                owner.right() - side * 2 / 3
-            };
+            // Keep the brim at the same point on the corner, including on first show.
+            let inset = above.clamp(32, 80);
+            let side = (inset * 3 + 1) / 2;
             Rect {
-                x,
-                y: owner.y - side * 2 / 3,
+                // At minimum size, let the brim slide onto the side instead of covering controls.
+                x: owner.right() - above.clamp(4, inset),
+                y: owner.y - inset,
                 w: side,
                 h: side,
             }
@@ -139,7 +141,9 @@ fn placement(piece: &str, owner: Rect, screen: Rect) -> Option<Rect> {
     Some(Rect { x, y, ..rect })
 }
 
+#[cfg(not(target_os = "macos"))]
 fn position(owner: &WebviewWindow, child: &WebviewWindow, piece: &str) -> tauri::Result<()> {
+    use tauri::{PhysicalPosition, PhysicalSize};
     if !owner.is_visible()? || owner.is_minimized()? || owner.is_fullscreen()? {
         return child.hide();
     }
@@ -191,6 +195,14 @@ pub fn track(app: &AppHandle, label: &str, event: &WindowEvent) {
     ) {
         return;
     }
+    #[cfg(target_os = "macos")]
+    if matches!(event, WindowEvent::Moved(_)) {
+        return macos::schedule(app, label);
+    }
+    sync(app, label, matches!(event, WindowEvent::Destroyed));
+}
+
+fn sync(app: &AppHandle, label: &str, destroyed: bool) {
     let windows = app.webview_windows();
     for (id, child) in &windows {
         let Some((parent, piece)) = parts(id) else {
@@ -199,7 +211,7 @@ pub fn track(app: &AppHandle, label: &str, event: &WindowEvent) {
         if parent != label {
             continue;
         }
-        if matches!(event, WindowEvent::Destroyed) {
+        if destroyed {
             let _ = child.destroy();
         } else if let Some(owner) = windows.get(label) {
             let _ = position(owner, child, piece);
@@ -237,8 +249,17 @@ fn create(
 ) -> tauri::Result<WebviewWindow> {
     let mut url = base.clone();
     url.set_path(&format!("{PATH}{piece}"));
-    WebviewWindowBuilder::new(owner.app_handle(), label, WebviewUrl::External(url.clone()))
-        .parent(owner)?
+    let builder =
+        WebviewWindowBuilder::new(owner.app_handle(), label, WebviewUrl::External(url.clone()));
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.parent(owner)?;
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_page_load(|window, load| {
+        if load.event() == tauri::webview::PageLoadEvent::Finished {
+            macos::track_hover(&window);
+        }
+    });
+    builder
         .visible(false)
         .focused(false)
         .focusable(false)
@@ -327,6 +348,51 @@ mod tests {
         for piece in [a, b, c] {
             assert!(placement(piece, SCREEN, SCREEN).is_none());
         }
+    }
+
+    #[test]
+    fn hat_keeps_its_anchor_from_the_centered_window_to_full_size() {
+        let mut previous: Option<i32> = None;
+        for gap in 0..=125 {
+            let owner = Rect {
+                y: SCREEN.y + gap,
+                ..PARENT
+            };
+            let hat = placement("christmas", owner, SCREEN).unwrap();
+            let offset = owner.right() - hat.x;
+            if gap >= 32 {
+                assert_eq!(offset, owner.y - hat.y);
+                assert_eq!(offset, hat.w * 2 / 3);
+            } else {
+                assert_eq!(hat.y, SCREEN.y);
+                assert_eq!(hat.w, 48);
+            }
+            assert_eq!(hat.w, hat.h);
+            assert!(hat.y >= SCREEN.y);
+            if let Some(last) = previous {
+                assert!((offset - last).abs() <= 1);
+            }
+            previous = Some(offset);
+        }
+        let hat = placement("christmas", PARENT, SCREEN).unwrap();
+        assert_eq!(
+            (hat.x, hat.y, hat.w),
+            (PARENT.right() - 80, PARENT.y - 80, 120)
+        );
+        let moved = Rect {
+            x: PARENT.x - 100,
+            y: PARENT.y + 20,
+            ..PARENT
+        };
+        assert_eq!(
+            placement("christmas", moved, SCREEN),
+            Some(Rect {
+                x: hat.x - 100,
+                y: hat.y + 20,
+                ..hat
+            })
+        );
+        assert_eq!(placement("christmas", SCREEN, SCREEN), None);
     }
 
     #[test]

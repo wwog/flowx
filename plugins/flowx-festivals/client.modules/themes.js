@@ -100,6 +100,16 @@ ${Object.entries(festivals).map(([id, item]) => variables(id, item)).join('')}
   box-shadow:0 1px 4px #0003; opacity:0; color:white;
 }
 .fx-fest-pin:hover .fx-fest-dismiss, .fx-fest-dismiss:focus-visible { opacity:1 }
+.fx-fest-pin:is(:hover,:focus-within) { z-index:10 }
+.fx-fest-dismiss::after {
+  content:attr(aria-label); position:absolute; top:calc(100% + 6px); left:-3px; padding:5px 8px;
+  background:#29262af5; color:white; border-radius:7px; box-shadow:0 2px 8px #0002;
+  font:500 12px/16px system-ui,sans-serif; letter-spacing:normal; white-space:nowrap;
+  pointer-events:none; opacity:0;
+}
+.fx-fest-pin:hover .fx-fest-dismiss::after, .fx-fest-dismiss:focus-visible::after {
+  opacity:1; transition:opacity 70ms ease-out 100ms;
+}
 :is(${themed}) .ag-main:has(.ag-empty) .ag-box:has(textarea:placeholder-shown) {
   position:relative; isolation:isolate;
 }

@@ -26,6 +26,17 @@
   })
   Object.defineProperty(window, '__FLOWX_DESKTOP__', { value: desktop })
 
+  function openExternal(event) {
+    if (event.defaultPrevented || event.button !== (event.type === 'auxclick' ? 1 : 0)) return
+    const link = event.composedPath().find(node => node instanceof HTMLAnchorElement)
+    if (!link || link.hasAttribute('download') || link.origin === location.origin) return
+    if (!['https:', 'http:', 'mailto:', 'tel:'].includes(link.protocol)) return
+    event.preventDefault()
+    send({ type: 'openExternal', url: link.href }).catch(console.error)
+  }
+  document.addEventListener('click', openExternal)
+  document.addEventListener('auxclick', openExternal)
+
   const observer = new MutationObserver(() => {
     const surface = document.getElementById('flowx-splash') ?? document.getElementById('flowx-root')
     if (!surface?.hasChildNodes()) return

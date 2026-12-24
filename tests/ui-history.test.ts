@@ -215,6 +215,56 @@ test('reconnecting an app keeps every recovered workflow marked until individual
   assert.equal(find('dialog.fx-modal'), null)
 })
 
+test('the recovery menu enables only the chosen schedule without navigating or replacing the canvas', async t => {
+  const workflowDir = makeTempDir('ui-enable-recovered-')
+  const ids = ['alpha', 'beta', 'stale', 'blocked']
+  for (const id of ids) {
+    writeSteps(workflowDir, id, ['trigger.schedule', { cron: '0 9 29 2 *' }], ['delay', { durationMs: 1 }])
+  }
+  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-schedule'] })
+  const { ctx } = host.host
+  const { definitions } = ctx
+  const plugin = { kind: 'plugin', name: 'flowx-node-delay' } as const
+  for (const id of ids) definitions.pauseTriggers(id, plugin)
+  ctx.workflows.takeReadyWorkflows(plugin)
+  const { root, row, rightClick, workbench } = mountWorkbench(t, host)
+  const action = () => workbench.navigation.querySelector<HTMLButtonElement>('[data-action=enable-workflow]')
+  const toggle = () => root.querySelector<HTMLButtonElement>('[data-action=toggle-triggers]')!
+  await waitFor(() => row('alpha')?.hasAttribute('aria-current') && row('beta')?.querySelector('.is-pending-enable'), 'ready')
+  const title = root.querySelector('[data-workflow-title]')
+  const card = root.querySelector('.fx-node[data-node-id=step2]')
+  for (const id of ['beta', 'alpha']) {
+    rightClick(id)
+    assert.equal(action()!.textContent, '开启')
+    assert.equal(action()!.nextElementSibling?.textContent, '保持停用')
+    action()!.click()
+    await waitFor(() => row(id).textContent.includes('已启用') && row(id).querySelector('time'), 'next run after enabling')
+    assert.ok(definitions.triggersEnabled(id))
+    assert.equal(definitions.triggerPauses().has(id), false)
+    assert.ok(row('alpha').hasAttribute('aria-current'))
+    assert.equal(root.querySelector('[data-workflow-title]'), title)
+    assert.equal(root.querySelector('.fx-node[data-node-id=step2]'), card)
+    assert.equal(toggle().getAttribute('aria-checked'), String(id === 'alpha'))
+    assert.equal(toggle().disabled, false)
+    if (id === 'beta') assert.ok(row('alpha').querySelector('.is-pending-enable'))
+    rightClick(id)
+    assert.equal(action(), null)
+  }
+  assert.deepEqual(await ctx.workflows.list(), [])
+  rightClick('stale')
+  definitions.setTriggersEnabled('stale', false)
+  action()!.click()
+  await waitFor(() => row('stale').textContent.includes('已停用'), 'another window kept the workflow off')
+  assert.equal(definitions.triggersEnabled('stale'), false)
+  assert.match(root.querySelector('.fx-toast.error')!.textContent, /自动触发状态已变化/)
+  rightClick('blocked')
+  ctx.nodes.setPluginState(plugin.name, 'disabled', ['delay'])
+  action()!.click()
+  await waitFor(() => row('blocked').querySelector('.fx-workflow-warning'), 'dependency lost while menu was open')
+  assert.equal(definitions.triggersEnabled('blocked'), false)
+  assert.match(root.querySelector('.fx-toast.error')!.textContent, /无法开启定时触发.*已停用/)
+})
+
 test('keeping a recovered workflow disabled only clears the chosen reminder and never enables it', async t => {
   const workflowDir = makeTempDir('ui-keep-disabled-')
   for (const id of ['alpha', 'beta', 'invalid', 'off', 'on', 'remote', 'stale']) {
@@ -237,6 +287,7 @@ test('keeping a recovered workflow disabled only clears the chosen reminder and 
   for (const id of ['on', 'off', 'invalid']) {
     rightClick(id)
     assert.equal(action(), null)
+    assert.equal(workbench.navigation.querySelector('[data-action=enable-workflow]'), null)
   }
   for (const id of ['beta', 'alpha']) {
     rightClick(id)

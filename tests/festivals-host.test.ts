@@ -109,7 +109,10 @@ test('The festival plugin serves its local artwork as WebP', async t => {
     assert.equal(response.status, 200)
     const html = await response.text()
     assert.ok(html.includes(detail))
-    assert.match(html, /关闭本次/)
+    assert.match(html, /aria-label="仅收起本次[^"]+窗饰"/)
+    assert.doesNotMatch(html, /<button[^>]*\stitle=|关闭本次.*氛围/)
+    assert.match(html, /html\[data-hover=true\] button/)
+    assert.match(html, /button::after/)
     for (const match of html.matchAll(/\/api\/festivals\/([\w-]+\.webp)/g)) references.push(match[1])
   }
   assert.equal((await host.url('/api/festivals/decoration/qixi')).status, 404)

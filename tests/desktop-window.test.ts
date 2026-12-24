@@ -8,6 +8,51 @@ const source = readFileSync(new URL('../src-tauri/src/desktop.js', import.meta.u
   .replace('__FLOWX_LABEL__', 'main')
   .replace('__FLOWX_PLUGINS__', '[]')
 
+test('desktop opens external anchors once and preserves local navigation and downloads', t => {
+  const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/', runScripts: 'outside-only' })
+  t.after(() => window.close())
+  const actions: unknown[] = []
+  Object.assign(window, { __TAURI_INTERNALS__: {
+    async invoke(name: string, { action }: { action: unknown }) {
+      assert.equal(name, 'window_action')
+      actions.push(action)
+    },
+  } })
+  window.eval(source)
+  const { document } = window
+  const link = document.createElement('a')
+  const child = link.appendChild(document.createElement('span'))
+  document.body.append(link)
+  function click(href: string, button = 0) {
+    link.href = href
+    const event = new window.MouseEvent(button ? 'auxclick' : 'click', { button, bubbles: true, cancelable: true })
+    let handled = false
+    window.addEventListener(event.type, e => {
+      handled = e.defaultPrevented
+      e.preventDefault()
+    }, { once: true })
+    child.dispatchEvent(event)
+    return handled
+  }
+  const urls = ['https://open-meteo.com/', 'http://example.org/?a=1&b=2#today', 'mailto:me@example.org', 'tel:+123456']
+  link.target = '_blank'
+  assert.ok(click(urls[0]))
+  link.removeAttribute('target')
+  assert.ok(click(urls[1], 1))
+  assert.ok(click(urls[2]))
+  assert.ok(click(urls[3]))
+  for (const url of ['#here', '/?page=settings', '/api/nodes', 'javascript:void(0)', 'file:///tmp/foo', 'custom:test']) {
+    assert.equal(click(url), false)
+  }
+  assert.equal(click(urls[0], 2), false)
+  link.download = 'report'
+  assert.equal(click(urls[0]), false)
+  link.removeAttribute('download')
+  link.addEventListener('click', event => event.preventDefault(), { once: true })
+  click(urls[0])
+  assert.deepEqual(JSON.parse(JSON.stringify(actions)), urls.map(url => ({ type: 'openExternal', url })))
+})
+
 test('rapid decoration changes are applied in order even if a previous window failed to open', async t => {
   const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/', runScripts: 'outside-only' })
   t.after(() => window.close())
