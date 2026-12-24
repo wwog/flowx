@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { createRoot } from 'react-dom/client'
 
 const css = `
 .fx-file-picker {
@@ -43,7 +44,7 @@ function icon(name) {
     strokeLinecap: 'round', strokeLinejoin: 'round', strokeWidth: 1.6, 'aria-hidden': true }, h('path', { d: icons[name] }))
 }
 
-function FilePicker({ mode, initial, onClose }) {
+function FilePicker({ mode, initial, onClose, caption, note, onDownload }) {
   const dialog = useRef(null)
   const address = useRef(null)
   const [query, request] = useState({ path: initial, hidden: false, offset: 0 })
@@ -53,7 +54,7 @@ function FilePicker({ mode, initial, onClose }) {
   const [error, fail] = useState('')
   const [loading, wait] = useState(true)
   const folder = mode === 'directory'
-  const title = folder ? '选择文件夹' : '选择文件'
+  const title = caption || (folder ? '选择文件夹' : '选择文件')
   const cancel = () => onClose(null)
   const result = list?.cwd === path && !loading && !error && (folder ? path : selected)
   function navigate(path, hidden = query.hidden) {
@@ -100,6 +101,7 @@ function FilePicker({ mode, initial, onClose }) {
     h('style', null, css),
     h('header', null, h('strong', null, title),
       h('button', { 'aria-label': '关闭选择器', onClick: cancel }, icon('close'))),
+    note && h('div', { style: { color: 'var(--fx-muted)', overflowWrap: 'anywhere', maxHeight: '16vh', overflow: 'auto' } }, note),
     h('form', { onSubmit: e => { e.preventDefault(); e.stopPropagation(); navigate(path) } },
       h('button', { type: 'button', title: '主目录', 'aria-label': '主目录', onClick: () => navigate() }, icon('home')),
       h('button', { type: 'button', title: '上一级', 'aria-label': '上一级', disabled: !list?.parent,
@@ -121,11 +123,26 @@ function FilePicker({ mode, initial, onClose }) {
     h('footer', null,
       h('label', null, h('input', { type: 'checkbox', checked: query.hidden,
         onChange: e => navigate(list?.cwd ?? query.path, e.target.checked) }), '显示隐藏项'),
+      onDownload && h('button', { onClick: onDownload }, '浏览器下载'),
       h('button', { onClick: cancel }, '取消'),
       h('button', { className: 'fx-picker-confirm', disabled: !result, onClick: () => onClose(result) },
-        folder ? '选择当前文件夹' : '选择文件'))), document.body)
+        onDownload ? '保存到当前文件夹' : folder ? '选择当前文件夹' : '选择文件'))), document.body)
 }
 
 export function apply(ctx) {
   ctx.provide('filePicker', FilePicker)
+  let close
+  ctx.effect(() => () => close?.(null))
+  ctx.provide('pickExportDirectory', note => new Promise(resolve => {
+    close?.(null)
+    const root = createRoot(document.createElement('div'))
+    const finish = result => {
+      close = null
+      root.unmount()
+      resolve(result)
+    }
+    close = finish
+    root.render(h(FilePicker, { mode: 'directory', caption: '导出工作流', note,
+      onDownload: () => finish({ download: true }), onClose: directory => finish(directory && { directory }) }))
+  }))
 }

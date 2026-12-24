@@ -72,12 +72,12 @@ async function refreshManualRun(app, pending, options, runListChanged) {
 // Keep existing objects intact: they own the editor draft and pending saves.
 async function discoverWorkflows(app, overview) {
   const { state } = app
-  if (state.loading || state.busy || state.error) return
+  if (app.importing || state.loading || state.busy || state.error) return
   const known = new Set(state.workflows.map(item => item.id))
   if (overview && !overview.some(item => !known.has(item.id))) return
   // A failed list request should not suppress run updates. Retry on the next poll.
   const result = await apiRequest('/workflows').catch(() => null)
-  if (!result || !app.rootEl || state.loading || state.busy) return
+  if (!result || !app.rootEl || app.importing || state.loading || state.busy) return
   // A local create or delete may have completed during the request.
   for (const item of state.workflows) known.add(item.id)
   const added = result.workflows.filter(item => item.graph && !known.has(item.id)).map(viewWorkflow)

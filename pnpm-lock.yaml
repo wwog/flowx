@@ -595,12 +595,18 @@ importers:
       '@flowx/sqlite':
         specifier: workspace:*
         version: link:../sqlite
+      croner:
+        specifier: ^11.1.0
+        version: 11.1.0
 
   packages/schedule-trigger:
     dependencies:
       '@flowx/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@flowx/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       '@flowx/sdk':
         specifier: workspace:*
         version: link:../sdk

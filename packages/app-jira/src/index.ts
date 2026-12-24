@@ -1,6 +1,6 @@
 import { registerProjects } from '@flowx/projects'
 import { projects } from './projects.ts'
-import { jiraService, options, workspaces } from './service.ts'
+import { jiraService, options, selectSite, workspaces } from './service.ts'
 import type { Context } from '@flowx/kernel'
 import { fetchProfile, invalidBinding, type Connector, type OAuthMethod } from '@flowx/apps'
 
@@ -46,6 +46,14 @@ const jira = {
   name: 'Jira',
   description: '浏览项目和事项，在工作流中更新 Jira',
   workspaces,
+  checkConfig(grant, config, dynamic) {
+    if (dynamic.has('site')) return
+    try {
+      selectSite(grant, typeof config.site === 'string' ? config.site : '')
+    } catch {
+      return '请先选择已授权的 Jira 站点'
+    }
+  },
   category: '项目管理',
   view: 'projects',
   icon: { color: '#1769ec', path: 'M2 11h8a3 3 0 0 1 3 3v8a4 4 0 0 1-4-4v-3H6a4 4 0 0 1-4-4M6 6h9a3 3 0 0 1 3 3v9a4 4 0 0 1-4-4v-4h-4a4 4 0 0 1-4-4M11 1h9a3 3 0 0 1 3 3v9a4 4 0 0 1-4-4V5h-4a4 4 0 0 1-4-4' },

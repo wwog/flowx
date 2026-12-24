@@ -1,7 +1,7 @@
 import { apiRequest } from '@flowx/client-modules/ui'
 import { confirmModal, copyModal } from '@flowx/client-modules/modal'
 import { discardDraft, flushAutosave, restoreDraft } from './autosave.js'
-import { renderWorkflowTree } from '../views/workflow-tree.js'
+import { renderWorkflowTree, updateWorkflowStatuses } from '../views/workflow-tree.js'
 import { closeHistory } from './history.js'
 import { refreshRuns, trackManualRun } from './runs.js'
 import { updateRunControls } from '../views/topbar.js'
@@ -11,7 +11,8 @@ import { applyWorkflow, viewWorkflow } from '../model/workflow.js'
 import { showToast } from '../ui/toast.js'
 import { renderEditor } from '../views/editor.js'
 import { renderPaletteListOnly } from '../views/palette.js'
-import { nodeWarnings, refreshCatalogCards } from '../views/node-card.js'
+import { refreshCatalogCards } from '../views/node-card.js'
+import { nodeWarnings } from '../model/diagnostics.js'
 import { truncate } from '../shared/format.js'
 
 // A catalog change must not replace the graph, selection or an in-progress form.
@@ -20,21 +21,41 @@ export async function refreshNodes(app) {
   const catalog = await apiRequest('/nodes')
   if (!app.rootEl || app.nodeRequest !== request) return
   app.state.nodeMeta = catalog.nodes || []
+  app.state.unavailableNodes = new Map((catalog.unavailableNodes || []).map(node => [node.name, node]))
   app.state.disabledNodes = new Map((catalog.disabledNodes || []).map(node => [node.name, node.plugin]))
   app.state.retrySchema = catalog.retrySchema || null
   app.state.triggerMeta = catalog.triggers || []
   renderPaletteListOnly(app)
   refreshCatalogCards(app)
-  if (app.state.workflow) await refreshCheck(app, app.state.workflow)
+  if (app.state.workflows.length) await refreshCheck(app)
 }
 
-async function refreshCheck(app, workflow) {
-  const request = workflow.checkRequest = Symbol()
-  const { workflow: saved } = await apiRequest('/workflows/' + encodeURIComponent(workflow.id))
-  if (!app.rootEl || workflow.checkRequest !== request || workflow.revision !== saved.revision) return
-  if (JSON.stringify(saved.check) === JSON.stringify(workflow.check)) return
-  workflow.check = saved.check
-  if (app.state.workflow === workflow) refreshCatalogCards(app, { checksOnly: true })
+// A binding change can affect several rows. Merge diagnostics, never replace open drafts.
+async function refreshCheck(app, selected) {
+  const { state } = app
+  const request = Symbol()
+  const targets = new Map((selected ? [selected] : state.workflows).map(item => {
+    item.checkRequest = request
+    return [item.id, { item, enabled: item.triggersEnabled }]
+  }))
+  const results = selected
+    ? [(await apiRequest('/workflows/' + encodeURIComponent(selected.id))).workflow]
+    : (await apiRequest('/workflows?checks=1')).workflows
+  if (!app.rootEl) return
+  for (const saved of results) {
+    const target = targets.get(saved.id)
+    if (!target) continue
+    const { item, enabled } = target
+    if (item.checkRequest !== request || item.revision !== saved.revision) continue
+    const current = state.workflow === item
+    const changed = JSON.stringify(item.check) !== JSON.stringify(saved.check)
+    item.check = saved.check
+    if (item.triggersEnabled === enabled && !(current && state.busy === 'triggers')) {
+      item.triggersEnabled = saved.triggersEnabled
+    }
+    if (current && (changed || enabled !== item.triggersEnabled)) refreshCatalogCards(app, { checksOnly: true })
+  }
+  updateWorkflowStatuses(app)
 }
 
 export async function loadAll(app) {
@@ -102,6 +123,7 @@ export async function toggleTriggers(app) {
     void refreshRuns(app, { silent: true })
   } catch (error) {
     showToast(app, `切换自动触发失败：${error.message}`, 'error')
+    void refreshCheck(app, workflow).catch(() => { app.retryNodes = true })
   } finally {
     state.busy = null
     renderEditor(app)
@@ -269,11 +291,28 @@ export function cloneWorkflow(app, id) {
 
 export function exportWorkflow(app, id) {
   return withSavedWorkflow(app, id, 'export', '导出', async (path) => {
+    const revision = app.state.workflows.find(item => item.id === id).revision
     const spec = await apiRequest(`${path}/export`)
     if (!app.rootEl) return
+    const filename = (spec.title || id).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 64) + '.flowx.json'
+    const pick = app.get('pickExportDirectory')
+    if (pick) {
+      const note = filename + (spec.plugins?.length
+        ? ' · 包含插件源码与资源：' + spec.plugins.map(p => p.name + ' v' + p.version).join('、') + '。分享前请检查敏感信息。' : '')
+      const choice = await pick(note)
+      if (!choice || !app.rootEl) return
+      if (choice.directory) {
+        const { path: saved } = await apiRequest(path + '/export', {
+          method: 'POST', body: { directory: choice.directory },
+          headers: { 'x-flowx-export': '1', 'if-match': JSON.stringify(revision) },
+        })
+        showToast(app, '已导出到 ' + saved, 'success')
+        return
+      }
+    }
     const file = new Blob([JSON.stringify(spec, null, 2) + '\n'], { type: 'application/json' })
     const link = document.createElement('a')
-    link.download = (spec.title || id).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 64) + '.flowx.json'
+    link.download = filename
     link.href = URL.createObjectURL(file)
     try {
       link.click()
@@ -283,38 +322,26 @@ export function exportWorkflow(app, id) {
   })
 }
 
-export async function importWorkflow(app, file) {
+export async function acceptImports(app, saved) {
+  await app.ready
+  if (!app.rootEl || !saved.length) return
+  void flushAutosave(app)
   const { state } = app
-  if (!file || !app.rootEl || state.busy || state.loading) return
-  state.busy = 'import'
-  renderWorkflowTree(app)
-  try {
-    const spec = JSON.parse(await file.text())
-    const { workflow } = await apiRequest('/workflows/import', { method: 'POST', body: spec })
-    if (!app.rootEl) return
-    void flushAutosave(app)
-    openNewWorkflow(app, workflow)
-    const problems = state.draft.nodes.flatMap(node => {
-      const [warning] = nodeWarnings(state, node)
-      return warning ? [`「${nodeDisplayTitle(state, node)}」${warning.message}`] : []
-    })
-    const incompleteReason = workflow.check?.incompleteReason
-    const trigger = workflow.triggersEnabled ? '' : '，自动触发已关闭'
-    const result = problems.length ? `${problems.length} 个节点需处理。${truncate(problems[0], 160)}`
-      : incompleteReason ? `画布未完成，请检查步骤和连线（${truncate(incompleteReason, 120)}）` : '本机配置检查通过'
-    showToast(app, `已导入工作流${trigger}。${result}`, problems.length || incompleteReason ? 'error' : 'success')
-  } catch (error) {
-    let reason = error.message
-    if (error instanceof SyntaxError) reason = '文件不是有效的 JSON'
-    if (error.code === 'INVALID_GRAPH') reason = `请检查工作流文件格式和连线（${reason}）`
-    if (error.status === 413) reason = '工作流文件过大'
-    showToast(app, `导入失败：${reason}`, 'error')
-  } finally {
-    if (state.busy === 'import') {
-      state.busy = null
-      renderWorkflowTree(app)
-    }
-  }
+  const [workflow, ...others] = saved
+  const ids = new Set(saved.map(item => item.id))
+  state.workflows = state.workflows.filter(item => !ids.has(item.id))
+  state.workflows.unshift(...others.map(viewWorkflow))
+  openNewWorkflow(app, workflow)
+  const problems = state.draft.nodes.flatMap(node => {
+    const [warning] = nodeWarnings(state, node)
+    return warning ? [`「${nodeDisplayTitle(state, node)}」${warning.message}`] : []
+  })
+  const incompleteReason = workflow.check?.incompleteReason
+  const trigger = workflow.triggersEnabled ? '' : '，自动触发已关闭'
+  const result = problems.length ? `${problems.length} 个节点需处理。${truncate(problems[0], 160)}`
+    : incompleteReason ? `画布未完成，请检查步骤和连线（${truncate(incompleteReason, 120)}）` : '本机配置检查通过'
+  const message = saved.length > 1 ? '已导入 ' + saved.length + ' 个工作流，已打开「' + workflow.title + '」' : '已导入工作流'
+  showToast(app, `${message}${trigger}。${result}`, problems.length || incompleteReason ? 'error' : 'success')
 }
 
 export async function saveDraftCopy(app) {

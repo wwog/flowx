@@ -623,6 +623,20 @@ test('node edits ask once, keep layout changes live and leave automatic starts o
   insert()
   await waitFor(saved, 'insert while off')
   assert.equal(document.querySelector('.fx-modal'), null)
+  const toggle = () => find('[role="switch"]') as HTMLButtonElement
+  assert.equal(toggle().disabled, true)
+  assert.match(toggle().title, /请填写「command」/)
+  assert.match(row('auto').querySelector('.fx-workflow-warning')!.textContent, /编译错误/)
+  assert.match(find('[data-node-warnings]').textContent, /command/)
+  assert.ok(find('[data-node-id="bash"]').classList.contains('invalid'))
+  assert.equal((find('[data-action="run"]') as HTMLButtonElement).disabled, false)
+  const command = find('[data-config-key="command"]') as HTMLInputElement
+  command.value = 'echo ok'
+  command.dispatchEvent(new domWindow.Event('input', { bubbles: true }))
+  assert.equal(toggle().disabled, true, 'wait for validation of the saved revision')
+  await waitFor(() => saved() && !toggle().disabled, 'command fixed and checked')
+  assert.equal(row('auto').querySelector('.fx-workflow-warning'), null)
+  assert.equal(find('[data-node-warnings]').textContent, '')
   assert.equal(definitions.triggersEnabled('auto'), false)
   find('[role="switch"]').click()
   await waitFor(() => find('[role="switch"]')?.getAttribute('aria-checked') === 'true', 'explicit re-enable')
@@ -1382,12 +1396,18 @@ test('workbench exports pending edits and opens a new workflow only after succes
   })
   const upload = () => workbench.navigation.querySelector<HTMLButtonElement>('[data-action="import-workflow"]')!.click()
   upload()
-  await waitFor(() => root.querySelector('.fx-toast')?.textContent.includes('导入失败'), 'invalid JSON rejected')
+  await waitFor(() => document.querySelector('.fx-transfer [role=alert]')?.textContent.includes('JSON'), 'invalid JSON rejected')
+  document.querySelector<HTMLButtonElement>('[data-transfer="close"]')!.click()
+  await sleep(0)
   assert.ok(row('alpha').hasAttribute('aria-current'))
   assert.equal(root.querySelector('[data-config-key="command"]'), command)
   assert.equal(host.host.ctx.definitions.list().length, 2)
   selected = content
   upload()
+  const approve = await waitFor(() => document.querySelector<HTMLButtonElement>('[data-transfer="one"]'), 'review')
+  assert.match(document.querySelector('.fx-transfer')!.textContent, /before-export/)
+  assert.equal(host.host.ctx.definitions.list().length, 2)
+  approve.click()
   await waitFor(() => root.querySelector('.fx-toast')?.textContent.includes('已导入'), 'import complete')
   assert.match(root.querySelector('.fx-toast.success')!.textContent!, /本机配置检查通过/)
   const imported = root.querySelector<HTMLInputElement>('[data-workflow-title]')!
@@ -1409,6 +1429,9 @@ test('import marks a foreign Agent project, explains a failed run and clears the
   })
   const upload = await waitFor(() => workbench.navigation.querySelector<HTMLButtonElement>('[data-action="import-workflow"]:not(:disabled)'), 'ready')
   upload.click()
+  const approve = await waitFor(() => document.querySelector<HTMLButtonElement>('[data-transfer="one"]'), 'review project')
+  assert.match(document.querySelector('.fx-transfer [role=alert]')!.textContent, /找不到项目/)
+  approve.click()
   const warning = await waitFor(() => root.querySelector('.fx-node.invalid[data-node-id="greet"] .fx-local-issue'), 'project warning')
   assert.match(warning.textContent!, /找不到项目.*重新选择/)
   assert.match(root.querySelector('.fx-toast.error')!.textContent!, /已导入.*1 个节点.*找不到项目/)
@@ -2012,6 +2035,76 @@ test('the node menu opts into reuse for one single step and links back to its so
   assert.equal(single.callCount, 1)
 })
 
+test('unavailable Weixin keeps its schema and refreshes both warnings and the scheduled switch on binding', async t => {
+  const workflowDir = makeTempDir('ui-check-binding-')
+  writeSteps(workflowDir, 'notify', ['trigger.schedule', { cron: '0 9 * * *' }], ['weixin.send', { text: '日报' }])
+  writeSteps(workflowDir, 'receive', ['trigger.schedule', { cron: '0 9 * * *' }], ['weixin.receive'])
+  writeSteps(workflowDir, 'other', ['delay', { durationMs: 5 }])
+  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-node-weixin'] })
+  const { ctx } = host.host
+  const sources = mockEventSource(t)
+  ctx.on('flowx/nodes-changed', () => sources[0].emit('nodes-changed', {}))
+  const { root, domWindow, row } = mountWorkbench(t, host)
+  const warning = (id: string) => row(id).querySelector<HTMLElement>('.fx-workflow-warning')
+  const card = await waitFor(() => root.querySelector<HTMLElement>('.fx-node.invalid[data-node-id="step2"]'), 'binding issue')
+  const toggle = () => root.querySelector<HTMLButtonElement>('[role="switch"]')!
+  assert.match(card.textContent, /微信未绑定/)
+  assert.equal(card.querySelector('.fx-missing-plugin'), null)
+  assert.ok(toggle().disabled)
+  assert.match(warning('notify')!.title, /微信未绑定/)
+  assert.match(warning('receive')!.textContent, /编译错误/)
+  assert.equal(warning('other'), null)
+  for (const name of ['pointerdown', 'pointerup']) card.dispatchEvent(new domWindow.MouseEvent(name, { bubbles: true }))
+  const input = root.querySelector<HTMLTextAreaElement>('[data-config-key="text"]')!
+  const panel = root.querySelector('[data-node-warnings]')!
+  assert.equal(input.value, '日报')
+  assert.match(panel.textContent, /微信未绑定/)
+  const bind = () => ctx.plugin({ name: 'bound-weixin', apply(scope) {
+    scope.provide('weixin', { chatId: 'demo', receive: () => () => {} })
+  } })
+  const session = bind()
+  await waitFor(() => !toggle().disabled && !card.classList.contains('invalid'), 'ready after binding')
+  assert.equal(panel.textContent, '')
+  assert.equal(toggle().getAttribute('aria-checked'), 'false')
+  assert.equal(warning('receive'), null)
+  ctx.definitions.setTriggersEnabled('notify', true)
+  ctx.definitions.setTriggersEnabled('receive', true)
+  sources[0].emit('nodes-changed', {})
+  await waitFor(() => toggle().getAttribute('aria-checked') === 'true' && row('receive').textContent.includes('已启用'), 'enabled')
+  session.dispose()
+  await waitFor(() => toggle().disabled && panel.textContent.includes('微信未绑定'), 'binding removed')
+  assert.equal(toggle().getAttribute('aria-checked'), 'false')
+  assert.match(row('receive').textContent, /已停用.*编译错误/)
+  assert.match(warning('notify')!.title, /微信未绑定/)
+  bind()
+  await waitFor(() => !toggle().disabled && !warning('receive'), 'cleared on rebind')
+  assert.equal(warning('notify'), null)
+  assert.equal(toggle().getAttribute('aria-checked'), 'false')
+  assert.match(row('receive').textContent, /已停用/)
+  assert.ok(input.isConnected)
+  assert.equal(input.value, '日报')
+})
+
+test('a runtime failure explains the failed step in the toast and history without creating an editor warning', async t => {
+  const workflowDir = makeTempDir('ui-runtime-failure-')
+  writeSteps(workflowDir, 'broken', ['trigger.schedule', { cron: '0 9 * * *' }],
+    ['js', { code: 'throw new Error("运行时服务不可用")' }])
+  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-node-js'] })
+  host.host.ctx.definitions.setTriggersEnabled('broken', false)
+  const { root, row } = mountWorkbench(t, host)
+  const action = (name: string) => root.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!
+  await waitFor(() => action('run')?.disabled === false, 'editor ready')
+  action('run').click()
+  await waitFor(() => root.querySelector('.fx-toast.error')?.textContent.includes('运行时服务不可用'), 'runtime error')
+  assert.equal(row('broken').querySelector('.fx-workflow-warning'), null)
+  assert.equal(root.querySelector('.fx-node.invalid'), null)
+  assert.equal(action('toggle-triggers').disabled, false)
+  action('toggle-runpanel').click()
+  action('open-history').click()
+  await waitFor(() => root.querySelector('.fx-history-error-block')?.textContent.includes('运行时服务不可用'), 'history error')
+  assert.equal(root.querySelector('.fx-node-errors'), null)
+})
+
 test('disabled, restored and removed nodes update existing cards, automatic triggers and failure reasons', async t => {
   const dataDir = makeTempDir('ui-plugin-state-')
   const name = 'sample-provider'
@@ -2038,6 +2131,8 @@ test('disabled, restored and removed nodes update existing cards, automatic trig
   } })
   const options = { dataDir, workflowDir, enabledPlugins: [...BASE_ENABLED, name] }
   const cold = await hostFor(t, options)
+  const exported = await (await cold.url('/api/workflows/daily/export')).json()
+  assert.equal(exported.plugins[0].name, name)
   assert.equal(cold.host.ctx.definitions.triggersEnabled('daily'), false)
   assert.deepEqual((await (await cold.url('/api/nodes')).json()).disabledNodes, [{ name: 'sample.query', plugin: name }])
   await cold.url('/api/plugins/enabled', { method: 'POST', body: { name, enabled: true } })
@@ -2242,4 +2337,172 @@ test('interrupted external work can be verified once through the panel, without 
   assert.equal((await host.url(path + '/confirm', { method: 'POST',
     body: { callIndex: 1, attempt: 1, output: 'duplicate' } })).status, 409)
   assert.equal(calls, 1)
+})
+
+function pluginPackage(name: string, node: string, version = '1') {
+  const manifest = { name, version, entry: 'src/index.mjs', hotReload: true }
+  const code = [
+    "export const inject = ['nodes']",
+    'export function apply(ctx) {',
+    '  ctx.nodes.register({ name: ' + JSON.stringify(node) + ', input: ctx.nodes.z.unknown(),',
+    "    output: ctx.nodes.z.null(), effect: 'pure', execute() { return null } })",
+    '} // <b>plain source</b>',
+  ].join('\n')
+  return { name, version, files: [
+    { path: 'plugin.json', contentBase64: Buffer.from(JSON.stringify(manifest)).toString('base64') },
+    { path: 'src/index.mjs', contentBase64: Buffer.from(code).toString('base64') },
+  ] }
+}
+
+function dragDirectory(name: string, entries: unknown[]) {
+  return { name, isDirectory: true, createReader() {
+    const batches = [...entries]
+    return { readEntries(done: (files: unknown[]) => void) { done(batches.length ? [batches.shift()] : []) } }
+  } }
+}
+
+function dropFiles(domWindow: Window & typeof globalThis, entries: unknown[]) {
+  const event = new domWindow.Event('drop', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'dataTransfer', { value: {
+    items: entries.map(entry => ({ kind: 'file', webkitGetAsEntry: () => entry })),
+  } })
+  document.body.dispatchEvent(event)
+  assert.ok(event.defaultPrevented)
+}
+
+const transferButton = (key: string) => document.querySelector<HTMLButtonElement>('[data-transfer="' + key + '"]:enabled')
+
+test('mixed drop reviews files before changes, deduplicates bundles and installs folders before importing workflows', async t => {
+  const host = await hostFor(t, { enabledPlugins: null })
+  const { root, workbench, domWindow } = mountWorkbench(t, host)
+  await waitFor(() => workbench.navigation.querySelector('[data-action="import-workflow"]:enabled'), 'ready')
+  const { definitions, nodes } = host.host.ctx
+  const pkg = pluginPackage('mixed-one', 'mixed.one')
+  const folder = pluginPackage('mixed-two', 'mixed.two')
+  const [manifest, source] = folder.files.map(file => ({
+    name: basename(file.path), isFile: true,
+    file(done: (file: File) => void) { done(new File([Buffer.from(file.contentBase64, 'base64')], this.name)) },
+  }))
+  const workflow = { id: 'shared', graph: {
+    nodes: [{ id: 'one', type: 'mixed.one' }, { id: 'two', type: 'mixed.two' }],
+    edges: [{ id: 'join', from: 'one', to: 'two' }],
+  }, plugins: [pkg] }
+  const entries = [
+    new File([JSON.stringify(workflow)], 'team.flowx.json'),
+    new File([JSON.stringify(pkg)], 'renamed.json'),
+    dragDirectory('two', [manifest, dragDirectory('src', [source])]),
+    new File(['{'], 'broken.json'),
+    new File([JSON.stringify({ ...workflow, id: 'second' })], 'extra.flowx.json'),
+  ]
+  dropFiles(domWindow, entries)
+  await waitFor(() => transferButton('all'), 'combined review')
+  assert.equal(document.querySelectorAll('.fx-transfer [data-kind=plugin]').length, 2)
+  assert.equal(document.querySelectorAll('.fx-transfer [data-kind=workflow]').length, 2)
+  assert.equal(document.querySelectorAll('.fx-transfer [data-kind=error]').length, 1)
+  const select = document.querySelector<HTMLSelectElement>('.fx-transfer select')!
+  select.value = '1'
+  select.dispatchEvent(new domWindow.Event('change'))
+  assert.match(document.querySelector('.fx-transfer pre')!.textContent, /<b>plain source/)
+  assert.equal(document.querySelector('.fx-transfer pre b'), null)
+  transferButton('close')!.click()
+  await sleep(0)
+  assert.equal(definitions.list().length, 0)
+  assert.equal(nodes.get('mixed.one'), undefined)
+  assert.equal(nodes.get('mixed.two'), undefined)
+
+  dropFiles(domWindow, entries)
+  await waitFor(() => transferButton('all'), 'review after cancelling')
+  document.querySelector<HTMLButtonElement>('.fx-transfer [data-kind=workflow]')!.click()
+  assert.match(document.querySelector('.fx-transfer [role=alert]')!.textContent, /mixed.one/)
+  transferButton('one')!.click()
+  await waitFor(() => definitions.list().length === 1 && transferButton('all'), 'only import workflow')
+  assert.equal(nodes.get('mixed.one'), undefined)
+  transferButton('all')!.click()
+  await waitFor(() => definitions.list().length === 2 && transferButton('close'), 'remaining items')
+  assert.ok(nodes.get('mixed.one'))
+  assert.ok(nodes.get('mixed.two'))
+  assert.equal(document.querySelectorAll('.fx-transfer [data-kind=workflow] .fx-transfer-ok').length, 2)
+  assert.equal(transferButton('all'), null)
+  transferButton('close')!.click()
+  await waitFor(() => root.querySelector('[data-node-id=two]'), 'opened first import')
+  assert.equal(root.querySelector('.fx-node.invalid'), null)
+  assert.equal(workbench.navigation.querySelectorAll('[data-workflow-id]').length, 2)
+  assert.deepEqual(await host.host.ctx.workflows.list(), [])
+})
+
+test('same-name plugin files require a choice and cannot supply a host path', async t => {
+  const host = await hostFor(t, { enabledPlugins: null })
+  const { workbench, domWindow } = mountWorkbench(t, host)
+  await waitFor(() => workbench.navigation.querySelector('[data-action="import-workflow"]:enabled'), 'ready')
+  const files = ['1', '2'].map(version => new File([JSON.stringify({
+    ...pluginPackage('review-option', 'review.option' + version, version), path: '/ignored',
+  })], 'review' + version + '.flowx-plugin.json'))
+  const event = new domWindow.Event('drop', { cancelable: true })
+  Object.defineProperty(event, 'dataTransfer', { value: { files } })
+  domWindow.dispatchEvent(event)
+  await waitFor(() => transferButton('one'), 'version choice')
+  assert.equal(transferButton('all'), null)
+  assert.match(document.querySelector('.fx-transfer footer')!.textContent, /同名插件/)
+  document.querySelectorAll<HTMLButtonElement>('.fx-transfer [data-kind=plugin]')[1].click()
+  transferButton('one')!.click()
+  await waitFor(() => host.host.ctx.nodes.get('review.option2') && transferButton('close'), 'chosen version installed')
+  assert.equal(host.host.ctx.nodes.get('review.option1'), undefined)
+  assert.equal(transferButton('all'), null)
+  assert.match(document.querySelector('.fx-transfer')!.textContent, /已跳过/)
+  transferButton('close')!.click()
+  await sleep(40)
+})
+
+test('export uses the selected host directory and a drop on another page only navigates after approval', async t => {
+  const workflowDir = makeTempDir('transfer-picker-')
+  const directory = makeTempDir('transfer-output-')
+  writeSteps(workflowDir, 'existing', ['delay', { durationMs: 0 }])
+  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'ui-workbench'] })
+  const restoreDom = installDom(undefined, true)
+  const browser = globalThis.window as unknown as Window & typeof globalThis
+  Object.assign(browser.HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
+  const originalFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', (path: string, init?: RequestInit) => {
+    if (path === '/api/file-picker/list') {
+      assert.equal(JSON.parse(String(init?.body)).mode, 'directory')
+      return Promise.resolve(Response.json({ cwd: directory, parent: null, entries: [], total: 0 }))
+    }
+    return originalFetch(host.base + path, init)
+  })
+  const plugins = ['ui-shell', 'ui-workbench', 'flowx-file-picker'].map(name => ({
+    name, url: new URL('../plugins/' + name + '/client.js', import.meta.url).href,
+  }))
+  const kernel = await boot({ plugins })
+  t.after(() => {
+    kernel.disposePlugins()
+    restoreDom()
+  })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)
+  await waitFor(() => find('[data-workflow-id=existing] .fx-workflow-name'), 'ready')
+  function startExport() {
+    find('[data-workflow-id=existing] .fx-workflow-name')!.dispatchEvent(new browser.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))
+    find('[data-action=export-workflow]')!.click()
+  }
+  startExport()
+  await waitFor(() => find('.fx-file-picker .fx-picker-confirm:enabled'), 'choose export directory')
+  find('.fx-file-picker [aria-label=关闭选择器]')!.click()
+  await waitFor(() => find('[data-action=import-workflow]:enabled'), 'export cancelled')
+  assert.equal(find('.fx-toast'), null)
+  startExport()
+  const save = await waitFor(() => find('.fx-file-picker .fx-picker-confirm:enabled'), 'choose export directory again')
+  save.click()
+  await waitFor(() => find('.fx-toast')?.textContent.includes(directory), 'confirmed directory saved')
+  find('[data-nav=plugins]')!.click()
+  const spec = { id: 'incoming', graph: { nodes: [], edges: [] } }
+  dropFiles(browser, [new File([JSON.stringify(spec)], 'incoming.json')])
+  const confirm = await waitFor(() => transferButton('one'), 'review on plugins page')
+  assert.ok(find('[data-nav=plugins].active'))
+  assert.equal(host.host.ctx.definitions.list().length, 1)
+  confirm.click()
+  await waitFor(() => find('[data-nav=main].active') && find('.fx-toast')?.textContent.includes('已导入'), 'imported canvas')
+  assert.equal(host.host.ctx.definitions.list().length, 2)
+  assert.equal(document.querySelectorAll('[data-workflow-id]').length, 2)
 })

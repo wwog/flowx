@@ -11,7 +11,7 @@ function fact(label, value) {
   return value && [h('dt', { text: label }), h('dd', { text: value })]
 }
 
-function summary({ plugin, currentVersion, registrations, origin }) {
+export function summary({ plugin, currentVersion, registrations, origin }) {
   const version = [currentVersion, plugin.version].filter(Boolean)
     .map(value => value.startsWith('v') ? value : 'v' + value).join(' → ')
   const activation = plugin.allowed === false ? '未列入启用名单' : !plugin.enabled ? '保持停用'

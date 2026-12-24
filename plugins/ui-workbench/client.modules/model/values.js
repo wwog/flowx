@@ -50,10 +50,9 @@ export function parseSmartValue(raw) {
   }
 }
 
-export function messageField(node, key) {
-  if (node.type !== 'tmm.send' && node.type !== 'weixin.send') return
-  const type = node.config?.messageType || 'text'
-  if (key === 'text') return type === 'image' ? 'hidden' : type === 'text' ? 'required' : 'optional'
-  if (key === 'path') return type === 'image' ? 'required' : 'hidden'
-  if (key === 'members') return type === 'at' ? 'required' : 'hidden'
+export function fieldMode(meta, config, key) {
+  const rule = meta?.fieldRules?.[key]
+  if (!rule) return
+  const value = config?.[rule.selector] ?? meta.inputSchema?.properties?.[rule.selector]?.default
+  return rule.cases[value] || 'hidden'
 }

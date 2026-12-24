@@ -1,6 +1,7 @@
 import { Cron } from 'croner'
+import { checkWorkflow } from '@flowx/runtime'
 import type { Context } from '@flowx/kernel'
-import type { WorkflowTriggerSpec } from '@flowx/sdk'
+import type { WorkflowDefinition, WorkflowTriggerSpec } from '@flowx/sdk'
 
 export const inject = ['definitions', 'workflows']
 
@@ -64,7 +65,8 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
     restored = true
   }).catch(error => console.error('[flowx] schedule: cannot restore active runs, scheduling paused', error))
 
-  function schedule(id: string, trigger: WorkflowTriggerSpec, timers: Map<string, Cron>) {
+  function schedule(definition: WorkflowDefinition, trigger: WorkflowTriggerSpec, timers: Map<string, Cron>) {
+    const { id } = definition
     const { id: triggerId, config: { cron, timezone, input } } = trigger
     if (typeof cron !== 'string' || !cron.trim()) {
       console.error(`[flowx] schedule: trigger "${triggerId}" of workflow "${id}" needs config.cron`)
@@ -76,6 +78,8 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
         timezone: typeof timezone === 'string' && timezone ? timezone : config.defaultTimezone,
       }, () => {
         if (!restored || disposed || inFlight.has(key) || !ctx.definitions.triggersEnabled(id)) return
+        // A local reference (e.g. a subworkflow) can disappear between two ticks.
+        if (checkWorkflow(ctx.nodes, definition, { stepsOnly: true }).issues.length) return
         // start publishes run/created synchronously before dispatching a node.
         void ctx.workflows.start(id, input ?? null, {
           trigger: { type: 'schedule', definitionId: id, triggerId },
@@ -100,10 +104,13 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       const record = ctx.definitions.get(id)
       if (!record) return
       const definition = ctx.definitions.load(record)
-      if (definition.incompleteReason) return
+      if (definition.incompleteReason || !definition.triggers.some(t => t.type === 'schedule')) return
+      // An already enabled file can have multiple independent timers. Cron isolates a
+      // malformed trigger below. A broken step, however, affects every timer.
+      if (checkWorkflow(ctx.nodes, definition, { stepsOnly: true }).issues.length) return
       const timers = new Map<string, Cron>()
       for (const trigger of definition.triggers) {
-        if (trigger.type === 'schedule') schedule(id, trigger, timers)
+        if (trigger.type === 'schedule') schedule(definition, trigger, timers)
       }
       if (timers.size) jobs.set(id, timers)
     } catch (error) {
@@ -136,6 +143,9 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   sync()
   ctx.on('flowx/host-ready', sync)
   ctx.on('flowx/definitions-changed', sync)
+  ctx.on('flowx/triggers-enabled', sync)
+  ctx.on('flowx/nodes-changed', () => sync())
+  ctx.on('flowx/bindings-changed', () => sync())
   ctx.effect(() => () => {
     disposed = true
     for (const key of jobs.keys()) stop(key)

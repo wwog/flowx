@@ -14,7 +14,7 @@ export function createNode(state, type) {
   const trigger = triggerMetaFor(state, type)
   const nodeMeta = nodeMetaFor(state, type)
   const info = trigger || nodeMeta
-  if (!info) return null
+  if (!info || info.unavailable) return null
   const schema = trigger ? trigger.configSchema : nodeMeta.inputSchema
   const config = defaultConfigFromSchema(schema)
   if (type === 'flow.loop' && config.count === undefined) {

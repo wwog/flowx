@@ -12,14 +12,19 @@ function nextRunText(iso) {
 function updateStatus(row, item, info) {
   const automatic = hasAutomaticTrigger(item)
   const enabled = item.triggersEnabled !== false
-  const mode = !automatic ? '手动' : enabled ? '已启用' : '已停用'
+  const issue = item.check?.issues?.[0]
+  const warning = issue ? `「${issue.nodeId}」${issue.message}` : item.check?.incompleteReason ? '请添加执行步骤' : ''
+  const paused = warning && item.triggers?.some(trigger => trigger.type === 'schedule')
+  const mode = !automatic ? '手动' : !enabled ? '已停用' : paused ? '已暂停' : '已启用'
   const active = { running: '运行中', waiting: '等待中', retry_wait: '等待重试' }[info?.status] || ''
-  const next = automatic && enabled && info?.nextRunAt ? nextRunText(info.nextRunAt) : ''
-  const signature = [mode, active, next].join('|')
+  const next = automatic && enabled && !warning && info?.nextRunAt ? nextRunText(info.nextRunAt) : ''
+  const signature = [mode, active, next, warning].join('|')
   if (row.dataset.status === signature) return
   row.dataset.status = signature
   row.querySelector('.fx-workflow-status').replaceChildren(
-    h('span', { class: automatic && enabled ? 'is-enabled' : '', text: mode }),
+    h('span', { class: automatic && enabled && !paused ? 'is-enabled' : '', text: mode }),
+    ...(warning ? [h('span', { class: 'fx-workflow-warning', title: warning, 'aria-label': `编译错误，${warning}` },
+      icon('warning', 14), '编译错误')] : []),
     ...(active ? [h('span', { class: `is-${info.status}`, text: active })] : []),
     ...(next ? [h('time', { datetime: info.nextRunAt, text: next, title: next })] : []),
   )
@@ -117,8 +122,8 @@ export function renderWorkflowTree(app) {
       }, icon('plus'), state.busy === 'create' ? '正在添加…' : '添加工作流'),
       h('button', {
         class: 'fx-workflow-new', 'data-action': 'import-workflow', disabled,
-        'aria-label': '导入工作流', title: '从 .flowx.json 文件导入工作流',
-      }, icon('upload'), state.busy === 'import' ? '导入中…' : '导入')),
+        'aria-label': '导入工作流或插件', title: '选择工作流或插件文件，可多选。也可将文件和插件目录一起拖入窗口',
+      }, icon('upload'), '导入')),
     ...rows)
   tree.scrollTop = scroll
 }

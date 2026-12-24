@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import type { WorkflowGraphNode } from '@flowx/sdk'
+import { connectionStore } from '../packages/apps/src/store.ts'
+import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+
+const timer = { id: 'timer', type: 'trigger.schedule', config: { cron: '0 8 * * *', timezone: 'Asia/Shanghai' } }
+const delay = { id: 'wait', type: 'delay', config: { durationMs: 1 } }
+
+function chain(nodes: WorkflowGraphNode[]) {
+  return { nodes, edges: nodes.slice(1).map((node, i) => ({ id: 'e' + i, from: nodes[i].id, to: node.id })) }
+}
+
+test('only scheduled workflows require a clean check to enable, including new canvases and imports', async t => {
+  const host = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-schedule', 'flowx-node-js'] })
+  const { definitions, workflows } = host.host.ctx
+  const path = '/api/workflows/daily'
+  const save = async (nodes: WorkflowGraphNode[]) => {
+    const result = await host.url(path + '/graph', { method: 'PUT', body: chain(nodes) })
+    assert.equal(result.status, 200)
+    return (await result.json()).workflow
+  }
+  const toggle = (enabled: boolean) => host.url(path + '/triggers', { method: 'PUT', body: { enabled } })
+  const bad = { ...delay, config: { durationMs: -1 } }
+  for (const [nodes, message] of [
+    [[timer, bad], /durationMs/],
+    [[timer], /添加执行步骤/],
+    [[{ ...timer, config: { cron: 'not a cron' } }, delay], /cron/],
+    [[{ ...timer, config: { ...timer.config, timezone: 'Not\/AZone' } }, delay], /时区/],
+    [[timer, { id: 'script', type: 'js', config: { code: 'return )' } }], /语法错误/],
+    [[timer, { id: 'repeat', type: 'flow.loop', config: { count: 'abc' } }], /非负整数/],
+    [[timer, { id: 'each', type: 'flow.foreach', config: { items: [] } }], /循环体/],
+    [[timer, { id: 'cmd', type: 'bash', config: { command: '   ' } }], /command/],
+  ] as [WorkflowGraphNode[], RegExp][]) {
+    const workflow = await save(nodes)
+    assert.equal(workflow.triggersEnabled, false)
+    assert.match(workflow.check.issues[0].message, message)
+    const result = await toggle(true)
+    assert.equal(result.status, 400)
+    assert.match((await result.json()).error.message, message)
+    assert.equal(definitions.triggersEnabled('daily'), false)
+    assert.equal((await toggle(false)).status, 200)
+  }
+  assert.deepEqual(await workflows.list(), [])
+  const imported = (await (await host.url('/api/workflows/import', { method: 'POST',
+    body: { id: 'copy', graph: chain([timer, bad]) } })).json()).workflow
+  assert.equal((await host.url('/api/workflows/' + imported.id + '/triggers', {
+    method: 'PUT', body: { enabled: true },
+  })).status, 400)
+  await save([timer, bad])
+  const { runId } = await workflows.start('daily')
+  await workflows.waitForIdle()
+  assert.equal((await workflows.get(runId))?.status, 'failed', 'manual execution still records the actual failure')
+  const fixed = await save([timer, { ...delay, config: { durationMs: '{{input.ms}}' } }])
+  assert.deepEqual(fixed.check.issues, [])
+  assert.equal((await toggle(true)).status, 200)
+  assert.equal((await toggle(false)).status, 200)
+  await save([{ id: 'manual', type: 'trigger.manual' }, bad, { id: 'gone', type: 'unknown.example' }])
+  assert.equal((await toggle(true)).status, 200, 'external-only trigger settings do not enforce the schedule gate')
+})
+
+test('all app nodes declare local binding checks, and dependent inputs follow the selected message type', async t => {
+  const host = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira', 'flowx-node-jira',
+    'flowx-app-tapd', 'flowx-node-tapd', 'flowx-app-tmm', 'flowx-node-tmm', 'flowx-node-weixin'] })
+  const catalog = await (await host.url('/api/nodes')).json()
+  const types = [...catalog.nodes, ...catalog.unavailableNodes].map(n => n.name)
+    .filter(name => /^(jira|tapd|weixin|tmm)\./.test(name))
+  assert.ok(types.length >= 23)
+  const specs = types.map((type, i) => ({ type, id: 'node' + i }))
+  const preview = async (nodes: WorkflowGraphNode[]) => {
+    const res = await host.url('/api/workflows/preview', { method: 'POST', body: { id: 'apps', graph: chain(nodes) } })
+    assert.equal(res.status, 200)
+    return (await res.json()).check.issues as { kind: string; message: string; nodeId: string; field?: string }[]
+  }
+  const issues = await preview(specs)
+  for (const node of specs) {
+    const binding = issues.find(i => i.nodeId === node.id && i.kind === 'local')
+    assert.match(binding?.message ?? '', /未绑定/, node.type)
+  }
+  const conditions = await preview([
+    { id: 'image', type: 'weixin.send', config: { messageType: 'image', text: 'invisible' } },
+    { id: 'text', type: 'weixin.send', config: { text: ' ' } },
+    { id: 'at', type: 'tmm.send', config: { chatId: 'group', messageType: 'at', members: [] } },
+    { id: 'dynamic', type: 'tmm.send', config: { chatId: 'group', messageType: '{{input.type}}' } },
+  ])
+  assert.deepEqual(conditions.filter(i => i.kind === 'input').map(i => [i.nodeId, i.field]),
+    [['image', 'path'], ['text', 'text'], ['at', 'members']])
+  connectionStore(host.dataDir).save('flowx-app-jira:jira', {
+    method: 'oauth', clientId: 'test', redirectUri: 'http://localhost/callback', label: 'Team',
+    resourceIds: ['cloud-1'], resourceNames: { 'cloud-1': 'Team' }, accessToken: 'private', expiresAt: Date.now() + 60000,
+  })
+  const jira = await preview([
+    { id: 'ok', type: 'jira.get', config: { issue: 'AB-1' } },
+    { id: 'foreign', type: 'jira.projects', config: { site: 'foreign' } },
+    { id: 'dynamic', type: 'jira.projects', config: { site: '{{input.site}}' } },
+  ])
+  assert.deepEqual(jira.map(i => i.nodeId), ['foreign'])
+  assert.match(jira[0].message, /站点/)
+  assert.doesNotMatch(JSON.stringify(jira), /private/)
+  assert.deepEqual(await host.host.ctx.workflows.list(), [])
+})

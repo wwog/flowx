@@ -31,6 +31,9 @@ export function connectionStore(dataDir: string) {
     setLocal(owner: string, enabled: boolean) {
       db.prepare('INSERT OR REPLACE INTO app_local_connections(owner,enabled) VALUES (?,?)').run(owner, Number(enabled))
     },
+    has(owner: string): boolean {
+      return !!db.prepare('SELECT 1 FROM app_connections WHERE owner = ?').get(owner)
+    },
     read(owner: string): Connection | undefined {
       const row = db.prepare('SELECT payload FROM app_connections WHERE owner = ?').get(owner)
       if (!row) return

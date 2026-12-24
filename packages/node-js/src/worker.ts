@@ -1,7 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads'
+import { compile } from './compile.ts'
 
-const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
-const run = new AsyncFunction('ctx', '"use strict";\n' + workerData.code)
+const run = compile(workerData.code)
 const result = await run(workerData.context)
 if (!result || typeof result !== 'object' || Array.isArray(result)) {
   throw new TypeError('请用 return 返回 JSON 对象，例如 return { comment: ctx.prev.title }')

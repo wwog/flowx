@@ -68,6 +68,9 @@ pnpm flowx plugin test "$dir" --node my.upper --input '{"text":"hello"}'
 
 ### 节点契约
 
+- 工作流检查会读取 `input` 的 Zod schema、字段标题和默认值。固定输入无效时，卡片和属性面板会显示原因。工作流错误会阻止开启定时触发。网络失败和依赖运行数据的异常由 `execute` 抛出，工作台在顶部提示和执行历史中显示原因。
+- 条件字段在 `input` 中设为可选，在节点的 `fieldRules` 中声明联动。例如 `fieldRules: { text: { selector: 'messageType', cases: { text: 'required', at: 'optional' } } }` 表示文字消息必须有正文，@ 消息可省略正文，其他类型隐藏正文。选择器未填写时采用 schema 默认值。可用 `resetOn: ['chatId']` 声明切换会话时清除原选择。运行时仍须校验模板解析后的输入。
+- 可选的同步只读函数 `unavailable()` 在节点不可用时返回 `{ message, disableSchedule? }`，可用时返回 `undefined`。`message` 简述原因和修复方法。临时断线时省略 `disableSchedule`，解绑后若需要用户手动恢复定时触发，设为 `true`。这类节点从可添加列表和可执行注册表中隐藏，已有卡片保留标题、提供者、配置和警告。状态变化后通过 `flowx/nodes-changed` 通知工作台和调度器重新检查。
 - 可选的 `checkConfig(config, dynamic)` 用于检查当前主机上的依赖。它接收原始配置的副本和含模板的顶层字段名集合。请跳过依赖动态值的判断，发现问题时返回可直接显示的简短原因，通过时返回 `undefined`。导入、读取与保存都会调用此函数，请保持同步、只读，不请求远端服务。执行时仍需校验实际输入和资源状态。
 - `name` 是全局唯一的节点类型。`title` 和 `description` 保持简短，详细用法放在 `help`，工作台用「?」展示。外部节点省略 `builtin`，界面显示 `[plugin]` 和注册插件名。随系统提供的节点使用 `builtin: true`，显示 `[built-in]`。
 - [SDK](../packages/sdk/src/index.ts) 的 `defineNode` 用 Zod 推导输入输出类型。独立插件也可自带 Zod 4 直接注册定义对象。运行时校验输入和输出，工作台从 JSON Schema 生成表单。输入、输出和挂起数据都必须能表示为 JSON。

@@ -92,6 +92,7 @@ const ACTION_ICONS = {
   history: 'M3 5v5h5M3.4 10a9 9 0 1 1 1 6M12 7v5l3 2',
   close: 'M6 6l12 12M18 6 6 18',
   graph: 'M3 3h7v6H3zM14 15h7v6h-7zM6.5 9v6a3 3 0 0 0 3 3H14',
+  warning: 'M10.3 4.1a2 2 0 0 1 3.4 0l8 14A2 2 0 0 1 20 21H4a2 2 0 0 1-1.7-2.9zM12 9v4.5M12 17v.1',
   next: 'M9 6l6 6-6 6',
   prev: 'M15 6l-6 6 6 6',
   back: 'M20 12H4m7-7-7 7 7 7',

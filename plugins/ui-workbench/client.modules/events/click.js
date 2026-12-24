@@ -18,7 +18,6 @@ import {
   createNewWorkflow,
   deleteWorkflow,
   exportWorkflow,
-  importWorkflow,
   loadAll,
   resumeWait,
   recoverRun,
@@ -106,7 +105,8 @@ export async function onClick(app, event) {
     const picker = document.createElement('input')
     picker.type = 'file'
     picker.accept = '.flowx.json,.json,application/json'
-    picker.onchange = () => importWorkflow(app, picker.files[0])
+    picker.multiple = true
+    picker.onchange = () => app.importFiles([...picker.files])
     picker.click()
   } else if (action === 'export-workflow') {
     await exportWorkflow(app, actionEl.dataset.id)

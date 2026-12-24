@@ -27,8 +27,9 @@ const result = z.object({ site: siteId, id: summary.id, action: z.string().descr
 const writeHelp = '使用 Apps 当前连接，多站点时需指定站点。操作会写入 Jira。运行中断时先在 Jira 核实结果，再决定是否重试。'
 
 export function apply(ctx: Context) {
-  registerCatalogNodes(ctx, 'jira', 'Jira', true)
+  const checkConfig = registerCatalogNodes(ctx, 'jira', 'Jira', true)
   ctx.nodes.register(defineNode({
+    checkConfig,
     name: 'jira.list', title: 'Jira · 查询事项', builtin: true, effect: 'idempotent',
     description: '按更新时间倒序读取一个项目的事项。',
     help: '项目键如 APP。返回 items 数组，可用于数组迭代。传入上次的 next 继续翻页，空字符串表示已到末页。',
@@ -37,6 +38,7 @@ export function apply(ctx: Context) {
     execute: (input, exec) => ctx.jira.list(input, exec.signal),
   }))
   ctx.nodes.register(defineNode({
+    checkConfig,
     name: 'jira.get', title: 'Jira · 读取事项', builtin: true, effect: 'idempotent',
     description: '获取事项详情、处理人和可用流转。',
     help: '返回 status、description、assigneeId 等字段。transitions 是当前可执行的流转列表，每项包含 id、name 和目标状态 to。',
@@ -49,6 +51,7 @@ export function apply(ctx: Context) {
     },
   }))
   ctx.nodes.register(defineNode({
+    checkConfig,
     name: 'jira.transition', title: 'Jira · 流转状态', builtin: true, effect: 'external',
     description: '执行当前事项允许的状态流转。',
     help: '输入流转 ID、流转名称或唯一的目标状态名。有重名时请使用 jira.get 返回的流转 ID。' + writeHelp,
@@ -57,6 +60,7 @@ export function apply(ctx: Context) {
     execute: (input, exec) => ctx.jira.change(input, { action: 'transition', transition: input.transition }, exec.signal),
   }))
   ctx.nodes.register(defineNode({
+    checkConfig,
     name: 'jira.comment', title: 'Jira · 添加评论', builtin: true, effect: 'external',
     description: '向事项添加一条评论。',
     help: '评论将按项目默认可见范围发布。' + writeHelp,
@@ -65,6 +69,7 @@ export function apply(ctx: Context) {
     execute: (input, exec) => ctx.jira.change(input, { action: 'comment', body: input.body }, exec.signal),
   }))
   ctx.nodes.register(defineNode({
+    checkConfig,
     name: 'jira.assign', title: 'Jira · 更改处理人', builtin: true, effect: 'external',
     description: '将事项指派给指定用户。',
     help: '选择当前事项可指派的用户。传变量时，Cloud 使用 accountId，Data Center 使用用户名。' + writeHelp,

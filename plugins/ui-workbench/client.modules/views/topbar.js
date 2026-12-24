@@ -1,5 +1,6 @@
 import { h } from '@flowx/client-modules/ui'
 import { hasAutomaticTrigger } from '../model/workflow.js'
+import { scheduleProblem } from '../model/diagnostics.js'
 import { icon } from '../ui/icons.js'
 import { activeRun } from '../model/history.js'
 import { renderCancelRun, renderRunPanel } from './run-panel.js'
@@ -30,11 +31,16 @@ export function showTriggerSwitch(state) {
 export function renderTriggerSwitch(state) {
   if (!showTriggerSwitch(state)) return null
   const enabled = state.workflow.triggersEnabled
+  const problem = scheduleProblem(state)
+  const pending = !enabled && state.workflow.edit && state.draft?.nodes.some(node => node.type === 'trigger.schedule')
+  const blocked = !enabled && !!problem
   return h('button', {
-    class: 'fx-trigger-switch', 'data-action': 'toggle-triggers', role: 'switch',
-    'aria-checked': String(enabled), 'aria-label': '自动触发', disabled: state.busy !== null || Boolean(state.workflow.edit?.confirmStop),
-    title: enabled ? '关闭自动触发' : '开启自动触发',
-  }, h('span', { class: 'fx-switch-track' }), enabled ? '已开启' : '已关闭')
+    class: 'fx-trigger-switch' + (problem ? ' has-errors' : ''), 'data-action': 'toggle-triggers', role: 'switch',
+    'aria-checked': String(enabled), 'aria-label': '自动触发',
+    disabled: state.busy !== null || Boolean(state.workflow.edit?.confirmStop || pending || blocked),
+    title: problem ? `${enabled ? '定时触发暂停' : '无法开启定时触发'}：${problem}` :
+      pending ? '请等待画布保存并检查通过' : enabled ? '关闭自动触发' : '开启自动触发',
+  }, h('span', { class: 'fx-switch-track' }), problem ? (enabled ? '已暂停' : '需修复') : enabled ? '已开启' : '已关闭')
 }
 
 function renderActiveRun(state) {

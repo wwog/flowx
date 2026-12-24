@@ -39,7 +39,7 @@ function photo(id: string, items: object[], caption = '') {
   ] }
 }
 
-async function fixture(t: TestContext, workflowDir?: string) {
+async function fixture(t: TestContext, workflowDir?: string, extraPlugins: string[] = []) {
   const original = globalThis.fetch
   const statuses: object[] = []
   const polls: { cursor: string; signal: AbortSignal; answer(data: object): void }[] = []
@@ -86,7 +86,7 @@ async function fixture(t: TestContext, workflowDir?: string) {
     return Response.json({ ret: 0 })
   })
   async function start(dataDir?: string) {
-    const plugins = workflowDir ? [...BASE_ENABLED, ...enabledPlugins.slice(1), 'flowx-node-weixin'] : enabledPlugins
+    const plugins = workflowDir ? [...BASE_ENABLED, ...enabledPlugins.slice(1), 'flowx-node-weixin', ...extraPlugins] : enabledPlugins
     const h = await startExampleHost({ enabledPlugins: plugins, dataDir, workflowDir })
     h.host.ctx.plugin({ name: 'test-channel-agent', inject: ['agents'], apply(ctx) {
       ctx.agents.register({ id: 'codex', name: 'Test', history: 'messages',
@@ -144,7 +144,12 @@ test('Weixin exposes only send and receive while bound and never sends without a
   ctx.on('flowx/nodes-changed', () => changes.push(ctx.nodes.list().filter(n => n.name.startsWith('weixin.')).length))
   assert.deepEqual(await catalog(), [])
   assert.equal(ctx.nodes.get('weixin.send'), undefined)
+  const check = async () => (await (await f.host.url('/api/workflows/ask')).json()).workflow.check.issues
+  const unavailable = await check()
+  assert.deepEqual(unavailable.map((i: any) => i.nodeId), ['step1', 'step2'])
+  for (const issue of unavailable) assert.match(issue.message, /微信未绑定/)
   const { chat } = await f.bind()
+  assert.deepEqual(await check(), [])
   const nodes = await catalog()
   assert.deepEqual(nodes.map((n: any) => n.name), ['weixin.send', 'weixin.receive'])
   assert.ok(nodes.every((n: any) => n.builtin && n.plugin === 'flowx-node-weixin' && n.help))
@@ -186,8 +191,58 @@ test('Weixin exposes only send and receive while bound and never sends without a
   assert.ok((await f.host.url('/api/apps/weixin/disconnect', post)).ok)
   assert.deepEqual(await catalog(), [])
   assert.deepEqual(changes, [2, 0])
-  assert.equal((await send('断开后')).status, 'failed')
+  assert.deepEqual(await check(), unavailable)
+  const unbound = await send('断开后')
+  assert.equal(unbound.status, 'failed')
+  assert.match(unbound.error!.message, /微信未绑定/)
   assert.equal(f.sent.length, 2)
+})
+
+test('unbinding Weixin persists schedule shutdown across rebind and restart, unlike a failed probe', async t => {
+  const dir = makeTempDir('weixin-schedule-')
+  const timer: [string, Record<string, string>] = ['trigger.schedule', { cron: '0 9 29 2 *' }]
+  writeSteps(dir, 'send', timer, ['weixin.send', { text: '早安' }])
+  writeSteps(dir, 'receive', timer, ['weixin.receive'])
+  writeSteps(dir, 'manual', ['weixin.send', { text: '手动' }])
+  writeSteps(dir, 'other', timer, ['delay', { durationMs: 1 }])
+  const f = await fixture(t, dir, ['flowx-schedule'])
+  const enabled = (id: string) => f.host.host.ctx.definitions.triggersEnabled(id)
+  const enable = (id: string) => f.host.url('/api/workflows/' + id + '/triggers', { method: 'PUT', body: { enabled: true } })
+  const scheduled = ['send', 'receive']
+  const assertOff = () => {
+    for (const id of scheduled) assert.equal(enabled(id), false, id)
+    for (const id of ['manual', 'other']) assert.equal(enabled(id), true, id)
+  }
+  assertOff()
+  await f.bind()
+  assertOff()
+  for (const id of scheduled) assert.equal((await enable(id)).status, 200)
+  await f.restart()
+  for (const id of scheduled) assert.equal(enabled(id), true, 'normal shutdown preserves the switch')
+  f.failProbe(true)
+  assert.equal((await f.host.url('/api/apps/weixin/probe', post)).status, 502)
+  for (const id of scheduled) assert.equal(enabled(id), true, 'a transient failure only pauses scheduling')
+  const disconnect = () => f.host.url('/api/apps/weixin/disconnect', post)
+  assert.ok((await disconnect()).ok, 'disconnect even when the live session is already gone')
+  assertOff()
+  assert.equal((await enable('send')).status, 400)
+  f.failProbe(false)
+  await f.bind()
+  assertOff()
+  await f.restart()
+  assertOff()
+  const { workflows } = await (await f.host.url('/api/workflows?checks=1')).json()
+  for (const id of scheduled) {
+    const item = workflows.find((w: { id: string }) => w.id === id)
+    assert.deepEqual(item.check.issues, [])
+    assert.equal(item.triggersEnabled, false)
+    assert.equal(item.graph, undefined)
+    assert.ok((await enable(id)).ok)
+    assert.equal(enabled(id), true)
+  }
+  assert.ok((await disconnect()).ok)
+  assertOff()
+  assert.deepEqual(await f.host.host.ctx.workflows.list(), [])
 })
 
 test('a failed Weixin probe stops polling before workflow messages can fall through to Agent', async t => {

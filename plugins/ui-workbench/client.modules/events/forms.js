@@ -1,8 +1,8 @@
 import { renderSidebarOnly } from '../views/inspector.js'
 import { editNode, flushAutosave, scheduleAutosave } from '../actions/autosave.js'
 import { historySelectStep, scheduleHistoryTick } from '../actions/playback.js'
-import { selectedNode } from '../model/graph.js'
-import { parseSmartValue, sameValue } from '../model/values.js'
+import { nodeMetaFor, selectedNode } from '../model/graph.js'
+import { fieldMode, parseSmartValue, sameValue } from '../model/values.js'
 import { refreshNodeCard } from '../views/node-card.js'
 import { renderPaletteListOnly } from '../views/palette.js'
 import { updateRetrySummary } from '../views/retry.js'
@@ -89,11 +89,14 @@ function updateConfig(app, target, node, { key, value, previous, label, kind, ch
     if (previous?.message !== value?.message) clear('sender')
     renderSidebarOnly(app)
   }
-  if ((node.type === 'tmm.send' || node.type === 'weixin.send') && (key === 'messageType' || key === 'chatId')) {
-    if (node.type === 'tmm.send' && (key === 'chatId' || value !== 'at')) clear('members')
-    if (key === 'messageType') clear(value === 'image' ? 'text' : 'path')
-    renderSidebarOnly(app)
+  const meta = nodeMetaFor(app.state, node.type)
+  let refresh = false
+  for (const [name, rule] of Object.entries(meta?.fieldRules || {})) {
+    if (rule.selector !== key && !rule.resetOn?.includes(key)) continue
+    if (rule.resetOn?.includes(key) || fieldMode(meta, config, name) === 'hidden') clear(name)
+    refresh = true
   }
+  if (refresh) renderSidebarOnly(app)
   if (changed && label !== undefined) {
     // Clear dependent selections atomically in the same draft update. Preserve expressions.
     for (const field of target.closest('.fx-fields')?.querySelectorAll('[data-depends]') || []) {

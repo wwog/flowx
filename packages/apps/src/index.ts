@@ -84,6 +84,8 @@ export interface Connector {
   onReset?(): void
   /** Without distinct workspaces, the category shows one entry for the account. */
   workspaces?(grant: Connection): AppWorkspace[]
+  /** Validate local references against the saved grant without refreshing it. */
+  checkConfig?(grant: Connection, config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
 }
 
 export interface AppWorkspace {
@@ -111,6 +113,9 @@ export interface AppsService {
   checkLocal<T>(connector: Connector, check: () => Promise<T>, signal?: AbortSignal): Promise<T>
   /** Host-only. Returns a live grant, refreshing it when supported. */
   connection(id: string): Promise<Connection | undefined>
+  /** A stored binding can outlive a temporary loss of connectivity. */
+  hasBinding(id: string): boolean
+  checkBinding(id: string, config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
   isCurrent(id: string, grant: Connection): boolean
   /** Restore a QR session synchronously before workflow recovery. */
   savedScan(connector: Connector): ScanGrant | undefined
@@ -233,6 +238,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     })
     app.refreshing = app.verifying = undefined
     app.probeFailed = false
+    queueMicrotask(() => ctx.emit('flowx/bindings-changed'))
   }
   const apps = new Map<string, Registration>()
   function origin() {
@@ -265,21 +271,28 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     })
   }
 
+  // Looking at a binding while editing must never refresh credentials or contact the provider.
+  function binding(app: Registration, value: Connection) {
+    if (value.method === 'token') return { value }
+    if (value.method === 'qr') return app.connector.qr ? { value } : undefined
+    const { credentials, connector: { oauth } } = app
+    if (value.method !== 'oauth' || value.issuer !== oauth?.issuer) return
+    if (value.expiresAt > Date.now()) return { value }
+    if (!credentials || !value.refreshToken || !oauth?.refresh) return
+    if (value.clientId !== credentials.clientId) return
+    return { value, refresh: () => oauth.refresh!({ ...credentials, connection: value }) }
+  }
+
   async function connection(id: string) {
     const app = apps.get(id)
     if (!app || app.connector.local) return
     const value = store.read(app.owner)
-    if (!value || value.method === 'token') return value
-    if (value.method === 'qr') return app.connector.qr ? value : undefined
-    const { credentials, connector: { oauth } } = app
-    if (value.method !== 'oauth' || value.issuer !== oauth?.issuer) return
-    if (value.expiresAt > Date.now()) return value
-    if (!credentials || !value.refreshToken || !oauth?.refresh) return
-    if (value.clientId !== credentials.clientId) return
+    const current = value && binding(app, value)
+    if (!current?.refresh) return current?.value
     // Rotating refresh tokens may only be redeemed once. A disconnect or
     // replacement invalidates the in-flight write as well as the cached grant.
     if (!app.refreshing) {
-      const job = oauth.refresh({ ...credentials, connection: value }).then(next => {
+      const job = current.refresh().then(next => {
         if (app.refreshing !== job) return
         store.save(app.owner, next)
         return next
@@ -296,6 +309,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   async function checked<T>(app: Registration, check: () => Promise<T>, commit: (result: T) => void,
     probe: boolean, signal?: AbortSignal) {
     const epoch = app.localEpoch
+    const wasFailed = app.probeFailed
     const attempt = app.verifying = Symbol()
     try {
       const result = await check()
@@ -314,6 +328,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       throw error
     } finally {
       if (app.verifying === attempt) app.verifying = undefined
+      if (wasFailed !== app.probeFailed) ctx.emit('flowx/bindings-changed')
     }
   }
 
@@ -341,6 +356,21 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   const service: AppsService = {
     connection, checkRequest,
+    hasBinding(id) {
+      const app = apps.get(id)
+      return !!app && store.has(app.owner)
+    },
+    checkBinding(id, config, dynamic) {
+      const app = apps.get(id)
+      if (!app) return `找不到应用「${id}」，请启用对应插件`
+      const { connector } = app
+      const grant = store.read(app.owner)
+      if (!grant) return `${connector.name} 未绑定，请在 Apps 中连接`
+      if (app.probeFailed || !binding(app, grant)) {
+        return `${connector.name} 连接不可用，请在 Apps 中重新连接`
+      }
+      return connector.checkConfig?.(grant, config, dynamic)
+    },
     checkLocal: (connector, check, signal) => checkLocal(connector, check, false, signal),
     isCurrent(id, grant) {
       const app = apps.get(id)

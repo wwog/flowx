@@ -1,9 +1,14 @@
 import type { Context, Disposer } from '@flowx/kernel'
-import { FlowxError, z, type NodeDefinition, type NodeEffect } from '@flowx/sdk'
+import { FlowxError, z, type NodeDefinition, type NodeEffect, type NodeUnavailable } from '@flowx/sdk'
 
 export type AnyNodeDefinition = NodeDefinition<any, any>
 
 const EFFECTS: readonly NodeEffect[] = ['pure', 'idempotent', 'external']
+const fieldRules = z.record(z.string().min(1), z.strictObject({
+  selector: z.string().min(1),
+  cases: z.record(z.string(), z.enum(['required', 'optional'])),
+  resetOn: z.array(z.string().min(1)).optional(),
+}))
 
 export interface NodesService {
   readonly z: typeof z
@@ -12,7 +17,8 @@ export interface NodesService {
   get(name: string): AnyNodeDefinition | undefined
   list(): AnyNodeDefinition[]
   /** Registered definitions together with their source plugin and built-in flag. */
-  entries(): RegisteredNode[]
+  entry(name: string): RegisteredNode | undefined
+  entries(includeUnavailable?: boolean): RegisteredNode[]
   pluginTypes(plugin: string): Set<string>
   setPluginState(plugin: string, state: 'enabled' | 'disabled' | 'removed', names?: string[]): void
   disabledNodes(): { name: string; plugin: string }[]
@@ -22,6 +28,7 @@ export interface RegisteredNode {
   definition: AnyNodeDefinition
   plugin: string
   builtin: boolean
+  unavailable?: NodeUnavailable
 }
 
 export class NodesRegistry implements NodesService {
@@ -44,6 +51,14 @@ export class NodesRegistry implements NodesService {
     }
     if (typeof definition.execute !== 'function') {
       throw new TypeError(`node "${definition.name}" needs an execute function`)
+    }
+    for (const hook of ['checkConfig', 'unavailable'] as const) {
+      if (definition[hook] !== undefined && typeof definition[hook] !== 'function') {
+        throw new TypeError(`node "${definition.name}" needs a function for ${hook}`)
+      }
+    }
+    if (definition.fieldRules !== undefined && !fieldRules.safeParse(definition.fieldRules).success) {
+      throw new TypeError(`node "${definition.name}" has invalid fieldRules`)
     }
     if (!EFFECTS.includes(definition.effect)) {
       throw new TypeError(`node "${definition.name}" has an invalid effect: ${String(definition.effect)}`)
@@ -69,18 +84,36 @@ export class NodesRegistry implements NodesService {
     })
   }
 
-  get(name: string): AnyNodeDefinition | undefined {
+  entry(name: string): RegisteredNode | undefined {
     const entry = this.registry.get(name)
-    if (entry && !this.unavailable.has(entry.plugin)) return entry.definition
+    if (!entry || this.unavailable.has(entry.plugin)) return
+    try {
+      const unavailable = entry.definition.unavailable?.()
+      if (unavailable !== undefined && (typeof unavailable?.message !== 'string' || !unavailable.message.trim())) {
+        throw new TypeError('invalid node availability')
+      }
+      return unavailable ? { ...entry, unavailable } : { ...entry }
+    } catch {
+      return { ...entry, unavailable: { message: '无法检查节点状态，请检查提供该节点的插件' } }
+    }
+  }
+
+  get(name: string): AnyNodeDefinition | undefined {
+    const entry = this.entry(name)
+    if (!entry?.unavailable) return entry?.definition
   }
 
   list(): AnyNodeDefinition[] {
     return this.entries().map(entry => entry.definition)
   }
 
-  entries(): RegisteredNode[] {
-    return Array.from(this.registry.values()).filter(entry => !this.unavailable.has(entry.plugin))
-      .map(entry => ({ ...entry }))
+  entries(includeUnavailable = false): RegisteredNode[] {
+    const entries = []
+    for (const name of this.registry.keys()) {
+      const entry = this.entry(name)
+      if (entry && (includeUnavailable || !entry.unavailable)) entries.push(entry)
+    }
+    return entries
   }
 
   pluginTypes(plugin: string) {
@@ -104,6 +137,8 @@ export class NodesRegistry implements NodesService {
 }
 
 export function missingNodeError(nodes: NodesService, name: string) {
+  const unavailable = nodes.entry(name)?.unavailable
+  if (unavailable) return new FlowxError('NODE_UNAVAILABLE', `节点「${name}」${unavailable.message}`)
   const owner = nodes.disabledNodes().find(node => node.name === name)
   return new FlowxError('NODE_NOT_FOUND', owner
     ? `节点「${name}」所需插件「${owner.plugin}」已停用，请启用`

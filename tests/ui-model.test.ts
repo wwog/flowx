@@ -9,7 +9,7 @@ import { configSummary, uniqueNodeId } from '../plugins/ui-workbench/client.modu
 // @ts-expect-error -- plain browser JS without declaration files
 import { defaultPosition, insertionPosition } from '../plugins/ui-workbench/client.modules/canvas/layout.js'
 // @ts-expect-error -- plain browser JS without declaration files
-import { messageField } from '../plugins/ui-workbench/client.modules/model/values.js'
+import { fieldMode } from '../plugins/ui-workbench/client.modules/model/values.js'
 // @ts-expect-error -- plain browser JS without declaration files
 import { historyNodeInfo } from '../plugins/ui-workbench/client.modules/model/history.js'
 // @ts-expect-error -- plain browser JS without declaration files
@@ -36,12 +36,16 @@ test('Bash previews preserve multiline commands and placement leaves room for te
 
 test('Weixin send requires only the selected content and receive summarizes its filters', () => {
   const node = { type: 'weixin.send', config: { text: '日报', messageType: 'text' } }
-  assert.equal(messageField(node, 'text'), 'required')
-  assert.equal(messageField(node, 'path'), 'hidden')
+  const meta = { fieldRules: {
+    text: { selector: 'messageType', cases: { text: 'required' } },
+    path: { selector: 'messageType', cases: { image: 'required' } },
+  } }
+  assert.equal(fieldMode(meta, node.config, 'text'), 'required')
+  assert.equal(fieldMode(meta, node.config, 'path'), 'hidden')
   assert.equal(configSummary(node), '日报')
   node.config.messageType = 'image'
-  assert.equal(messageField(node, 'text'), 'hidden')
-  assert.equal(messageField(node, 'path'), 'required')
+  assert.equal(fieldMode(meta, node.config, 'text'), 'hidden')
+  assert.equal(fieldMode(meta, node.config, 'path'), 'required')
   assert.equal(configSummary(node), '图片')
   assert.equal(configSummary({ type: 'weixin.receive' }), '等待新消息')
   assert.equal(configSummary({ type: 'weixin.receive', config: { messageType: 'image', filter: '收图' } }), '等待图片 · 收图')

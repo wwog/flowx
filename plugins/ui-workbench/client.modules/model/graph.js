@@ -30,7 +30,7 @@ export function activeSelectedNodeId(state) {
 }
 
 export function nodeMetaFor(state, type) {
-  return state.nodeMeta.find((node) => node.name === type) || null
+  return state.nodeMeta?.find((node) => node.name === type) || state.unavailableNodes?.get(type) || null
 }
 
 export function triggerMetaFor(state, type) {

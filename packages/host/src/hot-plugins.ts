@@ -81,6 +81,7 @@ export class HotPlugins {
     for (const rev of this.live.values()) discard(rev.snapshot.dir)
     this.live.clear()
   }
+  snapshotDirectory(name: string) { return this.live.get(name)?.snapshot.dir }
   hasRevision(name: string) { return this.live.has(name) }
   active(name: string) { return this.manifests.has(name) }
   list() { return [...this.manifests.values()] }

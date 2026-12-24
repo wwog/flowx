@@ -1,49 +1,132 @@
-import { hasGraphTemplate, type WorkflowDefinition } from '@flowx/sdk'
-import { missingNodeError, type NodesService } from './nodes.ts'
+import { Cron } from 'croner'
+import { FlowxError, hasGraphTemplate, z, type WorkflowDefinition } from '@flowx/sdk'
+import { missingNodeError, type AnyNodeDefinition, type NodesService } from './nodes.ts'
 
-interface NodeIssue {
+export interface NodeIssue {
   nodeId: string
-  kind: 'plugin' | 'input' | 'local'
+  kind: 'plugin' | 'input' | 'local' | 'graph'
   message: string
   field?: string
 }
 
-// Diagnostics describe the current machine, never the saved graph or a pinned run.
-export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinition) {
-  const issues: NodeIssue[] = []
-  for (const { id: nodeId, type, config = {} } of definition.graph.nodes) {
-    if (type.startsWith('trigger.')) {
-      if (type === 'trigger.schedule' && !(typeof config.cron === 'string' && config.cron.trim())) {
-        issues.push({ nodeId, kind: 'input', field: 'cron', message: '请填写定时触发的 cron 表达式' })
+type InputSchema = {
+  properties?: Record<string, { title?: string; default?: unknown }>
+  required?: string[]
+}
+
+const schemas = new WeakMap<AnyNodeDefinition, InputSchema | null>()
+
+// The editor and the host use the same input labels, defaults and required fields.
+export function inputSchema(node: AnyNodeDefinition) {
+  if (!schemas.has(node)) {
+    try {
+      schemas.set(node, node.input.toJSONSchema({ io: 'input' }) as InputSchema)
+    } catch {
+      schemas.set(node, null)
+    }
+  }
+  return schemas.get(node)!
+}
+
+function checkSchedule({ cron, timezone }: Record<string, unknown>) {
+  if (typeof cron !== 'string' || !cron.trim()) return { field: 'cron', message: '请填写「cron 表达式」' }
+  if (timezone !== undefined && timezone !== '') {
+    try {
+      if (typeof timezone !== 'string') throw new TypeError()
+      new Intl.DateTimeFormat('zh-CN', { timeZone: timezone })
+    } catch {
+      return { field: 'timezone', message: '时区无效，请重新选择时区' }
+    }
+  }
+  try {
+    new Cron(cron, { paused: true, timezone: typeof timezone === 'string' && timezone ? timezone : undefined })
+  } catch {
+    return { field: 'cron', message: '定时触发的 cron 表达式无效，请检查时间和频率' }
+  }
+}
+
+const locale = z.locales.zhCN().localeError
+
+function checkInput(node: AnyNodeDefinition, config: Record<string, unknown>, dynamic: Set<string>) {
+  const schema = inputSchema(node)
+  const fields = schema?.properties
+  const required = new Set(schema?.required)
+  const errors = new Map<string | undefined, string>()
+  for (const [key, rule] of Object.entries(node.fieldRules ?? {})) {
+    if (dynamic.has(rule.selector)) continue
+    const selector = config[rule.selector] ?? fields?.[rule.selector]?.default
+    if (rule.cases[String(selector)] === 'required') required.add(key)
+  }
+  for (const key of required) {
+    const value = config[key]
+    if (value == null || (typeof value === 'string' && !value.trim()) ||
+        (node.fieldRules?.[key] && Array.isArray(value) && !value.length)) {
+      errors.set(key, `请填写「${fields?.[key]?.title || key}」`)
+    }
+  }
+  const result = node.input.safeParse(structuredClone(config), { error: locale })
+  if (!result.success) {
+    for (const issue of result.error.issues) {
+      const field = issue.path.length ? String(issue.path[0]) : undefined
+      if (errors.has(field) || (field ? dynamic.has(field) : dynamic.size)) continue
+      const label = field ? fields?.[field]?.title || issue.path.join('.') : '节点配置'
+      if (issue.code === 'too_small' && issue.origin === 'number') {
+        errors.set(field, `「${label}」须大于${issue.inclusive ? '或等于' : ''} ${issue.minimum}`)
+      } else if (issue.code === 'too_big' && issue.origin === 'number') {
+        errors.set(field, `「${label}」须小于${issue.inclusive ? '或等于' : ''} ${issue.maximum}`)
+      } else {
+        errors.set(field, `「${label}」配置无效：${issue.message}`)
       }
+    }
+  }
+  return errors
+}
+
+// Diagnostics describe the current machine, never the saved graph or a pinned run.
+export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinition, { stepsOnly = false } = {}) {
+  const issues: NodeIssue[] = []
+  for (const { id: nodeId, type, title, config = {} } of definition.graph.nodes) {
+    if (stepsOnly && type.startsWith('trigger.')) continue
+    if (typeof title === 'string' && !title.trim()) {
+      issues.push({ nodeId, kind: 'input', field: '$title', message: '请填写「节点标题」' })
+    }
+    if (type.startsWith('trigger.')) {
+      const issue = type === 'trigger.schedule' && checkSchedule(config)
+      if (issue) issues.push({ nodeId, kind: 'input', ...issue })
       continue
     }
-    const node = nodes.get(type)
-    if (!node) {
+    const entry = nodes.entry(type)
+    if (!entry) {
       issues.push({ nodeId, kind: 'plugin', message: missingNodeError(nodes, type).message })
       continue
     }
+    const node = entry.definition
     try {
+      if (entry.unavailable) issues.push({ nodeId, kind: 'local', message: entry.unavailable.message })
       const dynamic = new Set(Object.keys(config).filter(key => !node.graphContext && hasGraphTemplate(config[key])))
-      const result = node.input.safeParse(structuredClone(config))
-      if (!result.success) {
-        for (const issue of result.error.issues) {
-          const field = issue.path.length ? String(issue.path[0]) : undefined
-          if (field ? dynamic.has(field) : dynamic.size) continue
-          const label = issue.path.join('.') || '节点配置'
-          const message = field && (config[field] == null || config[field] === '')
-            ? `请填写「${label}」` : `「${label}」配置无效：${issue.message}`
-          issues.push({ nodeId, kind: 'input', field, message })
-          break
-        }
-      }
+      const errors = checkInput(node, config, dynamic)
+      for (const [field, message] of errors) issues.push({ nodeId, kind: 'input', field, message })
       const message = node.checkConfig?.(structuredClone(config), dynamic)
+      if (message !== undefined && typeof message !== 'string') throw new TypeError()
       if (message) issues.push({ nodeId, kind: 'local', message })
     } catch {
       // A broken plugin checker must not prevent opening or fixing the canvas.
       issues.push({ nodeId, kind: 'local', message: '无法检查节点配置，请检查提供该节点的插件' })
     }
   }
-  const { incompleteReason } = definition
+  const { incompleteReason, incompleteNodes } = definition
+  if (incompleteNodes) {
+    for (const nodeId of incompleteNodes.ids) issues.push({ nodeId, kind: 'graph', message: incompleteNodes.message })
+  }
   return { issues, incompleteReason }
+}
+
+export function scheduleError(nodes: NodesService, definition: WorkflowDefinition) {
+  if (!definition.triggers.some(t => t.type === 'schedule')) return
+  const { issues, incompleteReason } = checkWorkflow(nodes, definition)
+  const issue = issues[0]
+  if (!issue && !incompleteReason) return
+  const node = definition.graph.nodes.find(n => n.id === issue?.nodeId)
+  const reason = issue ? `「${node?.title || issue.nodeId}」${issue.message}` : incompleteReason
+  return new FlowxError(issue?.kind === 'plugin' ? 'NODE_NOT_FOUND' : 'INVALID_GRAPH', `无法开启定时触发：${reason}`)
 }

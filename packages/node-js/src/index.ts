@@ -2,6 +2,7 @@ import { extname } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { Context } from '@flowx/kernel'
 import { defineNode, FlowxError, z, type NodeExecutionContext } from '@flowx/sdk'
+import { compile } from './compile.ts'
 
 export const inject = ['nodes']
 
@@ -30,6 +31,14 @@ async function script(code: string, timeoutMs: number, exec: NodeExecutionContex
 export function apply(ctx: Context) {
   ctx.nodes.register(defineNode({
     name: 'js', title: 'JavaScript 脚本', builtin: true, effect: 'external', graphContext: true,
+    checkConfig({ code }) {
+      if (typeof code !== 'string' || !code.trim()) return
+      try {
+        compile(code)
+      } catch (error) {
+        return `脚本语法错误：${error instanceof Error ? error.message : '请检查脚本'}`
+      }
+    },
     description: '用上下文计算并返回下游变量。',
     help: '使用 ctx.input、ctx.prev、ctx.节点ID 和 ctx.loop 读取上下文快照，支持 await。用 return { comment: ctx.prev.title } 返回 JSON 对象，下游可选 comment。脚本不展开模板。以 host 权限运行，无沙箱，仅运行可信代码。中断后需人工重试。',
     input: z.object({

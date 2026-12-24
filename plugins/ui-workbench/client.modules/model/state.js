@@ -3,6 +3,7 @@ export function createState() {
     workflows: [],
     overview: new Map(),
     nodeMeta: [],
+    unavailableNodes: new Map(),
     disabledNodes: new Map(),
     retrySchema: null,
     triggerMeta: [],

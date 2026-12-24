@@ -1,5 +1,7 @@
 import { h } from '@flowx/client-modules/ui'
-import { messageField } from '../model/values.js'
+import { fieldMode } from '../model/values.js'
+import { nodeWarnings } from '../model/diagnostics.js'
+import { renderWarnings } from './node-card.js'
 import { fitView } from '../canvas/viewport.js'
 import {
   nodeDisplayDescription,
@@ -31,8 +33,9 @@ function renderNodeInspector(state, node) {
     : nodeDisplayDescription(state, node) || meta?.description || ''
   const helpText = trigger?.help || meta?.help || ''
   const fields = []
+  const warnings = nodeWarnings(state, node)
   for (const [key, property] of Object.entries(properties || {})) {
-    const mode = messageField(node, key)
+    const mode = fieldMode(meta, node.config, key)
     if (mode === 'hidden') continue
     fields.push(fieldElement(node, key, property || {}, mode === 'required' || required.has(key), node.config ? node.config[key] : undefined, state))
   }
@@ -83,6 +86,7 @@ function renderNodeInspector(state, node) {
         ),
         h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-panel-close', 'data-action': 'back', text: '关闭' }),
       ),
+      h('div', { 'data-node-warnings': '' }, warnings.length ? renderWarnings(warnings) : null),
       helpOpen
         ? h(
             'div',

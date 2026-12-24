@@ -1,6 +1,6 @@
 import type { Context } from '@flowx/kernel'
 import {
-  commitGraphSave, foldRun, externalTriggerIds, inspectCanvas, nodeCatalog, planGraphSave, setWorkflowTriggers,
+  checkWorkflow, commitGraphSave, foldRun, externalTriggerIds, inspectCanvas, nodeCatalog, planGraphSave, setWorkflowTriggers,
   type DefinitionRecord, type SaveGraphSpec,
 } from '@flowx/runtime'
 import { isPluginCommand } from './context.ts'
@@ -115,15 +115,16 @@ async function workflow(ctx: Context, action: string, args: Args, approve: Appro
   if (args.title !== undefined && typeof args.title !== 'string') throw new Error('title 必须是字符串')
   if (args.description !== undefined && typeof args.description !== 'string') throw new Error('description 必须是字符串')
   const spec: SaveGraphSpec = { id: key, title: args.title, description: args.description, nodes: graph.nodes, edges: graph.edges }
-  const diagnostics = (incompleteReason?: string) => {
-    const types = spec.nodes.map(n => n.type)
-    const missingNodes = [...new Set(types.filter(t => !t.startsWith('trigger.') && !ctx.nodes.get(t)))]
-    return { incompleteReason, missingNodes }
+  const diagnostics = (definition: ReturnType<typeof inspectCanvas>) => {
+    const check = checkWorkflow(ctx.nodes, definition)
+    const missing = new Set(check.issues.filter(i => i.kind === 'plugin').map(i => i.nodeId))
+    const missingNodes = [...new Set(spec.nodes.filter(n => missing.has(n.id)).map(n => n.type))]
+    return { ...check, missingNodes }
   }
-  if (action === 'validate') return diagnostics(inspectCanvas(spec).incompleteReason)
+  if (action === 'validate') return diagnostics(inspectCanvas(spec))
   if (Buffer.byteLength(JSON.stringify(spec)) > 126 * 1024) throw new Error('工作流过大，请缩小到 126 KiB 以内')
   const plan = await planGraphSave(ctx, spec)
-  const info = diagnostics(plan.next.incompleteReason)
+  const info = diagnostics(plan.next)
   // A new timer must not start just because an agent saved its configuration.
   const disableTriggers = plan.disableTriggers || (!previous && externalTriggerIds(ctx).has(key)) ||
     (plan.next.triggers.some(t => t.type !== 'manual') &&
@@ -140,7 +141,7 @@ async function workflow(ctx: Context, action: string, args: Args, approve: Appro
   if (latest.disableTriggers !== plan.disableTriggers || JSON.stringify(latest.stop) !== JSON.stringify(plan.stop)) {
     throw new Error('在途运行已变化，请重新提交')
   }
-  const record = await commitGraphSave(ctx, spec, { disableTriggers, stop: plan.stop })
+  const record = await commitGraphSave(ctx, spec, { ...latest, disableTriggers })
   return { ...snapshot(ctx, record), ...info, stopped: plan.stop.length }
 }
 

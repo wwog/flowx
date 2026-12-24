@@ -21,7 +21,7 @@ async function transitions(grant: Connection, site: string, id: string) {
   return data.transitions.map(t => ({ id: t.id, name: t.name, to: t.to.name }))
 }
 
-function selectSite(grant: Connection, requested = '') {
+export function selectSite(grant: Connection, requested = '') {
   const site = requested.trim()
   if (!site && grant.resourceIds.length === 1) return grant.resourceIds[0]
   if (grant.resourceIds.includes(site)) return site

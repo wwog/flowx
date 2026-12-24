@@ -15,19 +15,18 @@ import {
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@flowx/kernel'
-import { HttpError } from '@flowx/server'
+import { HttpError, HttpResult } from '@flowx/server'
 import {
   copyRevision, discoverPlugins, pluginNamePattern, probePlugin, readPluginManifest, readPluginState,
   validatePluginDirectory, writePluginState, type HotPlugins,
 } from '@flowx/host'
 import { fingerprint, registrations } from './preview.ts'
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, packPlugin } from './transfer.ts'
 import { isNewer } from './version.ts'
 import { pauseDisabledWorkflows, stopPlan, stopWorkflows } from './workflows.ts'
 
 export { isNewer }
 const execFileAsync = promisify(execFile)
-const MAX_UPLOAD_FILES = 4000
-const MAX_UPLOAD_BYTES = 16 * 1024 * 1024
 
 type PluginManifest = ReturnType<typeof readPluginManifest>
 
@@ -81,6 +80,7 @@ interface Review {
 }
 
 export interface PluginInstaller {
+  exportForNodes(types: string[]): ReturnType<typeof packPlugin>[]
   installedVersions(): Map<string, string>
   installDirectory(
     dir: string, expected: { name: string; version?: string }, signal: AbortSignal,
@@ -115,7 +115,7 @@ function safeRelativePath(raw: unknown): string {
     throw new HttpError(400, 'BAD_REQUEST', 'uploaded file path must be a string')
   }
   const normalized = raw.replaceAll('\\', '/').replace(/^(\.\/)+/, '')
-  if (!normalized || normalized.startsWith('/') || normalized.includes('\0')) {
+  if (!normalized || /^[A-Za-z]:/.test(normalized) || normalized.startsWith('/') || normalized.includes('\0')) {
     throw new HttpError(400, 'BAD_REQUEST', `invalid uploaded file path "${raw}"`)
   }
   const parts = normalized.split('/')
@@ -208,6 +208,9 @@ function parseUploadedFiles(raw: unknown): Array<{ path: string; data: Buffer }>
       throw new HttpError(400, 'BAD_REQUEST', `uploaded file "${path}" needs contentBase64`)
     }
     const data = Buffer.from(record.contentBase64, 'base64')
+    if (data.toString('base64') !== record.contentBase64) {
+      throw new HttpError(400, 'BAD_REQUEST', '无效的 Base64 文件内容：' + path)
+    }
     totalBytes += data.length
     if (totalBytes > MAX_UPLOAD_BYTES) {
       throw new HttpError(413, 'PAYLOAD_TOO_LARGE', 'plugin upload is too large')
@@ -337,6 +340,37 @@ class PluginManager {
       plugins: plugins.filter((p) => p.source === 'system' || !this.state.removed.includes(p.name)),
       installedDir: this.installedDir,
     }
+  }
+
+  private pack(plugin: PluginInfo) {
+    return packPlugin(plugin.name, this.revisions.snapshotDirectory(plugin.name) ?? plugin.dir)
+  }
+
+  exportPlugin(name: string) {
+    return this.pack(this.managed(name))
+  }
+
+  exportForNodes(types: string[]) {
+    const catalog = new Map(this.list().plugins.map(plugin => [plugin.name, plugin]))
+    const owners = new Map(this.ctx.nodes.disabledNodes().map(node => [node.name, node.plugin]))
+    for (const name of catalog.keys()) {
+      for (const type of this.ctx.nodes.pluginTypes(name)) owners.set(type, name)
+    }
+    const services = this.ctx.kernel.pluginServices()
+    const providers = new Map(services.flatMap(p => p.provides.map(key => [key, p.name] as const)))
+    const visited = new Set<string>()
+    const packages: ReturnType<typeof packPlugin>[] = []
+    const include = (name?: string) => {
+      if (!name || visited.has(name)) return
+      const plugin = catalog.get(name)
+      if (!plugin || plugin.source === 'system') return
+      visited.add(name)
+      // Install service providers before the plugins that inject them.
+      for (const key of services.find(p => p.name === name)?.requires ?? []) include(providers.get(key))
+      packages.push(this.pack(plugin))
+    }
+    for (const type of types) include(owners.get(type))
+    return packages
   }
 
   private save(state: ReturnType<typeof readPluginState>): void {
@@ -594,7 +628,7 @@ class PluginManager {
             throw new HttpError(400, 'BAD_REQUEST', `invalid uploaded file path "${file.path}"`)
           }
           mkdirSync(dirname(target), { recursive: true })
-          writeFileSync(target, file.data)
+          writeFileSync(target, file.data, { flag: 'wx' })
         }
         return this.finalizeStagedPlugin(stagingRoot, stagedDir, signal, { preview, fingerprint: data.fingerprint })
       })
@@ -713,6 +747,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     return result
   })
   ctx.provide('pluginInstaller', {
+    exportForNodes: types => manager.exportForNodes(types),
     installedVersions: () => new Map(manager.list().plugins.filter(p => p.source === 'installed').map(p => [p.name, p.version])),
     installDirectory: (dir, expected, signal, review) => change(() =>
       manager.installDirectory(dir, expected, operation(signal), review)),
@@ -726,6 +761,13 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       if (!('installedDir' in result)) return result
       return { ok: true, plugin: name, active: result.plugin.active, restartRequired: result.restartRequired }
     },
+  })
+  ctx.server.route('GET', '/api/plugins/:name/export', request => {
+    const data = manager.exportPlugin(request.params.name)
+    return HttpResult.json(data, { headers: {
+      'content-disposition': 'attachment; filename="' + data.name + '.flowx-plugin.json"',
+      'cache-control': 'no-store',
+    } })
   })
   ctx.server.route('GET', '/api/plugins', () => {
     const catalog = manager.list()

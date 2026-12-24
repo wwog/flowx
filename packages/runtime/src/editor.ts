@@ -2,7 +2,8 @@ import type { Context } from '@flowx/kernel'
 import { parseWorkflowCanvas, retryPolicySchema, type WorkflowGraphNode } from '@flowx/sdk'
 import type { SaveGraphSpec } from './definitions.ts'
 import { canonicalJson } from './json.ts'
-import { missingNodeError, type NodesService } from './nodes.ts'
+import type { NodesService } from './nodes.ts'
+import { inputSchema, scheduleError } from './checks.ts'
 
 function hasNodeEdits(previous: WorkflowGraphNode[], nodes: WorkflowGraphNode[]): boolean {
   const byId = new Map(previous.map(node => [node.id, node]))
@@ -30,11 +31,27 @@ export function inspectCanvas({ id, title, description, nodes, edges }: SaveGrap
 export function setWorkflowTriggers(ctx: Context, id: string, enabled: boolean) {
   const record = enabled && ctx.definitions.get(id)
   if (record) {
-    const missing = ctx.definitions.load(record).graph.nodes.find(node =>
-      !node.type.startsWith('trigger.') && !ctx.nodes.get(node.type))
-    if (missing) throw missingNodeError(ctx.nodes, missing.type)
+    const error = scheduleError(ctx.nodes, ctx.definitions.load(record))
+    if (error) throw error
   }
   ctx.definitions.setTriggersEnabled(id, enabled)
+  if (enabled) ctx.emit('flowx/triggers-enabled', id)
+}
+
+// Binding changes affect future starts on the current graph, never a pinned run.
+export function disableUnavailableSchedules(ctx: Context) {
+  if (ctx.get<{ ready: boolean }>('hostLifecycle')?.ready === false) return
+  const types = new Set(ctx.nodes.entries(true)
+    .filter(entry => entry.unavailable?.disableSchedule === true).map(entry => entry.definition.name))
+  if (!types.size) return
+  for (const { id, revision } of ctx.definitions.list()) {
+    if (!ctx.definitions.triggersEnabled(id)) continue
+    const definition = ctx.definitions.load(ctx.definitions.get(id, revision)!)
+    if (definition.triggers.some(trigger => trigger.type === 'schedule') &&
+        definition.graph.nodes.some(node => types.has(node.type))) {
+      ctx.definitions.setTriggersEnabled(id, false)
+    }
+  }
 }
 
 export async function planGraphSave(ctx: Context, spec: SaveGraphSpec) {
@@ -50,40 +67,44 @@ export async function planGraphSave(ctx: Context, spec: SaveGraphSpec) {
       (plan.stop.length > 0 && next.triggers.some(t => t.type !== 'manual'))
     plan.disableTriggers = automatic && ctx.definitions.triggersEnabled(id)
   }
-  return { ...plan, next }
+  const addingSchedule = next.triggers.some(t => t.type === 'schedule') && !previous?.triggers.some(t => t.type === 'schedule')
+  return { ...plan, next, addingSchedule }
 }
 
 // Commit the trigger switch with the revision. A failed write must leave live runs alone.
-export async function commitGraphSave(ctx: Context, spec: SaveGraphSpec, plan: { disableTriggers: boolean; stop: string[] }) {
-  const record = ctx.definitions.saveGraph(spec, { disableTriggers: plan.disableTriggers })
+export async function commitGraphSave(ctx: Context, spec: SaveGraphSpec, plan: Awaited<ReturnType<typeof planGraphSave>>) {
+  const disableTriggers = plan.disableTriggers || (plan.addingSchedule && Boolean(scheduleError(ctx.nodes, plan.next)))
+  const record = ctx.definitions.saveGraph(spec, { disableTriggers })
   await Promise.all(plan.stop.map(runId => ctx.workflows.cancel(runId, 'workflow edited')))
   return record
 }
 
 export function nodeCatalog(registry: NodesService) {
-  const schemaOf = (schema: unknown, io: 'input' | 'output'): unknown => {
-    const candidate = schema as { toJSONSchema?: (options: { io: typeof io }) => unknown } | undefined
-    if (!candidate || typeof candidate.toJSONSchema !== 'function') return null
+  const outputSchema = (schema: { toJSONSchema(): unknown }) => {
     try {
-      return candidate.toJSONSchema({ io })
+      return schema.toJSONSchema()
     } catch {
       return null
     }
   }
+  const catalog = registry.entries(true).map(({ definition: node, plugin, builtin, unavailable }) => ({
+    name: node.name,
+    title: node.title ?? node.name,
+    description: node.description ?? '',
+    help: node.help ?? '',
+    effect: node.effect,
+    builtin,
+    plugin,
+    unavailable: unavailable?.message,
+    fieldRules: node.fieldRules,
+    inputSchema: inputSchema(node),
+    outputSchema: outputSchema(node.output),
+  }))
   return {
     retrySchema: retryPolicySchema.toJSONSchema(),
     disabledNodes: registry.disabledNodes(),
-    nodes: registry.entries().map(({ definition: node, plugin, builtin }) => ({
-      name: node.name,
-      title: node.title ?? node.name,
-      description: node.description ?? '',
-      help: node.help ?? '',
-      effect: node.effect,
-      builtin,
-      plugin,
-      inputSchema: schemaOf(node.input, 'input'),
-      outputSchema: schemaOf(node.output, 'output'),
-    })),
+    nodes: catalog.filter(node => !node.unavailable),
+    unavailableNodes: catalog.filter(node => node.unavailable),
     triggers: [
       {
         type: 'trigger.schedule',

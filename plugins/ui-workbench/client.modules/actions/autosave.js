@@ -90,6 +90,8 @@ export function scheduleAutosave(app, { defer = false } = {}) {
   if (edit.error?.conflict) return
   edit.pending = true
   edit.error = null
+  const toggle = app.rootEl?.querySelector('[data-action="toggle-triggers"]')
+  if (toggle && !workflow.triggersEnabled && draft.nodes.some(node => node.type === 'trigger.schedule')) toggle.disabled = true
   updateSaveStatus(app)
   if (defer && !edit.confirmStop) {
     window.clearTimeout(edit.timer)
@@ -127,12 +129,12 @@ async function writeGraph(app, workflow, edit) {
       const recheck = workflow.check?.issues.length || saved.check?.issues.length
       workflow.graph = saved.graph
       workflow.check = saved.check
-      if (recheck && app.rootEl && app.state.workflow === workflow) refreshCatalogCards(app, { checksOnly: true })
       workflow.revision = saved.revision
       workflow.triggers = saved.triggers
       workflow.hasExternalTrigger = saved.hasExternalTrigger
+      workflow.triggersEnabled = saved.triggersEnabled
+      if (recheck && app.rootEl && app.state.workflow === workflow) refreshCatalogCards(app, { checksOnly: true })
       if (confirmed) {
-        workflow.triggersEnabled = saved.triggersEnabled
         // A fast second keystroke must not prompt on the just-stopped runs.
         await refreshRuns(app, { silent: true })
         if (workflow.edit !== edit) return
@@ -177,7 +179,7 @@ async function writeGraph(app, workflow, edit) {
   updateSaveStatus(app)
   const toggle = app.rootEl.querySelector('[data-action="toggle-triggers"]')
   if (!showTriggerSwitch(app.state)) toggle?.remove()
-  else if (toggle?.disabled) toggle.replaceWith(renderTriggerSwitch(app.state))
+  else if (toggle) toggle.replaceWith(renderTriggerSwitch(app.state))
 }
 
 export function retryAutosaves(app) {

@@ -2,10 +2,12 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@flowx/kernel'
 import {
   CONDITION_NODE_TYPE,
+  DEFAULT_LOOP_LIMIT,
   FOREACH_NODE_TYPE,
   FlowxError,
   LOOP_NODE_TYPE,
   itemErrorPolicy,
+  parseLoopCount,
   defineNode,
   z,
 } from '@flowx/sdk'
@@ -154,6 +156,17 @@ export function apply(ctx: Context): void {
   for (const loop of loops) {
     ctx.nodes.register({
       ...loop, effect: 'pure', builtin: true, output: loopOutput,
+      checkConfig(config, dynamic) {
+        const each = loop.name === FOREACH_NODE_TYPE
+        if (each && config.count !== undefined) return '数组迭代请使用 items，移除 count'
+        if (!each && config.items !== undefined) return '按次数循环请使用 count，移除 items'
+        if (dynamic.has(each ? 'items' : 'count')) return
+        const total = each ? (Array.isArray(config.items) ? config.items.length : undefined)
+          : parseLoopCount(config.count === undefined ? 1 : config.count)
+        if (total === undefined) return each ? '请填写数组或数组变量' : '循环次数须为非负整数'
+        const limit = config.maxIterations ?? DEFAULT_LOOP_LIMIT
+        if (typeof limit === 'number' && total > limit) return `迭代次数 ${total} 超过安全上限 ${limit}`
+      },
       execute() {
         throw new FlowxError('GRAPH_ONLY_NODE', `${loop.name} 是画布控制节点，由图形执行器处理`)
       },

@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@flowx/kernel": "workspace:*",
+    "@flowx/runtime": "workspace:*",
     "@flowx/sdk": "workspace:*",
     "croner": "^11.1.0"
   }

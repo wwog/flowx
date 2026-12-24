@@ -1,5 +1,5 @@
 import { confirmModal } from '@flowx/client-modules/modal'
-import { approveInstall } from './client.modules/approval.js'
+import { approveInstall, summary } from './client.modules/approval.js'
 import { css } from './client.modules/style.js'
 import { h, apiRequest } from '@flowx/client-modules/ui'
 import { icon } from './client.modules/ui.js'
@@ -421,6 +421,8 @@ function createView({ sidebar, closeSidebar }, slots, marketplace, count) {
 }
 
 export function apply(ctx) {
+  ctx.provide?.('plugins.summary', summary)
+  ctx.on('plugins/installed', () => { if (view) void loadPlugins() })
   ctx.effect(() => {
     const style = h('style', { text: css })
     document.head.append(style)

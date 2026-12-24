@@ -1,5 +1,6 @@
 import { h } from '@flowx/client-modules/ui'
-import { messageField, sameValue } from '../model/values.js'
+import { nodeWarnings } from '../model/diagnostics.js'
+import { renderTriggerSwitch } from './topbar.js'
 import { drawEdges, edgeColor } from '../canvas/edges.js'
 import {
   activeGraph,
@@ -9,46 +10,12 @@ import {
   nodeDisplayDescription,
   nodeDisplayTitle,
   nodeMetaFor,
-  triggerMetaFor,
 } from '../model/graph.js'
 import { historyNodeInfo, historyStepOutcomeText, summarizeValue } from '../model/history.js'
 import { EFFECT_LABELS, formatDuration, historyStateLabel } from '../shared/format.js'
 import { renderNodeIcon } from '../ui/icons.js'
 import { originBadge } from './origin.js'
 import { renderTerminal } from './terminal.js'
-
-export function nodeWarnings(state, node) {
-  const meta = nodeMetaFor(state, node.type)
-  const schema = triggerMetaFor(state, node.type)?.configSchema || meta?.inputSchema
-  const warnings = []
-  const missingKeys = new Set()
-  if (typeof node.title === 'string' && !node.title.trim()) warnings.push({ message: '请填写「节点标题」' })
-  const required = new Set(schema?.required || [])
-  for (const key of Object.keys(schema?.properties || {})) {
-    if (messageField(node, key) === 'required') required.add(key)
-  }
-  for (const key of required) {
-    const value = node.config?.[key]
-    if (value == null || (Array.isArray(value) && !value.length && messageField(node, key) === 'required') || (typeof value === 'string' && !value.trim())) {
-      warnings.push({ message: `请填写「${schema.properties?.[key]?.title || key}」` })
-      missingKeys.add(key)
-    }
-  }
-  if (!node.type.startsWith('trigger.') && !meta) {
-    const message = state.disabledNodes.has(node.type) ? '缺少运行插件，请启用' : '缺少运行插件'
-    warnings.push({ message, className: 'fx-missing-plugin' })
-    return warnings
-  }
-  // A saved diagnostic is stale as soon as its config changes, even during a pending PUT.
-  for (const issue of state.workflow?.check?.issues || []) {
-    if (issue.nodeId !== node.id || issue.kind === 'plugin' || missingKeys.has(issue.field)) continue
-    const saved = state.workflow.graph.nodes.find(n => n.id === node.id)
-    if (saved?.type === node.type && sameValue(saved.config, node.config)) {
-      warnings.push({ message: issue.message, className: 'fx-local-issue' })
-    }
-  }
-  return warnings
-}
 
 function updateNodeErrors(state, card, node) {
   const warnings = nodeWarnings(state, node)
@@ -58,6 +25,10 @@ function updateNodeErrors(state, card, node) {
   summary.hidden = invalid
   card.querySelector('.fx-node-errors')?.remove()
   if (!invalid) return
+  summary.after(renderWarnings(warnings))
+}
+
+export function renderWarnings(warnings) {
   const errors = h('div', { class: 'fx-node-errors', role: 'alert' })
   for (const { message, className } of warnings) {
     errors.appendChild(h('div', { class: className },
@@ -67,7 +38,15 @@ function updateNodeErrors(state, card, node) {
       message,
     ))
   }
-  summary.after(errors)
+  return errors
+}
+
+function refreshInspectorWarnings(app, node) {
+  if (node.id !== app.state.selectedNodeId) return
+  const slot = app.rootEl.querySelector('[data-node-warnings]')
+  if (!slot) return
+  const warnings = nodeWarnings(app.state, node)
+  slot.replaceChildren(...(warnings.length ? [renderWarnings(warnings)] : []))
 }
 
 function nodeHeading(state, node, history) {
@@ -242,6 +221,7 @@ export function refreshNodeCard(app, nodeId) {
     el.querySelector('.fx-terminal')?.remove()
     config.textContent = configSummary(node)
     updateNodeErrors(state, el, node)
+    refreshInspectorWarnings(app, node)
     drawEdges(app)
   }
 }
@@ -260,6 +240,9 @@ export function refreshCatalogCards(app, { checksOnly = false } = {}) {
       card.querySelector('.fx-node-head').replaceWith(...nodeHeading(state, node, false))
     }
     updateNodeErrors(state, card, node)
+    refreshInspectorWarnings(app, node)
   }
+  const toggle = app.rootEl.querySelector('[data-action="toggle-triggers"]')
+  if (toggle) toggle.replaceWith(renderTriggerSwitch(state))
   drawEdges(app)
 }

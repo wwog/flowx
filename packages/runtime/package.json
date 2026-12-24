@@ -10,6 +10,7 @@
     "@flowx/blobs": "workspace:*",
     "@flowx/kernel": "workspace:*",
     "@flowx/sdk": "workspace:*",
-    "@flowx/sqlite": "workspace:*"
+    "@flowx/sqlite": "workspace:*",
+    "croner": "^11.1.0"
   }
 }

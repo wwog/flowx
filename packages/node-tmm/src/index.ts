@@ -21,6 +21,8 @@ const cardInput = z.strictObject({
 })
 
 export function apply(ctx: Context) {
+  const checkConfig = (config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>) =>
+    ctx.apps.checkBinding('tmm', config, dynamic)
   const key = Symbol('tmm.receive')
 
   async function destination(chatId: string) {
@@ -31,7 +33,13 @@ export function apply(ctx: Context) {
   }
 
   ctx.nodes.register(defineNode({
+    checkConfig,
     name: 'tmm.send', title: 'TMM · 发送消息', builtin: true, effect: 'external',
+    fieldRules: {
+      text: { selector: 'messageType', cases: { text: 'required', at: 'optional' } },
+      path: { selector: 'messageType', cases: { image: 'required' } },
+      members: { selector: 'messageType', cases: { at: 'required' }, resetOn: ['chatId'] },
+    },
     description: '发送文本、图片或 @ 消息。',
     help: '普通消息不解析 HTML。图片使用执行机器上的 PNG 或 JPEG 绝对路径。@ 消息需选择成员，正文可留空。需要交互按钮时使用「TMM · 发送卡片」。',
     input: z.strictObject({
@@ -64,6 +72,7 @@ export function apply(ctx: Context) {
   }))
 
   ctx.nodes.register(defineNode({
+    checkConfig,
     name: 'tmm.card', title: 'TMM · 发送卡片', builtin: true, effect: 'external', graphContext: true,
     description: '发送 HTML 卡片，可添加操作按钮。',
     help: '使用 TMM 22 型自定义消息。支持段落、标题、强调、列表、表格、HTTPS 链接等，正文变量自动转义。按钮最多四个，有效期 24 小时。发送成功后直接继续，等待点击请添加「TMM · 收取消息」。',
@@ -82,6 +91,7 @@ export function apply(ctx: Context) {
   }))
 
   ctx.nodes.register(defineNode({
+    checkConfig,
     name: 'tmm.receive', title: 'TMM · 收取消息', builtin: true, effect: 'idempotent', resumeKey: key,
     description: '等待符合条件的新消息或按钮回复。',
     help: '不设置条件时等待任意会话的新消息。关联发送后自动使用原会话，普通消息和无按钮卡片等待引用回复，交互卡片等待指定或任意按钮。发送人和包含文字可进一步过滤。可用输出 action 分支。卡片过期后可取消运行。',

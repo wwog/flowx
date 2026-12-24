@@ -90,6 +90,8 @@ export function details(plugin, client, busy, signal) {
     h('header', { class: 'fx-plugin-heading' },
       h('h1', { text: plugin.name }),
       !system && h('div', { class: 'fx-plugin-actions' },
+        h('a', { class: 'fx-btn', href: '/api/plugins/' + encodeURIComponent(plugin.name) + '/export',
+          download: plugin.name + '.flowx-plugin.json', text: '导出插件' }),
         (plugin.active || plugin.loadError) && plugin.enabled && plugin.hasHostEntry && plugin.hotReloadable &&
           h('button', { class: 'fx-btn', 'data-action': 'reload-plugin', disabled: busy, text: '重新加载' }),
         plugin.allowed !== false && h('button', {

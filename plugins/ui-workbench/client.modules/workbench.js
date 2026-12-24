@@ -4,7 +4,9 @@ import { commitTitle } from './actions/title.js'
 import { connectEvents, refreshRuns } from './actions/runs.js'
 import { clearSelection } from './actions/selection.js'
 import { openHistory } from './actions/history.js'
-import { loadAll, refreshNodes, selectWorkflow } from './actions/workflows.js'
+import { acceptImports, loadAll, refreshNodes, selectWorkflow } from './actions/workflows.js'
+import { droppedFiles } from './transfer/files.js'
+import { reviewImports } from './transfer/dialog.js'
 import { clearConnection } from './canvas/edges.js'
 import { onClick } from './events/click.js'
 import { onChange, onInput } from './events/forms.js'
@@ -28,8 +30,8 @@ const POLL_MS = 2000
 
 function onEditorKeyDown(app, event) {
   const { state } = app
-  if (event.key !== 'Escape' || event.isComposing || !app.rootEl?.isConnected) return
-  if (closeToolbarMenu(app) || closeNodeMenu(app) || closeWorkflowMenu(app, true) || state.history.open || app.rootEl.querySelector('dialog[open]')) return
+  if (event.key !== 'Escape' || event.isComposing || !app.rootEl?.isConnected || document.querySelector('dialog[open]')) return
+  if (closeToolbarMenu(app) || closeNodeMenu(app) || closeWorkflowMenu(app, true) || state.history.open) return
   if (state.runPanelOpen) {
     state.runPanelOpen = false
     replaceRunPanel(app)
@@ -41,9 +43,10 @@ function onEditorKeyDown(app, event) {
   else clearSelection(app)
 }
 
-export function createWorkbench(agentLink, storage) {
+export function createWorkbench(ctx) {
   const app = {
-    storage,
+    storage: ctx.storage,
+    get: name => ctx.get?.(name),
     state: createState(),
     rootEl: null,
     eventSource: null,
@@ -58,7 +61,7 @@ export function createWorkbench(agentLink, storage) {
     refreshRunsQueued: false,
   }
   app.state.openAgent = (runId, callIndex, attempt) => {
-    const open = agentLink?.()
+    const open = app.get('agent.openStep')
     if (!open) return showToast(app, '请启用 Agent 插件', 'error')
     open({ runId, callIndex, attempt }).catch(error => showToast(app, error.message, 'error'))
   }
@@ -69,6 +72,33 @@ export function createWorkbench(agentLink, storage) {
     target.addEventListener(type, listener, options)
     listeners.push(() => target.removeEventListener(type, listener))
   }
+
+  app.importFiles = async entries => {
+    if (!entries.length || app.importing || app.state.busy) return
+    const controller = app.importing = new AbortController()
+    const items = await reviewImports(entries, controller, app.get('plugins.summary'))
+    if (app.importing !== controller) return
+    app.importing = null
+    if (items.some(item => item.installed)) {
+      ctx.emit?.('plugins/installed')
+      if (app.rootEl) await refreshNodes(app).catch(() => { app.retryNodes = true })
+    }
+    const imports = items.flatMap(item => item.saved ? [item.saved] : [])
+    if (!imports.length) return
+    const shell = app.get('shell')
+    if (!app.rootEl?.isConnected && shell) shell.navigate('main', { imports })
+    else await acceptImports(app, imports)
+  }
+  listen(window, 'dragover', (_, event) => {
+    if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
+  })
+  listen(window, 'drop', (_, event) => {
+    if (!event.dataTransfer || event.defaultPrevented) return
+    const entries = droppedFiles(event.dataTransfer)
+    if (!entries.length) return
+    event.preventDefault()
+    void app.importFiles(entries)
+  })
 
   async function visitRun(target) {
     await app.ready
@@ -81,6 +111,7 @@ export function createWorkbench(agentLink, storage) {
 
   function mount({ navigation, target } = {}) {
     app.target = target
+    if (target?.imports) queueMicrotask(() => acceptImports(app, target.imports))
     if (!app.tree) {
       app.tree = h('div', { class: 'fx-workflow-tree', role: 'group', 'aria-label': '所有工作流' })
       listen(app.tree, 'click', onClick)
@@ -154,6 +185,8 @@ export function createWorkbench(agentLink, storage) {
   }
 
   function dispose() {
+    app.importing?.abort()
+    app.importing = null
     flushDrafts(app)
     for (const remove of listeners.splice(0)) remove()
     window.clearTimeout(app.pendingInsert)

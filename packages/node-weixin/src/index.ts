@@ -6,7 +6,7 @@ import type { WeixinMessage } from '@flowx/app-weixin'
 import { isValidBlobId } from '@flowx/blobs'
 import { defineNode, z } from '@flowx/sdk'
 
-export const inject = ['nodes', 'workflows', 'weixin']
+export const inject = ['nodes', 'workflows']
 
 const messageType = z.enum(['text', 'image'])
 const labels = { text: '文字', image: '图片' }
@@ -31,13 +31,29 @@ async function image(ctx: Context, path: string) {
 }
 
 export function apply(ctx: Context) {
-  const session = ctx.weixin
   const key = Symbol('weixin.receive')
-  let order = 0
-  const lifetime = new AbortController()
-  ctx.effect(() => () => { lifetime.abort() })
+  let live: ReturnType<typeof bind> | undefined
+  function unavailable() {
+    if (live) return
+    return ctx.apps?.hasBinding('weixin')
+      ? { message: '微信连接已断开，请在 Apps 中检查连接' }
+      : { message: '微信未绑定，请在 Apps 中绑定微信', disableSchedule: true }
+  }
+  ctx.plugin({ name: 'weixin-node-session', inject: ['weixin'], apply(scope) {
+    live = bind(scope, key)
+    scope.emit('flowx/nodes-changed')
+    scope.effect(() => () => {
+      live = undefined
+      queueMicrotask(() => scope.emit('flowx/nodes-changed'))
+    })
+  } })
   ctx.nodes.register(defineNode({
     name: 'weixin.send', title: '微信 · 发送消息', builtin: true, effect: 'external',
+    unavailable,
+    fieldRules: {
+      text: { selector: 'messageType', cases: { text: 'required' } },
+      path: { selector: 'messageType', cases: { image: 'required' } },
+    },
     description: '发送文字或图片到绑定的微信。',
     help: '请先在本人微信给 ClawBot 发一条消息。长文字会分段发送。图片可用本机绝对路径或收取节点返回的图片附件 ID，单张最多 8 MB。发送结果不明时请先核对微信。',
     input: z.strictObject({
@@ -47,6 +63,8 @@ export function apply(ctx: Context) {
     }),
     output: z.object({ chatId: z.string(), messageId: z.string().describe('首条消息的客户端 ID'), sentAt: z.number() }),
     async execute({ messageType, text, path }, exec) {
+      if (!live) throw new Error(unavailable()?.message)
+      const { lifetime, session } = live
       const signal = AbortSignal.any([lifetime.signal, exec.signal])
       if (messageType === 'image') {
         if (!path) throw new Error('请填写图片路径')
@@ -58,6 +76,7 @@ export function apply(ctx: Context) {
   }))
   ctx.nodes.register(defineNode({
     name: 'weixin.receive', title: '微信 · 收取消息', builtin: true, effect: 'idempotent', resumeKey: key,
+    unavailable,
     description: '等待本人微信发来的下一条匹配消息。',
     help: '带图片的消息按图片筛选，包含文字匹配正文或随图文字。最早开始的匹配等待接收消息，Agent 不重复回复。图片附件 ID 在 images 中，读取失败时请检查 imageError。取消运行可结束等待。',
     input: z.strictObject({
@@ -72,12 +91,20 @@ export function apply(ctx: Context) {
       imageError: z.string().describe('图片读取失败原因，正常时为空'),
     }),
     async execute({ filter = '', messageType }, exec) {
+      if (!live) throw new Error(unavailable()?.message)
+      const { lifetime, restored, session, nextOrder } = live
       await restored
       lifetime.signal.throwIfAborted()
-      return exec.suspend({ chatId: session.chatId, since: Date.now(), order: ++order, filter, messageType })
+      return exec.suspend({ chatId: session.chatId, since: Date.now(), order: nextOrder(), filter, messageType })
     },
   }))
+}
 
+function bind(ctx: Context, key: symbol) {
+  const session = ctx.weixin
+  let order = 0
+  const lifetime = new AbortController()
+  ctx.effect(() => () => { lifetime.abort() })
   const pending = new Map<string, { runId: string; wait: z.infer<typeof waiting>; controller: AbortController }>()
   function watch(id: string, runId: string, payload: unknown) {
     const parsed = waiting.safeParse(payload)
@@ -137,6 +164,5 @@ export function apply(ctx: Context) {
     return false
   }
   ctx.effect(() => session.receive(receive))
-  ctx.emit('flowx/nodes-changed')
-  ctx.effect(() => () => queueMicrotask(() => ctx.emit('flowx/nodes-changed')))
+  return { session, lifetime, restored, nextOrder: () => ++order }
 }

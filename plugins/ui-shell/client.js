@@ -245,6 +245,8 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 .fx-workflow-status span { display: inline-flex; align-items: center; gap: 5px; }
 .fx-workflow-status span::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .fx-workflow-status .is-enabled { color: var(--fx-green); }
+.fx-workflow-status .fx-workflow-warning { gap: 3px; color: var(--fx-amber); font-weight: 550; }
+.fx-workflow-status .fx-workflow-warning::before { content: none; }
 .fx-workflow-status .is-running { color: var(--fx-blue); }
 .fx-workflow-status .is-waiting { color: var(--fx-amber); }
 .fx-workflow-status time { white-space: nowrap; }
@@ -322,6 +324,8 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   transition: transform .15s;
 }
 .fx-trigger-switch[aria-checked="true"] .fx-switch-track { background: #3cb87d; }
+.fx-trigger-switch.has-errors { color: var(--fx-amber); }
+.fx-trigger-switch.has-errors[aria-checked="true"] .fx-switch-track { background: var(--fx-amber); }
 .fx-trigger-switch[aria-checked="true"] .fx-switch-track::before { transform: translateX(13px); }
 .fx-wf-meta { color: var(--fx-faint); font-size: 11px; font-family: var(--fx-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fx-top-spacer { flex: 1; }
@@ -411,11 +415,10 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 .fx-node.bash-node:has(.fx-terminal) { min-height: 315px; }
 .fx-node.invalid { border-color: var(--fx-red); box-shadow: 0 0 0 1px #ff626d55, 0 8px 24px var(--fx-shadow); }
 .fx-node.invalid.selected { box-shadow: 0 0 0 4px #ff626d36; }
-.fx-node-errors { margin-top: 12px; padding: 6px 10px; background: var(--fx-red-bg); color: var(--fx-red); border-radius: 9px; }
+.fx-node-errors { margin-top: 12px; padding: 6px 10px; background: var(--fx-amber-bg); color: var(--fx-amber); font-weight: 550; border-radius: 9px; }
 .fx-node-errors > div { display: flex; gap: 6px; align-items: center; padding: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
 .fx-node-errors svg { flex: none; }
-.fx-node-errors:has(.fx-missing-plugin, .fx-local-issue) { background: var(--fx-amber-bg); }
-.fx-node-errors :is(.fx-missing-plugin, .fx-local-issue) { color: var(--fx-amber); font-weight: 550; }
+[data-node-warnings]:empty { display: none; }
 .fx-node.control-node { padding-right: 50px; }
 .fx-port-label {
   position: absolute; right: 14px; transform: translateY(-50%); font-size: 9.5px; color: var(--fx-muted);

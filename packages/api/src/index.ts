@@ -3,8 +3,9 @@ import {
   checkWorkflow, commitGraphSave, externalTriggerIds, foldRun, nodeCatalog, planGraphSave, setWorkflowTriggers, toRunView,
   type DefinitionRecord, type DefinitionSummary, type JournalEvent, type RunStatus, type RunSummary,
 } from '@flowx/runtime'
-import { FlowxError, type GraphRunTarget, type GraphWorkflowSpec, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
+import { FlowxError, parseWorkflowCanvas, type GraphRunTarget, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
 import { HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
+import { canvasOnly, saveExport } from './transfer.ts'
 import { registerTerminals, terminalPrompts } from './terminal.ts'
 
 function fail(error: unknown): never {
@@ -48,6 +49,7 @@ export function apply(ctx: Context): void {
   registerTerminals(ctx)
   const send = eventStream(ctx, '/api/events', () => ({ now: new Date().toISOString() }))
   ctx.on('flowx/nodes-changed', () => send('nodes-changed'))
+  ctx.on('flowx/bindings-changed', () => send('nodes-changed'))
   ctx.on('flowx/run-event', ({ runId, event }: { runId: string; event: JournalEvent }) => {
     const { seq, ts, type, data } = event
     send('run-event', { runId, seq, ts, type, callIndex: data.callIndex, node: data.node })
@@ -90,7 +92,13 @@ export function apply(ctx: Context): void {
     triggersEnabled: definitions.triggersEnabled(record.id),
   })
 
-  add('GET', '/api/workflows', () => {
+  add('GET', '/api/workflows', request => {
+    if (request.query.get('checks') === '1') {
+      return { workflows: definitions.list().map(record => {
+        const { id, revision, check } = workflowView(record, true)
+        return { id, revision, check, triggersEnabled: definitions.triggersEnabled(id) }
+      }) }
+    }
     const external = externalTriggerIds(ctx)
     return { workflows: definitions.list().map(record => editorView(record, external)) }
   })
@@ -113,12 +121,19 @@ export function apply(ctx: Context): void {
 
   add('GET', '/api/workflows/:id', (request) => ({ workflow: editorView(currentWorkflow(request)) }))
 
-  add('GET', '/api/workflows/:id/export', (request) => {
-    const record = currentWorkflow(request)
+  function exportSpec(record: DefinitionRecord) {
     const { id, title, description } = record
     const { graph } = definitions.load(record)
+    const installer = ctx.get<{ exportForNodes(types: string[]): unknown[] }>('pluginInstaller')
+    const plugins = installer?.exportForNodes(graph.nodes.map(node => node.type))
+    return { id, title, description, graph, ...(plugins?.length && { plugins }) }
+  }
+
+  add('GET', '/api/workflows/:id/export', (request) => {
+    const record = currentWorkflow(request)
+    const { id } = record
     const filename = id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120)
-    return HttpResult.json({ id, title, description, graph }, {
+    return HttpResult.json(exportSpec(record), {
       headers: {
         'content-disposition': `attachment; filename="${filename}.flowx.json"`,
         'cache-control': 'no-store',
@@ -126,8 +141,20 @@ export function apply(ctx: Context): void {
     })
   })
 
+  add('POST', '/api/workflows/:id/export', request => {
+    if (request.headers['x-flowx-export'] !== '1') throw new HttpError(403, 'EXPORT_HEADER', '请从导出窗口保存文件')
+    const record = currentWorkflow(request)
+    checkRevision(record.id, request.headers['if-match'])
+    return saveExport(objectBody(request).directory, record.sourcePath, exportSpec(record))
+  })
+
+  add('POST', '/api/workflows/preview', request => {
+    const definition = parseWorkflowCanvas(canvasOnly(request.body))
+    return { check: checkWorkflow(ctx.nodes, definition) }
+  })
+
   add('POST', '/api/workflows/import', (request) => {
-    const record = definitions.importGraph(request.body as GraphWorkflowSpec)
+    const record = definitions.importGraph(canvasOnly(request.body))
     return { ok: true, workflow: editorView(record) }
   })
 

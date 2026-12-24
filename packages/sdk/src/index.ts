@@ -80,6 +80,12 @@ export interface NodeExecutionContext {
   suspend(payload: JsonValue): never
 }
 
+export interface NodeUnavailable {
+  message: string
+  /** Persistently switch off schedules that use this node, e.g. after an account is unbound. */
+  disableSchedule?: boolean
+}
+
 export interface NodeDefinition<Input = unknown, Output = unknown> {
   name: string
   title?: string
@@ -95,7 +101,15 @@ export interface NodeDefinition<Input = unknown, Output = unknown> {
   graphContext?: boolean
   input: z.ZodType<Input>
   output: z.ZodType<Output>
-  /** Read-only local checks on raw canvas config. Dynamic fields depend on runtime templates. */
+  /** Selector values not listed in cases hide the field. Selector defaults come from input. */
+  fieldRules?: Record<string, {
+    selector: string
+    cases: Record<string, 'required' | 'optional'>
+    resetOn?: string[]
+  }>
+  /** Explain a temporarily unavailable registration. Keep its schema for existing cards. */
+  unavailable?(): NodeUnavailable | undefined
+  /** Synchronous, read-only local checks on raw config. Defer dynamic fields to execution. */
   checkConfig?(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
   /**
    * Return the node output, or call `exec.suspend(payload)` (which never
@@ -265,6 +279,7 @@ export interface GraphWorkflowSpec {
 export interface WorkflowDefinition extends GraphWorkflowSpec {
   /** Derived on load for editable canvases that cannot start a run yet. */
   incompleteReason?: string
+  incompleteNodes?: { ids: string[]; message: string }
   triggers: WorkflowTriggerSpec[]
 }
 
@@ -333,7 +348,11 @@ interface GraphIndex {
 
 // Illegal nodes and edges prevent saving. Entry, reachability and loop issues
 // prevent execution but remain editable. Reuse the index when interpreting.
-function inspectGraphEntry(graph: WorkflowGraph): GraphIndex | { issue: string } {
+function incomplete(issue: string, message: string, ...ids: string[]) {
+  return { issue, incompleteNodes: { ids, message } }
+}
+
+function inspectGraphEntry(graph: WorkflowGraph): GraphIndex | ReturnType<typeof incomplete> {
   if (!graph || typeof graph !== 'object' || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) {
     return invalid('graph must have nodes and edges arrays')
   }
@@ -404,12 +423,12 @@ function inspectGraphEntry(graph: WorkflowGraph): GraphIndex | { issue: string }
   }
 
   const steps = graph.nodes.filter((node) => !isTriggerNodeType(node.type))
-  if (steps.length === 0) return { issue: 'graph has no step node' }
+  if (steps.length === 0) return incomplete('graph has no step node', '请添加执行步骤', ...byId.keys())
   for (const step of steps) {
     if (isLoop(step.type)) {
       const hasBody = (outgoing.get(step.id) ?? []).some((edge) => edge.fromPort === 'body')
       const label = step.type === FOREACH_NODE_TYPE ? 'iteration' : 'loop'
-      if (!hasBody) return { issue: `${label} node "${step.id}" needs a "body" edge` }
+      if (!hasBody) return incomplete(`${label} node "${step.id}" needs a "body" edge`, '请连接循环体出口', step.id)
     }
   }
 
@@ -417,14 +436,14 @@ function inspectGraphEntry(graph: WorkflowGraph): GraphIndex | { issue: string }
   if (!startId) {
     const starts = steps.filter(step => !incoming.has(step.id))
     if (starts.length !== 1) {
-      return { issue: `graph needs exactly one starting step node; found ${starts.length} (connect a trigger node to set the entry)` }
+      return incomplete(`graph needs exactly one starting step node; found ${starts.length} (connect a trigger node to set the entry)`,
+        '无法确定唯一入口，请连接步骤或指定触发器入口', ...(starts.length ? starts : steps).map(s => s.id))
     }
     startId = starts[0]!.id
   }
 
   const index = { startId, byId, outgoing }
-  const issue = pathIssue(index, steps)
-  return issue ? { issue } : index
+  return pathIssue(index, steps) ?? index
 }
 
 // A body is a region with one return target. Nested loops act as a single
@@ -438,14 +457,14 @@ function pathIssue({ startId, byId, outgoing }: GraphIndex, steps: WorkflowGraph
   while (pending.length) {
     const [id, owner] = pending.pop()!
     if (owners.has(id)) {
-      if (owners.get(id) !== owner) return `node "${id}" crosses loop body boundaries`
+      if (owners.get(id) !== owner) return incomplete(`node "${id}" crosses loop body boundaries`, '连线跨越了循环体边界', id)
       continue
     }
     owners.set(id, owner)
     const edges = outgoing.get(id) ?? []
     const exits = edges.filter(edge => edge.fromPort !== 'body')
     if (owner && exits.length !== (byId.get(id)!.type === CONDITION_NODE_TYPE ? 2 : 1)) {
-      return `every branch of "${id}" must return to loop "${owner}"`
+      return incomplete(`every branch of "${id}" must return to loop "${owner}"`, `请将每个分支连回循环「${owner}」`, id)
     }
     for (const edge of edges) {
       if (edge.fromPort === 'body') {
@@ -459,8 +478,9 @@ function pathIssue({ startId, byId, outgoing }: GraphIndex, steps: WorkflowGraph
       }
     }
   }
-  const disconnected = steps.find(step => !owners.has(step.id))
-  if (disconnected) return `graph contains disconnected or unreachable node "${disconnected.id}"`
+  const disconnected = steps.filter(step => !owners.has(step.id)).map(step => step.id)
+  if (disconnected.length) return incomplete(`graph contains disconnected or unreachable node "${disconnected[0]}"`,
+    '从入口无法到达此节点，请检查连线', ...disconnected)
   const reached = new Set<string>()
   while (returns.length) {
     const id = returns.pop()!
@@ -469,7 +489,7 @@ function pathIssue({ startId, byId, outgoing }: GraphIndex, steps: WorkflowGraph
     for (const from of incoming.get(id) ?? []) returns.push(from)
   }
   for (const [id, owner] of owners) {
-    if (owner && !reached.has(id)) return `node "${id}" cannot return to loop "${owner}"`
+    if (owner && !reached.has(id)) return incomplete(`node "${id}" cannot return to loop "${owner}"`, `无法返回循环「${owner}」，请检查连线`, id)
   }
 }
 
@@ -531,7 +551,7 @@ interface LoopFrame {
   skipped?: boolean
 }
 
-const DEFAULT_LOOP_LIMIT = 1000
+export const DEFAULT_LOOP_LIMIT = 1000
 const MAX_LOOP_LIMIT = 100000
 const MAX_GRAPH_STEPS = 100000
 
@@ -561,7 +581,7 @@ function loopOutput(frame: LoopFrame) {
   }
 }
 
-function parseLoopCount(value: unknown): number | undefined {
+export function parseLoopCount(value: unknown): number | undefined {
   if (typeof value === 'number') {
     return Number.isInteger(value) && value >= 0 ? value : undefined
   }
@@ -856,6 +876,6 @@ export function parseWorkflowCanvas(spec: GraphWorkflowSpec): WorkflowDefinition
     ...(description === undefined ? {} : { description }),
     graph,
     triggers: collectGraphTriggers(graph),
-    ...('issue' in entry ? { incompleteReason: entry.issue } : {}),
+    ...('issue' in entry ? { incompleteReason: entry.issue, incompleteNodes: entry.incompleteNodes } : {}),
   }
 }
