@@ -77,8 +77,8 @@ export interface Connector {
   category: string
   /** The client must provide apps.view.<view> for the connected app. */
   view: string
-  /** Local PNG or SVG packaged with the connector. */
-  icon: URL
+  /** Local PNG or SVG packaged with the connector. Omit to use the default Apps icon. */
+  icon?: URL
   /** A local tool manages its own credentials. Probe without starting a job. */
   local?: () => Promise<void>
   /** Display-safe data read only when the connected local app's view is opened. */
@@ -218,6 +218,13 @@ function begin<T extends ScanAttempt | OAuthAttempt>(app: Registration, attempt:
 }
 
 export const inject = ['server']
+
+const defaultIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#64748b">
+  <rect x="2" y="2" width="9" height="9" rx="2"/>
+  <rect x="13" y="2" width="9" height="9" rx="2"/>
+  <rect x="2" y="13" width="9" height="9" rx="2"/>
+  <rect x="13" y="13" width="9" height="9" rx="2"/>
+</svg>`
 
 const ttl = 600
 const random = () => randomBytes(32).toString('hex')
@@ -436,7 +443,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     },
     register(connector, clearData) {
       const caller = ctx.kernel.applyingFiber('ctx.apps.register')
-      const { id, oauth, token } = connector
+      const { id, oauth, token, icon } = connector
       if (!oauth && !token && !connector.local && !connector.qr) throw new Error('app needs a connection method')
       if (connector.local && (oauth || token || connector.qr)) throw new Error('local apps manage their own credentials')
       if (connector.localDetails && !connector.local) throw new Error('local details require a local app')
@@ -445,7 +452,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       if (typeof connector.view !== 'string' || !/^[a-z][a-z0-9_-]*$/.test(connector.view)) {
         throw new Error('app needs a valid category view: ' + id)
       }
-      if (connector.icon?.protocol !== 'file:' || !/\.(png|svg)$/.test(connector.icon.pathname)) {
+      if (icon !== undefined && (icon?.protocol !== 'file:' || !/\.(png|svg)$/.test(icon.pathname))) {
         throw new Error('app needs a local PNG or SVG icon: ' + id)
       }
       const port = oauth?.callbackPort
@@ -474,11 +481,12 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   ctx.provide('apps', service)
 
   ctx.server.route('GET', '/api/apps/:id/icon', ({ params }) => {
-    const icon = apps.get(params.id)?.connector.icon
-    if (!icon) throw new HttpError(404, 'UNKNOWN_APP', '未找到该应用')
-    return new HttpResult(readFileSync(icon), {
+    const app = apps.get(params.id)
+    if (!app) throw new HttpError(404, 'UNKNOWN_APP', '未找到该应用')
+    const { icon } = app.connector
+    return new HttpResult(icon ? readFileSync(icon) : defaultIcon, {
       headers: {
-        'content-type': icon.pathname.endsWith('.svg') ? 'image/svg+xml' : 'image/png',
+        'content-type': icon?.pathname.endsWith('.png') ? 'image/png' : 'image/svg+xml',
         'cache-control': 'private, max-age=3600',
       },
     })

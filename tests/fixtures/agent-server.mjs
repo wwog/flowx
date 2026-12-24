@@ -64,7 +64,10 @@ async function manageWorkflow(mcp) {
   assert.equal(config.approvalPolicy, 'on-request')
   assert.equal(config.sandbox, 'workspace-write')
   assert.equal(mcp.default_tools_approval_mode, undefined)
-  assert.deepEqual(mcp.tools, Object.fromEntries(tools.map(t => [t.name, { approval_mode: 'approve' }])))
+  const auto = config.approvalsReviewer === 'auto_review'
+  assert.deepEqual(mcp.tools, Object.fromEntries(tools.map(t => [t.name, {
+    approval_mode: auto && ['flowx_workflow', 'flowx_run'].includes(t.name) ? 'auto' : 'approve',
+  }])))
   assert.ok(mcp.tool_timeout_sec > 60)
   assert.equal(tools.find(t => t.name === 'flowx_workflow').annotations.readOnlyHint, false)
   assert.equal((await invoke('flowx_workflows')).isError, false)
@@ -80,6 +83,17 @@ async function manageWorkflow(mcp) {
   const created = await workflow('save', { action: 'create', id: 'approval-demo',
     graph: { nodes: [{ id: 'ask', type: 'human.confirm', config: { question: 'proceed?' } }], edges: [] } })
   if (!created.isError) assert.equal(JSON.parse(created.content[0].text).id, 'approval-demo')
+  if (auto) {
+    const { id, revision } = JSON.parse(created.content[0].text)
+    const update = await workflow('publish', { action: 'update', id, revision, title: '早报',
+      graph: { nodes: [{ id: 'timer', type: 'trigger.schedule', config: { cron: '0 9 * * *' } },
+        { id: 'step', type: 'delay', config: { durationMs: 1 } }], edges: [{ id: 'link', from: 'timer', to: 'step' }] } })
+    const saved = JSON.parse(update.content[0].text)
+    assert.equal(saved.triggersEnabled, false)
+    const enable = await workflow('enable', { action: 'triggers', id, revision: saved.revision, enabled: true })
+    assert.equal(enable.isError, false)
+    assert.equal((await invoke('flowx_run', { action: 'start', id, input: {} })).isError, false)
+  }
 }
 const mcpApproval = {
   serverName: 'flowx_runtime', mode: 'form', requestedSchema: { type: 'object', properties: {} },
@@ -153,7 +167,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(p.approvalPolicy, full ? 'never' : 'on-request')
     const type = full ? 'dangerFullAccess' : p.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite'
     reply({ thread: { id: session.threadId, ephemeral: p.model !== 'persistent', path: null }, cwd: p.cwd, model: p.model, approvalPolicy: p.approvalPolicy,
-      approvalsReviewer: p.approvalsReviewer,
+      approvalsReviewer: p.model === 'manual-review' ? 'user' : p.approvalsReviewer,
       sandbox: { type: p.model === 'bad' ? 'dangerFullAccess' : p.model === 'restricted' ? 'workspaceWrite' : type } })
   }
   const target = p?.threadId ?? (!method && requests.get(id))
@@ -207,10 +221,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (text === 'manage workflow') {
       await manageWorkflow(config.config['mcp_servers.flowx_runtime'])
       complete('completed')
+    } else if (text === 'review workflow') {
+      assert.equal(config.approvalsReviewer, 'auto_review')
+      assert.equal(config.config['mcp_servers.flowx_runtime'].tools.flowx_workflow.approval_mode, 'auto')
+      send('mcpServer/elicitation/request', { ...mcpApproval, _meta: { ...mcpApproval._meta,
+        tool_params: { action: 'create', id: 'approval-demo', graph: { nodes: [], edges: [] } },
+      } }, 'review')
     } else if (text === 'mcp approval') {
       send('mcpServer/elicitation/request', mcpApproval, 0)
     } else if (text === 'full' || text === 'restricted again') {
       const full = text === 'full'
+      assert.equal(config.approvalsReviewer, full ? 'user' : 'auto_review')
       assert.equal(config.sandbox, full ? 'danger-full-access' : 'workspace-write')
       complete('completed')
     } else if (text === 'approve') {
@@ -242,6 +263,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: (history.length ? 'continued ' : 'new ') + text } })
       complete('completed')
     }
+  }
+  if (id === 'review') {
+    if (result.action === 'accept') {
+      const { invoke } = await runtimeClient(config.config['mcp_servers.flowx_runtime'])
+      const created = await invoke('flowx_workflow', { action: 'create', id: 'approval-demo', graph: { nodes: [], edges: [] } })
+      assert.equal(created.isError, false)
+    } else assert.equal(result.action, 'decline')
+    complete('completed')
   }
   if (id === 0) {
     assert.deepEqual(result, { action: 'accept', content: {}, _meta: null })

@@ -37,7 +37,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const project = { name: 'flowx', cwd: '/tmp/flowx', id: 'p', bindings: {}, self: true }
   const available = [project]
   const commands = [{ name: '/创建插件', hint: '创建插件' }]
-  const provider = { name: 'Codex', id: 'codex', modes: [{ id: 'ask', name: '由我批准' },
+  const provider = { name: 'Codex', id: 'codex', defaultChatMode: 'auto', modes: [
+    { id: 'ask', name: '由我批准' }, { id: 'auto', name: '帮我批准' },
     { id: 'full-access', name: '完全访问', confirmation: '确认访问' }] }
   let sent: any
   const replies: unknown[] = []
@@ -225,6 +226,10 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   find('[aria-label="权限模式"]')!.click()
   ;(await wait('[aria-label="完全访问"]')).click()
   ;(await wait('[aria-label="取消"]')).click()
+  assert.equal(find('[aria-label="权限模式"]')!.textContent, '帮我批准')
+  find('[aria-label="权限模式"]')!.click()
+  ;(await wait('[aria-label="由我批准"]')).click()
+  await wait('[aria-label="权限模式"][aria-expanded="false"]')
   assert.equal(find('[aria-label="权限模式"]')!.textContent, '由我批准')
   find('[aria-label="权限模式"]')!.click()
   ;(await wait('[aria-label="完全访问"]')).click()

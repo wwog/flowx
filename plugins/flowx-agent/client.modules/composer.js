@@ -48,7 +48,7 @@ export function Composer({ project, projects, commands = [], select, settings, o
   }
   const model = models.find(m => m.id === draft.model) || models.find(m => m.default) || models[0]
   const effort = model?.efforts.includes(draft.effort) ? draft.effort : model?.defaultEffort
-  const mode = provider?.modes.find(m => m.id === draft.mode) || provider?.modes[0]
+  const mode = provider?.modes.find(m => m.id === (draft.mode ?? provider.defaultChatMode)) || provider?.modes[0]
   const images = draft.images || []
   const bound = Object.keys(project.bindings).length > 0
   const disabled = !draft.text?.trim() || busy || !provider || !model

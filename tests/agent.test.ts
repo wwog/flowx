@@ -380,6 +380,7 @@ test('Codex checks full access on resume and ignores legacy speed settings', asy
   const project = meta.projects[0].id
   assert.equal('fastTier' in (await json(host, '/models/codex'))[0], false)
   assert.equal(meta.providers[0].modes[0].id, 'ask')
+  assert.equal(meta.providers[0].defaultChatMode, 'auto')
   assert.ok(meta.providers[0].modes.find((m: { id: string }) => m.id === 'full-access').confirmation)
   const full = { ...prompt, project, mode: 'full-access', serviceTier: 'priority', text: 'full' }
   const { chat } = await json(host, '/turns', full)
@@ -387,7 +388,7 @@ test('Codex checks full access on resume and ignores legacy speed settings', asy
   assert.equal('serviceTier' in (await json(host)).chats[0], false)
   await json(host, '/turns', { ...prompt, project, chat, text: 'restricted again' })
   await until(host, chat, s => s.turns[1]?.status === 'completed')
-  assert.equal((await json(host)).chats[0].mode, 'ask')
+  assert.equal((await json(host)).chats[0].mode, 'auto')
   const mismatch = await json(host, '/turns', { ...full, model: 'restricted' })
   const failed = await until(host, mismatch.chat, s => s.turns[0].status === 'failed')
   assert.match(failed.turns[0].error, /权限不匹配/)
@@ -743,6 +744,41 @@ test('Codex discovers and calls read-only runtime MCP tools on new and resumed t
   }
 })
 
+test('new Codex chats use automatic review and save a new workflow without a separate prompt', async t => {
+  const host = await hostFor(t, { ...options(), workflowDir: makeTempDir(),
+    enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent'] })
+  const project = (await json(host)).projects[0].id
+  const { chat } = await json(host, '/turns', { ...prompt, project, text: 'manage workflow' })
+  const result = await until(host, chat, s => s.requests.length || s.turns[0].status !== 'running')
+  assert.deepEqual(result.requests, [])
+  assert.equal(result.turns[0].status, 'completed')
+  assert.equal((await json(host)).chats[0].mode, 'auto')
+  assert.equal(host.host.ctx.definitions.get('approval-demo')?.title, '早报')
+  assert.equal(host.host.ctx.definitions.triggersEnabled('approval-demo'), true)
+  await host.host.ctx.workflows.waitForIdle()
+  assert.equal((await host.host.ctx.workflows.list())[0].status, 'completed')
+})
+
+test('automatic review still delivers Codex escalations and respects a refusal before MCP dispatch', async t => {
+  const host = await hostFor(t, { ...options(), workflowDir: makeTempDir(),
+    enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
+  const project = (await json(host)).projects[0].id
+  const input = { ...prompt, project, text: 'review workflow' }
+  const mismatch = await json(host, '/turns', { ...input, model: 'manual-review' })
+  const failed = await until(host, mismatch.chat, s => s.turns[0].status === 'failed')
+  assert.match(failed.turns[0].error, /权限不匹配/)
+  for (const accept of [false, true]) {
+    const { chat } = await json(host, '/turns', input)
+    const [question] = (await until(host, chat, s => s.requests.length)).requests
+    assert.match(question.detail, /approval-demo/)
+    assert.equal(host.host.ctx.definitions.get('approval-demo'), undefined)
+    await json(host, '/chats/' + chat + '/reply', { request: question.id, accept })
+    const result = await until(host, chat, s => s.requests.length || s.turns[0].status === 'completed')
+    assert.deepEqual(result.requests, [])
+    assert.equal(!!host.host.ctx.definitions.get('approval-demo'), accept)
+  }
+})
+
 test('Codex reads node parameters and waits for a single Flowx approval before saving a workflow', async t => {
   const host = await hostFor(t, { ...options(), workflowDir: makeTempDir(),
     enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-node-agent'] })
@@ -750,7 +786,7 @@ test('Codex reads node parameters and waits for a single Flowx approval before s
   const { definitions } = host.host.ctx
   let chat
   for (const accept of [false, true]) {
-    const response = await json(host, '/turns', { ...prompt, project, chat, text: 'manage workflow' })
+    const response = await json(host, '/turns', { ...prompt, project, chat, mode: 'ask', text: 'manage workflow' })
     chat = response.chat
     const pending = await until(host, chat, s => s.requests.length || s.turns.at(-1).status !== 'running')
     assert.equal(pending.requests.length, 1, JSON.stringify(pending))
@@ -980,6 +1016,7 @@ test('Agent workflow nodes associate tasks across runs, resume local chats and r
   assert.deepEqual(await run('find'), { found: false, chat: '', running: false, items: [] })
   const first = await run('fix')
   assert.equal(first.text, 'new fix')
+  assert.equal((await json(h)).chats[0].mode, 'ask')
   assert.equal(first.reused, false)
   assert.equal(existsSync(join(h.dataDir, 'codex')), false)
   const snapshot = await json(h, '/chats/' + first.chat)

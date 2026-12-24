@@ -29,7 +29,11 @@ https://github.com/user-attachments/assets/306b35a4-29be-4dad-8013-2afedd9cdd4a
 
 “早上出门前，帮我看看今天该骑车还是坐地铁。”
 
-打开 **Agent**，在默认的 **flowx** 项目里点 **创建工作流**。说清你的城市、出门时间和判断标准，让 Codex 帮你搭好流程。想在侧栏加一页自己的骑行日历？点 **创建插件**，连页面和按钮也能自己定。
+打开 **Agent**，在默认的 **flowx** 项目里点 **创建工作流**。说清你的城市、出门时间和判断标准，让 Codex 帮你搭好流程。
+
+新聊天默认选择「帮我批准」，由 Codex 根据你的要求和具体操作决定是否需要你确认。打开 **工作流** 就能看到最新的名称、画布和定时状态，无需重启。想逐次确认改动，可以在输入框下方切换到「由我批准」。
+
+想在侧栏加一页自己的骑行日历？点 **创建插件**，连页面和按钮也能自己定。
 
 ![在 Flowx 的 Agent 新聊天中，用两句话描述成都通勤早报的时间和判断规则](docs/screenshots/agent.png)
 
@@ -85,6 +89,8 @@ Flowx 的[自研内核](docs/kernel.md)采用 **Cordis 式的插件设计**。�
 
 **接入私人助手**　先在本机登录 Codex，再到 **Apps → AI 助手 → ChatGPT-Codex** 连接。用[微信扫码绑定 ClawBot](docs/apps.md#微信-clawbot) 并发一条私聊消息，或从插件市场安装 [Telegram](docs/apps.md#telegram) 并绑定自己的机器人。收发消息时请保持 Flowx 运行。
 
+**桌面更新**　在「设置 → 软件更新」检查更新。桌面版会直接升级到最新稳定版。当前版本之后的任一稳定版标记了强制更新，就必须升级到最新版。普通更新可选「忽略此版本」，仍可在设置里手动下载，发布新版后会再次提醒。
+
 候选版更新前，请退出 Flowx、停止服务并备份 `~/Library/Application Support/Flowx-App/data/`。默认页面和 API 无需登录，请只运行可信插件和脚本，勿将端口直接开放到公网。
 
 <details>
@@ -96,6 +102,8 @@ Flowx 的[自研内核](docs/kernel.md)采用 **Cordis 式的插件设计**。�
 pnpm install
 pnpm flowx
 ```
+
+开发 [Apps 连接插件](docs/apps.md#连接插件的架构)时，可以省略 `icon` 使用默认图标。分类、视图和连接方式仍须声明。
 
 </details>
 

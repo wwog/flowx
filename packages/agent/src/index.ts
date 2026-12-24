@@ -218,7 +218,10 @@ export function apply(ctx: Context, raw: unknown) {
     register(value: AgentProvider) {
       const caller = ctx.kernel.applyingFiber('ctx.agents.register')
       if (!/^[a-z][a-z0-9_-]*$/.test(value.id) ||
-          providers.has(value.id) || !value.modes.length) throw new Error('Invalid agent registration: ' + value.id)
+          providers.has(value.id) || !value.modes.length ||
+          (value.defaultChatMode !== undefined && !value.modes.some(m => m.id === value.defaultChatMode && !m.confirmation))) {
+        throw new Error('Invalid agent registration: ' + value.id)
+      }
       return caller.ctx.effect(() => {
         providers.set(value.id, { provider: value, owner: caller.name })
         send('refresh')
@@ -312,7 +315,7 @@ export function apply(ctx: Context, raw: unknown) {
     tasks: store.tasks.queue().map(summary),
     settings: store.tasks.settings(),
     commands,
-    providers: Array.from(providers.values(), ({ provider: { id, name, modes } }) => ({ id, name, modes })),
+    providers: Array.from(providers.values(), ({ provider: { id, name, modes, defaultChatMode } }) => ({ id, name, modes, defaultChatMode })),
     sources: projectSources(ctx),
     projects: store.projects(),
     chats: store.chats(false, canResume).map(row => ({ ...row, ...activity(row.id) })),
@@ -446,7 +449,7 @@ export function apply(ctx: Context, raw: unknown) {
       if (!agent.supportsMcp || ordinaryProject) return agent.run(prompt, sink)
       const tools = [
         ...runtimeTools(ctx, () => turn.status === 'running' && !signal.aborted),
-        ...(!origin && !channel ? managementTools(ctx, input, sink) : []),
+        ...(!origin && !channel ? managementTools(ctx, input, sink, agent.reviewsMcpTool) : []),
       ]
       if (!tools.length) return agent.run(prompt, sink)
       return withRuntimeMcp(tools, signal, mcp => agent.run({ ...prompt, mcp }, sink))
@@ -552,7 +555,8 @@ export function apply(ctx: Context, raw: unknown) {
     const images = data.images ?? []
     checkImages(images)
     if (direct && images.length) invalid('直发仅支持文本')
-    const mode = data.mode ? string(data.mode) : existing?.channel ? existing.mode : agent.modes[0].id
+    const defaultMode = origin ? agent.modes[0].id : agent.defaultChatMode ?? agent.modes[0].id
+    const mode = data.mode ? string(data.mode) : existing?.channel ? existing.mode : defaultMode
     if (existing?.channel && mode !== existing.mode) invalid('通讯应用的专属会话不允许更改权限')
     const permission = agent.modes.find(m => m.id === mode)
     if (!permission) invalid('无效的权限模式')

@@ -202,11 +202,11 @@ TAPD 扫码和个人令牌连接可跳过此节。有用户态 OAuth 接入权�
 
 新增连接插件需要同时注册连接器和分类视图。
 
-1. host 插件注入 `apps`，在 `apply` 中调用 `ctx.apps.register(connector)`。按 [Connector 接口](../packages/apps/src/index.ts) 提供唯一 ID、展示信息、图标 `icon`、非空分类 `category`、视图名 `view` 和连接方式。视图名以小写字母开头，可含小写字母、数字、下划线和连字符。本机工具声明 `local` 检测函数，远端应用可同时声明 `qr`、`token` 和 `oauth`。有扫码入口时优先显示二维码，其他方式可在弹窗中切换。
+1. host 插件注入 `apps`，在 `apply` 中调用 `ctx.apps.register(connector)`。按 [Connector 接口](../packages/apps/src/index.ts) 提供唯一 ID、展示信息、非空分类 `category`、视图名 `view` 和连接方式。视图名以小写字母开头，可含小写字母、数字、下划线和连字符。本机工具声明 `local` 检测函数，远端应用可同时声明 `qr`、`token` 和 `oauth`。有扫码入口时优先显示二维码，其他方式可在弹窗中切换。
 2. 在 `plugin.json` 声明客户端入口，或启用提供共享视图的插件。客户端用 `ctx.provide('apps.view.<view>', render)` 注册渲染函数，返回 `{ node, dispose }`。例如[微信视图](../plugins/flowx-app-weixin/client.js)用 `app` 读取项目，用 `openChat` 和 `manage` 打开会话或管理连接。缺少渲染函数时，Apps 提示缺失的服务并暂停提供绑定入口，已保存的连接仍可管理和断开。
 3. 已连接的本机应用以应用名显示。远端应用可用 `workspaces(grant)` 返回站点列表，Apps 为每个站点创建一个入口并把对应的 `space` 交给渲染函数。没有站点时，Apps 使用连接的展示名称创建一个账号入口。
 
-将 PNG 或 SVG 图标随连接插件一起打包，用 `icon: new URL('./icon.png', import.meta.url)` 指向本地文件。列表、侧栏和详情页共用该图标。Jira 取自 [Atlassian 官网](https://www.atlassian.com/software/jira)的矢量标志，TAPD 使用[官网彩色标志](https://www.tapd.cn/img/new_home/tapd-logo.svg)，TMM、微信和 ChatGPT 使用各自 macOS 应用包里的图标。
+省略 `icon` 时，Flowx 会显示默认图标。要使用自定义图标，请将 PNG 或 SVG 随连接插件一起打包，用 `icon: new URL('./icon.png', import.meta.url)` 指向本地文件。列表、侧栏和详情页共用该图标。Jira 取自 [Atlassian 官网](https://www.atlassian.com/software/jira)的矢量标志，TAPD 使用[官网彩色标志](https://www.tapd.cn/img/new_home/tapd-logo.svg)，TMM、微信和 ChatGPT 使用各自 macOS 应用包里的图标。
 
 Apps 负责绑定、检测、刷新和解绑。注册跟随调用方 fiber，卸载时移除列表项，保留已有绑定。凭据被替换或移除时，在同一个事务内调用插件的 `onReset` 清理绑定相关数据。
 

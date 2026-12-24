@@ -102,7 +102,8 @@ test('waiting blocks ticks across graph changes and releases the schedule on res
   assert.ok(first.wait)
   const response = await th.url('/api/runs?definitionId=another&overview=1')
   const { overview } = await response.json() as { overview: unknown[] }
-  assert.deepEqual(overview, [{ id: 'overlap-graph', status: 'waiting', interrupted: 0, triggersEnabled: true, nextRunAt: null }])
+  assert.deepEqual(overview, [{ id: 'overlap-graph', title: 'overlap-graph', revision: definitions.get('overlap-graph')!.revision,
+    status: 'waiting', interrupted: 0, triggersEnabled: true, nextRunAt: null }])
   assert.equal((await scheduleRuns()).length, 1)
 
   const reads = t.mock.method(definitions, 'list')

@@ -93,4 +93,14 @@ test('GET /api/events streams hello + run-event SSE notifications directly', asy
   }
   th.host.ctx.emit('flowx/nodes-changed')
   assert.deepEqual(await next('nodes-changed'), {})
+  const id = 'daily'
+  th.host.ctx.definitions.saveGraph({ id, nodes: [], edges: [] })
+  assert.deepEqual(await next('workflows-changed'), {})
+  for (const [path, body] of [['title', { title: '早报' }], ['triggers', { enabled: false }], ['triggers', { enabled: true }]] as const) {
+    const response = await th.url('/api/workflows/' + id + '/' + path, { method: 'PUT', body })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await next('workflows-changed'), {})
+  }
+  th.host.ctx.definitions.deleteGraph(id)
+  assert.deepEqual(await next('workflows-changed'), {})
 })

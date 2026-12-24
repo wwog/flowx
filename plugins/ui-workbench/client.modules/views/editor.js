@@ -3,9 +3,10 @@ import { renderWorkflowTree } from './workflow-tree.js'
 import { clearConnection, drawEdges } from '../canvas/edges.js'
 import { applyTransform, fitView, followLiveStep, revealSelectedNode } from '../canvas/viewport.js'
 import { isLiveRun } from '../model/history.js'
+import { renderWorld } from './world.js'
 import { renderCanvasArea } from './canvas.js'
 import { renderHistoryPage } from './history/page.js'
-import { renderEditorPanel } from './inspector.js'
+import { renderEditorPanel, renderSidebarOnly } from './inspector.js'
 import { renderRunPanel } from './run-panel.js'
 import { renderTopbar } from './topbar.js'
 import { syncTerminals } from './terminal.js'
@@ -51,6 +52,22 @@ export function renderEditor(app) {
     else revealSelectedNode(app)
     drawEdges(app)
   })
+}
+
+// Keep the top bar, viewport and run picker in place when a newer graph arrives.
+export function refreshWorkflowGraph(app) {
+  const { rootEl, state } = app
+  if (state.history.open) return
+  rootEl.querySelector('[data-world]')?.replaceWith(renderWorld(state, state.draft))
+  applyTransform(app)
+  if (!state.paletteOpen) {
+    const scroll = rootEl.querySelector('.fx-side-scroll')?.scrollTop || 0
+    renderSidebarOnly(app)
+    const panel = rootEl.querySelector('.fx-side-scroll')
+    if (panel) panel.scrollTop = scroll
+  }
+  syncTerminals(app)
+  drawEdges(app)
 }
 
 export function replaceRunPanel(app) {

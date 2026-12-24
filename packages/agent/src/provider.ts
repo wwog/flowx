@@ -104,9 +104,13 @@ export interface AgentProvider {
   /** Apps connector required to start a turn. Local session lookup does not need it. */
   readonly requiresApp?: string
   supportsMcp?: boolean
+  /** Only for tools the provider subjects to its own approval policy before dispatch. */
+  reviewsMcpTool?(mode: string, name: string): boolean
   /** Restore context from Flowx messages instead of a provider session handle. */
   history?: 'messages'
   canResume?(session: string): boolean
+  /** Manual chats only. Workflow calls default to the first mode. */
+  defaultChatMode?: string
   modes: { id: string; name: string; hint?: string; confirmation?: string }[]
   models(channel?: ChannelBinding): Promise<Model[]>
   /** Resolve after the terminal provider event. Reject on failure, including lost connections. */

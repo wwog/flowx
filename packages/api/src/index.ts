@@ -62,6 +62,10 @@ export function apply(ctx: Context, config: unknown): void {
     if (total !== undefined) broadcast('status', status())
   })
   const send = eventStream(ctx, '/api/events', () => ({ now: new Date().toISOString() }))
+  const workflowsChanged = () => send('workflows-changed')
+  ctx.on('flowx/definitions-changed', workflowsChanged)
+  ctx.on('flowx/triggers-enabled', workflowsChanged)
+  ctx.on('flowx/triggers-disabled', workflowsChanged)
   ctx.on('flowx/nodes-changed', () => send('nodes-changed'))
   ctx.on('flowx/bindings-changed', () => {
     send('nodes-changed')
@@ -217,6 +221,7 @@ export function apply(ctx: Context, config: unknown): void {
     const { title } = objectBody(request)
     if (typeof title !== 'string' || !title.trim()) throw new HttpError(400, 'BAD_REQUEST', 'title is required')
     definitions.setDisplayTitle(request.params.id ?? '', title.trim())
+    workflowsChanged()
     return { ok: true, title: title.trim() }
   })
 
@@ -338,11 +343,11 @@ export function apply(ctx: Context, config: unknown): void {
     }
     const times = ctx.get<{ nextRuns(): Map<string, string> }>('schedule')?.nextRuns()
     const pauses = definitions.triggerPauses()
-    const overview = definitions.list().map(({ id }) => {
+    const overview = definitions.list().map(({ id, revision, title }) => {
       const autoPaused = pauses.has(id)
       const triggersEnabled = !autoPaused && definitions.triggersEnabled(id)
       return {
-        id, triggersEnabled, ...(autoPaused && { autoPaused }), status: active.get(id) ?? null,
+        id, revision, title: title || id, triggersEnabled, ...(autoPaused && { autoPaused }), status: active.get(id) ?? null,
         interrupted: interrupted.get(id) ?? 0,
         nextRunAt: triggersEnabled ? times?.get(id) ?? null : null,
       }

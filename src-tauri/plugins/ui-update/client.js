@@ -31,6 +31,9 @@ const css = `
 .fx-update .fx-pref-row > div { min-width:0; overflow-wrap:anywhere }
 .fx-update .fx-pref-row { gap:12px }
 .fx-update .fx-pref-row > div { flex:1 1 180px }
+.fx-update .fx-pref-row > .fx-update-actions:not([hidden]) { display:flex; gap:8px; flex:0 0 auto; flex-wrap:wrap; max-width:100% }
+.fx-update .fx-ignore { min-width:106px; justify-content:center }
+.fx-update footer { flex-wrap:wrap }
 .fx-update .fx-pref-row a { font-size:13px; color:var(--fx-blue); text-decoration:none }
 .fx-update .fx-pref-row a:hover { text-decoration:underline }
 .fx-update .fx-update-log { border-top:1px solid var(--fx-border); padding:0 0 18px; overflow-wrap:anywhere; font-size:13px; line-height:1.7 }
@@ -91,14 +94,23 @@ function size(bytes) {
   return (bytes / 1048576).toFixed(1) + ' MB'
 }
 
-function describe({ phase, version, forced, downloaded, total, checking }) {
+function ignored(state) {
+  return !state.forced && state.phase === 'available' && state.version === state.ignoredVersion
+}
+
+function canIgnore(state) {
+  return !state.forced && !!state.version && ['available', 'ready', 'downloadFailed', 'installFailed'].includes(state.phase)
+}
+
+function describe(state) {
+  const { phase, version, forced, downloaded, total, checking } = state
   const release = 'Flowx ' + version
   const automatic = '下载完成后将自动重启 Flowx。'
   switch (phase) {
     case 'manual':
       return { title: '请从 GitHub 下载发行版。' }
     case 'available':
-      return { label: '更新 Flowx', compact: '更新', title: forced ? '必须更新才能继续使用 Flowx' : '发现新版本',
+      return { label: '更新 Flowx', compact: '更新', title: forced ? '必须更新才能继续使用 Flowx' : ignored(state) ? '已忽略此版本' : '发现新版本',
         message: forced ? '请更新至 ' + release + '。' + automatic : release + ' 已可下载。', action: '下载更新', command: 'download' }
     case 'downloading': {
       const percent = total ? Math.min(100, Math.floor(downloaded * 100 / total)) : null
@@ -174,8 +186,10 @@ export function apply(ctx) {
   error.setAttribute('role', 'alert')
   const footer = el('footer')
   const dismiss = button('稍后', close)
+  const skip = button('忽略此版本', () => send('ignore'))
   const primary = button('', () => send(describe(state).command), true)
-  footer.append(dismiss, primary)
+  skip.classList.add('fx-ignore')
+  footer.append(dismiss, skip, primary)
   dialog.setAttribute('aria-labelledby', heading.id)
   dialog.setAttribute('aria-modal', 'true')
   dialog.append(heading, body.message, body.progress, body.notes, error, footer)
@@ -225,10 +239,14 @@ export function apply(ctx) {
     const latest = el('strong')
     const offer = el('div')
     const info = details()
+    const actions = el('div', 'fx-update-actions')
+    const ignore = button('忽略此版本', () => send('ignore'))
+    ignore.classList.add('fx-ignore')
     const action = button('', () => send(describe(state).command), true)
     const download = link('下载发行版', '/releases/latest')
     offer.append(latest, info.message, info.progress)
-    latestRow.append(offer, action, download)
+    actions.append(ignore, action, download)
+    latestRow.append(offer, actions)
     group.append(row, latestRow)
     const history = el('div', 'fx-pref-group')
     const logRow = el('div', 'fx-pref-row')
@@ -263,7 +281,11 @@ export function apply(ctx) {
       action.hidden = !state.version || !data.action
       action.textContent = data.action || ''
       action.disabled = busy
+      ignore.hidden = !canIgnore(state)
+      ignore.disabled = busy || ignored(state)
+      ignore.textContent = ignored(state) ? '已忽略' : '忽略此版本'
       download.hidden = !state.manual && !failed && !issue
+      actions.hidden = action.hidden && ignore.hidden && download.hidden
       logTitle.textContent = '更新日志' + (published ? ' · ' + published : '')
       const notes = state.latest?.notes || ''
       if (shownNotes !== notes) {
@@ -282,7 +304,7 @@ export function apply(ctx) {
 
   function render() {
     const data = describe(state)
-    badge.hidden = !data.label
+    badge.hidden = !data.label || ignored(state)
     if (data.label) {
       wide.textContent = data.label
       compact.textContent = data.compact
@@ -299,6 +321,8 @@ export function apply(ctx) {
     error.hidden = !issue
     dialog.setAttribute('closedby', locked() ? 'none' : 'closerequest')
     dismiss.hidden = locked()
+    skip.hidden = !canIgnore(state) || ignored(state)
+    skip.disabled = busy
     dismiss.textContent = state.phase === 'downloading' ? '后台下载' : state.phase === 'ready' ? '稍后重启' : '关闭'
     primary.hidden = !data.action
     primary.textContent = data.action || ''
@@ -322,7 +346,7 @@ export function apply(ctx) {
       render()
       if (action === 'start') checkManualBuild()
       if (locked() || (changed && ['ready', 'downloadFailed', 'installFailed'].includes(state.phase))) show()
-      else if (!state.version) close()
+      else if (!state.version || ignored(state)) close()
     } catch {
       if (disposed) return
       issue = '无法连接更新服务，请重试。'

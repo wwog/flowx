@@ -50,6 +50,7 @@ pub struct Snapshot {
     checking: bool,
     check_failed: bool,
     forced: bool,
+    ignored_version: Option<String>,
     version: Option<String>,
     notes: String,
     downloaded: u64,
@@ -62,6 +63,7 @@ pub enum Action {
     Start,
     Status,
     Check,
+    Ignore,
     Download,
     Restart,
 }
@@ -69,6 +71,7 @@ pub enum Action {
 #[derive(Default)]
 struct Session {
     view: Snapshot,
+    newest: Option<Version>,
     update: Option<Update>,
     package: Option<Arc<Vec<u8>>>,
 }
@@ -86,6 +89,42 @@ struct Updates {
 }
 
 impl Session {
+    fn observe(&mut self, version: &Version) {
+        if !self.view.checking || self.newest.as_ref().is_some_and(|v| v >= version) {
+            return;
+        }
+        self.newest = Some(version.clone());
+        // A stale package must not install on quit, even if the new manifest fails.
+        if self.update.is_some() {
+            self.update = None;
+            self.package = None;
+            self.view.version = None;
+            self.view.notes.clear();
+            self.view.downloaded = 0;
+            self.view.total = None;
+            self.view.phase = Phase::Idle;
+        }
+    }
+
+    fn ignore(&mut self, version: &str, path: &Path) -> Result<()> {
+        if self.view.forced
+            || self.view.version.as_deref() != Some(version)
+            || !matches!(
+                self.view.phase,
+                Phase::Available | Phase::DownloadFailed | Phase::Ready | Phase::InstallFailed
+            )
+        {
+            return Ok(());
+        }
+        record_version(path, &Version::parse(version)?)?;
+        self.view.ignored_version = Some(version.into());
+        self.package = None;
+        self.view.downloaded = 0;
+        self.view.total = None;
+        self.view.phase = Phase::Available;
+        Ok(())
+    }
+
     fn begin_check(&mut self) -> bool {
         if self.view.checking || matches!(self.view.phase, Phase::Downloading | Phase::Installing) {
             return false;
@@ -108,12 +147,10 @@ impl Session {
         });
         match result {
             Ok(Some(offer)) => {
+                self.view.forced |= offer.forced;
                 let same = self.view.version.as_ref() == Some(&offer.update.version);
-                // Keep a verified download paired with its own signed manifest.
-                if (downloading || self.package.is_some()) && (same || !offer.forced) {
-                    if same {
-                        self.view.forced |= offer.forced;
-                    }
+                // Keep verified bytes paired with their own signed manifest.
+                if same && (downloading || self.package.is_some()) {
                     return;
                 }
                 if !same {
@@ -122,7 +159,6 @@ impl Session {
                     self.view.downloaded = 0;
                     self.view.total = None;
                 }
-                self.view.forced |= offer.forced;
                 self.view.version = Some(offer.update.version.clone());
                 self.view.notes = offer.notes;
                 self.update = Some(offer.update);
@@ -232,6 +268,10 @@ pub fn setup(app: &AppHandle) {
     let view = Snapshot {
         current: app.package_info().version.to_string(),
         manual: !enable_installation(app),
+        ignored_version: read_version(&app.state::<AppDirectory>().path.join("ignored-version"))
+            .ok()
+            .flatten()
+            .map(|v| v.to_string()),
         ..Default::default()
     };
     updates.session.lock().unwrap().view = view;
@@ -289,26 +329,48 @@ struct Release {
     body: Option<String>,
 }
 
-// Read the exact tag corresponding to the manifest even if another release went live.
-async fn release_notes(client: &reqwest::Client, version: &str) -> Option<String> {
-    let tag = format!("v{version}");
-    let release = client
-        .get(format!(
-            "https://api.github.com/repos/wwog/flowx/releases/tags/{tag}"
-        ))
-        .timeout(Duration::from_secs(4))
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json::<Release>()
-        .await
-        .ok()?;
-    if release.draft || release.prerelease || release.tag_name != tag {
-        return None;
+#[derive(Default)]
+struct Releases {
+    latest: Option<(Version, Option<String>)>,
+    minimum: Option<Version>,
+}
+
+impl Releases {
+    fn include(&mut self, release: Release) {
+        if release.draft || release.prerelease {
+            return;
+        }
+        let Some(version) = release
+            .tag_name
+            .strip_prefix('v')
+            .and_then(|v| Version::parse(v).ok())
+            .filter(|v| v.pre.is_empty() && v.build.is_empty())
+        else {
+            return;
+        };
+        if release.body.as_deref().is_some_and(required) {
+            self.minimum = self.minimum.take().max(Some(version.clone()));
+        }
+        if self.latest.as_ref().is_none_or(|(v, _)| v < &version) {
+            self.latest = Some((version, release.body));
+        }
     }
-    release.body
+
+    async fn collect(&mut self, fetch: impl AsyncFn(u32) -> Result<Vec<Release>>) -> Result<()> {
+        // Release order is not semver order. A later page can contain a higher
+        // version or a requirement added to a release after publication.
+        for page in 1.. {
+            let releases = fetch(page).await?;
+            let last = releases.len() < 100;
+            for release in releases {
+                self.include(release);
+            }
+            if last {
+                break;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn minimum(version: &Version, notes: &str, inherited: Option<&str>) -> Result<Option<Version>> {
@@ -323,7 +385,7 @@ fn minimum(version: &Version, notes: &str, inherited: Option<&str>) -> Result<Op
     })
 }
 
-fn read_minimum(path: &Path) -> Result<Option<Version>> {
+fn read_version(path: &Path) -> Result<Option<Version>> {
     match fs::read_to_string(path) {
         Ok(value) => Ok(Some(Version::parse(value.trim())?)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -331,7 +393,7 @@ fn read_minimum(path: &Path) -> Result<Option<Version>> {
     }
 }
 
-fn record_minimum(path: &Path, version: &Version) -> io::Result<()> {
+fn record_version(path: &Path, version: &Version) -> io::Result<()> {
     let temp = path.with_extension("tmp");
     fs::write(&temp, version.to_string())?;
     fs::rename(temp, path)
@@ -350,7 +412,7 @@ struct Checked {
 
 // Read the public metadata even when Tauri would return "no update". Only an
 // updater configured by the release build may turn it into an installable offer.
-async fn fetch_manifest() -> Result<(reqwest::Client, serde_json::Value)> {
+fn http_client() -> Result<reqwest::Client> {
     // reqwest shares the updater's rustls-no-provider feature. A manual build
     // never enters the updater's HTTP client setup, so initialize ring here.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
@@ -365,14 +427,7 @@ async fn fetch_manifest() -> Result<(reqwest::Client, serde_json::Value)> {
         .https_only(true)
         .timeout(Duration::from_secs(15))
         .build()?;
-    let manifest = client
-        .get(MANIFEST)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    Ok((client, manifest))
+    Ok(client)
 }
 
 fn metadata(manifest: &serde_json::Value) -> Result<Latest> {
@@ -389,14 +444,107 @@ fn metadata(manifest: &serde_json::Value) -> Result<Latest> {
     })
 }
 
+async fn resolve_manifest(
+    target: Option<&Version>,
+    fetch: impl AsyncFn(&str) -> Result<serde_json::Value>,
+) -> Result<(Latest, serde_json::Value)> {
+    let published = fetch(MANIFEST)
+        .await
+        .and_then(|json| Ok((metadata(&json)?, json)));
+    let Some(target) = target else {
+        return published;
+    };
+    if let Ok((latest, _)) = &published
+        && &Version::parse(&latest.version)? >= target
+    {
+        return published;
+    }
+
+    // Latest may still redirect to an older release after publication.
+    let url = format!("https://github.com/wwog/flowx/releases/download/v{target}/latest.json");
+    let json = fetch(&url).await?;
+    let latest = metadata(&json)?;
+    if latest.version != target.to_string() {
+        return Err("Manifest does not match release tag".into());
+    }
+    Ok((latest, json))
+}
+
+fn remember_minimum(
+    path: &Path,
+    current: &Version,
+    prior: Option<Version>,
+    found: Option<Version>,
+) -> Option<Version> {
+    if found > prior
+        && let Some(v) = found.as_ref().filter(|v| *v > current)
+        && let Err(e) = record_version(path, v)
+    {
+        eprintln!("Cannot persist required version: {e}");
+    }
+    prior.max(found)
+}
+
 async fn check(
     app: &AppHandle,
     path: &Path,
     known: Option<&Version>,
     manual: bool,
 ) -> Result<Checked> {
-    let (client, manifest) = fetch_manifest().await?;
-    let mut latest = metadata(&manifest)?;
+    let client = http_client()?;
+    let mut releases = Releases::default();
+    if let Err(e) = releases
+        .collect(async |page| {
+            Ok(client
+                .get(format!(
+                    "https://api.github.com/repos/wwog/flowx/releases?per_page=100&page={page}"
+                ))
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?)
+        })
+        .await
+    {
+        // The published manifest also carries the cumulative minimumVersion.
+        eprintln!("Cannot list releases, using published manifest: {e}");
+    }
+    let current = &app.package_info().version;
+    let floor = if manual {
+        None
+    } else {
+        remember_minimum(path, current, known.cloned(), releases.minimum)
+    };
+    let target = change(app, |s| {
+        if let Some((version, _)) = &releases.latest {
+            s.observe(version);
+        }
+        if let Some(v) = &floor {
+            s.view.forced |= v > current;
+        }
+        s.newest.clone()
+    });
+
+    let (mut latest, manifest) = resolve_manifest(target.as_ref(), async |url| {
+        Ok(client
+            .get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    })
+    .await?;
+    let version = Version::parse(&latest.version)?;
+    change(app, |s| s.observe(&version));
+    if floor.as_ref().is_some_and(|v| v > &version) {
+        return Err("A newer required update was previously announced".into());
+    }
+    if let Some((_, Some(notes))) = releases.latest.filter(|(tag, _)| tag == &version) {
+        latest.notes = display_notes(&notes);
+    }
     let candidate = if manual {
         None
     } else {
@@ -408,41 +556,20 @@ async fn check(
             offer: None,
         });
     };
-    let version = Version::parse(&update.version)?;
     if update.download_url.as_str()
         != format!("https://github.com/wwog/flowx/releases/download/v{version}/Flowx.app.tar.gz")
     {
         return Err("Unexpected release or asset URL".into());
     }
-    if known.is_some_and(|v| v > &version) {
-        return Err("A newer required update was previously announced".into());
-    }
-    let published = update.body.as_deref().unwrap_or_default();
-    let live = release_notes(&client, &update.version).await;
-    let notes = live.as_deref().unwrap_or(published);
-    let floor = minimum(
+    let published = minimum(
         &version,
-        if required(published) {
-            published
-        } else {
-            notes
-        },
+        update.body.as_deref().unwrap_or_default(),
         update
             .raw_json
             .get("minimumVersion")
             .and_then(|v| v.as_str()),
     )?;
-    let current = &app.package_info().version;
-    let mut forced = known.is_some_and(|v| v > current);
-    if let Some(v) = floor.filter(|v| v > current) {
-        forced = true;
-        if known.is_none_or(|previous| &v > previous)
-            && let Err(e) = record_minimum(path, &v)
-        {
-            eprintln!("Cannot persist required version: {e}");
-        }
-    }
-    latest.notes = display_notes(notes);
+    let forced = remember_minimum(path, current, floor, published).is_some_and(|v| &v > current);
     update.timeout = Some(Duration::from_secs(600));
     let notes = latest.notes.chars().take(600).collect();
     Ok(Checked {
@@ -475,7 +602,7 @@ fn check_in_background(app: &AppHandle) {
         let path = app.state::<AppDirectory>().path.join("minimum-version");
         let result = retry(
             || {
-                let known = if manual { None } else { read_minimum(&path)? };
+                let known = if manual { None } else { read_version(&path)? };
                 let pending = known
                     .as_ref()
                     .is_some_and(|v| v > &app.package_info().version);
@@ -590,7 +717,7 @@ pub fn update_action(
     let updates = app.try_state::<Updates>().ok_or("Updates are disabled")?;
     let manual = updates.session.lock().unwrap().view.manual;
     match action {
-        Action::Download | Action::Restart if manual => {
+        Action::Ignore | Action::Download | Action::Restart if manual => {
             return Err("Manual installation only".into());
         }
         Action::Start if manual => {}
@@ -605,6 +732,11 @@ pub fn update_action(
         }),
         Action::Status => {}
         Action::Check => check_in_background(&app),
+        Action::Ignore => {
+            let version = version.ok_or("Missing update version")?;
+            let path = app.state::<AppDirectory>().path.join("ignored-version");
+            change(&app, |s| s.ignore(&version, &path)).map_err(|e| e.to_string())?;
+        }
         Action::Download => {
             let version = version.ok_or("Missing update version")?;
             if let Some(update) = change(&app, |s| s.begin_download(&version)) {
@@ -702,6 +834,7 @@ mod tests {
             .unwrap();
         let mut session = Session::default();
         assert!(session.begin_check());
+        session.observe(&Version::new(0, 2, 0));
         session.finish_check(checked(Some(Offer {
             update,
             forced,
@@ -827,6 +960,119 @@ mod tests {
     }
 
     #[test]
+    fn cross_version_check_scans_every_page_and_skips_stale_latest_redirects() {
+        fn release(tag: &str, notes: &str) -> Release {
+            Release {
+                tag_name: tag.into(),
+                draft: false,
+                prerelease: false,
+                body: Some(notes.into()),
+            }
+        }
+        let mut releases = Releases::default();
+        block_on(releases.collect(async |page| match page {
+            1 => {
+                let mut batch = vec![
+                    release("v0.1.9", "ordinary"),
+                    release("v0.1.4", MARKER),
+                    Release {
+                        draft: true,
+                        ..release("v0.2.1", MARKER)
+                    },
+                    Release {
+                        prerelease: true,
+                        ..release("v0.2.0", MARKER)
+                    },
+                    release("v1.0.0+test", MARKER),
+                    release("v1.0.0-beta", MARKER),
+                ];
+                batch.resize_with(100, || release("bad-tag", MARKER));
+                Ok(batch)
+            }
+            2 => Ok(vec![
+                release("v0.1.6", MARKER),
+                release("v0.1.10", "newest"),
+                release("v0.1.5", MARKER),
+            ]),
+            _ => panic!("past the last page"),
+        }))
+        .unwrap();
+        let (target, notes) = releases.latest.unwrap();
+        assert_eq!(target, Version::new(0, 1, 10));
+        assert_eq!(notes.as_deref(), Some("newest"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("minimum-version");
+        let current = Version::new(0, 1, 4);
+        let floor = remember_minimum(&path, &current, None, releases.minimum).unwrap();
+        assert!(current < floor);
+        assert_eq!(floor, Version::new(0, 1, 6));
+        assert_eq!(read_version(&path).unwrap(), Some(floor));
+        let (latest, _) = block_on(resolve_manifest(Some(&target), async |url| {
+            Ok(serde_json::json!({"version": match url {
+                MANIFEST => "0.1.5",
+                "https://github.com/wwog/flowx/releases/download/v0.1.10/latest.json" => "0.1.10",
+                _ => panic!("unexpected manifest {url}"),
+            }}))
+        }))
+        .unwrap();
+        assert_eq!(latest.version, "0.1.10");
+        assert!(
+            block_on(resolve_manifest(Some(&target), async |_| {
+                Ok(serde_json::json!({"version": "0.1.5"}))
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn newer_optional_release_invalidates_ready_bytes_even_if_manifest_is_unavailable() {
+        let mut s = offered(false);
+        s.begin_download("0.2.0").unwrap();
+        s.finish_download("0.2.0", Ok(vec![1]));
+        assert!(s.begin_check());
+        s.observe(&Version::new(0, 2, 0));
+        assert!(s.package.is_some());
+        s.observe(&Version::new(0, 3, 0));
+        s.finish_check(Err("missing latest.json".into()));
+        assert_eq!(s.view.phase, Phase::CheckFailed);
+        assert!(s.package.is_none());
+        assert!(s.begin_install(false).is_none());
+        assert!(s.begin_download("0.2.0").is_none());
+    }
+
+    #[test]
+    fn only_the_offered_optional_version_can_be_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ignored-version");
+        let mut s = offered(true);
+        s.ignore("0.2.0", &path).unwrap();
+        assert!(s.view.forced);
+        assert!(!path.exists());
+        let mut s = offered(false);
+        s.ignore("0.1.9", &path).unwrap();
+        assert!(!path.exists());
+        s.begin_download("0.2.0").unwrap();
+        s.finish_download("0.2.0", Ok(vec![1]));
+        s.ignore("0.2.0", &path).unwrap();
+        assert_eq!(read_version(&path).unwrap(), Some(Version::new(0, 2, 0)));
+        assert_eq!(s.view.ignored_version.as_deref(), Some("0.2.0"));
+        assert_eq!(s.view.phase, Phase::Available);
+        assert!(s.package.is_none());
+        assert!(s.begin_install(false).is_none());
+        let update = s.update.clone().unwrap();
+        assert!(s.begin_check());
+        s.finish_check(checked(Some(Offer {
+            update,
+            forced: true,
+            notes: String::new(),
+        })));
+        s.ignore("0.2.0", &path).unwrap();
+        assert!(s.view.forced);
+        s.begin_download("0.2.0").unwrap();
+        assert!(s.finish_download("0.2.0", Ok(vec![2])).unwrap().restart);
+    }
+
+    #[test]
     fn force_directive_is_hidden_and_requires_its_own_line() {
         let marker = MARKER.trim();
         let notes = format!("新版本\r\n\r\n{marker}\r\n");
@@ -851,9 +1097,9 @@ mod tests {
         assert!(minimum(&latest, "", Some("2.0.0")).is_err());
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("minimum-version");
-        record_minimum(&file, &floor).unwrap();
-        assert_eq!(read_minimum(&file).unwrap(), Some(floor));
-        record_minimum(&file, &latest).unwrap();
-        assert_eq!(read_minimum(&file).unwrap(), Some(latest));
+        record_version(&file, &floor).unwrap();
+        assert_eq!(read_version(&file).unwrap(), Some(floor));
+        record_version(&file, &latest).unwrap();
+        assert_eq!(read_version(&file).unwrap(), Some(latest));
     }
 }

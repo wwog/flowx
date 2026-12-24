@@ -156,9 +156,11 @@ return { issue: task.id, comment: task.title + '（' + task.status + '）' + not
 
 ### 事件与快照
 
-`GET /api/runs?definitionId=<id>&overview=1` 一次读取运行列表，返回当前工作流的 `runs` 以及所有工作流的 `overview`。每项包含 `id`、`triggersEnabled`、`status`、`interrupted` 和 `nextRunAt`。`interrupted` 统计当前仍处于中断状态的运行总数，独立于在途状态和分页。自动停用的工作流另带 `autoPaused: true`，便于同步其他窗口执行的「保持停用」。同一工作流有多个在途运行时，运行中优先于等待中，无在途运行时状态为 null。可选的 `flowx-schedule` 服务通过 Croner 的 `nextRun()` 取得各定时器的计划时间，排除在途的定时器后取最早时间。关闭自动触发或没有可用时间时返回 null。工作台通过 SSE 事件和两秒轮询同步列表，局部更新状态行，时间按浏览器本地时区展示。
+`GET /api/runs?definitionId=<id>&overview=1` 一次读取运行列表，返回当前工作流的 `runs` 以及所有工作流的 `overview`。每项包含 `id`、`revision`、`title`、`triggersEnabled`、`status`、`interrupted` 和 `nextRunAt`。`interrupted` 统计当前仍处于中断状态的运行总数，独立于在途状态和分页。自动停用的工作流另带 `autoPaused: true`，便于同步其他窗口执行的「保持停用」。同一工作流有多个在途运行时，运行中优先于等待中，无在途运行时状态为 null。可选的 `flowx-schedule` 服务通过 Croner 的 `nextRun()` 取得各定时器的计划时间，排除在途的定时器后取最早时间。关闭自动触发或没有可用时间时返回 null。工作台通过 SSE 事件和两秒轮询同步列表，局部更新状态行，时间按浏览器本地时区展示。
 
 实时更新用 SSE（`GET /api/events`：`hello` 后每个 run 事件发 `run-event` 摘要。无 Last-Event-ID 回放，重连后拉快照），UI 保留约 2 秒轮询作兜底。主机插件完成热切换后发出 `flowx/nodes-changed`，API 将它转为 `nodes-changed`。工作台收到该事件或连接握手时从 `/api/nodes` 更新节点目录，保留当前草稿、选择和节点搜索词。刷新页面后重新从 host 读取 workflow/run 快照。
+
+Agent 或其他窗口保存、删除、改名或切换自动触发时，工作台收到 `workflows-changed` 后重新读取概览。相同 ID 的新版本会同步到列表和未修改的画布，包括从手动改为定时的情况。正在改名、编辑字段、拖动或连线时暂缓替换，轮询会再次核对。未保存的草稿及版本冲突保留在当前窗口。查看执行历史时，回放仍使用本次运行的版本。
 
 ### 画布自动保存
 

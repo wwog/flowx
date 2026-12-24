@@ -11,6 +11,12 @@ export const inject = ['agents']
 
 const appId = 'codex'
 
+// Codex reviews the full arguments before calling these tools. Plugin publishing
+// still needs Flowx's local review of the staged files.
+function reviewsMcpTool(mode: string, name: string) {
+  return mode === 'auto' && (name === 'flowx_workflow' || name === 'flowx_run')
+}
+
 async function checkAccount(rpc: Connection) {
   await rpc.ready
   const account = await rpc.call('account/read').catch(() => {
@@ -116,9 +122,9 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
     }
     if (mcp) overrides['mcp_servers.' + mcp.name] = {
       url: mcp.url, http_headers: mcp.headers, required: true, startup_timeout_sec: 10,
-      // Flowx checks each action and asks before mutations. Codex sees only
-      // the whole tool, so its write prompt would also block node lookups.
-      tools: Object.fromEntries(Object.keys(mcp.labels).map(name => [name, { approval_mode: 'approve' }])),
+      tools: Object.fromEntries(Object.keys(mcp.labels).map(name => [name, {
+        approval_mode: reviewsMcpTool(input.mode, name) ? 'auto' : 'approve',
+      }])),
       tool_timeout_sec: 600, // Allow time to review the pending Flowx action.
     }
     const config = {
@@ -296,9 +302,10 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.agents.register({
     id: appId, name: 'Codex', supportsMcp: true, history: 'messages',
     get requiresApp() { return ctx.apps ? appId : undefined },
+    defaultChatMode: 'auto', reviewsMcpTool,
     modes: [
       { id: 'ask', name: '由我批准', hint: '需要额外权限时询问我' },
-      { id: 'auto', name: '帮我批准', hint: '由 Codex 审核额外权限请求' },
+      { id: 'auto', name: '帮我批准', hint: '由 Codex 按需审核权限和工作流操作' },
       { id: 'read-only', name: '只读', hint: '允许读取文件，修改前需批准' },
       { id: 'full-access', name: '完全访问', hint: '不受工作区限制，无需批准',
         confirmation: 'Codex 可以在这台计算机上读写工作区以外的文件、运行命令和访问网络，无需逐次批准。此设置会在当前对话中保留，直到你切换权限。' },

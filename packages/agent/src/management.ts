@@ -5,7 +5,7 @@ import {
 } from '@flowx/runtime'
 import { isPluginCommand } from './context.ts'
 import type { AsyncAgentTool } from './mcp.ts'
-import type { Prompt, TurnSink } from './provider.ts'
+import type { AgentProvider, Prompt, TurnSink } from './provider.ts'
 
 type Args = Record<string, unknown>
 type Approve = (title: string, detail: string) => Promise<void>
@@ -216,11 +216,14 @@ interface PluginDevelopment {
     approve: (detail: string) => Promise<boolean>): Promise<{ ok: boolean }>
 }
 
-export function managementTools(ctx: Context, input: Pick<Prompt, 'mode' | 'text'>, sink: TurnSink) {
+export function managementTools(ctx: Context, input: Pick<Prompt, 'mode' | 'text'>, sink: TurnSink,
+  reviewsMcpTool?: AgentProvider['reviewsMcpTool']) {
   const tools: AsyncAgentTool[] = []
   const readOnly = input.mode === 'read-only'
   function add(name: string, label: string, description: string, reads: string[], writes: string[],
     params: Args, execute: (action: string, args: Args, approve: Approve, signal: AbortSignal) => Promise<unknown>) {
+    // A provider that reviews calls before dispatch must not prompt twice.
+    const reviewedByProvider = reviewsMcpTool?.(input.mode, name)
     const actions = readOnly ? reads : [...reads, ...writes]
     const properties = { action: { type: 'string', enum: actions }, ...params }
     let remaining = name === 'flowx_plugins' ? 16 : 32
@@ -239,6 +242,7 @@ export function managementTools(ctx: Context, input: Pick<Prompt, 'mode' | 'text
           if (typeof action !== 'string' || !actions.includes(action)) throw new Error('不支持该操作')
           const approve: Approve = async (title, detail) => {
             signal.throwIfAborted()
+            if (reviewedByProvider) return
             const reply = await sink.ask({ kind: 'permissions', title, detail }, signal)
             signal.throwIfAborted()
             if (!reply.accept) throw new Error('用户未批准操作')
@@ -259,7 +263,7 @@ export function managementTools(ctx: Context, input: Pick<Prompt, 'mode' | 'text
   if (ctx.get('definitions') && ctx.get('workflows') && ctx.get('nodes')) {
     add('flowx_workflow', '管理工作流',
       'nodes 列节点，传 node 查参数。get 按 id 读图。validate 校验 id 和 graph。' +
-      (readOnly ? '' : '创建用字母开头的英文 ID。修改须带当前 revision。update 的 graph 整图替换。triggers 传 enabled。'),
+      (readOnly ? '' : '创建用字母开头的英文 ID。修改须带当前 revision。update 的 graph 整图替换，修改节点可能停止在途运行。新建自动触发默认关闭，triggers 传 enabled 开关自动执行。delete 删除画布。'),
       ['nodes', 'get', 'validate'], ['create', 'update', 'delete', 'triggers'],
       {
         id: identifier, revision: identifier, node: identifier, offset,
@@ -272,7 +276,7 @@ export function managementTools(ctx: Context, input: Pick<Prompt, 'mode' | 'text
     const recent = !!ctx.runStore?.recentRuns
     add('flowx_run', '运行与调试',
       (recent ? 'recent 按工作流 id 查运行。' : '') + 'inspect 按 runId 查状态及步骤，传 callIndex 查输入输出。' +
-      (readOnly ? '' : 'start 传 id 和 input。retry 仅限 interrupted。resume 传 runId、waitId 和答复 input。'),
+      (readOnly ? '' : 'start 传 id 和 input。retry 仅限 interrupted。resume 传 runId、waitId 和答复 input。以上操作可能实际执行主机命令或发送消息。cancel 停止运行。'),
       recent ? ['recent', 'inspect'] : ['inspect'], ['start', 'cancel', 'retry', 'resume'],
       { id: identifier, runId: identifier, input: {}, waitId: identifier, callIndex: offset, offset,
         limit: { type: 'integer', minimum: 1, maximum: 50 } },

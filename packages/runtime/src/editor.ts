@@ -35,7 +35,7 @@ export function setWorkflowTriggers(ctx: Context, id: string, enabled: boolean) 
     if (error) throw error
   }
   ctx.definitions.setTriggersEnabled(id, enabled)
-  if (enabled) ctx.emit('flowx/triggers-enabled', id)
+  ctx.emit(enabled ? 'flowx/triggers-enabled' : 'flowx/triggers-disabled', id)
 }
 
 function hasTriggers(definition: WorkflowDefinition, external?: Set<string>) {

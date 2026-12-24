@@ -1,11 +1,11 @@
 import { apiRequest } from '@flowx/client-modules/ui'
 import { runSnapshot } from '../model/trace.js'
 import { activeRun, clearPendingRun, isLiveRun, LIVE_VIEW_DELAY_MS, RECENT_RUNS } from '../model/history.js'
-import { applyWorkflow, viewWorkflow } from '../model/workflow.js'
+import { discoverWorkflows } from './sync.js'
 import { openHistory, refreshHistoryDetail, showRunResult } from './history.js'
 import { updateActiveRun, updateRunControls } from '../views/topbar.js'
-import { renderWorkflowTree, updateWorkflowStatuses } from '../views/workflow-tree.js'
-import { renderEditor, replaceRunPanel } from '../views/editor.js'
+import { updateWorkflowStatuses } from '../views/workflow-tree.js'
+import { replaceRunPanel } from '../views/editor.js'
 import { refreshEditorNodeContext } from '../views/run-context.js'
 import { syncTerminals } from '../views/terminal.js'
 import { drawEdges } from '../canvas/edges.js'
@@ -66,30 +66,6 @@ async function refreshManualRun(app, pending, options, runListChanged) {
   }
   updateActiveRun(app)
   refreshEditorResults(app, options, runListChanged)
-}
-
-// The workbench stays mounted while Agent or another tab creates workflows.
-// Keep existing objects intact: they own the editor draft and pending saves.
-export async function discoverWorkflows(app, overview) {
-  const { state } = app
-  if (app.importing || state.loading || state.busy || state.error) return
-  const known = new Set(state.workflows.map(item => item.id))
-  if (overview && !overview.some(item => !known.has(item.id))) return
-  // A failed list request should not suppress run updates. Retry on the next poll.
-  const result = await apiRequest('/workflows').catch(() => null)
-  if (!result || !app.rootEl || app.importing || state.loading || state.busy) return
-  // A local create or delete may have completed during the request.
-  for (const item of state.workflows) known.add(item.id)
-  const added = result.workflows.filter(item => item.graph && !known.has(item.id)).map(viewWorkflow)
-  if (!added.length) return
-  state.workflows.unshift(...added)
-  if (state.workflow) {
-    renderWorkflowTree(app)
-  } else {
-    applyWorkflow(state, added[0])
-    renderEditor(app)
-    app.refreshRunsQueued = true
-  }
 }
 
 export async function refreshRuns(app, options = {}) {
@@ -201,7 +177,9 @@ export function connectEvents(app, refreshNodes) {
     app.eventSource = new EventSource('/api/events')
     app.eventSource.addEventListener('nodes-changed', refreshNodes)
     app.eventSource.addEventListener('hello', refreshNodes)
-    app.eventSource.addEventListener('run-event', () => scheduleRunRefresh(app))
+    for (const event of ['hello', 'workflows-changed', 'run-event']) {
+      app.eventSource.addEventListener(event, () => scheduleRunRefresh(app))
+    }
   } catch {
     app.eventSource = null
   }

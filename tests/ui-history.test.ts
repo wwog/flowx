@@ -150,6 +150,97 @@ test('returning to the workflow tab picks up Agent creations without replacing t
   assert.ok(find('[data-workflow-id="daily-weather"][aria-current]'))
 })
 
+test('a live Agent edit replaces a manual draft with the scheduled revision without reopening the workbench', async t => {
+  const host = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-schedule'], workflowDir: makeTempDir() })
+  const { definitions } = host.host.ctx
+  const sources = mockEventSource(t)
+  const { root, row, domWindow, workbench } = mountWorkbench(t, host)
+  const changed = () => sources[0].emit('workflows-changed', {})
+  await waitFor(() => root.textContent?.includes('还没有工作流'))
+  const id = 'weather'
+  const step = { id: 'message', type: 'delay', config: { durationMs: 1 } }
+  definitions.saveGraph({ id, title: '早报（调试中）', nodes: [step], edges: [] })
+  changed()
+  const original = await waitFor(() => row(id), 'created by Agent', 1000)
+  assert.match(original.textContent, /调试中.*手动/)
+  const title = root.querySelector<HTMLInputElement>('[data-workflow-title]')!
+  const tree = workbench.navigation.querySelector<HTMLElement>('.fx-workflow-tree')!
+  tree.scrollTop = 125
+  const card = root.querySelector<HTMLElement>('[data-node-id="message"]')!
+  for (const type of ['pointerdown', 'pointerup']) card.dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true }))
+  const graph = {
+    id, title: '微信天气早报',
+    nodes: [{ id: 'daily', type: 'trigger.schedule', config: { cron: '0 9 * * *', timezone: 'Asia/Shanghai' } }, step],
+    edges: [{ id: 'start', from: 'daily', to: 'message' }],
+  }
+  definitions.saveGraph(graph, { disableTriggers: true })
+  changed()
+  await waitFor(() => row(id).textContent.includes('已停用'), 'new scheduled graph', 1000)
+  assert.equal(row(id), original)
+  assert.equal(tree.scrollTop, 125)
+  assert.equal(title.value, graph.title)
+  assert.equal(root.querySelector('[data-workflow-title]'), title)
+  assert.ok(root.querySelector('[data-node-id="daily"]'))
+  assert.ok(root.querySelector('[data-node-id="message"].selected'))
+  const toggle = triggerSwitch(original)
+  definitions.setTriggersEnabled(id, true)
+  changed()
+  await waitFor(() => original.querySelector('time'), 'next run', 1000)
+  assert.equal(triggerSwitch(original), toggle)
+  assert.equal(toggle.getAttribute('aria-checked'), 'true')
+  assert.match(original.textContent, /微信天气早报.*已启用.*下次/)
+  toggle.click()
+  await waitFor(() => !definitions.triggersEnabled(id), 'switch used the new revision', 1000)
+  await waitFor(() => toggle.getAttribute('aria-checked') === 'false')
+
+  title.focus()
+  title.value = '本地编辑'
+  definitions.setDisplayTitle(id, '另一窗口改名')
+  changed()
+  await sleep(250)
+  assert.equal(title.value, '本地编辑')
+  assert.equal(document.activeElement, title)
+  title.value = graph.title
+  title.blur()
+  sources[0].emit('hello', {})
+  await waitFor(() => title.value === '另一窗口改名', 'reconnect catches a missed rename', 1000)
+  assert.equal(root.querySelector('[data-workflow-title]'), title)
+})
+
+test('a remote revision never replaces a local unsaved edit, even while a graph request is in flight', async t => {
+  const workflowDir = makeTempDir()
+  writeSteps(workflowDir, 'local', ['delay', { durationMs: 1 }])
+  const host = await hostFor(t, { workflowDir })
+  const sources = mockEventSource(t)
+  const { root, domWindow } = mountWorkbench(t, host)
+  const card = await waitFor(() => root.querySelector<HTMLElement>('[data-node-id="step1"]'))
+  host.host.ctx.definitions.saveGraph({ id: 'local', nodes: [], edges: [] })
+  const request = globalThis.fetch
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const response = await request(url, init)
+    if (url === '/api/workflows/local') {
+      started.resolve()
+      await release.promise
+    }
+    return response
+  })
+  sources[0].emit('workflows-changed', {})
+  await started.promise
+  for (const type of ['pointerdown', 'pointerup']) card.dispatchEvent(new domWindow.MouseEvent(type, { bubbles: true }))
+  const field = root.querySelector<HTMLInputElement>('[data-config-key="durationMs"]')!
+  field.value = '50'
+  field.dispatchEvent(new domWindow.Event('change', { bubbles: true }))
+  await waitFor(() => root.querySelector('[data-action="save-draft-copy"]'))
+  release.resolve()
+  sources[0].emit('workflows-changed', {})
+  await sleep(250)
+  assert.equal(root.querySelector('[data-config-key="durationMs"]'), field)
+  assert.equal(field.value, '50')
+  assert.ok(root.querySelector('[data-action="save-draft-copy"]'))
+})
+
 test('reconnecting an app keeps every recovered workflow marked until individually enabled', async t => {
   const workflowDir = makeTempDir('reconnect-editor-')
   writeSteps(workflowDir, 'first', ['delay', { durationMs: 1 }])

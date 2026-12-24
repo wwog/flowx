@@ -88,21 +88,29 @@ test('Apps discovers only loaded connectors and protects account operations', as
   assert.deepEqual((await (await h.url('/api/apps/tapd/disconnect-preview', post)).json()).workflows, [])
 })
 
-test('Apps requires a category and view even for a local connector without a details endpoint', async t => {
+test('Apps supplies a default icon but still requires a category, view and connection method', async t => {
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
   h.host.ctx.plugin({ name: 'category-app', inject: ['apps'], apply(ctx) {
-    const local = { id: 'tool', name: 'Tool', description: '', category: '其他', icon: testIcon, async local() {} }
+    const meta = { id: 'tool', name: 'Tool', description: '', category: '其他' }
+    assert.throws(() => ctx.apps.register({ ...meta, view: 'tool' }), /connection method/)
+    const local = { ...meta, async local() {} }
     // @ts-expect-error JS plugins must also declare the view at runtime
     assert.throws(() => ctx.apps.register(local), /category view/)
     assert.throws(() => ctx.apps.register({ ...local, view: ' ' }), /category view/)
     assert.throws(() => ctx.apps.register({ ...local, category: ' ', view: 'tool' }), /needs a category/)
     assert.throws(() => ctx.apps.register({ ...local, view: 'tool', icon: new URL('https://example.org/icon.png') }), /local PNG/)
+    assert.throws(() => ctx.apps.register({ ...local, view: 'tool', icon: new URL('./icon.jpg', import.meta.url) }), /local PNG/)
     ctx.apps.register({ ...local, view: 'tool' })
   } })
   assert.ok((await h.url('/api/apps/tool/connect', post)).ok)
   const [app] = await (await h.url('/api/apps')).json()
   assert.equal(app.status, 'connected')
   assert.equal(app.view, 'tool')
+  assert.equal(app.icon, '/api/apps/tool/icon')
+  const icon = await h.url(app.icon)
+  assert.equal(icon.status, 200)
+  assert.equal(icon.headers.get('content-type'), 'image/svg+xml')
+  assert.match(await icon.text(), /^<svg\b/)
   assert.equal((await h.url('/api/apps/tool/details', post)).status, 404)
 })
 

@@ -113,6 +113,19 @@ test('MCP edits and debugs real workflows, binds approval to a revision and pres
   })
 })
 
+test('an auto mode name alone cannot skip Flowx approval without provider review', async t => {
+  const { host: { ctx } } = await hostFor(t, settings())
+  const sink: TurnSink = {
+    signal: new AbortController().signal, session() {}, item() {},
+    async ask() { return { accept: false, answers: {} } },
+  }
+  const [edit] = managementTools(ctx, { mode: 'auto', text: '创建早报' }, sink)
+  const result = await edit.execute({ action: 'create', id, graph }, sink.signal)
+  assert.equal(result.success, false)
+  assert.match(result.text, /未批准/)
+  assert.equal(ctx.definitions.get(id), undefined)
+})
+
 test('read-only MCP rejects writes and workflow-origin turns retain only the two bounded summaries', async t => {
   const h = await hostFor(t, settings())
   const ctx = h.host.ctx
