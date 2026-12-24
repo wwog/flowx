@@ -96,17 +96,23 @@ export function marketGrid(h, icon, scrollContainer, signal) {
     return { article, trigger, panel }
   }
 
-  function update(item, { phase, message, source, actions }) {
+  function update(item, state) {
     let tile = tiles.get(item.name)
     if (!tile) tiles.set(item.name, tile = createTile(item.name))
     const { trigger, panel, article } = tile
+    const { image, phase, message, source, actions } = state
+    // Keep focused controls and nested scroll positions on unrelated background updates.
+    const keys = [item.title, item.version, item.description, item.updateFrom, ...typesOf(item)]
+    const inputs = [image, phase, message, source, state.repository, state.revision, state.current, state.locked, state.busy, ...keys]
+    if (tile.inputs?.length === inputs.length && inputs.every((value, i) => value === tile.inputs[i])) return article
+    tile.inputs = inputs
     const title = item.title || item.name
     const version = item.version && versionLabel(item.version)
     const change = item.updateFrom && '可更新 · ' + versionLabel(item.updateFrom) + ' → ' + version
     const status = phase || (message?.error ? '操作失败' : message?.text) || version
-    if (!tile.logo || tile.image !== item.image) {
-      tile.image = item.image
-      tile.logo = logo(item)
+    if (!tile.logo || tile.image !== image) {
+      tile.image = image
+      tile.logo = logo({ image })
     }
     trigger.setAttribute('aria-label', [title, change || version, phase || message?.text].filter(Boolean).join('，'))
     trigger.replaceChildren(tile.logo,
@@ -115,14 +121,16 @@ export function marketGrid(h, icon, scrollContainer, signal) {
         h('span', { text: title })),
       h('span', { class: 'fx-market-version' + (message?.error ? ' error' : '') },
         phase && h('span', { class: 'fx-market-spinner', 'aria-hidden': 'true' }), status))
-    panel.replaceChildren(
+    if (panel.contains(document.activeElement)) trigger.focus({ preventScroll: true })
+    panel.replaceChildren(...[
       h('h2', { text: title }),
       h('div', { class: 'fx-plugin-hint', text: [item.title && item.name, ...typesOf(item)].filter(Boolean).join(' · ') }),
       item.description && h('p', { text: item.description }),
       change && h('div', { class: 'fx-market-new', text: change }),
       source && h('div', { class: 'fx-plugin-hint', text: '来源 · ' + source }),
       message && h('div', { class: 'fx-market-message', role: message.error ? 'alert' : 'status', text: message.text }),
-      actions)
+      actions(),
+    ].filter(Boolean))
     return article
   }
 

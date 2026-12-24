@@ -76,6 +76,8 @@ export function apply(ctx) {
     h, icon, apiRequest, approveInstall, refreshPlugins, selectPlugin, plugins, signal, scrollContainer,
   }) => {
     let catalog
+    let featured = []
+    const images = new Map()
     let busy = false
     let type = ''
     const grid = marketGrid(h, icon, scrollContainer, signal)
@@ -89,13 +91,17 @@ export function apply(ctx) {
       notice('')
       syncSummary()
     } })
-    const refresh = h('button', { class: 'fx-market-refresh', title: '刷新当前仓库', 'aria-label': '刷新当前仓库', 'data-action': 'refresh-market', onClick: () => {
+    const refresh = h('button', {
+      class: 'fx-market-refresh', title: '刷新当前仓库', 'aria-label': '刷新当前仓库', 'data-action': 'refresh-market',
+      onClick: refreshRepo,
+    }, icon('refresh'))
+    function refreshRepo() {
       if (!source.value) return refreshUpdates()
       return change('', async () => {
         await apiRequest(base + '/' + source.value + '/refresh', { method: 'POST', signal })
         if (!signal.aborted) await refreshUpdates()
       })
-    } }, icon('refresh'))
+    }
     const remove = h('button', { class: 'fx-btn fx-btn-danger', onClick: removeRepo }, '移除仓库')
     const browse = h('button', { type: 'button', onClick: () => switchList(false), text: '浏览市场' })
     const available = h('button', {
@@ -136,11 +142,11 @@ export function apply(ctx) {
       h('p', { text: '支持 HTTPS 和本机 file:// 仓库。市场目录中需有 index.jsonl 文件。' }),
       h('div', { class: 'fx-plugin-install-row' }, url),
       h('div', { class: 'fx-plugin-install-row' }, ref, dir, submit))
-    const add = h('button', { class: 'fx-btn', 'aria-expanded': 'false', onClick: () => {
+    const add = h('button', { class: 'fx-btn fx-market-add', 'aria-label': '添加仓库', 'aria-expanded': 'false', onClick: () => {
       form.hidden = !form.hidden
       add.setAttribute('aria-expanded', String(!form.hidden))
       if (!form.hidden) url.focus()
-    } }, icon('add'), '添加仓库')
+    } }, icon('add'), h('span', { text: '添加仓库' }))
 
     function notice(message, error = false) {
       status.hidden = !message
@@ -211,8 +217,7 @@ export function apply(ctx) {
       const results = (entries || []).filter(item =>
         (!type || typesOf(item).includes(type)) &&
         [item.title, item.name, item.description, ...typesOf(item)].join(' ').toLowerCase().includes(query))
-      banner.reset(!showingUpdates && !query && !type && catalog
-        ? catalogs.get(selected).result.plugins.filter(item => item.banner).slice(0, 3) : [])
+      banner.reset(!showingUpdates && !query && !type ? featured : [])
       const rows = []
       if (entries && !results.length && (!showingUpdates || !locked)) {
         rows.push(h('p', { text: query ? '没有匹配的插件' : showingUpdates ? '暂无可更新的插件' : '仓库中还没有插件' }))
@@ -222,7 +227,7 @@ export function apply(ctx) {
         const phase = pending.get(item.name)
         const message = messages.get(item.name)
         const market = showingUpdates ? item : catalog
-        const actions = h('div', { class: 'fx-plugin-actions' },
+        const actions = () => h('div', { class: 'fx-plugin-actions' },
           phase && h('button', {
             class: 'fx-btn fx-btn-primary', disabled: true, 'aria-busy': 'true', 'aria-label': item.name + ' ' + phase,
           }, h('span', { class: 'fx-market-spinner', 'aria-hidden': 'true' }), phase),
@@ -234,6 +239,8 @@ export function apply(ctx) {
             : !item.updateFrom && h('button', { class: 'fx-btn fx-btn-primary', disabled: busy, onClick: () => install([item]) },
               market.source === 'local' ? '安装本地示例' : '安装')))
         rows.push(grid.update(item, {
+          image: showingUpdates ? images.get(item.repository.id + '/' + item.name) : item.image,
+          repository: market.repository.id, revision: market.revision, current: current?.source, locked, busy,
           phase, message: message?.repository === market.repository.id ? message : undefined,
           source: showingUpdates && origin(item), actions,
         }))
@@ -257,7 +264,19 @@ export function apply(ctx) {
       if (busy || signal.aborted) return
       hint.hidden = true
       info.hidden = !showingUpdates
-      if (showingUpdates) return renderList()
+      if (showingUpdates) {
+        // The badge summary omits thumbnails. Read each contributing catalog only on this tab.
+        images.clear()
+        const repos = new Map(summary.plugins.map(item => [item.repository.id, item]))
+        for (const item of repos.values()) {
+          const result = cachedCatalog(item, apiRequest)?.result
+          if (result?.revision !== item.revision) continue
+          for (const plugin of result.plugins) {
+            if (plugin.image) images.set(item.repository.id + '/' + plugin.name, plugin.image)
+          }
+        }
+        return renderList()
+      }
       const current = summary.catalogs.find(item => item.repository.id === selected)
         || summary.catalogs.find(item => summary.repositories[item.repository.id]) || summary.catalogs[0]
       selected = current?.repository.id
@@ -271,6 +290,7 @@ export function apply(ctx) {
       refresh.setAttribute('aria-busy', String(!!current?.checking))
       const entry = current && cachedCatalog(current, apiRequest)
       catalog = entry?.result
+      featured = catalog?.plugins.filter(item => item.banner).slice(0, 3) || []
       if (catalog && catalog.revision === current.revision) {
         // Version comparisons change independently of the repository revision.
         catalog = { ...catalog, plugins: catalog.plugins.map(item => ({
@@ -444,11 +464,12 @@ export function apply(ctx) {
     switchList(showingUpdates)
     return h('section', { class: 'fx-market' },
       h('style', { text: styles }),
-      h('header', { class: 'fx-plugin-heading' }, h('h1', { text: '插件市场' }), add),
-      h('p', { class: 'fx-market-warning', text: '仅安装来自可信仓库的插件。插件可能立即运行，并访问本机文件和网络。' }),
+      h('header', { class: 'fx-plugin-heading' }, h('h1', { text: '插件市场' }),
+        h('div', { class: 'fx-plugin-actions' }, updateAll, add)),
+      h('p', { class: 'fx-market-warning', text: '插件可立即运行并访问本机文件和网络，请仅安装可信插件。' }),
       form,
       h('div', { class: 'fx-market-tabs' },
         h('div', { role: 'group', 'aria-label': '插件列表' }, browse, available), controls, recheck),
-      info, hint, status, filters, banner.root, updateAll, list)
+      info, hint, status, filters, banner.root, list)
   })
 }

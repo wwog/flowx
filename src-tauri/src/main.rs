@@ -23,6 +23,7 @@ struct Desktop {
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 enum Action {
     FirstFrame,
+    Restart,
     SetDecoration {
         view: Option<String>,
     },
@@ -180,6 +181,7 @@ async fn window_action(
         Action::SetDecoration { view } => return decoration::set(&window, &state.base, view),
         Action::DismissDecoration => unreachable!(),
         Action::FirstFrame => show_initial_frame(&window),
+        Action::Restart => return update::restart(app).await,
         Action::OpenExternal { url } => {
             if !external_link(&state.base, &url) {
                 return Err("Unsupported external link".into());

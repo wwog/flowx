@@ -22,6 +22,7 @@
     minimize: label => send({ type: 'minimize', label }),
     toggleMaximize: label => send({ type: 'toggleMaximize', label }),
     close: label => send({ type: 'close', label }),
+    restart: () => send({ type: 'restart' }),
     startDragging: () => send({ type: 'startDragging' }),
   })
   Object.defineProperty(window, '__FLOWX_DESKTOP__', { value: desktop })

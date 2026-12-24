@@ -184,6 +184,16 @@ impl Session {
         None
     }
 
+    fn prepare_restart(&mut self) -> std::result::Result<Option<Installation>, String> {
+        if self.view.forced || self.view.phase == Phase::Installing {
+            return Err("Flowx 正在更新，请稍后重试".into());
+        }
+        Ok(match self.view.phase {
+            Phase::Ready => self.begin_install(true),
+            _ => None,
+        })
+    }
+
     fn begin_install(&mut self, restart: bool) -> Option<Installation> {
         if !matches!(self.view.phase, Phase::Ready | Phase::InstallFailed) {
             return None;
@@ -522,17 +532,35 @@ fn download(app: &AppHandle, update: Update) {
 
 fn install(app: &AppHandle, job: Installation) {
     let app = app.clone();
-    thread::spawn(move || match job.update.install(job.bytes.as_slice()) {
+    thread::spawn(move || install_and_exit(&app, job));
+}
+
+fn install_and_exit(app: &AppHandle, job: Installation) -> std::result::Result<(), String> {
+    match job.update.install(job.bytes.as_slice()) {
         Ok(()) if job.restart => app.request_restart(),
         Ok(()) => app.exit(0),
         Err(e) => {
             eprintln!("Update installation failed: {e}");
-            change(&app, |s| s.view.phase = Phase::InstallFailed);
-            if crate::workbench_count(&app) == 0 {
+            change(app, |s| s.view.phase = Phase::InstallFailed);
+            if crate::workbench_count(app) == 0 {
                 app.exit(1);
             }
+            return Err(format!("安装更新失败：{e}"));
         }
-    });
+    }
+    Ok(())
+}
+
+// A workbench restart, like a normal quit, must honor a pending verified update.
+pub async fn restart(app: &AppHandle) -> std::result::Result<(), String> {
+    if let Some(job) = change(app, Session::prepare_restart)? {
+        let app = app.clone();
+        return tauri::async_runtime::spawn_blocking(move || install_and_exit(&app, job))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    app.request_restart();
+    Ok(())
 }
 
 pub fn defer_exit(app: &AppHandle) -> bool {
@@ -730,6 +758,17 @@ mod tests {
         s.finish_check(checked(None));
         assert_eq!(s.view.phase, Phase::CheckFailed);
         assert!(s.view.forced);
+    }
+
+    #[test]
+    fn workbench_restart_honors_ready_updates_and_cannot_interrupt_installation() {
+        assert!(Session::default().prepare_restart().unwrap().is_none());
+        assert!(offered(true).prepare_restart().is_err());
+        let mut s = offered(false);
+        s.begin_download("0.2.0").unwrap();
+        s.finish_download("0.2.0", Ok(vec![1, 2]));
+        assert!(s.prepare_restart().unwrap().unwrap().restart);
+        assert!(s.prepare_restart().is_err());
     }
 
     #[test]
