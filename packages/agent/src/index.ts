@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Context } from '@flowx/kernel'
@@ -130,7 +130,7 @@ export function apply(ctx: Context, raw: unknown) {
         return '指定会话与项目或 Agent 不匹配，请重新选择'
       }
     },
-    channelProjects: () => store.projects().map(({ id, name, cwd }) => ({ id, name, cwd })),
+    channelProjects: () => store.projects().map(({ id, name, cwd, self }) => ({ id, name, cwd, self })),
     prepareChannel({ name, title, project: id, provider: agent, mode }) {
       const { owner, provider: current } = provider(agent)
       if (!current.modes.some(m => m.id === mode && !m.confirmation)) invalid('此 Agent 不支持指定的会话权限')
@@ -151,9 +151,16 @@ export function apply(ctx: Context, raw: unknown) {
       const entry = chat(id)
       if (!entry.channel || channels.has(id)) invalid('无法关联此对话')
       project(entry.project)
+      // Only the authenticated connector supplies identity. Without a stable
+      // account ID a new binding must always start with an empty memory.
+      const memoryScope = createHash('sha256').update(JSON.stringify([
+        entry.owner, entry.provider, entry.channel, channel.space, entry.project,
+        channel.spaceOwner ? ['account', channel.spaceOwner] : ['chat', id],
+      ])).digest('hex')
+      if (!store.bindChannelScope(id, memoryScope)) invalid('通讯会话与当前账号不匹配')
       channels.set(id, {
         binding: { name: entry.channel, chat: id, project: entry.project, space: channel.space,
-          spaceOwner: channel.spaceOwner, signal },
+          spaceOwner: channel.spaceOwner, memoryScope, signal },
         sendBlocked: () => channel.sendBlocked?.(),
         send: (text, turn) => channel.send(text, AbortSignal.any([signal, turn])),
       })

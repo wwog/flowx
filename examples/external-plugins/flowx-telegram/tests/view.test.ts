@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { apply } from '../client.js'
 
-test('Apps refresh preserves selected project, focus and both scrollers and ignores stale results', async t => {
+test('Apps has no project controls, preserves focus and both scrollers and ignores stale results', async t => {
   const { window } = new JSDOM('<body></body>')
   t.after(() => window.close())
   const { document } = window
@@ -21,7 +21,7 @@ test('Apps refresh preserves selected project, focus and both scrollers and igno
   let render: Function
   apply({ provide(key: string, view: Function) { assert.equal(key, 'apps.view.telegram'); render = view } })
   const pending: any[] = []
-  const data = { binding: '1', owner: '1', name: 'Test', projects: [{ id: 'a', name: 'Project A' }],
+  const data = { binding: '1', owner: '1', name: 'Test', connected: true, chat: 'chat', project: 'p',
     groups: [{ id: '-1', name: 'Group 1' }, { id: '-2', name: 'Group 2' }] }
   const view = render!({ el, icon: () => el('img', ''), button, app: { label: '@test_bot' }, manage() {}, setAgentChat() {},
     post: (_app: any, _path: string, body: any, signal: AbortSignal) =>
@@ -32,12 +32,12 @@ test('Apps refresh preserves selected project, focus and both scrollers and igno
   assert.equal(pending[0].body.action, 'setup')
   pending.shift().done()
   await tick()
-  const projects = document.querySelector('select')!
+  assert.equal(document.querySelector('select'), null)
+  assert.doesNotMatch(document.body.textContent!, /保存设置|选择项目/)
+  assert.match(document.body.textContent!, /打开会话/)
   const groups = document.querySelector('.tg-groups')!
   const refresh = [...document.querySelectorAll('button')].find(b => b.textContent === '刷新')!
   const remove = groups.querySelector('button')!
-  projects.value = 'a'
-  projects.dispatchEvent(new window.Event('change'))
   view.node.scrollTop = 85
   refresh.click()
   remove.focus()
@@ -49,7 +49,6 @@ test('Apps refresh preserves selected project, focus and both scrollers and igno
   assert.equal(document.activeElement, remove)
   assert.equal(view.node.scrollTop, 92)
   assert.equal(groups.scrollTop, 70)
-  assert.equal(projects.value, 'a')
   refresh.click()
   view.dispose()
   const last = pending.shift()

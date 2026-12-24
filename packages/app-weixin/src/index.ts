@@ -207,7 +207,7 @@ export function apply(ctx: Context, config: unknown) {
     agentChat: grant => session && grant.method === 'qr'
       ? { project: grant.fields.project, chat: grant.fields.chat } : undefined,
     qr: {
-      hint: '用本人微信扫码后，请先给 ClawBot 发文字或图片。Codex 只读访问所选目录，微信对话保存在 wechat_claw 项目，记忆目录与其他通讯渠道共用。审批请在 Flowx 处理。',
+      hint: '用本人微信扫码后，请先给 ClawBot 发文字或图片。Codex 只读访问所选目录，微信对话保存在 wechat_claw 项目，微信独享 Codex 进程，原生记忆按账号和项目分开。审批请在 Flowx 处理。',
       projects: () => ctx.agents.channelProjects(),
       async profile(grant) {
         return { label: warning || grant.label, unverified: !!warning }

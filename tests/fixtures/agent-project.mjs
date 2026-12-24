@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
-const file = process.argv[1] + '.json'
+const settings = process.argv[1] + '.json'
 const home = process.env.CODEX_HOME
 const isolated = process.argv.includes('cli_auth_credentials_store="ephemeral"')
+const file = isolated ? join(home, 'fixture.json') : settings
 if (isolated) {
   assert.equal(process.cwd(), home)
   assert.ok(process.argv.includes('sqlite_home=' + JSON.stringify(home)))
-  assert.ok(process.argv.includes('memories'))
+  assert.equal(process.argv[process.argv.indexOf('memories') - 1], '--enable')
   for (const option of ['generate_memories=true', 'use_memories=true', 'disable_on_external_context=false']) {
     assert.ok(process.argv.includes('memories.' + option))
   }
@@ -24,13 +26,14 @@ let loggedIn, waiting
 const loaded = new Map()
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params: p, result } = JSON.parse(line)
-  const state = existsSync(file) ? JSON.parse(readFileSync(file)) : { threads: [], archives: [] }
+  const flags = existsSync(settings) ? JSON.parse(readFileSync(settings)) : {}
+  const state = isolated && existsSync(file) ? JSON.parse(readFileSync(file)) : { threads: [], archives: [] }
   const save = () => writeFileSync(file, JSON.stringify(state))
   const send = data => console.log(JSON.stringify(data))
   const reply = result => send({ id, result })
   const fail = message => send({ id, error: { message } })
   const thread = state.threads.find(t => t.id === p?.threadId)
-  const project = state.projects?.find(item => item.id === (p?.projectId ?? thread?.projectId))
+  const project = state.project
   if (method?.startsWith('project/') || method?.startsWith('thread/') || method === 'turn/start') {
     assert.ok(isolated && loggedIn)
   }
@@ -43,17 +46,18 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue
   }
   switch (method) {
-    case 'initialize': reply({ codexHome: state.wrongHome ? '/other' : home }); break
+    case 'initialize': reply({ codexHome: flags.wrongHome ? '/other' : home }); break
     case 'initialized': break
     case 'config/read':
       assert.ok(isolated)
-      reply({ config: { cli_auth_credentials_store: state.fileAuth ? 'file' : 'ephemeral',
-        sqlite_home: home, features: { memories: !state.noMemory },
-        memories: { use_memories: true, generate_memories: true, disable_on_external_context: false } } })
+      reply({ config: { cli_auth_credentials_store: flags.fileAuth ? 'file' : 'ephemeral',
+        sqlite_home: flags.wrongSqlite ? '/other' : home, features: { memories: !flags.noMemory },
+        memories: { use_memories: !flags.noRead, generate_memories: !flags.noWrite,
+          disable_on_external_context: !!flags.denyExternal } } })
       break
     case 'getAuthStatus':
       assert.ok(!isolated && p.includeToken)
-      reply(state.loggedOut ? {} : { authMethod: state.apiKey ? 'apikey' : 'chatgpt',
+      reply(flags.loggedOut ? {} : { authMethod: flags.apiKey ? 'apikey' : 'chatgpt',
         authToken: p.refreshToken ? 'fixture-secret-refreshed' : 'fixture-secret' })
       break
     case 'accountSession/list':
@@ -63,9 +67,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     case 'account/login/start':
       assert.ok(isolated)
-      assert.deepEqual(p, state.apiKey ? { type: 'apiKey', apiKey: 'fixture-secret' }
+      assert.deepEqual(p, flags.apiKey ? { type: 'apiKey', apiKey: 'fixture-secret' }
         : { type: 'chatgptAuthTokens', accessToken: 'fixture-secret', chatgptAccountId: 'workspace' })
-      if (state.loginError) { fail(JSON.stringify(p)); break }
+      if (flags.loginError) { fail(JSON.stringify(p)); break }
       loggedIn = true
       state.home = home
       save()
@@ -73,10 +77,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     case 'account/read':
       if (isolated) assert.ok(loggedIn)
-      if (isolated && state.refresh && !state.refreshed) {
+      if (isolated && flags.refresh && !state.refreshed) {
         waiting = id
         send({ id: 'refresh', method: 'account/chatgptAuthTokens/refresh',
-          params: { reason: 'unauthorized', previousAccountId: state.refresh } })
+          params: { reason: 'unauthorized', previousAccountId: flags.refresh } })
       } else reply({ account: { type: 'chatgpt' } })
       break
     case 'model/list':
@@ -87,10 +91,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'project/create':
       assert.ok(['wechat_claw', 'telegram'].includes(p.name))
       assert.equal(p.idempotencyKey, p.metadata.flowx)
-      state.projects ??= []
-      assert.ok(!state.projects.some(item => item.metadata.flowx === p.idempotencyKey))
-      state.project = { ...p, id: 'native-project-' + state.projects.length, pid: process.pid }
-      state.projects.push(state.project)
+      assert.equal(state.project, undefined)
+      state.project = { ...p, id: 'native-project-' + process.pid, pid: process.pid }
       save()
       reply({ project: state.project })
       break
@@ -118,6 +120,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(p.sandbox, 'read-only')
       assert.equal(p.approvalPolicy, 'on-request')
       assert.equal(p.config['features.memories'], true)
+      assert.equal(p.config['memories.use_memories'], true)
+      assert.equal(p.config['memories.generate_memories'], true)
+      assert.equal(p.config['memories.disable_on_external_context'], false)
       let current
       if (method === 'thread/start') {
         assert.equal(p.ephemeral, false)
@@ -135,12 +140,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.ok(!loaded.has(current))
       loaded.set(current, p)
       const result = state.threads.find(t => t.id === current)
-      reply({ thread: state.mismatch ? { ...result, projectId: 'other' } : result,
+      reply({ thread: flags.mismatch ? { ...result, projectId: 'other' } : result,
         model: p.model, cwd: p.cwd, sandbox: { type: 'readOnly' }, approvalPolicy: p.approvalPolicy })
       break
     }
     case 'thread/memoryMode/set':
       assert.equal(p.mode, 'enabled')
+      if (flags.rejectMode) { fail('memory mode rejected'); break }
       thread.memory = p.mode
       save()
       reply({})
@@ -154,10 +160,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'turn/start': {
       assert.equal(p.model, loaded.get(thread.id).model)
       assert.equal(thread.memory, 'enabled')
-      const text = p.input[0].text
+      const messages = p.input.filter(item => item.type === 'text')
+      assert.equal(messages.length, 1)
+      const text = messages[0].text
       const turnId = 'turn-' + thread.turns.length
       const status = text === 'fail' ? 'failed' : 'completed'
-      const turn = { id: turnId, status, model: p.model, effort: p.effort, text }
+      const turn = { id: turnId, status, model: p.model, effort: p.effort, text, pid: process.pid }
       thread.turns.push(turn)
       save()
       reply({ turn: { id: turnId } })
@@ -171,7 +179,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'thread/archive':
       assert.ok(!loaded.has(p.threadId))
       assert.equal(thread.status.type, 'idle')
-      if (state.failArchive) { fail('archive unavailable'); break }
+      if (flags.failArchive) { fail('archive unavailable'); break }
       state.archives.push(thread.id)
       thread.archived = true
       save()

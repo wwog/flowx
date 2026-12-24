@@ -77,8 +77,7 @@ export function apply(ctx) {
     try {
       return current().settings(req.body ?? {})
     } catch {
-      return { error: req.body?.action === 'agent'
-        ? '无法连接项目，请检查本机项目和 Codex 提供者。' : '连接不可用，请在 Apps 重新检测。' }
+      return { error: '连接不可用，请在 Apps 重新检测。' }
     }
   })
 }

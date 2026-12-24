@@ -39,23 +39,15 @@ export function connect(ctx, grant, nodes) {
     if (!saved.groups.some(g => g.id === chatId)) throw new Error('请先在 Apps → Telegram 授权此群组')
     return chatId
   }
-  function detach() {
-    attached?.controller.abort()
-    attached = undefined
-    agentError = ''
-  }
   function attach() {
-    detach()
-    if (!saved.chat) return
-    const stop = new AbortController()
-    const lifetime = AbortSignal.any([signal, stop.signal])
-    const channel = ctx.agents.attachChannel(saved.chat, lifetime, {
+    const channel = ctx.agents.attachChannel(saved.chat, signal, {
       space: 'telegram', spaceOwner: grant.resourceIds[0] + ':' + saved.owner,
       async send(text, turn) {
         await api.sendText(target(), text, turn)
       },
     })
-    attached = { channel, signal: lifetime, controller: stop }
+    agentError = ''
+    attached = channel
     void drain()
   }
 
@@ -64,9 +56,9 @@ export function connect(ctx, grant, nodes) {
   async function drain() {
     if (processing || !attached) return
     processing = true
-    const { channel, signal: lifetime } = attached
+    const channel = attached
     try {
-      while (!lifetime.aborted) {
+      while (!signal.aborted) {
         const item = storage.entries('agent:')[0]
         if (!item) break
         const [id, msg] = item
@@ -82,35 +74,42 @@ export function connect(ctx, grant, nodes) {
             })
           }
         } catch {
-          if (lifetime.aborted) break
+          if (signal.aborted) break
           agentError = 'Agent 未能处理消息，请检查 Codex 登录和项目权限。'
         }
-        if (!lifetime.aborted) storage.delete(id)
+        if (!signal.aborted) storage.delete(id)
       }
     } finally {
       processing = false
-      if (lifetime.aborted && !signal.aborted && attached && !attached.signal.aborted) void drain()
     }
   }
   function agent(msg) {
     if (!attached || msg.chatId !== saved.owner || msg.messageType === 'file') return
     const id = msg.chatId + ':' + msg.messageId
-    if (attached.channel.received(id)) return
+    if (attached.received(id)) return
     storage.set('agent:' + msg.messageId.padStart(20, '0'), {
       id, chat: saved.chat, text: msg.text, photo: msg.attachment || null,
     })
     void drain()
   }
 
-  function setProject(project) {
-    if (project) {
-      const create = ctx.agents?.prepareChannel({ name: 'Telegram', title: 'Telegram · ' + grant.label,
-        project, provider: 'codex', mode: 'read-only' })
-      if (!create) throw new Error('请先启用 Agent 和 Codex 插件。')
-      if (saved.project !== project || !saved.chat) save({ project, chat: create() })
-      else if (attached) return
-    } else save({ chat: null, project: null })
-    attach()
+  function ensureChat() {
+    if (!saved.owner || attached) return
+    try {
+      if (!saved.chat) {
+        const project = ctx.agents?.channelProjects().find(item => item.self)?.id
+        if (!project) {
+          agentError = '私聊已绑定。未找到默认 Flowx 项目，请检查 Agent 设置后重新打开详情。'
+          return
+        }
+        const create = ctx.agents.prepareChannel({ name: 'Telegram', title: 'Telegram · ' + grant.label,
+          project, provider: 'codex', mode: 'read-only' })
+        save({ project, chat: create() })
+      }
+      attach()
+    } catch {
+      agentError = '私聊已绑定。请检查 Agent 和 Codex 提供者后重新打开详情。'
+    }
   }
 
   function authorize(message) {
@@ -120,14 +119,9 @@ export function connect(ctx, grant, nodes) {
     if (chat.type === 'private' && chat.id === from.id) {
       if (/^\/start(?:@\w+)?(?:\s|$)/.test(text)) {
         if (!saved.owner && ticket && ticket.expires > Date.now() && text === '/start ' + ticket.code) {
-          const { project } = ticket
           ticket = undefined
           save({ owner: user, name: from.username ? '@' + from.username : from.first_name || user })
-          if (project) {
-            try { setProject(project) } catch {
-              agentError = '私聊已绑定。请检查本机项目和 Codex 提供者，再选择项目启用专属会话。'
-            }
-          }
+          ensureChat()
         }
         return false
       }
@@ -146,31 +140,26 @@ export function connect(ctx, grant, nodes) {
 
   function settings(body) {
     check()
-    const { action, group, project } = body
+    const { action, group } = body
     if (!['status', 'setup'].includes(action) && body.binding !== binding) return { error: '连接已更换，请刷新详情。' }
-    const projects = ctx.agents?.channelProjects().map(({ id, name }) => ({ id, name })) ?? []
+    if (action === 'setup') ensureChat()
     if (ticket?.expires <= Date.now()) ticket = undefined
     if (!saved.owner && (action === 'pair' || (action === 'setup' && !ticket))) {
-      const selected = project ?? projects[0]?.id ?? ''
-      if (selected && !projects.some(p => p.id === selected)) return { error: '请选择可用的 Agent 项目。' }
-      ticket = { code: randomBytes(24).toString('base64url'), expires: Date.now() + 300000, project: selected }
+      ticket = { code: randomBytes(24).toString('base64url'), expires: Date.now() + 300000 }
     } else if (action === 'allow' && saved.candidate && saved.candidate.id === group) {
       save({ groups: [...saved.groups, saved.candidate], candidate: null })
     } else if (action === 'remove') {
       save({ groups: saved.groups.filter(g => g.id !== group) })
-    } else if (action === 'agent' && saved.owner) {
-      setProject(project)
     } else if (!['status', 'setup'].includes(action)) return { error: '设置已变化，请刷新后重试。' }
     const link = ticket && ticket.expires > Date.now() && !saved.owner
       ? 'https://t.me/' + grant.label.slice(1) + '?start=' + ticket.code : ''
-    return { ...saved, link, warning: warning || agentError, connected: !!attached,
-      projects, pendingProject: ticket?.project }
+    return { ...saved, link, warning: warning || agentError, connected: !!attached }
   }
 
   const live = { binding, signal, api, saved, authorize, target, agent, check, settings,
     agentChat: () => attached && { project: saved.project, chat: saved.chat },
     stop: () => controller.abort() }
-  try { attach() } catch { agentError = '无法恢复 Agent 会话，请重新选择项目。' }
+  ensureChat()
 
   async function monitor() {
     let failures = 0

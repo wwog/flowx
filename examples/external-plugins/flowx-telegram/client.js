@@ -14,7 +14,6 @@ const css = `
 .fx-tg .fx-apps-info strong { font-size: 14px }
 .fx-tg .fx-apps-group { background: var(--fx-card) }
 .fx-tg .tg-line { display:flex; align-items:center; gap: 8px; flex-wrap: wrap; min-width: 0 }
-.fx-tg .tg-line > select { flex: 1; min-width: 110px; max-width: 100%; height: 34px }
 .fx-tg .tg-line > input { flex: 1; min-width: 110px; font: 12px monospace; height: 34px }
 .fx-tg .tg-line > small { flex-basis: 100% }
 .fx-tg .tg-line > a { display:inline-flex; text-decoration:none; align-items:center; justify-content:center }
@@ -61,7 +60,7 @@ function details(ctx, { app, el, button, icon, manage, post, setAgentChat }) {
   }
 
   const account = section('本人私聊')
-  const pair = button('生成绑定链接', '', () => request('pair', { project: projects.value }))
+  const pair = button('生成绑定链接', '', () => request('pair'))
   const profile = row(account, '等待绑定', '请用本人的 Telegram 账号打开链接并点击 Start。', pair)
   const linkRow = el('div', 'tg-line tg-block')
   const link = el('a', 'fx-btn fx-btn-primary', '打开 Telegram ↗')
@@ -77,22 +76,7 @@ function details(ctx, { app, el, button, icon, manage, post, setAgentChat }) {
 
   const agent = section('Codex 专属会话')
   const open = button('打开会话', '', () => ctx.shell.navigate('agent', { project: data.project, chat: data.chat }))
-  const chat = row(agent, '未启用', '绑定私聊后，Codex 只读访问所选项目。私聊文字和图片交给 Codex，最终回复发回本人。审批留在 Flowx。', open)
-  const controls = el('div', 'tg-line tg-block')
-  const projects = el('select', 'fx-input')
-  projects.setAttribute('aria-label', 'Agent 项目')
-  const save = button('保存设置', 'fx-btn-primary', () => request('agent', { project: projects.value }))
-  projects.onchange = () => {
-    if (data.owner) save.disabled = projects.value === (data.project || '') && (!data.chat || data.connected)
-    else {
-      linkRow.hidden = true
-      projects.disabled = pair.disabled = true
-      request('pair', { project: projects.value })
-    }
-  }
-  controls.append(projects, save)
-  agent.append(controls)
-
+  const chat = row(agent, '未启用', '私聊绑定后自动开启。Codex 只读访问项目，最终回复发回本人。审批留在 Flowx。', open)
   const groups = section('授权群组')
   row(groups, '仅处理本人发言', '把机器人加入群组，用本人账号发送 /flowx' + app.label +
     '，再在这里授权。群消息只用于工作流，其他成员无法发起操作或确认。', button('刷新', '', () => request('status')))
@@ -102,7 +86,7 @@ function details(ctx, { app, el, button, icon, manage, post, setAgentChat }) {
   row(workflows, '收发与管理消息', '在画布搜索 Telegram。聊天 ID 留空发给本人，也可填已授权的群组 ID。支持文字、图片和文件，以及编辑、删除和按钮确认。')
   row(workflows, '消息触发', '添加消息触发器，填写前缀并连到首步骤，保存后开启自动触发。先满足等待收取的节点，再匹配触发器，最后才交给 Codex。')
   node.append(el('small', 'tg-foot', '主机运行时持续接收消息。更换机器人或断开连接会清除绑定和群组授权，原会话保留在通讯会话历史中。'))
-  pair.disabled = save.disabled = projects.disabled = true
+  pair.disabled = true
   open.hidden = true
 
   const rows = new Map()
@@ -110,7 +94,7 @@ function details(ctx, { app, el, button, icon, manage, post, setAgentChat }) {
     const previous = data
     data = next
     profile.label.textContent = data.owner ? data.name + ' · ' + data.owner : '请完成私聊绑定'
-    profile.sub.textContent = data.owner ? '已绑定本人。切换账号请通过管理重新绑定机器人。' : '确认下方项目后，用本人账号打开 Telegram 并点击 Start（开始）。'
+    profile.sub.textContent = data.owner ? '已绑定本人。切换账号请通过管理重新绑定机器人。' : '用本人账号打开 Telegram 并点击 Start（开始）。'
     pair.hidden = !!data.owner
     pair.disabled = false
     pair.textContent = data.link ? '重新生成' : '生成绑定链接'
@@ -122,25 +106,7 @@ function details(ctx, { app, el, button, icon, manage, post, setAgentChat }) {
     }
     open.hidden = !data.connected
     setAgentChat(data.connected ? { project: data.project, chat: data.chat } : undefined)
-    chat.label.textContent = data.connected ? '已启用 · ' + (data.projects.find(p => p.id === data.project)?.name || app.label)
-      : !data.projects.length ? '请先在 Agent 添加本地项目'
-        : data.pendingProject ? '绑定私聊后自动开启' : '未启用'
-    if (JSON.stringify(data.projects) !== JSON.stringify(previous?.projects) || data.project !== previous?.project ||
-        data.pendingProject !== previous?.pendingProject || data.owner !== previous?.owner) {
-      const selected = data.owner
-        ? previous?.owner && data.project === previous.project ? projects.value : data.project
-        : data.pendingProject ?? projects.value
-      const options = [{ id: '', name: '仅使用工作流' }, ...data.projects].map(p => {
-        const option = el('option', '', p.name)
-        option.value = p.id
-        option.selected = p.id === selected
-        return option
-      })
-      projects.replaceChildren(...options)
-    }
-    projects.disabled = !data.projects.length
-    save.hidden = !data.owner
-    save.disabled = projects.value === (data.project || '') && (!data.chat || data.connected)
+    chat.label.textContent = data.connected ? '已启用 · 只读' : data.owner ? '会话暂不可用' : '等待私聊绑定'
     const visible = new Set()
     for (const item of [...data.groups, ...(data.candidate ? [data.candidate] : [])]) {
       const action = item === data.candidate ? 'allow' : 'remove'
@@ -178,7 +144,7 @@ function details(ctx, { app, el, button, icon, manage, post, setAgentChat }) {
       status.textContent = data.warning || (data.owner ? '已连接 · 正在接收消息' : '机器人已连接，请绑定本人以启用收发。')
     } catch (error) {
       if (signal.aborted) return
-      if (action === 'pair') projects.disabled = pair.disabled = false
+      if (action === 'pair') pair.disabled = false
       status.classList.add('error')
       status.textContent = error.message || '无法读取设置'
     } finally {

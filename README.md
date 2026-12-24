@@ -14,7 +14,7 @@ flowx 是一个在本机运行的可视化工作流工具。把重复的工作�
 - **在其他项目里开发**。打开 **Agent → 项目 → ＋ → 浏览**，选择运行主机上的文件夹。只有默认 **flowx** 以外的项目才显示 **… → 项目设置**。Agent 在该目录中阅读代码、修改文件或运行测试。输入框下方的 **＋ → 引用主机文件** 可以把文件路径放入草稿。
 - **处理失败**。查询失败时可以自动重试。批量任务默认遇错停止，也可以[跳过或收集失败项](docs/workbench.md#迭代出错后如何恢复)。外部操作结果未知时需人工核实。通过 [API](docs/api.md) 重试时，必须指定中断的调用序号和尝试次数。
 - **连接日常工具**。打开 Apps 时先显示预读或上次查看的列表，连接状态在后台更新。应用连接成功后自动打开详情页。应用图标随插件打包，离线也能显示。在 **Apps → 项目管理** 连接 [Jira 或 TAPD](docs/apps.md#连接账号)，即可查询和更新事项。macOS 桌面版优先用企业微信扫码绑定 TAPD，支持项目与缺陷。独立 CLI 或需要处理需求、任务时用个人令牌。公开发行版默认用令牌连接 Jira。配置 Jira OAuth 后，在桌面版点「连接」会自动打开系统默认浏览器，授权后连接状态自动更新。也可以在 [TMM](docs/apps.md#tmm-消息与回复) 查看登录昵称和数据目录、发送普通消息和 HTML 卡片并等待回复，或让 Agent 在指定项目中处理任务。
-- **用微信和 Agent 对话**。在 **Apps → 即时通讯 → 微信** 选择本地项目，用本人微信扫码绑定 [ClawBot](docs/apps.md#微信-clawbot)。手机和「微信 · OpenClaw」专属会话共用持久项目 `wechat_claw`。微信、Telegram 等聊天渠道共用一个 Codex app-server，普通项目对话、任务和工作流共用另一个。各渠道按账号和绑定项目区分原生项目与线程，详见[记忆与归档](docs/agent.md#微信项目的记忆与归档)。默认选择最新可用的 GPT 模型和中等推理强度。每 32 轮换一个线程，保留最近 10 个，其余自动归档。断开后，记录保留在 **Agent 侧栏底部 → 通讯会话历史**，不会出现在项目或最近列表中。保持 flowx 主机运行即可，无需另装 OpenClaw。
+- **用微信和 Agent 对话**。在 **Apps → 即时通讯 → 微信** 选择本地项目，用本人微信扫码绑定 [ClawBot](docs/apps.md#微信-clawbot)。手机和「微信 · OpenClaw」专属会话共用持久项目 `wechat_claw`。微信和 Telegram 各自使用独立的 Codex app-server，按账号和绑定项目隔离原生记忆。普通项目对话、任务和工作流继续共用一个进程。详见[记忆与归档](docs/agent.md#微信项目的记忆与归档)。默认选择最新可用的 GPT 模型和中等推理强度。每 32 轮换一个线程，保留最近 10 个，其余自动归档。断开后，记录保留在 **Agent 侧栏底部 → 通讯会话历史**，不会出现在项目或最近列表中。保持 flowx 主机运行即可，无需另装 OpenClaw。
 - **在工作流中收发微信消息**。绑定后，画布会出现[微信发送和收取节点](docs/apps.md#微信工作流节点)，可发送文字或图片，也可以等待带指定文字的消息再继续。工作流已接收的消息不会触发 Agent 回复。重新检测微信连接失败时暂停收发，检测通过后从原进度继续。
 - **加入自己的逻辑**。用 JavaScript 整理数据，用 Bash 执行本机命令，也可以安装插件增加节点和页面。
 - **查看运行过程**。实时跟踪进度，在执行历史里逐步回放，查看每一步的输入、输出和错误。
@@ -103,10 +103,10 @@ Bash 卡片可预览多行命令。运行时，卡片中的只读终端按 `用�
 | [RSS 订阅器](examples/external-plugins/flowx-rss) | 订阅 RSS 或 Atom，搜索文章，筛选未读或批量标为已读 | `rss.read`、`rss.latest` |
 | [GitHub 助手](examples/external-plugins/flowx-github) | 在本机关注仓库，查看概况、Issue、PR 和发布版本 | `github.repository`、`github.issues`、`github.pulls`、`github.releases` |
 | [城市天气](examples/external-plugins/flowx-city-weather) | 绑定城市，查看当前天气和七天预报 | `weather.query` |
-| [Telegram](examples/external-plugins/flowx-telegram) | 在 Apps 绑定专用机器人、授权群组、选择 Codex 项目 | 消息触发、发送、收取、编辑、删除、按钮确认 |
+| [Telegram](examples/external-plugins/flowx-telegram) | 在 Apps 绑定专用机器人和本人私聊、授权群组、打开专属会话 | 消息触发、发送、收取、编辑、删除、按钮确认 |
 | [Astra 开屏动画](examples/external-plugins/flowx-astra) | 在 **设置 → 开屏动画** 选择开箱、世界或宇宙主题并全屏预览 | 无 |
 
-**Telegram** 从默认市场安装后即出现在 **Apps → 即时通讯**。验证 Bot Token 后自动进入详情页，确认项目并用本人账号点 **打开 Telegram → Start**。私聊绑定完成后自动创建只读专属会话，也可选「仅使用工作流」。可在画布搜索 Telegram，连接消息触发器并手动打开自动触发。详见[绑定和工作流示例](docs/apps.md#telegram)。
+**Telegram** 从默认市场安装后即出现在 **Apps → 即时通讯**。验证 Bot Token 后自动进入详情页，用本人账号点 **打开 Telegram → Start**。私聊绑定完成后自动在默认 Flowx 项目创建只读专属会话。可在画布搜索 Telegram，连接消息触发器并手动打开自动触发。详见[绑定和工作流示例](docs/apps.md#telegram)。
 
 Astra 默认播放「开箱 · 万象归位」。打开或刷新页面时，先播放约 4.8 秒的动画，工作台同时在后台加载。点击画面或按 Esc 可跳过。开启系统的减少动态效果选项后，只短暂显示静态画面。要关闭开屏，在插件管理中停用 Astra 即可。
 

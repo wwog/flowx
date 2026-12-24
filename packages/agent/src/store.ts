@@ -89,6 +89,9 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     CREATE TABLE IF NOT EXISTS agent_channels (
       chat TEXT PRIMARY KEY REFERENCES agent_chats(id), name TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS agent_channel_scopes (
+      chat TEXT PRIMARY KEY REFERENCES agent_channels(chat), scope TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS agent_channel_messages (
       chat TEXT NOT NULL REFERENCES agent_channels(chat), message TEXT NOT NULL,
       turn TEXT NOT NULL REFERENCES agent_turns(id), PRIMARY KEY(chat,message)
@@ -148,6 +151,10 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         saveChat(chat)
         db.prepare('INSERT INTO agent_channels(chat,name) VALUES (?,?)').run(chat.id, name)
       })
+    },
+    bindChannelScope(chat: string, scope: string) {
+      db.prepare('INSERT OR IGNORE INTO agent_channel_scopes(chat,scope) VALUES (?,?)').run(chat, scope)
+      return db.prepare('SELECT scope FROM agent_channel_scopes WHERE chat=?').get(chat)?.scope === scope
     },
     received(chat: string, message: string) {
       return !!db.prepare('SELECT 1 FROM agent_channel_messages WHERE chat=? AND message=?').get(chat, message)

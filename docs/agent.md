@@ -4,7 +4,7 @@
 
 ## Telegram 专属会话
 
-从默认市场安装 [Telegram](apps.md#telegram)，在 Apps 验证 Bot Token。详情页会提示绑定本人私聊。确认项目后，用 Telegram 打开一次性链接并点 **Start**，即可在侧栏进入 **Telegram · @机器人名**。选择「仅使用工作流」可关闭自动回复。
+从默认市场安装 [Telegram](apps.md#telegram)，在 Apps 验证 Bot Token。详情页会提示绑定本人私聊。用 Telegram 打开一次性链接并点 **Start**，即可在侧栏进入 **Telegram · @机器人名**。会话自动使用默认 Flowx 项目。
 
 本人私聊的文字和图片优先交给等待节点和工作流触发器。其余消息进入专属会话，本地提问的最终回复也会发到该私聊。**直发 Telegram** 只发文字，审批在本机处理。群消息不会进入 Agent。专属会话固定为只读，不提供项目任务卡片操作。
 
@@ -18,15 +18,19 @@
 
 开启同步后，标有「来自微信」的消息和本地提问共用同一项目及会话。按 Enter 向 Agent 提问，最终文字回复同步到手机。点 **直发微信** 仅发送输入的文字，这条记录保留在会话里，后续不会作为上下文发送给模型。若直发失败，先核对手机上的会话。失败记录旁的 **填回输入框** 在已有草稿或附件时保持原位并禁用。清空输入框后可以点它恢复文字，核对后再点 **直发微信**。
 
-ClawBot 与其他聊天渠道共用一个 Codex 进程，固定使用只读模式。Flowx 只提供可用的运行摘要工具，不展开插件创建指令。审批和提问在 Flowx 页面逐次处理，微信文字不能批准操作。连接期间不能移除所选项目。
+ClawBot 使用微信专用的 Codex 进程，固定使用只读模式。Flowx 只提供可用的运行摘要工具，不展开插件创建指令。审批和提问在 Flowx 页面逐次处理，微信文字不能批准操作。连接期间不能移除所选项目。
 
 通讯会话与项目对话分开管理，不能改名、归档或用工作流续聊。断开后侧栏的专属入口消失。点侧栏底部的 **通讯会话历史** 或 **设置 → Agent 设置 → 通讯会话历史**，按项目名和时间找到记录，点 **查看** 只读回看。移除项目也会保留这份记录。重新扫码创建新会话，原绑定恢复在线则继续原会话。
 
 ### 微信项目的记忆与归档
 
-首次提问时，Flowx 在通讯渠道共用的 Codex 主目录创建名为 `wechat_claw` 的持久项目，工作目录为绑定时选择的本地目录。同一微信账号再次扫码绑定同一 Flowx 项目会复用这个空间，使用新线程。重启主机或原连接恢复后，后续提问继续上次完成的线程。更换微信账号或绑定项目会使用各自独立的空间。
+首次提问时，Flowx 在微信专用的 Codex 目录中创建持久项目 `wechat_claw`，工作目录为绑定时选择的本地目录。同一微信账号再次扫码绑定同一 Flowx 项目会复用原生项目和记忆，使用新线程。重启主机或原连接恢复后，后续提问继续上次完成的线程。
 
-**通讯记忆始终开启。** 微信和 Telegram 的 `CODEX_HOME` 共用 `<dataDir>/codex/channels`。Flowx 按渠道、账号和项目区分原生项目与线程。通讯渠道共用原生记忆目录和数据库，不能保证渠道之间的长期记忆隔离。普通 Agent 使用本机 Codex 目录。微信线程不会进入默认 Codex 目录的会话列表。[Codex 长期记忆](https://developers.openai.com/codex/memories/) 在后台生成，即时上下文由持久线程提供。断开微信或归档线程会保留已有记忆。目录隔离仅控制 Codex 自身的存储和自动记忆，文件访问仍受本机系统账号和所选权限模式约束。
+**微信和 Telegram 各自使用独立的 Codex app-server 和[原生记忆](https://developers.openai.com/codex/memories/)。** 每个渠道按账号和绑定的 Flowx 项目分开保存记忆。Telegram 的账号范围包含机器人和绑定的私聊用户。没有稳定账号标识的渠道只在本次绑定内复用记忆。
+
+Codex 在后台从符合条件的持久线程中生成记忆，短对话或仍在使用的线程可能暂时没有摘要。Flowx 不按关键词检索或补充旧提问。线程轮换时只带入当前会话的近期文本。
+
+各通讯进程的 `CODEX_HOME` 和 SQLite 目录均为 `<dataDir>/codex/messaging/<空间名>/<范围摘要>`。普通 Agent 沿用本机 Codex 目录和记忆设置。隔离范围是自动记忆和对话上下文。若绑定到同一工作目录，两个渠道仍可以读取相同的项目文件。
 
 **登录复用** 支持本机 ChatGPT 登录和 API Key。通讯进程使用[仅保存在内存中的凭据](https://developers.openai.com/codex/config-reference/)。Flowx 不复制或链接本机 `auth.json`。无法确认独立目录、记忆配置或本机登录时，本轮会停止并提示原因。请检查本机 Codex 登录、CLI 版本和数据目录权限。
 
@@ -180,13 +184,13 @@ Agent 只展示当前 Flowx 数据目录中的聊天。普通项目聊天和工�
 
 [Codex 详情](../packages/agent-codex/src/subscription.ts) 使用实际启动的可执行文件路径和初始化时的版本号。`account/read` 提供登录方式、账号和订阅信息。仅对 ChatGPT 登录，详情请求额外读取 `account/rateLimits/read` 和 `account/usage/read`。优先使用 Codex 对应的额度组，兼容单组响应。页面按真实窗口长度展示剩余比例，按本地时区显示重置时间。每日用量只展示最近一个有记录的日期和 Token 数量。插件只返回展示所需字段，排除账号 ID、重置凭证明细和原始服务错误。用量缺失不改变连接状态，也不影响聊天或工作流。
 
-普通项目聊天、任务和工作流按需复用一个 app-server。所有通讯会话复用另一个。主机将本次连接的 `ChannelBinding` 放入 `Prompt.channel`，包括渠道、会话、本地项目、空间及断开信号。每轮检查账号和模型，单独配置工作目录、权限和 MCP 凭据。服务按线程 ID 分发通知和审批，按轮次 ID 校验事件，取消只中断对应轮次。最后一个使用通讯进程的绑定断开时关闭该进程。断开 ChatGPT-Codex 或卸载提供者时回收两个进程。异常退出后下次提问按需重建，不重发上次消息。
+普通项目聊天、任务和工作流按需复用一个 app-server。每个通讯记忆目录按需启动并复用自己的 app-server。主机将本次连接的 `ChannelBinding` 放入 `Prompt.channel`，包括渠道、会话、本地项目、空间、记忆范围摘要及断开信号。每轮检查账号和模型，单独配置工作目录、权限和 MCP 凭据。服务按线程 ID 分发通知和审批，按轮次 ID 校验事件，取消只中断对应轮次。同一目录的最后一个绑定断开时关闭对应的进程。断开 ChatGPT-Codex 或卸载提供者时回收所有进程。异常退出后下次提问按需重建，不重发上次消息。
 
 普通项目、工作流和未声明空间名的通讯会话每轮以 `thread/start` 请求临时线程。适配器核对 `ephemeral: true`、无持久化路径、目录、模型、权限和审批策略。续聊先用 `thread/inject_items` 按角色注入历史，再用 `turn/start` 发送当前输入。无法确认临时线程或恢复历史时终止发送。
 
 微信和 Telegram 需要支持原生项目、持久线程、记忆和外部登录的 app-server。[登录模块](../packages/agent-codex/src/login.ts) 通过本机 Codex 的 `getAuthStatus` 取得本轮登录，用 `accountSession/list` 识别当前工作区。通讯进程通过 [`account/login/start`](https://developers.openai.com/codex/app-server/) 取得访问令牌或 API Key。收到 `account/chatgptAuthTokens/refresh` 时向本机 Codex 请求刷新，并核对工作区。工作区不符会停止当前进程。
 
-[适配器](../packages/agent-codex/src/channel.ts) 通过 `project/create`、`project/read` 校验项目归属和根目录。创建线程时传入 `projectId` 和 `ephemeral: false`，新建和续聊都通过 `thread/memoryMode/set` 启用记忆。只查询主机插件已登记的线程。原生线程空闲且最后完成的轮次匹配时使用 `thread/resume`，跳过文本注入。换线程时才恢复同一 Flowx 会话的近期文本。只有收到完成事件后才保存续聊位置。归档前复核项目、目录和空闲状态，再调用 `thread/archive`。
+[适配器](../packages/agent-codex/src/channel.ts) 通过 `project/create`、`project/read` 校验项目归属和根目录。创建线程时传入 `projectId` 和 `ephemeral: false`，新建和续聊都通过 `thread/memoryMode/set` 启用原生记忆。无法启用时停止发送。只查询主机插件已登记的线程。原生线程空闲且最后完成的轮次匹配时使用 `thread/resume`，跳过文本注入。换线程时才恢复同一 Flowx 会话的近期文本。只有收到完成事件后才保存续聊位置。归档前复核项目、目录和空闲状态，再调用 `thread/archive`。
 
 每轮结束时移除监听，调用 [`thread/unsubscribe`](https://developers.openai.com/codex/app-server/) 取消订阅，以便下轮使用新的 MCP 地址和凭据。取消订阅失败会等其他活动线程结束后回收进程，保留已完成的回复。
 

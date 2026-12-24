@@ -21,6 +21,8 @@ export interface ChannelBinding {
   readonly project: string
   readonly space?: string
   readonly spaceOwner?: string
+  /** Opaque host identity for this channel, account and project. */
+  readonly memoryScope: string
   readonly signal: AbortSignal
 }
 
@@ -171,7 +173,7 @@ export interface AgentsService {
   register(provider: AgentProvider): Disposer
   requiredApp(provider: string): string | undefined
   checkWorkflow(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
-  channelProjects(): { id: string; name: string; cwd: string }[]
+  channelProjects(): { id: string; name: string; cwd: string; self: boolean }[]
   /** Validate before showing a QR code. Invoke the returned function inside the grant transaction. */
   prepareChannel(input: { name: string; title: string; project: string; provider: string; mode: string }): () => string
   attachChannel(chat: string, signal: AbortSignal, channel: AgentChannel): {

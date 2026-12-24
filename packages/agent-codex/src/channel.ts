@@ -1,7 +1,6 @@
 import type { ChannelBinding, Model } from '@flowx/agent'
 import type { PluginStorage } from '@flowx/kernel'
 import type { Connection, Payload } from './rpc.ts'
-import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -11,14 +10,13 @@ export interface ChannelOptions {
   channelThreadKeep?: number
 }
 
-function scope(binding: ChannelBinding) {
-  return createHash('sha256').update(JSON.stringify([binding.space, binding.project, binding.spaceOwner])).digest('hex')
-}
-
-export function channelHome(dataDir: string) {
+export function channelHome(dataDir: string, { space, memoryScope }: Pick<ChannelBinding, 'space' | 'memoryScope'>) {
+  if ((space !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(space)) || !/^[0-9a-f]{64}$/.test(memoryScope)) {
+    throw new Error('无效的 Codex 通讯目录')
+  }
   const local = process.env.CODEX_HOME || join(homedir(), '.codex')
   let path = realpathSync(dataDir)
-  for (const part of ['codex', 'channels']) {
+  for (const part of ['codex', 'messaging', space ?? 'ephemeral', memoryScope]) {
     path = join(path, part)
     if (!existsSync(path)) mkdirSync(path, { mode: 0o700 })
     if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) {
@@ -62,7 +60,7 @@ export async function channelProject(rpc: Connection, storage: PluginStorage, bi
     throw new Error('请检查 Codex 通讯会话的线程轮数和保留数量')
   }
   if (!binding.space || !/^[a-z][a-z0-9_-]{0,63}$/.test(binding.space)) throw new Error('无效的通讯项目名称')
-  const key = 'flowx:channels:' + binding.space + ':' + scope(binding)
+  const key = 'flowx:native:' + binding.space + ':' + binding.memoryScope
   const saved = storage.get(key) as Space | undefined
   const { project } = saved
     ? await rpc.call('project/read', { projectId: saved.projectId })

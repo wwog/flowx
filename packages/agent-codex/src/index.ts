@@ -108,7 +108,12 @@ async function run(rpc: Connection, input: Prompt, sink: TurnSink, ctx: Context,
       ? await channelProject(rpc, ctx.storage, input.channel, input.cwd, options) : undefined
     signal.throwIfAborted()
     const overrides: Payload = {}
-    if (project) overrides['features.memories'] = true
+    if (project) {
+      overrides['features.memories'] = true
+      overrides['memories.generate_memories'] = true
+      overrides['memories.use_memories'] = true
+      overrides['memories.disable_on_external_context'] = false
+    }
     if (mcp) overrides['mcp_servers.' + mcp.name] = {
       url: mcp.url, http_headers: mcp.headers, required: true, startup_timeout_sec: 10,
       // Flowx checks each action and asks before mutations. Codex sees only
@@ -187,32 +192,41 @@ export function apply(ctx: Context, raw: unknown) {
   const options = raw as ChannelOptions & { binary?: string; dataDir: string }
   const { binary, dataDir } = options
   let ordinary: SharedServer | undefined
-  let channels: SharedServer | undefined
+  // Native memories belong to CODEX_HOME. Only bindings for that home may share a process.
+  const channels = new Map<string, { server: SharedServer; bindings: Map<ChannelBinding, () => void> }>()
   function projectServer(): SharedServer {
     if (!ordinary || ordinary.rpc.closed) ordinary = { rpc: connect(binary) }
     return ordinary
   }
-  const bindings = new Map<ChannelBinding, () => void>()
   function channelServer(binding: ChannelBinding): SharedServer {
     binding.signal.throwIfAborted()
-    const home = channelHome(dataDir)
-    if (!channels || channels.rpc.closed) {
-      channels = privateServer(binary, home, () => projectServer().rpc)
+    const home = channelHome(dataDir, binding)
+    let entry = channels.get(home)
+    if (!entry) {
+      entry = { server: privateServer(binary, home, () => projectServer().rpc), bindings: new Map() }
+      channels.set(home, entry)
+    } else if (entry.server.rpc.closed) {
+      entry.server = privateServer(binary, home, () => projectServer().rpc)
     }
-    if (!bindings.has(binding)) {
+    if (!entry.bindings.has(binding)) {
       const detach = () => {
-        bindings.delete(binding)
-        if (!bindings.size) channels?.rpc.close()
+        entry.bindings.delete(binding)
+        if (!entry.bindings.size) {
+          channels.delete(home)
+          entry.server.rpc.close()
+        }
       }
-      bindings.set(binding, detach)
+      entry.bindings.set(binding, detach)
       binding.signal.addEventListener('abort', detach, { once: true })
     }
-    return channels
+    return entry.server
   }
   function reset() {
-    for (const [binding, detach] of bindings) binding.signal.removeEventListener('abort', detach)
-    bindings.clear()
-    channels?.rpc.close()
+    for (const { bindings, server } of channels.values()) {
+      for (const [binding, detach] of bindings) binding.signal.removeEventListener('abort', detach)
+      server.rpc.close()
+    }
+    channels.clear()
     ordinary?.rpc.close()
   }
   ctx.effect(() => reset)

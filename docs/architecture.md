@@ -89,9 +89,9 @@ Apps 在注册时匹配 OAuth 应用凭据。连接插件可以通过 `token.onl
 
 通讯会话由 `agent_channels` 标识，在线状态由当前绑定决定。`/api/agent` 分别返回 `channels` 和 `chats`。项目、最近、工作流续聊和归档列表排除通讯会话。断开的记录通过专属历史只读查看，即使项目已隐藏也能查看。
 
-[Codex 适配器](../packages/agent-codex/src/index.ts)按需复用两个 app-server。带主机 `Prompt.channel` 绑定的通讯会话使用同一个进程。普通项目、任务、工作流、本机登录检查和额度查询共用另一个进程。每轮重新检查登录和模型，独立配置目录、权限和 MCP 凭据。同一会话串行，不同线程可并发。RPC 以请求 ID 关联应答，以线程和轮次 ID 路由流式事件、审批与中断，结束时解除线程订阅。断开渠道只取消其会话，最后一个使用通讯进程的绑定离开后关闭该进程。断开 Codex 或卸载提供者会关闭两个进程。
+[Codex 适配器](../packages/agent-codex/src/index.ts)根据主机提供的 `Prompt.channel` 选择进程。普通项目、任务、工作流、本机登录检查和额度查询共用一个 app-server。每个通讯记忆目录按需启动一个独立的 app-server。因此微信和 Telegram 即使绑定同一工作目录也使用不同的进程。每轮重新检查登录和模型，独立配置工作目录、权限和 MCP 凭据。同一会话串行，不同线程可并发。RPC 以请求 ID 关联应答，以线程和轮次 ID 路由流式事件、审批与中断，结束时解除线程订阅。断开渠道只取消其会话，同一记忆目录的最后一个绑定离开后关闭对应进程。断开 Codex 或卸载提供者会关闭所有进程。
 
-[通讯项目](../packages/agent-codex/src/channel.ts)以所选目录为根。主机按渠道空间名、Flowx 项目 ID 和账号标识的摘要分别登记原生项目与线程。通讯进程的 `CODEX_HOME` 和原生 SQLite 存储指向 `<dataDir>/codex/channels`，启用记忆生成和读取。所有渠道共用此目录，原生长期记忆没有按渠道做目录隔离。适配器检查实际目录、记忆和凭据配置，检查失败即停止发送。普通 Agent 的 Codex 目录保持不变。
+[通讯项目](../packages/agent-codex/src/channel.ts)以所选目录为根。主机按提供者、渠道、空间名、Flowx 项目 ID 和账号标识计算范围摘要。缺少稳定账号标识时使用会话 ID。Agent 在 `agent_channel_scopes` 中固定会话与范围的对应关系，拒绝跨账号挂接。通讯进程的 `CODEX_HOME` 和 `sqlite_home` 均指向 `<dataDir>/codex/messaging/<空间名>/<范围摘要>`。适配器在登录前核对目录、内存凭据存储、原生记忆生成和读取配置，在新建或恢复持久线程时启用线程记忆。任一检查失败即停止发送。记忆的提取、整理和读取由 Codex 完成。普通 Agent 的 Codex 目录保持不变。
 
 [登录复用](../packages/agent-codex/src/login.ts)由本机 Codex 读取当前登录。主机通过子进程标准输入将访问令牌或 API Key 交给通讯进程，凭据存储固定为 `ephemeral`。ChatGPT 刷新请求由本机 Codex 处理，工作区不符时中止。主机不复制登录文件、续期令牌、全局配置或普通项目记忆。
 
@@ -105,7 +105,7 @@ Agent 登记轮次和消息 ID 后才调用连接插件的 [图片加载函数](
 
 ### Telegram 连接
 
-[flowx-telegram](../examples/external-plugins/flowx-telegram/index.mjs) 是默认市场中的热加载外部插件。安装事务提交时即发布 Apps 连接器、`apps.view.telegram`、消息触发器和五个工作流节点。Apps 在主机上用 `getMe` 核验 Bot Token，并检查 Webhook 冲突。Apps 在扫码、令牌、OAuth 和本机连接成功后统一打开对应详情。Telegram 详情自动获取一次性私聊链接，票据绑定所选项目。本人点击 Start 确认用户 ID 后按选择创建只读会话，群组另由本机授权。令牌只进入 Apps 加密授权，含令牌的 URL、上游响应和网络异常不进入工作流或浏览器。
+[flowx-telegram](../examples/external-plugins/flowx-telegram/index.mjs) 是默认市场中的热加载外部插件。安装事务提交时即发布 Apps 连接器、`apps.view.telegram`、消息触发器和五个工作流节点。Apps 在主机上用 `getMe` 核验 Bot Token，并检查 Webhook 冲突。Apps 在扫码、令牌、OAuth 和本机连接成功后统一打开对应详情。Telegram 详情自动获取一次性私聊链接。本人点击 Start 确认用户 ID 后使用默认 Flowx 项目创建只读会话，群组另由本机授权。令牌只进入 Apps 加密授权，含令牌的 URL、上游响应和网络异常不进入工作流或浏览器。
 
 每个有效绑定使用一个长轮询。主机 `ctx.storage` 保存绑定标识、群组、游标和消息处理进度。处理完一条更新才推进游标。回调校验用户、聊天、消息、随机标识及当前绑定。等待用 `resumeKey` 限定恢复方，按登记顺序独占匹配消息。插件在下载前固定接收方，附件写入 blobs。匹配触发器的工作流按绑定、聊天、消息和工作流 ID 生成稳定的运行 ID，启动前核对 revision。发送、编辑、删除和发起确认均为 `external`。
 
