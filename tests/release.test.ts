@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { marker, releaseManifest, releaseTitle, updaterConfig, validateRelease } from '../scripts/release.ts'
+import { marker, releaseManifest, releaseTitle, repo, updaterConfig, validateRelease } from '../scripts/release.ts'
+
+test('README downloads follow Latest and use the published desktop and CLI filenames', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+  const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
+  const publish = workflow.slice(workflow.indexOf('gh release create'))
+  for (const key of ['DESKTOP_DMG', 'CLI_ARCHIVE']) {
+    const file = workflow.match(new RegExp(key + ': dist/release/([\\w.-]+)$', 'm'))?.[1]
+    assert.ok(file, key + ' needs a fixed asset name')
+    assert.ok(publish.includes('"$' + key + '"'))
+    assert.ok(readme.includes('https://github.com/' + repo + '/releases/latest/download/' + file))
+  }
+})
 
 function release(tag_name: string, body: string | null = null) {
   return { tag_name, body, draft: false, prerelease: false }

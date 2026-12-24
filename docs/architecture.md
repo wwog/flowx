@@ -315,7 +315,7 @@ Agent 以首轮来源确定会话的默认标题和工作流标识。「置顶�
 - **开发** 在仓库根目录执行 `pnpm dev` 或 `pnpm tauri dev`。如果 PATH 中已有 Tauri CLI，也可直接运行 `tauri dev`。开发版使用本机 Node 执行 `packages/host/src/cli.ts`，读取根目录配置和插件源码，无需预先构建 CLI 或另起 Web 服务。终端会显示访问地址、配置文件和数据目录。默认与 `pnpm flowx` 共用仓库的 `data/`。客户端插件文件变更会热更新，修改主机 TS 或插件清单后需重新运行命令。
 - **打包** `pnpm build:mac` 先运行 `pnpm build:cli`，再将完整分发目录打包进 `src-tauri/target/release/bundle/macos/Flowx.app`。本机构建使用临时签名，未公证。
 - **桌面签名** 配有 Apple 凭据的发布任务在编译后用同一 Developer ID 依次签署内置原生模块、Node 和应用。仅 Node 启用 JIT 权限。签名后直接封装，避免重建 CLI。两个桌面下载包都要验证应用公证票据和内置程序的签名。
-- **正式发布** [普通 CI](../.github/workflows/ci.yml) 只做检查和测试。推送数字版本标签后，[发布流程](../.github/workflows/release.yml) 在同一台 Mac 上校验版本，独立构建 CLI 的 `tar.gz` 并解压运行测试，再打包带有更新公钥的应用。发布前，独立 CLI、DMG 和更新包均须通过[首次启动和 Jira 令牌绑定测试](release.md#ci-与交付)。三份产物随同一份 SHA-256 校验清单发布。RC 只写在发布标题和说明中，标签和更新清单沿用同一组数字版本号。
+- **正式发布** [普通 CI](../.github/workflows/ci.yml) 只做检查和测试。推送数字版本标签后，[发布流程](../.github/workflows/release.yml) 在同一台 Mac 上校验版本，独立构建 CLI 的 `tar.gz` 并解压运行测试，再打包带有更新公钥的应用。发布前，独立 CLI、DMG 和更新包均须通过[首次启动和 Jira 令牌绑定测试](release.md#ci-与交付)。三份产物随同一份 SHA-256 校验清单发布。DMG 和独立 CLI 的[附件名](release.md#ci-与交付)固定，README 通过 GitHub Latest 下载当前版本。RC 只写在发布标题和说明中，标签和更新清单沿用同一组数字版本号。
 
 桌面端绑定 [ui-update](../src-tauri/plugins/ui-update)，向 `ui-shell` 的 `desktop-actions` 插槽和「设置 → 软件更新」注册界面。客户端内核在主机推送模块清单时保留桌面插件。浏览器和独立 CLI 不提供桌面更新入口。开发版及未启用签名更新的本地构建在首次打开设置项时读取公开清单，仅提供手动检查和下载页链接，原生端拒绝应用内下载和重启安装命令。
 

@@ -11,11 +11,22 @@
 
 <p align="center">
   <a href="https://github.com/wwog/flowx/releases/latest"><strong>查看最新 Release</strong></a> ·
-  <a href="https://github.com/wwog/flowx/releases/download/v0.1.6/Flowx_0.1.6_aarch64.dmg">下载桌面版 ↓</a> ·
-  <a href="https://github.com/wwog/flowx/releases/download/v0.1.6/flowx-cli-v0.1.6-darwin-arm64.tar.gz">下载服务版 ↓</a> ·
+  <a href="https://github.com/wwog/flowx/releases/latest/download/Flowx-darwin-arm64.dmg">下载桌面版 ↓</a> ·
+  <a href="https://github.com/wwog/flowx/releases/latest/download/flowx-cli-darwin-arm64.tar.gz">下载服务版 ↓</a> ·
   <a href="#安装与启动">安装与启动</a>
   <br>
-  <sub>直链版本 v0.1.6 RC · macOS 14+ · Apple Silicon</sub>
+  <sub>macOS 14+ · Apple Silicon</sub>
+</p>
+
+<p align="center">
+  <a href="docs/media/flowx.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/flowx-cover.jpg">
+      <img src="docs/media/flowx.webp" width="672" alt="Flowx 短片预览。从一句需求到自动查天气、生成穿衣建议并发送到微信。">
+    </picture>
+  </a>
+  <br>
+  <strong>18 秒看懂 Flowx</strong> · <a href="docs/media/flowx.mp4">横屏有声版</a> · <a href="docs/media/flowx-vertical.mp4">竖屏有声版</a>
 </p>
 
 ## SuperAgent · 说出需求，给自己加个功能
@@ -69,12 +80,12 @@ Flowx 的[自研内核](docs/kernel.md)采用 **Cordis 式的插件设计**。�
 
 ## 安装与启动
 
-前往 [最新发布页](https://github.com/wwog/flowx/releases/latest)，在 **Assets** 里选一个包即可。桌面版和服务版共用本机数据。
+如果直链暂不可用，请从[最新发布页](https://github.com/wwog/flowx/releases/latest)的 **Assets** 里选择桌面版（`.dmg`）或服务版（`flowx-cli-*.tar.gz`）。两版共用本机数据。
 
 | 版本 | 下载文件 | 启动方式 |
 | --- | --- | --- |
-| **桌面版** · 日常使用 | `Flowx_*_aarch64.dmg` | 打开镜像，把 Flowx 拖入「应用程序」后打开。若附带「安装说明.txt」，请先阅读。 |
-| **服务版** · 独立 CLI | `flowx-cli-v*-darwin-arm64.tar.gz` | 对照同一发布页的 `SHA256SUMS` 校验，解压到空目录。运行 `./cli/flowx`，用浏览器打开终端显示的地址。 |
+| **桌面版** · 日常使用 | `Flowx-darwin-arm64.dmg` | 打开镜像，把 Flowx 拖入「应用程序」后打开。若附带「安装说明.txt」，请先阅读。 |
+| **服务版** · 独立 CLI | `flowx-cli-darwin-arm64.tar.gz` | 对照同一发布页的 `SHA256SUMS` 校验，解压到空目录。运行 `./cli/flowx`，用浏览器打开终端显示的地址。 |
 
 **接入私人助手**　先在本机登录 Codex，再到 **Apps → AI 助手 → ChatGPT-Codex** 连接。用[微信扫码绑定 ClawBot](docs/apps.md#微信-clawbot) 并发一条私聊消息，或从插件市场安装 [Telegram](docs/apps.md#telegram) 并绑定自己的机器人。收发消息时请保持 Flowx 运行。
 

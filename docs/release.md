@@ -78,12 +78,14 @@ git push origin "$tag"
 
 [发行包测试](../tests/cli-build.test.ts) 分别启动独立 CLI、从 DMG 复制的应用和从更新包解压的应用所带的主机。每份使用独立的空数据目录，不提供 OAuth 环境变量，并检查包内没有私有 OAuth 凭据。测试通过本机 HTTPS 服务模拟 Jira，验证默认令牌入口、绑定和重启后恢复的账户，同时检查版本、插件预检、工作台、JS 工作线程和运行记录。任一产物未通过，发布流程就会在创建公开 Release 前停止。
 
+桌面安装包和独立 CLI 使用固定文件名。README 通过 [GitHub 最新发布附件链接](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)跟随 Latest。版本由发布标签区分，下载后请对照同一版本的 `SHA256SUMS` 校验。
+
 | 产物 | 用途 |
 | --- | --- |
-| `Flowx_*_aarch64.dmg` | 首次安装或手动恢复。拖入「应用程序」后启动 |
+| `Flowx-darwin-arm64.dmg` | 首次安装或手动恢复。拖入「应用程序」后启动 |
 | `Flowx.app.tar.gz` 和 `Flowx.app.tar.gz.sig` | 桌面自动更新包和签名 |
 | `latest.json` | 最新版本、最低可用版本、发布说明、下载地址和签名 |
-| `flowx-cli-v*-darwin-arm64.tar.gz` | 独立 CLI 和运行时 |
+| `flowx-cli-darwin-arm64.tar.gz` | 独立 CLI 和运行时 |
 | `SHA256SUMS` | 下载完整性校验，可在下载全部文件后运行 `shasum -a 256 -c SHA256SUMS` |
 
 ## 客户端策略与故障处理

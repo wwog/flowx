@@ -20,7 +20,8 @@ jobs:
       contents: write
     env:
       TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
-      CLI_ARCHIVE: dist/release/flowx-cli-${{ github.ref_name }}-darwin-arm64.tar.gz
+      CLI_ARCHIVE: dist/release/flowx-cli-darwin-arm64.tar.gz
+      DESKTOP_DMG: dist/release/Flowx-darwin-arm64.dmg
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -99,7 +100,8 @@ jobs:
           bundle=src-tauri/target/release/bundle
           codesign --verify --deep --strict "$bundle/macos/Flowx.app"
           test "$(dist/cli/flowx --version)" = "flowx ${GITHUB_REF_NAME#v}"
-          cp "$bundle/macos/Flowx.app.tar.gz" "$bundle/macos/Flowx.app.tar.gz.sig" "$bundle/dmg/"*.dmg dist/release/
+          cp "$bundle/dmg/"*.dmg "$DESKTOP_DMG"
+          cp "$bundle/macos/Flowx.app.tar.gz" "$bundle/macos/Flowx.app.tar.gz.sig" dist/release/
       - name: Generate release manifest and check version history
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,7 +121,7 @@ jobs:
         run: |
           set -euo pipefail
           work="$(mktemp -d "$RUNNER_TEMP/flowx-packages.XXXXXX")"
-          hdiutil attach -readonly -nobrowse -mountpoint "$work/installer" dist/release/*.dmg
+          hdiutil attach -readonly -nobrowse -mountpoint "$work/installer" "$DESKTOP_DMG"
           trap 'hdiutil detach "$work/installer"' EXIT
           ditto "$work/installer/Flowx.app" "$work/installed/Flowx.app"
           tar -xzf dist/release/Flowx.app.tar.gz -C "$work"
@@ -135,5 +137,5 @@ jobs:
           title="$(node scripts/release.ts title "$GITHUB_REF_NAME")"
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
             --title "$title" --notes-file "releases/$GITHUB_REF_NAME.md" \
-            "$CLI_ARCHIVE" dist/release/*.dmg dist/release/Flowx.app.tar.gz \
+            "$CLI_ARCHIVE" "$DESKTOP_DMG" dist/release/Flowx.app.tar.gz \
             dist/release/Flowx.app.tar.gz.sig dist/release/latest.json dist/release/SHA256SUMS
