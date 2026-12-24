@@ -28,7 +28,7 @@
 | PUT | `/api/workflows/:id/title` | 用 `{ title: string }` 更新工作流显示名称，返回 `{ ok, title }` |
 | PUT | `/api/workflows/:id/triggers` | 用 `{ enabled: boolean, expectedEnabled?: boolean, expectedAutoPaused?: boolean }` 设置自动触发。如果传入的预期开关值或自动停用状态与当前记录不一致，返回 409 `TRIGGERS_CHANGED`。对自动停用的工作流写入 `enabled: false` 即保持停用并清除恢复标识。成功返回 `{ ok, enabled }` |
 | PUT | `/api/workflows/:id/graph` | 接收 `{ title?, description?, nodes, edges, confirmStop? }`。需要确认停止时返回 409（`TRIGGERS_ENABLED` 或 `RUN_ACTIVE`），用户同意后带 `confirmStop: true` 重提。校验后写入画布文件并返回 `{ ok, workflow }`。允许连线未完成。重复 ID、无效端口或非法连线返回 400 `INVALID_GRAPH`。保存或删除时发现源文件内容已变更，返回 409 `INVALID_STATE`。画布保存、删除和触发开关可带 `If-Match: "当前 revision"`，版本不匹配返回 412 `REVISION_CHANGED`。`If-Match: *` 仅要求工作流存在。带条件且目标不存在返回 412 `DEFINITION_NOT_FOUND` |
-| GET | `/api/nodes` | 可用节点的 `name/title/description/effect/builtin/plugin/help/inputSchema/outputSchema`、重试配置 `retrySchema` 和两类触发器的配置 schema。另有 `disabledNodes: [{ name, plugin }]` 标识已停用且当前无可用提供者的类型 |
+| GET | `/api/nodes` | 可用节点的 `name/title/description/effect/builtin/plugin/help/inputSchema/outputSchema`、重试配置 `retrySchema` 和手动、定时及插件触发器的配置 schema。另有 `disabledNodes: [{ name, plugin }]` 标识已停用且当前无可用提供者的类型 |
 | GET | `/api/triggers` | 触发器描述列表（没有 triggers 服务时为空数组） |
 
 列表（含 `?checks=1`）、单个工作流和画布保存响应中的 `needsManualEnable` 表示该工作流因插件或 Apps 自动停用，仍依赖原停用来源，且当前检查通过，可以手动开启。领取提醒后该值仍为 `true`。主动切换开关后该值为 `false`。
@@ -194,7 +194,7 @@
 | POST | `/api/apps/:id/token-help` | 本机主机打开连接插件声明的 HTTPS 令牌帮助地址，无请求体，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/authorization` | 传入 `ticket` 获取授权进度，附加 `cancel: true` 可取消，需 `X-Flowx-Apps: 1` |
 | GET | `/api/apps/:id/callback` | 桌面端首次访问携带一次性 `start`，取得临时 Cookie 后跳转到服务商。服务商回调时校验 state 和 Cookie，返回授权结果并尝试关闭页面 |
-| POST | `/api/apps/:id/disconnect-preview` | 只读预览将停用的已启用定时工作流。返回 `{ workflows: [{ id, title }], fingerprint }`，没有受影响的工作流时返回空列表。需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/disconnect-preview` | 只读预览将关闭画布自动触发的工作流。返回 `{ workflows: [{ id, title }], fingerprint }`，没有受影响的工作流时返回空列表。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/disconnect` | 禁用本机应用连接或删除远端绑定，使未完成的连接尝试失效。可传 `{ confirmation: fingerprint }` 核对预览。若列表已变化，返回 409 `APP_WORKFLOWS_CHANGED` 并保留连接。需 `X-Flowx-Apps: 1` |
 
 AI 订阅的 `details` 和 `quotas` 按绑定共享 30 秒缓存。默认不传请求体。响应头 `X-Flowx-Next-Read` 指出下次可查询时间（毫秒时间戳）。收到 `X-Flowx-Refreshing: 1` 时可先展示缓存，再向原接口提交 `{ "wait": true }` 等待当前任务。详情的 `X-Flowx-Updated-At` 是上次成功时间。刷新失败且已有缓存时，详情返回 `X-Flowx-Stale: 1`，额度列表的对应项标记 `stale: true`。

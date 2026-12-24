@@ -29,6 +29,10 @@ import { closeHistory, openHistory } from '../plugins/ui-workbench/client.module
 // @ts-expect-error -- plain browser JS
 import { onInput, onChange } from '../plugins/ui-workbench/client.modules/events/forms.js'
 
+function triggerSwitch(row: HTMLElement) {
+  return row.parentElement!.querySelector<HTMLButtonElement>('[data-action="toggle-triggers"][role="switch"]')!
+}
+
 function modal() {
   const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog.fx-modal[open]')
   assert.equal(dialogs.length, 1)
@@ -192,15 +196,15 @@ test('reconnecting an app keeps every recovered workflow marked until individual
   find('dialog [data-workflow-id=weekly]').click()
   await waitFor(() => find('[data-nav=main].active') && find('.fx-workflow-tree [data-workflow-id=weekly][aria-current]'),
     'jump to the chosen workflow')
-  await waitFor(() => find('[data-action=toggle-triggers][aria-checked=false]:enabled'), 'manual switch ready')
+  await waitFor(() => find('[data-action=toggle-triggers][data-id=weekly][aria-checked=false]:enabled'), 'manual switch ready')
   assert.equal(find('dialog.fx-modal'), null)
   assert.equal(definitions.triggersEnabled('weekly'), false)
   await waitFor(() => status('daily') === '待手动开启' && status('weekly') === '待手动开启', 'both sidebar reminders')
-  find('[data-action=toggle-triggers]').click()
+  find('[data-action=toggle-triggers][data-id=weekly]').click()
   await waitFor(() => status('weekly')?.startsWith('已启用'), 'user enabled one workflow')
   assert.equal(definitions.triggersEnabled('weekly'), true)
   assert.equal(status('daily'), '待手动开启')
-  find('[data-action=toggle-triggers]').click()
+  find('[data-action=toggle-triggers][data-id=weekly]').click()
   await waitFor(() => status('weekly') === '已停用', 'manually disabled workflow has a normal status')
   find('[data-nav=apps]').click()
   find('[data-nav=main]').click()
@@ -209,10 +213,51 @@ test('reconnecting an app keeps every recovered workflow marked until individual
   assert.equal(status('daily'), '待手动开启')
   assert.equal(status('weekly'), '已停用')
   assert.equal(definitions.triggersEnabled('daily'), false)
-  find('[data-action=toggle-triggers]').click()
+  find('[data-action=toggle-triggers][data-id=daily]').click()
   await waitFor(() => status('daily')?.startsWith('已启用'), 'last reminder cleared')
   assert.equal(find('.fx-workflow-tree .is-pending-enable'), null)
   assert.equal(find('dialog.fx-modal'), null)
+})
+
+test('workflow switches target their own row and keep the selected canvas, scroll and focus', async t => {
+  const workflowDir = makeTempDir('ui-row-switch-')
+  writeSteps(workflowDir, 'alpha', ['delay', { durationMs: 1 }])
+  for (const id of ['beta', 'invalid']) {
+    writeSteps(workflowDir, id, ['trigger.schedule', { cron: '0 9 * * *' }], ['delay', { durationMs: id === 'invalid' ? -1 : 1 }])
+  }
+  const host = await hostFor(t, { workflowDir })
+  const { definitions } = host.host.ctx
+  definitions.setTriggersEnabled('invalid', false)
+  const { root, row } = mountWorkbench(t, host)
+  await waitFor(() => row('alpha')?.hasAttribute('aria-current'), 'manual workflow selected')
+  const title = root.querySelector('[data-workflow-title]')!
+  assert.ok(title.hasAttribute('data-scroll-title'))
+  assert.ok(row('beta').querySelector('.fx-workflow-name[data-scroll-title]'))
+  assert.equal(root.querySelector('[data-action="toggle-triggers"]'), null)
+  assert.equal(triggerSwitch(row('alpha')), null)
+  assert.ok(triggerSwitch(row('invalid')).disabled)
+  for (const [action, label] of [['toggle-runpanel', '执行历史'], ['run', '手动运行']]) {
+    const button = root.querySelector<HTMLButtonElement>(`.fx-editor-actions [data-action="${action}"]`)!
+    assert.equal(button.getAttribute('aria-label'), label)
+    assert.ok(button.title.includes(label))
+    assert.ok(button.querySelector('svg'))
+  }
+  const tree = row('beta').closest<HTMLElement>('.fx-workflow-tree')!
+  const toggle = triggerSwitch(row('beta'))
+  assert.match(toggle.getAttribute('aria-label')!, /beta/)
+  toggle.focus()
+  for (const enabled of [false, true]) {
+    tree.scrollTop = 120
+    toggle.click()
+    tree.scrollTop = 180
+    await waitFor(() => toggle.getAttribute('aria-checked') === String(enabled), 'switch saved')
+    assert.equal(definitions.triggersEnabled('beta'), enabled)
+    assert.equal(triggerSwitch(row('beta')), toggle)
+    assert.equal(document.activeElement, toggle)
+    assert.equal(tree.scrollTop, 180)
+    assert.ok(row('alpha').hasAttribute('aria-current'))
+    assert.equal(root.querySelector('[data-workflow-title]'), title)
+  }
 })
 
 test('the recovery menu enables only the chosen schedule without navigating or replacing the canvas', async t => {
@@ -229,7 +274,7 @@ test('the recovery menu enables only the chosen schedule without navigating or r
   ctx.workflows.takeReadyWorkflows(plugin)
   const { root, row, rightClick, workbench } = mountWorkbench(t, host)
   const action = () => workbench.navigation.querySelector<HTMLButtonElement>('[data-action=enable-workflow]')
-  const toggle = () => root.querySelector<HTMLButtonElement>('[data-action=toggle-triggers]')!
+  const toggle = () => triggerSwitch(row('alpha'))
   await waitFor(() => row('alpha')?.hasAttribute('aria-current') && row('beta')?.querySelector('.is-pending-enable'), 'ready')
   const title = root.querySelector('[data-workflow-title]')
   const card = root.querySelector('.fx-node[data-node-id=step2]')
@@ -299,7 +344,7 @@ test('keeping a recovered workflow disabled only clears the chosen reminder and 
     assert.equal(definitions.triggerPauses().has(id), false)
     assert.ok(row('alpha').hasAttribute('aria-current'))
     assert.equal(root.querySelector('[data-workflow-title]'), title)
-    assert.equal(root.querySelector('[data-action=toggle-triggers]')!.getAttribute('aria-checked'), 'false')
+    assert.equal(triggerSwitch(row(id)).getAttribute('aria-checked'), 'false')
     if (id === 'beta') assert.ok(marked('alpha'))
     rightClick(id)
     assert.equal(action(), null)
@@ -827,12 +872,12 @@ test('node edits ask once, keep layout changes live and leave automatic starts o
   assert.equal(document.querySelector('.fx-modal'), null)
   assert.equal(graph().nodes[1]!.config?.durationMs, 250)
   assert.equal((await workflows.get(run.runId))?.status, 'cancelled')
-  assert.equal(find('[role="switch"]').getAttribute('aria-checked'), 'false')
+  const toggle = () => triggerSwitch(row('auto'))
+  assert.equal(toggle().getAttribute('aria-checked'), 'false')
   assert.match(row('auto').textContent!, /已停用/)
   insert()
   await waitFor(saved, 'insert while off')
   assert.equal(document.querySelector('.fx-modal'), null)
-  const toggle = () => find('[role="switch"]') as HTMLButtonElement
   assert.equal(toggle().disabled, true)
   assert.match(toggle().title, /请填写「command」/)
   assert.match(row('auto').querySelector('.fx-workflow-warning')!.textContent, /编译错误/)
@@ -847,8 +892,8 @@ test('node edits ask once, keep layout changes live and leave automatic starts o
   assert.equal(row('auto').querySelector('.fx-workflow-warning'), null)
   assert.equal(find('[data-node-warnings]').textContent, '')
   assert.equal(definitions.triggersEnabled('auto'), false)
-  find('[role="switch"]').click()
-  await waitFor(() => find('[role="switch"]')?.getAttribute('aria-checked') === 'true', 'explicit re-enable')
+  toggle().click()
+  await waitFor(() => toggle()?.getAttribute('aria-checked') === 'true', 'explicit re-enable')
   find('[data-action="add-node-focus"]').click()
   find('[data-action="add-node"][data-type="delay"]').click()
   answerModal('停止并修改')
@@ -915,7 +960,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   const background = await host.host.ctx.workflows.start('confirmation', { question: 'test' })
   await host.host.ctx.workflows.waitForIdle()
   const { domWindow, workbench, root, row, choose } = mountWorkbench(t, host)
-  await waitFor(() => row('loop-test') && root.querySelector('[role="switch"]'), 'workflow list loaded')
+  await waitFor(() => row('loop-test') && triggerSwitch(row('auto')), 'workflow list loaded')
   assert.equal(workbench.navigation.querySelectorAll('[data-workflow-id]').length, workflowsBody.workflows.length)
   assert.ok(workbench.navigation.querySelector('[data-action="new-workflow"]'))
   assert.equal(row('auto').getAttribute('aria-current'), 'page')
@@ -938,7 +983,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   assert.notEqual(world.style.transform, beforePan)
   assert.equal(card.style.left, beforeLeft)
   assert.equal(root.querySelector('.fx-save-status')?.textContent, '')
-  const toggle = () => root.querySelector<HTMLButtonElement>('[role="switch"]')!
+  const toggle = () => triggerSwitch(workbench.navigation.querySelector<HTMLElement>('[data-workflow-id][aria-current]')!)
   assert.equal(toggle().getAttribute('aria-checked'), 'true')
   toggle().click()
   await waitFor(() => toggle().getAttribute('aria-checked') === 'false', 'disable automatic triggers')
@@ -2258,7 +2303,7 @@ test('unavailable Weixin keeps its schema and refreshes both warnings and the sc
   const { root, domWindow, row } = mountWorkbench(t, host)
   const warning = (id: string) => row(id).querySelector<HTMLElement>('.fx-workflow-warning')
   const card = await waitFor(() => root.querySelector<HTMLElement>('.fx-node.invalid[data-node-id="step2"]'), 'binding issue')
-  const toggle = () => root.querySelector<HTMLButtonElement>('[role="switch"]')!
+  const toggle = () => triggerSwitch(row('notify'))
   assert.match(card.textContent, /微信未绑定/)
   assert.equal(card.querySelector('.fx-missing-plugin'), null)
   assert.ok(toggle().disabled)
@@ -2314,7 +2359,7 @@ test('an Apps disconnect refreshes existing project cards and the sidebar withou
   ctx.on('flowx/bindings-changed', () => sources[0].emit('nodes-changed', {}))
   const { root, row } = mountWorkbench(t, host)
   const card = await waitFor(() => root.querySelector<HTMLElement>('.fx-node[data-node-id="step2"]'), 'catalog step')
-  const toggle = () => root.querySelector<HTMLButtonElement>('[role="switch"]')!
+  const toggle = () => triggerSwitch(row('projects'))
   assert.equal(toggle().getAttribute('aria-checked'), 'true')
   assert.ok((await host.url('/api/apps/tapd/disconnect', { method: 'POST', headers: { 'x-flowx-apps': '1' } })).ok)
   await waitFor(() => card.classList.contains('invalid') && toggle().disabled, 'unbound project node')
@@ -2341,7 +2386,7 @@ test('a runtime failure explains the failed step in the toast and history withou
   await waitFor(() => root.querySelector('.fx-toast.error')?.textContent.includes('运行时服务不可用'), 'runtime error')
   assert.equal(row('broken').querySelector('.fx-workflow-warning'), null)
   assert.equal(root.querySelector('.fx-node.invalid'), null)
-  assert.equal(action('toggle-triggers').disabled, false)
+  assert.equal(triggerSwitch(row('broken')).disabled, false)
   action('toggle-runpanel').click()
   action('open-history').click()
   await waitFor(() => root.querySelector('.fx-history-error-block')?.textContent.includes('运行时服务不可用'), 'history error')

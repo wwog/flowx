@@ -105,7 +105,7 @@ export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinitio
     if (typeof title === 'string' && !title.trim()) {
       issues.push({ nodeId, kind: 'input', field: '$title', message: '请填写「节点标题」' })
     }
-    if (type.startsWith('trigger.')) {
+    if (type === 'trigger.manual' || type === 'trigger.schedule') {
       const issue = type === 'trigger.schedule' && checkSchedule(config)
       if (issue) issues.push({ nodeId, kind: 'input', ...issue })
       continue
@@ -118,7 +118,7 @@ export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinitio
     const node = entry.definition
     dependencies?.plugin.add(entry.plugin)
     try {
-      const dynamic = dynamicFields(node, config)
+      const dynamic = type.startsWith('trigger.') ? new Set<string>() : dynamicFields(node, config)
       let dependency = entry.unavailable?.message
       if (!dependency && node.requiresApp) {
         const app = requiredApp(node, config, dynamic)
@@ -146,12 +146,13 @@ export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinitio
   return { issues, incompleteReason }
 }
 
-export function scheduleError(nodes: NodesService, definition: WorkflowDefinition) {
-  if (!definition.triggers.some(t => t.type === 'schedule')) return
+export function canvasTriggerError(nodes: NodesService, definition: WorkflowDefinition) {
+  if (!definition.triggers.some(t => t.type !== 'manual')) return
   const { issues, incompleteReason } = checkWorkflow(nodes, definition)
   const issue = issues[0]
   if (!issue && !incompleteReason) return
   const node = definition.graph.nodes.find(n => n.id === issue?.nodeId)
   const reason = issue ? `「${node?.title || issue.nodeId}」${issue.message}` : incompleteReason
-  return new FlowxError(issue?.kind === 'plugin' ? 'NODE_NOT_FOUND' : 'INVALID_GRAPH', `无法开启定时触发：${reason}`)
+  const kind = definition.triggers.some(t => t.type === 'schedule') ? '定时' : '自动'
+  return new FlowxError(issue?.kind === 'plugin' ? 'NODE_NOT_FOUND' : 'INVALID_GRAPH', `无法开启${kind}触发：${reason}`)
 }

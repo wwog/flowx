@@ -7,7 +7,8 @@ export interface TokenMethod {
   fields: Array<{ name: string; label: string; placeholder: string; required?: boolean; type?: 'url' }>
   hint: string
   help?: { label: string; url: string }
-  verify(token: string, fields: Record<string, string>): Promise<{ label: string; resourceIds: string[]; accountName?: string }>
+  verify(token: string, fields: Record<string, string>, invalid: typeof invalidBinding):
+    Promise<{ label: string; resourceIds: string[]; accountName?: string }>
 }
 
 export function invalidBinding(message: string): never {
@@ -36,7 +37,7 @@ export function parseBinding(method: TokenMethod, body: unknown) {
 
 export async function verifyBinding(method: TokenMethod, token: string, fields: Record<string, string>) {
   try {
-    const { label, resourceIds, accountName } = await method.verify(token, fields)
+    const { label, resourceIds, accountName } = await method.verify(token, fields, invalidBinding)
     if (!label || label.includes(token) || accountName?.includes(token)) invalidBinding('无法确认账户信息')
     return { method: 'token' as const, accessToken: token, fields, label, resourceIds, accountName }
   } catch (error) {

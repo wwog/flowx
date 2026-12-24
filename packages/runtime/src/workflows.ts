@@ -23,6 +23,7 @@ import { foldRun, interruptedStep, isTerminalStatus, toRunView, type RunFold } f
 import { canonicalJson, sha256 } from './json.ts'
 import { decideFailure } from './retry.ts'
 import { affectedSchedules, takeReadyWorkflows } from './editor.ts'
+import { canvasTriggerError } from './checks.ts'
 import type { DefinitionsService, TriggerPause } from './definitions.ts'
 import { missingNodeError, type AnyNodeDefinition, type NodesService } from './nodes.ts'
 import type {
@@ -165,6 +166,16 @@ export class RuntimeService implements WorkflowsService {
     }
     const definition = this.loadDefinition(record)
     if (definition.incompleteReason) throw new FlowxError('INVALID_GRAPH', definition.incompleteReason)
+    if (typeof type === 'string' && !['manual', 'schedule', 'workflow'].includes(type) &&
+        (this.nodes.entry('trigger.' + type) || definition.triggers.some(t => t.type === type))) {
+      const id = trigger && typeof trigger === 'object' && 'triggerId' in trigger ? trigger.triggerId : undefined
+      if (!definition.triggers.some(t => t.type === type && t.id === id) ||
+          !definition.graph.edges.some(edge => edge.from === id)) {
+        throw new FlowxError('INVALID_GRAPH', '自动触发入口已变更或没有连接步骤')
+      }
+      const error = canvasTriggerError(this.nodes, definition)
+      if (error) throw error
+    }
     const target = options?.target === undefined ? undefined : parseGraphRunTarget(options.target, definition.graph)
     const previous = target?.reuseRunId
       ? this.previousScope(definitionId, definition.graph, target.nodeId, target.reuseRunId) : undefined

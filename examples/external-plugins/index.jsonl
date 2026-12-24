@@ -2,3 +2,4 @@
 {"name":"flowx-rss","title":"RSS 订阅器","version":"0.1.0","description":"订阅 RSS 和 Atom，阅读未读文章，在工作流中查询单个源或汇总订阅。","dir":"flowx-rss","image":"flowx-rss/icon.svg"}
 {"name":"flowx-github","title":"GitHub 助手","version":"0.1.0","description":"关注 GitHub 仓库，在页面和工作流里查看仓库概况、Issue、PR 和发布版本。","dir":"flowx-github","image":"flowx-github/icon.svg"}
 {"name":"flowx-astra","title":"Astra 开屏动画","version":"0.2.0","description":"三款 3D 开屏动画。看工作台组件从箱中拖着光尾归位，飞越地球晨昏线，或靠近黑洞的引力光环。可在设置中切换和预览。","dir":"flowx-astra","image":"flowx-astra/icon.svg"}
+{"name":"flowx-telegram","title":"Telegram","version":"1.0.0","description":"在 Apps 绑定 Telegram 机器人，收发私聊和群组消息、触发工作流、按钮确认，连接 Codex 专属会话。安装后重启主机。","dir":"flowx-telegram","image":"flowx-telegram/icon.svg"}

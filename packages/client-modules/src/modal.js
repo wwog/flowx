@@ -101,7 +101,7 @@ export function remindToEnableWorkflows(owner, shell, result, message) {
     }))
   void confirmModal(owner, {
     title: '请手动开启工作流',
-    message: message + '以下 ' + workflows.length + ' 个工作流已通过检查，自动触发仍处于关闭状态。点击名称打开画布后可手动开启。',
+    message: message + '以下 ' + workflows.length + ' 个工作流已通过检查，自动触发仍处于关闭状态。点击名称可查看画布。要恢复自动触发，请打开工作流列表中对应行右侧的开关。',
     content,
   })
 }

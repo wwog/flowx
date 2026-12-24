@@ -1,0 +1,12 @@
+{
+  "name": "flowx-telegram",
+  "version": "1.0.0",
+  "description": "在 Apps 绑定 Telegram 机器人，收发私聊和群组消息、触发工作流、按钮确认，连接 Codex 专属会话。安装后重启主机。",
+  "entry": "./index.mjs",
+  "client": "./client.js",
+  "registrations": {
+    "nodes": ["telegram.send", "telegram.receive", "telegram.edit", "telegram.delete", "telegram.confirm"],
+    "triggers": ["trigger.telegram"],
+    "routes": ["POST /api/apps/telegram/settings"]
+  }
+}

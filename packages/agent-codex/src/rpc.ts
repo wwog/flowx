@@ -99,7 +99,7 @@ export function connect(binary?: string, isolated?: PrivateServer) {
       // Auth refresh can arrive before a thread is loaded or between turns.
       if (isolated && data.method === 'account/chatgptAuthTokens/refresh' && data.id != null) {
         void isolated.refresh(data.params).then(result => write({ id: data.id, result }))
-          .catch(() => close(new Error('无法刷新微信会话的 Codex 登录，请在 Apps 中重新检测')))
+          .catch(() => close(new Error('无法刷新通讯会话的 Codex 登录，请在 Apps 中重新检测')))
         return
       }
       if (data.method) {

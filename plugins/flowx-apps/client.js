@@ -229,7 +229,7 @@ function page(ctx, { sidebar, closeSidebar, target }, cache) {
       if (disposed || !dialog.open || !dialog.contains(confirm)) return
       if (!ok || !Array.isArray(result.workflows) || !result.fingerprint) throw new Error()
       const { workflows, fingerprint } = result
-      const impact = workflowImpact(workflows, '定时工作流', '重新连接后需手动开启。')
+      const impact = workflowImpact(workflows, '自动触发工作流', '重新连接后需手动开启。')
       if (impact) feedback.before(impact)
       feedback.textContent = changed && workflows.length ? '列表已更新，请重新确认。' : ''
       confirm.onclick = () => change(app, 'disconnect', { confirmation: fingerprint })

@@ -12,7 +12,7 @@ export function nodeWarnings(state, node) {
   }
   if (typeof node.title === 'string' && !node.title.trim()) add('请填写「节点标题」')
   if (meta?.unavailable) add(meta.unavailable)
-  if (!node.type.startsWith('trigger.') && !meta) {
+  if (!meta && !triggerMetaFor(state, node.type) && !['trigger.manual', 'trigger.schedule'].includes(node.type)) {
     add(state.disabledNodes.has(node.type) ? '缺少运行插件，请启用' : '缺少运行插件', 'fx-missing-plugin')
   }
   const required = new Set(schema?.required || [])
@@ -37,8 +37,12 @@ export function nodeWarnings(state, node) {
   return warnings
 }
 
+export function hasCanvasAutomation(draft) {
+  return draft?.nodes.some(node => node.type.startsWith('trigger.') && node.type !== 'trigger.manual')
+}
+
 export function scheduleProblem(state) {
-  if (!state.draft?.nodes.some(node => node.type === 'trigger.schedule')) return
+  if (!hasCanvasAutomation(state.draft)) return
   for (const node of state.draft.nodes) {
     const [issue] = nodeWarnings(state, node)
     if (issue) return `「${nodeDisplayTitle(state, node)}」${issue.message}`

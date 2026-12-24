@@ -1,13 +1,14 @@
 import { apiRequest } from '@flowx/client-modules/ui'
 import { confirmModal } from '@flowx/client-modules/modal'
 import { activeRun } from '../model/history.js'
+import { hasAutomaticTrigger } from '../model/workflow.js'
 import { clone } from '../model/values.js'
 import { renderEditor } from '../views/editor.js'
 import { refreshCatalogCards } from '../views/node-card.js'
 import { refreshRuns } from './runs.js'
 import { showPendingReminders } from './reminders.js'
-import { renderTriggerSwitch, showTriggerSwitch, updateSaveStatus } from '../views/topbar.js'
-import { updateWorkflowStatuses } from '../views/workflow-tree.js'
+import { updateSaveStatus } from '../views/topbar.js'
+import { updateSelectedWorkflowStatus, updateWorkflowStatuses } from '../views/workflow-tree.js'
 
 const INPUT_DELAY = 400
 const MAX_INPUT_WAIT = 2000
@@ -67,7 +68,10 @@ export async function editNode(app, apply, { addedType, cancel } = {}) {
   const { workflow, draft, runs, overview } = app.state
   if (app.confirmingEdit) return
   if (workflow.edit?.confirmStop) return apply()
-  const automatic = workflow.triggersEnabled && showTriggerSwitch(app.state)
+  // A new plugin trigger is saved disabled. Typing before its first save
+  // returns cannot interrupt an automation. A new schedule may already run.
+  const automatic = workflow.triggersEnabled && (hasAutomaticTrigger(workflow) ||
+    draft.nodes.some(node => node.type === 'trigger.schedule'))
   if (!automatic && !activeRun(runs ?? []) && !overview?.get(workflow.id)?.status) return apply()
   const addingTrigger = workflow.triggersEnabled && addedType?.startsWith('trigger.') && addedType !== 'trigger.manual'
   // Moving focus into the dialog can synchronously emit change on the input.
@@ -91,8 +95,7 @@ export function scheduleAutosave(app, { defer = false } = {}) {
   if (edit.error?.conflict) return
   edit.pending = true
   edit.error = null
-  const toggle = app.rootEl?.querySelector('[data-action="toggle-triggers"]')
-  if (toggle && !workflow.triggersEnabled && draft.nodes.some(node => node.type === 'trigger.schedule')) toggle.disabled = true
+  updateSelectedWorkflowStatus(app)
   updateSaveStatus(app)
   if (defer && !edit.confirmStop) {
     window.clearTimeout(edit.timer)
@@ -118,10 +121,7 @@ async function writeGraph(app, workflow, edit) {
   do {
     edit.pending = false
     const confirmed = edit.confirmStop
-    if (confirmed && app.state.workflow === workflow) {
-      const toggle = app.rootEl?.querySelector('[data-action="toggle-triggers"]')
-      if (toggle) toggle.disabled = true
-    }
+    if (confirmed) updateWorkflowStatuses(app)
     try {
       const response = await apiRequest(`/workflows/${encodeURIComponent(workflow.id)}/graph`, {
         method: 'PUT', headers: { 'If-Match': `"${workflow.revision}"` },
@@ -183,9 +183,6 @@ async function writeGraph(app, workflow, edit) {
   void showPendingReminders(app, pendingEnable)
   if (app.state.workflow !== workflow || !app.rootEl) return
   updateSaveStatus(app)
-  const toggle = app.rootEl.querySelector('[data-action="toggle-triggers"]')
-  if (!showTriggerSwitch(app.state)) toggle?.remove()
-  else if (toggle) toggle.replaceWith(renderTriggerSwitch(app.state))
 }
 
 export function retryAutosaves(app) {

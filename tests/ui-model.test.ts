@@ -122,3 +122,14 @@ test('invalid ports are rejected before layout or graph changes', () => {
     assert.deepEqual(state.draft, before)
   }
 })
+
+test('editing a new plugin trigger does not ask to stop it while the first disabled save is in flight', async () => {
+  // @ts-expect-error -- plain browser JS without declaration files
+  const { editNode } = await import('../plugins/ui-workbench/client.modules/actions/autosave.js')
+  const state = createState()
+  state.draft = { nodes: [{ id: 'mail', type: 'trigger.inbox' }], edges: [] }
+  state.workflow = { id: 'example', triggersEnabled: true, triggers: [], edit: { draft: state.draft, pending: true } }
+  let applied = false
+  await editNode({ state }, () => { applied = true })
+  assert.ok(applied)
+})

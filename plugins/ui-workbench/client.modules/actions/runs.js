@@ -3,7 +3,7 @@ import { runSnapshot } from '../model/trace.js'
 import { activeRun, clearPendingRun, isLiveRun, LIVE_VIEW_DELAY_MS, RECENT_RUNS } from '../model/history.js'
 import { applyWorkflow, viewWorkflow } from '../model/workflow.js'
 import { openHistory, refreshHistoryDetail, showRunResult } from './history.js'
-import { renderTriggerSwitch, updateActiveRun, updateRunControls } from '../views/topbar.js'
+import { updateActiveRun, updateRunControls } from '../views/topbar.js'
 import { renderWorkflowTree, updateWorkflowStatuses } from '../views/workflow-tree.js'
 import { renderEditor, replaceRunPanel } from '../views/editor.js'
 import { refreshEditorNodeContext } from '../views/run-context.js'
@@ -124,10 +124,6 @@ export async function refreshRuns(app, options = {}) {
         if (!info.autoPaused) item.needsManualEnable = false
         if (item.triggersEnabled === info.triggersEnabled) continue
         item.triggersEnabled = info.triggersEnabled
-        if (item.id === workflowId) {
-          const toggle = app.rootEl?.querySelector('[data-action="toggle-triggers"]')
-          if (toggle) toggle.replaceWith(renderTriggerSwitch(state))
-        }
       }
       updateWorkflowStatuses(app)
       await discoverWorkflows(app, body.overview)

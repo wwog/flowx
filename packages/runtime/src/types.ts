@@ -125,7 +125,7 @@ export interface WorkflowsService {
   listWaits(filter?: ListWaitsFilter): Promise<WaitView[]>
   getWait(waitId: string): Promise<WaitView | undefined>
   getEvents(runId: string): Promise<JournalEvent[]>
-  /** Enabled schedules that will be turned off when this app is disconnected. */
+  /** Enabled canvas automations that will be turned off when this app is disconnected. */
   schedulesUsingApp(id: string): { id: string; title: string }[]
   takeReadyWorkflows(restored: TriggerPause): { id: string; title: string }[]
   /** Pinned revisions that can still call one of these types. Unknown revisions block unloading. */

@@ -18,5 +18,6 @@ export function updateInterruption(button, item, info) {
   button.hidden = !count
   button.title = label
   button.setAttribute('aria-label', label)
-  button.lastElementChild.textContent = count ? `已中断 ${count > 99 ? '99+' : count}` : ''
+  if (count) button.lastElementChild.replaceChildren(h('span', { text: '已中断 ' }), count > 99 ? '99+' : String(count))
+  else button.lastElementChild.replaceChildren()
 }

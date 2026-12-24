@@ -257,6 +257,9 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await wait('[aria-label="停止"]')
   assert.deepEqual(sent, { text: '测试', provider: 'codex', effort: 'xhigh', model: 'm', project: 'p', mode: 'full-access', images: [] })
   await wait('.ag-nested .ag-chat.selected')
+  for (const selector of ['.ag-group > .ag-row', '.ag-nested .ag-chat', '.ag-tree > .ag-chat']) {
+    assert.ok(find(selector + ' .ag-label [data-scroll-title]'))
+  }
   assert.equal(find('.ag-head small')!.textContent, 'flowx')
   assert.equal(find('.ag-head button[aria-label="flowx"]'), null)
   assert.equal(find('.ag-head [aria-label="新建聊天"]'), null)

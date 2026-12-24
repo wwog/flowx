@@ -3,7 +3,7 @@ import { parseWorkflowCanvas, retryPolicySchema, type WorkflowDefinition, type W
 import type { SaveGraphSpec, TriggerPause } from './definitions.ts'
 import { canonicalJson } from './json.ts'
 import type { NodesService } from './nodes.ts'
-import { checkWorkflow, inputSchema, requiredApp, scheduleError } from './checks.ts'
+import { checkWorkflow, inputSchema, requiredApp, canvasTriggerError } from './checks.ts'
 
 function hasNodeEdits(previous: WorkflowGraphNode[], nodes: WorkflowGraphNode[]): boolean {
   const byId = new Map(previous.map(node => [node.id, node]))
@@ -31,7 +31,7 @@ export function inspectCanvas({ id, title, description, nodes, edges }: SaveGrap
 export function setWorkflowTriggers(ctx: Context, id: string, enabled: boolean) {
   const record = enabled && ctx.definitions.get(id)
   if (record) {
-    const error = scheduleError(ctx.nodes, ctx.definitions.load(record))
+    const error = canvasTriggerError(ctx.nodes, ctx.definitions.load(record))
     if (error) throw error
   }
   ctx.definitions.setTriggersEnabled(id, enabled)
@@ -39,12 +39,11 @@ export function setWorkflowTriggers(ctx: Context, id: string, enabled: boolean) 
 }
 
 function hasTriggers(definition: WorkflowDefinition, external?: Set<string>) {
-  return external?.has(definition.id) || definition.triggers.some(trigger =>
-    external ? trigger.type !== 'manual' : trigger.type === 'schedule')
+  return external?.has(definition.id) || definition.triggers.some(trigger => trigger.type !== 'manual')
 }
 
 // Preview and shutdown use the current graph, never a pinned run.
-export function* triggeredWorkflows(ctx: Context, scope: 'schedule' | 'automatic') {
+export function* triggeredWorkflows(ctx: Context, scope: 'canvas' | 'automatic') {
   const external = scope === 'automatic' ? externalTriggerIds(ctx) : undefined
   for (const { id, revision, title } of ctx.definitions?.list() ?? []) {
     if (!ctx.definitions.triggersEnabled(id)) continue
@@ -82,13 +81,13 @@ export function takeReadyWorkflows(ctx: Context, options: { restored?: TriggerPa
   return ready
 }
 
-function* scheduleDependencies(ctx: Context, appId?: string) {
+function* canvasDependencies(ctx: Context, appId?: string) {
   const dependencies = new Map(ctx.nodes.entries(true)
     .filter(entry => entry.unavailable?.disableSchedule === true || entry.definition.requiresApp)
     .map(entry => [entry.definition.name, entry]))
   if (!dependencies.size) return
   const unbound = new Map<string, boolean>()
-  for (const { id, title, nodes } of triggeredWorkflows(ctx, 'schedule')) {
+  for (const { id, title, nodes } of triggeredWorkflows(ctx, 'canvas')) {
     for (const { type, config = {} } of nodes) {
       const entry = dependencies.get(type)
       if (!entry) continue
@@ -114,12 +113,12 @@ function* scheduleDependencies(ctx: Context, appId?: string) {
 }
 
 export function affectedSchedules(ctx: Context, appId: string) {
-  return Array.from(scheduleDependencies(ctx, appId), ({ id, title }) => ({ id, title }))
+  return Array.from(canvasDependencies(ctx, appId), ({ id, title }) => ({ id, title }))
 }
 
 export function disableUnavailableSchedules(ctx: Context) {
   if (ctx.get<{ ready: boolean }>('hostLifecycle')?.ready === false) return
-  for (const { id, app } of scheduleDependencies(ctx)) {
+  for (const { id, app } of canvasDependencies(ctx)) {
     if (app) ctx.definitions.pauseTriggers(id, { kind: 'app', name: app })
     else ctx.definitions.setTriggersEnabled(id, false)
   }
@@ -139,12 +138,15 @@ export async function planGraphSave(ctx: Context, spec: SaveGraphSpec) {
     plan.disableTriggers = automatic && ctx.definitions.triggersEnabled(id)
   }
   const addingSchedule = next.triggers.some(t => t.type === 'schedule') && !previous?.triggers.some(t => t.type === 'schedule')
-  return { ...plan, next, addingSchedule }
+  const addingPluginTrigger = next.triggers.some(t => t.type !== 'manual' && t.type !== 'schedule' &&
+    !previous?.triggers.some(old => old.type === t.type))
+  return { ...plan, next, addingSchedule, addingPluginTrigger }
 }
 
 // Commit the trigger switch with the revision. A failed write must leave live runs alone.
 export async function commitGraphSave(ctx: Context, spec: SaveGraphSpec, plan: Awaited<ReturnType<typeof planGraphSave>>) {
-  const disableTriggers = plan.disableTriggers || (plan.addingSchedule && Boolean(scheduleError(ctx.nodes, plan.next)))
+  const disableTriggers = plan.disableTriggers || plan.addingPluginTrigger ||
+    (plan.addingSchedule && Boolean(canvasTriggerError(ctx.nodes, plan.next)))
   const record = ctx.definitions.saveGraph(spec, { disableTriggers })
   await Promise.all(plan.stop.map(runId => ctx.workflows.cancel(runId, 'workflow edited')))
   return record
@@ -174,7 +176,7 @@ export function nodeCatalog(registry: NodesService) {
   return {
     retrySchema: retryPolicySchema.toJSONSchema(),
     disabledNodes: registry.disabledNodes(),
-    nodes: catalog.filter(node => !node.unavailable),
+    nodes: catalog.filter(node => !node.unavailable && !node.name.startsWith('trigger.')),
     unavailableNodes: catalog.filter(node => node.unavailable),
     triggers: [
       {
@@ -216,6 +218,9 @@ export function nodeCatalog(registry: NodesService) {
         plugin: 'flowx-api',
         configSchema: { type: 'object', properties: {} },
       },
+      ...catalog.filter(node => !node.unavailable && node.name.startsWith('trigger.'))
+        .map(({ name, title, description, help, builtin, plugin, inputSchema }) =>
+          ({ type: name, title, description, help, builtin, plugin, configSchema: inputSchema })),
     ],
   }
 }

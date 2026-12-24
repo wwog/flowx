@@ -70,7 +70,7 @@ pnpm flowx plugin test "$dir" --node my.upper --input '{"text":"hello"}'
 
 - 工作流检查会读取 `input` 的 Zod schema、字段标题和默认值。固定输入无效时，卡片和属性面板会显示原因。工作流错误会阻止开启定时触发。网络失败和依赖运行数据的异常由 `execute` 抛出，工作台在顶部提示和执行历史中显示原因。
 - 条件字段在 `input` 中设为可选，在节点的 `fieldRules` 中声明联动。例如 `fieldRules: { text: { selector: 'messageType', cases: { text: 'required', at: 'optional' } } }` 表示文字消息必须有正文，@ 消息可省略正文，其他类型隐藏正文。选择器未填写时采用 schema 默认值。可用 `resetOn: ['chatId']` 声明切换会话时清除原选择。运行时仍须校验模板解析后的输入。
-- 需要在 Apps 绑定账号的节点声明 `requiresApp: 'jira'`，值为连接器 ID。框架统一检查本机绑定、连接状态和连接器的 `checkConfig`，解绑时关闭直接使用该节点的定时工作流。重新绑定后须手动开启。节点无需自行订阅绑定事件或操作工作流开关。依赖由配置决定时，可用同步只读函数 `requiresApp(config, dynamic)` 返回连接器 ID。无需绑定或只有运行时才能确定时返回 `undefined`。
+- 需要在 Apps 绑定账号的节点声明 `requiresApp: 'jira'`，值为连接器 ID。框架统一检查本机绑定、连接状态和连接器的 `checkConfig`，解绑时关闭直接使用该节点的画布自动触发。重新绑定后须手动开启。节点无需自行订阅绑定事件或操作工作流开关。依赖由配置决定时，可用同步只读函数 `requiresApp(config, dynamic)` 返回连接器 ID。无需绑定或只有运行时才能确定时返回 `undefined`。
 - 可选的同步只读函数 `unavailable()` 在节点不可用时返回 `{ message, disableSchedule? }`，可用时返回 `undefined`。`message` 简述原因和修复方法。临时断线时省略 `disableSchedule`，其他需要持久关闭定时触发的不可用状态可设为 `true`。这类节点从可添加列表和可执行注册表中隐藏，已有卡片保留标题、提供者、配置和警告。状态变化后通过 `flowx/nodes-changed` 通知工作台和调度器重新检查。
 - 可选的 `checkConfig(config, dynamic)` 用于检查当前主机上的依赖。它接收原始配置的副本和含模板的顶层字段名集合。请跳过依赖动态值的判断，发现问题时返回可直接显示的简短原因，通过时返回 `undefined`。导入、读取与保存都会调用此函数，请保持同步、只读，不请求远端服务。执行时仍需校验实际输入和资源状态。
 - `name` 是全局唯一的节点类型。`title` 和 `description` 保持简短，详细用法放在 `help`，工作台用「?」展示。外部节点省略 `builtin`，界面显示 `[plugin]` 和注册插件名。随系统提供的节点使用 `builtin: true`，显示 `[built-in]`。
@@ -181,9 +181,13 @@ async function openSettings(ctx) {
 
 下载时发现仓库有新提交，市场会自动同步列表，按插件名继续预览。审批窗显示本次下载的版本。若审批期间仓库再次变化，市场会同步列表并停止这次安装，重新点击插件按钮即可核对新版，无需手动刷新。
 
+## 画布插件触发器
+
+普通主机插件可通过 `ctx.nodes.register` 声明 `trigger.<类型>`，保留名为 `manual`、`schedule` 和 `workflow`。目录将节点的输入 schema 作为触发配置，固定值按普通节点检查，配置在运行前读取，不能引用运行变量。触发器只作入口，图执行跳过其 `execute`。由插件监听事件、去重并调用 `ctx.workflows.start(id, input, { trigger: { type, triggerId } })`，其中 `type` 去掉 `trigger.`，`triggerId` 是已连线的入口 ID。自动触发开关和应用依赖由工作台统一检查。示例见 [Telegram 触发器](../examples/external-plugins/flowx-telegram/src/updates.mjs)。
+
 ## 市场插件的节点和页面
 
-默认市场的插件都支持热加载。[Astra 开屏动画](#开屏动画)在设置中使用。其余三个插件可在导航栏中打开页面，在工作台用节点名搜索。下表的列表查询默认取 10 条，`limit` 可设为 1 至 50，结果含 `items` 和 `count`。
+[Telegram](apps.md#telegram) 使用普通主机插件，安装或更新后须重启，连接入口在 Apps。城市天气、RSS、GitHub 和 [Astra 开屏动画](#开屏动画)支持热加载。前三者在导航栏中打开，Astra 在设置中使用。下表的列表查询默认取 10 条，`limit` 可设为 1 至 50，结果含 `items` 和 `count`。
 
 | 节点 | 输入和结果 |
 | --- | --- |

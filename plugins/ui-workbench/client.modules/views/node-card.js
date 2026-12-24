@@ -1,6 +1,5 @@
 import { h } from '@flowx/client-modules/ui'
 import { nodeWarnings } from '../model/diagnostics.js'
-import { renderTriggerSwitch } from './topbar.js'
 import { drawEdges, edgeColor } from '../canvas/edges.js'
 import {
   activeGraph,
@@ -242,7 +241,5 @@ export function refreshCatalogCards(app, { checksOnly = false } = {}) {
     updateNodeErrors(state, card, node)
     refreshInspectorWarnings(app, node)
   }
-  const toggle = app.rootEl.querySelector('[data-action="toggle-triggers"]')
-  if (toggle) toggle.replaceWith(renderTriggerSwitch(state))
   drawEdges(app)
 }

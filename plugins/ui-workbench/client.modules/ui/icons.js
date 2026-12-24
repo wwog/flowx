@@ -77,6 +77,7 @@ export function renderNodeIcon(type, className) {
 
 const ACTION_ICONS = {
   copy: 'M9 9h12v12H9zM15 6V3H3v12h3',
+  save: 'M4 3h12l5 5v13H3V3h1ZM8 3v6h8V3M7 21v-8h10v8',
   clone: 'M9 9h12v12H9zM15 6V3H3v12h3M12 15h6m-3-3v6',
   upload: 'M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5',
   download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
@@ -85,6 +86,7 @@ const ACTION_ICONS = {
   plus: 'M5 12h14M12 5v14',
   more: 'M5 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2m7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2m7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2',
   fit: 'M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5',
+  view: 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   play: 'M6 4v16l14-8Z',
   up: 'M6 15l6-6 6 6',
   check: 'M5 12l5 5L19 7',

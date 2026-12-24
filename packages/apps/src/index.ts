@@ -817,7 +817,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   post('disconnect', (app, req) => {
     const confirmation = (req.body as { confirmation?: unknown } | undefined)?.confirmation
     if (confirmation !== undefined && confirmation !== disconnectPlan(app).fingerprint) {
-      throw new HttpError(409, 'APP_WORKFLOWS_CHANGED', '关联的定时工作流已变化，请重新确认')
+      throw new HttpError(409, 'APP_WORKFLOWS_CHANGED', '关联的自动触发工作流已变化，请重新确认')
     }
     finish(app)
     if (app.connector.local) {

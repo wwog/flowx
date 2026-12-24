@@ -116,3 +116,66 @@ export function installTabReorder(list, pitch, onReorder) {
   }
   return () => cancel?.()
 }
+
+// Wait out brief breakpoint crossings. While moving, keep the wide navigation
+// mounted behind the page so reversing the drag can reuse the same animations.
+export function installNavLayout(shell, nav, main, media, arrange) {
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+  let narrow = !!media?.matches
+  let timer, motion
+
+  function layout(compact) {
+    shell.classList.toggle('fx-compact', compact)
+    arrange(compact)
+  }
+
+  function clearMotion() {
+    if (!motion) return
+    motion.page.onfinish = null
+    motion.page.cancel()
+    motion.fade.cancel()
+    motion = undefined
+    shell.classList.remove('fx-nav-moving')
+  }
+
+  function commit() {
+    if (narrow === media.matches) return
+    narrow = media.matches
+    if (reduced?.matches || !main.animate) {
+      clearMotion()
+      return layout(narrow)
+    }
+    if (motion) {
+      motion.page.reverse()
+      motion.fade.reverse()
+      return
+    }
+    if (!narrow) layout(false)
+    shell.classList.add('fx-nav-moving')
+    const timing = { duration: 280, easing: 'cubic-bezier(.28,.1,.2,1)', fill: 'both' }
+    const width = nav.style.getPropertyValue('--fx-nav-width')
+    const wide = 'translate(' + width + ', 0)'
+    const compact = 'translate(0, var(--fx-compact-header))'
+    const page = main.animate({ transform: narrow ? [wide, compact] : [compact, wide] }, timing)
+    const fade = nav.animate({ opacity: narrow ? [1, 0] : [0, 1] }, timing)
+    motion = { page, fade }
+    page.onfinish = () => {
+      clearMotion()
+      if (narrow) layout(true)
+    }
+  }
+
+  function change() {
+    clearTimeout(timer)
+    if (reduced?.matches || !main.animate) commit()
+    else if (narrow !== media.matches) timer = setTimeout(commit, 120)
+  }
+
+  layout(narrow)
+  media?.addEventListener('change', change)
+  return () => {
+    clearTimeout(timer)
+    clearMotion()
+    media?.removeEventListener('change', change)
+  }
+}

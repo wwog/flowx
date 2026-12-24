@@ -156,3 +156,50 @@ test('trigger-webhook: rejects invalid hook config before listening', async () =
     /needs definitionId/,
   )
 })
+
+test('canvas plugin triggers publish their schema, validate bindings and obey the automatic switch', async t => {
+  const { host, url } = await startExampleHost()
+  t.after(() => host.stop())
+  const { ctx } = host
+  let valid = true
+  const plugin = ctx.plugin({ name: 'fixture-inbox', inject: ['nodes'], apply(scope) {
+    const { z } = scope.nodes
+    scope.nodes.register({
+      name: 'trigger.inbox', title: '收件', effect: 'pure',
+      input: z.object({ folder: z.string().min(1) }), output: z.object({}),
+      checkConfig: () => valid ? undefined : '文件夹已移除',
+      execute() { throw new Error('an entry point is never executed as a step') },
+    })
+  } })
+  const catalog = await (await url('/api/nodes')).json()
+  const trigger = catalog.triggers.find((item: { type: string }) => item.type === 'trigger.inbox')
+  assert.deepEqual(trigger.configSchema.required, ['folder'])
+  assert.equal(trigger.plugin, 'fixture-inbox')
+  assert.equal(trigger.builtin, false)
+  assert.equal(catalog.nodes.some((node: { name: string }) => node.name === trigger.type), false)
+  const save = (folder: string) => url('/api/workflows/inbox/graph', { method: 'PUT', body: {
+    nodes: [{ id: 'mail', type: trigger.type, config: { folder } },
+      { id: 'ask', type: 'human.confirm', config: { question: '继续？' } }],
+    edges: [{ id: 'start', from: 'mail', to: 'ask' }],
+  } })
+  const enable = () => url('/api/workflows/inbox/triggers', { method: 'PUT', body: { enabled: true } })
+  const invalid = (await (await save('')).json()).workflow
+  assert.equal(invalid.triggersEnabled, false)
+  assert.equal(invalid.check.issues[0].nodeId, 'mail')
+  assert.equal((await enable()).status, 400)
+  assert.equal((await save('inbox')).status, 200)
+  const start = () => ctx.workflows.start('inbox', {}, { trigger: { type: 'inbox', triggerId: 'mail' } })
+  await assert.rejects(start(), /disabled/)
+  assert.equal((await enable()).status, 200)
+  await assert.rejects(ctx.workflows.start('inbox', {}, { trigger: { type: 'inbox', triggerId: 'old' } }), /入口/)
+  valid = false
+  await assert.rejects(start(), /文件夹已移除/)
+  valid = true
+  const { runId } = await start()
+  await ctx.workflows.waitForIdle(new Set([runId]))
+  assert.equal((await ctx.workflows.get(runId))?.status, 'waiting')
+  await ctx.workflows.cancel(runId)
+  plugin.dispose()
+  const { workflow } = await (await url('/api/workflows/inbox')).json()
+  assert.equal(workflow.check.issues[0].kind, 'plugin')
+})

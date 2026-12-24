@@ -6,9 +6,7 @@ const css = `
 .fx-fest-pin > svg {
   display: block; width: 100%; pointer-events: none; filter: drop-shadow(0 .8px .65px #40122438);
 }
-@media (max-width: 760px) {
-  .fx-fest-pin { left: -.43em; top: -.48em; width: 1.56em }
-}
+.fx-compact .fx-fest-pin { left: -.43em; top: -.48em; width: 1.56em }
 `
 
 const gold = `<linearGradient id="fx-fest-gold" x2=".3" y2="1">

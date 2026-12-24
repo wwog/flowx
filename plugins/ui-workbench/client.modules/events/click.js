@@ -94,7 +94,7 @@ export async function onClick(app, event) {
   } else if (action === 'save-draft-copy') {
     await saveDraftCopy(app)
   } else if (action === 'toggle-triggers') {
-    await toggleTriggers(app)
+    await toggleTriggers(app, actionEl.dataset.id)
   } else if (action === 'enable-workflow' || action === 'keep-disabled') {
     await setPendingTriggers(app, actionEl.dataset.id, action === 'enable-workflow')
   } else if (action === 'select-workflow') {

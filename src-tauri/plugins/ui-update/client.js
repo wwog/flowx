@@ -17,7 +17,7 @@ const css = `
 .fx-update-button small { margin-left:auto; font-size:12px; font-weight:500; opacity:.9; overflow:hidden; text-overflow:ellipsis }
 .fx-update-button span { white-space:nowrap }
 .fx-update-button .compact { display:none }
-@media (max-width:760px) {
+.fx-compact {
   .fx-update-button { height:32px; padding:0 9px; font-size:12px; justify-content:center }
   .fx-update-button :is(svg,small,.wide) { display:none }
   .fx-update-button .compact { display:inline }

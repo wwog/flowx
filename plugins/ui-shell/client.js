@@ -1,7 +1,8 @@
 import { el, h } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { navIcon, pageIcon, pluginsIcon, settingsIcon, workflowIcon } from './client.modules/icons.js'
-import { installTabReorder } from './client.modules/nav.js'
+import { installTabReorder, installNavLayout } from './client.modules/nav.js'
+import { installTitleScroll } from './client.modules/title-scroll.js'
 import { installFonts } from './client.modules/fonts.js'
 import { storageSettings, storageStyles } from './client.modules/storage.js'
 
@@ -84,7 +85,22 @@ button { cursor: pointer; }
   scrollbar-gutter: stable;
 }
 .fx-shell {
+  --fx-compact-header: 47px;
+  --fx-compact-footer: calc(${TAB_SIZE}px + 13px + env(safe-area-inset-bottom, 0px));
   height: 100%; width: 100%; display: flex; min-height: 0;
+}
+.fx-shell.fx-desktop { --fx-compact-header: 55px; }
+/* Let the full-width page slide over the stationary navigation without resizing either pane per frame. */
+.fx-shell.fx-nav-moving { position: relative; overflow: clip; }
+.fx-nav-moving .fx-shell-nav { position: absolute; inset: 0 auto 0 0; pointer-events: none; }
+.fx-nav-moving .fx-shell-main {
+  position: relative; isolation: isolate;
+  margin-bottom: calc(var(--fx-compact-header) + var(--fx-compact-footer));
+}
+.fx-nav-moving .fx-shell-main::before {
+  content: ''; position: absolute; z-index: -1; pointer-events: none;
+  inset: calc(-1 * var(--fx-compact-header)) 0 calc(-1 * (var(--fx-compact-header) + var(--fx-compact-footer)));
+  background: var(--fx-bg); box-shadow: -1px 0 var(--fx-border);
 }
 .fx-shell-main { flex: 1; min-height: 0; display: flex; min-width: 0; }
 ${NAVIGATION} { -webkit-user-select: none; user-select: none; }
@@ -221,8 +237,10 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   display: grid; grid-template-columns: 16px minmax(0, 1fr);
   gap: 4px 8px; padding: 9px 8px; margin-bottom: 3px;
 }
-.fx-workflow-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 14px; font-weight: 500; }
-.fx-workflow-item { position: relative; }
+.fx-shell [data-scroll-title].fx-reading-title { text-overflow: clip; }
+.fx-workflow-name { margin-right: var(--switch-space); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 14px; font-weight: 500; }
+.fx-workflow-item { position: relative; --switch-space: 0px; }
+.fx-workflow-item:has(.fx-trigger-switch) { --switch-space: 42px; }
 .fx-interrupted {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   color: var(--fx-amber); background: var(--fx-amber-bg); border: 1px solid transparent;
@@ -230,11 +248,11 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   font-variant-numeric: tabular-nums; padding: 3px 6px;
 }
 .fx-interrupted:hover { border-color: var(--fx-amber-line); }
-.fx-workflow-item .fx-interrupted { position: absolute; right: 8px; top: 6px; }
+.fx-workflow-item .fx-interrupted { position: absolute; right: calc(8px + var(--switch-space)); top: 6px; }
 .fx-workflow-item .fx-interrupted[hidden] { display: none; }
-.fx-workflow-item:has(.fx-interrupted:not([hidden])) .fx-workflow-name { padding-right: 96px; }
+.fx-workflow-item:has(.fx-interrupted:not([hidden])) .fx-workflow-name { margin-right: calc(96px + var(--switch-space)); }
 .fx-top-actions .fx-interrupted { width: 92px; padding-block: 6px; font-size: 12px; }
-.fx-top-actions .fx-interrupted[hidden] { visibility: hidden; display: inline-flex; }
+.fx-top-actions .fx-interrupted[hidden] { display: none; }
 .fx-workflow-row:is(:hover, [aria-expanded="true"]),
 :is(.fx-workflow-menu, .fx-node-menu) button:is(:hover, :focus-visible) { background: var(--fx-hover); }
 .fx-workflow-row[aria-current], .fx-workflow-new:hover { background: var(--fx-tint); color: var(--fx-ink); }
@@ -259,7 +277,7 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   display: flex; gap: 8px; padding: 9px 8px; font-size: 14px; font-weight: 500;
 }
 .fx-workflow-status {
-  grid-column: 2 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 3px 9px;
+  grid-column: 2 / -1; display: flex; align-items: center; gap: 9px; min-height: 16px; white-space: nowrap;
   font-size: 11px; font-variant-numeric: tabular-nums; color: var(--fx-muted);
 }
 .fx-workflow-status span { display: inline-flex; align-items: center; gap: 5px; }
@@ -269,7 +287,7 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 .fx-workflow-status :is(.fx-workflow-warning, .is-pending-enable)::before { content: none; }
 .fx-workflow-status .is-running { color: var(--fx-blue); }
 .fx-workflow-status .is-waiting { color: var(--fx-amber); }
-.fx-workflow-status time { white-space: nowrap; }
+.fx-workflow-status time { overflow: hidden; text-overflow: ellipsis; }
 .fx-empty { color: var(--fx-muted); padding: 40px 0; text-align: center; }
 .fx-error {
   margin: 12px 0; padding: 12px 14px; border: 1px solid var(--fx-red-line);
@@ -314,13 +332,13 @@ ${storageStyles}
   .fx-theme-options svg { display:none }
 }
 /* ---------- editor layout ---------- */
-.fx-editor { height: 100%; width: 100%; display: flex; flex-direction: column; min-height: 0; background: var(--fx-bg); }
+.fx-editor { container: editor / inline-size; height: 100%; width: 100%; display: flex; flex-direction: column; min-height: 0; background: var(--fx-bg); }
 .fx-topbar {
   height: 58px; flex: 0 0 58px; display: flex; align-items: center; gap: 16px;
   padding: 0 18px; background: var(--fx-panel); border-bottom: 1px solid var(--fx-border);
 }
 .fx-top-divider { width: 1px; height: 22px; background: var(--fx-border); }
-.fx-editor-actions { justify-content: flex-end; position: relative; z-index: 30; }
+.fx-editor-actions { justify-content: flex-end; gap: 8px; flex-wrap: nowrap; position: relative; z-index: 30; }
 .fx-workflow-title {
   display: flex; gap: 7px; align-items: center; min-width: 0; max-width: 100%;
   margin-right: auto; padding: 6px 9px; margin-left: -9px; color: var(--fx-muted); border-radius: 8px;
@@ -334,22 +352,23 @@ ${storageStyles}
 .fx-workflow-title:hover { background: var(--fx-panel-2); color: var(--fx-label); }
 .fx-workflow-title:focus-within { background: var(--fx-amber-bg); border-color: var(--fx-amber-line); color: var(--fx-amber); }
 .fx-workflow-title:focus-within input { min-width: min(180px, calc(100% - 24px)); }
-.fx-save-status { font-size: 12px; color: var(--fx-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-save-status { flex: 0 0 auto; font-size: 12px; color: var(--fx-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-save-status:empty { display: none; }
 .fx-save-status.error { color: var(--fx-amber); }
 .fx-editor-actions [data-run-slot] { position: absolute; inset: 100% 0 auto; }
 .fx-editor-actions [aria-expanded="true"] { color: var(--fx-amber); background: var(--fx-amber-bg); }
 .fx-trigger-switch {
-  display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font-size: 12px;
-  color: var(--fx-label); background: transparent; border: none; padding: 8px 7px;
+  position: absolute; right: 0; top: 2px; display: flex; padding: 8px; border-radius: 8px;
+  background: transparent; border: none;
 }
+.fx-trigger-switch[aria-disabled="true"] { cursor: default; opacity: .55; }
+.fx-trigger-switch[aria-disabled="false"]:hover { background: var(--fx-hover); }
 .fx-switch-track { width: 30px; height: 17px; padding: 3px; border-radius: 10px; background: light-dark(#b2b3ba, #535764); }
 .fx-switch-track::before {
   content: ''; display: block; width: 11px; height: 11px; background: white; border-radius: 50%;
   transition: transform .15s;
 }
 .fx-trigger-switch[aria-checked="true"] .fx-switch-track { background: #3cb87d; }
-.fx-trigger-switch.has-errors { color: var(--fx-amber); }
 .fx-trigger-switch.has-errors[aria-checked="true"] .fx-switch-track { background: var(--fx-amber); }
 .fx-trigger-switch[aria-checked="true"] .fx-switch-track::before { transform: translateX(13px); }
 .fx-wf-meta { color: var(--fx-faint); font-size: 11px; font-family: var(--fx-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1035,7 +1054,9 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
 }
 @media (max-width: 760px) {
   #flowx-root { height: 100dvh; }
-  .fx-shell { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
+}
+.fx-shell.fx-compact {
+  display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
   .fx-shell-nav { display: contents; }
   .fx-shell-main, .fx-page-sidebar { grid-area: 2 / 1; }
   .fx-nav-resizer { display: none; }
@@ -1043,13 +1064,13 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
   .fx-desktop-actions { margin:0 }
   .fx-open-settings span { display:none }
   .fx-brand-row {
-    gap: 3px; padding: 6px 8px; background: var(--fx-paper); border-bottom: 1px solid var(--fx-border);
+    gap: 3px; height: var(--fx-compact-header); padding: 0 8px; background: var(--fx-paper); border-bottom: 1px solid var(--fx-border);
   }
-  .fx-desktop .fx-brand-row { padding-block: 10px; padding-inline-start: calc(84px + ${NAV_PADDING}px); }
+  &.fx-desktop .fx-brand-row { padding-inline-start: calc(84px + ${NAV_PADDING}px); }
   .fx-nav-brand { font-size: 15px; }
   .fx-theme-picker { width: 34px; height: 34px; margin: 0 0 0 auto; }
   .fx-nav-list {
-    grid-area: 3 / 1; justify-content: safe center;
+    grid-area: 3 / 1; justify-content: safe center; min-height: var(--fx-compact-footer);
     padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
     border: 0; border-top: 1px solid var(--fx-border);
     background: var(--fx-paper); color: var(--fx-label);
@@ -1065,19 +1086,84 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
     background: var(--fx-paper); padding: 12px 8px 0; box-shadow: 4px 0 18px var(--fx-shadow);
   }
 }
+/* Share the shell's first row without reparenting the editable title or sidebar. */
+.fx-shell:has(.fx-editor-actions) {
+  --fx-compact-header: 0px;
+}
+.fx-shell.fx-compact:has(.fx-editor-actions) {
+  --fx-compact-header: 52px;
+  --brand-inset: 10px;
+  grid-template: var(--fx-compact-header) minmax(0, 1fr) auto / auto auto minmax(0, 1fr) auto auto auto;
+  &.fx-desktop { --fx-compact-header: 55px; --brand-inset: 92px; }
+  .fx-brand-row { display: contents; }
+  .fx-brand-row > * { grid-row: 1; align-self: center; z-index: 31; }
+  .fx-nav-brand { grid-column: 1; margin-left: var(--brand-inset); }
+  .fx-nav-toggle { grid-column: 2; width: 34px; margin-left: 3px; }
+  .fx-theme-picker { grid-column: 4; }
+  .fx-open-settings { grid-column: 5; margin-right: 6px; }
+  .fx-desktop-actions { grid-column: 6; padding-right: 6px; }
+  .fx-shell-main, .fx-editor {
+    display: grid; grid-area: 1 / 1 / 3 / -1; grid-template: subgrid / subgrid;
+  }
+  .fx-editor { container: normal; position: relative; background: var(--fx-panel); }
+  .fx-editor-actions {
+    grid-area: 1 / 3; container: editor / inline-size; position: static; height: auto; min-width: 0;
+    padding: 0 6px 0 10px; gap: 4px; border: 0;
+  }
+  .fx-editor-actions [data-run-slot] { top: var(--fx-compact-header); }
+  .fx-main { grid-area: 2 / 1 / 3 / -1; border-top: 1px solid var(--fx-border); }
+  .fx-page-sidebar, .fx-nav-list, .fx-nav-scrim { grid-column: 1 / -1; }
+  &.fx-desktop:has(.fx-desktop-actions > :not([hidden])) .fx-nav-brand { display: none; }
+  &.fx-desktop:has(.fx-desktop-actions > :not([hidden])) .fx-nav-toggle { margin-left: var(--brand-inset); }
+  @media (max-width: 500px) {
+    .fx-nav-brand { display: none; }
+    .fx-nav-toggle { margin-left: var(--brand-inset); }
+    .fx-editor-actions { grid-column: 3 / -1; }
+    .fx-nav-list { grid-column: 1 / 4; }
+    .fx-theme-picker, .fx-open-settings, .fx-desktop-actions { grid-row: 3; }
+    .fx-brand-row::after {
+      content: ''; grid-area: 3 / 4 / 4 / -1; background: var(--fx-paper); border-top: 1px solid var(--fx-border);
+    }
+  }
+}
 @media (max-width: 850px) {
   .fx-history-topbar { height: auto; flex-basis: auto; flex-wrap: wrap; padding-block: 8px; }
   .fx-history-title, .fx-history-topbar .fx-top-divider, .fx-history-topbar .fx-top-spacer { display: none; }
-  .fx-editor-actions .fx-top-actions { flex-wrap: wrap; justify-content: flex-end; }
-  .fx-editor-actions { height: auto; flex-basis: auto; flex-wrap: wrap; padding-block: 8px; gap: 4px; }
-  .fx-editor-actions .fx-workflow-title { max-width: 100%; }
 }
-@media (max-width: 700px) {
-  .fx-top-actions .fx-interrupted { width: 72px; font-size: 11px; }
-  .fx-top-actions .fx-interrupted svg { display: none; }
-  .fx-editor-actions .fx-btn { padding: 8px; }
+.fx-editor-actions .fx-top-actions { flex: none; }
+.fx-active-run svg, .fx-save-status svg, .fx-btn[data-action="cancel-run"] svg { display: none; }
+@container editor (max-width: 800px) {
+  .fx-editor-actions .fx-top-actions { gap: 4px; }
+  .fx-active-run .fx-btn { width: 34px; height: 34px; justify-content: center; padding: 0; }
+  .fx-active-run .fx-btn svg { display: block; }
+  .fx-active-run .fx-btn span, .fx-conflict-label { display: none; }
+}
+@container editor (max-width: 560px) {
+  .fx-editor-actions .fx-top-actions > .fx-btn {
+    padding: 0; width: 36px; height: 36px; justify-content: center;
+  }
+  .fx-editor-actions .fx-top-actions > .fx-btn span { display: none; }
+  .fx-editor-actions .fx-top-actions > .fx-btn svg { width: 18px; height: 18px; }
+  .fx-editor-actions .fx-interrupted { width: 72px; font-size: 11px; }
+  .fx-editor-actions .fx-interrupted svg { display: none; }
+}
+@container editor (max-width: 420px) {
   .fx-editor-actions .fx-top-actions { gap: 2px; }
-  .fx-editor-actions .fx-btn svg { display: none; }
+  .fx-save-status > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .fx-save-status > svg { display: block; margin-inline: 5px; }
+  .fx-save-status .fx-btn { padding: 7px; }
+  .fx-save-status .fx-btn span { display: none; }
+  .fx-save-status .fx-btn svg { display: block; }
+  .fx-editor-actions:has(.fx-active-run button) .fx-workflow-title svg { display: none; }
+}
+@container editor (max-width: 310px) {
+  .fx-editor-actions .fx-interrupted { width: auto; padding-inline: 4px; }
+  .fx-editor-actions .fx-interrupted svg { display: block; }
+  .fx-editor-actions .fx-interrupted span span,
+  .fx-top-actions:has(.fx-active-run button) .fx-interrupted > span { display: none; }
+  .fx-workflow-title { padding-right: 1px; }
+  .fx-top-actions:has(.fx-active-run button) > .fx-btn, .fx-active-run .fx-btn { width: 30px; height: 32px; }
+  .fx-save-status > svg { margin-inline: 2px; }
 }
 `
 
@@ -1224,10 +1310,18 @@ function installNavResizer(nav, compact, ctx, save) {
   let drag
   const maxWidth = () => Math.max(MIN_NAV_WIDTH, Math.floor(window.innerWidth / 2))
   const width = () => Math.min(preferredWidth, maxWidth())
+  let renderedWidth, renderedMax
   function render() {
-    nav.style.setProperty('--fx-nav-width', width() + 'px')
-    handle.setAttribute('aria-valuemax', maxWidth())
-    handle.setAttribute('aria-valuenow', width())
+    const limit = maxWidth()
+    const current = Math.min(preferredWidth, limit)
+    if (renderedMax !== limit) {
+      renderedMax = limit
+      handle.setAttribute('aria-valuemax', limit)
+    }
+    if (renderedWidth === current) return
+    renderedWidth = current
+    nav.style.setProperty('--fx-nav-width', current + 'px')
+    handle.setAttribute('aria-valuenow', current)
   }
   function resize(value) {
     preferredWidth = Math.max(MIN_NAV_WIDTH, Math.min(value, maxWidth()))
@@ -1264,12 +1358,19 @@ function installNavResizer(nav, compact, ctx, save) {
     event.preventDefault()
   }
   render()
-  window.addEventListener('resize', render)
-  compact?.addEventListener('change', stopDrag)
+  function onResize() {
+    if (!compact?.matches) render()
+  }
+  function onBreakpoint() {
+    stopDrag()
+    onResize()
+  }
+  window.addEventListener('resize', onResize)
+  compact?.addEventListener('change', onBreakpoint)
   return () => {
     stopDrag()
-    window.removeEventListener('resize', render)
-    compact?.removeEventListener('change', stopDrag)
+    window.removeEventListener('resize', onResize)
+    compact?.removeEventListener('change', onBreakpoint)
   }
 }
 
@@ -1315,6 +1416,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     root.replaceChildren()
     const shell = el('div', 'fx-shell')
+    const disposeTitleScroll = installTitleScroll(shell)
     const nav = el('div', 'fx-shell-nav')
     const brand = el('div', 'fx-brand-row')
     function save(key, value) {
@@ -1371,6 +1473,7 @@ export function apply(ctx) {
     shell.append(nav, main)
     root.appendChild(shell)
     const compact = window.matchMedia?.('(max-width: 760px)')
+    const isCompact = () => shell.classList.contains('fx-compact')
     let sidebar, hidePreview
     function keepPreview() {
       clearTimeout(hidePreview)
@@ -1384,7 +1487,7 @@ export function apply(ctx) {
     }
     const closeSidebar = () => setSidebar('closed')
     function previewSidebar(event) {
-      if (!compact?.matches || event.pointerType !== 'mouse' || event.buttons ||
+      if (!isCompact() || event.pointerType !== 'mouse' || event.buttons ||
           nav.dataset.sidebar === 'open' || !sidebar?.hasChildNodes()) return
       setSidebar('preview')
     }
@@ -1400,10 +1503,10 @@ export function apply(ctx) {
     })
     shell.onpointerleave = leavePreview
     toggle.onclick = () => {
-      if (!compact?.matches || !sidebar?.hasChildNodes()) return
+      if (!isCompact() || !sidebar?.hasChildNodes()) return
       if (nav.dataset.sidebar === 'open') return closeSidebar()
       setSidebar('open')
-      sidebar.querySelector('button:not(:disabled),input')?.focus()
+      sidebar.querySelector('button:not(:disabled),input')?.focus({ preventScroll: true })
     }
     scrim.onclick = closeSidebar
     function dismissSidebar(event) {
@@ -1412,16 +1515,16 @@ export function apply(ctx) {
       event.stopPropagation()
       const restoreFocus = nav.dataset.sidebar === 'open' || sidebar?.contains(document.activeElement)
       closeSidebar()
-      if (restoreFocus) toggle.focus()
+      if (restoreFocus) toggle.focus({ preventScroll: true })
     }
     document.addEventListener('keydown', dismissSidebar)
     const disposeResizer = installNavResizer(nav, compact, ctx, save)
     const desktopActions = desktop ? el('div', 'fx-desktop-actions') : null
     if (desktopActions) ctx.slots.define('desktop-actions')
-    const layoutNav = () => {
+    const disposeLayout = installNavLayout(shell, nav, main, compact, narrow => {
       cancelTabDrag()
       closeSidebar()
-      if (compact?.matches) {
+      if (narrow) {
         brand.insertBefore(toggle, theme.button)
         brand.append(settings)
         if (desktopActions) brand.append(desktopActions)
@@ -1430,9 +1533,7 @@ export function apply(ctx) {
         scrim.before(navList, toggle, settings)
         if (desktopActions) settings.before(desktopActions)
       }
-    }
-    layoutNav()
-    compact?.addEventListener('change', layoutNav)
+    })
 
     ctx.slots.define('main')
     ctx.slots.define('plugins')
@@ -1745,7 +1846,8 @@ export function apply(ctx) {
       disposeResizer()
       clearTimeout(hidePreview)
       document.removeEventListener('keydown', dismissSidebar)
-      compact?.removeEventListener('change', layoutNav)
+      disposeTitleScroll()
+      disposeLayout()
       off()
       root.replaceChildren()
     }

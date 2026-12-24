@@ -5,7 +5,7 @@ import { showPendingReminders } from './reminders.js'
 import { renderWorkflowTree, updateWorkflowStatuses } from '../views/workflow-tree.js'
 import { closeHistory, openHistory } from './history.js'
 import { refreshRuns, trackManualRun } from './runs.js'
-import { renderTriggerSwitch, updateRunControls } from '../views/topbar.js'
+import { updateRunControls } from '../views/topbar.js'
 import { nodeDisplayTitle, triggerMetaFor, uniqueNodeId } from '../model/graph.js'
 import { defaultConfigFromSchema } from '../model/values.js'
 import { applyWorkflow, isPendingEnable, viewWorkflow } from '../model/workflow.js'
@@ -133,8 +133,8 @@ export async function selectWorkflow(app, id) {
   await refreshRuns(app, { silent: true })
 }
 
-export function toggleTriggers(app) {
-  const workflow = app.state.workflow
+export function toggleTriggers(app, id) {
+  const workflow = app.state.workflows.find(item => item.id === id)
   if (workflow) return saveTriggerSwitch(app, workflow, !workflow.triggersEnabled)
 }
 
@@ -147,10 +147,9 @@ async function saveTriggerSwitch(app, workflow, enabled) {
   const { state } = app
   if (state.busy) return
   const changing = workflow.triggersEnabled !== enabled
-  const toggle = workflow === state.workflow && app.rootEl.querySelector('[data-action="toggle-triggers"]')
-  if (changing && toggle) toggle.disabled = true
   workflow.savingTriggers = true
   state.busy = 'triggers'
+  updateWorkflowStatuses(app)
   try {
     await apiRequest(`/workflows/${encodeURIComponent(workflow.id)}/triggers`, {
       method: 'PUT', headers: { 'If-Match': `"${workflow.revision}"` },
@@ -167,9 +166,6 @@ async function saveTriggerSwitch(app, workflow, enabled) {
     state.busy = null
     workflow.savingTriggers = false
     updateWorkflowStatuses(app)
-    if (changing && workflow === state.workflow) {
-      app.rootEl?.querySelector('[data-action="toggle-triggers"]')?.replaceWith(renderTriggerSwitch(state))
-    }
   }
 }
 

@@ -53,6 +53,9 @@ export class NodesRegistry implements NodesService {
     if (typeof definition.execute !== 'function') {
       throw new TypeError(`node "${definition.name}" needs an execute function`)
     }
+    if (['trigger.', 'trigger.manual', 'trigger.schedule', 'trigger.workflow'].includes(definition.name)) {
+      throw new TypeError('reserved trigger type: ' + definition.name)
+    }
     for (const hook of ['checkConfig', 'unavailable'] as const) {
       if (definition[hook] !== undefined && typeof definition[hook] !== 'function') {
         throw new TypeError(`node "${definition.name}" needs a function for ${hook}`)

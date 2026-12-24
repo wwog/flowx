@@ -26,8 +26,8 @@ export function renderCancelRun(run) {
   if (!isLiveRun(run) && run?.status !== 'interrupted') return null
   return h('button', {
     class: 'fx-btn fx-btn-danger fx-btn-sm', 'data-action': 'cancel-run',
-    'data-run-id': run.runId, text: '取消运行',
-  })
+    'data-run-id': run.runId, title: '取消运行', 'aria-label': '取消运行',
+  }, icon('close'), h('span', { text: '取消运行' }))
 }
 
 export function renderRecovery(run) {

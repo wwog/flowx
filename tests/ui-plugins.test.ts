@@ -325,6 +325,134 @@ test('tab drags preview, cancel or save once without switching pages, and sync a
   list.querySelector<HTMLElement>('[data-nav="main"]')!.click()
 })
 
+test('sidebar waits out breakpoint jitter and reverses without replacing the page or animating width', async t => {
+  const start = setupClient(t)
+  const media = Object.assign(new window.EventTarget(), { matches: false })
+  const reduced = { matches: false }
+  Object.assign(window, { matchMedia: (query: string) => query.includes('760px') ? media : reduced })
+  const kernel = await start(['ui-shell'], { navWidth: 340 })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const shell = find('.fx-shell')
+  const main = find('.fx-shell-main')
+  const nav = find('.fx-shell-nav')
+  const list = find('.fx-nav-list')
+  const sidebar = find('.fx-page-sidebar')
+  sidebar.scrollTop = 128
+  const animations: Array<{
+    frames: PropertyIndexedKeyframes, reversed: boolean, cancelled: boolean, onfinish?: () => void
+  }> = []
+  function animate(frames: PropertyIndexedKeyframes) {
+    const animation = {
+      frames, reversed: false, cancelled: false,
+      reverse() { this.reversed = !this.reversed },
+      cancel() { this.cancelled = true },
+    }
+    animations.push(animation)
+    return animation
+  }
+  Object.assign(main, { animate })
+  Object.assign(nav, { animate })
+  function cross(narrow: boolean, elapsed = 125) {
+    media.matches = narrow
+    media.dispatchEvent(new window.Event('change'))
+    t.mock.timers.tick(elapsed)
+  }
+
+  cross(true, 70)
+  cross(false)
+  assert.equal(animations.length, 0)
+  assert.equal(list.parentElement, nav)
+  cross(true)
+  assert.ok(shell.classList.contains('fx-nav-moving'))
+  assert.equal(list.parentElement, nav)
+  assert.deepEqual(Object.keys(animations[0].frames), ['transform'])
+  assert.match(String(animations[0].frames.transform), /340px/)
+  assert.deepEqual(animations[1].frames, { opacity: [1, 0] })
+  cross(false)
+  assert.equal(animations.length, 2)
+  assert.ok(animations.every(a => a.reversed))
+  animations[0].onfinish!()
+  assert.ok(animations.every(a => a.cancelled))
+  assert.equal(list.parentElement, nav)
+  assert.ok(!shell.classList.contains('fx-nav-moving'))
+
+  cross(true)
+  animations[2].onfinish!()
+  assert.equal(list.parentElement, shell)
+  assert.ok(shell.classList.contains('fx-compact'))
+  cross(false)
+  assert.deepEqual(animations[5].frames, { opacity: [0, 1] })
+  animations[4].onfinish!()
+  assert.ok(!shell.classList.contains('fx-compact'))
+  assert.equal(list.parentElement, nav)
+  assert.equal(find('.fx-page-sidebar'), sidebar)
+  assert.equal(sidebar.scrollTop, 128)
+  assert.equal(find('.fx-shell-main'), main)
+
+  reduced.matches = true
+  cross(true, 0)
+  assert.equal(list.parentElement, shell)
+  assert.equal(animations.length, 6)
+  reduced.matches = false
+  cross(false, 50)
+  kernel.disposePlugins()
+  t.mock.timers.tick(300)
+  assert.equal(animations.length, 6)
+})
+
+test('overflowing titles scroll once at a constant speed, reset on exit and stop for editing', async t => {
+  const start = setupClient(t)
+  const reduced = { matches: false }
+  Object.assign(window, { matchMedia: (query: string) => query.includes('reduced-motion') ? reduced : null })
+  await start(['ui-shell'])
+  const area = document.createElement('label')
+  const text = document.createElement('input')
+  text.dataset.scrollTitle = ''
+  let width = 100
+  Object.defineProperties(text, { clientWidth: { value: 100 }, scrollWidth: { get: () => width } })
+  area.append(text)
+  find('.fx-shell-main').append(area)
+  let next: FrameRequestCallback | undefined
+  Object.assign(window, {
+    requestAnimationFrame(fn: FrameRequestCallback) { next = fn; return 1 },
+    cancelAnimationFrame() { next = undefined },
+  })
+  function frame(time: number) {
+    const callback = next!
+    next = undefined
+    callback(time)
+  }
+  const hover = () => text.dispatchEvent(new window.PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+  hover()
+  assert.equal(next, undefined)
+  width = 150
+  hover()
+  frame(0)
+  frame(250)
+  assert.equal(text.scrollLeft, 10)
+  frame(1000)
+  assert.equal(text.scrollLeft, 40)
+  frame(1300)
+  assert.equal(text.scrollLeft, 50)
+  hover()
+  assert.equal(next, undefined, 'holding the pointer over the same label must not replay')
+  text.dispatchEvent(new window.PointerEvent('pointerout', { bubbles: true }))
+  assert.equal(text.scrollLeft, 0)
+  assert.ok(!text.classList.contains('fx-reading-title'))
+  hover()
+  frame(0)
+  frame(500)
+  text.focus()
+  assert.equal(text.scrollLeft, 0)
+  assert.equal(next, undefined)
+  hover()
+  assert.equal(next, undefined)
+  text.blur()
+  reduced.matches = true
+  hover()
+  assert.equal(next, undefined)
+})
+
 test('compact sidebar previews on hover and stays open after a click', async t => {
   const start = setupClient(t)
   const compact = Object.assign(new window.EventTarget(), { matches: true })
