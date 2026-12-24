@@ -1,0 +1,45 @@
+{
+  "id": "commute",
+  "title": "成都通勤早报",
+  "description": "周一至周五早上 8 点查询成都天气，根据降雨概率生成通勤建议。在 Agent 中查看早报。",
+  "graph": {
+    "nodes": [
+      {
+        "id": "morning", "type": "trigger.schedule", "title": "早上八点",
+        "config": { "cron": "0 8 * * 1-5", "timezone": "Asia/Shanghai" },
+        "position": { "x": 50, "y": 115 }
+      },
+      {
+        "id": "manual", "type": "trigger.manual", "title": "现在查",
+        "config": {}, "position": { "x": 50, "y": 415 }
+      },
+      {
+        "id": "weather", "type": "weather.query", "title": "查询成都天气",
+        "config": { "city": "成都" },
+        "position": { "x": 350, "y": 250 }
+      },
+      {
+        "id": "rain", "type": "flow.if", "title": "要带伞吗？",
+        "config": { "left": "{{weather.daily.0.rainChance}}", "operator": "gte", "right": 50 },
+        "position": { "x": 650, "y": 250 }
+      },
+      {
+        "id": "umbrella", "type": "agent.call", "title": "带伞坐地铁",
+        "config": { "mode": "read-only", "text": "根据{{weather.city}}今天的预报 {{weather.daily.0}}，写两句通勤早报。先提醒带伞、建议坐地铁，再根据气温给出穿衣建议。不要编造路况。" },
+        "position": { "x": 980, "y": 100 }
+      },
+      {
+        "id": "bike", "type": "agent.call", "title": "适合骑车吗",
+        "config": { "mode": "read-only", "text": "根据{{weather.city}}目前的天气 {{weather.current}} 和今天的预报 {{weather.daily.0}}，写两句通勤早报。结合气温、风速和降雨概率判断是否适合骑车，再给出穿衣建议。缺少的数据不要猜测。" },
+        "position": { "x": 980, "y": 400 }
+      }
+    ],
+    "edges": [
+      { "id": "start", "from": "morning", "to": "weather" },
+      { "id": "now", "from": "manual", "to": "weather" },
+      { "id": "check", "from": "weather", "to": "rain" },
+      { "id": "wet", "from": "rain", "fromPort": "true", "to": "umbrella" },
+      { "id": "dry", "from": "rain", "fromPort": "false", "to": "bike" }
+    ]
+  }
+}
