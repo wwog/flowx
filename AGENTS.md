@@ -2,7 +2,7 @@
 
 ## 范围
 
-- **Tauri 桌面壳不由本仓库的 agent 实现。** 它由别人负责，这里的 agent 不要写 Tauri 代码，也不要在 README、代码注释或 TODO 里记录它；与 Tauri 有关的分工只在本文件记录。
+
 - 本仓库的目标是把 flowx 框架本身做完整：内核、SDK、runtime、存储、HTTP/API、客户端内核、首方插件、示例和测试。
 - 以 [docs/architecture.md](docs/architecture.md) 为设计依据。第一版坚持单 host 进程 + 单 SQLite 数据目录；不做多副本、消息队列、多租户、沙箱隔离。可视化图形工作流支持分支（`flow.if`）、按次数循环（`flow.loop`）、数组迭代（`flow.foreach`）、合并与回边，但**不支持并行分支/通用 DAG**，也没有任意表达式/IR/通用 JSON DSL（复杂条件用 `bash` 或 TS 脚本）。
 - 内核和基础服务插件**不注册任何节点**；系统节点由 `plugins/flowx-node-*` / `flowx-workflow-call` 独立插件提供并标记 `builtin: true`。发行版不再有示例节点插件，`examples/basic/` 只保留工作流。
