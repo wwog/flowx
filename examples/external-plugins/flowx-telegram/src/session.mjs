@@ -62,39 +62,40 @@ export function connect(ctx, grant, nodes) {
         const item = storage.entries('agent:')[0]
         if (!item) break
         const [id, msg] = item
-        try {
-          check()
-          if (msg.chat === saved.chat && !channel.received(msg.id)) {
-            await channel.receive({
-              id: msg.id, text: msg.text,
-              loadImages: msg.photo ? async turn => {
-                const bytes = await api.download(msg.photo, turn)
-                return ['data:' + imageType(bytes) + ';base64,' + bytes.toString('base64')]
-              } : undefined,
-            })
-          }
-        } catch {
-          if (signal.aborted) break
-          agentError = 'Agent 未能处理消息，请检查 Codex 登录和项目权限。'
+        check()
+        if (msg.chat === saved.chat && !channel.received(msg.id)) {
+          await channel.receive({
+            id: msg.id, text: msg.text,
+            loadImages: msg.photo ? async turn => {
+              const bytes = await api.download(msg.photo, turn)
+              return ['data:' + imageType(bytes) + ';base64,' + bytes.toString('base64')]
+            } : undefined,
+          })
         }
         if (!signal.aborted) storage.delete(id)
+        agentError = ''
       }
+    } catch {
+      // Keep the head of the queue until Agent records its ID. Retry on the
+      // next poll, incoming message or setup, never in a tight loop.
+      if (!signal.aborted) agentError = '私聊消息等待处理，请检查 Codex 和项目权限。'
     } finally {
       processing = false
     }
   }
   function agent(msg) {
-    if (!attached || msg.chatId !== saved.owner || msg.messageType === 'file') return
+    if (!saved.chat || msg.chatId !== saved.owner || msg.messageType === 'file') return
     const id = msg.chatId + ':' + msg.messageId
-    if (attached.received(id)) return
+    if (attached?.received(id) || (!msg.text.trim() && !msg.attachment)) return
     storage.set('agent:' + msg.messageId.padStart(20, '0'), {
-      id, chat: saved.chat, text: msg.text, photo: msg.attachment || null,
+      id, chat: saved.chat, text: msg.text.trim(), photo: msg.attachment || null,
     })
     void drain()
   }
 
   function ensureChat() {
-    if (!saved.owner || attached) return
+    if (!saved.owner) return
+    if (attached) return void drain()
     try {
       if (!saved.chat) {
         const project = ctx.agents?.channelProjects().find(item => item.self)?.id
@@ -166,6 +167,7 @@ export function connect(ctx, grant, nodes) {
     while (!signal.aborted) {
       try {
         check()
+        if (agentError && attached) void drain()
         const cursor = storage.get('offset')
         // Telegram can choose a random ID after a week without new updates.
         const offset = cursor && Date.now() - cursor.time < 6 * 86400000 ? cursor.next : 0

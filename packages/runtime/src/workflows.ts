@@ -169,9 +169,8 @@ export class RuntimeService implements WorkflowsService {
     if (typeof type === 'string' && !['manual', 'schedule', 'workflow'].includes(type) &&
         (this.nodes.entry('trigger.' + type) || definition.triggers.some(t => t.type === type))) {
       const id = trigger && typeof trigger === 'object' && 'triggerId' in trigger ? trigger.triggerId : undefined
-      if (!definition.triggers.some(t => t.type === type && t.id === id) ||
-          !definition.graph.edges.some(edge => edge.from === id)) {
-        throw new FlowxError('INVALID_GRAPH', '自动触发入口已变更或没有连接步骤')
+      if (!definition.triggers.some(t => t.type === type && t.id === id)) {
+        throw new FlowxError('INVALID_GRAPH', '自动触发入口已变更')
       }
       const error = canvasTriggerError(this.nodes, definition)
       if (error) throw error

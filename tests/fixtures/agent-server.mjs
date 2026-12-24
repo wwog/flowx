@@ -161,7 +161,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === 'thread/unsubscribe') {
     assert.ok(loaded.delete(p.threadId))
     released++
-    reply({ status: 'unsubscribed' })
+    reply({ status: option('unsubscribe-failed') ? 'notSubscribed' : 'unsubscribed' })
   }
   if (method === 'thread/inject_items') {
     assert.equal(p.threadId, session.threadId)

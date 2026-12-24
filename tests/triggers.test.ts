@@ -177,16 +177,22 @@ test('canvas plugin triggers publish their schema, validate bindings and obey th
   assert.equal(trigger.plugin, 'fixture-inbox')
   assert.equal(trigger.builtin, false)
   assert.equal(catalog.nodes.some((node: { name: string }) => node.name === trigger.type), false)
-  const save = (folder: string) => url('/api/workflows/inbox/graph', { method: 'PUT', body: {
+  const save = (folder: string, linked = true) => url('/api/workflows/inbox/graph', { method: 'PUT', body: {
     nodes: [{ id: 'mail', type: trigger.type, config: { folder } },
       { id: 'ask', type: 'human.confirm', config: { question: '继续？' } }],
-    edges: [{ id: 'start', from: 'mail', to: 'ask' }],
+    edges: linked ? [{ id: 'start', from: 'mail', to: 'ask' }] : [],
   } })
   const enable = () => url('/api/workflows/inbox/triggers', { method: 'PUT', body: { enabled: true } })
   const invalid = (await (await save('')).json()).workflow
   assert.equal(invalid.triggersEnabled, false)
   assert.equal(invalid.check.issues[0].nodeId, 'mail')
   assert.equal((await enable()).status, 400)
+  const detached = (await (await save('inbox', false)).json()).workflow
+  assert.ok(detached.check.issues.some((issue: { nodeId: string; kind: string }) =>
+    issue.nodeId === 'mail' && issue.kind === 'graph'))
+  assert.equal((await enable()).status, 400)
+  const manual = await ctx.workflows.start('inbox', {}, { trigger: { type: 'manual' } })
+  await ctx.workflows.cancel(manual.runId)
   assert.equal((await save('inbox')).status, 200)
   const start = () => ctx.workflows.start('inbox', {}, { trigger: { type: 'inbox', triggerId: 'mail' } })
   await assert.rejects(start(), /disabled/)

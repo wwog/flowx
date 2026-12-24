@@ -62,9 +62,10 @@ async function select(ctx, live, nodes, msg, date) {
     .sort((a, b) => a.payload.order - b.payload.order)[0]
   if (wait) return { waitId: wait.waitId }
   const starts = []
-  for (const { id, revision } of ctx.definitions.list()) {
+  for (const record of ctx.definitions.list()) {
+    const { id, revision } = record
     if (!ctx.definitions.triggersEnabled(id)) continue
-    const def = ctx.definitions.load(ctx.definitions.get(id))
+    const def = ctx.definitions.load(record)
     for (const trigger of def.triggers) {
       if (trigger.type !== 'telegram' || !def.graph.edges.some(edge => edge.from === trigger.id)) continue
       const config = nodes.trigger.safeParse(trigger.config)
@@ -113,7 +114,11 @@ export async function dispatch(ctx, live, nodes, update) {
     try {
       await ctx.workflows.start(id, input, { runId, trigger: { type: 'telegram', definitionId: id, triggerId } })
     } catch (error) {
-      if (error.code !== 'RUN_ALREADY_EXISTS') issue = '未能启动工作流，请检查画布及自动触发开关。'
+      if (error.code === 'RUN_ALREADY_EXISTS') continue
+      // A rejected canvas cannot consume this event. For a storage failure
+      // keep the cursor and replay the pinned route with the same run IDs.
+      if (!['INVALID_GRAPH', 'NODE_NOT_FOUND', 'SCHEMA_VALIDATION'].includes(error.code)) throw error
+      issue = '未能启动工作流，请检查画布及自动触发开关。'
     }
   }
   return issue

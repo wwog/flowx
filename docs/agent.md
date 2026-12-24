@@ -192,7 +192,7 @@ Agent 只展示当前 Flowx 数据目录中的聊天。普通项目聊天和工�
 
 [适配器](../packages/agent-codex/src/channel.ts) 通过 `project/create`、`project/read` 校验项目归属和根目录。创建线程时传入 `projectId` 和 `ephemeral: false`，新建和续聊都通过 `thread/memoryMode/set` 启用原生记忆。无法启用时停止发送。只查询主机插件已登记的线程。原生线程空闲且最后完成的轮次匹配时使用 `thread/resume`，跳过文本注入。换线程时才恢复同一 Flowx 会话的近期文本。只有收到完成事件后才保存续聊位置。归档前复核项目、目录和空闲状态，再调用 `thread/archive`。
 
-每轮结束时移除监听，调用 [`thread/unsubscribe`](https://developers.openai.com/codex/app-server/) 取消订阅，以便下轮使用新的 MCP 地址和凭据。取消订阅失败会等其他活动线程结束后回收进程，保留已完成的回复。
+每轮结束时移除监听，调用 [`thread/unsubscribe`](https://developers.openai.com/codex/app-server/) 取消订阅，以便下轮使用新的 MCP 地址和凭据。取消订阅失败时，已完成的回复仍会保留。新对话使用新进程，旧进程等待其他活动线程结束后退出，期间可继续处理原有审批。
 
 默认使用工作区写入、按需审批和用户审核，可切换为只读或 Codex 自动审核。页面确认「完全访问」后，适配器使用 `danger-full-access` 与 `never`，并核对返回的权限和审批策略。权限模式、模型和推理强度随消息保存在当前对话中。模型面板按 `model/list` 返回的可用档位解释滑杆位置。连续位置只在拖动时保留，发送给适配器的 `effort` 始终取模型支持的档位。适配器把命令、文件变更、权限请求和提问转换成页面交互，未知反向请求返回不支持。停止操作核对本轮 ID 后发送 `turn/interrupt`。
 

@@ -61,11 +61,12 @@ async function fixture(t: TestContext) {
       : method === 'getFile' ? { file_path: 'photos/1.png' } : { message_id: ++number }
     return Response.json({ ok: true, result })
   })
+  let provider: { dispose(): void }
   async function start(dataDir?: string) {
     const h = await startExampleHost({ dataDir, workflowDir: dir,
       externalPluginDirs: [join(import.meta.dirname, '..')],
       enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-agent', 'flowx-telegram'] })
-    h.host.ctx.plugin({ name: 'test-provider', inject: ['agents'], apply(ctx) {
+    provider = h.host.ctx.plugin({ name: 'test-provider', inject: ['agents'], apply(ctx) {
       ctx.agents.register({ id: 'codex', name: 'test', modes: [{ id: 'read-only', name: '只读' }],
         models: async () => [{ id: 'model', name: 'Test', default: true, efforts: [], images: true }],
         async run(input, sink) {
@@ -112,6 +113,7 @@ async function fixture(t: TestContext) {
     return result
   }
   return { get h() { return h }, calls, prompts, polls, bind, update, run, request, status, settings,
+    disableProvider() { provider.dispose() },
     hook(value: boolean) { blocked = value }, network(value: boolean) { network = value },
     async restart() { await h.host.stop(); h = await start(h.dataDir) } }
 }
@@ -219,6 +221,22 @@ test('exclusive managed waits, attachments, persisted offset and message trigger
   assert.equal((await runs()).length, 1)
 })
 
+test('a failed journal write keeps the cursor and retries the original workflow, not a later wait', async t => {
+  const f = await fixture(t)
+  await f.bind()
+  const { workflows } = f.h.host.ctx
+  const before = f.polls.at(-1).offset
+  t.mock.method(f.h.host.ctx.runStore, 'appendIfSeq', () => { throw new Error('temporary write failure') }, { times: 1 })
+  await f.update(message('/echo ok'), 99)
+  assert.equal(f.polls.at(-1).offset, before)
+  const wait = await f.run('wait', {}, 'waiting')
+  await f.update(message('/echo ok'), 99)
+  assert.equal(f.polls.at(-1).offset, 100)
+  assert.equal((await workflows.list({ definitionId: 'echo' })).length, 1)
+  assert.equal((await workflows.get(wait.runId))?.status, 'waiting')
+  await workflows.cancel(wait.runId)
+})
+
 test('confirmation is bound to the original sender, message, session and managed wait', async t => {
   const f = await fixture(t)
   await f.bind()
@@ -268,6 +286,24 @@ test('Codex channel stays private and persists, waits and triggers take preceden
   await f.request('disconnect')
   assert.ok(f.polls.at(-1).signal.aborted)
   assert.equal(f.prompts.length, 2)
+})
+
+test('unaccepted private messages survive a provider outage and are delivered once in order after restart', async t => {
+  const f = await fixture(t)
+  await f.bind()
+  f.disableProvider()
+  await f.update(message('first'))
+  await f.update(message('second'))
+  assert.ok((await f.status()).warning)
+  assert.equal(f.prompts.length, 0)
+  await f.restart()
+  await f.settings('setup')
+  await until(() => f.calls.at(-1)?.input.text === 'reply second')
+  assert.deepEqual(f.prompts.map(p => p.text), ['first', 'second'])
+  await f.restart()
+  await f.update(message('third'))
+  await until(() => f.prompts.length === 3)
+  assert.equal(f.prompts.at(-1).text, 'third')
 })
 
 test('a group accepts only its owner and an old wait cannot move to a replacement binding', async t => {

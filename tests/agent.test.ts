@@ -393,6 +393,24 @@ test('Codex checks full access on resume and ignores legacy speed settings', asy
   assert.match(failed.turns[0].error, /权限不匹配/)
 })
 
+test('a failed unsubscribe retires the shared server without blocking new turns or cancelling pending approvals', async t => {
+  const config = options()
+  const host = await hostFor(t, config)
+  const project = (await json(host)).projects[0].id
+  const pending = await json(host, '/turns', { ...prompt, project })
+  const path = '/chats/' + pending.chat
+  const [request] = (await until(host, pending.chat, s => s.requests.length)).requests
+  writeFileSync(config.plugins['flowx-agent-codex'].binary + '.unsubscribe-failed', '')
+  for (const text of ['first', 'second']) {
+    const { chat } = await json(host, '/turns', { ...prompt, project, text })
+    const [turn] = (await until(host, chat, s => s.turns[0].status !== 'running')).turns
+    assert.equal(turn.status, 'completed', turn.error)
+  }
+  assert.equal((await json(host, path)).requests[0].id, request.id)
+  await json(host, path + '/interrupt', { turn: pending.turn })
+  await until(host, pending.chat, s => s.turns[0].status === 'interrupted')
+})
+
 test('channels use independent Codex servers and interrupts while project turns share one server', async t => {
   const config = options()
   const host = await hostFor(t, { ...config, workflowDir: makeTempDir(),

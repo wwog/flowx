@@ -188,46 +188,63 @@ interface SharedServer {
   catalog?: Model[]
 }
 
+// A retiring process may still own other threads. Keep it reachable for
+// disconnect, but route new work to a fresh process immediately.
+function serverPool(create: () => SharedServer) {
+  let current: SharedServer | undefined
+  const live = new Set<Connection>()
+  return {
+    get() {
+      if (!current?.rpc.reusable) {
+        current = create()
+        const { rpc } = current
+        live.add(rpc)
+        void rpc.ended.then(() => live.delete(rpc))
+      }
+      return current
+    },
+    close() {
+      for (const rpc of live) rpc.close()
+      current = undefined
+    },
+  }
+}
+
 export function apply(ctx: Context, raw: unknown) {
   const options = raw as ChannelOptions & { binary?: string; dataDir: string }
   const { binary, dataDir } = options
-  let ordinary: SharedServer | undefined
+  const ordinary = serverPool(() => ({ rpc: connect(binary) }))
   // Native memories belong to CODEX_HOME. Only bindings for that home may share a process.
-  const channels = new Map<string, { server: SharedServer; bindings: Map<ChannelBinding, () => void> }>()
-  function projectServer(): SharedServer {
-    if (!ordinary || ordinary.rpc.closed) ordinary = { rpc: connect(binary) }
-    return ordinary
-  }
+  const channels = new Map<string, { pool: ReturnType<typeof serverPool>; bindings: Map<ChannelBinding, () => void> }>()
   function channelServer(binding: ChannelBinding): SharedServer {
     binding.signal.throwIfAborted()
     const home = channelHome(dataDir, binding)
     let entry = channels.get(home)
     if (!entry) {
-      entry = { server: privateServer(binary, home, () => projectServer().rpc), bindings: new Map() }
+      const pool = serverPool(() => privateServer(binary, home, () => ordinary.get().rpc))
+      entry = { pool, bindings: new Map() }
       channels.set(home, entry)
-    } else if (entry.server.rpc.closed) {
-      entry.server = privateServer(binary, home, () => projectServer().rpc)
     }
     if (!entry.bindings.has(binding)) {
       const detach = () => {
         entry.bindings.delete(binding)
         if (!entry.bindings.size) {
           channels.delete(home)
-          entry.server.rpc.close()
+          entry.pool.close()
         }
       }
       entry.bindings.set(binding, detach)
       binding.signal.addEventListener('abort', detach, { once: true })
     }
-    return entry.server
+    return entry.pool.get()
   }
   function reset() {
-    for (const { bindings, server } of channels.values()) {
+    for (const { bindings, pool } of channels.values()) {
       for (const [binding, detach] of bindings) binding.signal.removeEventListener('abort', detach)
-      server.rpc.close()
+      pool.close()
     }
     channels.clear()
-    ordinary?.rpc.close()
+    ordinary.close()
   }
   ctx.effect(() => reset)
   const connector: Connector = {
@@ -236,11 +253,11 @@ export function apply(ctx: Context, raw: unknown) {
     icon: new URL('./icon.png', import.meta.url),
     onReset: reset,
     async local() {
-      await models(projectServer().rpc)
+      await models(ordinary.get().rpc)
     },
     async aiSubscription(signal) {
       signal.throwIfAborted()
-      const rpc = projectServer().rpc
+      const rpc = ordinary.get().rpc
       const account = await checkAccount(rpc)
       signal.throwIfAborted()
       const details = { ...await rpc.ready, ...await subscription(rpc, account) }
@@ -258,7 +275,7 @@ export function apply(ctx: Context, raw: unknown) {
   async function withCodex<T>(action: (rpc: Connection, list: Model[]) => Promise<T>, signal?: AbortSignal, channel?: ChannelBinding) {
     async function verify() {
       signal?.throwIfAborted()
-      const server = channel ? channelServer(channel) : projectServer()
+      const server = channel ? channelServer(channel) : ordinary.get()
       const { rpc } = server
       // A model picker must not switch credentials in the middle of a turn.
       if (channel && !signal && server.catalog) return { rpc, list: server.catalog }

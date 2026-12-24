@@ -1,6 +1,6 @@
 {
   "name": "flowx-telegram",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "在 Apps 绑定 Telegram 机器人，收发私聊和群组消息、触发工作流、按钮确认，连接 Codex 专属会话。安装即用。",
   "hotReload": true,
   "entry": "./index.mjs",

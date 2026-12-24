@@ -100,8 +100,10 @@ export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinitio
   dependencies?: { app: Set<string>; plugin: Set<string> }
 } = {}) {
   const issues: NodeIssue[] = []
+  let connected: Set<string> | undefined
   for (const { id: nodeId, type, title, config = {} } of definition.graph.nodes) {
-    if (stepsOnly && type.startsWith('trigger.')) continue
+    const trigger = type.startsWith('trigger.')
+    if (stepsOnly && trigger) continue
     if (typeof title === 'string' && !title.trim()) {
       issues.push({ nodeId, kind: 'input', field: '$title', message: '请填写「节点标题」' })
     }
@@ -116,9 +118,13 @@ export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinitio
       continue
     }
     const node = entry.definition
+    if (trigger) {
+      connected ??= new Set(definition.graph.edges.map(edge => edge.from))
+      if (!connected.has(nodeId)) issues.push({ nodeId, kind: 'graph', message: '请将自动触发入口连接到首步骤' })
+    }
     dependencies?.plugin.add(entry.plugin)
     try {
-      const dynamic = type.startsWith('trigger.') ? new Set<string>() : dynamicFields(node, config)
+      const dynamic = trigger ? new Set<string>() : dynamicFields(node, config)
       let dependency = entry.unavailable?.message
       if (!dependency && node.requiresApp) {
         const app = requiredApp(node, config, dynamic)

@@ -163,7 +163,7 @@ export function connect(binary?: string, isolated?: PrivateServer) {
   void ready.catch(close)
   return {
     ready, call, close, retire, write, unsupported, ended: ended.promise,
-    get closed() { return !!failure },
+    get reusable() { return !failure && !retiring },
     get busy() { return listeners.size > 0 },
     listen(threadId: string, receive: (event: Event) => void, disconnect: (error: Error) => void) {
       if (failure || retiring) throw failure ?? retiring
