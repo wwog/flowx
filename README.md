@@ -19,15 +19,11 @@
 </p>
 
 <p align="center">
-  <a href="docs/media/flowx.mp4">
-    <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/flowx-cover.jpg">
-      <img src="docs/media/flowx.webp" width="672" alt="Flowx 短片预览。从一句需求到自动查天气、生成穿衣建议并发送到微信。">
-    </picture>
-  </a>
-  <br>
-  <strong>18 秒看懂 Flowx</strong> · <a href="docs/media/flowx.mp4">横屏有声版</a> · <a href="docs/media/flowx-vertical.mp4">竖屏有声版</a>
+  <strong>18 秒看懂 Flowx</strong> ·
+  <a href="https://github.com/wwog/flowx/raw/refs/heads/main/docs/media/flowx-vertical.mp4">下载竖屏版 ↓</a>
 </p>
+
+https://github.com/user-attachments/assets/306b35a4-29be-4dad-8013-2afedd9cdd4a
 
 ## SuperAgent · 说出需求，给自己加个功能
 
