@@ -1,5 +1,5 @@
 import { h } from '@flowx/client-modules/ui'
-import { hasAutomaticTrigger } from '../model/workflow.js'
+import { hasAutomaticTrigger, isPendingEnable } from '../model/workflow.js'
 import { icon } from '../ui/icons.js'
 
 function nextRunText(iso) {
@@ -15,14 +15,17 @@ function updateStatus(row, item, info) {
   const issue = item.check?.issues?.[0]
   const warning = issue ? `「${issue.nodeId}」${issue.message}` : item.check?.incompleteReason ? '请添加执行步骤' : ''
   const paused = warning && item.triggers?.some(trigger => trigger.type === 'schedule')
-  const mode = !automatic ? '手动' : !enabled ? '已停用' : paused ? '已暂停' : '已启用'
+  const pending = isPendingEnable(item)
+  const mode = !automatic ? '手动' : pending ? '待手动开启' : !enabled ? '已停用' : paused ? '已暂停' : '已启用'
   const active = { running: '运行中', waiting: '等待中', retry_wait: '等待重试' }[info?.status] || ''
   const next = automatic && enabled && !warning && info?.nextRunAt ? nextRunText(info.nextRunAt) : ''
   const signature = [mode, active, next, warning].join('|')
   if (row.dataset.status === signature) return
   row.dataset.status = signature
   row.querySelector('.fx-workflow-status').replaceChildren(
-    h('span', { class: automatic && enabled && !paused ? 'is-enabled' : '', text: mode }),
+    pending
+      ? h('span', { class: 'is-pending-enable', title: '依赖已恢复，右键选择「开启」或「保持停用」' }, icon('pause', 13), mode)
+      : h('span', { class: automatic && enabled && !paused ? 'is-enabled' : '', text: mode }),
     ...(warning ? [h('span', { class: 'fx-workflow-warning', title: warning, 'aria-label': `编译错误，${warning}` },
       icon('warning', 14), '编译错误')] : []),
     ...(active ? [h('span', { class: `is-${info.status}`, text: active })] : []),
@@ -56,10 +59,15 @@ export function openWorkflowMenu(app, event) {
   if (!row || row.disabled || app.state.busy) return
   event.preventDefault()
   closeWorkflowMenu(app)
+  const workflow = app.state.workflows.find(item => item.id === row.dataset.workflowId)
   const action = (name, glyph, label) => h('button', {
     role: 'menuitem', tabindex: -1, 'data-action': name, 'data-id': row.dataset.workflowId,
   }, icon(glyph), label)
   const menu = h('div', { class: 'fx-workflow-menu', role: 'menu', 'aria-label': '工作流操作' },
+    ...(isPendingEnable(workflow) ? [
+      action('enable-workflow', 'play', '开启'),
+      action('keep-disabled', 'pause', '保持停用'),
+    ] : []),
     action('copy-workflow-id', 'copy', '复制工作流 ID'),
     action('clone-workflow', 'clone', '克隆工作流'),
     action('export-workflow', 'download', '导出工作流'),

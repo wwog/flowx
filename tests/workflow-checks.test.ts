@@ -130,12 +130,19 @@ test('unbinding a project app disables only its schedules, including shared cata
   const status = () => ['jira', 'tapd', 'both', 'manual'].map(id => host.host.ctx.definitions.triggersEnabled(id))
   assert.deepEqual(status(), [false, false, false, true])
   const bind = async (id: string) => (await (await app(id, 'bind')).json()).workflowsToEnable
+  const pending = async () => {
+    const { workflows } = await (await host.url('/api/workflows?checks=1')).json()
+    return workflows.flatMap((w: { id: string; needsManualEnable: boolean }) => w.needsManualEnable ? [w.id] : [])
+  }
   assert.deepEqual(await bind('jira'), [{ id: 'jira', title: 'jira' }])
+  assert.deepEqual(await pending(), ['jira'])
   assert.deepEqual(await bind('tapd'), [{ id: 'both', title: 'both' }, { id: 'tapd', title: 'tapd' }])
+  assert.deepEqual(await pending(), ['both', 'jira', 'tapd'])
   const empty = await preview('jira')
   assert.deepEqual(empty.workflows, [])
   host.host.ctx.definitions.setDisplayTitle('jira', '事项日报')
   for (const id of ['jira', 'tapd', 'both']) assert.ok((await enable(id)).ok)
+  assert.deepEqual(await pending(), [])
   for (const id of ['tapd', 'jira']) assert.ok((await app(id, 'disconnect')).ok)
   assert.deepEqual(await bind('tapd'), [{ id: 'tapd', title: 'tapd' }])
   assert.deepEqual(await bind('jira'), [{ id: 'both', title: 'both' }, { id: 'jira', title: '事项日报' }])
@@ -174,8 +181,9 @@ test('unbinding a project app disables only its schedules, including shared cata
   assert.ok((await app('tapd', 'disconnect')).ok)
   assert.equal((await (await app('tapd', 'bind')).json()).workflowsToEnable, undefined,
     'manual off and workflows that no longer use the app do not appear')
+  assert.deepEqual(await pending(), ['jira'])
   definitions.deleteGraph('jira')
-  assert.equal(definitions.pendingTriggerPauses().some(item => item.id === 'jira'), false)
+  assert.equal(definitions.triggerPauses().has('jira'), false)
   assert.equal((await (await app('jira', 'bind')).json()).workflowsToEnable, undefined)
   assert.deepEqual(await host.host.ctx.workflows.list(), [])
 })

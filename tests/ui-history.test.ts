@@ -146,7 +146,7 @@ test('returning to the workflow tab picks up Agent creations without replacing t
   assert.ok(find('[data-workflow-id="daily-weather"][aria-current]'))
 })
 
-test('reconnecting an app opens the selected paused canvas from the reminder without turning it on', async t => {
+test('reconnecting an app keeps every recovered workflow marked until individually enabled', async t => {
   const workflowDir = makeTempDir('reconnect-editor-')
   writeSteps(workflowDir, 'first', ['delay', { durationMs: 1 }])
   for (const id of ['daily', 'weekly']) {
@@ -177,6 +177,9 @@ test('reconnecting an app opens the selected paused canvas from the reminder wit
   t.after(() => { kernel.disposePlugins(); restore() })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   await waitFor(() => find('[data-workflow-id="daily"][aria-current]'), 'another canvas selected')
+  const status = (id: string) => find(`.fx-workflow-tree [data-workflow-id="${id}"] .fx-workflow-status`)?.textContent
+  assert.match(status('daily')!, /编译错误/)
+  assert.doesNotMatch(status('daily')!, /待手动开启/)
   find('[data-nav=apps]').click()
   const connect = await waitFor(() => find('[aria-label="＋ 连接 Jira"]'), 'Jira connect')
   connect.click()
@@ -192,9 +195,75 @@ test('reconnecting an app opens the selected paused canvas from the reminder wit
   await waitFor(() => find('[data-action=toggle-triggers][aria-checked=false]:enabled'), 'manual switch ready')
   assert.equal(find('dialog.fx-modal'), null)
   assert.equal(definitions.triggersEnabled('weekly'), false)
+  await waitFor(() => status('daily') === '待手动开启' && status('weekly') === '待手动开启', 'both sidebar reminders')
   find('[data-action=toggle-triggers]').click()
-  await waitFor(() => definitions.triggersEnabled('weekly'), 'user enabled one workflow')
+  await waitFor(() => status('weekly')?.startsWith('已启用'), 'user enabled one workflow')
+  assert.equal(definitions.triggersEnabled('weekly'), true)
+  assert.equal(status('daily'), '待手动开启')
+  find('[data-action=toggle-triggers]').click()
+  await waitFor(() => status('weekly') === '已停用', 'manually disabled workflow has a normal status')
+  find('[data-nav=apps]').click()
+  find('[data-nav=main]').click()
+  find('.fx-workflow-tree [data-workflow-id=daily]').click()
+  await waitFor(() => find('[data-workflow-id=daily][aria-current]'), 'open remaining workflow from the sidebar')
+  assert.equal(status('daily'), '待手动开启')
+  assert.equal(status('weekly'), '已停用')
   assert.equal(definitions.triggersEnabled('daily'), false)
+  find('[data-action=toggle-triggers]').click()
+  await waitFor(() => status('daily')?.startsWith('已启用'), 'last reminder cleared')
+  assert.equal(find('.fx-workflow-tree .is-pending-enable'), null)
+  assert.equal(find('dialog.fx-modal'), null)
+})
+
+test('keeping a recovered workflow disabled only clears the chosen reminder and never enables it', async t => {
+  const workflowDir = makeTempDir('ui-keep-disabled-')
+  for (const id of ['alpha', 'beta', 'invalid', 'off', 'on', 'remote', 'stale']) {
+    writeSteps(workflowDir, id, ['trigger.schedule', { cron: '0 9 * * *' }], ['delay', { durationMs: id === 'invalid' ? -1 : 1 }])
+  }
+  const host = await hostFor(t, { workflowDir })
+  const { ctx } = host.host
+  const { definitions } = ctx
+  const plugin = { kind: 'plugin', name: 'flowx-node-delay' } as const
+  for (const id of ['alpha', 'beta', 'invalid', 'remote', 'stale']) definitions.pauseTriggers(id, plugin)
+  definitions.setTriggersEnabled('off', false)
+  ctx.workflows.takeReadyWorkflows(plugin)
+  const enabled: string[] = []
+  ctx.on('flowx/triggers-enabled', (id: string) => enabled.push(id))
+  const { root, row, rightClick, workbench } = mountWorkbench(t, host)
+  const action = () => workbench.navigation.querySelector<HTMLButtonElement>('[data-action=keep-disabled]')
+  const marked = (id: string) => row(id)?.querySelector('.is-pending-enable')
+  await waitFor(() => marked('alpha') && marked('beta'), 'recovered workflows')
+  const title = root.querySelector('[data-workflow-title]')
+  for (const id of ['on', 'off', 'invalid']) {
+    rightClick(id)
+    assert.equal(action(), null)
+  }
+  for (const id of ['beta', 'alpha']) {
+    rightClick(id)
+    assert.equal(action()!.textContent, '保持停用')
+    action()!.click()
+    await waitFor(() => row(id).textContent.includes('已停用'), 'kept off')
+    assert.equal(marked(id), null)
+    assert.equal(definitions.triggersEnabled(id), false)
+    assert.equal(definitions.triggerPauses().has(id), false)
+    assert.ok(row('alpha').hasAttribute('aria-current'))
+    assert.equal(root.querySelector('[data-workflow-title]'), title)
+    assert.equal(root.querySelector('[data-action=toggle-triggers]')!.getAttribute('aria-checked'), 'false')
+    if (id === 'beta') assert.ok(marked('alpha'))
+    rightClick(id)
+    assert.equal(action(), null)
+  }
+  assert.deepEqual(enabled, [])
+  assert.deepEqual(ctx.workflows.takeReadyWorkflows(plugin), [])
+  rightClick('stale')
+  definitions.setTriggersEnabled('stale', true)
+  action()!.click()
+  await waitFor(() => root.querySelector('.fx-toast.error')?.textContent.includes('自动触发状态已变化'), 'stale menu rejected')
+  assert.equal(definitions.triggersEnabled('stale'), true)
+  await waitFor(() => row('stale').textContent.includes('已启用'), 'latest switch state')
+  assert.ok(marked('remote'))
+  definitions.setTriggersEnabled('remote', false)
+  await waitFor(() => row('remote').textContent.includes('已停用'), 'another window kept a workflow disabled')
 })
 
 test('the workbench shows deferred reminders on startup and after the final error is saved', async t => {
@@ -216,9 +285,12 @@ test('the workbench shows deferred reminders on startup and after the final erro
   const kernel = await boot({ plugins })
   t.after(() => { kernel.disposePlugins(); restore() })
   const listed = () => [...document.querySelectorAll<HTMLElement>('.fx-workflow-recovery button')].map(b => b.dataset.workflowId)
+  const marked = () => [...document.querySelectorAll<HTMLElement>('.fx-workflow-row')]
+    .filter(row => row.querySelector('.is-pending-enable')).map(row => row.dataset.workflowId)
   await waitFor(() => listed().length, 'ready workflow after restart')
   assert.deepEqual(listed(), ['ready'])
   answerModal('关闭')
+  assert.deepEqual(marked(), ['ready'])
   const card = document.querySelector('.fx-node.invalid[data-node-id=step2]')!
   for (const type of ['pointerdown', 'pointerup']) card.dispatchEvent(new window.MouseEvent(type, { bubbles: true }))
   const input = document.querySelector<HTMLInputElement>('[data-config-key=durationMs]')!
@@ -227,6 +299,7 @@ test('the workbench shows deferred reminders on startup and after the final erro
   await waitFor(() => listed().length, 'fixed workflow after autosave')
   assert.deepEqual(listed(), ['invalid'])
   answerModal('关闭')
+  assert.deepEqual(marked(), ['invalid', 'ready'])
   for (const id of ['invalid', 'ready', 'manualOff']) assert.equal(definitions.triggersEnabled(id), false)
 })
 
@@ -2169,7 +2242,7 @@ test('unavailable Weixin keeps its schema and refreshes both warnings and the sc
   await waitFor(() => !toggle().disabled && !warning('receive'), 'cleared on rebind')
   assert.equal(warning('notify'), null)
   assert.equal(toggle().getAttribute('aria-checked'), 'false')
-  assert.match(row('receive').textContent, /已停用/)
+  for (const id of ['notify', 'receive']) assert.match(row(id).textContent, /待手动开启/)
   assert.ok(input.isConnected)
   assert.equal(input.value, '日报')
 })
@@ -2201,6 +2274,7 @@ test('an Apps disconnect refreshes existing project cards and the sidebar withou
   await waitFor(() => !card.classList.contains('invalid') && !toggle().disabled, 'project connection restored')
   assert.equal(toggle().getAttribute('aria-checked'), 'false')
   assert.doesNotMatch(row('projects').textContent, /编译错误/)
+  assert.match(row('projects').textContent, /待手动开启/)
 })
 
 test('a runtime failure explains the failed step in the toast and history without creating an editor warning', async t => {
@@ -2258,7 +2332,7 @@ test('disabled, restored and removed nodes update existing cards, automatic trig
   const host = await hostFor(t, options)
   const sources = mockEventSource(t)
   host.host.ctx.on('flowx/nodes-changed', () => sources[0].emit('nodes-changed', {}))
-  const { root, workbench } = mountWorkbench(t, host)
+  const { root, workbench, row } = mountWorkbench(t, host)
   const card = await waitFor(() => root.querySelector<HTMLElement>('.fx-node[data-node-id="query"]'), 'query card')
   const warning = () => card.querySelector('.fx-missing-plugin')?.textContent
   const change = async (enabled?: boolean) => {
@@ -2267,8 +2341,11 @@ test('disabled, restored and removed nodes update existing cards, automatic trig
     assert.equal(response.status, 200)
   }
   assert.equal(warning(), undefined)
+  assert.match(row('daily').textContent, /待手动开启/)
   await change(false)
   await waitFor(() => warning() === '缺少运行插件，请启用', 'disabled in current canvas')
+  await waitFor(() => row('daily').textContent.includes('编译错误'), 'sidebar shows unavailable dependency')
+  assert.doesNotMatch(row('daily').textContent, /待手动开启/)
   assert.ok(card.classList.contains('invalid'))
   assert.match(card.textContent, /sample-provider/)
   assert.equal(root.querySelector('.trigger-node.invalid'), null)
@@ -2277,6 +2354,7 @@ test('disabled, restored and removed nodes update existing cards, automatic trig
   assert.match(root.querySelector('.fx-toast.error')!.textContent, /运行失败：.*sample.query.*已停用，请启用/)
   await change(true)
   await waitFor(() => !card.classList.contains('invalid'), 'restored plugin clears warning')
+  await waitFor(() => row('daily').textContent.includes('待手动开启'), 'sidebar reminder returns after recovery')
   assert.equal(warning(), undefined)
   await change(false)
   await waitFor(() => warning() === '缺少运行插件，请启用', 'disabled again')

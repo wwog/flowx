@@ -55,7 +55,9 @@ export function apply(ctx: Context) {
   ctx.server.route('GET', '/api/festivals/decoration/:view', ({ params }) => {
     const html = decoration(params.view!)
     return html ? HttpResult.html(html, {
-      headers: { 'content-security-policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'" },
+      headers: {
+        'content-security-policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; connect-src ipc: http://ipc.localhost; frame-ancestors 'none'",
+      },
     }) : HttpResult.text('Unknown decoration', { status: 404 })
   })
   ctx.server.route('GET', '/api/festivals', () => festivalState(new Date()))

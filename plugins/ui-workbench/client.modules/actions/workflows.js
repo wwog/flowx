@@ -5,10 +5,10 @@ import { showPendingReminders } from './reminders.js'
 import { renderWorkflowTree, updateWorkflowStatuses } from '../views/workflow-tree.js'
 import { closeHistory } from './history.js'
 import { refreshRuns, trackManualRun } from './runs.js'
-import { updateRunControls } from '../views/topbar.js'
+import { renderTriggerSwitch, updateRunControls } from '../views/topbar.js'
 import { nodeDisplayTitle, triggerMetaFor, uniqueNodeId } from '../model/graph.js'
 import { defaultConfigFromSchema } from '../model/values.js'
-import { applyWorkflow, viewWorkflow } from '../model/workflow.js'
+import { applyWorkflow, isPendingEnable, viewWorkflow } from '../model/workflow.js'
 import { showToast } from '../ui/toast.js'
 import { renderEditor } from '../views/editor.js'
 import { renderPaletteListOnly } from '../views/palette.js'
@@ -50,8 +50,9 @@ async function refreshCheck(app, selected) {
     const current = state.workflow === item
     const changed = JSON.stringify(item.check) !== JSON.stringify(saved.check)
     item.check = saved.check
-    if (item.triggersEnabled === enabled && !(current && state.busy === 'triggers')) {
+    if (item.triggersEnabled === enabled && !item.savingTriggers) {
       item.triggersEnabled = saved.triggersEnabled
+      item.needsManualEnable = saved.needsManualEnable
     }
     if (current && (changed || enabled !== item.triggersEnabled)) refreshCatalogCards(app, { checksOnly: true })
   }
@@ -110,25 +111,43 @@ export async function selectWorkflow(app, id) {
   await refreshRuns(app, { silent: true })
 }
 
-export async function toggleTriggers(app) {
+export function toggleTriggers(app) {
+  const workflow = app.state.workflow
+  if (workflow) return saveTriggerSwitch(app, workflow, !workflow.triggersEnabled)
+}
+
+export function setPendingTriggers(app, id, enabled) {
+  const workflow = app.state.workflows.find(item => item.id === id)
+  if (isPendingEnable(workflow)) return saveTriggerSwitch(app, workflow, enabled)
+}
+
+async function saveTriggerSwitch(app, workflow, enabled) {
   const { state } = app
-  const workflow = state.workflow
-  if (!workflow || state.busy) return
+  if (state.busy) return
+  const changing = workflow.triggersEnabled !== enabled
+  const toggle = workflow === state.workflow && app.rootEl.querySelector('[data-action="toggle-triggers"]')
+  if (changing && toggle) toggle.disabled = true
+  workflow.savingTriggers = true
   state.busy = 'triggers'
-  const button = app.rootEl.querySelector('[data-action="toggle-triggers"]')
-  button.disabled = true
   try {
-    const { enabled } = await apiRequest(`/workflows/${encodeURIComponent(workflow.id)}/triggers`, {
-      method: 'PUT', headers: { 'If-Match': `"${workflow.revision}"` }, body: { enabled: !workflow.triggersEnabled },
+    await apiRequest(`/workflows/${encodeURIComponent(workflow.id)}/triggers`, {
+      method: 'PUT', headers: { 'If-Match': `"${workflow.revision}"` },
+      body: { enabled, expectedEnabled: workflow.triggersEnabled, ...(workflow.needsManualEnable && { expectedAutoPaused: true }) },
     })
+    workflow.checkRequest = null
     workflow.triggersEnabled = enabled
-    void refreshRuns(app, { silent: true })
+    workflow.needsManualEnable = false
+    if (changing) void refreshRuns(app, { silent: true, preservePanel: false })
   } catch (error) {
-    showToast(app, `切换自动触发失败：${error.message}`, 'error')
+    showToast(app, `${changing ? '切换自动触发' : '保持停用'}失败：${error.message}`, 'error')
     void refreshCheck(app, workflow).catch(() => { app.retryNodes = true })
   } finally {
     state.busy = null
-    renderEditor(app)
+    workflow.savingTriggers = false
+    updateWorkflowStatuses(app)
+    if (changing && workflow === state.workflow) {
+      app.rootEl?.querySelector('[data-action="toggle-triggers"]')?.replaceWith(renderTriggerSwitch(state))
+    }
   }
 }
 

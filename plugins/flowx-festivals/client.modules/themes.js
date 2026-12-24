@@ -97,9 +97,9 @@ ${Object.entries(festivals).map(([id, item]) => variables(id, item)).join('')}
 .fx-fest-pin .fx-fest-dismiss {
   display: grid; place-content: center; position:absolute; inset:0; margin:auto; width:20px; height:20px;
   cursor:pointer; padding:0; border:1px solid #ffffffaa; border-radius:50%; background:#302b2bea;
-  box-shadow:0 1px 4px #0003; opacity:0; color:white; pointer-events:none;
+  box-shadow:0 1px 4px #0003; opacity:0; color:white;
 }
-.fx-fest-pin:hover .fx-fest-dismiss, .fx-fest-dismiss:focus-visible { opacity:1; pointer-events:auto }
+.fx-fest-pin:hover .fx-fest-dismiss, .fx-fest-dismiss:focus-visible { opacity:1 }
 :is(${themed}) .ag-main:has(.ag-empty) .ag-box:has(textarea:placeholder-shown) {
   position:relative; isolation:isolate;
 }

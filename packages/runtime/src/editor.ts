@@ -53,23 +53,31 @@ export function* triggeredWorkflows(ctx: Context, scope: 'schedule' | 'automatic
   }
 }
 
+// The sidebar and the one-time dialog must agree, even after edits or a partial recovery.
+export function checkEditorWorkflow(ctx: Context, definition: WorkflowDefinition, {
+  pause, external, restored,
+}: { pause?: TriggerPause; external: Set<string>; restored?: TriggerPause }) {
+  const dependencies = pause ? { app: new Set<string>(), plugin: new Set<string>() } : undefined
+  const check = checkWorkflow(ctx.nodes, definition, { dependencies })
+  const needsManualEnable = !!pause && !!dependencies && !check.incompleteReason && !check.issues.length &&
+    hasTriggers(definition, pause.kind === 'plugin' ? external : undefined) &&
+    dependencies[pause.kind].has(pause.name) && (!restored || dependencies[restored.kind].has(restored.name))
+  return { check, needsManualEnable }
+}
+
 // The last dependency to recover need not be the one that turned off the switch.
 export function takeReadyWorkflows(ctx: Context, options: { restored?: TriggerPause; ids?: ReadonlySet<string> }) {
   const ready: { id: string; title: string }[] = []
   const { restored, ids } = options
   let external: Set<string> | undefined
-  for (const { id, kind, name } of ctx.definitions.pendingTriggerPauses()) {
-    if (ids && !ids.has(id)) continue
+  for (const [id, pause] of ctx.definitions.triggerPauses()) {
+    if (pause.reminded || (ids && !ids.has(id))) continue
     const record = ctx.definitions.get(id)
     if (!record) continue
     const definition = ctx.definitions.load(record)
-    if (kind === 'plugin') external ??= externalTriggerIds(ctx)
-    if (!hasTriggers(definition, kind === 'plugin' ? external : undefined)) continue
-    const dependencies = { app: new Set<string>(), plugin: new Set<string>() }
-    const check = checkWorkflow(ctx.nodes, definition, { dependencies })
-    if (check.incompleteReason || check.issues.length || !dependencies[kind].has(name)) continue
-    if (restored && !dependencies[restored.kind].has(restored.name)) continue
-    if (ctx.definitions.takeTriggerPause(id)) ready.push({ id, title: record.title || id })
+    external ??= externalTriggerIds(ctx)
+    if (!checkEditorWorkflow(ctx, definition, { pause, external, restored }).needsManualEnable) continue
+    if (ctx.definitions.takeTriggerReminder(id)) ready.push({ id, title: record.title || id })
   }
   return ready
 }

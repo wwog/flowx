@@ -34,8 +34,8 @@ export function decoration(view: string) {
     filter:drop-shadow(0 2px 2px #27160e2e) }
   button { position:absolute; right:2px; top:2px; color:#fff; background:#29262aea; border:1px solid #fff9;
     cursor:pointer; border-radius:50%; width:22px; height:22px; padding:0; box-shadow:0 1px 4px #0003;
-    display:grid; place-items:center; opacity:0; pointer-events:none }
-  body:hover button, button:focus-visible { opacity:1; pointer-events:auto }
+    display:grid; place-items:center; opacity:0 }
+  body:hover button, button:focus-visible { opacity:1 }
   button:hover { background:#18161c }
 </style>
 <body><div class="piece">${art()}</div>

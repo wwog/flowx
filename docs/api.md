@@ -18,7 +18,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/definitions` | 当前定义列表（id、revision、title…） |
-| GET | `/api/workflows` | 画布列表，每项包含 `id/title/description/revision/triggers/triggersEnabled/hasExternalTrigger/graph/check` |
+| GET | `/api/workflows` | 画布列表，每项包含 `id/title/description/revision/triggers/triggersEnabled/needsManualEnable/hasExternalTrigger/graph/check` |
 | GET | `/api/workflows/:id` | 单个 workflow（含 graph/triggers） |
 | GET | `/api/workflows/:id/export` | 下载当前画布 JSON，字段为 `id`、可选的 `title` 和 `description`、`graph: { nodes, edges }` |
 | POST | `/api/workflows/:id/export` | body `{ directory }`，携带 `x-flowx-export: 1` 和当前版本的 `If-Match`，保存到主机目录并返回 `{ path }` |
@@ -26,12 +26,14 @@
 | POST | `/api/workflows/:id/clone` | 无需请求体。克隆当前已保存的工作流，返回 `{ ok, workflow }`，含副本的新 ID |
 | DELETE | `/api/workflows/:id` | 删除画布文件和当前登记，保留版本快照与运行记录，返回 `{ ok: true }`。文件已被外部修改时返回 409 |
 | PUT | `/api/workflows/:id/title` | 用 `{ title: string }` 更新工作流显示名称，返回 `{ ok, title }` |
-| PUT | `/api/workflows/:id/triggers` | 用 `{ enabled: boolean }` 切换当前工作流的自动触发，返回 `{ ok, enabled }` |
+| PUT | `/api/workflows/:id/triggers` | 用 `{ enabled: boolean, expectedEnabled?: boolean }` 设置自动触发。当前开关与 `expectedEnabled` 不一致时返回 409 `TRIGGERS_CHANGED`。对自动停用的工作流写入 `enabled: false` 即保持停用并清除恢复标识。成功返回 `{ ok, enabled }` |
 | PUT | `/api/workflows/:id/graph` | 接收 `{ title?, description?, nodes, edges, confirmStop? }`。需要确认停止时返回 409（`TRIGGERS_ENABLED` 或 `RUN_ACTIVE`），用户同意后带 `confirmStop: true` 重提。校验后写入画布文件并返回 `{ ok, workflow }`。允许连线未完成。重复 ID、无效端口或非法连线返回 400 `INVALID_GRAPH`。保存或删除时发现源文件内容已变更，返回 409 `INVALID_STATE`。画布保存、删除和触发开关可带 `If-Match: "当前 revision"`，版本不匹配返回 412 `REVISION_CHANGED`。`If-Match: *` 仅要求工作流存在。带条件且目标不存在返回 412 `DEFINITION_NOT_FOUND` |
 | GET | `/api/nodes` | 可用节点的 `name/title/description/effect/builtin/plugin/help/inputSchema/outputSchema`、重试配置 `retrySchema` 和两类触发器的配置 schema。另有 `disabledNodes: [{ name, plugin }]` 标识已停用且当前无可用提供者的类型 |
 | GET | `/api/triggers` | 触发器描述列表（没有 triggers 服务时为空数组） |
 
-读取工作流列表（含 `?checks=1`）或保存画布时，响应可带 `pendingEnable` 候选工作流 ID 数组。工作台在打开、刷新或保存后，通过 `POST /api/workflows/enable-reminders` 提交 `{ ids: string[] }`。主机重新检查当前版本，返回 `{ workflowsToEnable: [{ id, title }] }`，只消费实际返回的提醒，保留关闭的自动触发开关。
+列表（含 `?checks=1`）、单个工作流和画布保存响应中的 `needsManualEnable` 表示该工作流因插件或 Apps 自动停用，仍依赖原停用来源，且当前检查通过，可以手动开启。领取提醒后该值仍为 `true`。主动切换开关后该值为 `false`。
+
+读取工作流列表（含 `?checks=1`）或保存画布时，响应可带 `pendingEnable` 数组，仅含尚未领取弹窗提醒的候选工作流 ID。工作台在打开、刷新或保存后，通过 `POST /api/workflows/enable-reminders` 提交 `{ ids: string[] }`。主机重新检查当前版本，返回 `{ workflowsToEnable: [{ id, title }] }`，只消费实际返回的提醒，保留关闭的自动触发开关。
 
 导入、克隆、读取和保存返回的工作流含 `check.issues`。每项包含 `nodeId`、`kind`、`message` 和可选的 `field`。其中 `plugin` 表示插件不可用，`input` 表示固定输入不符合要求，`local` 表示节点的本机检查发现问题。未完成画布另有 `check.incompleteReason`。本机问题不阻止导入和保存，非法连线等结构错误仍返回 400。导出文件和运行快照不包含 `check`。
 
@@ -42,7 +44,7 @@
 | GET | `/api/events` | SSE 流：`hello`、`run-event`、`nodes-changed`。15s 注释心跳 |
 | POST | `/api/runs` | body `{ definitionId, revision?, input?, target? }` → `{ runId }`。手动执行，跳过触发器。指定 revision 时仅允许启动匹配的当前版本，版本已变更或删除返回 412 |
 | GET | `/api/runs/:runId/terminal` | 当前 Bash 调用的 SSE 流。连接时和输出更新时发送 `terminal` 快照，字段为 `runId, callIndex, attempt, chunks`。每个片段含 `stream`（stdout 或 stderr）和 `chunk` 文本。最多保留 64 段、8192 个 UTF-16 码元。调用结束发送 `end` 并关闭，无在途 Bash 调用返回 204 |
-| GET | `/api/runs?status=&definitionId=` | run 快照列表。指定 `definitionId` 且不按状态筛选时，加 `overview=1` 可同时获取所有工作流的启用状态、在途状态和下次定时时间 |
+| GET | `/api/runs?status=&definitionId=` | run 快照列表。指定 `definitionId` 且不按状态筛选时，加 `overview=1` 可同时获取所有工作流的启用状态、在途状态和下次定时时间。因依赖问题自动停用的工作流另带 `autoPaused: true`，是否已可开启以 `needsManualEnable` 为准 |
 | GET | `/api/runs?definitionId=demo&page=1&pageSize=10` | 提供任一分页参数即返回运行摘要和 `total`、`page`、`pageSize`。页码从 1 开始，每页默认 10 条，最多 100 条。可选 `status`、`trigger`（如 `manual`、`schedule`、`workflow`、`webhook`）和 `q`（运行 ID 片段，忽略大小写）。分页时 `overview=1` 还返回当前工作流的在途运行 `activeRuns` |
 | GET | `/api/runs/:runId` | 返回 `{ run, events, workflow }`，其中 `workflow` 包含运行固定版本的 `id/title/description/revision/triggers/graph`，快照缺失时为 `null`。包含 Bash 调用时，`run.terminalPrompts` 按 `callIndex` 提供只读提示符，主机信息不可用时省略 |
 | POST | `/api/runs/:runId/cancel` | body `{ reason? }` |
@@ -77,11 +79,12 @@
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
-| GET | `/api/festivals` | 返回 `{ development, active, refreshAfterMs }`。没有节日时 `active` 为 `null`，否则为 `{ id, date }`，其中 `date` 为节日当天的公历日期 `YYYY-MM-DD`。南北小年共用腊月廿三对应的日期。刷新间隔为距主机下一次本地午夜的毫秒数 |
+| GET | `/api/festivals` | 返回 `{ development, active, refreshAfterMs }`。没有节日时 `active` 为 `null`，否则为 `{ id, date }`，其中 `date` 为节日当天的公历日期 `YYYY-MM-DD`。刷新间隔为距主机下一次本地午夜的毫秒数 |
 | POST | `/api/festivals/intro` | 传入自动日历的 `{ id, date }`。仅匹配当前节日且尚未播放时返回 `{ play: true }` 并记下日期，其余情况返回 `{ play: false }` |
-| GET | `/api/festivals/<file>.webp` | 读取[图集清单](../packages/festivals/src/artwork.ts)中随插件发布的本地插图。包含 3 张云朵图集和 8 张场景图集 |
+| GET | `/api/festivals/<file>.webp` | 读取[图集清单](../packages/festivals/src/artwork.ts)中的两张云朵图集和两张装饰图集 |
+| GET | `/api/festivals/decoration/:view` | 返回透明窗饰的独立 HTML。允许的视图包括 `spring-left`、`spring-right`、`spring-top`、`new-year`、`labour`、`national` 和 `christmas`，其他名称返回 404 |
 
-开关和预览保存在 `flowx-festivals` 的页面分区。日历接口始终返回主机日期对应的节日，独立于预览选择。
+开关、单次关闭状态和预览保存在 `flowx-festivals` 的页面分区。日历接口始终返回主机日期对应的节日，独立于预览选择和关闭状态。
 
 ## 插件管理
 

@@ -245,8 +245,8 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 .fx-workflow-status span { display: inline-flex; align-items: center; gap: 5px; }
 .fx-workflow-status span::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .fx-workflow-status .is-enabled { color: var(--fx-green); }
-.fx-workflow-status .fx-workflow-warning { gap: 3px; color: var(--fx-amber); font-weight: 550; }
-.fx-workflow-status .fx-workflow-warning::before { content: none; }
+.fx-workflow-status :is(.fx-workflow-warning, .is-pending-enable) { gap: 3px; color: var(--fx-amber); font-weight: 550; }
+.fx-workflow-status :is(.fx-workflow-warning, .is-pending-enable)::before { content: none; }
 .fx-workflow-status .is-running { color: var(--fx-blue); }
 .fx-workflow-status .is-waiting { color: var(--fx-amber); }
 .fx-workflow-status time { white-space: nowrap; }

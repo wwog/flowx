@@ -8,6 +8,7 @@ export function viewWorkflow(workflow) {
     check: workflow.check,
     triggers: workflow.triggers || [],
     triggersEnabled: workflow.triggersEnabled !== false,
+    needsManualEnable: workflow.needsManualEnable,
     hasExternalTrigger: workflow.hasExternalTrigger,
     title: workflow.title || workflow.id,
     description: workflow.description || '',
@@ -44,4 +45,9 @@ export function applyWorkflow(state, workflow = null) {
 
 export function hasAutomaticTrigger(workflow) {
   return workflow?.hasExternalTrigger || workflow?.triggers?.some((trigger) => trigger.type !== 'manual')
+}
+
+export function isPendingEnable(workflow) {
+  return workflow?.needsManualEnable && !workflow.triggersEnabled && !workflow.edit &&
+    !workflow.check?.issues?.length && !workflow.check?.incompleteReason && hasAutomaticTrigger(workflow)
 }

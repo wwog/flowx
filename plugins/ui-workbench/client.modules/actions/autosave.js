@@ -137,6 +137,7 @@ async function writeGraph(app, workflow, edit) {
       workflow.triggers = saved.triggers
       workflow.hasExternalTrigger = saved.hasExternalTrigger
       workflow.triggersEnabled = saved.triggersEnabled
+      workflow.needsManualEnable = saved.needsManualEnable
       if (recheck && app.rootEl && app.state.workflow === workflow) refreshCatalogCards(app, { checksOnly: true })
       if (confirmed) {
         // A fast second keystroke must not prompt on the just-stopped runs.

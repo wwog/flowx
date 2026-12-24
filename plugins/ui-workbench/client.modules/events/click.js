@@ -24,6 +24,7 @@ import {
   runWorkflow,
   saveDraftCopy,
   selectWorkflow,
+  setPendingTriggers,
   toggleTriggers,
 } from '../actions/workflows.js'
 import { edgePortAnchor, updateSelectionClasses } from '../canvas/edges.js'
@@ -97,6 +98,8 @@ export async function onClick(app, event) {
     await saveDraftCopy(app)
   } else if (action === 'toggle-triggers') {
     await toggleTriggers(app)
+  } else if (action === 'enable-workflow' || action === 'keep-disabled') {
+    await setPendingTriggers(app, actionEl.dataset.id, action === 'enable-workflow')
   } else if (action === 'select-workflow') {
     await selectWorkflow(app, actionEl.dataset.workflowId)
   } else if (action === 'new-workflow') {

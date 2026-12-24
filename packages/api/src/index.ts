@@ -1,6 +1,6 @@
 import type { Context } from '@flowx/kernel'
 import {
-  checkWorkflow, commitGraphSave, externalTriggerIds, foldRun, nodeCatalog, planGraphSave, setWorkflowTriggers, takeReadyWorkflows, toRunView,
+  checkEditorWorkflow, checkWorkflow, commitGraphSave, externalTriggerIds, foldRun, nodeCatalog, planGraphSave, setWorkflowTriggers, takeReadyWorkflows, toRunView,
   type DefinitionRecord, type DefinitionSummary, type JournalEvent, type RunStatus, type RunSummary,
 } from '@flowx/runtime'
 import { FlowxError, parseWorkflowCanvas, type GraphRunTarget, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
@@ -72,8 +72,10 @@ export function apply(ctx: Context): void {
 
   add('GET', '/api/definitions', () => ({ definitions: definitions.list() }))
 
-  const workflowView = (record: DefinitionSummary | DefinitionRecord, editor = false) => {
-    const definition = definitions.load('artifact' in record ? record : definitions.get(record.id, record.revision)!)
+  const loadWorkflow = (record: DefinitionSummary | DefinitionRecord) =>
+    definitions.load('artifact' in record ? record : definitions.get(record.id, record.revision)!)
+
+  const workflowView = (record: DefinitionSummary | DefinitionRecord, definition = loadWorkflow(record)) => {
     return {
       id: record.id,
       title: record.title ?? definition.title ?? record.id,
@@ -82,35 +84,38 @@ export function apply(ctx: Context): void {
       createdAt: record.createdAt,
       triggers: definition.triggers,
       graph: definition.graph,
-      ...(editor && { check: checkWorkflow(ctx.nodes, definition) }),
     }
   }
 
   // Current trigger settings are independent of the revision pinned to a run.
-  const editorView = (record: DefinitionSummary | DefinitionRecord, external = externalTriggerIds(ctx)) => ({
-    ...workflowView(record, true),
-    hasExternalTrigger: external.has(record.id),
-    triggersEnabled: definitions.triggersEnabled(record.id),
-  })
+  const editorState = () => ({ external: externalTriggerIds(ctx), pauses: definitions.triggerPauses() })
+  const editorView = (record: DefinitionSummary | DefinitionRecord, { external, pauses } = editorState()) => {
+    const definition = loadWorkflow(record)
+    return {
+      ...workflowView(record, definition),
+      ...checkEditorWorkflow(ctx, definition, { external, pause: pauses.get(record.id) }),
+      hasExternalTrigger: external.has(record.id),
+      triggersEnabled: definitions.triggersEnabled(record.id),
+    }
+  }
 
   // Reading the catalog must not claim a reminder on behalf of a hidden editor or API consumer.
-  function pendingReminders(items: { id: string; check?: ReturnType<typeof checkWorkflow> }[]) {
-    const pending = new Set(definitions.pendingTriggerPauses().map(item => item.id))
-    if (!pending.size) return {}
-    const pendingEnable = items.filter(({ id, check }) =>
-      pending.has(id) && check && !check.issues.length && !check.incompleteReason).map(item => item.id)
+  function pendingReminders(items: { id: string; needsManualEnable: boolean }[], { pauses }: ReturnType<typeof editorState>) {
+    const pendingEnable = items.filter(({ id, needsManualEnable }) =>
+      needsManualEnable && !pauses.get(id)?.reminded).map(item => item.id)
     return pendingEnable.length ? { pendingEnable } : {}
   }
 
   add('GET', '/api/workflows', request => {
     const checksOnly = request.query.get('checks') === '1'
-    const external = externalTriggerIds(ctx)
+    const state = editorState()
     const items = definitions.list().map(record => {
-      if (!checksOnly) return editorView(record, external)
-      const { id, revision, check } = workflowView(record, true)
-      return { id, revision, check, triggersEnabled: definitions.triggersEnabled(id) }
+      const workflow = editorView(record, state)
+      if (!checksOnly) return workflow
+      const { id, revision, check, triggersEnabled, needsManualEnable } = workflow
+      return { id, revision, check, triggersEnabled, needsManualEnable }
     })
-    return { workflows: items, ...pendingReminders(items) }
+    return { workflows: items, ...pendingReminders(items, state) }
   })
 
   add('POST', '/api/workflows/enable-reminders', request => {
@@ -195,10 +200,22 @@ export function apply(ctx: Context): void {
   })
 
   add('PUT', '/api/workflows/:id/triggers', (request) => {
-    checkRevision(request.params.id, request.headers['if-match'])
-    const { enabled } = objectBody(request)
+    const id = request.params.id ?? ''
+    checkRevision(id, request.headers['if-match'])
+    const { enabled, expectedEnabled, expectedAutoPaused } = objectBody(request)
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled must be a boolean')
-    setWorkflowTriggers(ctx, request.params.id ?? '', enabled)
+    if (expectedEnabled !== undefined && typeof expectedEnabled !== 'boolean') {
+      throw new HttpError(400, 'BAD_REQUEST', 'expectedEnabled must be a boolean')
+    }
+    if (expectedAutoPaused !== undefined && typeof expectedAutoPaused !== 'boolean') {
+      throw new HttpError(400, 'BAD_REQUEST', 'expectedAutoPaused must be a boolean')
+    }
+    // Another window can keep the workflow disabled without changing the switch or revision.
+    if ((expectedEnabled !== undefined && expectedEnabled !== definitions.triggersEnabled(id)) ||
+        (expectedAutoPaused !== undefined && expectedAutoPaused !== definitions.triggerPauses().has(id))) {
+      throw new HttpError(409, 'TRIGGERS_CHANGED', '自动触发状态已变化，请核对最新状态')
+    }
+    setWorkflowTriggers(ctx, id, enabled)
     return { ok: true, enabled }
   })
 
@@ -235,8 +252,9 @@ export function apply(ctx: Context): void {
         'Saving these node edits requires confirmation to stop the workflow')
     }
     const record = await commitGraphSave(ctx, spec, plan)
-    const workflow = editorView(record)
-    return { ok: true, workflow, ...pendingReminders([workflow]) }
+    const state = editorState()
+    const workflow = editorView(record, state)
+    return { ok: true, workflow, ...pendingReminders([workflow], state) }
   })
 
   // Metadata for the visual editor's node palette.
@@ -294,10 +312,12 @@ export function apply(ctx: Context): void {
       }
     }
     const times = ctx.get<{ nextRuns(): Map<string, string> }>('schedule')?.nextRuns()
+    const pauses = definitions.triggerPauses()
     const overview = definitions.list().map(({ id }) => {
-      const triggersEnabled = definitions.triggersEnabled(id)
+      const autoPaused = pauses.has(id)
+      const triggersEnabled = !autoPaused && definitions.triggersEnabled(id)
       return {
-        id, triggersEnabled, status: active.get(id) ?? null,
+        id, triggersEnabled, ...(autoPaused && { autoPaused }), status: active.get(id) ?? null,
         nextRunAt: triggersEnabled ? times?.get(id) ?? null : null,
       }
     })

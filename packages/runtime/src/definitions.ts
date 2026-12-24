@@ -45,8 +45,8 @@ export interface DefinitionsService {
   triggersEnabled(id: string): boolean
   setTriggersEnabled(id: string, enabled: boolean): void
   pauseTriggers(id: string, source: TriggerPause): void
-  pendingTriggerPauses(): (TriggerPause & { id: string })[]
-  takeTriggerPause(id: string): boolean
+  triggerPauses(): Map<string, TriggerPause & { reminded: boolean }>
+  takeTriggerReminder(id: string): boolean
   setDisplayTitle(id: string, title: string): void
   get(definitionId: string, revision?: string): DefinitionRecord | undefined
   load(record: DefinitionRecord): WorkflowDefinition
@@ -146,6 +146,9 @@ export class SqliteDefinitions implements DefinitionsService {
       kind TEXT NOT NULL,
       name TEXT NOT NULL
     )`)
+    this.db.exec(`CREATE TABLE IF NOT EXISTS workflow_trigger_reminders (
+      id TEXT PRIMARY KEY REFERENCES workflow_trigger_pauses(id) ON DELETE CASCADE
+    )`)
   }
 
   private requireCurrent(id: string): DefinitionRecord {
@@ -182,14 +185,21 @@ export class SqliteDefinitions implements DefinitionsService {
     })
   }
 
-  pendingTriggerPauses() {
-    return this.db.prepare('SELECT id, kind, name FROM workflow_trigger_pauses ORDER BY id').all()
-      .map(row => ({ id: String(row.id), kind: row.kind as TriggerPause['kind'], name: String(row.name) }))
+  triggerPauses() {
+    const rows = this.db.prepare(`
+      SELECT p.id, p.kind, p.name, r.id IS NOT NULL AS reminded
+      FROM workflow_trigger_pauses p LEFT JOIN workflow_trigger_reminders r ON r.id = p.id
+      ORDER BY p.id
+    `).all()
+    return new Map(rows.map(row => [String(row.id), {
+      kind: row.kind as TriggerPause['kind'], name: String(row.name), reminded: Boolean(row.reminded),
+    }]))
   }
 
-  // Claim the reminder once, leaving the actual trigger switch off.
-  takeTriggerPause(id: string) {
-    return !!this.db.prepare('DELETE FROM workflow_trigger_pauses WHERE id = ?').run(id).changes
+  // Claim the dialog once. The sidebar still needs the pause until the user changes the switch.
+  takeTriggerReminder(id: string) {
+    return !!this.db.prepare(`INSERT OR IGNORE INTO workflow_trigger_reminders (id)
+      SELECT id FROM workflow_trigger_pauses WHERE id = ?`).run(id).changes
   }
 
   catalog(query: string, limit: number) {

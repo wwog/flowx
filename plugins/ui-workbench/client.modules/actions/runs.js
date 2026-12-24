@@ -100,7 +100,8 @@ export async function refreshRuns(app, options = {}) {
   }
   const workflowId = state.selectedWorkflowId
   const pending = state.pendingRun
-  const enabledBeforeRefresh = state.workflow?.triggersEnabled
+  // A context menu can change any row while this overview is in flight.
+  const enabledBeforeRefresh = new Map(state.workflows.map(item => [item, item.triggersEnabled]))
   app.refreshRunsInFlight = true
   try {
     if (!workflowId) {
@@ -114,7 +115,9 @@ export async function refreshRuns(app, options = {}) {
       for (const item of state.workflows) {
         const info = state.overview.get(item.id)
         if (!info) continue
-        if (item.id === workflowId && (state.busy === 'triggers' || item.triggersEnabled !== enabledBeforeRefresh)) continue
+        if (item.savingTriggers || item.triggersEnabled !== enabledBeforeRefresh.get(item)) continue
+        // Keeping a workflow off in another window clears its pause without flipping the switch.
+        if (!info.autoPaused) item.needsManualEnable = false
         if (item.triggersEnabled === info.triggersEnabled) continue
         item.triggersEnabled = info.triggersEnabled
         if (item.id === workflowId) {
