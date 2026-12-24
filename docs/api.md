@@ -21,6 +21,7 @@
 | GET | `/api/workflows` | 画布列表，每项包含 `id/title/description/revision/triggers/triggersEnabled/hasExternalTrigger/graph/check` |
 | GET | `/api/workflows/:id` | 单个 workflow（含 graph/triggers） |
 | GET | `/api/workflows/:id/export` | 下载当前画布 JSON，字段为 `id`、可选的 `title` 和 `description`、`graph: { nodes, edges }` |
+| POST | `/api/workflows/:id/export` | body `{ directory }`，携带 `x-flowx-export: 1` 和当前版本的 `If-Match`，保存到主机目录并返回 `{ path }` |
 | POST | `/api/workflows/import` | 请求体直接传导出的 JSON 对象，成功返回 `{ ok, workflow }`，包含新 ID |
 | POST | `/api/workflows/:id/clone` | 无需请求体。克隆当前已保存的工作流，返回 `{ ok, workflow }`，含副本的新 ID |
 | DELETE | `/api/workflows/:id` | 删除画布文件和当前登记，保留版本快照与运行记录，返回 `{ ok: true }`。文件已被外部修改时返回 409 |
@@ -29,6 +30,8 @@
 | PUT | `/api/workflows/:id/graph` | 接收 `{ title?, description?, nodes, edges, confirmStop? }`。需要确认停止时返回 409（`TRIGGERS_ENABLED` 或 `RUN_ACTIVE`），用户同意后带 `confirmStop: true` 重提。校验后写入画布文件并返回 `{ ok, workflow }`。允许连线未完成。重复 ID、无效端口或非法连线返回 400 `INVALID_GRAPH`。保存或删除时发现源文件内容已变更，返回 409 `INVALID_STATE`。画布保存、删除和触发开关可带 `If-Match: "当前 revision"`，版本不匹配返回 412 `REVISION_CHANGED`。`If-Match: *` 仅要求工作流存在。带条件且目标不存在返回 412 `DEFINITION_NOT_FOUND` |
 | GET | `/api/nodes` | 可用节点的 `name/title/description/effect/builtin/plugin/help/inputSchema/outputSchema`、重试配置 `retrySchema` 和两类触发器的配置 schema。另有 `disabledNodes: [{ name, plugin }]` 标识已停用且当前无可用提供者的类型 |
 | GET | `/api/triggers` | 触发器描述列表（没有 triggers 服务时为空数组） |
+
+读取工作流列表（含 `?checks=1`）或保存画布时，响应可带 `pendingEnable` 候选工作流 ID 数组。工作台在打开、刷新或保存后，通过 `POST /api/workflows/enable-reminders` 提交 `{ ids: string[] }`。主机重新检查当前版本，返回 `{ workflowsToEnable: [{ id, title }] }`，只消费实际返回的提醒，保留关闭的自动触发开关。
 
 导入、克隆、读取和保存返回的工作流含 `check.issues`。每项包含 `nodeId`、`kind`、`message` 和可选的 `field`。其中 `plugin` 表示插件不可用，`input` 表示固定输入不符合要求，`local` 表示节点的本机检查发现问题。未完成画布另有 `check.incompleteReason`。本机问题不阻止导入和保存，非法连线等结构错误仍返回 400。导出文件和运行快照不包含 `check`。
 
@@ -74,9 +77,9 @@
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
-| GET | `/api/festivals` | 返回 `{ development, active, refreshAfterMs }`。没有节日时 `active` 为 `null`，否则为 `{ id, date }`，其中 `date` 为节日当天的 `YYYY-MM-DD`。刷新间隔为距主机下一次本地午夜的毫秒数 |
+| GET | `/api/festivals` | 返回 `{ development, active, refreshAfterMs }`。没有节日时 `active` 为 `null`，否则为 `{ id, date }`，其中 `date` 为节日当天的公历日期 `YYYY-MM-DD`。南北小年共用腊月廿三对应的日期。刷新间隔为距主机下一次本地午夜的毫秒数 |
 | POST | `/api/festivals/intro` | 传入自动日历的 `{ id, date }`。仅匹配当前节日且尚未播放时返回 `{ play: true }` 并记下日期，其余情况返回 `{ play: false }` |
-| GET | `/api/festivals/{mascots,winter,landscapes}.webp` | 读取随插件发布的透明图集 |
+| GET | `/api/festivals/<file>.webp` | 读取[图集清单](../packages/festivals/src/artwork.ts)中随插件发布的本地插图。包含 3 张云朵图集和 8 张场景图集 |
 
 开关和预览保存在 `flowx-festivals` 的页面分区。日历接口始终返回主机日期对应的节日，独立于预览选择。
 
@@ -85,13 +88,17 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/plugins` | `{ plugins, installedDir }`，含来源（system / external / installed）、版本、描述、目录、入口、修改时间、启用和加载状态。已加载的主机插件另有 `host`，含状态、提供与依赖的服务名、直接依赖方 |
-| POST | `/api/plugins/preview/stop` | body `{ name, remove: boolean }`，停用传 `false`，删除或移除传 `true`。只读返回 `{ nodes, workflows, runCount, fingerprint }`。各工作流带 `id/title/revision/disableTriggers` |
+| GET | `/api/plugins/:name/export` | 下载外部插件的 `*.flowx-plugin.json`，含 `name`、`version` 和 `files` |
+| POST | `/api/plugins/:name/export` | body `{ directory }`，携带 `x-flowx-export: 1`，保存同一插件包到主机已有目录并返回 `{ path }`。需提供绝对路径，重名自动编号 |
+| POST | `/api/plugins/preview/stop` | body `{ name, remove: boolean }`，停用传 `false`，删除或移除传 `true`。只读返回 `{ nodes, workflows, runCount, fingerprint }`。`workflows` 只含将关闭自动触发的工作流，每项含 `id/title/revision`。`runCount` 单独统计将取消的运行 |
 | POST | `/api/plugins/enabled` | body `{ name, enabled: boolean, confirmation? }`，返回插件状态、`restartRequired` 和 `hotReloaded` |
 | POST | `/api/plugins/reload` | body `{ name }`，从已启用的外部目录或安装副本重新加载主机插件。忙时返回 409，预检失败返回 400 |
 | POST | `/api/plugins/remove` | body `{ name, confirmation? }`，删除安装副本或移除外部引用，返回 `restartRequired` |
 | POST | `/api/plugins/preview/local`、`/api/plugins/preview/git` | 与对应安装接口使用相同来源参数。返回 `{ plugin, currentVersion?, registrations, fingerprint }`，不执行或发布插件。页面批准后将 `fingerprint` 加入安装请求，内容或本地状态变化返回 409 |
 | POST | `/api/plugins/install/local` | body `{ path }`（host 本机文件夹）或 `{ files: [{ path, contentBase64 }] }`（浏览器选择的文件夹）。复制到 `<dataDir>/plugins/<name>`。返回 `restartRequired` / `hotReloaded` |
 | POST | `/api/plugins/install/git` | body `{ url, ref? }`。`git clone --depth 1` 后校验并复制到 `<dataDir>/plugins/<name>`。返回 `restartRequired` / `hotReloaded` |
+
+重新启用插件的响应可另带 `workflowsToEnable: [{ id, title }]`。只列出此前自动停用、仍依赖本次恢复的插件且已通过完整编译检查的工作流。列表为空时省略。若 `restartRequired` 为真，等待重启后再检查。
 
 若停用或移除需要关闭自动触发或取消任务，先展示预览，再把用户确认的 `fingerprint` 作为 `confirmation` 提交。缺少确认或预览已变化时返回 409 `PLUGIN_STOP_REQUIRED`，须重新预览。取消后等待节点退出，清理超过 5 秒返回 409 `PLUGIN_BUSY`。已取消的运行保持终态。缺少节点时，开启工作流自动触发会返回 400 `NODE_NOT_FOUND`。
 
@@ -176,6 +183,8 @@
 | GET | `/api/apps/:id/callback` | 桌面端首次访问携带一次性 `start`，取得临时 Cookie 后跳转到服务商。服务商回调时校验 state 和 Cookie，返回授权结果并尝试关闭页面 |
 | POST | `/api/apps/:id/disconnect-preview` | 只读预览将停用的已启用定时工作流。返回 `{ workflows: [{ id, title }], fingerprint }`，没有受影响的工作流时返回空列表。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/disconnect` | 禁用本机应用连接或删除远端绑定，使未完成的连接尝试失效。可传 `{ confirmation: fingerprint }` 核对预览。若列表已变化，返回 409 `APP_WORKFLOWS_CHANGED` 并保留连接。需 `X-Flowx-Apps: 1` |
+
+令牌绑定、本机连接、扫码成功（`status: 2`）和 OAuth 授权完成（`status: "connected"`）的响应可另带 `workflowsToEnable: [{ id, title }]`。仅返回此前自动停用、当前仍依赖该应用且所有依赖均已恢复、编译检查通过的工作流。最先引起停用的依赖可以是其他 Apps 或插件。空名单省略。重新检测连接不会触发此提醒。
 
 ## 客户端路由
 

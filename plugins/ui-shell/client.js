@@ -356,6 +356,20 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 .fx-modal h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .fx-modal p { margin: 10px 0 0; color: var(--fx-label); white-space: pre-wrap; line-height: 1.65; }
 .fx-modal footer { display: flex; justify-content: end; gap: 8px; margin-top: 20px; }
+.fx-workflow-impact { margin: 16px 0; font-size: 14px; }
+.fx-workflow-impact strong { color: var(--fx-amber); }
+.fx-workflow-impact ul { margin: 8px 0; padding-left: 22px; max-height: min(28vh, 220px); overflow: auto; }
+.fx-workflow-impact li { padding: 3px 0; overflow-wrap: anywhere; }
+.fx-workflow-impact li::marker { color: var(--fx-amber); }
+.fx-workflow-impact small { color: var(--fx-muted); }
+.fx-workflow-recovery ul { padding: 0; list-style: none; }
+.fx-workflow-recovery button {
+  display: flex; align-items: center; width: 100%; gap: 6px; padding: 10px 12px; text-align: left;
+  border: 1px solid var(--fx-border); border-radius: 10px; background: var(--fx-input); color: var(--fx-blue);
+  overflow-wrap: anywhere;
+}
+.fx-workflow-recovery button::after { content: '›'; margin-left: auto; font-size: 18px; }
+.fx-workflow-recovery button:hover { background: var(--fx-hover); }
 .fx-modal textarea {
   display: block; width: 100%; margin-top: 14px; padding: 10px; resize: vertical;
   font: 13px/1.55 var(--fx-mono); background: var(--fx-input); border-radius: 9px;

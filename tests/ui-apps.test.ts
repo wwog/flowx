@@ -282,8 +282,10 @@ test('Desktop Apps opens OAuth in the default browser immediately and updates in
   assert.equal(dialog.querySelector('.fx-apps-actions')!.textContent, '取消授权')
   assert.equal(open.mock.callCount(), 0)
   connected = true
-  response.resolve(Response.json({ status: 'connected' }))
+  response.resolve(Response.json({ status: 'connected', workflowsToEnable: [{ id: 'sync', title: '同步项目' }] }))
   await flush()
+  assert.equal(find('dialog.fx-modal[open] [data-workflow-id=sync]').textContent, '同步项目')
+  find('dialog.fx-modal footer button').click()
   assert.equal(document.querySelector('dialog[open]'), null)
   assert.match(document.querySelector('.fx-apps-row')!.textContent, /已连接/)
   assert.equal(window.location.href, 'http://localhost/')
@@ -403,7 +405,7 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
       return Response.json({ error: { message: '本机 Codex 尚未登录' } }, { status: 503 })
     }
     status = url.endsWith('/disconnect') ? 'disconnected' : 'connected'
-    return Response.json({ ok: true })
+    return Response.json({ ok: true, workflowsToEnable: actions.length === 4 ? [{ id: 'agent', title: '分析日报' }] : undefined })
   })
   await start(['flowx-apps', 'flowx-agent-codex', 'ui-shell'], { startup: 'apps' })
   await flush()
@@ -444,7 +446,7 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
   find('dialog .fx-btn-danger').click()
   await flush()
   assert.doesNotMatch(find('dialog[open]').textContent, /工作流|手动开启/)
-  assert.equal(find('dialog .fx-apps-impact'), null)
+  assert.equal(find('dialog .fx-workflow-impact'), null)
   find('dialog .fx-btn-danger').click()
   await flush()
   assert.equal(document.querySelector(side), null)
@@ -452,6 +454,8 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
   find('.fx-apps-row button').click()
   await flush()
   assert.match(find('.fx-apps-message').textContent, /ChatGPT-Codex 已连接/)
+  assert.equal(find('dialog.fx-modal [data-workflow-id=agent]').textContent, '分析日报')
+  find('dialog.fx-modal footer button').click()
   assert.equal(open.mock.callCount(), 0)
   assert.deepEqual(actions, ['connect', 'probe', 'disconnect', 'connect'].map(a => '/api/apps/codex/' + a))
 })
@@ -471,7 +475,8 @@ test('TAPD cancels on method switches and closes the dialog after a confirmed We
     const data = JSON.parse(String(init.body))
     if (url === '/api/apps/tapd/scan') {
       scans.push(data)
-      if (data.ticket && !data.cancel) return Response.json({ status: ++scanStatus })
+      if (data.ticket && !data.cancel) return Response.json({ status: ++scanStatus,
+        workflowsToEnable: scanStatus === 2 ? [{ id: 'tapd', title: '项目日报' }] : undefined })
       if (scans.length === 3) return new Promise<Response>((_, reject) => {
         init.signal?.addEventListener('abort', () => { aborted = true; reject(new Error()) })
       })
@@ -512,6 +517,8 @@ test('TAPD cancels on method switches and closes the dialog after a confirmed We
   await flush()
   assert.equal(document.querySelector('dialog')!.open, false)
   assert.match(document.querySelector('.fx-apps-message')!.textContent, /TAPD 已连接/)
+  assert.equal(find('dialog.fx-modal [data-workflow-id=tapd]').textContent, '项目日报')
+  find('dialog.fx-modal footer button').click()
   assert.deepEqual(scans.slice(3), [{}, { ticket: 'first' }, { ticket: 'first' }])
   click('管理')
   assert.match(document.querySelector('dialog')!.textContent, /连接方式 · 扫码/)

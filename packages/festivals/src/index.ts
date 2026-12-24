@@ -1,28 +1,39 @@
 import { readFileSync } from 'node:fs'
 import type { Context } from '@flowx/kernel'
 import { HttpResult } from '@flowx/server'
+import { Solar, type Lunar } from 'lunar-typescript'
+import { decoration, festivalArtwork } from './artwork.ts'
 
 export const inject = ['server']
 
-const solar = new Map([['01-01', 'new-year'], ['10-01', 'national'], ['12-25', 'christmas']])
-const lunar = new Map([['1-1', 'spring'], ['5-5', 'dragon-boat'], ['8-15', 'mid-autumn']])
-const chinese = new Intl.DateTimeFormat('en-US-u-ca-chinese', {
-  timeZone: 'UTC', month: 'numeric', day: 'numeric',
-})
+const fixedDates = new Map([
+  ['1-1', 'new-year'], ['5-1', 'labour'], ['10-1', 'national'], ['12-25', 'christmas'],
+])
+const lunarDates = new Map([
+  ['1-1', 'spring'], ['1-15', 'lantern'], ['5-5', 'dragon-boat'],
+  ['7-7', 'qixi'], ['8-15', 'mid-autumn'], ['9-9', 'chongyang'],
+])
 
-// ICU 78 puts lunar New Year one day late in 2027 and one day early in 2030.
-// https://www.hko.gov.hk/en/gts/time/calendar/pdf/files/2027e.pdf
-// https://www.hko.gov.hk/en/gts/time/calendar/pdf/files/2030e.pdf
-const springDates = new Map([[2027, '2027-02-06'], [2030, '2030-02-03']])
+function monthDay(day: Solar | Lunar) {
+  // Leap lunar months are negative and deliberately have no entry.
+  return day.getMonth() + '-' + day.getDay()
+}
 
-function lunarFestival(day: Date, date: string) {
-  const spring = springDates.get(day.getUTCFullYear())
-  if (spring && day.getUTCMonth() < 2) return date === spring ? 'spring' : undefined
-  const parts = chinese.formatToParts(day)
-  const month = parts.find(part => part.type === 'month')?.value
-  const number = parts.find(part => part.type === 'day')?.value
-  // Keep the complete month string. A leap month such as "5bis" must not match "5".
-  return lunar.get(month + '-' + number)
+function lunarFestival(day: Lunar) {
+  if (day.getJieQi() === '清明') return 'qingming'
+  // The final month can have 29 or 30 days.
+  if (day.getMonth() === 12 && day.getDay() >= 29 && monthDay(day.next(1)) === '1-1') return 'eve'
+  return lunarDates.get(monthDay(day))
+}
+
+function activeFestival(today: Solar) {
+  // Search latest first, with fixed Gregorian dates taking precedence on ties.
+  for (let offset = 2; offset >= -2; offset--) {
+    const solar = today.next(offset)
+    const id = fixedDates.get(monthDay(solar)) ?? lunarFestival(solar.getLunar())
+    if (id) return { id, date: solar.toYmd() }
+  }
+  return null
 }
 
 export function festivalState(now: Date) {
@@ -30,28 +41,23 @@ export function festivalState(now: Date) {
   const month = now.getMonth()
   const day = now.getDate()
   const refreshAfterMs = new Date(year, month, day + 1).getTime() - now.getTime()
-  let active = null
-  // Carry the host's local calendar date through both calendars in UTC. Search
-  // latest first, giving the solar holiday precedence on an exact tie.
-  for (let offset = 2; offset >= -2; offset--) {
-    const candidate = new Date(Date.UTC(year, month, day + offset))
-    const date = candidate.toISOString().slice(0, 10)
-    const id = solar.get(date.slice(5)) ?? lunarFestival(candidate, date)
-    if (id) {
-      active = { id, date }
-      break
-    }
-  }
+  const active = activeFestival(Solar.fromYmd(year, month + 1, day))
   return { development: import.meta.filename.endsWith('.ts'), active, refreshAfterMs }
 }
 
 export function apply(ctx: Context) {
-  for (const file of ['mascots.webp', 'winter.webp', 'landscapes.webp']) {
+  for (const file of festivalArtwork) {
     ctx.server.route('GET', '/api/festivals/' + file, () =>
       new HttpResult(readFileSync(new URL(file, import.meta.url)), {
         headers: { 'content-type': 'image/webp', 'cache-control': 'no-cache' },
       }))
   }
+  ctx.server.route('GET', '/api/festivals/decoration/:view', ({ params }) => {
+    const html = decoration(params.view!)
+    return html ? HttpResult.html(html, {
+      headers: { 'content-security-policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'" },
+    }) : HttpResult.text('Unknown decoration', { status: 404 })
+  })
   ctx.server.route('GET', '/api/festivals', () => festivalState(new Date()))
   ctx.server.route('POST', '/api/festivals/intro', ({ body }) => {
     const { active } = festivalState(new Date())

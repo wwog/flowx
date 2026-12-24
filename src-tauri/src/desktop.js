@@ -2,6 +2,7 @@
   if (window !== window.top || location.origin !== '__FLOWX_ORIGIN__' || location.pathname !== '/') return
   const send = action => window.__TAURI_INTERNALS__.invoke('window_action', { action })
   const plugins = __FLOWX_PLUGINS__
+  let decoration = Promise.resolve()
   const desktop = Object.freeze({
     plugins: Object.freeze(plugins.map(({ name, source }) => Object.freeze({
       name, url: 'data:text/javascript;charset=utf-8,' + encodeURIComponent(source),
@@ -10,6 +11,11 @@
     page: new URL(location.href).searchParams.get('page'),
     open({ label, page, width, height }) {
       return send({ type: 'open', label, page, width, height })
+    },
+    setDecoration(view) {
+      const apply = () => send({ type: 'setDecoration', view })
+      decoration = decoration.then(apply, apply)
+      return decoration
     },
     resize: (width, height, label) => send({ type: 'resize', width, height, label }),
     focus: label => send({ type: 'focus', label }),

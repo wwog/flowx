@@ -30,6 +30,11 @@ export interface DefinitionSummary {
   description?: string
 }
 
+export interface TriggerPause {
+  kind: 'app' | 'plugin'
+  name: string
+}
+
 export interface DefinitionsService {
   list(): DefinitionSummary[]
   /** Counts and a bounded, metadata-only sample. A zero limit requests counts alone. */
@@ -39,6 +44,9 @@ export interface DefinitionsService {
   }
   triggersEnabled(id: string): boolean
   setTriggersEnabled(id: string, enabled: boolean): void
+  pauseTriggers(id: string, source: TriggerPause): void
+  pendingTriggerPauses(): (TriggerPause & { id: string })[]
+  takeTriggerPause(id: string): boolean
   setDisplayTitle(id: string, title: string): void
   get(definitionId: string, revision?: string): DefinitionRecord | undefined
   load(record: DefinitionRecord): WorkflowDefinition
@@ -133,6 +141,11 @@ export class SqliteDefinitions implements DefinitionsService {
     // The switch belongs to the workflow, independent of its source revisions.
     this.db.exec('CREATE TABLE IF NOT EXISTS workflow_titles (id TEXT PRIMARY KEY, title TEXT NOT NULL)')
     this.db.exec('CREATE TABLE IF NOT EXISTS disabled_workflow_triggers (id TEXT PRIMARY KEY)')
+    this.db.exec(`CREATE TABLE IF NOT EXISTS workflow_trigger_pauses (
+      id TEXT PRIMARY KEY REFERENCES disabled_workflow_triggers(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      name TEXT NOT NULL
+    )`)
   }
 
   private requireCurrent(id: string): DefinitionRecord {
@@ -153,10 +166,30 @@ export class SqliteDefinitions implements DefinitionsService {
 
   setTriggersEnabled(id: string, enabled: boolean): void {
     this.requireCurrent(id)
+    // An explicit switch change supersedes any earlier automatic pause.
     const sql = enabled
       ? 'DELETE FROM disabled_workflow_triggers WHERE id = ?'
-      : 'INSERT OR IGNORE INTO disabled_workflow_triggers (id) VALUES (?)'
+      : 'INSERT OR REPLACE INTO disabled_workflow_triggers (id) VALUES (?)'
     this.db.prepare(sql).run(id)
+  }
+
+  pauseTriggers(id: string, source: TriggerPause): void {
+    this.requireCurrent(id)
+    withTransaction(this.db, () => {
+      const { changes } = this.db.prepare('INSERT OR IGNORE INTO disabled_workflow_triggers (id) VALUES (?)').run(id)
+      if (changes) this.db.prepare('INSERT INTO workflow_trigger_pauses (id, kind, name) VALUES (?, ?, ?)')
+        .run(id, source.kind, source.name)
+    })
+  }
+
+  pendingTriggerPauses() {
+    return this.db.prepare('SELECT id, kind, name FROM workflow_trigger_pauses ORDER BY id').all()
+      .map(row => ({ id: String(row.id), kind: row.kind as TriggerPause['kind'], name: String(row.name) }))
+  }
+
+  // Claim the reminder once, leaving the actual trigger switch off.
+  takeTriggerPause(id: string) {
+    return !!this.db.prepare('DELETE FROM workflow_trigger_pauses WHERE id = ?').run(id).changes
   }
 
   catalog(query: string, limit: number) {

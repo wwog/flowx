@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test, { type TestContext } from 'node:test'
 import manifest from '../package.json' with { type: 'json' }
+import { festivalArtwork } from '../packages/festivals/src/artwork.ts'
 import { assembleCli } from '../scripts/build-cli.ts'
 import { nativeDir, nativeFile } from '../scripts/build-tmm.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
@@ -106,8 +107,8 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   const first = await start()
   const calendar = await (await fetch(first.url + '/api/festivals')).json()
   assert.equal(calendar.development, false)
-  for (const image of ['mascots', 'winter', 'landscapes']) {
-    const art = await fetch(first.url + '/api/festivals/' + image + '.webp')
+  for (const image of festivalArtwork) {
+    const art = await fetch(first.url + '/api/festivals/' + image)
     assert.equal(art.headers.get('content-type'), 'image/webp')
     assert.equal(Buffer.from(await art.arrayBuffer()).toString('ascii', 8, 12), 'WEBP')
   }

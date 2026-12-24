@@ -5,6 +5,7 @@ import { clone } from '../model/values.js'
 import { renderEditor } from '../views/editor.js'
 import { refreshCatalogCards } from '../views/node-card.js'
 import { refreshRuns } from './runs.js'
+import { showPendingReminders } from './reminders.js'
 import { renderTriggerSwitch, showTriggerSwitch, updateSaveStatus } from '../views/topbar.js'
 import { updateWorkflowStatuses } from '../views/workflow-tree.js'
 
@@ -113,6 +114,7 @@ export function flushAutosave(app, workflow = app.state.workflow) {
 // apiRequest serializes the draft synchronously. Only one PUT per workflow can
 // be in flight, and edits made during it are sent together in the next PUT.
 async function writeGraph(app, workflow, edit) {
+  let pendingEnable
   do {
     edit.pending = false
     const confirmed = edit.confirmStop
@@ -121,11 +123,13 @@ async function writeGraph(app, workflow, edit) {
       if (toggle) toggle.disabled = true
     }
     try {
-      const { workflow: saved } = await apiRequest(`/workflows/${encodeURIComponent(workflow.id)}/graph`, {
+      const response = await apiRequest(`/workflows/${encodeURIComponent(workflow.id)}/graph`, {
         method: 'PUT', headers: { 'If-Match': `"${workflow.revision}"` },
         body: { nodes: edit.draft.nodes, edges: edit.draft.edges, confirmStop: confirmed },
       })
       if (workflow.edit !== edit) return
+      const saved = response.workflow
+      pendingEnable = response.pendingEnable
       const recheck = workflow.check?.issues.length || saved.check?.issues.length
       workflow.graph = saved.graph
       workflow.check = saved.check
@@ -175,6 +179,7 @@ async function writeGraph(app, workflow, edit) {
   if (!edit.pending && !edit.error) workflow.edit = null
   rememberDraft(app, workflow)
   updateWorkflowStatuses(app)
+  void showPendingReminders(app, pendingEnable)
   if (app.state.workflow !== workflow || !app.rootEl) return
   updateSaveStatus(app)
   const toggle = app.rootEl.querySelector('[data-action="toggle-triggers"]')

@@ -297,7 +297,9 @@ test('TMM disconnect turns off scheduled cards even without the scheduler plugin
   assert.match((await (await enable()).json()).error.message, /TMM 未绑定/)
   const scan = (body: unknown) => h.url('/api/apps/tmm/scan', { ...post, body })
   const { ticket } = await (await scan({ dev: true })).json()
-  assert.deepEqual(await (await scan({ ticket })).json(), { status: 2 })
+  assert.deepEqual(await (await scan({ ticket })).json(), {
+    status: 2, workflowsToEnable: [{ id: 'daily', title: 'daily' }],
+  })
   assert.equal(definitions.triggersEnabled('daily'), false)
   assert.ok((await enable()).ok)
   assert.equal(definitions.triggersEnabled('daily'), true)

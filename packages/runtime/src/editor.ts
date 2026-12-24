@@ -1,9 +1,9 @@
 import type { Context } from '@flowx/kernel'
-import { parseWorkflowCanvas, retryPolicySchema, type WorkflowGraphNode } from '@flowx/sdk'
-import type { SaveGraphSpec } from './definitions.ts'
+import { parseWorkflowCanvas, retryPolicySchema, type WorkflowDefinition, type WorkflowGraphNode } from '@flowx/sdk'
+import type { SaveGraphSpec, TriggerPause } from './definitions.ts'
 import { canonicalJson } from './json.ts'
 import type { NodesService } from './nodes.ts'
-import { inputSchema, requiredApp, scheduleError } from './checks.ts'
+import { checkWorkflow, inputSchema, requiredApp, scheduleError } from './checks.ts'
 
 function hasNodeEdits(previous: WorkflowGraphNode[], nodes: WorkflowGraphNode[]): boolean {
   const byId = new Map(previous.map(node => [node.id, node]))
@@ -38,43 +38,83 @@ export function setWorkflowTriggers(ctx: Context, id: string, enabled: boolean) 
   if (enabled) ctx.emit('flowx/triggers-enabled', id)
 }
 
-// Preview and shutdown both consider the current graph, never a pinned run.
-export function affectedSchedules(ctx: Context, disconnectingApp?: string) {
-  const workflows: { id: string; title: string }[] = []
+function hasTriggers(definition: WorkflowDefinition, external?: Set<string>) {
+  return external?.has(definition.id) || definition.triggers.some(trigger =>
+    external ? trigger.type !== 'manual' : trigger.type === 'schedule')
+}
+
+// Preview and shutdown use the current graph, never a pinned run.
+export function* triggeredWorkflows(ctx: Context, scope: 'schedule' | 'automatic') {
+  const external = scope === 'automatic' ? externalTriggerIds(ctx) : undefined
+  for (const { id, revision, title } of ctx.definitions?.list() ?? []) {
+    if (!ctx.definitions.triggersEnabled(id)) continue
+    const definition = ctx.definitions.load(ctx.definitions.get(id, revision)!)
+    if (hasTriggers(definition, external)) yield { id, title: title || id, revision, nodes: definition.graph.nodes }
+  }
+}
+
+// The last dependency to recover need not be the one that turned off the switch.
+export function takeReadyWorkflows(ctx: Context, options: { restored?: TriggerPause; ids?: ReadonlySet<string> }) {
+  const ready: { id: string; title: string }[] = []
+  const { restored, ids } = options
+  let external: Set<string> | undefined
+  for (const { id, kind, name } of ctx.definitions.pendingTriggerPauses()) {
+    if (ids && !ids.has(id)) continue
+    const record = ctx.definitions.get(id)
+    if (!record) continue
+    const definition = ctx.definitions.load(record)
+    if (kind === 'plugin') external ??= externalTriggerIds(ctx)
+    if (!hasTriggers(definition, kind === 'plugin' ? external : undefined)) continue
+    const dependencies = { app: new Set<string>(), plugin: new Set<string>() }
+    const check = checkWorkflow(ctx.nodes, definition, { dependencies })
+    if (check.incompleteReason || check.issues.length || !dependencies[kind].has(name)) continue
+    if (restored && !dependencies[restored.kind].has(restored.name)) continue
+    if (ctx.definitions.takeTriggerPause(id)) ready.push({ id, title: record.title || id })
+  }
+  return ready
+}
+
+function* scheduleDependencies(ctx: Context, appId?: string) {
   const dependencies = new Map(ctx.nodes.entries(true)
     .filter(entry => entry.unavailable?.disableSchedule === true || entry.definition.requiresApp)
     .map(entry => [entry.definition.name, entry]))
-  if (!dependencies.size) return workflows
+  if (!dependencies.size) return
   const unbound = new Map<string, boolean>()
-  function shouldDisable({ type, config = {} }: WorkflowGraphNode) {
-    const entry = dependencies.get(type)
-    if (!entry) return false
-    if (!disconnectingApp && entry.unavailable?.disableSchedule === true) return true
-    let app: string | undefined
-    try {
-      app = requiredApp(entry.definition, config)
-    } catch {
-      // A broken selector is reported by checkWorkflow. Only a confirmed disconnect changes the switch.
-      return false
+  for (const { id, title, nodes } of triggeredWorkflows(ctx, 'schedule')) {
+    for (const { type, config = {} } of nodes) {
+      const entry = dependencies.get(type)
+      if (!entry) continue
+      let app: string | undefined
+      try {
+        app = requiredApp(entry.definition, config)
+      } catch {
+        // A broken selector is reported by checkWorkflow, never treated as a disconnect.
+      }
+      if (appId) {
+        if (app !== appId) continue
+      } else {
+        if (app && !unbound.has(app)) unbound.set(app, ctx.apps?.hasBinding(app) === false)
+        if (!app || !unbound.get(app)) {
+          if (!entry.unavailable?.disableSchedule) continue
+          app = undefined
+        }
+      }
+      yield { id, title, app }
+      break
     }
-    if (!app) return false
-    if (disconnectingApp) return app === disconnectingApp
-    if (!unbound.has(app)) unbound.set(app, ctx.apps?.hasBinding(app) === false)
-    return unbound.get(app)
   }
-  for (const { id, revision, title } of ctx.definitions.list()) {
-    if (!ctx.definitions.triggersEnabled(id)) continue
-    const definition = ctx.definitions.load(ctx.definitions.get(id, revision)!)
-    if (definition.triggers.some(trigger => trigger.type === 'schedule') && definition.graph.nodes.some(shouldDisable)) {
-      workflows.push({ id, title: title || id })
-    }
-  }
-  return workflows
+}
+
+export function affectedSchedules(ctx: Context, appId: string) {
+  return Array.from(scheduleDependencies(ctx, appId), ({ id, title }) => ({ id, title }))
 }
 
 export function disableUnavailableSchedules(ctx: Context) {
   if (ctx.get<{ ready: boolean }>('hostLifecycle')?.ready === false) return
-  for (const { id } of affectedSchedules(ctx)) ctx.definitions.setTriggersEnabled(id, false)
+  for (const { id, app } of scheduleDependencies(ctx)) {
+    if (app) ctx.definitions.pauseTriggers(id, { kind: 'app', name: app })
+    else ctx.definitions.setTriggersEnabled(id, false)
+  }
 }
 
 export async function planGraphSave(ctx: Context, spec: SaveGraphSpec) {

@@ -146,6 +146,90 @@ test('returning to the workflow tab picks up Agent creations without replacing t
   assert.ok(find('[data-workflow-id="daily-weather"][aria-current]'))
 })
 
+test('reconnecting an app opens the selected paused canvas from the reminder without turning it on', async t => {
+  const workflowDir = makeTempDir('reconnect-editor-')
+  writeSteps(workflowDir, 'first', ['delay', { durationMs: 1 }])
+  for (const id of ['daily', 'weekly']) {
+    writeSteps(workflowDir, id, ['trigger.schedule', { cron: '0 9 29 2 *' }], ['jira.projects'])
+  }
+  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'ui-workbench', 'flowx-apps', 'flowx-app-jira', 'flowx-node-jira'],
+    plugins: { 'flowx-app-jira': { allowToken: true } } })
+  const { definitions } = host.host.ctx
+  for (const id of ['daily', 'weekly']) definitions.setDisplayTitle(id, '项目进度')
+  const restore = installDom(undefined, true)
+  Object.assign(window.HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
+  const network = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === 'https://jira.example.org/rest/api/2/myself') return Response.json({ displayName: 'Test' })
+    return network(url.startsWith('/') ? host.base + url : url, init)
+  })
+  const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
+  assert.ok((await host.url('/api/apps/jira/bind', { ...post, body: { token: 'test-token', url: 'https://jira.example.org' } })).ok)
+  for (const id of ['daily', 'weekly']) definitions.setTriggersEnabled(id, true)
+  assert.ok((await host.url('/api/apps/jira/disconnect', post)).ok)
+  const plugins = ['ui-shell', 'ui-workbench', 'ui-projects', 'flowx-apps'].map(name => ({
+    name, url: new URL(`../plugins/${name}/client.js`, import.meta.url).href,
+  }))
+  const kernel = await boot({ plugins })
+  t.after(() => { kernel.disposePlugins(); restore() })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  await waitFor(() => find('[data-workflow-id="daily"][aria-current]'), 'another canvas selected')
+  find('[data-nav=apps]').click()
+  const connect = await waitFor(() => find('[aria-label="＋ 连接 Jira"]'), 'Jira connect')
+  connect.click()
+  ;(find('dialog input[type=url]') as HTMLInputElement).value = 'https://jira.example.org'
+  ;(find('dialog input[type=password]') as HTMLInputElement).value = 'test-token'
+  find('dialog button[type=submit]').click()
+  const reminder = await waitFor(() => find('dialog.fx-modal[open]'), 'manual enable reminder')
+  assert.match(reminder.textContent, /手动开启.*Jira.*2 个工作流/)
+  assert.deepEqual([...reminder.querySelectorAll('li button')].map(b => b.textContent), ['项目进度 · daily', '项目进度 · weekly'])
+  find('dialog [data-workflow-id=weekly]').click()
+  await waitFor(() => find('[data-nav=main].active') && find('.fx-workflow-tree [data-workflow-id=weekly][aria-current]'),
+    'jump to the chosen workflow')
+  await waitFor(() => find('[data-action=toggle-triggers][aria-checked=false]:enabled'), 'manual switch ready')
+  assert.equal(find('dialog.fx-modal'), null)
+  assert.equal(definitions.triggersEnabled('weekly'), false)
+  find('[data-action=toggle-triggers]').click()
+  await waitFor(() => definitions.triggersEnabled('weekly'), 'user enabled one workflow')
+  assert.equal(definitions.triggersEnabled('daily'), false)
+})
+
+test('the workbench shows deferred reminders on startup and after the final error is saved', async t => {
+  const workflowDir = makeTempDir('recovery-checks-')
+  for (const id of ['invalid', 'ready', 'manualOff']) {
+    writeSteps(workflowDir, id, ['trigger.schedule', { cron: '0 9 * * *' }],
+      ['delay', { durationMs: id === 'invalid' ? -1 : 0 }])
+  }
+  const host = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'ui-workbench'] })
+  const { definitions } = host.host.ctx
+  for (const id of ['invalid', 'ready']) definitions.pauseTriggers(id, { kind: 'plugin', name: 'flowx-node-delay' })
+  definitions.setTriggersEnabled('manualOff', false)
+  const restore = installDom(undefined, true)
+  const network = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', (path: string, init?: RequestInit) => network(host.base + path, init))
+  const plugins = ['ui-shell', 'ui-workbench'].map(name => ({
+    name, url: new URL(`../plugins/${name}/client.js`, import.meta.url).href,
+  }))
+  const kernel = await boot({ plugins })
+  t.after(() => { kernel.disposePlugins(); restore() })
+  const listed = () => [...document.querySelectorAll<HTMLElement>('.fx-workflow-recovery button')].map(b => b.dataset.workflowId)
+  await waitFor(() => listed().length, 'ready workflow after restart')
+  assert.deepEqual(listed(), ['ready'])
+  answerModal('关闭')
+  const card = document.querySelector('.fx-node.invalid[data-node-id=step2]')!
+  for (const type of ['pointerdown', 'pointerup']) card.dispatchEvent(new window.MouseEvent(type, { bubbles: true }))
+  const input = document.querySelector<HTMLInputElement>('[data-config-key=durationMs]')!
+  input.value = '50'
+  input.dispatchEvent(new window.Event('change', { bubbles: true }))
+  await waitFor(() => listed().length, 'fixed workflow after autosave')
+  assert.deepEqual(listed(), ['invalid'])
+  answerModal('关闭')
+  for (const id of ['invalid', 'ready', 'manualOff']) assert.equal(definitions.triggersEnabled(id), false)
+})
+
 test('polling discovers new workflows without changing the target of an open deletion dialog', async t => {
   const host = await hostFor(t, { workflowDir: makeTempDir('ui-discover-') })
   const { root, row, choose } = mountWorkbench(t, host)

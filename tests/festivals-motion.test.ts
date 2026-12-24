@@ -5,27 +5,41 @@ import { JSDOM } from 'jsdom'
 // @ts-expect-error -- plain browser JS
 import { mountMotion } from '../plugins/flowx-festivals/client.modules/motion.js'
 
+const ids = ['new-year', 'spring', 'labour', 'national', 'christmas', 'eve', 'lantern', 'qingming',
+  'dragon-boat', 'qixi', 'mid-autumn', 'chongyang']
+
 function stage(t: TestContext) {
   const { window } = new JSDOM('<div></div>', { pretendToBeVisual: true })
   t.after(() => window.close())
   const container = window.document.querySelector('div')!
   const reduced = Object.assign(new window.EventTarget(), { matches: false })
   const animations: Array<{
-    loop: boolean
-    state: string
+    duration: number
+    playState: string
     onfinish(): void
   }> = []
   Object.assign(window, { matchMedia: () => reduced })
   Object.assign(window.Element.prototype, {
-    animate(frames: Keyframe[], timing: KeyframeAnimationOptions) {
+    animate(this: HTMLElement, frames: Keyframe[], timing: KeyframeAnimationOptions) {
+      assert.equal(this.style.pointerEvents, 'none')
+      assert.equal(frames[0]?.opacity, 0)
       assert.equal(frames.at(-1)?.opacity, 0)
       assert.doesNotMatch(JSON.stringify(frames), /NaN|undefined/)
+      let offset = 0
+      for (const frame of frames) {
+        if (frame.offset == null) continue
+        assert.ok(frame.offset >= offset && frame.offset <= 1)
+        offset = frame.offset
+      }
+      assert.equal(timing.iterations, 3)
+      assert.equal(timing.delay ?? 0, 0)
+      const duration = Number(timing.duration)
+      assert.ok(duration >= 1000 && duration <= 3000)
       const animation = {
-        loop: timing.iterations === Infinity,
-        state: 'playing',
-        pause() { this.state = 'paused' },
-        play() { this.state = 'playing' },
-        cancel() { this.state = 'cancelled' },
+        duration, playState: 'running',
+        pause() { this.playState = 'paused' },
+        play() { this.playState = 'running' },
+        cancel() { this.playState = 'idle' },
         onfinish() {},
       }
       animations.push(animation)
@@ -45,44 +59,86 @@ function stage(t: TestContext) {
   }
 }
 
-test('every festival has a finite opening, repeatable without stacking or removing ambient motion', t => {
-  const { container, animations } = stage(t)
-  for (const id of ['christmas', 'spring', 'new-year', 'national', 'mid-autumn', 'dragon-boat']) {
+test('every festival starts still, plays exactly three synchronized rounds on request, and clears all sprites', t => {
+  const { container, animations, hide, reduce } = stage(t)
+  for (const id of ids) {
     animations.length = 0
     const motion = mountMotion(container, id)
-    const ambient = container.childElementCount
-    assert.ok(ambient > 0 && animations.every(a => a.loop), id)
-    motion.intro()
-    const opening = container.childElementCount
-    assert.ok(opening > ambient, id)
-    motion.intro()
-    assert.equal(container.childElementCount, opening)
-    for (const a of animations) if (!a.loop && a.state === 'playing') a.onfinish()
-    assert.equal(container.childElementCount, ambient)
-    motion.dispose()
+    assert.equal(animations.length, 0)
     assert.equal(container.childElementCount, 0)
-    assert.ok(animations.filter(a => a.loop).every(a => a.state === 'cancelled'))
+    motion.intro()
+    const count = container.childElementCount
+    assert.ok(count > 0 && count <= 40, id)
+    assert.equal(animations.length, count)
+    assert.equal(new Set(animations.map(a => a.duration)).size, 1)
+    for (const a of animations) a.onfinish()
+    assert.equal(container.childElementCount, 0)
+    hide(true)
+    hide(false)
+    reduce(true)
+    reduce(false)
+    assert.equal(animations.length, count)
+    motion.dispose()
   }
 })
 
-test('motion follows visibility and reduced-motion changes and does not restart after disposal', t => {
+test('replay replaces the previous round and disposal cancels the replacement', t => {
+  const { container, animations } = stage(t)
+  const motion = mountMotion(container, 'labour')
+  motion.intro()
+  assert.ok(container.querySelector('svg rect'))
+  const initial = animations.splice(0)
+  motion.intro()
+  assert.ok(initial.every(a => a.playState === 'idle'))
+  for (const a of initial) a.onfinish()
+  assert.equal(container.childElementCount, initial.length)
+  motion.dispose()
+  assert.ok(animations.every(a => a.playState === 'idle'))
+  motion.intro()
+  assert.equal(container.childElementCount, 0)
+})
+
+test('rain reaches the matching ripples and the two magpies join the star bridge', t => {
+  const { container } = stage(t)
+  const rain = mountMotion(container, 'qingming')
+  rain.intro()
+  const sprites = [...container.querySelectorAll('span')]
+  const rings = sprites.filter(n => n.style.borderRadius === '50%')
+  assert.ok(rings.length > 0)
+  for (const ring of rings) {
+    assert.ok(sprites.some(n => n.style.width === '1px' && n.style.top === ring.style.top && n.style.left === ring.style.left))
+  }
+  rain.dispose()
+  const stars = mountMotion(container, 'qixi')
+  stars.intro()
+  assert.equal(container.querySelectorAll('svg g').length, 2)
+  stars.dispose()
+})
+
+test('visibility resumes only unfinished motion, and reducing motion cancels without restarting', t => {
   const { container, animations, hide, reduce } = stage(t)
-  reduce(true)
   const motion = mountMotion(container, 'christmas')
+  reduce(true)
   motion.intro()
   assert.equal(animations.length, 0)
   reduce(false)
-  assert.ok(container.childElementCount > 0)
+  assert.equal(container.childElementCount, 0)
   hide(true)
   motion.intro()
-  assert.ok(animations.every(a => a.state === 'paused'))
+  assert.ok(animations.length > 1 && animations.every(a => a.playState === 'paused'))
   hide(false)
-  assert.ok(animations.every(a => a.state === 'playing'))
+  assert.ok(animations.every(a => a.playState === 'running'))
+  const finished = animations.shift()!
+  finished.playState = 'finished'
+  hide(true)
+  assert.ok(animations.every(a => a.playState === 'paused'))
+  hide(false)
+  assert.equal(finished.playState, 'finished')
+  finished.onfinish()
   reduce(true)
   assert.equal(container.childElementCount, 0)
-  assert.ok(animations.every(a => a.state === 'cancelled'))
-  motion.dispose()
+  assert.ok(animations.every(a => a.playState === 'idle'))
   reduce(false)
-  motion.intro()
   assert.equal(container.childElementCount, 0)
+  motion.dispose()
 })

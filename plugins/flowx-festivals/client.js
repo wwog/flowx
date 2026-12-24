@@ -6,12 +6,17 @@ import { settings } from './client.modules/settings.js'
 
 export const inject = ['shell']
 
-function mountScene(ctx, festival, occurrence) {
+function mountScene(ctx, festival, occurrence, dismiss) {
   const root = document.documentElement
   root.dataset.festival = festival.id
   const layer = h('div', { class: 'fx-fest-overlay', 'aria-hidden': 'true' })
   document.body.append(layer)
-  const removeOrnaments = mountOrnaments(layer, festival.id, { desktop: !!ctx.get('desktop') })
+  const removeOrnaments = mountOrnaments(layer, festival.id)
+  const title = '关闭本次' + festival.name + '氛围'
+  document.querySelector('.fx-fest-pin')?.append(
+    h('button', { type: 'button', class: 'fx-fest-dismiss', title, 'aria-label': title, onclick: dismiss },
+      h('svg', { width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': 'true' },
+        h('path', { d: 'M2 2l8 8m0-8-8 8', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round' }))))
   const motion = mountMotion(layer, festival.id)
   let disposed = false
   let observer
@@ -54,21 +59,36 @@ function mountScene(ctx, festival, occurrence) {
 export function apply(ctx) {
   const listeners = new Set()
   const state = { calendar: null, enabled: true, selected: 'auto', busy: false, message: '' }
-  let scene, activeKey, timer, pendingPreview
+  const desktop = ctx.get('desktop')
+  let scene, activeKey, timer, pendingPreview, nativeView
   let revision = 0
   let disposed = false
 
   function update() {
     for (const listener of listeners) listener(state)
   }
+  function dismiss() {
+    if (state.current) save('dismissed.' + state.current.id, state.occasion)
+  }
+  function closeDecoration(event) {
+    if (event.detail === state.current?.id) dismiss()
+  }
   function display(id, occurrence) {
+    const item = festivals[id]
+    const view = item?.ornament != null ? id : null
+    if (desktop?.setDecoration && nativeView !== view) {
+      nativeView = view
+      desktop.setDecoration(view).catch(error => {
+        if (nativeView === view) nativeView = undefined
+        console.warn('[flowx-festivals] 窗饰不可用', error)
+      })
+    }
     const key = id && id + '/' + (occurrence?.date ?? 'preview')
     if (key === activeKey) return
     scene?.dispose()
     activeKey = key
-    const item = festivals[id]
     state.current = item ? Object.freeze({ id, name: item.name, date: item.date, greeting: item.greeting }) : undefined
-    scene = id ? mountScene(ctx, state.current, occurrence) : undefined
+    scene = id ? mountScene(ctx, state.current, occurrence, dismiss) : undefined
     ctx.emit('festivals/change', state.current)
   }
   async function refresh() {
@@ -79,14 +99,18 @@ export function apply(ctx) {
         apiRequest('/festivals', { cache: 'no-store' }), ctx.storage.entries(),
       ])
       if (disposed || request !== revision) return
-      const { enabled, preview } = Object.fromEntries(entries)
+      const prefs = Object.fromEntries(entries)
+      const { enabled, preview } = prefs
       state.calendar = calendar
       state.enabled = enabled !== false
       state.selected = calendar.development && typeof preview === 'string' && Object.hasOwn(festivals, preview)
         ? preview : 'auto'
       const auto = state.selected === 'auto'
       const id = auto ? calendar.active?.id : state.selected
-      display(state.enabled && Object.hasOwn(festivals, id) ? id : undefined, auto ? calendar.active : null)
+      state.occasion = id && calendar.active?.id === id ? calendar.active.date : 'preview'
+      state.dismissed = state.enabled && Object.hasOwn(festivals, id) && prefs['dismissed.' + id] === state.occasion
+        ? id : undefined
+      display(state.enabled && !state.dismissed && Object.hasOwn(festivals, id) ? id : undefined, auto ? calendar.active : null)
       // The storage notification can supersede the read started by save().
       if (pendingPreview && pendingPreview === state.current?.id) scene.replay()
       pendingPreview = undefined
@@ -107,7 +131,8 @@ export function apply(ctx) {
     state.busy = true
     update()
     try {
-      await ctx.storage.set(key, value)
+      if (value === undefined) await ctx.storage.delete(key)
+      else await ctx.storage.set(key, value)
       if (disposed) return
       pendingPreview = key === 'preview' && value !== 'auto' ? value : undefined
       await refresh()
@@ -127,21 +152,25 @@ export function apply(ctx) {
         listener(state)
         return () => listeners.delete(listener)
       },
-      save, replay: () => scene?.replay(),
+      save, replay: () => scene?.replay(), restore: () => {
+        if (state.dismissed) save('dismissed.' + state.dismissed)
+      },
     }))
   ctx.storage.onChange(key => {
-    if (!key || key === 'preview' || key === 'enabled') refresh()
+    if (!key || key === 'preview' || key === 'enabled' || key.startsWith('dismissed.')) refresh()
   })
   ctx.effect(() => {
     const style = h('style', {}, themeStyles)
     document.head.append(style)
     const resume = () => { if (!document.hidden) refresh() }
     document.addEventListener('visibilitychange', resume)
+    window.addEventListener('flowx-decoration-close', closeDecoration)
     refresh()
     return () => {
       disposed = true
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', resume)
+      window.removeEventListener('flowx-decoration-close', closeDecoration)
       display(undefined)
       style.remove()
     }

@@ -4,6 +4,7 @@ import {
 } from 'node:fs'
 import { dirname, join, parse, resolve } from 'node:path'
 import { build } from 'esbuild'
+import { festivalArtwork } from '../packages/festivals/src/artwork.ts'
 import { buildTmm, nativeDir, nativeFile } from './build-tmm.ts'
 
 const root = resolve(import.meta.dirname, '..')
@@ -43,10 +44,12 @@ export async function assembleCli(dest: string) {
   }
   for (const file of [
     'client-kernel/src/kernel.js', 'client-modules/src/favicon.png', 'client-modules/vendor/react.js',
-    'festivals/src/mascots.webp', 'festivals/src/winter.webp', 'festivals/src/landscapes.webp',
+    ...festivalArtwork.map(file => 'festivals/src/' + file),
   ]) {
     copy('packages/' + file, 'node_modules/@flowx/' + file)
   }
+
+  copy('packages/festivals/node_modules/lunar-typescript/LICENSE', 'node_modules/@flowx/festivals/LICENSE.lunar-typescript')
 
   // Only publish declared entries, browser modules and explicit release assets.
   for (const dir of readdirSync('plugins')) {

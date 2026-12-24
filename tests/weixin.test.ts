@@ -112,10 +112,10 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
   const channels = async () => (await (await host.url('/api/agent')).json()).channels
   const confirmed = { status: 'confirmed', bot_token: 'private-token', ilink_user_id: 'private-user',
     ilink_bot_id: 'private-bot', baseurl: 'https://regional.weixin.qq.com' }
-  async function bind() {
+  async function bind(workflowsToEnable?: { id: string; title: string }[]) {
     const { ticket } = await (await scan({})).json()
     statuses.push(confirmed)
-    assert.deepEqual(await (await scan({ ticket })).json(), { status: 2 })
+    assert.deepEqual(await (await scan({ ticket })).json(), { status: 2, ...workflowsToEnable && { workflowsToEnable } })
     return (await meta()).agentChat
   }
   return { get host() { return host }, scan, meta, channels, statuses, confirmed, bind, polls, prompts, sent, requests, downloads, upload,
@@ -209,12 +209,13 @@ test('unbinding Weixin persists schedule shutdown across rebind and restart, unl
   const enabled = (id: string) => f.host.host.ctx.definitions.triggersEnabled(id)
   const enable = (id: string) => f.host.url('/api/workflows/' + id + '/triggers', { method: 'PUT', body: { enabled: true } })
   const scheduled = ['send', 'receive']
+  const paused = [{ id: 'receive', title: 'receive' }, { id: 'send', title: 'send' }]
   const assertOff = () => {
     for (const id of scheduled) assert.equal(enabled(id), false, id)
     for (const id of ['manual', 'other']) assert.equal(enabled(id), true, id)
   }
   assertOff()
-  await f.bind()
+  await f.bind(paused)
   assertOff()
   for (const id of scheduled) assert.equal((await enable(id)).status, 200)
   await f.restart()
@@ -227,7 +228,8 @@ test('unbinding Weixin persists schedule shutdown across rebind and restart, unl
   assertOff()
   assert.equal((await enable('send')).status, 400)
   f.failProbe(false)
-  await f.bind()
+  await f.restart()
+  await f.bind(paused)
   assertOff()
   await f.restart()
   assertOff()

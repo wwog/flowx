@@ -22,8 +22,8 @@ import type {
 import { foldRun, interruptedStep, isTerminalStatus, toRunView, type RunFold } from './fold.ts'
 import { canonicalJson, sha256 } from './json.ts'
 import { decideFailure } from './retry.ts'
-import { affectedSchedules } from './editor.ts'
-import type { DefinitionsService } from './definitions.ts'
+import { affectedSchedules, takeReadyWorkflows } from './editor.ts'
+import type { DefinitionsService, TriggerPause } from './definitions.ts'
 import { missingNodeError, type AnyNodeDefinition, type NodesService } from './nodes.ts'
 import type {
   JournalEvent,
@@ -341,6 +341,10 @@ export class RuntimeService implements WorkflowsService {
 
   schedulesUsingApp(id: string) {
     return affectedSchedules(this.ctx, id)
+  }
+
+  takeReadyWorkflows(restored: TriggerPause) {
+    return takeReadyWorkflows(this.ctx, { restored })
   }
 
   runsUsingNodes(types: ReadonlySet<string>): RunSummary[] | undefined {

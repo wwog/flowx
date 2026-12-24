@@ -1,41 +1,34 @@
 import type { Context } from '@flowx/kernel'
-import { externalTriggerIds, isTerminalStatus, sha256 } from '@flowx/runtime'
+import { isTerminalStatus, sha256, triggeredWorkflows } from '@flowx/runtime'
 import { HttpError } from '@flowx/server'
 import type { PluginInfo } from './index.ts'
 
-// Only the current graph controls future triggers. A run may still use an older
-// graph, even after the user deletes the workflow.
-function referencingWorkflows(ctx: Context, types: Set<string>) {
-  const external = externalTriggerIds(ctx)
+function affectedWorkflows(ctx: Context, types: Set<string>) {
   const workflows = []
-  for (const { id, title, revision } of ctx.definitions?.list() ?? []) {
-    const definition = ctx.definitions.load(ctx.definitions.get(id, revision)!)
-    if (!definition.graph.nodes.some(node => types.has(node.type))) continue
-    const automatic = external.has(id) || definition.triggers.some(t => t.type !== 'manual')
-    workflows.push({ id, title: title || id, revision, disableTriggers: automatic && ctx.definitions.triggersEnabled(id) })
+  if (types.size) {
+    for (const { nodes, ...workflow } of triggeredWorkflows(ctx, 'automatic')) {
+      if (nodes.some(node => types.has(node.type))) workflows.push(workflow)
+    }
   }
   return workflows
 }
 
 export function pauseDisabledWorkflows(ctx: Context) {
-  const types = new Set(ctx.nodes?.disabledNodes().map(node => node.name))
-  if (!types.size) return
-  for (const workflow of referencingWorkflows(ctx, types)) {
-    if (workflow.disableTriggers) ctx.definitions.setTriggersEnabled(workflow.id, false)
+  const owners = new Map(ctx.nodes?.disabledNodes().map(node => [node.name, node.plugin]))
+  if (!owners.size) return
+  for (const { id, nodes } of triggeredWorkflows(ctx, 'automatic')) {
+    const missing = nodes.find(node => owners.has(node.type))
+    if (missing) ctx.definitions.pauseTriggers(id, { kind: 'plugin', name: owners.get(missing.type)! })
   }
 }
 
 export function stopPlan(ctx: Context, plugin: PluginInfo, remove: boolean) {
   const types = ctx.nodes?.pluginTypes(plugin.name) ?? new Set<string>()
-  const workflows = types.size ? referencingWorkflows(ctx, types) : []
+  const workflows = affectedWorkflows(ctx, types)
+  // Pinned runs may use older or deleted graphs. Count them separately from trigger changes.
   const runs = types.size && ctx.workflows ? ctx.workflows.runsUsingNodes(types) : []
   if (!runs) throw new HttpError(409, 'PLUGIN_BUSY', '无法核对未结束任务的工作流版本，请检查后重试')
   const stop = runs.filter(run => !isTerminalStatus(run.status)).map(run => run.runId).sort()
-  for (const { definitionId: id, revision } of runs) {
-    if (workflows.some(workflow => workflow.id === id)) continue
-    const title = ctx.definitions.get(id, revision)?.title || id
-    workflows.push({ id, title, revision, disableTriggers: false })
-  }
   const nodes = [...types].sort()
   workflows.sort((a, b) => a.id.localeCompare(b.id))
   const fingerprint = sha256(JSON.stringify([plugin.name, plugin.version, remove, nodes, workflows, stop]))
@@ -44,13 +37,11 @@ export function stopPlan(ctx: Context, plugin: PluginInfo, remove: boolean) {
 
 export async function stopWorkflows(ctx: Context, plugin: PluginInfo, remove: boolean, confirmation: unknown) {
   const plan = stopPlan(ctx, plugin, remove)
-  const needsStop = plan.stop.length || plan.workflows.some(workflow => workflow.disableTriggers)
+  const needsStop = plan.stop.length || plan.workflows.length
   if ((needsStop || confirmation !== undefined) && confirmation !== plan.fingerprint) {
     throw new HttpError(409, 'PLUGIN_STOP_REQUIRED', '请重新核对并确认将停止的关联工作流')
   }
-  for (const workflow of plan.workflows) {
-    if (workflow.disableTriggers) ctx.definitions.setTriggersEnabled(workflow.id, false)
-  }
+  for (const { id } of plan.workflows) ctx.definitions.pauseTriggers(id, { kind: 'plugin', name: plugin.name })
   if (plan.stop.length) {
     const reason = `运行插件「${plugin.name}」${remove ? '移除' : '停用'}`
     await Promise.all(plan.stop.map(id => ctx.workflows.cancel(id, reason)))
@@ -61,7 +52,7 @@ export async function stopWorkflows(ctx: Context, plugin: PluginInfo, remove: bo
     }
     // Another window could have started work or re-enabled a trigger during cleanup.
     const current = stopPlan(ctx, plugin, remove)
-    if (current.stop.length || current.workflows.some(workflow => workflow.disableTriggers)) {
+    if (current.stop.length || current.workflows.length) {
       throw new HttpError(409, 'PLUGIN_STOP_REQUIRED', '已停止确认的任务，关联工作流有新活动，请重新核对')
     }
   }

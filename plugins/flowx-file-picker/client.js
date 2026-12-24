@@ -133,7 +133,7 @@ export function apply(ctx) {
   ctx.provide('filePicker', FilePicker)
   let close
   ctx.effect(() => () => close?.(null))
-  ctx.provide('pickExportDirectory', note => new Promise(resolve => {
+  ctx.provide('pickExportDirectory', ({ caption, note }) => new Promise(resolve => {
     close?.(null)
     const root = createRoot(document.createElement('div'))
     const finish = result => {
@@ -142,7 +142,7 @@ export function apply(ctx) {
       resolve(result)
     }
     close = finish
-    root.render(h(FilePicker, { mode: 'directory', caption: '导出工作流', note,
+    root.render(h(FilePicker, { mode: 'directory', caption, note,
       onDownload: () => finish({ download: true }), onClose: directory => finish(directory && { directory }) }))
   }))
 }

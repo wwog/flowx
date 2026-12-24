@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { BASE_ENABLED, hostFor } from './host-helpers.ts'
 import { makeTempDir, writeGraph } from './helpers.ts'
@@ -48,6 +48,26 @@ test('export includes the active external node revision and assets once, and sav
   assert.equal((await source.url('/api/plugins/flowx-node-delay/export')).status, 403)
 
   const directory = makeTempDir('transfer-dest-')
+  const pluginEndpoint = '/api/plugins/fixture-provider/export'
+  const savePlugin = (directory: string, path = pluginEndpoint) => source.url(path, {
+    method: 'POST', headers: { 'x-flowx-export': '1' }, body: { directory },
+  })
+  assert.equal((await source.url(pluginEndpoint, { method: 'POST', body: { directory } })).status, 403)
+  assert.equal((await savePlugin(directory, '/api/plugins/flowx-node-delay/export')).status, 403)
+  assert.equal((await savePlugin('../')).status, 400)
+  assert.equal((await savePlugin(dir)).status, 400)
+  const link = join(directory, 'link')
+  symlinkSync(join(dir, 'assets'), link, 'dir')
+  assert.equal((await savePlugin(link)).status, 400)
+  const pluginOutput = join(realpathSync(directory), 'fixture-provider.flowx-plugin.json')
+  const saved = await savePlugin(directory)
+  assert.equal(saved.status, 200, await saved.clone().text())
+  assert.equal((await saved.json()).path, pluginOutput)
+  assert.deepEqual(JSON.parse(readFileSync(pluginOutput, 'utf8')), pkg)
+  writeFileSync(pluginOutput, 'existing')
+  assert.match((await (await savePlugin(directory)).json()).path, /fixture-provider \(2\)\.flowx-plugin\.json$/)
+  assert.equal(readFileSync(pluginOutput, 'utf8'), 'existing')
+
   const revision = source.host.ctx.definitions.get('share')!.revision
   const save = (path: string, match = revision) => source.url(endpoint, {
     method: 'POST', body: { directory: path }, headers: { 'x-flowx-export': '1', 'if-match': JSON.stringify(match) },

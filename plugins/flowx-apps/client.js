@@ -1,4 +1,5 @@
-import { el, groupBy, h } from '@flowx/client-modules/ui'
+import { el, groupBy, h, workflowImpact } from '@flowx/client-modules/ui'
+import { remindToEnableWorkflows } from '@flowx/client-modules/modal'
 export const inject = ['slots', 'shell']
 
 const CSS = `
@@ -44,12 +45,6 @@ const CSS = `
 .fx-apps dialog a { display: inline-block; margin-top: 10px; color: var(--fx-blue); text-underline-offset: 3px; }
 .fx-apps dialog a.fx-btn { display: inline-flex; margin: 0; color: var(--fx-inverse); text-decoration: none; }
 .fx-apps dialog p { overflow-wrap: anywhere; }
-.fx-apps-impact { margin: 16px 0; font-size: 14px; }
-.fx-apps-impact strong { color: var(--fx-amber); }
-.fx-apps-impact ul { margin: 8px 0; padding-left: 22px; max-height: min(28vh, 220px); overflow: auto; }
-.fx-apps-impact li { padding: 3px 0; overflow-wrap: anywhere; }
-.fx-apps-impact li::marker { color: var(--fx-amber); }
-.fx-apps-impact small { color: var(--fx-muted); }
 .fx-apps dialog .fx-apps-feedback { color: var(--fx-amber); }
 .fx-apps dialog .fx-apps-feedback:empty { display: none; }
 .fx-apps dialog .fx-btn-danger { margin-right: auto; }
@@ -111,6 +106,10 @@ function page(ctx, { sidebar, closeSidebar, target }) {
   function notice(text, error = false) {
     message.textContent = text
     message.classList.toggle('error', error)
+  }
+
+  function remindAfterConnect(app, result) {
+    remindToEnableWorkflows(root, ctx.shell, result, '「' + app.name + '」已连接。')
   }
 
   let stopScan
@@ -189,6 +188,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
             qr = undefined
             dialog.close()
             notice(app.name + ' 已连接。')
+            remindAfterConnect(app, result)
             return load()
           }
           if (result.status === 3) {
@@ -232,14 +232,8 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       if (disposed || !dialog.open || !dialog.contains(confirm)) return
       if (!ok || !Array.isArray(result.workflows) || !result.fingerprint) throw new Error()
       const { workflows, fingerprint } = result
-      if (workflows.length) {
-        const titles = groupBy(workflows, item => item.title)
-        feedback.before(h('div', { class: 'fx-apps-impact' },
-          h('strong', {}, '以下 ' + workflows.length + ' 个定时工作流将自动停用'),
-          h('ul', { 'aria-label': '将停用的定时工作流' }, workflows.map(({ title, id }) =>
-            h('li', {}, title, titles.get(title).length > 1 && h('small', {}, ' · ' + id)))),
-          '重新连接后需手动开启。'))
-      }
+      const impact = workflowImpact(workflows, '定时工作流', '重新连接后需手动开启。')
+      if (impact) feedback.before(impact)
       feedback.textContent = changed && workflows.length ? '列表已更新，请重新确认。' : ''
       confirm.onclick = () => change(app, 'disconnect', { confirmation: fingerprint })
       confirm.disabled = false
@@ -549,7 +543,7 @@ function page(ctx, { sidebar, closeSidebar, target }) {
         if (result.status !== 'pending') {
           notice(results.get(result.status) || results.get('invalid'), !['connected', 'cancelled'].includes(result.status))
           await load()
-          return
+          return result
         }
         if (!cancel) await new Promise(resolve => {
           const timer = setTimeout(resolve, 1000)
@@ -598,10 +592,12 @@ function page(ctx, { sidebar, closeSidebar, target }) {
       }
       if (oauth) {
         feedback = message
-        await waitForAuthorization(app, result)
+        const receipt = await waitForAuthorization(app, result)
+        if (receipt?.status === 'connected') remindAfterConnect(app, receipt)
         return
       }
       notice(app.name + { connect: ' 已连接。', bind: ' 已连接。', probe: ' 连接正常。', disconnect: ' 已断开。' }[action])
+      if (action === 'connect' || action === 'bind') remindAfterConnect(app, result)
       await load()
     } catch {
       if (feedback === message) message.classList.add('error')

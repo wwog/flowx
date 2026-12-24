@@ -1,10 +1,11 @@
 import type { Context } from '@flowx/kernel'
 import {
-  checkWorkflow, commitGraphSave, externalTriggerIds, foldRun, nodeCatalog, planGraphSave, setWorkflowTriggers, toRunView,
+  checkWorkflow, commitGraphSave, externalTriggerIds, foldRun, nodeCatalog, planGraphSave, setWorkflowTriggers, takeReadyWorkflows, toRunView,
   type DefinitionRecord, type DefinitionSummary, type JournalEvent, type RunStatus, type RunSummary,
 } from '@flowx/runtime'
 import { FlowxError, parseWorkflowCanvas, type GraphRunTarget, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
 import { HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
+import { exportDirectory } from '@flowx/server/export'
 import { canvasOnly, saveExport } from './transfer.ts'
 import { registerTerminals, terminalPrompts } from './terminal.ts'
 
@@ -92,15 +93,32 @@ export function apply(ctx: Context): void {
     triggersEnabled: definitions.triggersEnabled(record.id),
   })
 
+  // Reading the catalog must not claim a reminder on behalf of a hidden editor or API consumer.
+  function pendingReminders(items: { id: string; check?: ReturnType<typeof checkWorkflow> }[]) {
+    const pending = new Set(definitions.pendingTriggerPauses().map(item => item.id))
+    if (!pending.size) return {}
+    const pendingEnable = items.filter(({ id, check }) =>
+      pending.has(id) && check && !check.issues.length && !check.incompleteReason).map(item => item.id)
+    return pendingEnable.length ? { pendingEnable } : {}
+  }
+
   add('GET', '/api/workflows', request => {
-    if (request.query.get('checks') === '1') {
-      return { workflows: definitions.list().map(record => {
-        const { id, revision, check } = workflowView(record, true)
-        return { id, revision, check, triggersEnabled: definitions.triggersEnabled(id) }
-      }) }
-    }
+    const checksOnly = request.query.get('checks') === '1'
     const external = externalTriggerIds(ctx)
-    return { workflows: definitions.list().map(record => editorView(record, external)) }
+    const items = definitions.list().map(record => {
+      if (!checksOnly) return editorView(record, external)
+      const { id, revision, check } = workflowView(record, true)
+      return { id, revision, check, triggersEnabled: definitions.triggersEnabled(id) }
+    })
+    return { workflows: items, ...pendingReminders(items) }
+  })
+
+  add('POST', '/api/workflows/enable-reminders', request => {
+    const { ids } = objectBody(request)
+    if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) {
+      throw new HttpError(400, 'BAD_REQUEST', 'ids must be an array of workflow IDs')
+    }
+    return { workflowsToEnable: takeReadyWorkflows(ctx, { ids: new Set(ids) }) }
   })
 
   const currentWorkflow = (request: FlowxRequest) => {
@@ -142,10 +160,10 @@ export function apply(ctx: Context): void {
   })
 
   add('POST', '/api/workflows/:id/export', request => {
-    if (request.headers['x-flowx-export'] !== '1') throw new HttpError(403, 'EXPORT_HEADER', '请从导出窗口保存文件')
+    const directory = exportDirectory(request)
     const record = currentWorkflow(request)
     checkRevision(record.id, request.headers['if-match'])
-    return saveExport(objectBody(request).directory, record.sourcePath, exportSpec(record))
+    return saveExport(directory, record.sourcePath, exportSpec(record))
   })
 
   add('POST', '/api/workflows/preview', request => {
@@ -217,7 +235,8 @@ export function apply(ctx: Context): void {
         'Saving these node edits requires confirmation to stop the workflow')
     }
     const record = await commitGraphSave(ctx, spec, plan)
-    return { ok: true, workflow: editorView(record) }
+    const workflow = editorView(record)
+    return { ok: true, workflow, ...pendingReminders([workflow]) }
   })
 
   // Metadata for the visual editor's node palette.

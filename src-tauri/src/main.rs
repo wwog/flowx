@@ -1,3 +1,4 @@
+mod decoration;
 mod host;
 #[cfg(target_os = "macos")]
 mod tapd;
@@ -20,6 +21,10 @@ struct Desktop {
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 enum Action {
     FirstFrame,
+    SetDecoration {
+        view: Option<String>,
+    },
+    DismissDecoration,
     Open {
         label: String,
         page: Option<String>,
@@ -130,6 +135,9 @@ async fn window_action(
     action: Action,
 ) -> Result<(), String> {
     let app = window.app_handle();
+    if matches!(action, Action::DismissDecoration) {
+        return decoration::dismiss(&window);
+    }
     if !valid_id(window.label(), false) {
         return Err("Not a workbench window".into());
     }
@@ -144,6 +152,8 @@ async fn window_action(
             .ok_or_else(|| format!("Unknown window {id}")),
     };
     match action {
+        Action::SetDecoration { view } => return decoration::set(&window, &state.base, view),
+        Action::DismissDecoration => unreachable!(),
         Action::FirstFrame => show_initial_frame(&window),
         Action::Open {
             label,
@@ -234,15 +244,14 @@ fn main() {
             } if update::blocked(app) || (workbench_count(app) == 1 && update::defer_exit(app)) => {
                 api.prevent_close();
             }
-            RunEvent::WindowEvent {
-                label,
-                event: tauri::WindowEvent::Destroyed,
-                ..
-            } if valid_id(&label, false)
-                && workbench_count(app) == 0
-                && !app.webview_windows().is_empty() =>
-            {
-                app.exit(0);
+            RunEvent::WindowEvent { label, event, .. } if valid_id(&label, false) => {
+                decoration::track(app, &label, &event);
+                if matches!(event, tauri::WindowEvent::Destroyed)
+                    && workbench_count(app) == 0
+                    && !app.webview_windows().is_empty()
+                {
+                    app.exit(0);
+                }
             }
             RunEvent::Exit => {
                 if let Some(desktop) = app.try_state::<Desktop>() {

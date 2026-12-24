@@ -12,10 +12,12 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@flowx/kernel'
 import { HttpError, HttpResult } from '@flowx/server'
+import { exportDirectory, saveJsonExport } from '@flowx/server/export'
 import {
   copyRevision, discoverPlugins, pluginNamePattern, probePlugin, readPluginManifest, readPluginState,
   validatePluginDirectory, writePluginState, type HotPlugins,
@@ -65,6 +67,7 @@ export interface InstallResult {
   installedDir: string
   restartRequired: boolean
   hotReloaded: boolean
+  workflowsToEnable?: { id: string; title: string }[]
 }
 
 interface Preview {
@@ -350,6 +353,22 @@ class PluginManager {
     return this.pack(this.managed(name))
   }
 
+  savePlugin(name: string, directory: string) {
+    const plugin = this.managed(name)
+    const snapshot = this.revisions.snapshotDirectory(name)
+    return saveJsonExport(directory, {
+      name, extension: '.flowx-plugin.json', data: this.pack(plugin),
+      async validateDestination(dest) {
+        for (const dir of snapshot ? [plugin.dir, snapshot] : [plugin.dir]) {
+          const root = await realpath(dir)
+          if (dest === root || dest.startsWith(root + sep)) {
+            throw new HttpError(400, 'INVALID_DIRECTORY', '请在插件目录之外保存导出文件')
+          }
+        }
+      },
+    })
+  }
+
   exportForNodes(types: string[]) {
     const catalog = new Map(this.list().plugins.map(plugin => [plugin.name, plugin]))
     const owners = new Map(this.ctx.nodes.disabledNodes().map(node => [node.name, node.plugin]))
@@ -415,6 +434,13 @@ class PluginManager {
     const disabled = this.state.disabled.filter((item) => item !== name)
     if (!enabled) disabled.push(plugin.name)
     const names = enabled ? [] : await this.prepareStop(plugin, false, confirmation, signal)
+    const finish = (result: InstallResult) => {
+      if (enabled && !plugin.enabled && !result.restartRequired) {
+        const ready = this.ctx.workflows?.takeReadyWorkflows({ kind: 'plugin', name: plugin.name })
+        if (ready?.length) result.workflowsToEnable = ready
+      }
+      return result
+    }
     const save = () => {
       this.save({ ...this.state, disabled })
       if (enabled) this.ctx.nodes?.setPluginState(plugin.name, 'enabled')
@@ -423,7 +449,7 @@ class PluginManager {
     if (plugin.active === enabled || (!plugin.hotReloadable && !this.revisions.hasRevision(plugin.name))) {
       save()
       if (plugin.hasHostEntry) this.ctx.emit('flowx/nodes-changed')
-      return this.result({ ...plugin, enabled }, false, plugin.active !== enabled)
+      return finish(this.result({ ...plugin, enabled }, false, plugin.active !== enabled))
     }
     const candidate = enabled ? validateStagedPlugin(plugin.dir) : undefined
     if (candidate && candidate.name !== plugin.name) throw new Error('插件名称已改变，请重启')
@@ -438,7 +464,7 @@ class PluginManager {
     if (candidate) this.external = undefined
     const current = candidate ? this.describe(candidate, plugin.source) :
       { ...plugin, enabled, active: !hot && plugin.active }
-    return this.result(current, hot)
+    return finish(this.result(current, hot))
   }
 
   async remove(body: unknown, signal: AbortSignal) {
@@ -769,6 +795,8 @@ export function apply(ctx: Context, rawConfig: unknown): void {
       'cache-control': 'no-store',
     } })
   })
+  ctx.server.route('POST', '/api/plugins/:name/export', request =>
+    manager.savePlugin(request.params.name, exportDirectory(request)))
   ctx.server.route('GET', '/api/plugins', () => {
     const catalog = manager.list()
     const services = new Map(ctx.kernel.pluginServices().map(host => [host.name, host]))

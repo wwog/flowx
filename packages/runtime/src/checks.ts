@@ -95,7 +95,10 @@ export function requiredApp(node: AnyNodeDefinition, config: Record<string, unkn
 }
 
 // Diagnostics describe the current machine, never the saved graph or a pinned run.
-export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinition, { stepsOnly = false } = {}) {
+export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinition, { stepsOnly = false, dependencies }: {
+  stepsOnly?: boolean
+  dependencies?: { app: Set<string>; plugin: Set<string> }
+} = {}) {
   const issues: NodeIssue[] = []
   for (const { id: nodeId, type, title, config = {} } of definition.graph.nodes) {
     if (stepsOnly && type.startsWith('trigger.')) continue
@@ -113,12 +116,16 @@ export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinitio
       continue
     }
     const node = entry.definition
+    dependencies?.plugin.add(entry.plugin)
     try {
       const dynamic = dynamicFields(node, config)
       let dependency = entry.unavailable?.message
       if (!dependency && node.requiresApp) {
         const app = requiredApp(node, config, dynamic)
-        if (app) dependency = nodes.checkBinding(app, structuredClone(config), dynamic)
+        if (app) {
+          dependencies?.app.add(app)
+          dependency = nodes.checkBinding(app, structuredClone(config), dynamic)
+        }
       }
       if (dependency !== undefined && typeof dependency !== 'string') throw new TypeError()
       if (dependency) issues.push({ nodeId, kind: 'local', message: dependency })

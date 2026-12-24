@@ -1,45 +1,73 @@
 export const festivals = {
   'new-year': {
-    name: '元旦', date: '1 月 1 日', greeting: '新年快乐', mascot: '50% 0', scene: 'winter', bounds: [415, 796],
-    accent: 'light-dark(#4c55a2, #b3c1ff)', sky: 'light-dark(#e4eaff, #17224a)', theme: true,
+    name: '元旦', date: '1 月 1 日', greeting: '新年快乐！', art: ['mascots', 1],
+    accent: 'light-dark(#4c55a2, #b3c1ff)', sky: 'light-dark(#e4eaff, #17224a)', ornament: 4,
+  },
+  eve: {
+    name: '除夕', date: '春节前一日', greeting: '除夕团圆！', art: ['holidays', 0],
+    accent: 'light-dark(#a52a31, #ffad86)', sky: 'light-dark(#ffd9cf, #501928)',
   },
   spring: {
-    name: '春节', date: '正月初一', greeting: '新春大吉', mascot: '100% 0', scene: 'winter', bounds: [815, 1225],
-    accent: 'light-dark(#ae311e, #ffad86)', sky: 'light-dark(#ffe5c6, #52221b)', theme: true,
+    name: '春节', date: '正月初一', greeting: '新春大吉！', art: ['mascots', 2],
+    accent: 'light-dark(#ae311e, #ffad86)', sky: 'light-dark(#ffe5c6, #52221b)', ornament: 1,
+  },
+  lantern: {
+    name: '元宵节', date: '正月十五', greeting: '元宵快乐！', art: ['holidays', 1],
+    accent: 'light-dark(#9c3052, #ffb98f)', sky: 'light-dark(#ffdae1, #422046)',
+  },
+  qingming: {
+    name: '清明节', date: '清明节气', greeting: '清明寄思。', art: ['holidays', 2],
+    accent: 'light-dark(#3c695e, #acd2c1)', sky: 'light-dark(#d9ebe4, #223c3c)',
+  },
+  labour: {
+    name: '劳动节', date: '5 月 1 日', greeting: '劳动节快乐！', art: ['holidays', 3],
+    accent: 'light-dark(#98521a, #ffcb6f)', sky: 'light-dark(#ffedbf, #45321c)', ornament: 3,
   },
   'dragon-boat': {
-    name: '端午节', date: '五月初五', greeting: '端午安康', mascot: '0 100%', scene: 'landscapes', bounds: [20, 431],
+    name: '端午节', date: '五月初五', greeting: '端午安康！', art: ['mascots', 3],
     accent: 'light-dark(#15674d, #79d9b9)', sky: 'light-dark(#d6f4e9, #0b3b38)',
   },
+  qixi: {
+    name: '七夕节', date: '七月初七', greeting: '七夕，愿长相伴。', art: ['holidays', 4],
+    accent: 'light-dark(#6743a6, #d4baff)', sky: 'light-dark(#e6deff, #2a234e)',
+  },
   'mid-autumn': {
-    name: '中秋节', date: '八月十五', greeting: '中秋快乐', mascot: '50% 100%', scene: 'landscapes', bounds: [453, 808],
+    name: '中秋节', date: '八月十五', greeting: '中秋快乐！', art: ['mascots', 4],
     accent: 'light-dark(#84511c, #ffcf79)', sky: 'light-dark(#ffe8ba, #203450)',
   },
   national: {
-    name: '国庆节', date: '10 月 1 日', greeting: '国庆快乐', mascot: '100% 100%', scene: 'landscapes', bounds: [837, 1199],
-    accent: 'light-dark(#aa233b, #ff9ea6)', sky: 'light-dark(#ffdfd9, #4a1623)', theme: true,
+    name: '国庆节', date: '10 月 1 日', greeting: '国庆快乐！', art: ['mascots', 5],
+    accent: 'light-dark(#aa233b, #ff9ea6)', sky: 'light-dark(#ffdfd9, #4a1623)', ornament: 2,
+  },
+  chongyang: {
+    name: '重阳节', date: '九月初九', greeting: '重阳安康！', art: ['holidays', 5],
+    accent: 'light-dark(#8b5119, #ffcc7c)', sky: 'light-dark(#ffe9b8, #44301b)',
   },
   christmas: {
-    name: '圣诞节', date: '12 月 25 日', greeting: '圣诞快乐', mascot: '0 0', scene: 'winter', bounds: [0, 396],
-    accent: 'light-dark(#116450, #86dec1)', sky: 'light-dark(#d4efef, #123844)', theme: true,
+    name: '圣诞节', date: '12 月 25 日', greeting: '圣诞快乐！', art: ['mascots', 0],
+    accent: 'light-dark(#116450, #86dec1)', sky: 'light-dark(#d4efef, #123844)', ornament: 0,
   },
 }
 
-// The three panoramas in each sheet have different heights and transparent gutters.
-function variables(id, { mascot, scene, bounds: [top, bottom], accent, sky }) {
-  const sheet = 1254
-  const height = bottom - top
+function sprite(sheet, cell) {
+  const x = (cell % 3) * 50
+  // The rabbit lantern tassel extends below the midpoint of the sheet.
+  const y = (cell < 3 ? 0 : 100) + (sheet === 'holidays' && cell % 3 === 1 ? 3.5 : 0)
+  return `url("/api/festivals/${sheet}.webp") ${x}% ${y}% / 300% 200% no-repeat`
+}
+
+function variables(id, { art, accent, sky, ornament }) {
   return `
     :root[data-festival="${id}"], .fx-fest-choice[value="${id}"] {
       --fx-festival: ${accent};
       --fest-sky: ${sky};
-      --fest-mascot: ${mascot};
-      --fest-land: url("/api/festivals/${scene}.webp") 50% ${100 * top / (sheet - height)}% / 100% ${100 * sheet / height}% no-repeat;
+      --fest-mascot: ${sprite(...art)};
+      ${ornament == null ? '' : '--fest-ornament: ' + sprite('ornaments', ornament) + ';'}
     }
   `
 }
 
-const themed = Object.keys(festivals).filter(id => festivals[id].theme).map(id => `[data-festival="${id}"]`).join(',')
+const themed = Object.keys(festivals).filter(id => festivals[id].ornament != null).map(id => `[data-festival="${id}"]`).join(',')
 
 export const themeStyles = `
 ${Object.entries(festivals).map(([id, item]) => variables(id, item)).join('')}
@@ -62,29 +90,28 @@ ${Object.entries(festivals).map(([id, item]) => variables(id, item)).join('')}
 }
 .fx-fest-mascot {
   display: block; width: 100px; aspect-ratio: 1; flex: none;
-  background: url("/api/festivals/mascots.webp") var(--fest-mascot) / 300% 200% no-repeat;
+  background: var(--fest-mascot);
   filter: drop-shadow(0 6px 5px #3b1b101a);
 }
-[data-festival] :is(.ag-main:has(.ag-empty), .fx-empty-canvas:has(.fx-empty-icon)) {
-  isolation: isolate;
-  background: radial-gradient(ellipse 72% 48% at 50% 100%, var(--fest-sky), transparent);
+
+.fx-fest-pin .fx-fest-dismiss {
+  display: grid; place-content: center; position:absolute; inset:0; margin:auto; width:20px; height:20px;
+  cursor:pointer; padding:0; border:1px solid #ffffffaa; border-radius:50%; background:#302b2bea;
+  box-shadow:0 1px 4px #0003; opacity:0; color:white; pointer-events:none;
 }
-[data-festival] :is(.ag-main:has(.ag-empty), .fx-empty-canvas:has(.fx-empty-icon))::before {
-  content: ''; position: absolute; z-index: -1; inset: auto 0 0; pointer-events: none;
-  width: 100%; aspect-ratio: 3.135; max-height: 44%; background: var(--fest-land);
-  mask-image: linear-gradient(90deg, black 5%, transparent 40% 60%, black 95%);
+.fx-fest-pin:hover .fx-fest-dismiss, .fx-fest-dismiss:focus-visible { opacity:1; pointer-events:auto }
+:is(${themed}) .ag-main:has(.ag-empty) .ag-box:has(textarea:placeholder-shown) {
+  position:relative; isolation:isolate;
 }
-[data-festival] .fx-empty-canvas:has(.fx-empty-icon)::before {
-  mask-image: radial-gradient(ellipse 40% 44% at 50% 0%, transparent, black);
+:is(${themed}) .ag-main:has(.ag-empty) .ag-box:has(textarea:placeholder-shown)::before {
+  content:''; position:absolute; z-index:-1; right:18px; top:5px; width:55px; height:55px;
+  pointer-events:none; opacity:.12; background:var(--fest-ornament);
 }
 .ag-empty > .fx-fest-mascot {
-  width: clamp(70px, 17vh, 138px); margin: -24px 0 -12px;
+  width: clamp(70px, 16vh, 124px); margin: -24px 0 -12px;
 }
-@media (max-width: 1020px) and (min-height: 640px) {
-  [data-festival] .ag-main:has(.ag-empty)::before {
-    bottom: 100px;
-    mask-image: linear-gradient(black 60%, transparent);
-  }
+@media (max-width: 630px), (forced-colors: active) {
+  :is(${themed}) .ag-main:has(.ag-empty) .ag-box:has(textarea:placeholder-shown)::before { display:none }
 }
 @media (max-height: 600px) {
   .ag-empty > .fx-fest-mascot { width: 68px; margin: 0 0 -12px }
@@ -93,6 +120,6 @@ ${Object.entries(festivals).map(([id, item]) => variables(id, item)).join('')}
   .ag-empty > .fx-fest-mascot { display: none }
 }
 @media (forced-colors: active) {
-  .fx-fest-overlay, [data-festival] :is(.ag-main, .fx-empty-canvas)::before { display: none }
+  .fx-fest-overlay { display:none }
 }
 `

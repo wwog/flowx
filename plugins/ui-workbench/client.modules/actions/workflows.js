@@ -1,6 +1,7 @@
 import { apiRequest } from '@flowx/client-modules/ui'
 import { confirmModal, copyModal } from '@flowx/client-modules/modal'
 import { discardDraft, flushAutosave, restoreDraft } from './autosave.js'
+import { showPendingReminders } from './reminders.js'
 import { renderWorkflowTree, updateWorkflowStatuses } from '../views/workflow-tree.js'
 import { closeHistory } from './history.js'
 import { refreshRuns, trackManualRun } from './runs.js'
@@ -38,9 +39,8 @@ async function refreshCheck(app, selected) {
     item.checkRequest = request
     return [item.id, { item, enabled: item.triggersEnabled }]
   }))
-  const results = selected
-    ? [(await apiRequest('/workflows/' + encodeURIComponent(selected.id))).workflow]
-    : (await apiRequest('/workflows?checks=1')).workflows
+  const response = await apiRequest(selected ? '/workflows/' + encodeURIComponent(selected.id) : '/workflows?checks=1')
+  const results = selected ? [response.workflow] : response.workflows
   if (!app.rootEl) return
   for (const saved of results) {
     const target = targets.get(saved.id)
@@ -56,6 +56,7 @@ async function refreshCheck(app, selected) {
     if (current && (changed || enabled !== item.triggersEnabled)) refreshCatalogCards(app, { checksOnly: true })
   }
   updateWorkflowStatuses(app)
+  void showPendingReminders(app, response.pendingEnable)
 }
 
 export async function loadAll(app) {
@@ -84,6 +85,7 @@ export async function loadAll(app) {
       state.workflows[0]
     applyWorkflow(state, preferred)
     if (preferred) await refreshRuns(app, { silent: true, preservePanel: false })
+    void showPendingReminders(app, workflowsBody.pendingEnable)
   } catch (error) {
     state.error = error instanceof Error ? error.message : String(error)
   } finally {
@@ -299,7 +301,7 @@ export function exportWorkflow(app, id) {
     if (pick) {
       const note = filename + (spec.plugins?.length
         ? ' · 包含插件源码与资源：' + spec.plugins.map(p => p.name + ' v' + p.version).join('、') + '。分享前请检查敏感信息。' : '')
-      const choice = await pick(note)
+      const choice = await pick({ caption: '导出工作流', note })
       if (!choice || !app.rootEl) return
       if (choice.directory) {
         const { path: saved } = await apiRequest(path + '/export', {

@@ -347,10 +347,17 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     }, true, signal)
   }
 
+  function reconnectionNotice(app: Registration) {
+    const id = app.connector.id
+    if (!service.hasBinding(id)) return {}
+    const paused = ctx.workflows?.takeReadyWorkflows({ kind: 'app', name: id })
+    return paused?.length ? { workflowsToEnable: paused } : {}
+  }
+
   async function verifyLocal(app: Registration, reconnect: boolean) {
     try {
       await checkLocal(app.connector, app.connector.local!, reconnect)
-      return { ok: true }
+      return { ok: true, ...reconnect && reconnectionNotice(app) }
     } catch (error) {
       if (error instanceof HttpError) throw error
       throw new HttpError(503, 'LOCAL_UNAVAILABLE', error instanceof Error ? error.message : '无法访问本机应用')
@@ -538,7 +545,6 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         replace(app, result.grant, result.bind)
         finish(app, 'connected')
         connected = true
-        return { status: 2 }
       } catch (error) {
         if (app.pending === scan) finish(app)
         throw error
@@ -546,6 +552,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         scan.polling = false
         approval?.finish(connected)
       }
+      // Some connectors publish their live node session in finish().
+      return { status: 2, ...reconnectionNotice(app) }
     } catch (error) {
       if (error instanceof HttpError) throw error
       throw new HttpError(502, 'SCAN_FAILED', '扫码连接失败，请检查网络并刷新二维码')
@@ -577,7 +585,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       if (saved?.label === grant.label) store.save(app.owner, grant)
       else replace(app, grant)
     }, probe)
-    return { ok: true }
+    return { ok: true, ...!probe && reconnectionNotice(app) }
   }
 
   post('bind', (app, req) => verify(app, req, false))
@@ -697,7 +705,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       if (body.cancel !== true) return { status: 'pending' }
       finish(app, 'cancelled')
     }
-    return { status: ticket && app.receipt?.ticket === ticket ? app.receipt.status : 'invalid' }
+    const status = ticket && app.receipt?.ticket === ticket ? app.receipt.status : 'invalid'
+    return { status, ...status === 'connected' && reconnectionNotice(app) }
   })
 
   // Explicit publicOrigin deployments and connectors without a dedicated

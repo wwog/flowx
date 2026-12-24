@@ -1,4 +1,5 @@
 import type { GraphRunTarget, SerializedError } from '@flowx/sdk'
+import type { TriggerPause } from './definitions.ts'
 
 export interface JournalEvent {
   runId: string
@@ -125,6 +126,7 @@ export interface WorkflowsService {
   getEvents(runId: string): Promise<JournalEvent[]>
   /** Enabled schedules that will be turned off when this app is disconnected. */
   schedulesUsingApp(id: string): { id: string; title: string }[]
+  takeReadyWorkflows(restored: TriggerPause): { id: string; title: string }[]
   /** Pinned revisions that can still call one of these types. Unknown revisions block unloading. */
   runsUsingNodes(types: ReadonlySet<string>): RunSummary[] | undefined
   canChangePlugins?(unloading?: ReadonlySet<string>): boolean

@@ -427,6 +427,9 @@ test('theme waves originate at the icon, honor reduced motion, and cannot undo n
 test('ui shell adds a left navigation bar and the plugins page lists and installs plugins', async (t) => {
   const start = setupClient(t)
   let installed = false
+  let affected = [{ id: 'daily', title: '每日播报' }, { id: 'evening', title: '每日播报' }]
+  let runCount = 2
+  let removePlan = 'remove-plan'
   const systemPlugin = {
     name: 'flowx-api',
     version: '0.1.0',
@@ -489,18 +492,21 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
       return Response.json({ ok: true, restartRequired: false })
     }
     if (url === '/api/plugins/preview/stop') return Response.json({
-      nodes: ['demo.query'], workflows: [{ id: 'daily', title: '每日播报', disableTriggers: true }],
-      runCount: 2, fingerprint: JSON.parse(init.body).remove ? 'remove-plan' : 'disable-plan',
+      nodes: ['demo.query'], workflows: affected, runCount,
+      fingerprint: JSON.parse(init.body).remove ? removePlan : 'disable-plan',
     })
     if (url === '/api/plugins/enabled' && init?.method === 'POST') {
       if (installedPlugin.active && !JSON.parse(init.body).enabled) {
         assert.equal(JSON.parse(init.body).confirmation, 'disable-plan')
       }
       installedPlugin.enabled = JSON.parse(init.body).enabled
-      return Response.json({ ok: true, restartRequired: installedPlugin.enabled })
+      return Response.json({ ok: true, restartRequired: installedPlugin.enabled && !installedPlugin.active,
+        workflowsToEnable: installedPlugin.enabled && installedPlugin.active ? [{ id: 'daily', title: '每日播报' }] : undefined })
     }
     if (url === '/api/plugins/remove' && init?.method === 'POST') {
-      assert.equal(JSON.parse(init.body).confirmation, 'remove-plan')
+      if (JSON.parse(init.body).confirmation !== removePlan) {
+        return Response.json({ error: { code: 'PLUGIN_STOP_REQUIRED' } }, { status: 409 })
+      }
       installed = false
       return Response.json({ ok: true, restartRequired: false })
     }
@@ -637,6 +643,7 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
   await waitFor(() => action('toggle-plugin').textContent === '启用', 'disabled plugin')
   action('toggle-plugin').click()
   await waitFor(() => action('toggle-plugin').textContent === '停用', 'enabled plugin')
+  assert.equal(find('dialog.fx-modal'), null)
   assert.equal(action('reload-plugin'), null)
   installedPlugin.hotReloadable = installedPlugin.active = true
   action('reload-plugins').click()
@@ -647,26 +654,47 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
   const toggles = () => requests.filter(request => request === 'POST /api/plugins/enabled').length
   action('toggle-plugin').click()
   await waitFor(() => find('dialog.fx-modal'), 'disable confirmation')
-  assert.match(find('dialog.fx-modal').textContent, /每日播报[\s\S]*停止关联工作流.*关闭 1 个工作流的自动触发.*取消 2 个未结束的任务/)
+  assert.match(find('dialog.fx-modal').textContent, /取消 2 个未结束的任务/)
+  assert.match(find('dialog .fx-workflow-impact').textContent, /以下 2 个工作流将自动停用.*手动开启/)
+  assert.deepEqual([...document.querySelectorAll('dialog li')].map(el => el.textContent),
+    ['每日播报 · daily', '每日播报 · evening'])
   find('dialog.fx-modal button').click()
   await Promise.resolve()
   assert.equal(toggles(), 2, 'cancelled disable never reached the host')
+  affected = []
   action('toggle-plugin').click()
   await waitFor(() => find('dialog.fx-modal'), 'recheck disable')
+  assert.doesNotMatch(find('dialog.fx-modal').textContent, /工作流|自动触发|手动开启/)
+  assert.match(find('dialog.fx-modal').textContent, /取消 2 个未结束的任务/)
   find('dialog.fx-modal .fx-btn-danger').click()
   await waitFor(() => action('toggle-plugin').textContent === '启用', 'disable confirmed')
   assert.equal(toggles(), 3)
   action('toggle-plugin').click()
   await waitFor(() => action('toggle-plugin').textContent === '停用', 'enabled again')
+  const reminder = await waitFor(() => find('dialog .fx-workflow-recovery'), 'plugin recovery reminder')
+  assert.match(find('dialog.fx-modal').textContent, /手动开启.*demo-installed.*已通过检查/)
+  assert.equal(reminder.querySelector('[data-workflow-id=daily]')?.textContent, '每日播报')
+  find('dialog.fx-modal footer button').click()
+  affected = [{ id: 'daily', title: '每日播报' }]
+  runCount = 0
   action('remove-plugin').click()
   await waitFor(() => find('dialog.fx-modal'), 'delete confirmation')
   assert.match(find('dialog.fx-modal').textContent, /demo-installed.*\n.*永久删除安装目录/)
-  assert.match(find('dialog.fx-modal').textContent, /每日播报/)
+  assert.equal(find('dialog .fx-workflow-impact li').textContent, '每日播报')
+  assert.doesNotMatch(find('dialog.fx-modal').textContent, /未结束的任务/)
   find('dialog.fx-modal button').click()
   await Promise.resolve()
   assert.ok(!requests.includes('POST /api/plugins/remove'))
+  affected = []
   action('remove-plugin').click()
   await waitFor(() => find('dialog.fx-modal'), 'recheck delete')
+  assert.doesNotMatch(find('dialog.fx-modal').textContent, /工作流|自动触发|手动开启|未结束的任务/)
+  affected = [{ id: 'new', title: '新开启的工作流' }]
+  removePlan = 'new-plan'
+  find('dialog.fx-modal .fx-btn-danger').click()
+  await waitFor(() => find('dialog .fx-workflow-impact li')?.textContent === '新开启的工作流', 'updated impact')
+  assert.match(find('dialog.fx-modal').textContent, /请重新确认/)
+  assert.equal(installed, true)
   find('dialog.fx-modal .fx-btn-danger').click()
   await waitFor(() => !action('remove-plugin'), 'plugin deleted')
   assert.ok(page.querySelector('[data-plugin-folder]'))
@@ -675,6 +703,64 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
   ;(document.querySelector('[data-nav="main"]') as HTMLElement).click()
   await waitFor(() => document.querySelector('#stub-main'), 'main view restored')
   assert.equal(document.querySelector('.fx-plugins-page'), null)
+})
+
+test('plugin export uses a button and the shared host directory picker, with cancel and browser download', async t => {
+  const start = setupClient(t)
+  Object.assign(window.HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
+  const plugin = { name: 'demo-export', version: '1', source: 'external', dir: '/plugins/demo-export', enabled: true }
+  let saves = 0
+  const downloads: string[] = []
+  t.mock.method(window.HTMLAnchorElement.prototype, 'click', function(this: HTMLAnchorElement) {
+    downloads.push(this.pathname)
+  })
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/plugins') return Response.json({ plugins: [plugin] })
+    if (url === '/api/file-picker/list') {
+      const { mode, path } = JSON.parse(String(init?.body))
+      assert.equal(mode, 'directory')
+      return Response.json(path
+        ? { cwd: path, parent: '/home', entries: [], total: 0 }
+        : { cwd: '/home', entries: [{ directory: true, name: 'out', path: '/home/out' }], total: 1 })
+    }
+    if (url === '/api/plugins/demo-export/export') {
+      saves++
+      assert.equal(init?.method, 'POST')
+      assert.equal(new Headers(init.headers).get('x-flowx-export'), '1')
+      assert.deepEqual(JSON.parse(String(init.body)), { directory: '/home/out' })
+      return Response.json({ path: '/home/out/demo-export.flowx-plugin.json' })
+    }
+    throw new Error('unexpected request ' + url)
+  })
+  await start(['ui-shell', 'ui-plugins', 'flowx-file-picker'])
+  find('[data-nav="plugins"]').click()
+  const row = await waitFor(() => find('.fx-plugin-row[data-plugin-name="demo-export"]'), 'plugin row')
+  row.click()
+  const pick = async () => {
+    button('button[data-action=export-plugin]').click()
+    await waitFor(() => find('.fx-file-picker [title="/home/out"]'), 'plugin export picker')
+    assert.equal(find('.fx-file-picker').getAttribute('aria-label'), '导出插件')
+    assert.match(find('.fx-file-picker').textContent, /demo-export\.flowx-plugin\.json/)
+  }
+  await pick()
+  find('.fx-file-picker [aria-label=关闭选择器]').click()
+  await waitFor(() => find('[data-action=export-plugin]:enabled'), 'export cancelled')
+  assert.equal(saves, 0)
+  assert.equal(downloads.length, 0)
+  await pick()
+  find('.fx-file-picker [title="/home/out"]').click()
+  await waitFor(() => find('.fx-file-picker input[value="/home/out"]'), 'destination folder')
+  button('.fx-picker-confirm:enabled').click()
+  await waitFor(() => find('.fx-plugin-notice')?.textContent.includes('/home/out/demo-export.flowx-plugin.json'), 'export saved')
+  assert.equal(saves, 1)
+  await pick()
+  ;[...document.querySelectorAll('button')].find(item => item.textContent === '浏览器下载')!.click()
+  await waitFor(() => downloads.length, 'browser download')
+  assert.deepEqual(downloads, ['/api/plugins/demo-export/export'])
+  assert.equal(saves, 1)
 })
 
 test('plugins page marks client-only plugins as hot reloadable and reports a hot install', async (t) => {

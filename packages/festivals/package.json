@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@flowx/kernel": "workspace:*",
-    "@flowx/server": "workspace:*"
+    "@flowx/server": "workspace:*",
+    "lunar-typescript": "^1.8.8"
   }
 }

@@ -11,6 +11,24 @@ export function groupBy(items, keyOf) {
   return groups
 }
 
+export function workflowList(workflows, label, onSelect) {
+  const titles = groupBy(workflows, item => item.title)
+  return h('ul', { 'aria-label': label }, workflows.map(({ title, id }) => {
+    const name = [title, titles.get(title).length > 1 && h('small', {}, ' · ' + id)]
+    return h('li', {}, onSelect ? h('button', {
+      type: 'button', 'data-workflow-id': id, onClick: () => onSelect(id),
+    }, name) : name)
+  }))
+}
+
+export function workflowImpact(workflows, label, reminder) {
+  if (!workflows?.length) return null
+  return h('div', { class: 'fx-workflow-impact' },
+    h('strong', {}, '以下 ' + workflows.length + ' 个' + label + '将自动停用'),
+    workflowList(workflows, '将停用的' + label),
+    reminder)
+}
+
 export function el(tag, className, text) {
   const node = document.createElement(tag)
   if (className) node.className = className

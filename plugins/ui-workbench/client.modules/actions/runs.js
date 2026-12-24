@@ -70,7 +70,7 @@ async function refreshManualRun(app, pending, options, runListChanged) {
 
 // The workbench stays mounted while Agent or another tab creates workflows.
 // Keep existing objects intact: they own the editor draft and pending saves.
-async function discoverWorkflows(app, overview) {
+export async function discoverWorkflows(app, overview) {
   const { state } = app
   if (app.importing || state.loading || state.busy || state.error) return
   const known = new Set(state.workflows.map(item => item.id))

@@ -1,7 +1,7 @@
-import { confirmModal } from '@flowx/client-modules/modal'
+import { confirmModal, remindToEnableWorkflows } from '@flowx/client-modules/modal'
 import { approveInstall, summary } from './client.modules/approval.js'
 import { css } from './client.modules/style.js'
-import { h, apiRequest } from '@flowx/client-modules/ui'
+import { h, apiRequest, workflowImpact } from '@flowx/client-modules/ui'
 import { icon } from './client.modules/ui.js'
 import { details, status } from './client.modules/details.js'
 
@@ -299,24 +299,38 @@ async function onChange(event) {
   }
 }
 
-function stopNotice(plan) {
-  if (!plan?.nodes.length) return ''
-  if (!plan.workflows.length) return '当前没有工作流使用此插件的节点。'
-  const names = plan.workflows.map(workflow => `「${workflow.title}」`).join('、')
-  const automatic = plan.workflows.filter(workflow => workflow.disableTriggers).length
-  const effects = [
-    automatic && `关闭 ${automatic} 个工作流的自动触发`,
-    plan.runCount && `取消 ${plan.runCount} 个未结束的任务`,
-  ].filter(Boolean)
-  return [
-    `关联工作流（${plan.workflows.length}）${names}`,
-    effects.length ? `确认后将停止关联工作流，${effects.join('，')}。` : '当前没有需要停止的任务或自动触发。',
-    '画布和执行历史会保留。' + (automatic ? '恢复插件后，需手动重新开启自动触发。' : ''),
-  ].join('\n')
+async function exportPlugin(name) {
+  if (state.busy || state.loading || view.previewing) return
+  const pick = view.ctx.get('pickExportDirectory')
+  const filename = name + '.flowx-plugin.json'
+  const path = '/plugins/' + encodeURIComponent(name) + '/export'
+  state.busy = '正在导出 ' + name + '…'
+  render()
+  const { signal } = view.request
+  try {
+    const choice = pick ? await pick({
+      caption: '导出插件', note: filename + ' · 包含插件源码与资源，分享前请检查敏感信息。',
+    }) : { download: true }
+    if (signal.aborted || !choice) return
+    if (choice.download) {
+      h('a', { href: '/api' + path, download: filename }).click()
+      return
+    }
+    const result = await apiRequest(path, {
+      method: 'POST', body: { directory: choice.directory }, headers: { 'x-flowx-export': '1' },
+    })
+    state.notice = { kind: 'success', message: '已导出到 ' + result.path }
+  } catch (error) {
+    state.notice = { kind: 'error', message: '导出失败：' + error.message }
+  } finally {
+    state.busy = null
+    render()
+  }
 }
 
-async function managePlugin(plugin, operation) {
+async function managePlugin(plugin, operation, changed = false) {
   if (!plugin || state.busy || state.loading || view.previewing) return
+  const current = view
   const { name, enabled } = plugin
   const installed = plugin.source === 'installed'
   const remove = operation === 'remove-plugin'
@@ -324,7 +338,6 @@ async function managePlugin(plugin, operation) {
   const action = reload ? '重新加载' : remove ? (installed ? '删除' : '移除') : (enabled ? '停用' : '启用')
   let plan
   if (!reload && plugin.hasHostEntry && plugin.active && enabled) {
-    const current = view
     const { signal } = view.request
     current.previewing = true
     try {
@@ -340,18 +353,22 @@ async function managePlugin(plugin, operation) {
       current.previewing = false
     }
   }
-  if (remove || plan?.nodes.length) {
+  if (remove || plan?.nodes.length || changed) {
     const detail = installed ? `将永久删除安装目录及其内容：${plugin.dir}` : '仅从 flowx 移除，保留外部目录中的文件。'
     const restart = plugin.active && plugin.hasHostEntry && !plugin.hotReloadable && '主机插件将在重启后卸载。'
+    const cancel = plan?.runCount && `确认后将取消 ${plan.runCount} 个未结束的任务。`
     if (!await confirmModal(view.root, {
       title: action + '插件', action: '确认' + action, danger: true,
-      message: [`确定要${action}插件「${name}」吗？`, remove && detail, restart, stopNotice(plan)].filter(Boolean).join('\n'),
+      message: [`确定要${action}插件「${name}」吗？`, remove && detail, restart,
+        changed && '影响范围已更新，请重新确认。', cancel].filter(Boolean).join('\n'),
+      content: workflowImpact(plan?.workflows, '工作流', '画布和执行历史会保留。恢复插件后需手动开启自动触发。'),
     })) return
     if (state.busy || state.loading || !state.plugins.includes(plugin)) return
   }
   state.busy = `正在${action} ${name}…`
   state.notice = null
   render()
+  let recheck = false
   try {
     const result = await apiRequest(reload ? '/plugins/reload' : remove ? '/plugins/remove' : '/plugins/enabled', {
       method: 'POST', body: { name, enabled: remove || reload ? undefined : !enabled, confirmation: plan?.fingerprint },
@@ -362,12 +379,15 @@ async function managePlugin(plugin, operation) {
     }
     if (remove) state.selected = null
     await loadPlugins()
+    if (!result.restartRequired) remindToEnableWorkflows(current.root, current.ctx.shell, result, `插件「${name}」已启用。`)
   } catch (error) {
-    state.notice = { kind: 'error', message: `${action}失败：${error.message}` }
+    recheck = error.code === 'PLUGIN_STOP_REQUIRED' && !!plan && view === current && state.plugins.includes(plugin)
+    if (!recheck) state.notice = { kind: 'error', message: `${action}失败：${error.message}` }
   } finally {
     state.busy = null
     render()
   }
+  if (recheck) return managePlugin(plugin, operation, true)
 }
 
 async function onClick(event) {
@@ -376,7 +396,9 @@ async function onClick(event) {
   const actionEl = target.closest('[data-action]')
   if (!actionEl) return
   const action = actionEl.dataset.action
-  if (['toggle-plugin', 'remove-plugin', 'reload-plugin'].includes(action)) {
+  if (action === 'export-plugin') {
+    await exportPlugin(actionEl.closest('[data-plugin-name]').dataset.pluginName)
+  } else if (['toggle-plugin', 'remove-plugin', 'reload-plugin'].includes(action)) {
     const name = actionEl.closest('[data-plugin-name]').dataset.pluginName
     await managePlugin(state.plugins.find((plugin) => plugin.name === name), action)
   } else if (action === 'reload-plugins') await loadPlugins()
@@ -390,7 +412,8 @@ function updateBadge(count) {
   return h('span', { class: 'fx-plugin-update-count', role: 'status', 'aria-label': label, title: label, text: count })
 }
 
-function createView({ sidebar, closeSidebar }, slots, marketplace, count) {
+function createView({ sidebar, closeSidebar }, ctx, count) {
+  const marketplace = ctx.get('pluginMarketplace')
   const root = h('div', { class: 'fx-plugins-page fx-settings', 'data-plugins-page': '' })
   const market = marketplace && h('button', {
     class: 'fx-side-row', 'data-action': 'show-marketplace', onClick: () => selectPlugin(null, true),
@@ -410,7 +433,7 @@ function createView({ sidebar, closeSidebar }, slots, marketplace, count) {
   root.addEventListener('input', onInput)
   root.addEventListener('change', onChange)
   root.addEventListener('click', onClick)
-  view = { root, install, refresh, search, list, closeSidebar, slots, market, marketplace }
+  view = { root, install, refresh, search, list, closeSidebar, ctx, slots: ctx.slots, market, marketplace }
   state.selected = null
   state.notice = null
   void loadPlugins()
@@ -441,5 +464,5 @@ export function apply(ctx) {
       if (count) view.market.append(updateBadge(count))
     }
   })
-  ctx.slots.register('plugins', props => createView(props, ctx.slots, ctx.get('pluginMarketplace'), count))
+  ctx.slots.register('plugins', props => createView(props, ctx, count))
 }

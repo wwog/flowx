@@ -187,11 +187,14 @@ test('confirmed plugin stops use current triggers and pinned runs, leaving unrel
     edges: [{ id: 'a', from: 'timer', to: 'delay' }, { id: 'b', from: 'delay', to: 'query' }],
   } })
   writeSteps(workflowDir, 'old', ['human.confirm', { question: '继续？' }], ['demo.live'])
+  writeSteps(workflowDir, 'manual', ['trigger.manual'], ['demo.live'])
+  writeSteps(workflowDir, 'paused', ['trigger.schedule', timer.config], ['demo.live'])
   writeSteps(workflowDir, 'other', ['delay', delay.config])
   let h = await startExampleHost({ ...config, workflowDir })
   t.after(() => h.host.stop())
   await post(h, 'install/local', { path: dir })
   const { definitions, workflows } = h.host.ctx
+  definitions.setTriggersEnabled('paused', false)
   const revision = definitions.get('daily')!.revision
   const old = await workflows.start('old')
   await workflows.waitForIdle()
@@ -210,7 +213,9 @@ test('confirmed plugin stops use current triggers and pinned runs, leaving unrel
   const plan = await preview()
   assert.deepEqual(plan.nodes, ['demo.live'])
   assert.equal(plan.runCount, 2)
-  assert.deepEqual(plan.workflows.map((w: any) => [w.title, w.disableTriggers]), [['每日播报', true], ['old', false]])
+  const affected = [{ id: 'daily', title: '每日播报', revision }]
+  assert.deepEqual(plan.workflows, affected)
+  assert.deepEqual((await preview(true)).workflows, affected)
   const consumer = h.host.ctx.plugin({ name: 'consumer', inject: ['demoValue'], apply() {} })
   assert.equal((await disable(plan.fingerprint, 409)).error.code, 'PLUGIN_BUSY')
   assert.equal(definitions.triggersEnabled('daily'), true)
@@ -220,6 +225,8 @@ test('confirmed plugin stops use current triggers and pinned runs, leaving unrel
   assert.equal(definitions.triggersEnabled('daily'), false)
   assert.equal(definitions.get('daily')!.revision, revision)
   assert.equal(definitions.triggersEnabled('old'), true)
+  assert.equal(definitions.triggersEnabled('manual'), true)
+  assert.equal(definitions.triggersEnabled('paused'), false)
   assert.equal((await workflows.get(old.runId))?.status, 'cancelled')
   assert.equal((await workflows.get(daily.runId))?.status, 'cancelled')
   assert.equal((await workflows.get(other.runId))?.status, 'running')
@@ -234,11 +241,17 @@ test('confirmed plugin stops use current triggers and pinned runs, leaving unrel
   h = await startExampleHost({ ...config, dataDir: h.dataDir })
   assert.deepEqual((await catalog()).disabledNodes, disabled, 'dynamic node provider survives restart')
   assert.equal(h.host.ctx.definitions.triggersEnabled('daily'), false)
-  await post(h, 'enabled', { name, enabled: true })
+  h.host.ctx.definitions.setDisplayTitle('daily', '新版每日播报')
+  const restored = await post(h, 'enabled', { name, enabled: true })
+  assert.deepEqual(restored.workflowsToEnable, [{ id: 'daily', title: '新版每日播报' }])
+  assert.equal((await post(h, 'enabled', { name, enabled: true })).workflowsToEnable, undefined)
   assert.equal(h.host.ctx.definitions.triggersEnabled('daily'), false)
   assert.deepEqual((await catalog()).disabledNodes, [])
   assert.ok(h.host.ctx.nodes.get('demo.live'))
+  assert.deepEqual((await preview()).workflows, [])
+  assert.deepEqual((await preview(true)).workflows, [])
   assert.equal((await triggers()).status, 200)
+  assert.deepEqual(h.host.ctx.definitions.pendingTriggerPauses(), [])
   await post(h, 'remove', { name, confirmation: (await preview()).fingerprint }, 409)
   await post(h, 'remove', { name, confirmation: (await preview(true)).fingerprint })
   assert.equal(h.host.ctx.definitions.triggersEnabled('daily'), false)
@@ -246,6 +259,123 @@ test('confirmed plugin stops use current triggers and pinned runs, leaving unrel
   assert.equal(h.host.ctx.nodes.get('demo.live'), undefined)
   await post(h, 'install/local', { path: dir })
   assert.ok(h.host.ctx.nodes.get('demo.live'))
+})
+
+test('two plugins and an App share a single reminder after the last dependency and compile error clear', async t => {
+  const external = makeTempDir()
+  for (const part of ['alpha', 'beta']) {
+    writePlugin(join(external, part), '1', `
+      export const inject = ['nodes']
+      export function apply({ nodes }) {
+        nodes.register({ name: 'demo.${part}', input: nodes.z.object({}), output: nodes.z.unknown(),
+          effect: 'pure', execute: data => data })
+      }
+    `, 'demo-' + part)
+  }
+  const workflowDir = makeTempDir()
+  writeSteps(workflowDir, 'mixed', ['trigger.schedule', { cron: '0 8 * * *' }],
+    ['demo.alpha'], ['jira.projects'], ['demo.beta'], ['delay', { durationMs: 0 }])
+  const h = await hostFor(t, { workflowDir, externalPluginDirs: [external],
+    enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira', 'flowx-node-jira', 'demo-alpha', 'demo-beta'],
+    plugins: { 'flowx-app-jira': { allowToken: true } } })
+  const network = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith(h.base)) return network(url, init)
+    assert.equal(url, 'https://jira.example.org/rest/api/2/myself')
+    return Response.json({ displayName: 'Example' })
+  })
+  const { definitions } = h.host.ctx
+  const app = async (action: 'bind' | 'disconnect') => {
+    const res = await h.url('/api/apps/jira/' + action, { method: 'POST', headers: { 'x-flowx-apps': '1' },
+      body: action === 'bind' ? { token: 'test-token', url: 'https://jira.example.org' } : {} })
+    assert.equal(res.status, 200)
+    return (await res.json()).workflowsToEnable
+  }
+  const toggle = async (name: string, enabled: boolean) => {
+    const confirmation = enabled ? undefined : (await post(h, 'preview/stop', { name })).fingerprint
+    return (await post(h, 'enabled', { name, enabled, confirmation })).workflowsToEnable
+  }
+  const enable = async () => {
+    assert.equal(definitions.triggersEnabled('mixed'), false)
+    assert.ok((await h.url('/api/workflows/mixed/triggers', { method: 'PUT', body: { enabled: true } })).ok)
+  }
+  const claim = async () => (await (await h.url('/api/workflows/enable-reminders', {
+    method: 'POST', body: { ids: ['mixed'] },
+  })).json()).workflowsToEnable
+  const expected = [{ id: 'mixed', title: 'mixed' }]
+  await app('bind')
+  await enable()
+  await toggle('demo-alpha', false)
+  await toggle('demo-beta', false)
+  await app('disconnect')
+  assert.equal(await toggle('demo-alpha', true), undefined)
+  assert.equal(await toggle('demo-beta', true), undefined)
+  assert.deepEqual(await claim(), [])
+  assert.deepEqual(await app('bind'), expected)
+  assert.equal(await app('bind'), undefined)
+
+  await enable()
+  await app('disconnect')
+  await toggle('demo-beta', false)
+  assert.equal(await app('bind'), undefined)
+  assert.deepEqual(await toggle('demo-beta', true), expected)
+
+  await enable()
+  await toggle('demo-alpha', false)
+  await toggle('demo-beta', false)
+  const graph = definitions.load(definitions.get('mixed')!).graph
+  const save = async (durationMs: number, connected = true) => {
+    const nodes = graph.nodes.map(node => node.type === 'delay' ? { ...node, config: { durationMs } } : node)
+    const res = await h.url('/api/workflows/mixed/graph', {
+      method: 'PUT', body: { nodes, edges: connected ? graph.edges : graph.edges.slice(0, -1) },
+    })
+    assert.equal(res.status, 200)
+    return res.json()
+  }
+  await save(-1)
+  assert.equal(await toggle('demo-alpha', true), undefined)
+  assert.equal(await toggle('demo-beta', true), undefined)
+  assert.deepEqual(await claim(), [])
+  assert.equal((await save(0, false)).pendingEnable, undefined)
+  assert.deepEqual(await claim(), [])
+  assert.deepEqual((await save(0)).pendingEnable, ['mixed'])
+  assert.deepEqual(await claim(), expected)
+  assert.deepEqual(await claim(), [])
+  assert.equal(definitions.triggersEnabled('mixed'), false)
+})
+
+test('a restart-required plugin cannot yield an enable reminder until it actually loads', async t => {
+  const external = makeTempDir()
+  const dir = join(external, name)
+  writePlugin(dir, '1')
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, version: '1', entry: './entry.mjs' }))
+  const workflowDir = makeTempDir()
+  const timer: [string, Record<string, string>] = ['trigger.schedule', { cron: '0 9 * * *' }]
+  for (const id of ['keep', 'edited', 'removed', 'manualOff']) writeSteps(workflowDir, id, timer, ['demo.live'])
+  const options = { externalPluginDirs: [external], enabledPlugins: [...BASE_ENABLED, name] }
+  let h = await startExampleHost({ ...options, workflowDir })
+  t.after(() => h.host.stop())
+  const { fingerprint } = await post(h, 'preview/stop', { name })
+  assert.ok((await post(h, 'enabled', { name, enabled: false, confirmation: fingerprint })).restartRequired)
+  const { definitions } = h.host.ctx
+  definitions.deleteGraph('removed')
+  definitions.setTriggersEnabled('manualOff', false)
+  definitions.saveGraph({ id: 'edited', nodes: [{ id: 'step', type: 'demo.live' }], edges: [] })
+  await h.host.stop()
+  h = await startExampleHost({ ...options, dataDir: h.dataDir })
+  const restored = await post(h, 'enabled', { name, enabled: true })
+  assert.equal(restored.restartRequired, true)
+  assert.equal(restored.workflowsToEnable, undefined)
+  const claim = async () => (await (await h.url('/api/workflows/enable-reminders', {
+    method: 'POST', body: { ids: ['keep', 'edited', 'removed', 'manualOff'] },
+  })).json()).workflowsToEnable
+  assert.deepEqual(await claim(), [])
+  await h.host.stop()
+  h = await startExampleHost({ ...options, dataDir: h.dataDir })
+  assert.ok((await (await h.url('/api/workflows')).json()).pendingEnable.includes('keep'))
+  assert.deepEqual(await claim(), [{ id: 'keep', title: 'keep' }])
+  assert.deepEqual(await claim(), [])
+  assert.equal(h.host.ctx.definitions.triggersEnabled('keep'), false)
 })
 
 test('plugin teardown waits for abort cleanup and never cancels work started after confirmation', async t => {

@@ -371,6 +371,9 @@ importers:
       '@flowx/server':
         specifier: workspace:*
         version: link:../server
+      lunar-typescript:
+        specifier: ^1.8.8
+        version: 1.8.8
 
   packages/file-picker:
     dependencies:
@@ -1310,6 +1313,9 @@ packages:
     resolution: {integrity: sha512-YkzBl7mf6lJnQyG73hQg/cP4ScPVne3glI5MWlBRdHawpugolNHSQE6hQQ98JhSLldiMpC0JC38DUgZsKqXrDQ==}
     engines: {node: 20 || >=22}
 
+  lunar-typescript@1.8.8:
+    resolution: {integrity: sha512-KMLiurfeDz0Bto8JteflZJocrp4wyDAtYn5hNUaU8PZ3EfIg+JBCev2NlkFxfd9g26Q7T7LS9sQMCpoUKrO6Bw==}
+
   parse5-parser-stream@8.1.1:
     resolution: {integrity: sha512-hMcVbbUJcQmP8rURWUdYrT1flRiBiBVjq/RYGguJpDUgIXSqdYKlE0CxthmdMWoSlBAuL5bUBa73g0pttSy7Hw==}
 
@@ -1691,6 +1697,8 @@ snapshots:
       - '@noble/hashes'
 
   lru-cache@11.6.0: {}
+
+  lunar-typescript@1.8.8: {}
 
   parse5-parser-stream@8.1.1:
     dependencies:

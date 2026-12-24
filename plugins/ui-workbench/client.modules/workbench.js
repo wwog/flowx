@@ -1,7 +1,7 @@
 import { h } from '@flowx/client-modules/ui'
 import { flushDrafts, retryAutosaves } from './actions/autosave.js'
 import { commitTitle } from './actions/title.js'
-import { connectEvents, refreshRuns } from './actions/runs.js'
+import { connectEvents, discoverWorkflows, refreshRuns } from './actions/runs.js'
 import { clearSelection } from './actions/selection.js'
 import { openHistory } from './actions/history.js'
 import { acceptImports, loadAll, refreshNodes, selectWorkflow } from './actions/workflows.js'
@@ -100,13 +100,20 @@ export function createWorkbench(ctx) {
     void app.importFiles(entries)
   })
 
-  async function visitRun(target) {
+  async function visitWorkflow(target) {
     await app.ready
     if (!app.rootEl || app.target !== target) return
-    if (target.definitionId && target.definitionId !== app.state.selectedWorkflowId) {
-      await selectWorkflow(app, target.definitionId)
+    const { definitionId, runId } = target
+    if (definitionId && !app.state.workflows.some(item => item.id === definitionId)) {
+      await discoverWorkflows(app)
+      if (!app.rootEl || app.target !== target) return
     }
-    if (app.rootEl && app.target === target) await openHistory(app, target.runId)
+    if (definitionId && (!runId || definitionId !== app.state.selectedWorkflowId)) {
+      await selectWorkflow(app, definitionId)
+    }
+    if (!app.rootEl || app.target !== target) return
+    if (runId) await openHistory(app, runId)
+    else if (app.state.selectedWorkflowId !== definitionId) showToast(app, '无法打开该工作流，请刷新后重试', 'error')
   }
 
   function mount({ navigation, target } = {}) {
@@ -125,7 +132,7 @@ export function createWorkbench(ctx) {
     if (app.rootEl) {
       // A plugin change may have updated card heights while the canvas was detached.
       void refreshNodes(app).catch(() => { app.retryNodes = true })
-      if (target?.runId) void visitRun(target)
+      if (target?.runId || target?.definitionId) void visitWorkflow(target)
       else void refreshRuns(app, { silent: true })
       return app.rootEl
     }
@@ -168,7 +175,7 @@ export function createWorkbench(ctx) {
     listen(window, 'pointerup', onPointerUp)
     listen(window, 'pointercancel', onPointerUp)
     app.ready = loadAll(app)
-    if (target?.runId) void visitRun(target)
+    if (target?.runId || target?.definitionId) void visitWorkflow(target)
     connectEvents(app, () => {
       void refreshNodes(app).catch(() => { app.retryNodes = true })
     })

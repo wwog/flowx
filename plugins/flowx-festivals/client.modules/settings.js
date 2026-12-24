@@ -22,25 +22,23 @@ const css = `
 }
 .fx-fest-banner strong { font-size:18px; font-weight:600 }
 .fx-fest-banner small, .fx-fest-choice small { color:var(--fx-muted); font-size:12px }
-.fx-fest-banner .fx-fest-mascot { width:clamp(84px,17cqw,128px) }
-[data-festival] .fx-fest-banner::before {
-  content:''; position:absolute; z-index:-1; inset:auto 0 0; background:var(--fest-land);
-  width:100%; aspect-ratio:3.135; max-height:100%;
-  mask-image:radial-gradient(ellipse 33% 48% at 50% 82%, transparent 27%, black 88%);
+.fx-fest-banner .fx-fest-mascot { width:clamp(68px,12cqw,98px) }
+.fx-fest-banner .fx-fest-restore {
+  font-size:13px; color:var(--fx-blue); padding:6px 12px; background:var(--fx-tint); margin-top:6px;
 }
 .fx-fest-toolbar { margin:26px 0 12px; flex-wrap:wrap }
 .fx-fest-toolbar h2 { margin:0 auto 0 0 }
 .fx-fest-toolbar button { color:var(--fx-festival, var(--fx-blue)); font-size:13px; font-weight:500; padding:5px 8px }
 .fx-fest-toolbar button[aria-pressed=true] { background:var(--fx-tint) }
 .fx-fest-toolbar button:hover:enabled { background:var(--fx-hover) }
-.fx-fest-grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:12px }
+.fx-fest-grid { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:12px }
 .fx-fest-grid .fx-fest-choice {
   position:relative; display:flex; flex-direction:column; align-items:center; gap:3px;
   background:linear-gradient(160deg, color-mix(in srgb,var(--fest-sky) 56%,var(--fx-card)), var(--fx-card));
-  border-radius:14px; padding:10px 4px 14px; border:1px solid var(--fx-border);
+  border-radius:14px; padding:6px 4px 10px; border:1px solid var(--fx-border);
 }
 .fx-fest-choice strong { font-weight:550; font-size:14px }
-.fx-fest-choice .fx-fest-mascot { width:clamp(58px,12cqw,86px); margin-bottom:2px }
+.fx-fest-choice .fx-fest-mascot { width:clamp(52px,10cqw,68px); margin-bottom:2px }
 .fx-fest-choice:hover:enabled, .fx-fest-choice[aria-pressed=true] { border-color:var(--fx-festival) }
 .fx-fest-choice[aria-pressed=true] { box-shadow:0 0 0 1px var(--fx-festival) }
 .fx-fest-choice[aria-pressed=true]::after {
@@ -59,38 +57,43 @@ const css = `
   .fx-fest-grid { grid-template-columns:repeat(2,1fr); gap:9px }
   .fx-fest-toolbar { gap:3px }
   .fx-fest-toolbar button { padding:5px }
-  .fx-fest-banner::before { mask-image:linear-gradient(90deg, black, transparent 38% 62%, black) }
 }
 `
 
-export function settings({ subscribe, save, replay }) {
+export function settings({ subscribe, save, replay, restore }) {
   const toggle = h('button', { class: 'fx-fest-switch', role: 'switch', 'aria-label': '开启节日氛围',
     onclick: () => save('enabled', toggle.getAttribute('aria-checked') !== 'true') })
   const banner = h('div', { class: 'fx-fest-banner', role: 'status' })
   const error = h('p', { class: 'fx-fest-error', role: 'alert' })
   const inner = h('div', { class: 'fx-settings-inner' },
     h('header', { class: 'fx-fest-heading' }, h('h1', {}, '节日氛围'), toggle),
-    h('p', {}, '节日当天和前后各两天自动显示。日期重叠时，优先显示较晚的节日。'),
+    h('p', {}, '节日前后各两天自动显示，重叠时优先显示较晚的节日。将鼠标移到装饰上可单独关闭本次氛围。'),
     error, banner)
   const node = h('div', { class: 'fx-settings' }, h('style', {}, css), inner)
   const mascot = () => h('span', { class: 'fx-fest-mascot', 'aria-hidden': 'true' })
   let preview
+  const reopen = h('button', { class: 'fx-fest-restore', onclick: restore }, '恢复本次氛围')
   function picker() {
+    const grid = h('div', { class: 'fx-fest-grid' }, Object.entries(festivals).map(([id, item]) =>
+      h('button', { class: 'fx-fest-choice', value: id, onclick: () => save('preview', id) },
+        mascot(), h('strong', {}, item.name), h('small', {}, item.date))))
     return h('div', { class: 'fx-fest-preview' },
       h('div', { class: 'fx-fest-toolbar' }, h('h2', {}, '开发预览'),
         h('button', { value: 'auto', onclick: () => save('preview', 'auto') }, '跟随日期'),
         h('button', { class: 'fx-fest-replay', onclick: replay }, '重播动画')),
-      h('div', { class: 'fx-fest-grid' }, Object.entries(festivals).map(([id, item]) =>
-        h('button', { class: 'fx-fest-choice', value: id, onclick: () => save('preview', id) },
-          mascot(), h('strong', {}, item.name), h('small', {}, item.date)))),
+      grid,
       h('p', {}, '预览会同步到其他开发窗口。选择「跟随日期」恢复自动切换。'))
   }
-  const dispose = subscribe(({ calendar, enabled, selected, current, busy, message }) => {
+  const dispose = subscribe(({ calendar, enabled, selected, current, dismissed, busy, message }) => {
     toggle.disabled = !calendar || busy
     toggle.setAttribute('aria-checked', String(enabled))
     error.textContent = message
     error.hidden = !message
-    if (current) {
+    if (dismissed) {
+      reopen.disabled = busy
+      banner.replaceChildren(h('strong', {}, '已关闭本次' + festivals[dismissed].name + '氛围'),
+        h('small', {}, '其他节日仍会自动显示'), reopen)
+    } else if (current) {
       banner.replaceChildren(mascot(), h('strong', {}, current.name),
         h('small', {}, current.date + (selected === 'auto' ? ' · 自动显示' : ' · 预览中')))
     } else {
@@ -105,7 +108,7 @@ export function settings({ subscribe, save, replay }) {
       preview = picker()
       inner.append(preview)
     }
-    for (const button of preview.querySelectorAll('button')) {
+    for (const button of preview.querySelectorAll('.fx-fest-toolbar button, .fx-fest-choice')) {
       if (button.value) button.setAttribute('aria-pressed', String(button.value === selected))
       button.disabled = !enabled || busy || (!button.value && !current)
     }

@@ -8,6 +8,31 @@ const source = readFileSync(new URL('../src-tauri/src/desktop.js', import.meta.u
   .replace('__FLOWX_LABEL__', 'main')
   .replace('__FLOWX_PLUGINS__', '[]')
 
+test('rapid decoration changes are applied in order even if a previous window failed to open', async t => {
+  const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/', runScripts: 'outside-only' })
+  t.after(() => window.close())
+  const views: (string | null)[] = []
+  const first = Promise.withResolvers<void>()
+  Object.assign(window, { __TAURI_INTERNALS__: {
+    invoke(name: string, { action }: { action: { type: string; view: string | null } }) {
+      assert.equal(name, 'window_action')
+      assert.equal(action.type, 'setDecoration')
+      views.push(action.view)
+      return views.length === 1 ? first.promise : Promise.resolve()
+    },
+  } })
+  window.eval(source)
+  const desktop = window.__FLOWX_DESKTOP__
+  const failed = assert.rejects(desktop.setDecoration('spring'), /fixture/)
+  const second = desktop.setDecoration('labour')
+  const close = desktop.setDecoration(null)
+  await Promise.resolve()
+  assert.deepEqual(views, ['spring'])
+  first.reject(new Error('fixture'))
+  await Promise.all([failed, second, close])
+  assert.deepEqual(views, ['spring', 'labour', null])
+})
+
 for (const opening of [true, false]) {
   test('desktop waits for the first painted ' + (opening ? 'splash' : 'workbench'), async t => {
     const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/', runScripts: 'outside-only' })

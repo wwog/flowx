@@ -1,3 +1,5 @@
+import { h, workflowList } from './ui.js'
+
 let nextId = 0
 
 // Mount outside the view so polling and React renders cannot replace the dialog.
@@ -86,6 +88,21 @@ export function confirmModal(owner, { title, message, action, danger, input, val
     const focusTarget = input || cancel
     focusTarget.focus()
     if (input?.readOnly) input.select()
+  })
+}
+
+export function remindToEnableWorkflows(owner, shell, result, message) {
+  const workflows = result.workflowsToEnable
+  if (!workflows?.length || !owner?.isConnected) return
+  const content = h('div', { class: 'fx-workflow-impact fx-workflow-recovery' },
+    workflowList(workflows, '需手动开启的工作流', definitionId => {
+      content.closest('dialog')?.close?.()
+      shell.navigate('main', { definitionId })
+    }))
+  void confirmModal(owner, {
+    title: '请手动开启工作流',
+    message: message + '以下 ' + workflows.length + ' 个工作流已通过检查，自动触发仍处于关闭状态。点击名称打开画布后可手动开启。',
+    content,
   })
 }
 
