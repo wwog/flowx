@@ -64,12 +64,17 @@ test('Agent nodes without a project keep their own directories, sessions and que
     return result.output as any
   }
   const [project] = (await read(h)).projects
+  h.host.ctx.definitions.setDisplayTitle('greet', '成都天气早安报')
   const first = await execute('greet')
   assert.equal(first.text, input.text)
   assert.equal(dirs[0], join(h.dataDir, 'agent-workspaces', first.chat))
   assert.ok(existsSync(dirs[0]))
   assert.equal((await execute('lookup')).chat, first.chat)
   const meta = await read(h)
+  const title = meta.chats[0].title
+  assert.match(title, /^成都天气早安报 · \d\d-\d\d \d\d:\d\d:\d\d$/)
+  assert.equal(meta.tasks[0].title, title)
+  assert.equal((await execute('lookup')).items[0].title, title)
   assert.deepEqual(meta.projects, [project])
   assert.equal(meta.chats[0].project, '')
   assert.equal(meta.tasks[0].projectName, '未绑定项目')
@@ -77,7 +82,9 @@ test('Agent nodes without a project keep their own directories, sessions and que
   await h.host.stop()
   h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
   register(h, run)
+  h.host.ctx.definitions.setDisplayTitle('greet', '新的工作流名称')
   assert.equal((await execute('greet')).chat, first.chat)
+  assert.equal((await read(h)).chats[0].title, title)
   assert.equal(dirs[1], dirs[0])
   const { agents } = h.host.ctx
   const origin = { runId: 'test', callIndex: 1 }
@@ -97,6 +104,29 @@ test('Agent nodes without a project keep their own directories, sessions and que
   assert.equal((await agents.call(resume, origin, signal)).chat, first.chat)
   assert.equal((await read(h, '/turns', { ...resume, project: '' })).chat, first.chat)
   assert.equal((await api(h, '/turns', { ...input, project: '' })).status, 400)
+})
+
+test('workflow chat titles use the first task time, preserving personal chats and explicit renames', () => {
+  const store = agentStore(makeTempDir('agent-titles-'))
+  const project = store.projects()[0].id
+  const input = { text: '同一条提示词'.repeat(30) + '\n不要用作标题', images: [] }
+  const origin = { definitionId: 'daily', workflowTitle: '天气简报', runId: 'r', callIndex: 1 }
+  for (const [id, seconds] of [['first', 2], ['second', 9], ['personal', 12], ['unnamed', 24]] as const) {
+    const chat = { id, project, title: input.text.slice(0, 64), mode: 'test', provider: 'test', owner: 'test',
+      updated: new Date(2026, 1, 3, 9, 4, seconds).getTime() }
+    const turn = { id, chat: id, items: [], status: 'completed' as const }
+    store.start(chat, turn, input, id === 'personal' ? undefined :
+      { ...origin, workflowTitle: id === 'unnamed' ? undefined : origin.workflowTitle })
+    store.start({ ...chat, updated: Date.now() }, { ...turn, id: id + '-next' }, input, { ...origin, workflowTitle: '其他工作流' })
+  }
+  assert.equal(store.chat('first')!.title, '天气简报 · 02-03 09:04:02')
+  assert.equal(store.chat('second')!.title, '天气简报 · 02-03 09:04:09')
+  assert.equal(store.chat('personal')!.title, input.text.slice(0, 64))
+  assert.equal(store.chat('unnamed')!.title, 'daily · 02-03 09:04:24')
+  store.edit('first', '自定义标题', true)
+  assert.equal(store.chats(true)[0].title, '自定义标题')
+  store.restore('first')
+  assert.equal(store.chat('first')!.title, '自定义标题')
 })
 
 test('Workflow queue reserves chats, cancels pending calls, separates projects and interrupts on restart', async t => {

@@ -123,7 +123,7 @@
 | GET | `/api/marketplace/repositories` | 返回 `{ repositories }`，只读取仓库配置 |
 | POST | `/api/marketplace/repositories` | 提交 `{ url, ref?, dir? }`，验证[市场索引](extensions.md#插件市场与仓库格式)后保存并返回该仓库的插件列表 |
 | DELETE | `/api/marketplace/repositories/:id` | 移除自定义仓库及其缓存，保留已安装插件。默认仓库不可移除 |
-| GET | `/api/marketplace/repositories/:id/plugins` | 从数据库返回 `{ repository, revision, source, plugins }`。仅在无缓存时等待正在进行的检测，仍无结果时返回 503。相对路径图片转为 data URL。高于本地安装副本版本的项带 `updateFrom`（本地版本） |
+| GET | `/api/marketplace/repositories/:id/plugins` | 从数据库返回 `{ repository, revision, source, plugins }`。仅在无缓存时等待正在进行的检测，仍无结果时返回 503。索引项可含类型数组 `types` 和推荐文案 `banner`。相对路径图片转为 data URL。高于本地安装副本版本的项带 `updateFrom`（本地版本） |
 | POST | `/api/marketplace/repositories/:id/refresh` | 异步刷新指定仓库，返回 `{ ok: true }`。同一仓库复用正在进行的检测 |
 | POST | `/api/marketplace/repositories/:id/preview` | 提交 `{ name, revision, updateFrom? }`，新装省略 `updateFrom`。返回本地预览字段及实际预览的 `revision`、`source` |
 | POST | `/api/marketplace/repositories/:id/update` | 提交 `{ name, revision, updateFrom, fingerprint }`。只接受版本更高的同名安装副本，返回格式同安装 |
@@ -131,7 +131,7 @@
 
 主机就绪后异步刷新各仓库索引。客户端在连接或重连 `/flowx/client-events` 时读取更新摘要，收到 `invalidate` 事件且 `key` 为 `marketplace` 时重新读取。`catalogs` 按配置顺序列出 `{ repository, revision?, checking, updateFrom }`，无缓存时省略 `revision`。`updateFrom` 以可更新的插件名为键，值为本地版本。刷新失败时沿用上次成功的列表和 revision。客户端可在 revision 变化时重新读取当前仓库的列表。
 
-更新列表 `plugins` 按插件名排序，同名取最高版本，版本相等时按仓库配置顺序选取。每项包含 `name`、`title?`、`description`、`updateFrom`、`version`、`repository`、`revision`、`source`。跨市场更新按仓库分组预览，在一次审批中展示所有成功的预览及其来源，再按原仓库和 revision 分组提交更新。
+更新列表 `plugins` 按插件名排序，同名取最高版本，版本相等时按仓库配置顺序选取。每项包含 `name`、`title?`、`description`、`types?`、`updateFrom`、`version`、`repository`、`revision`、`source`。跨市场更新按仓库分组预览，在一次审批中展示所有成功的预览及其来源，再按原仓库和 revision 分组提交更新。
 
 市场预览和更新也接受批量请求 `{ revision, items: [...] }`，每个元素包含单项参数中除 `revision` 外的字段，名称不可重复。批量预览返回 `{ revision, source, results }`，批量更新返回 `{ results }`，按请求顺序逐项返回结果或 `{ name, error: { code, message } }`。
 
@@ -164,6 +164,7 @@
 |---|---|---|
 | GET | `/api/agent`、`/api/agent/models/:provider` | 前者返回提供者、项目（`self: true` 标记默认的 flowx 项目）、项目对话 `chats`、通讯会话 `channels`、设置和任务（全部在途及最近 50 个未归档的已结束任务）。通讯会话带有 `projectName`、`connected` 和在线时可选的 `space`，暂不能发送时由 `sendBlocked` 给出原因。断开后只可查阅历史。模型接口可带 `?channel=<已连接的通讯会话 ID>` 获取该会话的默认模型和推理强度 |
 | GET | `/api/agent/chats/:id`、`/api/agent/events` | 对话快照与待确认请求、SSE 更新 |
+| GET | `/api/agent/chats/:id/summary` | 会话开始时间 `startedAt`、消息条数 `messageCount` 和最后消息时间 `lastMessageAt`。时间为 Unix 毫秒，未记录时为 `null`。不返回消息正文 |
 | GET | `/api/agent/sources/:app` | 已连接应用的候选项目 |
 | POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |
 | GET | `/api/agent/archive` | 已归档项目对话。通讯会话不参与普通改名、归档和恢复 |

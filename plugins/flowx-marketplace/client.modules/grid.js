@@ -19,7 +19,6 @@ export function marketGrid(h, icon, scrollContainer, signal) {
   function close() {
     if (!open) return
     open.panel.hidden = true
-    open.trigger.setAttribute('aria-expanded', 'false')
     open = undefined
   }
 
@@ -41,17 +40,12 @@ export function marketGrid(h, icon, scrollContainer, signal) {
     panel.style.maxHeight = Math.max(100, (up ? above : below) - 8) + 'px'
   }
 
-  function reveal(name, focus = false) {
+  function reveal(name) {
     const tile = tiles.get(name)
-    if (!tile) return
-    if (focus) {
-      tile.trigger.scrollIntoView?.({ block: 'nearest' })
-      tile.trigger.focus({ preventScroll: true })
-    }
+    if (!tile || tile.trigger.disabled) return
     if (open === tile) return
     close()
     open = tile
-    tile.trigger.setAttribute('aria-expanded', 'true')
     tile.panel.hidden = false
     tile.panel.scrollTop = 0
     position()
@@ -61,10 +55,7 @@ export function marketGrid(h, icon, scrollContainer, signal) {
     if (open && !open.article.contains(event.target)) close()
   }
   function escape(event) {
-    if (open && event.key === 'Escape') {
-      if (open.panel.contains(document.activeElement)) open.trigger.focus({ preventScroll: true })
-      close()
-    }
+    if (event.key === 'Escape') close()
   }
   document.addEventListener('pointerdown', outside)
   document.addEventListener('keydown', escape)
@@ -78,11 +69,11 @@ export function marketGrid(h, icon, scrollContainer, signal) {
   }, { once: true })
 
   function createTile(name) {
+    const id = 'fx-market-info-' + name
     const trigger = h('button', {
-      class: 'fx-market-tile', 'aria-expanded': 'false',
-      onClick: () => reveal(name), onFocus: () => reveal(name),
+      class: 'fx-market-tile', 'aria-describedby': id, onFocus: () => reveal(name),
     })
-    const panel = h('div', { class: 'fx-market-panel', hidden: true })
+    const panel = h('div', { class: 'fx-market-panel', id, role: 'tooltip', hidden: true })
     const article = h('article', {
       class: 'fx-market-item',
       onMouseenter: () => reveal(name),
@@ -100,10 +91,13 @@ export function marketGrid(h, icon, scrollContainer, signal) {
     let tile = tiles.get(item.name)
     if (!tile) tiles.set(item.name, tile = createTile(item.name))
     const { trigger, panel, article } = tile
-    const { image, phase, message, source, actions } = state
-    // Keep focused controls and nested scroll positions on unrelated background updates.
-    const keys = [item.title, item.version, item.description, item.updateFrom, ...typesOf(item)]
-    const inputs = [image, phase, message, source, state.repository, state.revision, state.current, state.locked, state.busy, ...keys]
+    const { image, phase, message, source, current, action, disabled, activate } = state
+    // Always act on the latest revision, even when the displayed metadata hasn't changed.
+    trigger.onclick = activate
+    trigger.disabled = disabled
+    if (disabled && tile === open) close()
+    const inputs = [image, phase, message, source, current, action,
+      item.title, item.version, item.description, item.updateFrom, ...typesOf(item)]
     if (tile.inputs?.length === inputs.length && inputs.every((value, i) => value === tile.inputs[i])) return article
     tile.inputs = inputs
     const title = item.title || item.name
@@ -114,22 +108,30 @@ export function marketGrid(h, icon, scrollContainer, signal) {
       tile.image = image
       tile.logo = logo({ image })
     }
-    trigger.setAttribute('aria-label', [title, change || version, phase || message?.text].filter(Boolean).join('，'))
-    trigger.replaceChildren(tile.logo,
+    const installed = current === 'system' ? '系统内置' : current === 'external' ? '外部目录'
+      : current || item.updateFrom ? '已安装' : ''
+    trigger.setAttribute('aria-label', [title, installed, change || version, message?.text, phase || action].filter(Boolean).join('，'))
+    trigger.setAttribute('aria-busy', String(!!phase))
+    const badge = installed && h('span', { class: 'fx-market-installed', 'aria-hidden': 'true' },
+      h('svg', { width: 13, height: 13, viewBox: '0 0 16 16' },
+        h('path', { d: 'M3 8l3 3 7-7', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4,
+          'stroke-linecap': 'round', 'stroke-linejoin': 'round' })))
+    trigger.replaceChildren(
+      h('span', { class: 'fx-market-artwork' }, tile.logo,
+        phase ? h('span', { class: 'fx-market-progress', 'aria-hidden': 'true' },
+          h('span', { class: 'fx-market-spinner' })) : badge),
       h('span', { class: 'fx-market-name' },
         change && h('span', { class: 'fx-market-dot', 'aria-hidden': 'true' }),
         h('span', { text: title })),
-      h('span', { class: 'fx-market-version' + (message?.error ? ' error' : '') },
-        phase && h('span', { class: 'fx-market-spinner', 'aria-hidden': 'true' }), status))
-    if (panel.contains(document.activeElement)) trigger.focus({ preventScroll: true })
+      h('span', { class: 'fx-market-version' + (message?.error ? ' error' : ''), text: status }))
     panel.replaceChildren(...[
       h('h2', { text: title }),
+      installed && h('span', { class: 'fx-market-installed-label', text: installed }),
       h('div', { class: 'fx-plugin-hint', text: [item.title && item.name, ...typesOf(item)].filter(Boolean).join(' · ') }),
       item.description && h('p', { text: item.description }),
       change && h('div', { class: 'fx-market-new', text: change }),
       source && h('div', { class: 'fx-plugin-hint', text: '来源 · ' + source }),
       message && h('div', { class: 'fx-market-message', role: message.error ? 'alert' : 'status', text: message.text }),
-      actions(),
     ].filter(Boolean))
     return article
   }
@@ -148,5 +150,5 @@ export function marketGrid(h, icon, scrollContainer, signal) {
     while (list.children.length > rows.length) list.lastChild.remove()
     position()
   }
-  return { list, logo, reveal, update, commit }
+  return { list, logo, update, commit }
 }

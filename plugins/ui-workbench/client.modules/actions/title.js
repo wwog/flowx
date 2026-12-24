@@ -9,8 +9,7 @@ function displayTitle(app, item, title) {
   }
   const row = [...app.tree.querySelectorAll('[data-workflow-id]')].find((row) => row.dataset.workflowId === item.id)
   if (row) {
-    row.title = `${title} · ${item.id}`
-    row.querySelector('.fx-workflow-name').textContent = title
+    row.querySelector('.fx-workflow-name bdi').textContent = title
   }
 }
 

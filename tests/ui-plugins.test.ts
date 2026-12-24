@@ -61,7 +61,7 @@ test('navigation moves one highlight, skips stale page updates and respects redu
   main.click()
 })
 
-test('built-in icons replay in place, cancel on navigation and respect reduced motion', async t => {
+test('shell icon animations match registered owners, replay in place and respect reduced motion', async t => {
   const start = setupClient(t)
   const page = (name: string, id: string) => ({ name, url: moduleUrl(`
     export const inject = ['shell']
@@ -69,7 +69,11 @@ test('built-in icons replay in place, cancel on navigation and respect reduced m
       ctx.shell.registerPage({ id: '${id}', sidebar: true, iconPath: 'M1 1h2' }, () => document.createElement('article'))
     }
   `) })
-  const kernel = await start(['ui-shell', page('flowx-agent', 'agent'), page('flowx-apps', 'apps'), page('other', 'weather')])
+  const kernel = await start([
+    'ui-shell', page('flowx-agent', 'agent'), page('flowx-apps', 'apps'),
+    page('flowx-city-weather', 'city-weather'), page('flowx-rss', 'rss'), page('flowx-github', 'github'),
+    page('other', 'weather'),
+  ])
   const plays: { part: SVGElement, frames: Keyframe[] | PropertyIndexedKeyframes, cancelled: boolean }[] = []
   Object.assign(window.SVGElement.prototype, {
     animate(this: SVGElement, frames: Keyframe[] | PropertyIndexedKeyframes) {
@@ -103,12 +107,25 @@ test('built-in icons replay in place, cancel on navigation and respect reduced m
   assert.match(activate('plugins')[0], /rotate/)
   assert.match(activate('settings')[0], /360deg/)
   assert.match(activate('settings')[0], /360deg/)
+  const weather = activate('city-weather')
+  assert.match(weather[0], /rotate/)
+  assert.match(weather[1], /translateX/)
+  assert.equal(weather.length, 5)
+  assert.ok(weather.slice(2).every(frames => frames.includes('translate(')))
+  assert.deepEqual(activate('city-weather'), weather)
+  assert.equal(activate('rss').length, 3)
+  assert.match(activate('github')[0], /strokeDashoffset/)
   assert.deepEqual(activate('weather'), [])
   assert.equal(tab('weather').querySelector('path')?.getAttribute('d'), 'M1 1h2')
-  Object.assign(window, { matchMedia: () => ({ matches: true }) })
-  for (const id of ['main', 'agent', 'apps', 'plugins', 'settings', 'settings']) {
+  let reduced = true
+  Object.assign(window, { matchMedia: () => ({ matches: reduced }) })
+  for (const id of ['main', 'agent', 'apps', 'plugins', 'settings', 'settings', 'city-weather', 'rss', 'github']) {
     assert.deepEqual(activate(id), [])
   }
+  reduced = false
+  await kernel.updateModules([kernel.plugins.get('ui-shell').entry, page('other', 'city-weather')])
+  assert.deepEqual(activate('city-weather'), [])
+  assert.equal(tab('city-weather').querySelector('path')?.getAttribute('d'), 'M1 1h2')
 })
 
 test('web navigation suppresses selection while editors and page content remain selectable', async t => {
@@ -412,45 +429,38 @@ test('overflowing titles scroll once at a constant speed, reset on exit and stop
   Object.defineProperties(text, { clientWidth: { value: 100 }, scrollWidth: { get: () => width } })
   area.append(text)
   find('.fx-shell-main').append(area)
-  let next: FrameRequestCallback | undefined
-  Object.assign(window, {
-    requestAnimationFrame(fn: FrameRequestCallback) { next = fn; return 1 },
-    cancelAnimationFrame() { next = undefined },
+  const motions: { frames: Keyframe[], timing: KeyframeAnimationOptions, cancelled: boolean }[] = []
+  Object.assign(text, {
+    animate(frames: Keyframe[], timing: KeyframeAnimationOptions) {
+      const motion = { frames, timing, cancelled: false, cancel() { this.cancelled = true } }
+      motions.push(motion)
+      return motion
+    },
   })
-  function frame(time: number) {
-    const callback = next!
-    next = undefined
-    callback(time)
-  }
   const hover = () => text.dispatchEvent(new window.PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
   hover()
-  assert.equal(next, undefined)
+  assert.equal(motions.length, 0)
   width = 150
   hover()
-  frame(0)
-  frame(250)
-  assert.equal(text.scrollLeft, 10)
-  frame(1000)
-  assert.equal(text.scrollLeft, 40)
-  frame(1300)
-  assert.equal(text.scrollLeft, 50)
+  assert.deepEqual(motions[0].timing, { duration: 1250, easing: 'linear', fill: 'forwards' })
+  assert.equal(motions[0].frames.at(-1)?.transform, 'translate3d(-50px,0,0)')
   hover()
-  assert.equal(next, undefined, 'holding the pointer over the same label must not replay')
+  assert.equal(motions.length, 1, 'holding the pointer over the same label must not replay')
   text.dispatchEvent(new window.PointerEvent('pointerout', { bubbles: true }))
-  assert.equal(text.scrollLeft, 0)
+  assert.ok(motions[0].cancelled)
+  assert.equal(text.style.width, '')
   assert.ok(!text.classList.contains('fx-reading-title'))
+  width = 200
   hover()
-  frame(0)
-  frame(500)
+  assert.equal(motions[1].timing.duration, 2500)
   text.focus()
-  assert.equal(text.scrollLeft, 0)
-  assert.equal(next, undefined)
+  assert.ok(motions[1].cancelled)
   hover()
-  assert.equal(next, undefined)
+  assert.equal(motions.length, 2)
   text.blur()
   reduced.matches = true
   hover()
-  assert.equal(next, undefined)
+  assert.equal(motions.length, 2)
 })
 
 test('compact sidebar previews on hover and stays open after a click', async t => {
@@ -1077,16 +1087,20 @@ test('the marketplace switches Git sources, filters listings and opens installed
     }
     throw new Error('Unexpected request ' + url)
   })
-  await start(marketPlugins)
+  const kernel = await start(marketPlugins)
   const market = () => button('[data-action="show-marketplace"]')
   const input = (label: string) => document.querySelector<HTMLInputElement>('[aria-label="' + label + '"]')!
-  const result = () => button('.fx-market-item .fx-plugin-actions button')
+  const result = () => button('.fx-market-tile')
+  const action = () => result()?.getAttribute('aria-label')?.split('，').at(-1)
+  assert.equal(calls, 0)
   button('[data-nav="plugins"]').click()
   await waitFor(() => !market().disabled, 'market button')
-  assert.equal(calls, 0)
-  market().click()
+  assert.equal(market().getAttribute('aria-current'), 'page')
   await waitFor(() => result(), 'default repository')
-  assert.equal(result().textContent, '安装本地示例')
+  assert.equal(calls, 1)
+  assert.equal(action(), '安装本地示例')
+  assert.equal(document.querySelector('.fx-market-panel button'), null)
+  assert.equal(document.querySelector('.fx-market-installed'), null)
   assert.equal(document.querySelector('.fx-market-item h2')?.textContent, '<b>本地示例</b>')
   assert.equal(document.querySelector('.fx-market-item b'), null)
   assert.ok(button('.fx-market .fx-btn-danger').hidden)
@@ -1095,7 +1109,7 @@ test('the marketplace switches Git sources, filters listings and opens installed
   input('市场分支或标签').value = custom.ref
   input('市场根目录').value = custom.dir
   button('.fx-market-form button').click()
-  await waitFor(() => result()?.textContent === '安装', 'custom repository')
+  await waitFor(() => action() === '安装', 'custom repository')
   assert.equal(input('市场仓库').value, 'custom')
   assert.equal(document.querySelector('.fx-market-item img')?.getAttribute('src'), item.image)
   const search = input('搜索市场插件')
@@ -1118,7 +1132,7 @@ test('the marketplace switches Git sources, filters listings and opens installed
   result().click()
   await waitFor(() => button('dialog.fx-modal'), 'confirm market approval')
   button('dialog.fx-modal .fx-btn-primary').click()
-  await waitFor(() => result()?.textContent === '已安装 · 查看', 'installed market plugin')
+  await waitFor(() => action() === '查看详情', 'installed market plugin')
   assert.ok(installed)
   assert.equal(input('搜索市场插件').value, '查询')
   assert.equal(document.querySelector('.fx-plugin-notice:not([hidden])'), null)
@@ -1127,10 +1141,15 @@ test('the marketplace switches Git sources, filters listings and opens installed
   remote.plugins = [newer, { ...newer, name: 'extra' }]
   const beforeSwitch = calls
   market().click()
-  assert.equal(result().textContent, '已安装 · 查看')
+  assert.equal(action(), '查看详情')
+  assert.ok(result().querySelector('.fx-market-installed'))
+  assert.match(result().getAttribute('aria-label')!, /已安装/)
+  assert.equal(result().querySelector('.fx-market-dot'), null)
   assert.equal(calls, beforeSwitch)
   button('[data-action="refresh-market"]').click()
-  await waitFor(() => result()?.textContent === '更新', 'newer versions')
+  await waitFor(() => action() === '更新', 'newer versions')
+  assert.ok(result().querySelector('.fx-market-installed'))
+  assert.ok(result().querySelector('.fx-market-dot'))
   assert.match(button('.fx-market-new').textContent, /可更新.*v2 → v3/)
   result().click()
   await waitFor(() => button('dialog.fx-modal'), 'single update preview')
@@ -1143,7 +1162,7 @@ test('the marketplace switches Git sources, filters listings and opens installed
   assert.equal(document.querySelectorAll('.fx-plugin-review article').length, 2)
   assert.equal(updates, 0)
   button('dialog.fx-modal .fx-btn-primary').click()
-  await waitFor(() => result()?.textContent === '已安装 · 查看', 'updated item')
+  await waitFor(() => action() === '查看详情', 'updated item')
   assert.equal(updates, 1)
   assert.match(button('.fx-market [role="status"]').textContent, /已更新 1 个插件.*extra：插件忙/)
   assert.match(button('[data-action="update-all"]').textContent, /（1）/)
@@ -1159,10 +1178,150 @@ test('the marketplace switches Git sources, filters listings and opens installed
   assert.ok(added)
   button('.fx-market .fx-btn-danger').click()
   button('dialog.fx-modal .fx-btn-danger').click()
-  await waitFor(() => result()?.textContent === '安装本地示例', 'market removed')
+  await waitFor(() => action() === '安装本地示例', 'market removed')
   assert.equal(added, false)
   assert.equal(input('市场仓库').value, 'flowx')
   assert.ok(document.querySelector('[data-plugin-name="demo-market"]'))
+  button('[data-nav=main]').click()
+  kernel.get('shell').navigate('plugins', { pluginDir: plugin.dir })
+  await waitFor(() => find('.fx-plugin-details'), 'targeted navigation still opens the installed plugin')
+  assert.equal(document.querySelector('.fx-market'), null)
+  button('[data-nav=main]').click()
+  button('[data-nav=plugins]').click()
+  await waitFor(() => action() === '安装本地示例', 'ordinary navigation returns to the market')
+})
+
+test('market tiles show read-only information on hover and focus, combine type and text filters and rotate at most three picks', async t => {
+  const start = setupClient(t)
+  const repository = { id: 'flowx', url: 'file:///demo' }
+  const plugins = [
+    { name: 'alpha', title: '天气', types: ['功能增强', '工作流节点'], description: '预报', version: '2' },
+    { name: 'beta', title: '连接', types: ['工作流节点'] },
+    { name: 'gamma', types: [] },
+    { name: 'delta', title: '连接', description: '支持天气与 gamma' },
+  ].map(item => ({ ...item, banner: '<b>' + item.name + '</b>' }))
+  const catalog = { repository, revision: 'current', updateFrom: { alpha: '1' } }
+  const countdown = () => document.querySelector('.fx-market-countdown')
+  const finish = (selector: string) => find(selector).dispatchEvent(new window.Event('animationend', { bubbles: true }))
+  Object.defineProperty(document, 'hidden', { value: false })
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/plugins') return Response.json({ plugins: [] })
+    if (url === '/api/marketplace/updates') return Response.json({ count: 1, repositories: {}, catalogs: [catalog] })
+    if (url.endsWith('/flowx/plugins')) return Response.json({ ...catalog, plugins, source: 'git' })
+    throw new Error(url)
+  })
+  await start(marketPlugins)
+  button('[data-nav=plugins]').click()
+  await waitFor(() => !button('[data-action=show-marketplace]').disabled, 'market ready')
+  button('[data-action=show-marketplace]').click()
+  await waitFor(() => find('.fx-market-tile'), 'market grid')
+  const banner = find('.fx-market-banner')
+  const slide = button('.fx-market-slide')
+  const names = () => [...document.querySelectorAll('.fx-market-name')].map(node => node.textContent)
+  const choose = (label: string) => button('.fx-market-types button[value="' + label + '"]').click()
+  const search = document.querySelector<HTMLInputElement>('[aria-label="搜索市场插件"]')!
+  const clear = button('.fx-market [aria-label="清空搜索"]')
+  assert.ok(clear.hidden)
+  assert.ok(find('.fx-market-repo [data-action=refresh-market] svg'))
+  assert.equal(banner.querySelectorAll('.fx-market-dots button').length, 3)
+  assert.equal(banner.querySelector('b'), null)
+  assert.match(slide.textContent, /<b>alpha/)
+  assert.ok(countdown())
+  finish('.fx-market-countdown')
+  assert.equal(countdown(), null)
+  const pages = [...slide.querySelectorAll('.fx-market-track .fx-market-page')]
+  assert.deepEqual(pages.map(p => p.getAttribute('data-page')), ['0', '1'])
+  assert.equal(pages[0].getAttribute('aria-hidden'), 'true')
+  assert.equal(find('.fx-market-dots [aria-pressed=true]').getAttribute('aria-label'), '推荐 连接')
+  finish('.fx-market-track')
+  assert.equal(slide.querySelectorAll('.fx-market-page').length, 1)
+  assert.equal(slide.firstElementChild, pages[1])
+  assert.ok(countdown())
+  assert.match(slide.textContent, /<b>beta/)
+  assert.equal(banner.querySelectorAll('button').length, 4)
+  slide.click()
+  assert.equal(search.value, '连接')
+  assert.equal(clear.hidden, false)
+  assert.equal(document.activeElement, search)
+  assert.deepEqual(names(), ['连接'])
+  assert.match(find('.fx-market-panel').textContent, /beta/)
+  assert.ok(banner.hidden)
+  assert.equal(countdown(), null)
+  assert.equal(document.querySelector('.fx-market-panel:not([hidden])'), null)
+  assert.equal(document.querySelector('.fx-market-spinner'), null)
+  search.value = '连'
+  search.dispatchEvent(new window.Event('input'))
+  assert.deepEqual(names(), ['连接', '连接'])
+  search.value = ''
+  search.dispatchEvent(new window.Event('input'))
+  assert.ok(!banner.hidden)
+  assert.ok(clear.hidden)
+  button('.fx-market-dots button:nth-child(3)').click()
+  assert.equal(search.value, '')
+  assert.equal(countdown(), null)
+  finish('.fx-market-track')
+  assert.ok(countdown())
+  slide.click()
+  assert.equal(search.value, 'gamma')
+  assert.deepEqual(names(), ['gamma'])
+  assert.equal(clear.hidden, false)
+  clear.focus()
+  clear.click()
+  assert.equal(document.activeElement, search)
+  assert.equal(search.value, '')
+  assert.ok(clear.hidden)
+  assert.deepEqual(names(), ['天气', '连接', 'gamma', '连接'])
+  assert.equal(banner.hidden, false)
+  assert.ok(countdown())
+
+  const first = find('.fx-market-item')
+  const panel = find('.fx-market-panel')
+  assert.equal(document.querySelectorAll('.fx-market-dot').length, 1)
+  assert.match(button('.fx-market-tile').getAttribute('aria-label')!, /可更新.*v1 → v2/)
+  first.dispatchEvent(new window.MouseEvent('mouseenter'))
+  assert.equal(panel.hidden, false)
+  assert.match(panel.textContent, /预报.*更新/)
+  assert.doesNotMatch(panel.textContent, /undefined|false/)
+  first.dispatchEvent(new window.MouseEvent('mouseleave'))
+  assert.equal(panel.hidden, true)
+  button('.fx-market-tile').focus()
+  assert.equal(panel.hidden, false)
+  assert.equal(panel.querySelector('button, a, input'), null)
+  assert.equal(panel.getAttribute('role'), 'tooltip')
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
+  assert.equal(panel.hidden, true)
+  first.dispatchEvent(new window.MouseEvent('mouseenter'))
+  document.body.dispatchEvent(new window.Event('pointerdown', { bubbles: true }))
+  assert.equal(panel.hidden, true)
+
+  choose('功能增强')
+  assert.deepEqual(names(), ['天气'])
+  assert.ok(banner.hidden)
+  choose('工作流节点')
+  assert.deepEqual(names(), ['天气', '连接'])
+  search.value = '预报'
+  search.dispatchEvent(new window.Event('input'))
+  assert.deepEqual(names(), ['天气'])
+  assert.equal(first, find('.fx-market-item'))
+  choose('其他')
+  assert.deepEqual(names(), [])
+  search.value = ''
+  search.dispatchEvent(new window.Event('input'))
+  assert.deepEqual(names(), ['gamma', '连接'])
+  search.value = '无匹配'
+  search.dispatchEvent(new window.Event('input'))
+  assert.deepEqual(names(), [])
+  assert.equal(clear.hidden, false)
+  clear.click()
+  assert.equal(search.value, '')
+  assert.ok(clear.hidden)
+  assert.equal(find('.fx-market-types [aria-pressed=true]').textContent, '全部')
+  assert.deepEqual(names(), ['天气', '连接', 'gamma', '连接'])
+  assert.equal(banner.hidden, false)
+  assert.ok(countdown())
+  button('[data-action=show-updates]').click()
+  assert.ok(banner.hidden)
+  assert.equal(countdown(), null)
 })
 
 test('market downloads have independent spinners, stacked approvals and inline errors across live catalog changes', async t => {
@@ -1209,7 +1368,7 @@ test('market downloads have independent spinners, stacked approvals and inline e
     throw new Error('Unexpected request ' + url)
   })
   const kernel = await start(marketPlugins)
-  const action = (index: number) => button('.fx-market-item:nth-child(' + index + ') .fx-plugin-actions button')
+  const action = (index: number) => button('.fx-market-item:nth-child(' + index + ') .fx-market-tile')
   const dialogs = () => [...document.querySelectorAll<HTMLDialogElement>('dialog.fx-modal[open]')]
   const approveTop = () => dialogs().at(-1)!.querySelector<HTMLButtonElement>('.fx-btn-primary')!.click()
   button('[data-nav="plugins"]').click()
@@ -1226,16 +1385,14 @@ test('market downloads have independent spinners, stacked approvals and inline e
   assert.match(list.textContent, /暂无可更新/)
   assert.equal(gutter(page), 'stable')
   button('.fx-market-tabs button').click()
-  // jsdom doesn't perform layout. Simulate a scroll offset clamped by a DOM replacement.
-  const replace = list.replaceChildren.bind(list)
-  t.mock.method(list, 'replaceChildren', (...rows: Node[]) => {
-    page.scrollTop = 0
-    replace(...rows)
-  })
   page.scrollTop = 290
   const first = action(1)
-  assert.equal(first.textContent, '安装')
+  assert.match(first.getAttribute('aria-label')!, /安装$/)
+  first.focus()
   first.click()
+  assert.equal(action(1), first)
+  assert.ok(first.querySelector('.fx-market-artwork .fx-market-spinner'))
+  assert.equal(find('.fx-market-panel').hidden, true)
   assert.equal(page.scrollTop, 290)
   first.click()
   assert.equal(action(1).disabled, true)
@@ -1262,11 +1419,11 @@ test('market downloads have independent spinners, stacked approvals and inline e
   assert.match(action(2).textContent, /安装中/)
   assert.equal(dialogs().length, 1)
   approveTop()
-  await waitFor(() => action(1).textContent === '已安装 · 查看', 'second install')
+  await waitFor(() => action(1).querySelector('.fx-market-installed'), 'second install')
   firstList.resolve()
-  await waitFor(() => action(2).textContent === '已安装 · 查看', 'late sidebar response')
+  await waitFor(() => action(2).querySelector('.fx-market-installed'), 'late sidebar response')
   assert.deepEqual(installed, ['beta', 'alpha'])
-  assert.equal(action(1).textContent, '已安装 · 查看')
+  assert.match(action(1).getAttribute('aria-label')!, /已安装.*查看详情/)
   assert.equal(dialogs().length, 0)
   assert.equal(document.querySelector('.fx-plugin-notice:not([hidden])'), null)
   assert.equal(document.querySelector('.fx-market-spinner'), null)
@@ -1402,9 +1559,13 @@ test('combined updates group by pinned market, require one approval and keep fai
   let checking = true
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/plugins') return Response.json({ plugins: local })
-    if (url === base + '/one/plugins') return Response.json({
-      repository: repos[0], revision: 'rev-one', plugins: [], source: 'git',
-    })
+    if (url === base + '/one/plugins' || url === base + '/two/plugins') {
+      const repository = repos.find(repo => url === base + '/' + repo.id + '/plugins')!
+      return Response.json({
+        repository, revision: 'rev-' + repository.id, source: 'git',
+        plugins: candidates.filter(p => p.repository === repository).map(p => ({ ...p, image: 'https://example.org/' + p.name })),
+      })
+    }
     if (url === '/api/marketplace/updates/refresh') {
       checking = false
       return Response.json({ ok: true })
@@ -1441,6 +1602,7 @@ test('combined updates group by pinned market, require one approval and keep fai
   ;(window as any).__FLOWX_CLIENT__.emit('invalidate', 'marketplace')
   await waitFor(() => !all().disabled, 'all indexes available')
   assert.match(button('.fx-market-item').textContent, /v1 → v2.*one.git/)
+  await waitFor(() => document.querySelectorAll('.fx-market-tile img').length === 3, 'cross-market thumbnails')
   button('[data-action="check-updates"]').click()
   await waitFor(() => !all().disabled, 'rechecked all markets')
   all().click()

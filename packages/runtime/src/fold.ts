@@ -9,6 +9,7 @@ export interface StepInfo {
 }
 
 export interface RunFold extends RunView {
+  workflowTitle?: string
   events: readonly JournalEvent[]
   upstream?: Record<string, unknown>
   cancellationReason?: string
@@ -86,6 +87,7 @@ export function foldRun(runId: string, events: readonly JournalEvent[]): RunFold
     input: start?.input, createdAt: created?.ts, updatedAt: events.at(-1)?.ts,
   }
   if (start?.trigger !== undefined) fold.trigger = start.trigger
+  if (typeof start?.workflowTitle === 'string') fold.workflowTitle = start.workflowTitle
   if (start?.target !== undefined) fold.target = start.target as GraphRunTarget
   if (start?.upstream !== undefined) fold.upstream = start.upstream as Record<string, unknown>
   if (status === 'completed') fold.output = tail!.data.output
@@ -113,7 +115,7 @@ export function interruptedStep(fold: RunFold) {
 }
 
 export function toRunView(fold: RunFold, nodes?: NodesService): RunView {
-  const { events, calls, waits, upstream, cancellationReason, ...view } = fold
+  const { events, calls, waits, upstream, workflowTitle, cancellationReason, ...view } = fold
   const step = interruptedStep(fold)
   if (nodes && step) {
     const { callIndex, attempt, started } = step

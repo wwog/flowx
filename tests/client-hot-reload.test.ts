@@ -141,3 +141,49 @@ test('a broken client import keeps the live view and a failed apply restores its
   assert.equal(view(), 'fixed')
   assert.equal(document.getElementById('flowx-reload-error'), null)
 })
+
+test('the hot reload alert restarts the desktop once and permits retry after rejection', async t => {
+  t.after(installDom())
+  const first = Promise.withResolvers<void>()
+  let requests = 0
+  Object.assign(window, { __FLOWX_DESKTOP__: {
+    restart() { return ++requests === 1 ? first.promise : Promise.resolve() },
+  } })
+  const kernel = await boot({ plugins: [] })
+  const broken = plugin('broken', 'throw Error("import failed")')
+  await kernel.updateModules([broken])
+  const alert = document.querySelector<HTMLElement>('#flowx-reload-error[role="alert"]')!
+  const restart = alert.querySelector('button')!
+  assert.equal(restart.textContent, '重启')
+  restart.click()
+  assert.ok(restart.disabled)
+  await kernel.updateModules([broken])
+  assert.equal(document.querySelectorAll('#flowx-reload-error button').length, 1)
+  assert.equal(alert.querySelector('button'), restart)
+  restart.click()
+  assert.equal(requests, 1)
+  first.reject('无法重启')
+  await waitFor(() => !restart.disabled, 'retry enabled')
+  assert.match(alert.textContent, /import failed/)
+  assert.match(alert.textContent, /重启失败：无法重启/)
+  restart.click()
+  assert.equal(requests, 2)
+  assert.doesNotMatch(alert.textContent, /重启失败/)
+  await kernel.updateModules([])
+  assert.ok(!alert.isConnected)
+})
+
+test('browser hot reload failures offer to reload the current workbench on click', async t => {
+  t.after(installDom())
+  const sources = mockEventSource(t)
+  const kernel = await boot({ events: '/flowx/client-events', plugins: [] })
+  const reload = t.mock.fn()
+  // jsdom's Location.reload is non-configurable. installDom restores the global.
+  Object.assign(globalThis, { window: { location: { reload } } })
+  sources[0].emit('modules', { plugins: [plugin('broken', 'throw Error("invalid module")')] })
+  await kernel.reloadQueue
+  const restart = document.querySelector<HTMLButtonElement>('#flowx-reload-error button')!
+  assert.equal(reload.mock.callCount(), 0)
+  restart.click()
+  assert.equal(reload.mock.callCount(), 1)
+})

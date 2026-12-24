@@ -46,6 +46,10 @@ export interface Turn {
   error?: string
 }
 
+export function inputTitle(text: string) {
+  return toUSVString(text.split('\n', 1)[0].slice(0, 64))
+}
+
 export function directory(path: string) {
   try {
     if (isAbsolute(path) && statSync(path).isDirectory()) return realpathSync(path)
@@ -95,6 +99,20 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     UPDATE agent_turns SET status='interrupted' WHERE status IN ('queued','running');
   `)
   const tasks = taskStore(db)
+  // Resolve the automatic title from the first turn only. A later workflow
+  // can resume a personal chat, and a user can give any chat a custom title.
+  db.function('agent_input_title', text => inputTitle(String(text)))
+  db.exec(`
+    CREATE TEMP VIEW IF NOT EXISTS agent_named_chats AS
+    SELECT c.id,c.project,c.provider,c.owner,c.session,c.model,c.effort,c.mode,c.updated,c.archived,
+      CASE WHEN a.turn IS NOT NULL AND c.title=agent_input_title(substr(t.input->>'text',1,64))
+        THEN coalesce(nullif(trim(a.workflow_title),''),a.definition_id,'工作流') || ' · ' ||
+          strftime('%m-%d %H:%M:%S',a.created/1000,'unixepoch','localtime')
+        ELSE c.title END AS title
+    FROM agent_chats c
+    LEFT JOIN agent_turns t ON t.rowid=(SELECT rowid FROM agent_turns WHERE chat=c.id ORDER BY rowid LIMIT 1)
+    LEFT JOIN agent_tasks a ON a.turn=t.id
+  `)
   function add(path: string) {
     const cwd = directory(path)
     const row = db.prepare(`INSERT INTO agent_projects(id,cwd,name,bindings) VALUES (?,?,?,'{}')
@@ -107,8 +125,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
   if (!db.prepare('SELECT 1 FROM agent_projects LIMIT 1').get()) add(selfCwd)
   // The empty key groups unbound chats for queueing and history. It is never a selectable directory.
   db.exec("INSERT OR IGNORE INTO agent_projects(id,cwd,name,bindings) VALUES ('','','未绑定项目','{}')")
-  const completed = `EXISTS (SELECT 1 FROM agent_turns WHERE chat=agent_chats.id AND status='completed') AS completed`
-  const channel = '(SELECT name FROM agent_channels WHERE chat=agent_chats.id) AS channel'
+  const completed = `EXISTS (SELECT 1 FROM agent_turns WHERE chat=c.id AND status='completed') AS completed`
+  const channel = '(SELECT name FROM agent_channels WHERE chat=c.id) AS channel'
   const messageTime = db.prepare(`INSERT INTO agent_chat_times(chat,last_message_at) VALUES (?,?)
     ON CONFLICT(chat) DO UPDATE SET last_message_at=excluded.last_message_at`)
   function saveChat(chat: Chat) {
@@ -143,12 +161,12 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
           bindings: JSON.parse(String(row.bindings)) }) as Project)
     },
     chats(archived = false, canResume?: (chat: Chat) => boolean) {
-      return db.prepare(`SELECT id,project,provider,title,model,effort,mode,updated,owner,session,${completed} FROM agent_chats
+      return db.prepare(`SELECT id,project,provider,title,model,effort,mode,updated,owner,session,${completed} FROM agent_named_chats c
         WHERE archived=? AND id NOT IN (SELECT chat FROM agent_channels)
           AND project IN (SELECT id FROM agent_projects WHERE hidden=0) ORDER BY updated DESC`).all(Number(archived))
         .map(row => {
           const { owner, session, completed, ...summary } = row
-          return { ...summary, id: String(row.id), resumable: !!canResume?.(row as unknown as Chat) }
+          return { ...summary, id: String(row.id), title: String(row.title), resumable: !!canResume?.(row as unknown as Chat) }
         })
     },
     channels() {
@@ -163,7 +181,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         AND id NOT IN (SELECT chat FROM agent_channels)`).run(Date.now(), id).changes
     },
     chat(id: string, includeArchived = false) {
-      return db.prepare(`SELECT *,${completed},${channel} FROM agent_chats
+      return db.prepare(`SELECT *,${completed},${channel} FROM agent_named_chats c
         WHERE id=? AND (archived=0 OR ? OR id IN (SELECT chat FROM agent_channels))`).get(id, Number(includeArchived)) as unknown as Chat | undefined
     },
     // Only inspect the requested transcript. Deltas replace the same message in items.
@@ -180,7 +198,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     sessions(query: SessionQuery, owner: string, messages: boolean) {
       // Order by the last association, independent of later manual messages and wall-clock ties.
       return db.prepare(`SELECT c.id AS chat,c.title,c.updated FROM agent_workflow_turns w
-        JOIN agent_turns t ON t.id=w.turn JOIN agent_chats c ON c.id=t.chat
+        JOIN agent_turns t ON t.id=w.turn JOIN agent_named_chats c ON c.id=t.chat
         WHERE w.task_key=? AND c.project=? AND c.provider=? AND c.owner=? AND c.archived=0
           AND (t.status IN ('running','queued') OR CASE WHEN ? THEN t.status='completed' ELSE c.session IS NOT NULL END)
         GROUP BY c.id ORDER BY MAX(w.rowid) DESC LIMIT 50`)

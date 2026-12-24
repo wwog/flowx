@@ -63,7 +63,7 @@ export function taskStore(db: FlowxDatabase) {
         WHEN json_extract(r.workspace,'$.applying') THEN 'unconfirmed' ELSE u.status END FROM agent_tasks r JOIN agent_turns u ON u.id=r.turn
        WHERE r.undo_of=a.turn ORDER BY r.rowid DESC LIMIT 1) AS undoStatus
       FROM agent_tasks a JOIN agent_workflow_turns w ON a.turn=w.turn JOIN agent_turns t ON t.id=a.turn
-      JOIN agent_chats c ON c.id=t.chat JOIN agent_projects p ON p.id=c.project WHERE p.hidden=0 AND ${where}`)
+      JOIN agent_named_chats c ON c.id=t.chat JOIN agent_projects p ON p.id=c.project WHERE p.hidden=0 AND ${where}`)
       .all(...params).map(row => ({
         ...row, followup: !!row.followup, archived: !!row.archived, worktree: !!row.worktree,
         issue: row.issue ? JSON.parse(String(row.issue)) : undefined,

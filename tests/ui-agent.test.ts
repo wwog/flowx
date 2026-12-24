@@ -69,6 +69,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
       sent = JSON.parse(String(init.body))
       return Response.json({ chat: 'c', turn: turn.id })
     }
+    if (url === '/api/agent/chats/c/summary') return Response.json({ startedAt: 100000, messageCount: 17, lastMessageAt: 200000 })
     if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
     if (url === '/api/agent/chats/c/reply') {
       replies.push(JSON.parse(String(init.body)))
@@ -135,7 +136,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await wait('.ag-dialog input[value="/home/demo"]')
   assert.equal(available.length, 1)
   await click('.ag-dialog footer button:enabled')
-  await wait('.ag-group .selected [title="/home/demo"]')
+  await wait('.ag-group .selected [aria-label="/home/demo"]')
   assert.match(find('.ag-empty p')!.textContent!, /实现新功能/)
   assert.doesNotMatch(find('textarea')!.getAttribute('placeholder')!, /指令/)
   assert.ok(find('[aria-label="项目设置与绑定"]'))
@@ -148,11 +149,11 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await sleep(15)
   assert.equal((find('textarea') as HTMLTextAreaElement).value, '文件路径 "/home/demo/a b.ts"\n')
   assert.equal(sent, undefined)
-  await click('.ag-side [title="/tmp/flowx"]')
-  await wait('.ag-group .selected [title="/tmp/flowx"]')
+  await click('.ag-side [aria-label="/tmp/flowx"]')
+  await wait('.ag-group .selected [aria-label="/tmp/flowx"]')
   assert.equal(find('[aria-label="项目设置与绑定"]'), null)
   assert.equal(find('.ag-group .selected [aria-label="项目设置"]'), null)
-  await click('.ag-group [title="/home/demo"] ~ [aria-label="项目设置"]')
+  await click('.ag-group [aria-label="/home/demo"] ~ [aria-label="项目设置"]')
   const projects = await wait('.ag-dialog [role=combobox][aria-label="Jira 项目"]')
   assert.equal(find('.ag-dialog p')!.textContent, '/home/demo')
   assert.equal(projects.textContent, '选择项目或在下方填写')
@@ -258,10 +259,47 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.deepEqual(sent, { text: '测试', provider: 'codex', effort: 'xhigh', model: 'm', project: 'p', mode: 'full-access', images: [] })
   await wait('.ag-nested .ag-chat.selected')
   for (const selector of ['.ag-group > .ag-row', '.ag-nested .ag-chat', '.ag-tree > .ag-chat']) {
-    assert.ok(find(selector + ' .ag-label [data-scroll-title]'))
+    assert.ok(find(selector + ' .ag-label [data-scroll-title] bdi'))
+    assert.ok(!find(selector + ' .ag-label')!.hasAttribute('title'))
   }
-  assert.equal(find('.ag-head small')!.textContent, 'flowx')
-  assert.equal(find('.ag-head button[aria-label="flowx"]'), null)
+  const chatLabel = find('.ag-nested .ag-chat .ag-label')!
+  const sidebar = find('.fx-page-sidebar')!
+  sidebar.getBoundingClientRect = () => new window.DOMRect(0, 80, 300, 600)
+  sidebar.closest('.fx-shell-nav')!.getBoundingClientRect = () => new window.DOMRect(0, 0, 310, 700)
+  chatLabel.getBoundingClientRect = () => new window.DOMRect(20, 649, 200, 31)
+  chatLabel.closest('.ag-row')!.getBoundingClientRect = () => new window.DOMRect(8, 649, 282, 31)
+  const compose = find('.ag-compose')!
+  compose.getBoundingClientRect = () => new window.DOMRect(350, 570, 450, 110)
+  const height = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'offsetHeight')!
+  Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', { configurable: true, get() {
+    return this.matches('[role=tooltip]') ? 90 : height.get!.call(this)
+  } })
+  chatLabel.dispatchEvent(new window.PointerEvent('pointerover', { bubbles: true }))
+  const tip = await wait('[role=tooltip]')
+  assert.equal(parseFloat(tip.style.left), 290 + 8, 'anchor to the full row including its actions')
+  assert.equal(parseFloat(tip.style.top), 680 - 90, 'keep the tooltip beside the last row')
+  assert.equal(parseFloat(tip.style.top) + parseFloat(tip.style.getPropertyValue('--tip-anchor')), 649 + 31 / 2)
+  assert.equal(chatLabel.getAttribute('aria-describedby'), tip.id)
+  assert.match(tip.textContent!, /会话开始.*消息条数17.*最后消息/)
+  assert.doesNotMatch(tip.textContent!, /测试/)
+  compose.dispatchEvent(new window.Event('scroll'))
+  assert.equal(find('[role=tooltip]'), tip)
+  sidebar.dispatchEvent(new window.Event('scroll'))
+  assert.equal(find('[role=tooltip]'), null)
+  assert.ok(!chatLabel.hasAttribute('aria-describedby'))
+  // A clipped row points to the visible portion, not the part above the scrollport.
+  find('.ag-tree')!.getBoundingClientRect = () => new window.DOMRect(8, 250, 282, 430)
+  chatLabel.closest('.ag-row')!.getBoundingClientRect = () => new window.DOMRect(8, 231, 282, 31)
+  chatLabel.dispatchEvent(new window.PointerEvent('pointerover', { bubbles: true }))
+  const clipped = await wait('[role=tooltip]')
+  Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', height)
+  assert.equal(parseFloat(clipped.style.top), 256 - 90 / 2)
+  assert.equal(clipped.style.getPropertyValue('--tip-anchor'), '45px')
+  chatLabel.dispatchEvent(new window.PointerEvent('pointerout', { bubbles: true }))
+  assert.equal(find('[role=tooltip]'), null)
+  assert.equal(find('.ag-head')!.textContent, '测试')
+  assert.equal(find('.ag-head [data-scroll-title] bdi')!.textContent, '测试')
+  assert.equal(find('.ag-head [title]'), null)
   assert.equal(find('.ag-head [aria-label="新建聊天"]'), null)
   const press = (selector: string) => find(selector)!.dispatchEvent(new window.MouseEvent('mousedown', {
     bubbles: true, cancelable: true, clientY: 20,

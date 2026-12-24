@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Context } from '@flowx/kernel'
 import { projectSources, type ProjectService } from '@flowx/projects'
 import { HttpError, eventStream, type FlowxRequest } from '@flowx/server'
-import { agentStore, directory, type Chat, type Turn } from './store.ts'
+import { agentStore, directory, inputTitle, type Chat, type Turn } from './store.ts'
 import { commands, expandCommand, runtimeTools } from './context.ts'
 import { managementTools } from './management.ts'
 import { withRuntimeMcp } from './mcp.ts'
@@ -546,7 +546,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (origin && permission.confirmation) invalid('此权限模式需要在 Agent 页面手动确认')
     const entry: Chat = {
       id: existing?.id ?? randomUUID(), project: projectId, provider: agent.id, owner, channel: existing?.channel,
-      title: existing?.title ?? text.split('\n')[0].slice(0, 64), updated: Date.now(), mode,
+      title: existing?.title ?? inputTitle(text), updated: Date.now(), mode,
       model: direct ? existing?.model : data.model ? string(data.model) : undefined,
       effort: direct ? existing?.effort : data.effort ? string(data.effort) : undefined,
     }

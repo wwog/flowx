@@ -14,7 +14,10 @@ import { BASE_ENABLED, hostFor, type TestHost } from './host-helpers.ts'
 const base = '/api/marketplace/repositories'
 const updates = '/api/marketplace/updates'
 const enabledPlugins = [...BASE_ENABLED, 'flowx-marketplace']
-const listing = { name: 'test-page', title: '测试页面', dir: 'packages/test-page', version: '1', image: 'icon.svg' }
+const listing = {
+  name: 'test-page', title: '测试页面', dir: 'packages/test-page', version: '1', image: 'icon.svg',
+  types: ['功能增强', '工作流节点'], banner: '测试推荐',
+}
 const second = { name: 'another', dir: 'other', image: 'https://example.org/icon.png' }
 
 async function checked(url: TestHost['url'], id?: string) {
@@ -56,6 +59,12 @@ test('market indexes validate each line, repository addresses and relative paths
   const line = JSON.stringify(listing)
   assert.throws(() => parseIndex(line + '\n\ninvalid'), /第 3 行/)
   assert.throws(() => parseIndex(line + '\n' + line), /重复/)
+  const parse = (extra: object) => parseIndex(JSON.stringify({ ...second, ...extra }))[0]
+  assert.deepEqual(parse({ types: [' 页面 ', '页面', '', '节点'] }).types, ['页面', '节点'])
+  assert.equal(parse({ types: [] }).types, undefined)
+  assert.equal(parse({ banner: ' 推荐 ' }).banner, '推荐')
+  for (const types of ['页面', null, ['有效', 123]]) assert.throws(() => parse({ types }), /插件类型/)
+  for (const banner of [' ', {}, 1]) assert.throws(() => parse({ banner }), /推荐文案/)
   for (const dir of ['../outside', '/tmp', '.git/config', 'a/../b', 'a\\b', 'C:/temp', '', './test', 'a//b']) {
     assert.throws(() => parseIndex(JSON.stringify({ name: 'test', dir })), /目录/)
   }
@@ -446,6 +455,9 @@ test('startup checks all saved markets in the background, deduplicates names and
   assert.equal(initial.count, 2)
   assert.deepEqual(initial.repositories, { flowx: 1, [customId]: 2 })
   assert.deepEqual(initial.failed, [brokenId])
+  assert.deepEqual(initial.plugins[1].types, listing.types)
+  assert.equal(initial.plugins[1].banner, undefined)
+  assert.equal(initial.plugins[1].image, undefined)
   // Equal versions consistently prefer the first configured market.
   assert.deepEqual(initial.plugins.map((p: any) => [p.name, p.version, p.updateFrom, p.repository.id, p.revision, p.source]), [
     [second.name, '1.1', '1', customId, otherRevision, 'git'],

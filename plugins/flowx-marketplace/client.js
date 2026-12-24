@@ -80,8 +80,9 @@ export function apply(ctx) {
     const images = new Map()
     let busy = false
     let type = ''
+    let exactName
     const grid = marketGrid(h, icon, scrollContainer, signal)
-    const banner = recommendations(h, grid.logo, name => grid.reveal(name, true), signal)
+    const banner = recommendations(h, grid.logo, searchRecommendation, signal)
     const { list } = grid
     const pending = new Map()
     const messages = new Map()
@@ -122,14 +123,27 @@ export function apply(ctx) {
     const status = h('div', { role: 'status', hidden: true })
     const categories = h('div', { class: 'fx-market-types', role: 'group', 'aria-label': '插件类型' })
     const search = h('input', {
-      type: 'search', placeholder: '搜索插件', 'aria-label': '搜索市场插件', onInput: renderList,
+      type: 'search', placeholder: '搜索插件', 'aria-label': '搜索市场插件',
+      onInput: () => {
+        exactName = undefined
+        renderList()
+      },
     })
+    const clearSearch = h('button', {
+      type: 'button', class: 'fx-market-clear', 'aria-label': '清空搜索', hidden: true,
+      onMousedown: event => event.preventDefault(),
+      onClick: event => {
+        resetFilters()
+        renderList()
+        if (event.detail === 0) search.focus({ preventScroll: true })
+      },
+    }, icon('add', 16))
 
     const updateAll = h('button', {
       class: 'fx-btn fx-btn-primary', 'data-action': 'update-all', onClick: () => install(updates(), true),
     })
     const filters = h('div', { class: 'fx-market-filters', hidden: true },
-      categories, h('label', { class: 'fx-plugin-search' }, icon('search'), search))
+      categories, h('div', { class: 'fx-plugin-search' }, icon('search'), search, clearSearch))
     const field = (label, placeholder, required = false) => h('input', {
       class: 'fx-plugin-input', 'aria-label': label, placeholder, required, autocomplete: 'off',
     })
@@ -173,7 +187,16 @@ export function apply(ctx) {
       syncSummary()
     }
 
+    function searchRecommendation(item, keyboard) {
+      // Titles may collide or appear in another listing's description.
+      exactName = item.name
+      search.value = item.title || item.name
+      renderList()
+      if (keyboard) search.focus({ preventScroll: true })
+    }
+
     function resetFilters() {
+      exactName = undefined
       search.value = ''
       type = ''
     }
@@ -198,6 +221,7 @@ export function apply(ctx) {
       const scrollTop = scrollContainer.scrollTop
       const entries = showingUpdates ? summary.plugins : catalog?.plugins
       filters.hidden = !entries?.length
+      clearSearch.hidden = !search.value
       available.textContent = '可更新（' + summary.count + '）'
       browse.disabled = available.disabled = busy
       recheck.disabled = busy || summary.checking
@@ -216,7 +240,8 @@ export function apply(ctx) {
       const query = search.value.trim().toLowerCase()
       const results = (entries || []).filter(item =>
         (!type || typesOf(item).includes(type)) &&
-        [item.title, item.name, item.description, ...typesOf(item)].join(' ').toLowerCase().includes(query))
+        (exactName ? item.name === exactName :
+          [item.title, item.name, item.description, ...typesOf(item)].join(' ').toLowerCase().includes(query)))
       banner.reset(!showingUpdates && !query && !type ? featured : [])
       const rows = []
       if (entries && !results.length && (!showingUpdates || !locked)) {
@@ -227,22 +252,14 @@ export function apply(ctx) {
         const phase = pending.get(item.name)
         const message = messages.get(item.name)
         const market = showingUpdates ? item : catalog
-        const actions = () => h('div', { class: 'fx-plugin-actions' },
-          phase && h('button', {
-            class: 'fx-btn fx-btn-primary', disabled: true, 'aria-busy': 'true', 'aria-label': item.name + ' ' + phase,
-          }, h('span', { class: 'fx-market-spinner', 'aria-hidden': 'true' }), phase),
-          !phase && item.updateFrom && h('button', {
-            class: 'fx-btn fx-btn-primary', disabled: locked, onClick: () => install([item]), text: '更新',
-          }),
-          !phase && (current ? h('button', { class: 'fx-btn', disabled: busy, onClick: () => selectPlugin(item.name) },
-            current.source === 'installed' ? '已安装 · 查看' : '查看已有插件')
-            : !item.updateFrom && h('button', { class: 'fx-btn fx-btn-primary', disabled: busy, onClick: () => install([item]) },
-              market.source === 'local' ? '安装本地示例' : '安装')))
+        const viewDetails = current && !item.updateFrom
+        const action = item.updateFrom ? '更新' : viewDetails ? '查看详情'
+          : market.source === 'local' ? '安装本地示例' : '安装'
         rows.push(grid.update(item, {
           image: showingUpdates ? images.get(item.repository.id + '/' + item.name) : item.image,
-          repository: market.repository.id, revision: market.revision, current: current?.source, locked, busy,
-          phase, message: message?.repository === market.repository.id ? message : undefined,
-          source: showingUpdates && origin(item), actions,
+          current: current?.source, phase, message: message?.repository === market.repository.id ? message : undefined,
+          source: showingUpdates && origin(item), action, disabled: locked || !!phase,
+          activate: () => viewDetails ? selectPlugin(item.name) : install([item]),
         }))
       }
       grid.commit(rows)
@@ -461,7 +478,7 @@ export function apply(ctx) {
       }
     }
 
-    switchList(showingUpdates)
+    switchList(false)
     return h('section', { class: 'fx-market' },
       h('style', { text: styles }),
       h('header', { class: 'fx-plugin-heading' }, h('h1', { text: '插件市场' }),

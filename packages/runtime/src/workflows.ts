@@ -189,6 +189,7 @@ export class RuntimeService implements WorkflowsService {
     const data: Record<string, unknown> = {
       definitionId: record.id,
       revision: record.revision,
+      workflowTitle: record.title || record.id,
       input: parsedInput,
     }
     if (trigger !== undefined) data.trigger = trigger
@@ -571,7 +572,7 @@ export class RuntimeService implements WorkflowsService {
         append(event)
       }
       const exec: NodeExecutionContext = {
-        workflow: { definitionId: record.id, workflowTitle: record.title },
+        workflow: { definitionId: record.id, workflowTitle: initialFold.workflowTitle },
         graphContext: context,
         runId,
         callIndex: index,

@@ -1,6 +1,9 @@
 const SVG_TAGS = new Set(['svg', 'path', 'defs', 'linearGradient', 'stop'])
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
+// Sidebar rows supply label/value pairs lazily. The shell owns the single tooltip.
+export const titleDetails = new WeakMap()
+
 export function groupBy(items, keyOf) {
   const groups = new Map()
   for (const item of items) {

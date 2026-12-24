@@ -95,8 +95,74 @@ export function settingsIcon() {
   }
 }
 
+function weatherIcon(iconPath) {
+  const sun = path(iconPath, { style: { transformOrigin: 'center' } })
+  const cloud = path('M7 15a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 7a4 4 0 0 1 0 8Z', {
+    opacity: 0, style: { transformOrigin: 'center' },
+  })
+  const rain = [8, 13, 18].map(x => path(`M${x} 18l-1.5 3`, { opacity: 0, stroke: 'var(--fx-blue)' }))
+  return {
+    node: svg(sun, cloud, rain),
+    play: () => [
+      sun.animate([
+        { transform: 'none', opacity: 1 },
+        { transform: 'translate(4px, -4px) scale(.48)', opacity: 0, offset: .23 },
+        { transform: 'translate(-4px, 2px) scale(.48)', opacity: 0, offset: .67 },
+        { transform: 'rotate(35deg) scale(1.07)', opacity: 1, stroke: 'var(--fx-accent)', offset: .88 },
+        { transform: 'rotate(45deg)', opacity: 1 },
+      ], 1050),
+      cloud.animate([
+        { transform: 'translateX(-5px) scale(.58)', opacity: 0 },
+        { transform: 'translateX(-.75px)', opacity: 1, offset: .25 },
+        { transform: 'translateX(.75px)', opacity: 1, offset: .75 },
+        { transform: 'translateX(5px) scale(.58)', opacity: 0 },
+      ], { duration: 740, delay: 70 }),
+      ...rain.map((drop, i) => drop.animate([
+        { transform: 'translate(1px, -3px)', opacity: 0 },
+        { transform: 'none', opacity: 1, offset: .4 },
+        { transform: 'translate(-1px, 2px)', opacity: 0 },
+      ], { duration: 320, delay: 240 + i * 70 })),
+    ],
+  }
+}
+
+function rssIcon() {
+  const dot = path('M6 18a1 1 0 1 1-2 0 1 1 0 1 1 2 0', { style: { transformOrigin: '5px 18px' } })
+  const waves = [9, 15].map(r => path(`M4 ${20 - r}a${r} ${r} 0 0 1 ${r} ${r}`, {
+    style: { transformOrigin: '4px 20px' },
+  }))
+  return {
+    node: svg(dot, waves),
+    play: () => [
+      dot.animate({ transform: ['none', 'scale(1.55)', 'none'] }, 300),
+      ...waves.map((wave, i) => wave.animate([
+        { transform: i ? 'scale(.68)' : 'scale(.35)', opacity: 0 },
+        { transform: 'scale(1.08)', opacity: 1, offset: .75 },
+        { transform: 'scale(1)', opacity: 1 },
+      ], { duration: 430, delay: 65 + i * 115, fill: 'backwards', easing: 'ease-out' })),
+    ],
+  }
+}
+
+function githubIcon() {
+  const trunk = path('M6 8v8M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0m0 14a3 3 0 1 1-6 0 3 3 0 1 1 6 0')
+  const branch = path('M6 14c0-6 12-1 12-6', { 'stroke-dasharray': 20 })
+  const commit = path('M21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0', { style: { transformOrigin: '18px 5px' } })
+  return {
+    node: svg(trunk, branch, commit),
+    play: () => [
+      branch.animate({ strokeDashoffset: [20, 0] }, { duration: 380, easing: 'ease-in-out' }),
+      commit.animate({ transform: ['scale(0)', 'scale(1.3)', 'scale(1)'] },
+        { duration: 300, delay: 290, fill: 'backwards', easing: 'ease-out' }),
+    ],
+  }
+}
+
 export function pageIcon(owner, id, iconPath, icon) {
   if (owner === 'flowx-agent' && id === 'agent') return agentIcon()
   if (owner === 'flowx-apps' && id === 'apps') return appsIcon()
+  if (owner === 'flowx-city-weather' && id === 'city-weather' && iconPath) return weatherIcon(iconPath)
+  if (owner === 'flowx-rss' && id === 'rss') return rssIcon()
+  if (owner === 'flowx-github' && id === 'github') return githubIcon()
   return { node: iconPath ? navIcon(iconPath) : icon }
 }

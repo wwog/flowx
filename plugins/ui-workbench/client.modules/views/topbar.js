@@ -63,8 +63,8 @@ export function renderTopbar(state) {
   const status = h('span', { class: 'fx-save-status', role: 'status' })
   setSaveStatus(status, state.workflow?.edit)
   return h('header', { class: 'fx-topbar fx-editor-actions' },
-    state.workflow && h('label', { class: 'fx-workflow-title', title: '点击修改工作流名称' },
-      h('input', {
+    state.workflow && h('label', { class: 'fx-workflow-title' },
+      h('span', { class: 'fx-title-field' }, h('input', {
         'data-workflow-title': state.workflow.id, 'data-scroll-title': '', 'aria-label': '工作流名称',
         value: state.workflow.title, disabled: state.busy !== null, autocomplete: 'off',
         onfocus: (event) => event.target.select(),
@@ -75,7 +75,7 @@ export function renderTopbar(state) {
           if (event.key === 'Escape') event.target.value = state.workflow.title
           event.target.blur()
         },
-      }), icon('edit', 14)),
+      })), icon('edit', 14)),
     status,
     h('div', { class: 'fx-top-actions' },
       state.workflow && interruptionButton(state, state.workflow),

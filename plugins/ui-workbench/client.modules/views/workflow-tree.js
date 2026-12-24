@@ -1,4 +1,4 @@
-import { h } from '@flowx/client-modules/ui'
+import { h, titleDetails } from '@flowx/client-modules/ui'
 import { hasAutomaticTrigger, isPendingEnable } from '../model/workflow.js'
 import { hasCanvasAutomation, scheduleProblem } from '../model/diagnostics.js'
 import { icon } from '../ui/icons.js'
@@ -153,11 +153,12 @@ export function renderWorkflowTree(app) {
     const row = h('button', {
       class: 'fx-workflow-row', 'data-action': 'select-workflow', 'data-workflow-id': item.id,
       'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-keyshortcuts': 'Shift+F10',
-      'aria-current': active ? 'page' : null, title: `${title} · ${item.id}`,
+      'aria-current': active ? 'page' : null,
       disabled: state.busy !== null,
     }, icon('graph', 16),
-    h('span', { class: 'fx-workflow-name', 'data-scroll-title': '', text: title }),
+    h('span', { class: 'fx-workflow-name', 'data-scroll-title': '' }, h('bdi', { text: title })),
     h('span', { class: 'fx-workflow-status' }))
+    titleDetails.set(row, () => [['工作流 ID', item.id]])
     const container = h('div', { class: 'fx-workflow-item' }, row, interruptionButton(state, item))
     updateStatus(row, item, state)
     return container

@@ -232,7 +232,8 @@ test('workflow switches target their own row and keep the selected canvas, scrol
   await waitFor(() => row('alpha')?.hasAttribute('aria-current'), 'manual workflow selected')
   const title = root.querySelector('[data-workflow-title]')!
   assert.ok(title.hasAttribute('data-scroll-title'))
-  assert.ok(row('beta').querySelector('.fx-workflow-name[data-scroll-title]'))
+  assert.ok(row('beta').querySelector('.fx-workflow-name[data-scroll-title] bdi'))
+  assert.ok(!row('beta').hasAttribute('title'))
   assert.equal(root.querySelector('[data-action="toggle-triggers"]'), null)
   assert.equal(triggerSwitch(row('alpha')), null)
   assert.ok(triggerSwitch(row('invalid')).disabled)

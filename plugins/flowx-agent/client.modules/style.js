@@ -48,8 +48,8 @@ export const css = `
 .ag-wait { animation:none; border:2px solid #eda23b }
 @keyframes ag-spin { to { transform:rotate(360deg) } }
 .ag-head { padding:9px 16px; height:48px; flex:none; gap:9px; font-size:13px }
-.ag-head span { font-weight:550 }
-.ag-head button,.ag-head small { color:var(--ag-muted) }
+.ag-head > span { max-width:min(20em,75%); font-weight:550 }
+.ag-head small { color:var(--ag-muted); flex:none }
 .ag-empty { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:26px; padding:0 18px 27px }
 .ag-empty > svg { color:light-dark(#c5c5c6, #656872) }
 .ag-empty h1 { margin:0; font-size:28px; font-weight:400; line-height:1.36; text-align:center; text-wrap:balance }

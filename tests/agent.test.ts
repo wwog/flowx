@@ -104,6 +104,9 @@ test('Agent routes check the write header, isolate approvals and restore history
   const path = '/chats/' + chat
   const one = await until(host, chat, s => s.requests.length)
   assert.equal(one.turns[0].items[0].text, 'hello world')
+  const summary = await json(host, path + '/summary')
+  assert.equal(summary.messageCount, 2)
+  assert.ok(summary.startedAt > 0 && summary.lastMessageAt >= summary.startedAt)
   assert.match(one.requests[0].detail, /echo ok/)
   const chunk = await reader.read()
   assert.match(new TextDecoder().decode(chunk.value), /event: hello/)
@@ -128,6 +131,9 @@ test('Agent routes check the write header, isolate approvals and restore history
   assert.equal((await api(host, '/turns', { ...prompt, chat, project: other.id })).status, 400)
   await json(host, '/turns', { ...prompt, chat, project, text: 'next' })
   const result = await until(host, chat, s => s.turns[1]?.status === 'completed')
+  const resumed = await json(host, path + '/summary')
+  assert.equal(resumed.startedAt, summary.startedAt)
+  assert.ok(resumed.lastMessageAt > summary.lastMessageAt)
   assert.equal(result.turns[1].items[0].text, 'continued next')
   assert.equal(result.turns[1].items.length, 1)
   assert.doesNotMatch(JSON.stringify(result), /remote-thread|other|echo ok/)
@@ -925,6 +931,36 @@ test('Agent task reuse fails when busy, cancellation interrupts the matching wor
   const { turns } = await json(h, '/chats/' + entry.chat)
   assert.equal(turns.length, 1)
   assert.equal(turns[0].status, 'interrupted')
+})
+
+test('chat summaries track messages independently of activity, retries, archive and restore', async t => {
+  const host = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const store = agentStore(host.dataDir, host.dir)
+  const entry = { id: 'one', project: store.projects()[0].id, provider: 'test', owner: 'plugin', title: 'private', mode: 'ask', updated: 100 }
+  const input = { text: 'private', images: [] }
+  const turn = { id: 'turn', chat: 'one', status: 'running' as const, items: [] }
+  const summary = () => json(host, '/chats/one/summary')
+  assert.equal((await api(host, '/chats/one/summary')).status, 404)
+  store.start(entry, turn, input)
+  assert.deepEqual(await summary(), { startedAt: 100, lastMessageAt: 100, messageCount: 1 })
+  const message = { id: 'answer', type: 'message' as const, text: 'a' }
+  store.save({ ...turn, items: [message] }, 200)
+  store.save({ ...turn, items: [{ ...message, text: 'abc' }] }, 300)
+  store.save({ ...turn, status: 'completed', items: [
+    { ...message, text: 'abc' }, { id: 'tool', type: 'activity', text: 'private' },
+    { id: 'plan', type: 'plan', text: 'private' }, { id: 'empty', type: 'message', text: '' },
+  ] })
+  store.save(turn, 400)
+  store.edit('one', 'renamed', true)
+  assert.equal((await api(host, '/chats/one/summary')).status, 404)
+  store.restore('one')
+  assert.deepEqual(await summary(), { startedAt: 100, lastMessageAt: 300, messageCount: 2 })
+  store.start({ ...entry, updated: 500 }, { ...turn, id: 'next' }, input)
+  store.save({ ...turn, id: 'next', status: 'interrupted' })
+  assert.deepEqual(await summary(), { startedAt: 100, lastMessageAt: 500, messageCount: 3 })
+  const channel = { ...entry, id: 'channel', updated: 600 }
+  store.createChannel(channel, 'demo')
+  assert.deepEqual(await json(host, '/chats/channel/summary'), { startedAt: 600, lastMessageAt: null, messageCount: 0 })
 })
 
 test('Agent bounds restored history to recent completed turns in the selected chat', () => {

@@ -53,6 +53,18 @@ test('desktop opens external anchors once and preserves local navigation and dow
   assert.deepEqual(JSON.parse(JSON.stringify(actions)), urls.map(url => ({ type: 'openExternal', url })))
 })
 
+test('desktop restart sends a window command without requiring an update', async t => {
+  const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/', runScripts: 'outside-only' })
+  t.after(() => window.close())
+  const invoke = t.mock.fn()
+  Object.assign(window, { __TAURI_INTERNALS__: { invoke } })
+  window.eval(source)
+  await window.__FLOWX_DESKTOP__.restart()
+  assert.deepEqual(JSON.parse(JSON.stringify(invoke.mock.calls[0].arguments)), [
+    'window_action', { action: { type: 'restart' } },
+  ])
+})
+
 test('rapid decoration changes are applied in order even if a previous window failed to open', async t => {
   const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/', runScripts: 'outside-only' })
   t.after(() => window.close())

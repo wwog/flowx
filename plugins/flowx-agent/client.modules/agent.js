@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { api, button, icon, Menu } from './ui.js'
-import { Sidebar, Dialog } from './projects.js'
+import { Sidebar, Dialog, scrollTitle } from './projects.js'
 import { Queue } from './tasks.js'
 import { Messages } from './messages.js'
 import { Request } from './request.js'
@@ -151,10 +151,7 @@ export function Agent({ sidebar, shell, state, css, festivals, FilePicker }) {
       showQueue: () => select(project?.id, null, provider?.id, 'queue'), open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
     queue ? h(Queue, { data, shell, open: t => select(t.project, { id: t.chat, turn: t.turn }) }) :
     h('header', { className: 'ag-head fx-titlebar' },
-      chat && h('span', null, chat.title),
-      chat?.channel ? h('small', { title: chat.projectName }, chat.space || chat.projectName)
-        : chat && (settings ? button(project.name, settings, [icon('folder', 15), project.name])
-          : h('small', { title: project.cwd }, project.name)),
+      chat && scrollTitle(chat.title),
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…')),
     queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, target: selection.turn, tasks: data.tasks,

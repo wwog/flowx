@@ -439,7 +439,10 @@ function createView({ sidebar, closeSidebar, target }, ctx, count) {
   root.addEventListener('input', onInput)
   root.addEventListener('change', onChange)
   root.addEventListener('click', onClick)
-  view = { root, install, refresh, search, list, closeSidebar, ctx, slots: ctx.slots, market, marketplace, pluginDir: target?.pluginDir }
+  view = {
+    root, install, refresh, search, list, closeSidebar, ctx, slots: ctx.slots, market, marketplace,
+    pluginDir: target?.pluginDir, marketOpen: !!market && !target?.pluginDir,
+  }
   state.selected = null
   state.notice = null
   void loadPlugins()

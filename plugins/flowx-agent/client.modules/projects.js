@@ -1,5 +1,33 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
+import { apiRequest, titleDetails } from '@flowx/client-modules/ui'
 import { api, button, Dropdown, icon } from './ui.js'
+
+export function scrollTitle(text) {
+  return h('span', { 'data-scroll-title': '' }, h('bdi', null, text))
+}
+
+const dateTime = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+const formatTime = time => time == null ? '未记录' : dateTime.format(time)
+
+function chatLabel(chat) {
+  return {
+    className: 'ag-label', title: undefined,
+    ref(node) {
+      if (!node) return
+      titleDetails.set(node, async signal => {
+        const { startedAt, messageCount, lastMessageAt } = await apiRequest(
+          '/agent/chats/' + encodeURIComponent(chat.id) + '/summary', { signal, cache: 'no-store' })
+        return [
+          ['会话开始', formatTime(startedAt)],
+          ['消息条数', String(messageCount)],
+          ['最后消息', messageCount ? formatTime(lastMessageAt) : '暂无消息'],
+        ]
+      })
+    },
+  }
+}
 
 export function Sidebar({ data, project, chatId, section, select, open, showQueue }) {
   const [search, filter] = useState('')
@@ -21,7 +49,7 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
   const row = source => chat => h('div', { key: chat.id, className: 'ag-row ag-chat' +
     (chatId === chat.id && (source === 'channel' || source === selected) ? ' selected' : '') },
     button(chat.title, () => select(chat.project, chat, chat.provider, source),
-      [chat.channel && icon('chat'), h('span', { 'data-scroll-title': '' }, chat.title)], { className: 'ag-label' }),
+      [chat.channel && icon('chat'), scrollTitle(chat.title)], chatLabel(chat)),
     chat.queued ? h('small', { className: 'fx-side-count' }, '排队中')
     : chat.running ? h('i', { className: chat.waiting ? 'ag-wait' : 'ag-spin', title: chat.waiting ? '等待确认' : '进行中' })
       : !chat.channel && button('管理对话', () => open({ type: 'chat', chat }), icon('more'), { className: 'ag-hover' }))
@@ -44,7 +72,10 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
             button(p.cwd, () => {
               collapse({ ...fold, [p.id]: current && !chatId ? expanded : false })
               if (!current || chatId || section === 'queue') select(p.id)
-            }, [icon(expanded ? 'open' : 'folder'), h('span', { 'data-scroll-title': '' }, p.name)], { className: 'ag-label', 'aria-expanded': !!expanded }),
+            }, [icon(expanded ? 'open' : 'folder'), scrollTitle(p.name)], {
+              className: 'ag-label', 'aria-expanded': !!expanded, title: undefined,
+              ref(node) { if (node) titleDetails.set(node, () => [['项目目录', p.cwd]]) },
+            }),
             !p.self && button('项目设置', () => open({ type: 'project', project: p }), icon('more'), { className: 'ag-hover' }),
             button('在 ' + p.name + ' 新建聊天', () => { collapse({ ...fold, [p.id]: false }); select(p.id) },
               icon('new', 15), { className: 'ag-hover' })),
@@ -166,11 +197,11 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
     type === 'channels' ? h('div', null,
       h('p', null, '已断开的会话仅供查看。重新扫码会创建独立的新会话。'),
       data.channels.filter(c => !c.connected).map(entry => h('div', { key: entry.id, className: 'ag-line' },
-        h('span', { 'data-scroll-title': '' }, entry.title + ' · ' + entry.projectName), h('small', null, new Date(entry.updated).toLocaleString()),
+        scrollTitle(entry.title + ' · ' + entry.projectName), h('small', null, new Date(entry.updated).toLocaleString()),
         button('查看', () => { select(entry.project, entry); close() }))))
     : type === 'archive' ? h('div', null,
       archive?.length === 0 && h('p', null, '暂无已归档对话'),
-      archive?.map(entry => h('div', { key: entry.id, className: 'ag-line' }, h('span', { 'data-scroll-title': '' }, entry.title),
+      archive?.map(entry => h('div', { key: entry.id, className: 'ag-line' }, scrollTitle(entry.title),
         button('恢复', () => restore(entry), undefined, { disabled: busy }))))
     : type === 'project' ? h('div', null, h('p', null, project.cwd),
       data.sources.map(s => h(Binding, { key: s.id, source: s, project,

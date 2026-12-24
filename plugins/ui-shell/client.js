@@ -237,7 +237,29 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   display: grid; grid-template-columns: 16px minmax(0, 1fr);
   gap: 4px 8px; padding: 9px 8px; margin-bottom: 3px;
 }
-.fx-shell [data-scroll-title].fx-reading-title { text-overflow: clip; }
+[data-scroll-title].fx-reading-title { text-overflow: clip; }
+.fx-reading-title > bdi { display: block; width: max-content; }
+/* The arrow sits in the gap between the hovered row and the passive tooltip. */
+.fx-title-details {
+  position: fixed; top: 0; width: max-content; z-index: 29; pointer-events: none; margin: 0; padding: 9px 10px;
+  border: 1px solid var(--fx-border); border-radius: 12px; background: var(--fx-card);
+  box-shadow: 0 4px 18px var(--fx-shadow); font-size: 12px; line-height: 18px; color: var(--fx-ink);
+}
+.fx-title-details::before {
+  content: ''; position: absolute; left: -1px; top: clamp(10px, calc(var(--tip-anchor) - 1px), 100% - 10px);
+  width: 8px; height: 8px; transform: translate(-50%, -50%) rotate(45deg);
+  border: solid var(--fx-border); border-width: 0 0 1px 1px; background: var(--fx-card);
+}
+.fx-title-details div { display: flex; justify-content: space-between; gap: 10px; }
+.fx-title-details div + div { margin-top: 6px; }
+.fx-title-details dt { color: var(--fx-muted); flex: none; }
+.fx-title-details dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.fx-title-details.slim { padding: 9px; }
+.fx-title-details.slim div { display: block; }
+.fx-title-details.slim dd { text-align: left; }
+.fx-compact .fx-title-details { z-index: 82; }
+body:has(dialog[open], [popover]:popover-open, [role="menu"], [role="listbox"], .ag-popup,
+  .fx-runpanel, .fx-help-popover, .fx-nav-moving, .fx-toast) .fx-title-details { display: none; }
 .fx-workflow-name { margin-right: var(--switch-space); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 14px; font-weight: 500; }
 .fx-workflow-item { position: relative; --switch-space: 0px; }
 .fx-workflow-item:has(.fx-trigger-switch) { --switch-space: 42px; }
@@ -344,14 +366,16 @@ ${storageStyles}
   margin-right: auto; padding: 6px 9px; margin-left: -9px; color: var(--fx-muted); border-radius: 8px;
   cursor: text; border: 1px solid transparent;
 }
+.fx-title-field { min-width: 0; overflow: hidden; }
 .fx-workflow-title input {
-  field-sizing: content; min-width: 0; border: 0; padding: 0; background: transparent; outline: none;
+  display: block; max-width: 100%; field-sizing: content; min-width: 0; border: 0; padding: 0; background: transparent; outline: none;
   text-overflow: ellipsis; color: var(--fx-ink); font-size: 15px; font-weight: 600;
 }
 .fx-workflow-title svg { flex: none; }
 .fx-workflow-title:hover { background: var(--fx-panel-2); color: var(--fx-label); }
 .fx-workflow-title:focus-within { background: var(--fx-amber-bg); border-color: var(--fx-amber-line); color: var(--fx-amber); }
-.fx-workflow-title:focus-within input { min-width: min(180px, calc(100% - 24px)); }
+.fx-workflow-title input.fx-reading-title { max-width: none; }
+.fx-workflow-title:focus-within input { width: 180px; }
 .fx-save-status { flex: 0 0 auto; font-size: 12px; color: var(--fx-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-save-status:empty { display: none; }
 .fx-save-status.error { color: var(--fx-amber); }
@@ -1081,6 +1105,7 @@ button.fx-dropdown:is(:focus-visible, [aria-expanded=true]) { outline: 2px solid
   .fx-shell-nav[data-sidebar="open"] .fx-nav-scrim {
     display: block; grid-area: 2 / 1 / -1; background: var(--fx-scrim); z-index: 80;
   }
+  .fx-page-sidebar:has(.fx-workflow-tree, .ag-side) { width: min(265px, 100vw - 112px); }
   .fx-page-sidebar {
     z-index: 81; width: min(265px, 84vw);
     background: var(--fx-paper); padding: 12px 8px 0; box-shadow: 4px 0 18px var(--fx-shadow);
