@@ -45,6 +45,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
   const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
   const { data = empty, error: listError, retry: refresh } = useAgentRead('', { visit })
   const selection = state.selection || {}
+  const { compose } = selection
   const [dialog, open] = useState(null)
   const { busy, error, fail, run, execute } = useAction()
   const [branching, setBranching] = useState(null)
@@ -55,16 +56,16 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
   const chat = data.chats.find(c => c.id === selection.chat) ?? data.channels.find(c => c.id === selection.chat)
   const disconnected = chat?.connected === false
   const channelId = chat?.channel && chat.id
-  const projectId = chat?.project ?? selection.project
+  const projectId = compose ? data.projects.find(p => p.self)?.id ?? '' : chat?.project ?? selection.project
   const project = data === empty ? undefined : projectId === '' ? unbound
     : data.projects.find(p => p.id === projectId) ?? data.projects[0] ?? unbound
   const choices = [unbound, ...data.projects]
   const provider = chat ? data.providers.find(p => p.id === chat.provider) :
     data.providers.find(p => p.id === selection.provider) ?? data.providers[0]
   const modelProject = !channelId && provider?.projectSessions && project?.id
-  const key = chat?.id || project?.id
+  const key = compose?.key ?? (chat?.id || project?.id)
   // Only model preferences carry over. A chat snapshot must never refill sent content.
-  const currentDraft = () => state.drafts.get(key) ?? { model: chat?.model, effort: chat?.effort }
+  const currentDraft = () => compose?.draft ?? state.drafts.get(key) ?? { model: chat?.model, effort: chat?.effort }
   const draft = currentDraft()
   // Even a second file can resize the composer when WebKit adds a scrollbar.
   const attachmentCount = (draft.images?.length || 0) + (draft.files?.length || 0)
@@ -90,17 +91,22 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
   function change(fields) {
     const current = currentDraft()
     const patch = typeof fields === 'function' ? fields(current) : fields
-    state.drafts.set(key, { ...current, ...patch })
+    const next = { ...current, ...patch }
+    if (compose) compose.draft = next
+    else state.drafts.set(key, next)
     edit(n => n + 1)
   }
-  function select(id, entry, agent = provider?.id, section = 'project') {
-    state.selection = { section, project: id, chat: entry?.id, turn: entry?.turn, provider: entry?.provider || agent }
+  function select(id, entry, agent = provider?.id, section = 'project', compose) {
+    state.selection = { section, project: id, chat: entry?.id, turn: entry?.turn, provider: entry?.provider || agent, compose }
     edit(n => n + 1)
     fail('')
     if (main.current?.isConnected) {
       shell.closeSidebar()
       input.current?.focus({ preventScroll: true })
     }
+  }
+  function switchProject(id, agent) {
+    select(id, null, agent, 'project', id === project.id ? compose : undefined)
   }
   async function updateChat(chat, action, fields) {
     try { await api('/chats/' + encodeURIComponent(chat.id) + '/' + action, fields) }
@@ -134,10 +140,11 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
         images: payload.images?.length ? payload.images : undefined, files, request: question?.id })
       : await api('/turns', { ...payload, files, project: project.id, chat: chat?.id, provider: provider.id, mode: mode.id,
         ...draft.confirmed && draft.mode === mode.id && { confirmed: true } })
-    if (state.drafts.get(key) === draft) {
+    if (currentDraft() === draft) {
       if (steerable) {
         if (!question) change({ text: '', images: [], files: [] })
       } else if (question) change({ mode: undefined, confirmed: undefined })
+      else if (compose) compose.draft = {}
       else state.drafts.delete(key)
     }
     if (steerable) return
@@ -200,7 +207,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
         project === unbound && h('p', null, '这次聊天会使用独立的工作目录。'),
         project?.id && h('h1', null, project.self ? '想怎样改进 ' : '想在 ',
           h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },
-            choices.map(p => button(p.name, () => select(p.id), undefined, { key: p.id })),
+            choices.map(p => button(p.name, () => switchProject(p.id), undefined, { key: p.id })),
             button('添加项目', () => open({ type: 'add' }))), project.self ? '？' : ' 中做什么？'),
         project?.id && (project.self ? h('p', null, '你可以',
           button('创建工作流', () => suggest('帮我创建一个工作流，')), '、',
@@ -219,8 +226,8 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
       shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),
     !queue && project && !disconnected && h(Composer, { key, visit, project, projects: choices, desktop, FilePicker,
       upload: upload?.key === key ? upload?.controller : null,
-      settings, select, open, draft, change, changeChannelMode, provider, models, mode,
-      providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null, confirmed: undefined }); select(project.id, null, id) },
+      settings, select: switchProject, open, draft, change, changeChannelMode, provider, models, mode,
+      providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null, confirmed: undefined }); switchProject(project.id, id) },
       greeting: !chat && festival?.greeting,
       busy: busy || (chat?.running && !steerable) || (chat && !history),
       running, steerable, submit, stop, fail, chat, input, main }),

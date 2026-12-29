@@ -629,11 +629,18 @@ test('more connection methods explains plugins and goes to the marketplace even 
   more.click()
   const dialog = find('dialog')
   for (const text of ['插件市场', 'Flowx Agent', '花生壳', 'frps', 'frpc']) assert.ok(dialog.textContent!.includes(text))
-  const prompt = find('dialog .fx-link-prompt p').textContent!
-  assert.match(prompt, /互联插件.*花生壳.*扫码/)
-  click('dialog [aria-label=复制提示词]')
+  const rows = Array.from(dialog.querySelectorAll<HTMLElement>('.fx-link-prompt'))
+  const prompts = rows.map(row => row.querySelector('p')!.textContent)
+  assert.equal(rows.length, 3)
+  assert.match(prompts[0], /互联插件.*花生壳.*扫码/)
+  assert.match(prompts[1], /互联插件.*frpc.*frps/)
+  assert.match(prompts[2], /云端部署 Flowx CLI.*认证.*HTTPS/)
+  for (const row of rows) {
+    assert.doesNotMatch(row.textContent, /用 Flowx Agent 构建/)
+    row.querySelector<HTMLElement>('[aria-label=复制提示词]')!.click()
+  }
   await Promise.resolve()
-  assert.deepEqual(copies, [prompt])
+  assert.deepEqual(copies, prompts)
   assert.equal(find('dialog'), dialog)
   assert.equal(find('dialog [aria-label=复制提示词]').textContent, '已复制')
   click('dialog footer button')

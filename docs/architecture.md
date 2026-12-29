@@ -597,6 +597,8 @@ Codex 通过同一个进程读取订阅周期和每日用量。`POST /api/apps/:
 
 [设备互联插件](../packages/device-link/src/index.ts)在桌面端注册[互联标签页](workbench.md#设备互联)，使用当前窗口的实际来源显示本地 URL。桌面进程每次启动时生成随机管理密钥，交给托管主机和工作台窗口。只有携带该密钥、发往原回环端口的请求才能通过 `/api/device-link` 查询配对链接或切换访问。复用独立 CLI 时只能复制本地地址。
 
+「更多互联方式」通过工作台导航打开插件市场，或将所选示例作为 `newChatPrompt` 传给 [Agent 页面](../plugins/flowx-agent/client.js)。Agent 在默认项目中打开独立草稿，缺少默认项目时选择未绑定项目。提示词只在本次导航时填入，页面刷新数据或恢复缓存视图时保留用户编辑。用户发送后才通过 `/api/agent/turns` 创建会话。
+
 [局域网监听](../packages/device-link/src/lan.ts)在 Wi-Fi 或以太网的私有 IPv4 地址上另开临时端口，只接受同一子网的连接。所选地址或子网前缀变化时自动关闭。[远程监听](../packages/device-link/src/remote.ts)另用独立的回环端口，只有用户开启远程访问后才调用内置的 [Cloudflare Tunnel 插件](../packages/cloudflare-tunnel/src/index.ts)。该插件提供 `cloudflareTunnel` 服务，查找并管理本机 `cloudflared` 进程，接受它返回的临时 HTTPS 地址。隧道只指向需要配对的端口。取消、超时或进程退出都会关闭对应监听。未加载隧道插件不影响局域网访问。
 
 两个监听分别管理[一次性链接和会话](../packages/device-link/src/pairing.ts)，核对 Host 和写请求来源，再通过 `ctx.server.dispatch` 复用同一主机的路由和数据。页面从 URL 片段读取配对码，清除片段后通过同源 POST 换取浏览器 HTTP 认证会话。主机在返回前同步换码，只在内存中保留会话凭据摘要。页面、静态资源、API 和事件流共用认证。配对、删除配对或开关变化时，主机广播 `device-link` 变更通知，桌面窗口重新读取状态。通知不含配对码。关闭监听时断开已有连接并撤销对应授权。

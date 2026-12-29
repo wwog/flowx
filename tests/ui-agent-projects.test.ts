@@ -91,6 +91,89 @@ test('New chat leaves the project, keeps drafts separate and sends an unbound co
   assert.equal(document.querySelector('.ag-dialog'), null)
 })
 
+test('device link examples open fresh editable Agent drafts and only submit on send', async t => {
+  const mount = setupClient(t, { unmountMs: 25 })
+  windowStream(t)
+  Object.assign(window, { __FLOWX_DESKTOP__: { page: 'device-link',
+    async deviceLink() { return { devices: [], lan: null } }, async pairedDevices() { return [] },
+  } })
+  const projects = [
+    { id: 'other', name: 'Other', cwd: '/tmp/other', bindings: {} },
+    { id: 'self', name: 'flowx', cwd: '/tmp/flowx', self: true, bindings: {} },
+  ]
+  const providers = ['One', 'Two'].map(id => ({ id, name: id, modes: [{ id: 'auto', name: '帮我批准' }] }))
+  const chats = [{ id: 'old', project: 'self', provider: 'One', title: '已有聊天' }]
+  const sent: { text: string; project: string; provider: string; chat?: string }[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/agent') return Response.json({ projects, chats, providers, channels: [] })
+    if (url.startsWith('/api/agent/models/')) return Response.json([{ id: 'm', name: 'Model', efforts: [] }])
+    if (url.startsWith('/api/agent/chats/')) return Response.json({ turns: [], requests: [] })
+    if (url === '/api/agent/turns') {
+      const data = JSON.parse(String(init.body))
+      sent.push(data)
+      chats.push({ id: 'new', project: data.project, provider: data.provider, title: data.text })
+      return Response.json({ chat: 'new', turn: 'turn' })
+    }
+    throw Error(url)
+  })
+  const kernel = await mount(['ui-shell', 'flowx-device-link', 'flowx-agent'])
+  const shell = kernel.get('shell')
+  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
+  const click = async (selector: string) => (await wait(selector)).click()
+  const input = () => document.querySelector<HTMLTextAreaElement>('.ag-box textarea')!
+  function type(text: string) {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), text)
+    input().dispatchEvent(new window.Event('input', { bubbles: true }))
+  }
+  async function build(title: string) {
+    shell.navigate('device-link')
+    await click('.fx-link-more')
+    const row = await wait('dialog [role=group][aria-label="' + title + '"]')
+    const prompt = row.querySelector('p')!.textContent
+    const button = Array.from(row.querySelectorAll('button')).find(b => b.textContent === '用 Flowx Agent 构建')!
+    button.click()
+    await waitFor(() => input()?.value === prompt, title)
+    await wait('.ag-send:enabled')
+    assert.equal(document.querySelector('dialog, .ag-messages'), null)
+    assert.equal(document.activeElement, input())
+    assert.ok(document.querySelector('[aria-label="flowx，选择项目"]'))
+    assert.equal(sent.length, 0)
+    return prompt
+  }
+  await build('花生壳')
+  await click('[aria-label="在 flowx 新建聊天"]')
+  await waitFor(() => input()?.value === '')
+  type('项目草稿')
+  await click('.ag-chat [aria-label="已有聊天"]')
+  await wait('.ag-messages')
+  type('会话草稿')
+  await build('自建 frp')
+  type('')
+  shell.navigate('device-link')
+  shell.navigate('agent')
+  await wait('.ag-send:disabled')
+  assert.equal(input().value, '')
+  const prompt = await build('云端部署 Flowx CLI')
+  type(prompt + ' 先给我方案。')
+  await click('[aria-label="One，选择 Agent"]')
+  await click('[aria-label="Two"]')
+  await wait('.ag-send:enabled')
+  assert.equal(input().value, prompt + ' 先给我方案。')
+  assert.equal(sent.length, 0)
+  await click('.ag-send:enabled')
+  await wait('.ag-messages')
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].text, prompt + ' 先给我方案。')
+  assert.equal(sent[0].project, 'self')
+  assert.equal(sent[0].chat, undefined)
+  assert.equal(sent[0].provider, 'Two')
+  assert.equal(input().value, '')
+  await click('[aria-label="在 flowx 新建聊天"]')
+  await waitFor(() => input()?.value === '项目草稿')
+  await click('.ag-chat [aria-label="已有聊天"]')
+  await waitFor(() => input()?.value === '会话草稿')
+})
+
 test('Agent keeps the initially open project expanded when switching projects', async t => {
   const { tree, wait } = await sidebar(t, ['flowx', 'majiang'])
   const first = await wait('[aria-label="flowx，/tmp/flowx"][aria-expanded=true]')

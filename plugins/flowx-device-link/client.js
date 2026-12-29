@@ -51,15 +51,25 @@ const styles = `
   display:flex; align-items:center; gap:9px; width:100%; min-height:52px;
   margin-top:22px; font-size:15px; border-radius:14px; border-color:var(--fx-border);
 }
-.fx-link-prompt { margin-top:16px; padding:14px 16px; border-radius:12px; background:var(--fx-panel-2) }
-.fx-link-prompt > div { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:13px }
+.fx-modal[open]:has(.fx-link-prompts) {
+  display:grid; grid-template-rows:auto auto minmax(110px,1fr) auto; width:min(680px,92vw);
+}
+.fx-link-prompts { container-type:inline-size; margin-top:16px; padding:0 16px; border-radius:12px; background:var(--fx-panel-2) }
+.fx-link-prompt {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+  gap:8px 14px; padding:15px 0; font-size:13px;
+}
+.fx-link-prompt-actions { display:flex; flex-wrap:wrap; gap:8px }
+.fx-link-prompt + .fx-link-prompt { border-top:1px solid var(--fx-border) }
 .fx-link-prompt .fx-btn { min-width:80px; justify-content:center; padding:5px 9px; font-size:12px }
-.fx-link-prompt p { color:var(--fx-ink); -webkit-user-select:all; user-select:all }
-.fx-link-prompt + p { color:var(--fx-muted); font-size:12.5px }
-.fx-modal:has(.fx-link-prompt) .fx-btn-primary {
+.fx-link-prompt p { margin-top:4px; -webkit-user-select:all; user-select:all }
+@container (max-width:575px) {
+  .fx-link-prompt { grid-template-columns:minmax(0,1fr) }
+}
+.fx-modal:has(.fx-link-prompts) .fx-btn-primary {
   background:#000; color:#fff; border-color:var(--fx-border-strong); font-weight:550;
 }
-.fx-modal:has(.fx-link-prompt) .fx-btn-primary:hover { background:#222 }
+.fx-modal:has(.fx-link-prompts) .fx-btn-primary:hover { background:#222 }
 @container (max-width:500px) {
   .fx-link .fx-pref-group { padding-inline:14px }
   .fx-link-pair:not([hidden]) { flex-direction:column; gap:16px; text-align:center }
@@ -279,14 +289,31 @@ function watchDevices(ctx) {
 
 async function moreConnections(ctx, node) {
   const market = ctx.get('pluginMarketplace') && ctx.get('plugins.summary')
-  const prompt = h('p', {}, '帮我做一个 Flowx 互联插件，通过花生壳让手机扫码远程访问工作台。')
+  const agent = ctx.shell.pages().includes('agent')
+  function example(title, text) {
+    const prompt = h('p', {}, text)
+    const build = agent && h('button', {
+      type: 'button', class: 'fx-btn',
+      onClick: () => {
+        prompt.closest('dialog')?.close?.()
+        if (node.isConnected && ctx.shell.pages().includes('agent')) {
+          ctx.shell.navigate('agent', { newChatPrompt: text })
+        }
+      },
+    }, '用 Flowx Agent 构建')
+    return h('div', { class: 'fx-link-prompt', role: 'group', 'aria-label': title },
+      h('div', {}, h('strong', {}, title), prompt),
+      h('div', { class: 'fx-link-prompt-actions' }, copyButton(prompt, '复制提示词', '复制提示词', prompt), build))
+  }
   const open = await confirmModal(node, {
     title: '更多互联方式',
-    message: '先去插件市场查找并安装互联插件。没有合适的插件？把下面的提示词发给 Flowx Agent 即可。',
-    content: h('div', {},
-      h('div', { class: 'fx-link-prompt' },
-        h('div', {}, h('strong', {}, '示例提示词'), copyButton(prompt, '复制提示词', '复制提示词', prompt)), prompt),
-      h('p', {}, '有自己的服务器时，可将「花生壳」换成「frpc 连接自建的 frps 服务」。')),
+    message: agent
+      ? '先去插件市场查找互联插件。也可以选择下方方案，在 Flowx Agent 新会话中修改并发送提示词。'
+      : '先去插件市场查找互联插件。也可以复制下方提示词，发给 Flowx Agent。',
+    content: h('div', { class: 'fx-link-prompts fx-scroll' },
+      example('花生壳', '帮我做个 Flowx 互联插件，让手机通过花生壳扫码访问。'),
+      example('自建 frp', '帮我做个 Flowx 互联插件，用 frpc 连接自建的 frps。'),
+      example('云端部署 Flowx CLI', '在云端部署 Flowx CLI，配置带认证的 HTTPS 反向代理。')),
     action: market ? '前往插件市场' : undefined,
   })
   if (open && market) ctx.shell.navigate('plugins', { marketplace: true })

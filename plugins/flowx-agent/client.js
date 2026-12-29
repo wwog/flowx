@@ -11,6 +11,7 @@ export const inject = ['slots', 'shell']
 
 export function apply(ctx) {
   const state = { drafts: new Map(), storage: ctx.storage }
+  let nextDraft = 0
   // Keep the grid tracks for scroll restoration, without retaining a source,
   // an in-flight read or the viewer portal while the cached page is detached.
   function Placeholders({ images, renderThumbnail }) {
@@ -81,7 +82,11 @@ export function apply(ctx) {
     node.className = 'fx-agent'
     const root = createRoot(node)
     function activate({ target, signal }) {
-      if (target?.project || target?.chat) {
+      if (typeof target?.newChatPrompt === 'string' && target.newChatPrompt.trim()) {
+        // Keep this new conversation separate from the project's unfinished draft.
+        const compose = { key: 'prompt:' + ++nextDraft, draft: { text: target.newChatPrompt } }
+        state.selection = { section: 'project', compose }
+      } else if (target?.project || target?.chat) {
         state.selection = { project: target.project, chat: target.chat, turn: target.turn, section: 'project' }
       }
       root.render(h(MediaProvider, { visit: signal }, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, visit: signal,
