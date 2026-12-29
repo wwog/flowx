@@ -43,6 +43,9 @@ for arch in arm64 x64; do
   binary="$app/Contents/Resources/cli/bin/node"
   plist=scripts/node.entitlements.plist
   if [[ "$arch" == x64 ]]; then plist=scripts/node-x64.entitlements.plist; fi
+  pty="$app/Contents/Resources/cli/node_modules/node-pty/prebuilds/darwin-$arch"
+  sign "$pty/pty.node"
+  sign "$pty/spawn-helper"
   sign --entitlements "$plist" "$binary"
   test "$(env -i PATH=/usr/bin:/bin "$binary" -p process.arch)" = "$arch"
   sign "$app"

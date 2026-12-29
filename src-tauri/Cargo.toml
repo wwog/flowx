@@ -25,7 +25,7 @@ dispatch2 = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility", "NSAnimation", "NSAnimationContext", "NSWorkspace", "NSDragging", "NSEvent", "NSGraphics", "NSPasteboard", "NSResponder", "NSScreen", "NSTrackingArea", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSHTTPCookie", "NSPropertyList", "NSData", "NSDictionary", "NSArray", "NSString", "NSURL", "NSError"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKOpenPanelParameters", "WKUIDelegate", "WKHTTPCookieStore", "WKWebsiteDataStore", "WKWebViewConfiguration", "block2"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKOpenPanelParameters", "WKUIDelegate", "WKHTTPCookieStore", "WKWebsiteDataStore", "WKWebViewConfiguration", "block2"] }
 
 [profile.release]
 strip = true

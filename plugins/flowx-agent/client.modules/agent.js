@@ -60,6 +60,10 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
   const project = data === empty ? undefined : projectId === '' ? unbound
     : data.projects.find(p => p.id === projectId) ?? data.projects[0] ?? unbound
   const choices = [unbound, ...data.projects]
+  useEffect(() => {
+    state.directory = project?.cwd
+    return () => { state.directory = undefined }
+  }, [project?.cwd])
   const provider = chat ? data.providers.find(p => p.id === chat.provider) :
     data.providers.find(p => p.id === selection.provider) ?? data.providers[0]
   const modelProject = !channelId && provider?.projectSessions && project?.id

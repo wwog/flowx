@@ -29,7 +29,9 @@ test('the node picker confirms full access, saves it once and clears it when cha
     if (url === '/api/agent/workflow-access') grants++
     return original(new URL(url, h.base), init)
   })
-  const kernel = await boot({ plugins: ['ui-shell', 'ui-workbench', 'flowx-agent'].map(clientPlugin) })
+  const kernel = await boot({
+    plugins: ['ui-shell', 'ui-workbench', 'flowx-agent'].map(clientPlugin), preferences: { lastPage: 'main' },
+  })
   t.after(() => {
     controller.abort()
     kernel.disposePlugins()
@@ -37,7 +39,6 @@ test('the node picker confirms full access, saves it once and clears it when cha
   })
   const find = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
   const click = async (selector: string) => (await waitFor(() => find(selector), selector)).click()
-  await click('[data-nav="main"]')
   const card = await waitFor(() => find('.fx-node[data-node-id="step1"]'))
   for (const type of ['pointerdown', 'pointerup']) card.dispatchEvent(new window.MouseEvent(type, { bubbles: true }))
   const mode = '[aria-label="选择权限模式"]'

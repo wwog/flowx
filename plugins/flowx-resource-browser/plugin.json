@@ -1,0 +1,7 @@
+{
+  "name": "flowx-resource-browser",
+  "version": "0.1.0",
+  "description": "在工作台右侧打开终端、网页和文件",
+  "entry": "./src/index.ts",
+  "client": "./client.js"
+}

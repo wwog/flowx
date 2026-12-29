@@ -144,6 +144,14 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     throw new Error('Missing readiness message: ' + log)
   }
   const first = await start()
+  const terminal = async (action: string, body: object) => fetch(first.url + '/api/resources/' + action, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-flowx-resource': '1' }, body: JSON.stringify(body),
+  })
+  const opened = await terminal('start', { cwd: dir, cols: 80, rows: 24 })
+  assert.equal(opened.status, 200)
+  const { id } = await opened.json()
+  assert.ok(id)
+  assert.equal((await terminal('control', { id, action: 'close' })).status, 200)
   const calendar = async (url: string) => (await fetch(url + '/api/festivals')).json()
   assert.equal((await calendar(first.url)).preview, null)
   const selection = await fetch(first.url + '/api/festivals/preview', {

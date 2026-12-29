@@ -161,6 +161,11 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 }
 .fx-brand-row { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 4px; }
 .fx-desktop .fx-brand-row { padding-inline-start: 84px; }
+.fx-panel-toggle { margin-inline: auto 8px; }
+.fx-shell:not(.fx-compact):has(.ag-head) .fx-panel-toggle {
+  position: fixed; inset: 9px 9px auto auto; z-index: 35; margin: 0;
+}
+.fx-shell:not(.fx-compact):has(.fx-panel-toggle:not([hidden])) .ag-head { padding-inline-end: 52px; }
 .fx-theme-picker {
   display: grid; place-items: center; width: 30px; height: 30px; padding: 0; margin: -3px -4px -3px 0;
   background: transparent; color: var(--fx-muted); border: 0; border-radius: 50%;
@@ -1231,6 +1236,8 @@ button.fx-dropdown:not([hidden]) {
   .fx-open-settings { grid-column: 5; width: 34px; height: 34px; margin: 0; padding: 8px; justify-content: center; }
   .fx-open-settings span { display: none; }
   .fx-desktop-actions { grid-column: 6; margin: 0 0 0 3px; }
+  &:has(.fx-panel-toggle) { grid-template-columns: auto auto minmax(0, 1fr) auto auto auto auto; }
+  .fx-panel-toggle { grid-column: 7; margin: 0; }
   &.fx-desktop:has(.fx-desktop-actions > :not([hidden])) .fx-nav-brand { display: none; }
   @media (max-width: 500px) {
     .fx-nav-brand { display: none; }
@@ -1629,7 +1636,7 @@ export function apply(ctx) {
     root.appendChild(shell)
     const compact = window.matchMedia?.('(max-width: 760px)')
     const isCompact = () => shell.classList.contains('fx-compact')
-    let sidebar, hidePreview
+    let sidebar, hidePreview, panelCovers = false
     function keepPreview() {
       clearTimeout(hidePreview)
       hidePreview = undefined
@@ -1639,7 +1646,7 @@ export function apply(ctx) {
       nav.dataset.sidebar = state
       if (sidebar) sidebar.inert = isCompact() && state === 'closed'
       toggle.setAttribute('aria-expanded', String(state !== 'closed'))
-      main.inert = navList.inert = state === 'open'
+      main.inert = navList.inert = panelCovers || state === 'open'
     }
     const closeSidebar = () => setSidebar('closed')
     function previewSidebar(event) {
@@ -1711,9 +1718,9 @@ export function apply(ctx) {
     let section = 'appearance'
     let destination
     let destroyed = false
-    const initialPage = desktop?.page || ctx.manifest.preferences?.lastPage || 'main'
-    let pendingStartup = !pages.has(initialPage)
-    let activeView = pendingStartup ? 'main' : initialPage
+    const initialPage = desktop?.page || ctx.manifest.preferences?.lastPage
+    let activeView = pages.has(initialPage) ? initialPage : undefined
+    let pendingStartup = !!initialPage && !activeView
     function registerSettings(id, label, iconPath, view) {
       if (!PAGE_ID_PATTERN.test(id) || sections.has(id)) throw new Error('Invalid settings section ' + id)
       const slot = 'settings:' + id
@@ -1795,7 +1802,6 @@ export function apply(ctx) {
     }
     const renderNav = () => {
       if (destroyed) return
-      if (!pages.has(activeView)) activeView = 'main'
       const buttons = []
       if (activeView === 'settings') settings.setAttribute('aria-current', 'page')
       else settings.removeAttribute('aria-current')
@@ -1840,8 +1846,7 @@ export function apply(ctx) {
       }
     }
     function showPage() {
-      if (destroyed) return
-      if (!pages.has(activeView)) activeView = 'main'
+      if (destroyed || !activeView) return
       const page = pages.get(activeView)
       document.title = page.label + ' · ' + (ctx.manifest.title || originalTitle || 'Flowx')
       main.setAttribute('aria-label', page.label)
@@ -1988,6 +1993,22 @@ export function apply(ctx) {
     }
     ctx.provide('shell', {
       activeView: () => activeView,
+      mountPanel(button, panel) {
+        const owner = ctx.slots.caller()
+        button.classList.add('fx-panel-toggle')
+        theme.button.before(button)
+        shell.append(panel)
+        function cover(full) {
+          panelCovers = nav.inert = full
+          main.inert = navList.inert = full || nav.dataset.sidebar === 'open'
+        }
+        owner.effect(() => () => {
+          cover(false)
+          button.remove()
+          panel.remove()
+        })
+        return { cover, sidebarWidth: () => Number.parseFloat(nav.style.getPropertyValue('--fx-nav-width')) || DEFAULT_NAV_WIDTH }
+      },
       canDragWindow: event => !!desktop && canDragWindow(shell, event),
       navigate,
       closeSidebar,
@@ -2005,7 +2026,18 @@ export function apply(ctx) {
 
     renderNav()
     tabs.watchRunning(ctx, 'main', 'runningWorkflows', ' 个工作流实例')
-    renderMain()
+    if (activeView) renderMain()
+    else {
+      // Wait for page registration before choosing the first tab, including on shell reload.
+      const openFirstPage = () => {
+        if (activeView) return
+        activeView = navOrder().find(id => pages.has(id))
+        updateSelection(false)
+        renderMain()
+      }
+      ctx.on('client-ready', openFirstPage)
+      ctx.on('modules-changed', openFirstPage)
+    }
     const off = ctx.slots.onChange((name) => {
       if (desktopActions && name === 'desktop-actions') ctx.slots.renderInto(desktopActions, name)
       const page = pages.get(activeView)

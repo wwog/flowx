@@ -85,16 +85,29 @@ export async function assembleCli(dest: string) {
   json('package.json', { private: true, type: 'module' })
   await build({
     entryPoints: entries, outdir: dest, bundle: true, format: 'esm',
-    platform: 'node', target: 'node26', external: ['@flowx/*'],
+    platform: 'node', target: 'node26', external: ['@flowx/*', 'node-pty'],
   })
   // esbuild runs natively. Only the embedded runtime belongs to the target.
   const node = process.env.FLOWX_NODE_BINARY || process.execPath
+  // node-pty resolves its native module and spawn helper relative to its CommonJS entry.
+  const pty = 'packages/resource-browser/node_modules/node-pty/'
+  const target = 'node_modules/node-pty/'
+  for (const file of ['package.json', 'LICENSE']) copy(pty + file, target + file)
+  cpSync(pty + 'lib', join(dest, target, 'lib'), {
+    recursive: true, filter: path => !path.endsWith('.map') && !path.endsWith('.test.js'),
+  })
   if (process.platform === 'darwin') {
     const arch = process.env.TAURI_ENV_ARCH || process.arch
     const mach = arch === 'aarch64' || arch === 'arm64' ? 'arm64' : arch === 'x86_64' || arch === 'x64' ? 'x86_64' : ''
     if (!mach || execFileSync('lipo', ['-archs', node], { encoding: 'utf8' }).trim() !== mach) {
       throw new Error('Expected a matching macOS Node runtime for ' + arch + '. Set FLOWX_NODE_BINARY.')
     }
+    const dir = 'prebuilds/darwin-' + (mach === 'arm64' ? 'arm64' : 'x64') + '/'
+    for (const file of ['pty.node', 'spawn-helper']) copy(pty + dir + file, target + dir + file)
+    chmodSync(join(dest, target, dir, 'spawn-helper'), 0o755)
+  } else {
+    const dir = process.platform === 'win32' ? 'prebuilds/win32-' + process.arch : 'build/Release'
+    cpSync(pty + dir, join(dest, target, dir), { recursive: true })
   }
   copy(node, 'bin/node')
   copy(resolve(node, '../../LICENSE'), 'bin/LICENSE')

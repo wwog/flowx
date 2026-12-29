@@ -38,6 +38,36 @@ impl Frame {
 
 type Frames = BTreeMap<String, Frame>;
 
+fn expanded(x: i32, width: u32, target: u32, left: i32, available: u32) -> Option<(i32, u32)> {
+    let next = target.min(available).min(8192);
+    if width >= next {
+        return None;
+    }
+    let right = left.saturating_add((available - next) as i32);
+    Some((x.clamp(left, right), next))
+}
+
+pub fn ensure_width(window: &WebviewWindow, target: u32) -> tauri::Result<()> {
+    if window.is_fullscreen()? || window.is_maximized()? {
+        return Ok(());
+    }
+    let Some(monitor) = window.current_monitor()? else {
+        return Ok(());
+    };
+    let area = monitor.work_area();
+    let left = area.position.to_logical::<i32>(monitor.scale_factor()).x;
+    let available = area.size.to_logical::<u32>(monitor.scale_factor()).width;
+    let frame = Frame::capture(window)?;
+    if let Some((x, width)) = expanded(frame.position.x, frame.size.width, target, left, available)
+    {
+        if x != frame.position.x {
+            window.set_position(LogicalPosition::new(x, frame.position.y))?;
+        }
+        window.set_size(LogicalSize::new(width, frame.size.height))?;
+    }
+    Ok(())
+}
+
 fn read(path: &Path) -> Frames {
     fs::read(path)
         .ok()
@@ -85,6 +115,14 @@ pub fn save(app: &AppHandle, closing: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expand_only_as_needed_and_keep_the_window_on_its_monitor() {
+        assert_eq!(expanded(90, 940, 1100, 0, 1440), Some((90, 1100)));
+        assert_eq!(expanded(450, 940, 1100, 0, 1440), Some((340, 1100)));
+        assert_eq!(expanded(-900, 800, 1100, -1024, 1024), Some((-1024, 1024)));
+        assert_eq!(expanded(20, 1200, 1100, 0, 1440), None);
+    }
 
     #[test]
     fn separate_windows_survive_close_and_restart() {

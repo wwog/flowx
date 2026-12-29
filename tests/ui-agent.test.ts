@@ -102,7 +102,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     throw Error(url)
   })
   const plugins = ['flowx-agent', 'ui-shell', 'flowx-file-picker'].map(clientPlugin)
-  const kernel = await mount(plugins)
+  const kernel = await mount(plugins, { lastPage: 'main' })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)
   async function wait(selector: string) {
     for (let i = 0; i < 100; i++) {
@@ -113,6 +113,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
     assert.fail(selector + ' not found: ' + document.body.textContent?.slice(-400))
   }
   assert.equal(calls.length, 0)
+  assert.equal(kernel.get('shell').activeView(), 'main')
   assert.equal(find('[data-nav]')?.dataset.nav, 'agent')
   find('[data-nav="agent"]')!.click()
   assert.match((await wait('.ag-empty p')).textContent!, /创建工作流.*创建插件.*flowx/)

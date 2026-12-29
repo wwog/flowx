@@ -154,6 +154,8 @@ export function apply(ctx) {
         onDownload: props.browse ? undefined : () => finish({ download: true }) }))
     })
   }
+  ctx.provide('pickDirectory', (initial, signal) =>
+    openPicker({ mode: 'directory', initial, caption: '选择文件树根目录' }, signal))
   ctx.provide('pickExportDirectory', async ({ caption, note }) => {
     const result = await openPicker({ mode: 'directory', caption, note })
     return typeof result === 'string' ? { directory: result } : result

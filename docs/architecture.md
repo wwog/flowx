@@ -554,7 +554,20 @@ Agent 页面在对话主区接收文件拖放。拖放提示使用覆盖层。�
 
 视图可以用本次激活的 `signal` 停止前台订阅。Agent 离开时关闭事件流，返回时重新读取会话并订阅。Apps 和插件市场暂停页面定时刷新。自动保存和已确认的 AI 审核沿用各自的操作周期。发现插件在插件开发指南、客户端参考和页面模板中提供[缓存策略和生命周期](extensions.md#一级页面的缓存与生命周期)。
 
-切换顶层标签页时，`ui-shell` 通过 `ctx.storage` 保存页面 ID 到 `lastPage`。启动时优先使用桌面窗口显式指定的页面，否则恢复主机下发的 `lastPage`。没有记录或页面不可用时显示工作流。插件页面注册后才恢复，期间用户已导航则取消恢复。偏好同步不切换其他窗口的页面。`navOrder` 保存页面 ID 顺序，暂时卸载的插件保留原有位置，卸载当前页会回到工作流。页面通过 `navigate` 传递一次性的运行、事项或会话定位信息。插件通过 `registerSettings` 注册设置页。参见[全局设置](workbench.md#设置与全局外观)、[工作流列表操作](workbench.md#工作流列表操作)和[桌面窗口约定](extensions.md#桌面窗口)。
+切换顶层标签页时，`ui-shell` 通过 `ctx.storage` 保存页面 ID 到 `lastPage`。启动时优先使用桌面窗口显式指定的页面，否则恢复主机下发的 `lastPage`。没有记录或目标页面暂不可用时，等客户端插件注册完成后，按导航顺序打开第一个可用标签，不写入 `lastPage`。指定的页面稍后注册时仍可恢复，期间用户已导航则取消恢复。偏好同步不切换其他窗口的页面。
+
+`navOrder` 保存页面 ID 顺序，暂时卸载的插件保留原有位置，卸载当前页会回到工作流。页面通过 `navigate` 传递一次性的运行、事项或会话定位信息。插件通过 `registerSettings` 注册设置页。参见[全局设置](workbench.md#设置与全局外观)、[工作流列表操作](workbench.md#工作流列表操作)和[桌面窗口约定](extensions.md#桌面窗口)。
+
+### 资源浏览器
+
+系统插件 [flowx-resource-browser](../plugins/flowx-resource-browser/client.js) 在 `apply` 中通过 `shell.mountPanel(button, panel)` 挂载入口和右栏。外壳管理它们的生命周期、左栏宽度和完整视图下的键盘访问。资源标签留在窗口中，独立于一级页面缓存。新终端和文件树通过 `agent.projectDirectory` 读取当前 Agent 项目，已有标签保留各自的目录。宽度、标签和网页历史只在本窗口内存中维护。
+
+[主机入口](../packages/resource-browser/src/index.ts) 使用 `POST /api/resources/:action` 和 `x-flowx-resource: 1`，沿用主机的来源和设备访问检查。终端和文件操作拥有主机用户的权限，配对设备也可以使用。操作不进入工作流日志。
+
+- [终端](../packages/resource-browser/src/terminal.ts) 为每个标签创建独立的 node-pty 会话。同一窗口共用一个长轮询，客户端在 xterm 消费文本后确认偏移，未确认输出达到 256 K 个 UTF-16 码元时暂停读取。只重试读取，不重发输入。主机最多同时保留 24 个会话，关闭标签、插件退出或两分钟没有读取时释放。CLI 按目标架构携带原生模块和启动辅助程序，macOS 签名时一并签署。
+- [文件](../packages/resource-browser/src/files.ts) 按名称搜索，列目录和选择根目录复用 `flowx-file-picker`。保存时按文件设备号和 inode 防止同时写入，并核对打开时的内容摘要。终端和 CodeMirror 按需加载，升级依赖后运行 `pnpm build:resources` 生成浏览器模块。
+- [桌面网页](../src-tauri/src/resource.rs) 在主线程为每个网页标签创建独立的 WKWebView，使用非持久化数据存储，无工作台脚本和 Tauri 通信接口。页面按右栏位置调整，切换标签、收起或打开对话框时隐藏。工作台重新加载、销毁或关闭网页时清理。
+- [浏览器代理](../packages/resource-browser/src/page.ts) 只返回 JSON。主机对每一跳校验 HTTP(S) 地址并连接到已检查的 IP，不转发工作台的 Cookie 或授权头。仅允许公网单播地址和本地入口显式指定的回环开发端口，排除 Flowx 自身端口。限制 5 次重定向、15 秒和 4 MiB。[页面插件](../plugins/flowx-resource-browser/client.modules/page.js) 在隔离的 iframe 中显示文档，仅允许带本次随机值的链接处理脚本，按窗口、来源和随机值检查消息。
 
 ### 节日氛围
 

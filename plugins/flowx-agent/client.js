@@ -11,6 +11,7 @@ export const inject = ['slots', 'shell']
 
 export function apply(ctx) {
   const state = { drafts: new Map(), storage: ctx.storage }
+  ctx.provide('agent.projectDirectory', () => state.directory)
   let nextDraft = 0
   // Keep the grid tracks for scroll restoration, without retaining a source,
   // an in-flight read or the viewer portal while the cached page is detached.

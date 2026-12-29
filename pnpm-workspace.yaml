@@ -3,6 +3,7 @@ packages:
   - plugins/*
 allowBuilds:
   esbuild: true
+  node-pty: true
 minimumReleaseAgeExclude:
   - '@typescript/typescript-aix-ppc64@7.1.2'
   - '@typescript/typescript-android-arm64@7.1.2'

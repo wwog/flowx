@@ -2,6 +2,7 @@ mod decoration;
 #[cfg(target_os = "macos")]
 mod file_input;
 mod host;
+mod resource;
 #[cfg(target_os = "macos")]
 mod tapd;
 mod tray;
@@ -45,6 +46,9 @@ enum Action {
         label: Option<String>,
         width: u32,
         height: u32,
+    },
+    EnsureWidth {
+        width: u32,
     },
     Focus {
         label: Option<String>,
@@ -156,6 +160,11 @@ fn open(
     let window = builder
         .initialization_script(script)
         .on_navigation(move |url| url.origin() == origin && url.path() == "/")
+        .on_page_load(|window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                resource::clear(window.label());
+            }
+        })
         .build()
         .map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
@@ -238,6 +247,7 @@ async fn window_action(
             width,
             height,
         } => target(label)?.set_size(size(width, height)?),
+        Action::EnsureWidth { width } => window_state::ensure_width(&window, width),
         Action::Focus { label } => focus(&target(label)?),
         Action::Minimize { label } => target(label)?.minimize(),
         Action::ToggleMaximize { label } => {
@@ -303,6 +313,7 @@ fn main() {
     builder
         .invoke_handler(tauri::generate_handler![
             window_action,
+            resource::resource_page,
             welcome::welcome_action,
             tray::status_action,
             update::update_action
@@ -338,6 +349,9 @@ fn main() {
                     }
                 }
                 decoration::track(app, &label, &event);
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    resource::clear(&label);
+                }
                 if matches!(event, tauri::WindowEvent::Destroyed)
                     && workbench_count(app) == 0
                     && !app.webview_windows().is_empty()

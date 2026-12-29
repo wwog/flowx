@@ -290,6 +290,34 @@ test('data management refreshes on demand and opens the selected workflow or plu
   await waitFor(() => find('.fx-plugin-details[data-plugin-name=demo]'))
 })
 
+test('a fresh shell mounts only the first tab after all pages register, without saving a preference', async t => {
+  const start = setupClient(t)
+  const kernel = await start(['ui-shell', { name: 'pages', url: moduleUrl(`
+    export const inject = ['shell', 'slots']
+    export function apply(ctx) {
+      const mounts = []
+      ctx.provide('mounts', mounts)
+      const view = id => () => { mounts.push(id); return id }
+      ctx.slots.register('main', view('main'))
+      ctx.shell.registerPage({ id: 'second', order: -1 }, view('second'))
+      ctx.shell.registerPage({ id: 'first', order: -2 }, view('first'))
+    }
+  `) }])
+  assert.deepEqual(kernel.get('mounts'), ['first'])
+  assert.equal(find('[data-nav][aria-current=page]').dataset.nav, 'first')
+  assert.equal(kernel.manifest.preferences.lastPage, undefined)
+})
+
+test('startup follows the saved tab order, skipping unavailable pages and settings', async t => {
+  const start = setupClient(t)
+  const kernel = await start(['ui-shell', 'flowx-agent'], { navOrder: ['missing', 'settings', 'plugins', 'agent'] })
+  assert.equal(kernel.get('shell').activeView(), 'plugins')
+  assert.equal(find('[data-nav][aria-current=page]').dataset.nav, 'plugins')
+  kernel.manifest.preferences = { navOrder: ['agent', 'plugins'] }
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'navOrder' })
+  assert.equal(kernel.get('shell').activeView(), 'plugins')
+})
+
 test('the shell restores a registered tab without writing it back or following other windows', async t => {
   const start = setupClient(t, { persistTabs: true })
   const writes: string[] = []
