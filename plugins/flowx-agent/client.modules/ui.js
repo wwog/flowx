@@ -182,6 +182,8 @@ export function previewImages(chat, resource, fields, label, count) {
 }
 
 const paths = {
+  lock: 'M6.5 10h11a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM8 10V7a4 4 0 0 1 8 0v3m-4 5v1',
+  unlock: 'M6.5 10h11a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM8 10V7a4 4 0 0 1 8 0m-4 8v1',
   image: 'M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm-3 12 4-4a2 2 0 0 1 3 0l3 3 2-2a2 2 0 0 1 3 0l3 3M17 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z',
   imageFile: 'M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm-3 12 2-2a3 3 0 0 1 4 0l6 6M17 9a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',
   document: 'M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM13 2v6h6M8 12h7m-7 4h5',

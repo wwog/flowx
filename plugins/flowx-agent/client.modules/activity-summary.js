@@ -204,7 +204,6 @@ function summary(item, type, active, status, command, paths) {
       : item.status === 'completed' ? '已生成图像' : '图像生成失败' }
     case 'compact': return { glyph: 'compact', label: active ? '正在压缩上下文' : stopped ? '压缩已中断'
       : status === '失败' ? '上下文压缩失败' : '上下文已压缩' }
-    case 'wait': return { glyph: 'clock', label: stopped ? '已停止等待' : (active ? '正在等待 ' : '已等待 ') + target }
     case 'retry': return { glyph: 'signal', label: text }
     case 'agent': return agentSummary(item, active, status)
     case 'dynamic': return dynamicSummary(item, active, status)

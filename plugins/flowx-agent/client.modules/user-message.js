@@ -60,7 +60,7 @@ export function UserMessage({ message, images, edit, editor, sentAt = message.se
   const body = !editing && (responses?.length ? h('dl', { className: 'ag-responses' },
     responses.map(({ question, answer }, i) => h('div', { key: i },
       h('dt', null, question), h('dd', null, answer)))) : text)
-  return h('div', { className: message.type === 'user' ? 'ag-prompt ag-steer' : 'ag-prompt' },
+  return h('div', { className: message.type === 'user' ? 'ag-prompt ag-steer' : 'ag-prompt', 'data-sent-at': sentAt },
     !!images?.length && h('div', { className: 'ag-sent-images' }, h(ImageAttachments, { images })),
     (!!body || !!files?.length) && h('div', { className: message.type === 'user' ? 'ag-user ag-followup' : 'ag-user' },
       files?.map((attachment, i) => h(FileCard, { attachment, key: i })), body),

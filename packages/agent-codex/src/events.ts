@@ -168,7 +168,8 @@ export function activity(item: Payload, mcp?: RuntimeMcp, previous?: Item): Item
       status: item.failure ? 'failed' : status === 'in_progress' ? 'inProgress'
         : status === 'cancelled' || status === 'canceled' ? 'interrupted' : status }
     case 'contextCompaction': return tool('压缩上下文', undefined, { type: 'compact' })
-    case 'sleep': return tool('等待', undefined, { type: 'wait', target: Math.ceil(item.durationMs / 1000) + ' 秒' })
+    // The requested sleep can end early on user input. It isn't elapsed time.
+    case 'sleep': return tool('等待', undefined, { type: 'wait', durationMs: item.durationMs })
     case 'agentMessage': case 'plan': {
       const message: Item = { id, type: item.type === 'plan' ? 'plan' : 'message', text: item.text, phase: item.phase ?? undefined }
       if (item.type === 'agentMessage' && Array.isArray(item.questions) && item.questions.length) {

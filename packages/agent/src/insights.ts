@@ -107,6 +107,7 @@ export function insights(db: FlowxDatabase, options: InsightOptions) {
   // Historical turns without a timestamp cannot be assigned to any specific day.
   const undated = db.prepare(`SELECT COUNT(*) AS n FROM agent_current_turns t ${projectJoins} ${workflow ? workflowJoins : ''} ${scope}
     AND NOT EXISTS (SELECT 1 FROM agent_turn_metrics m WHERE m.turn=t.id)
+    AND t.input->>'imported' IS NOT 1
     ${workflow ? `AND ${workflowKey}=?` : ''}`).get(...params, ...(workflow ? [workflow] : []))
   const query = db.prepare(`SELECT m.started_at,m.tools,m.usage,t.id,t.chat,t.status,w.run_id,${workflowKey} AS workflow
     FROM agent_turn_metrics m JOIN agent_current_turns t ON t.id=m.turn ${projectJoins} ${workflowJoins} ${scope}

@@ -30,7 +30,7 @@ function matches(thread: Payload, cwd: string, allowActive = false) {
 // A native thread is also visible to other Codex clients. Never pick one by
 // directory, title or recency, or append to a thread that has changed owners.
 const changed = 'Codex 线程已变化或不可用，请核对账号和项目，或新建聊天'
-function position(session: string) {
+export function position(session: string) {
   let saved: { threadId: string; turnId: string }
   try { saved = JSON.parse(session) } catch { throw new Error(changed) }
   if (!saved || typeof saved.threadId !== 'string' || !saved.threadId ||
@@ -38,13 +38,18 @@ function position(session: string) {
   return saved
 }
 
-async function checkThread(rpc: Connection, cwd: string, threadId: string, allowActive = false) {
+export async function checkThread(rpc: Connection, cwd: string, threadId: string, allowActive = false) {
   const { data } = await rpc.call('thread/list', {
     cwd, includedThreadIds: [threadId], currentAccountOnly: true, archived: false,
     sourceKinds: ['appServer', 'vscode', 'cli', 'unknown'], modelProviders: [], useStateDbOnly: true,
   }).catch(() => { throw new Error(changed) })
   const thread = data.find((t: Payload) => t.id === threadId)
   if (!thread || !matches(thread, cwd, allowActive)) throw new Error(changed)
+  return thread
+}
+
+export function writerConflict(error: unknown) {
+  return error instanceof Error && /already has (?:an active|a live local) writer/i.test(error.message)
 }
 
 export async function projectImage(rpc: Connection, cwd: string, session: string, itemId: string, signal: AbortSignal) {

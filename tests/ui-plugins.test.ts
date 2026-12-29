@@ -613,7 +613,9 @@ test('desktop navigation fits 5½ tabs by default and keeps at least five when r
   assert.equal(tab.height, '50px')
   assert.equal(tab.flexGrow, '0')
   assert.equal(tab.flexShrink, '0')
-  const gap = parseFloat(window.getComputedStyle(nav.querySelector('.fx-nav-list')!).gap)
+  const listStyle = window.getComputedStyle(nav.querySelector('.fx-nav-list')!)
+  assert.equal(listStyle.justifyContent, 'start')
+  const gap = parseFloat(listStyle.gap)
   const navStyle = window.getComputedStyle(nav)
   const padding = parseFloat(navStyle.paddingLeft) + parseFloat(navStyle.paddingRight)
   const five = padding + 1 + 5 * parseFloat(tab.width) + 4 * gap
@@ -1073,6 +1075,7 @@ test('compact pages keep theme and settings in the same header and tabs across t
     assert.equal(style(theme).gridArea, '1 / 3')
     assert.equal(style(settings).gridArea, '1 / 4')
     assert.equal(style(tabs).gridArea, '3 / 1 / 4 / -1')
+    assert.equal(style(tabs).justifyContent, 'safe center')
     if (id === 'main') {
       assert.equal(find('.fx-workflow-title bdi'), title)
       assert.equal(style(find('.fx-workflow-title')).gridArea, '1 / 2')

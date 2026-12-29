@@ -9,8 +9,9 @@ async function sidebar(t: TestContext, names: string[]) {
   const projects = names.map(name => ({ id: name, name, cwd: '/tmp/' + name, bindings: {} }))
   const chats = projects.flatMap(({ id }) => Array.from({ length: 7 }, (_, i) =>
     ({ id: id + i, project: id, title: id + ' 聊天 ' + i })))
-  windowStream(t)
+  const stream = windowStream(t)
   t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent/chats/' + chats[0].id) return Response.json({ turns: [], requests: [] })
     assert.equal(url, '/api/agent')
     return Response.json({ projects, chats, providers: [], channels: [], tasks: [] })
   })
@@ -18,7 +19,7 @@ async function sidebar(t: TestContext, names: string[]) {
   kernel.get('shell').navigate('agent', { project: projects[0].id })
   const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
   const tree = await wait('.ag-tree')
-  return { tree, wait }
+  return { tree, wait, stream, chats }
 }
 
 test('sidebar rows show approvals even in the open chat and questions when the chat is in the background', async t => {
@@ -51,7 +52,7 @@ test('sidebar rows show approvals even in the open chat and questions when the c
   assert.deepEqual(labels(), [])
   assert.equal(tree.querySelector('.ag-spin'), null)
   newChat.click()
-  await wait('.ag-tree > .ag-chat .ag-chat-prompt.input')
+  await wait('.ag-recent .ag-chat .ag-chat-prompt.input')
   assert.deepEqual(labels(), ['需要用户输入', '需要用户输入'])
   chat.pinned = true
   chat.waiting = 'asyncInput'
@@ -214,7 +215,7 @@ test('New chat leaves the project, keeps drafts separate and sends an unbound co
   await wait(unbound)
   assert.equal(input().value, '聊聊天')
   await click('.ag-send:enabled')
-  await wait('.ag-tree > .ag-chat.selected [aria-label="聊聊天"]')
+  await wait('.ag-recent .ag-chat.selected [aria-label="聊聊天"]')
   assert.equal(chats[0].project, '')
   assert.equal(tree.querySelector('.ag-nested .ag-chat'), null)
   await click('.ag-new')
@@ -226,7 +227,7 @@ test('New chat leaves the project, keeps drafts separate and sends an unbound co
   projects.length = 0
   stream().emit('refresh', {})
   await waitFor(() => !tree.querySelector('.ag-group'))
-  await click('.ag-tree > .ag-chat .ag-label')
+  await click('.ag-recent .ag-chat .ag-label')
   await wait('.ag-messages')
   await click('.ag-new')
   await wait(unbound)
@@ -370,6 +371,73 @@ test('Agent keeps the initially open project expanded when switching projects', 
   assert.equal(first.getAttribute('aria-expanded'), 'true')
 })
 
+test('Recent folds independently, keeps the chat open and reveals search matches temporarily', async t => {
+  const { tree, wait, stream, chats } = await sidebar(t, ['Demo'])
+  const toggle = await wait('.ag-recent button[aria-label="最近"][aria-expanded=true]')
+  assert.doesNotMatch(tree.textContent, /已归档对话/)
+  const projectRow = await wait('.ag-nested .ag-chat')
+  const recentRow = await wait('.ag-recent .ag-chat')
+  recentRow.querySelector('button')!.click()
+  await wait('.ag-recent .ag-chat.selected')
+  const messages = await wait('.ag-messages')
+  tree.scrollTop = 48
+  toggle.focus()
+  toggle.click()
+  await waitFor(() => !recentRow.isConnected)
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(document.activeElement, toggle)
+  assert.equal(tree.querySelector('.selected'), projectRow)
+  assert.equal(document.querySelector('.ag-messages'), messages)
+  assert.equal(tree.scrollTop, 48)
+
+  chats[0].title = '更新标题'
+  stream().emit('refresh', {})
+  await wait('.ag-nested [aria-label="更新标题"]')
+  assert.equal(tree.querySelector('.ag-recent .ag-chat'), null)
+  const search = await wait('.ag-search')
+  search.focus()
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(search, '更新')
+  search.dispatchEvent(new window.Event('input', { bubbles: true }))
+  await wait('.ag-recent .selected [aria-label="更新标题"]')
+  assert.equal(tree.querySelectorAll('.ag-recent .ag-chat').length, 1)
+  const dismiss = t.mock.fn()
+  document.addEventListener('keydown', dismiss)
+  search.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  const collapsed = await wait('.ag-recent button[aria-expanded=false]')
+  assert.equal(dismiss.mock.callCount(), 0, 'clearing search must not also dismiss the compact sidebar')
+  document.removeEventListener('keydown', dismiss)
+  assert.equal(document.activeElement, search)
+  assert.equal(tree.querySelector('.ag-recent .ag-chat'), null)
+  collapsed.click()
+  await wait('.ag-recent .selected [aria-label="更新标题"]')
+  assert.equal(tree.querySelectorAll('.ag-recent .ag-chat').length, 7)
+  assert.equal(tree.querySelectorAll('.selected').length, 1)
+  assert.equal(document.querySelector('.ag-messages'), messages)
+})
+
+test('Recent shows its arrow on hover or keyboard focus in either fold state', async t => {
+  const { wait } = await sidebar(t, ['Demo'])
+  const toggle = await wait('.ag-recent-toggle')
+  const search = await wait('.ag-search')
+  const arrow = toggle.querySelector('svg')!
+  // Apply the desktop hover rules explicitly because jsdom ignores media queries.
+  const rules = document.querySelector<HTMLStyleElement>('.ag-main style')!.sheet!.cssRules
+  const desktop = document.createElement('style')
+  desktop.textContent = [...rules].filter((rule): rule is CSSMediaRule =>
+    rule instanceof window.CSSMediaRule && rule.conditionText.includes('hover: hover'))
+    .flatMap(rule => [...rule.cssRules].map(child => child.cssText)).join('\n')
+  document.head.append(desktop)
+  const opacity = () => window.getComputedStyle(arrow).opacity
+  assert.equal(opacity(), '0')
+  toggle.focus()
+  assert.equal(opacity(), '1')
+  toggle.click()
+  await wait('.ag-recent-toggle[aria-expanded=false]')
+  assert.equal(opacity(), '1')
+  search.focus()
+  assert.equal(opacity(), '0')
+})
+
 test('Agent project folds retain rows until closed and reverse in place', async t => {
   const { tree, wait } = await sidebar(t, ['Demo'])
   const header = await wait('.ag-group > .ag-row .ag-label')
@@ -377,7 +445,7 @@ test('Agent project folds retain rows until closed and reverse in place', async 
   const rows = () => tree.querySelectorAll('.ag-nested .ag-chat')
   const more = await wait('.ag-more[aria-expanded=false]')
   assert.equal(rows().length, 5)
-  for (const selector of ['.ag-nested .ag-label', '.ag-tree > .ag-chat .ag-label', '.ag-more']) {
+  for (const selector of ['.ag-nested .ag-label', '.ag-recent .ag-chat .ag-label', '.ag-more']) {
     assert.equal(window.getComputedStyle(await wait(selector)).cursor, 'default')
   }
   tree.scrollTop = 24
@@ -405,5 +473,5 @@ test('Agent project folds retain rows until closed and reverse in place', async 
   await waitFor(() => !group.isConnected)
   assert.equal(rows().length, 0)
   assert.equal(tree.scrollTop, 24)
-  assert.equal(tree.querySelectorAll(':scope > .ag-chat').length, 7)
+  assert.equal(tree.querySelectorAll('.ag-recent .ag-chat').length, 7)
 })

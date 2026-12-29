@@ -12,7 +12,9 @@ import { refreshDelay, subscription } from './subscription.ts'
 import { channelHome, channelModels, channelProject, type ChannelOptions } from './channel.ts'
 import { privateServer } from './login.ts'
 import { commandGuard } from './guard.ts'
-import { projectActivities, projectImage, projectModels, projectThread } from './project.ts'
+import { position, projectActivities, projectImage, projectModels, projectThread, writerConflict } from './project.ts'
+import { syncProject } from './history.ts'
+import { projectWriters, unload, type ProjectWriters } from './writers.ts'
 import { predictions } from './predictions.ts'
 import { modelSpeed, speedPolicy, tierId } from './service-tiers.ts'
 
@@ -93,7 +95,7 @@ async function generate(rpc: Connection, input: Generation, signal: AbortSignal,
   return result
 }
 
-async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Context, options: ChannelOptions) {
+async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Context, options: ChannelOptions, writers?: ProjectWriters) {
   const { signal } = sink
   const done = Promise.withResolvers<Payload | Error>()
   const approvals = new Map<string | number, AbortController>()
@@ -157,6 +159,7 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     } else record(event)
   }
   let unlisten: (() => void) | undefined
+  let retained: Payload | undefined
   signal.addEventListener('abort', stop, { once: true })
   try {
     signal.throwIfAborted()
@@ -171,6 +174,9 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
       ? await channelProject(rpc, ctx.storage, input.channel, input.cwd, options) : undefined
     const personal = input.projectChat ? await projectThread(rpc, input.cwd, input.session, input.editSession) : undefined
     const resume = personal?.resume ?? project?.resume
+    // Never inherit the previous turn's MCP endpoint, approval policy or
+    // command guard. Reopen only the selected thread with fresh settings.
+    if (personal?.resume) await writers?.release(personal.resume)
     const guard = full ? await commandGuard(rpc, input.cwd) : undefined
     signal.throwIfAborted()
     const overrides: Payload = reviewOnly || metadata ? {
@@ -191,17 +197,21 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
       }])),
       tool_timeout_sec: 600, // Allow time to review the pending Flowx action.
     }
+    if (personal) overrides.thread_unload_delay_secs = 0
     const config = {
       cwd: input.cwd, model: input.model, serviceTier: input.serviceTier,
       approvalPolicy: policy, approvalsReviewer: reviewer, permissions,
       ...metadata && { isolatedDynamicTools: true, environments: [],
         baseInstructions: metadata.baseInstructions, developerInstructions: metadata.developerInstructions },
-      config: project || mcp || reviewOnly || metadata || guard ? overrides : undefined,
+      config: personal || project || mcp || reviewOnly || metadata || guard ? overrides : undefined,
     }
     const result = resume
       ? await rpc.call('thread/resume', { ...config, threadId: resume, excludeTurns: true,
         initialTurnsPage: personal ? { limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' } : undefined })
-        .catch(() => { throw new Error('无法恢复 Codex 线程，请检查本机 Codex 的会话状态') })
+        .catch(error => {
+          if (writerConflict(error)) throw new Error('此聊天已在其他应用中打开，请在那里关闭后重试')
+          throw new Error('无法恢复 Codex 线程，请检查本机 Codex 的会话状态')
+        })
       : await rpc.call('thread/start', { ...config, ephemeral: !project && !personal,
         projectId: project?.projectId, allowProviderModelFallback: false })
     threadId = result.thread.id
@@ -248,7 +258,10 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     turnId = turn.id
     if (!turnId) throw new Error('Codex 未返回轮次 ID')
     // Bind only a turn accepted by our own thread, including one later stopped by the user.
-    if (personal) sink.session(JSON.stringify({ threadId, turnId }))
+    if (personal) {
+      sink.session(JSON.stringify({ threadId, turnId }))
+      retained = result
+    }
     const expectedTurnId = turnId
     if (!full && reviewer !== 'auto_review') sink.setAutoReview?.(async () => {
       const result = await rpc.call('turn/settings/update', { threadId, turnId: expectedTurnId, approvalsReviewer: 'auto_review' })
@@ -287,9 +300,13 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     for (const request of approvals.values()) request.abort()
     if (unlisten) {
       unlisten()
-      // Never resume a loaded thread with the previous turn's MCP credentials.
-      const result = await rpc.call('thread/unsubscribe', { threadId }, 2500).catch(() => undefined)
-      if (result?.status !== 'unsubscribed') rpc.retire(new Error('Codex 未释放线程，请重试'))
+      if (input.projectChat && threadId) {
+        if (completed && retained && turnId && writers) writers.retain(rpc, retained, turnId)
+        else await unload(rpc, threadId).catch(() => {})
+      } else {
+        const result = await rpc.call('thread/unsubscribe', { threadId }, 2500).catch(() => undefined)
+        if (result?.status !== 'unsubscribed') rpc.retire(new Error('Codex 未释放线程，请重试'))
+      }
       sink.changes?.(changes(input.cwd))
     }
   }
@@ -331,7 +348,8 @@ export function apply(ctx: Context, raw: unknown) {
   const { binary, dataDir } = options
   const usageChanged = () => ctx.emit('flowx/subscription-changed', connector)
   const ordinary = serverPool(() => ({ rpc: connect(binary, undefined, usageChanged) }))
-  const composer = predictions(binary)
+  const writers = projectWriters()
+  const composer = predictions(binary, writers)
   // Native memories belong to CODEX_HOME. Only bindings for that home may share a process.
   const channels = new Map<string, { pool: ReturnType<typeof serverPool>; bindings: Map<ChannelBinding, () => void> }>()
   function channelServer(binding: ChannelBinding): SharedServer {
@@ -428,6 +446,20 @@ export function apply(ctx: Context, raw: unknown) {
   }, signal))
   ctx.agents.register({
     id: appId, name: 'Codex', supportsMcp: true, history: 'messages', projectSessions: true, projectEdits: true, messageText,
+    sessions: {
+      held(session) {
+        try { return !!writers.get(position(session).threadId) } catch { return false }
+      },
+      async sync(cwd, session, signal, recheck) {
+        const apps = ctx.get<AppsService>('apps')
+        if (apps && !apps.hasBinding(appId)) throw new Error('请先连接 ChatGPT-Codex')
+        const { rpc } = ordinary.get()
+        await checkAccount(rpc)
+        return syncProject(rpc, writers, cwd, session, signal, recheck)
+      },
+      release: session => writers.release(position(session).threadId),
+      view: (session, view, visible) => writers.view(position(session).threadId, view, visible),
+    },
     get requiresApp() { return ctx.apps ? appId : undefined },
     defaultChatMode: 'auto',
     modes: [
@@ -475,7 +507,7 @@ export function apply(ctx: Context, raw: unknown) {
       // An explicit null clears a prior turn's speed on resume. Non-chat calls leave the field absent.
       const serviceTier = input.serviceTier === undefined ? undefined
         : tierId(model?.serviceTiers, input.serviceTier ?? model?.defaultServiceTier)
-      return run(rpc, { ...input, serviceTier, supportsImages: model?.images }, sink, ctx, options).finally(usageChanged)
+      return run(rpc, { ...input, serviceTier, supportsImages: model?.images }, sink, ctx, options, writers).finally(usageChanged)
     }, sink.signal, input.channel),
   })
 }

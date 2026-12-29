@@ -246,6 +246,25 @@ export interface TurnSink {
   ask(request: Approval, signal: AbortSignal): Promise<Answer>
 }
 
+/** A finished turn appended to a host-recorded project session by another client. */
+export interface ProjectTurn {
+  session: string
+  status: 'completed' | 'failed' | 'interrupted'
+  input: { text: string; images: string[]; responses?: Item['responses']; followupImages?: Record<string, string[]> }
+  items: Item[]
+  startedAt?: number
+  completedAt?: number
+  durationMs?: number
+}
+
+export interface ProjectSessions {
+  held(session: string): boolean
+  /** When rechecking an unfinished import, the first result may finalize the same position. */
+  sync(cwd: string, session: string, signal: AbortSignal, recheck: boolean): Promise<{ turns: ProjectTurn[]; occupied: boolean; inProgress?: boolean }>
+  release(session: string): Promise<void>
+  view(session: string, view: string, visible: boolean): void
+}
+
 export interface AgentProvider {
   id: string
   name: string
@@ -259,6 +278,7 @@ export interface AgentProvider {
   messageText?(text: string, phase?: Item['phase']): string
   /** Keep a native handle for project chats. Other turns still use message history. */
   projectSessions?: boolean
+  sessions?: ProjectSessions
   /** Supports editing a project turn by its saved native session. */
   projectEdits?: boolean
   /** Read a generated image at a host-recorded project turn, never a client-supplied path. */

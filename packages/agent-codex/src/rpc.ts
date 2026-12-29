@@ -149,8 +149,9 @@ export function connect(binary?: string, isolated?: PrivateServer, onRateLimitsC
   function unsupported(id: number | string) {
     write({ id, error: { code: -32601, message: 'Unsupported request' } })
   }
-  async function call(method: string, params: Payload = {}, timeoutMs = 45000) {
+  async function call(method: string, params: Payload = {}, timeoutMs = 45000, sampleSignal?: AbortSignal) {
     if (failure) throw failure
+    sampleSignal?.throwIfAborted()
     const release = hold()
     const id = ++sequence
     const result = Promise.withResolvers<Payload>()
@@ -161,10 +162,17 @@ export function connect(binary?: string, isolated?: PrivateServer, onRateLimitsC
       retire(error)
     }, timeoutMs)
     pending.set(id, result)
+    function cancelSample() {
+      if (!pending.delete(id)) return
+      write({ id: ++sequence, method: 'thread/sample/cancel', params: { requestId: id } })
+      result.reject(new Error('已取消提示词建议'))
+    }
+    sampleSignal?.addEventListener('abort', cancelSample, { once: true })
     try {
       write({ id, method, params })
       return await result.promise
     } finally {
+      sampleSignal?.removeEventListener('abort', cancelSample)
       clearTimeout(timer)
       release()
     }

@@ -96,7 +96,9 @@ export function apply(ctx: Context, raw: unknown) {
   const workspace = (id: string) => join(root, 'agent-workspaces', id)
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
   const suggestionsEnabled = () => ctx.storage.get('promptSuggestions') !== false
-  const settings = () => ({ ...store.tasks.settings(), promptSuggestions: suggestionsEnabled() })
+  const settings = () => ({
+    ...store.tasks.settings(), promptSuggestions: suggestionsEnabled(), scrollDate: ctx.storage.get('scrollDate') !== false,
+  })
   const suggestions = promptSuggestions(store, suggestionsEnabled, chatAgent, entry => checkedDirectory(project(entry.project).cwd))
   const send = eventStream(ctx, '/api/agent/events', () => ({}))
   const { active, enqueue, dispatchQueued, stopTurns, grants, runningChats } = turnQueue(
@@ -143,6 +145,26 @@ export function apply(ctx: Context, raw: unknown) {
     if (agent.history === 'messages') return !!entry.completed
     return !!entry.session && agent.canResume?.(entry.session) !== false
   }
+  function linkedSession(entry: Chat) {
+    const agent = chatAgent(entry)
+    if (entry.project && !entry.channel && !entry.worktreeTurn && entry.session && agent?.projectSessions && agent.sessions) {
+      return { entry, session: entry.session, sessions: agent.sessions }
+    }
+  }
+  function sessionState(entry: Chat) {
+    const linked = linkedSession(entry)
+    if (linked) return { canSync: true, canRelease: linked.sessions.held(linked.session) }
+  }
+  const syncing = new Map<string, Promise<unknown>>()
+  async function sessionOperation<T>(id: string, action: () => Promise<T>) {
+    // Two windows may open, release or attempt to send to the same chat.
+    // Always read the current native position after the previous operation.
+    const previous = syncing.get(id)
+    const pending = Promise.resolve(previous).catch(() => {}).then(action)
+    syncing.set(id, pending)
+    try { return await pending }
+    finally { if (syncing.get(id) === pending) syncing.delete(id) }
+  }
   function branchMode(entry: Chat) {
     const agent = chatAgent(entry)
     if (!entry.project || entry.channel || entry.worktreeTurn || agent?.history !== 'messages') return
@@ -154,12 +176,18 @@ export function apply(ctx: Context, raw: unknown) {
   function idle(id: string) {
     if (active.has(id)) throw new HttpError(409, 'BUSY', '此对话正在运行')
   }
+  function leaveChat(id: string) {
+    grants.delete(id)
+    suggestions.forget(id)
+    const entry = store.chat(id, true)
+    const linked = entry && linkedSession(entry)
+    // A sync already in progress can still acquire the writer after the chat
+    // disappears from the sidebar. Queue its release behind that sync.
+    if (linked) return sessionOperation(id, () => linked.sessions.release(linked.session)).catch(() => {})
+  }
   function archive() {
     const ids = store.tasks.archive()
-    for (const id of ids) {
-      grants.delete(id)
-      suggestions.forget(id)
-    }
+    for (const id of ids) void leaveChat(id)
     if (ids.length) send('refresh')
   }
   function sessions(query: SessionQuery) {
@@ -412,13 +440,15 @@ export function apply(ctx: Context, raw: unknown) {
   })
   ctx.server.route('GET', '/api/agent/settings', settings)
   post('/settings', data => {
-    const { archiveDays, concurrency, promptSuggestions } = data
+    const { archiveDays, concurrency, promptSuggestions, scrollDate } = data
     if (typeof archiveDays !== 'number' || !Number.isInteger(archiveDays) || archiveDays < 0 || archiveDays > 3650 ||
         typeof concurrency !== 'number' || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
       invalid('归档天数须为 0 至 3650 的整数，并发数须为 1 至 8 的整数')
     }
     if (typeof promptSuggestions !== 'boolean') invalid('请选择是否开启提示词建议')
+    if (typeof scrollDate !== 'boolean') invalid('请选择是否在滚动时显示日期')
     ctx.storage.set('promptSuggestions', promptSuggestions)
+    ctx.storage.set('scrollDate', scrollDate)
     if (!promptSuggestions) suggestions.clear()
     store.tasks.configure(archiveDays, concurrency)
     archive()
@@ -501,7 +531,7 @@ export function apply(ctx: Context, raw: unknown) {
       })),
       sources: projectSources(ctx),
       projects: store.projects(),
-      chats: store.chats(false, canResume).map(row => ({ ...row, ...activity(row.id) })),
+      chats: store.chats(false, canResume, sessionState).map(row => ({ ...row, ...activity(row.id) })),
       channels: store.channels().map(row => {
         const channel = channels.get(row.id)
         return { ...row, ...activity(row.id), connected: !!channel, space: channel?.binding.space,
@@ -530,13 +560,14 @@ export function apply(ctx: Context, raw: unknown) {
     send('refresh')
     return { id }
   })
-  post('/projects/:id/hide', (_, id) => {
+  post('/projects/:id/hide', async (_, id) => {
     const value = project(id)
     for (const { binding } of channels.values()) if (binding.project === value.id) invalid('请先在 Apps 断开项目中的通讯应用')
     for (const { entry } of active.values()) if (entry.project === value.id) idle(entry.id)
     for (const key of verifying.keys()) if (key.startsWith(value.id + ':')) verifying.delete(key)
-    store.hide(value.id)
+    const sessions = store.hide(value.id)
     for (const [chat, grant] of grants) if (grant.project === value.id) grants.delete(chat)
+    await Promise.all(sessions.map(leaveChat))
     send('refresh')
     return { ok: true }
   })
@@ -684,6 +715,48 @@ export function apply(ctx: Context, raw: unknown) {
     const turn = string(data.turn)
     return { turn, suggestion: await suggestions.get(id, turn, 'catch_up') ?? null }
   })
+  function projectSession(id: string) {
+    return linkedSession(chat(id)) ?? invalid('此会话没有可同步的项目线程')
+  }
+  post('/chats/:id/sync', (data, id, signal) => sessionOperation(id, async () => {
+    idle(id)
+    const { entry, session, sessions } = projectSession(id)
+    const view = data.view === undefined ? undefined : string(data.view)
+    const cwd = checkedDirectory(project(entry.project).cwd)
+    signal.throwIfAborted()
+    const held = sessions.held(session)
+    const incomplete = store.incompleteImport(id, session)
+    const result = await sessions.sync(cwd, session, signal, !!incomplete).catch(error => {
+      throw new HttpError(409, 'SYNC_FAILED', error instanceof Error ? error.message : '同步会话失败')
+    })
+    const current = projectSession(id)
+    idle(id)
+    if (current.session !== session || current.sessions !== sessions || checkedDirectory(project(entry.project).cwd) !== cwd) {
+      throw new HttpError(409, 'EXPIRED', '会话已变化，请重试')
+    }
+    if (result.turns.length) {
+      store.appendProjectTurns(id, session, result.turns, incomplete)
+      suggestions.forget(id)
+      grants.delete(id)
+      send('refresh', { started: id })
+    } else if (held !== sessions.held(session)) send('refresh')
+    if (view && !result.occupied) sessions.view(result.turns.at(-1)?.session ?? session, view, true)
+    return { occupied: result.occupied, added: result.turns.length, inProgress: result.inProgress || undefined }
+  }))
+  post('/chats/:id/view', (data, id) => {
+    const { session, sessions } = projectSession(id)
+    sessions.view(session, string(data.view), data.visible === true)
+    return { ok: true }
+  })
+  post('/chats/:id/release', (_, id) => sessionOperation(id, async () => {
+    idle(id)
+    const { session, sessions } = projectSession(id)
+    suggestions.forget(id)
+    grants.delete(id)
+    await sessions.release(session).catch(() => { throw new HttpError(409, 'RELEASE_FAILED', '释放会话失败，请重试') })
+    send('refresh', { released: id })
+    return { ok: true }
+  }))
   ctx.server.route('GET', '/api/agent/archive', () => store.chats(true))
   post('/chats/:id/read', (data, id) => {
     if (store.markRead(chat(id).id, string(data.turn))) send('refresh')
@@ -700,15 +773,13 @@ export function apply(ctx: Context, raw: unknown) {
     send('refresh')
     return { ok: true }
   })
-  post('/chats/:id/edit', (data, id) => {
+  post('/chats/:id/edit', async (data, id) => {
+    if (data.archive === true) await syncing.get(id)?.catch(() => {})
     const entry = chat(id)
     idle(entry.id)
     if (entry.channel) invalid('通讯会话由对应应用管理，不能改名或归档')
     store.edit(entry.id, data.archive === true ? null : string(data.title, 100), data.archive === true)
-    if (data.archive === true) {
-      grants.delete(entry.id)
-      suggestions.forget(entry.id)
-    }
+    if (data.archive === true) await leaveChat(entry.id)
     send('refresh')
     return { ok: true }
   })
@@ -919,7 +990,10 @@ export function apply(ctx: Context, raw: unknown) {
     let { origin } = options
     const { direct, message } = options
     if ((direct || message) && !existing?.channel) invalid('请选择已连接的通讯应用会话')
-    if (existing) idle(existing.id)
+    if (existing) {
+      idle(existing.id)
+      if (syncing.has(existing.id)) throw new HttpError(409, 'SYNCING', '正在同步会话，请稍后重试')
+    }
     if (existing?.channel && !channels.has(existing.id)) invalid('此会话已断开，请在 Apps 重新连接')
     const value = data.project === undefined || data.project === '' ? undefined : project(string(data.project))
     const projectId = value?.id ?? ''
@@ -973,7 +1047,7 @@ export function apply(ctx: Context, raw: unknown) {
     const previousMode = options.origin && existing && agent.modes.find(m => m.id === existing.mode)
     const manualMode = previousMode?.policy === 'ask' && permission.policy !== 'ask' ? previousMode.id
       : origin && permission.policy === 'full-access' ? agent.modes[0].id : undefined
-    return run(entry, agent, { ...options, origin, manualMode }, {
+    const job = run(entry, agent, { ...options, origin, manualMode }, {
       projectChat: projectChat || undefined,
       editSession: options.edit?.session,
       session: resume ? existing?.session ?? undefined : undefined,
@@ -981,6 +1055,13 @@ export function apply(ctx: Context, raw: unknown) {
       model: entry.model, effort: entry.effort,
       serviceTier: options.origin ? undefined : entry.serviceTier ?? null,
     })
+    if (existing?.session && !resume && agent.sessions) {
+      const prior = existing.session
+      void job.done.then(() => {
+        if (store.chat(entry.id, true)?.session !== prior) return agent.sessions?.release(prior)
+      }).catch(() => {})
+    }
+    return job
   }
 
   function continueChat(entry: Chat, text: unknown, images: string[], options: TurnOptions) {

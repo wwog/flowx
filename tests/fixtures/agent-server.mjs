@@ -91,7 +91,8 @@ async function queryTools(mcp) {
 async function manageWorkflow(mcp) {
   const { tools, invoke } = await runtimeClient(mcp)
   const full = config.permissions === ':danger-full-access'
-  if (!full) assert.deepEqual(Object.keys(config.config), ['mcp_servers.flowx_runtime'])
+  if (!full) assert.deepEqual(Object.keys(config.config), ['mcp_servers.flowx_runtime', 'thread_unload_delay_secs'])
+  assert.equal(config.config.thread_unload_delay_secs, 0)
   assert.equal(config.approvalPolicy, full ? 'never' : 'on-request')
   assert.equal(config.permissions, full ? ':danger-full-access' : ':workspace')
   assert.equal(mcp.default_tools_approval_mode, undefined)
@@ -217,6 +218,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({ data: thread && !option('missing') ? [thread] : [] })
     continue
   }
+  if (method === 'thread/turns/list') {
+    assert.equal(p.sortDirection, 'desc')
+    const saved = stored(p.threadId)
+    const turns = saved.positions.map(t => ({ id: t.id, status: 'completed', items: [] }))
+    turns.push(...saved.appended ?? [])
+    if (option('foreign-turn')) turns.at(-1).id = 'other-client'
+    const start = Number(p.cursor ?? 0)
+    const data = turns.reverse().slice(start, start + p.limit)
+    reply({ data, nextCursor: start + data.length < turns.length ? String(start + data.length) : null })
+    continue
+  }
+  if (method === 'thread/sample/cancel') {
+    reply({})
+    continue
+  }
   if (method === 'thread/items/list') {
     assert.deepEqual(p.deferOutput, { commandExecution: true, mcpToolCall: true })
     assert.ok(p.deferImages)
@@ -239,6 +255,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue
   }
   if (method === 'thread/images/read') {
+    if (p.itemId === 'external-upload') {
+      assert.equal(p.turnId, 'next')
+      assert.equal(p.index, 1)
+      assert.equal(p.sourceKey, 'expected')
+      reply({ url: 'data:image/png;base64,' + generated })
+      continue
+    }
     assert.equal(p.index, 0)
     assert.equal(p.itemId, 'ref')
     const { positions, history } = stored(p.threadId)
@@ -269,6 +292,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     const saved = resume && stored(p.threadId)
     if (resume) {
       assert.ok(saved && !loaded.has(p.threadId))
+      if (option('occupied') || option('local-writer')) {
+        write({ id, error: { code: -32600, message: 'thread ' + p.threadId +
+          (option('occupied') ? ' already has an active writer' : ' already has a live local writer') } })
+        continue
+      }
       assert.equal(p.excludeTurns, true)
       assert.deepEqual(p.initialTurnsPage, { limit: 1, itemsView: 'notLoaded', sortDirection: 'desc' })
       assert.equal(p.ephemeral, undefined)
@@ -288,7 +316,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     history = saved ? saved.history : []
     const sampling = resume && p.permissions === ':read-only'
     if (sampling) {
-      assert.ok(option('predictions') && !isolated)
+      assert.ok(!isolated)
       assert.deepEqual(p.config.mcp_servers, {})
       assert.equal(p.config['mcp_servers.flowx_runtime'], undefined)
     } else if (isolated || p.permissions === ':read-only') assert.equal(p.ephemeral, true)
@@ -355,6 +383,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.ok(loaded.delete(p.threadId))
     released++
     reply({ status: option('unsubscribe-failed') ? 'notSubscribed' : 'unsubscribed' })
+    write({ method: 'thread/closed', params: { threadId: p.threadId } })
   }
   if (method === 'thread/inject_items') {
     assert.equal(config.threadId, undefined, 'a native resume must not duplicate message history')

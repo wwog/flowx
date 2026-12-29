@@ -1,6 +1,7 @@
 import { z } from '@flowx/sdk'
 import { activeAccount, localLogin } from './login.ts'
-import { projectThread } from './project.ts'
+import { position, projectThread } from './project.ts'
+import type { ProjectWriters } from './writers.ts'
 import { connect, type Connection } from './rpc.ts'
 
 const rate = z.number().min(0).max(1).default(1)
@@ -36,7 +37,7 @@ async function config(rpc: Connection, workspace: string, signal: AbortSignal) {
   return predictionConfig.parse(await response.json())
 }
 
-export function predictions(binary?: string) {
+export function predictions(binary: string | undefined, writers: ProjectWriters) {
   let cached: { key: string; expires: number; data: ReturnType<typeof config> } | undefined
   let lifetime = new AbortController()
   function reset() {
@@ -61,10 +62,11 @@ export function predictions(binary?: string) {
     const probability = trigger === 'live' ? policy.live_sample_rate : policy.catch_up_sample_rate
     if (probability < 1 && Math.random() >= probability) return
 
-    // Sampling requires a loaded thread. Keep its read-only subscription off
-    // the interactive connection so a new turn can resume with fresh MCP grants.
-    const rpc = connect(binary)
-    const close = () => rpc.close()
+    // A second server cannot resume a thread we hold. Sample that exact
+    // position with MCP disabled, and only cancel this one request.
+    const held = writers.get(position(session).threadId)
+    const rpc = held?.rpc ?? connect(binary)
+    const close = () => { if (!held) rpc.close() }
     signal.addEventListener('abort', close, { once: true })
     try {
       await rpc.ready
@@ -72,21 +74,28 @@ export function predictions(binary?: string) {
       const source = await projectThread(rpc, cwd, session)
       const { resume: threadId, turnId } = source
       if (!threadId || !turnId) return
-      const result = await rpc.call('thread/resume', {
-        threadId, cwd, excludeTurns: true, initialTurnsPage: { limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' },
-        permissions: ':read-only', approvalPolicy: 'never', config: { mcp_servers: {}, 'features.apps': false, web_search: 'disabled' },
-      })
-      source.verify(result)
-      if (result.cwd !== cwd || result.activePermissionProfile?.id !== ':read-only' ||
-          result.initialTurnsPage.data[0].status !== 'completed' || result.collaborationMode?.mode === 'plan' ||
-          result.modelProvider !== 'openai' || policy.unsupported_models?.includes(result.model)) return
+      if (held) {
+        if (held.turnId !== turnId || held.plan || held.modelProvider !== 'openai' ||
+            policy.unsupported_models?.includes(held.model)) return
+        const { data } = await rpc.call('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' })
+        if (data[0]?.id !== turnId || data[0].status !== 'completed' || writers.get(threadId) !== held) return
+      } else {
+        const result = await rpc.call('thread/resume', {
+          threadId, cwd, excludeTurns: true, initialTurnsPage: { limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' },
+          permissions: ':read-only', approvalPolicy: 'never', config: { mcp_servers: {}, 'features.apps': false, web_search: 'disabled' },
+        })
+        source.verify(result)
+        if (result.cwd !== cwd || result.activePermissionProfile?.id !== ':read-only' ||
+            result.initialTurnsPage.data[0].status !== 'completed' || result.collaborationMode?.mode === 'plan' ||
+            result.modelProvider !== 'openai' || policy.unsupported_models?.includes(result.model)) return
+      }
       const prompt = policy.prompt_with_schema || policy.prompt + '\n\nReturn only JSON matching this schema: ' + JSON.stringify(schema) + '.'
       const sample = await rpc.call('thread/sample', {
         threadId, expectedTurnId: turnId, prompt, model: policy.prediction_model || undefined,
         effort: policy.prediction_reasoning_effort || null, disableMcp: true, interruptOnCancel: true,
         threadSource: 'composer_predictions', turnTrigger: 'composer_predictions',
         responsesapiClientMetadata: { prediction_source_thread_id: threadId, prediction_source_turn_id: turnId, prediction_trigger: trigger },
-      })
+      }, 45000, signal)
       if (sample.sourceTurnId !== turnId || !sample.text || signal.aborted) return
       const suggestion = JSON.parse(sample.text)?.suggestion
       if (typeof suggestion === 'string') return suggestion

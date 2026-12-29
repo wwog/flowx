@@ -109,6 +109,7 @@ function ChatMenu({ target, chat, dismiss, updateChat, open }) {
   return h(ActionMenu, { label: '会话操作', target, dismiss },
     item(chat.pinned ? '取消置顶' : '置顶', chat.pinned ? 'unpin' : 'pin', () => updateChat(chat, 'pin', { pinned: !chat.pinned })),
     !chat.channel && item('重命名', 'rename', () => open({ type: 'rename', chat }), busy),
+    chat.canSync && item('释放会话', 'unlock', () => updateChat(chat, 'release', {}), busy || !chat.canRelease),
     !chat.channel && item('归档', 'archive', () => updateChat(chat, 'edit', { archive: true }), busy))
 }
 
@@ -118,6 +119,7 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
   const spin = useMemo(() => progressMotion(visit), [visit])
   const [search, filter] = useState('')
   const [openProjects, setOpenProjects] = useState({})
+  const [recentOpen, setRecentOpen] = useState(true)
   const [more, expand] = useState({})
   const [menu, setMenu] = useState(null)
   function setProjectOpen(id, expanded) {
@@ -139,6 +141,7 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
   const channels = data.channels
   const pinned = data.chats.filter(c => c.pinned && matches(c.title))
   const recent = data.chats.filter(c => !c.pinned && matches(c.title)).slice(0, search ? undefined : 20)
+  const recentExpanded = !!search || recentOpen
   const menuChat = menu && (data.chats.find(c => c.id === menu.id) || channels.find(c => c.connected && c.id === menu.id))
   const groups = data.projects.map(p => {
     const current = project?.id === p.id
@@ -149,7 +152,8 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
   })
   const inProject = groups.some(({ expanded, chats, showAll }) =>
     expanded && chats.some((c, i) => (showAll || i < projectChatLimit) && c.id === chatId))
-  const selected = !inProject || (section === 'recent' && (pinned.some(c => c.id === chatId) || recent.some(c => c.id === chatId))) ? 'recent' : 'project'
+  const inRecent = pinned.some(c => c.id === chatId) || (recentExpanded && recent.some(c => c.id === chatId))
+  const selected = !inProject || (section === 'recent' && inRecent) ? 'recent' : 'project'
   const row = source => chat => {
     const unread = chat.unreadTurn && chat.unreadTurn !== readTurn
     const { status, indicator } = chatStatus(chat, chatId === chat.id, unread, spin)
@@ -168,7 +172,11 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
   return h('aside', { className: 'ag-side' },
     h('input', { className: 'ag-search', type: 'search', value: search, placeholder: '搜索项目或聊天',
       'aria-label': '搜索项目或聊天', onChange: e => filter(e.target.value),
-      onKeyDown: e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) filter('') } }),
+      onKeyDown: e => {
+        if (e.key !== 'Escape' || !search || e.nativeEvent.isComposing) return
+        e.stopPropagation()
+        filter('')
+      } }),
     button('新聊天', () => select(''), [icon('new'), '新聊天'], {
       className: 'ag-new', 'aria-current': project?.id === '' && !chatId && section !== 'queue' ? 'page' : undefined,
     }),
@@ -205,10 +213,13 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
             !search && chats.length > projectChatLimit && button(showAll ? '收起' : '展开显示',
               () => expand({ ...more, [p.id]: !showAll }), undefined, { className: 'ag-more', 'aria-expanded': showAll }))))
       }),
-      !!recent.length && h('div', { className: 'ag-section' }, '最近'),
-      recent.map(row('recent')),
-      channels.some(c => !c.connected) && button('通讯会话历史', () => open({ type: 'channels' })),
-      button('已归档对话', () => open({ type: 'archive' }))),
+      !!recent.length && h('div', { className: 'ag-recent' },
+        h('h2', { className: 'ag-section' }, search ? '最近' :
+          button('最近', () => setRecentOpen(open => !open), ['最近', icon('down', 14)], {
+            className: 'ag-recent-toggle', 'aria-expanded': recentOpen, 'data-tooltip': undefined,
+          })),
+        h(Reveal, { open: recentExpanded }, () => recent.map(row('recent')))),
+      channels.some(c => !c.connected) && button('通讯会话历史', () => open({ type: 'channels' }))),
     menuChat && h(ChatMenu, { target: menu, chat: menuChat, dismiss: setMenu, updateChat, open }))
 }
 

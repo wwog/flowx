@@ -260,7 +260,7 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 .fx-nav-list {
   position: relative; display: grid; grid-template-columns: repeat(auto-fit, ${TAB_SIZE}px);
   max-height: ${2 * TAB_SIZE + TAB_GAP + 9}px;
-  justify-content: center; flex: none; min-width: 0; gap: ${TAB_GAP}px; padding-bottom: 8px; isolation: isolate;
+  justify-content: start; flex: none; min-width: 0; gap: ${TAB_GAP}px; padding-bottom: 8px; isolation: isolate;
   border-bottom: 1px solid var(--fx-border);
 }
 .fx-nav-item {
@@ -1298,7 +1298,8 @@ button.fx-dropdown:not([hidden]) {
   }
   .fx-shell-nav[data-sidebar="closed"] .fx-nav-brand { display: none; }
   .fx-nav-list {
-    grid-area: 3 / 1 / 4 / -1; justify-content: safe center; min-height: var(--fx-compact-footer);
+    grid-area: 3 / 1 / 4 / -1; justify-content: center; justify-content: safe center;
+    min-height: var(--fx-compact-footer);
     max-height: calc(var(--fx-compact-footer) + ${TAB_SIZE + TAB_GAP}px);
     padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
     border: 0; border-top: 1px solid var(--fx-border);

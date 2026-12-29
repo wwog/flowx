@@ -546,16 +546,17 @@ test('Automatic archive skips pinned and active chats, keeps idle time on unpin 
   const enabledPlugins = ['flowx-server', 'flowx-agent']
   let h = await startExampleHost({ enabledPlugins })
   t.after(() => h.host.stop())
-  const defaults = { archiveDays: 3, concurrency: 1, promptSuggestions: true }
+  const defaults = { archiveDays: 3, concurrency: 1, promptSuggestions: true, scrollDate: true }
   assert.deepEqual(await read(h, '/settings'), defaults)
-  for (const invalid of [{ archiveDays: -1 }, { concurrency: 1.5 }, { promptSuggestions: 'false' }]) {
+  for (const invalid of [{ archiveDays: -1 }, { concurrency: 1.5 }, { promptSuggestions: 'false' }, { scrollDate: 1 }]) {
     assert.equal((await api(h, '/settings', { ...defaults, ...invalid })).status, 400)
   }
-  await read(h, '/settings', { archiveDays: 5, concurrency: 2, promptSuggestions: false })
+  const saved = { archiveDays: 5, concurrency: 2, promptSuggestions: false, scrollDate: false }
+  await read(h, '/settings', saved)
   await h.host.stop()
   h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
-  assert.deepEqual(await read(h, '/settings'), { archiveDays: 5, concurrency: 2, promptSuggestions: false })
-  assert.equal((await read(h)).settings.promptSuggestions, false)
+  assert.deepEqual(await read(h, '/settings'), saved)
+  assert.deepEqual((await read(h)).settings, saved)
 })
 
 async function gitProject(h: TestHost) {
@@ -593,7 +594,7 @@ test('Independent worktrees can share two slots but the same issue stays seriali
   try {
     await until(async () => entered.has('first'))
     assert.equal((await read(h)).tasks.find((task: any) => task.runId === 'other').status, 'queued')
-    await read(h, '/settings', { concurrency: 2, archiveDays: 3, promptSuggestions: true })
+    await read(h, '/settings', { concurrency: 2, archiveDays: 3, promptSuggestions: true, scrollDate: true })
     await until(async () => entered.has('other'))
     await other
     assert.notEqual(entered.get('first'), entered.get('other'))

@@ -33,7 +33,7 @@ test('Agent queue groups, sidebar and issue rows share the chat prompts and clea
   const button = await wait('[aria-label="Agent 队列"]')
   assert.equal(button.getAttribute('aria-description'), '4 个任务，待审批，需要用户输入')
   assert.deepEqual(texts('.ag-queue-link .ag-chat-prompt'), prompts)
-  assert.deepEqual(texts('.ag-tree > .ag-chat .ag-chat-prompt'), prompts)
+  assert.deepEqual(texts('.ag-recent .ag-chat .ag-chat-prompt'), prompts)
   button.querySelector<HTMLElement>('.input')!.click()
   const queue = await wait('.ag-queue')
   assert.deepEqual(texts('.ag-queue h2'), ['待审批 · 1', '需要用户输入 · 1', '处理中 · 1', '排队中 · 1', '最近结束 · 1'])
@@ -82,7 +82,7 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   const task = { runId: 'run-19', definitionId: 'repair', workflowTitle: workflow.title, callIndex: 4,
     turn: 'turn', chat: 'chat', title: '修复登录', created: 1, status: 'completed', project: 'p', issue,
     archived: true, canUndo: true, workspace: { branch: 'refs/heads/main', path: 'here', merged: 'abc123' } }
-  let settings = { archiveDays: 3, concurrency: 1, promptSuggestions: true }
+  let settings = { archiveDays: 3, concurrency: 1, promptSuggestions: true, scrollDate: true }
   let undo = 0
   let pinned = false
   let personal = '手动聊天'
@@ -98,6 +98,7 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
       if (data) settings = data
       return Response.json(settings)
     }
+    if (path === '/api/agent/archive') return Response.json([{ id: task.chat, title: task.title, project: task.project }])
     if (path === '/api/agent/tasks/issue') {
       assert.deepEqual(data, issue)
       return Response.json([task])
@@ -173,20 +174,31 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   assert.equal(document.documentElement.style.colorScheme, 'dark')
   await click('[data-section=agent]')
   const field = await wait('input[aria-label=工作流会话归档天数]') as HTMLInputElement
-  const toggle = await wait('.fx-pref-row [role=switch][aria-checked=true]')
+  const toggle = await wait('[aria-labelledby=ag-promptSuggestions][aria-checked=true]')
+  const date = await wait('[aria-labelledby=ag-scrollDate][aria-checked=true]')
   const pane = await wait('.fx-settings')
   pane.scrollTop = 72
   toggle.click()
   assert.equal(await wait('.fx-pref-row [role=switch][aria-checked=false]'), toggle)
   assert.ok(settings.promptSuggestions)
+  assert.equal(date.getAttribute('aria-checked'), 'true')
+  date.click()
+  await wait('[aria-labelledby=ag-scrollDate][aria-checked=false]')
+  assert.ok(settings.scrollDate)
   assert.equal(field.value, '3')
   Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(field, '7')
   field.dispatchEvent(new window.Event('input', { bubbles: true }))
   await click('.fx-pref-actions button')
   await wait('.fx-pref-actions [role=status]')
-  assert.deepEqual(settings, { archiveDays: 7, concurrency: 1, promptSuggestions: false })
+  assert.deepEqual(settings, { archiveDays: 7, concurrency: 1, promptSuggestions: false, scrollDate: false })
   assert.equal(pane.scrollTop, 72)
   assert.equal(await wait('.fx-pref-row [role=switch][aria-checked=false]'), toggle)
+  const archive = [...pane.querySelectorAll('button')].find(b => b.textContent === '已归档对话')
+  assert.ok(archive)
+  archive.click()
+  await wait('.ag-dialog [aria-label="恢复"]')
+  assert.match((await wait('.ag-dialog')).textContent, /修复登录/)
+  await click('.ag-dialog [aria-label="关闭"]')
   await click('[data-nav=apps]')
   await click('.fx-apps-account')
   await click('.fx-explorer-row')
@@ -231,12 +243,12 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   assert.equal(document.activeElement, pinnedLabel)
   pinnedLabel.dispatchEvent(contextMenu)
   await click('[role=menuitem][aria-label="取消置顶"]')
-  await wait('.ag-tree > .ag-chat .ag-label[aria-label="修复登录"]')
+  await wait('.ag-recent .ag-chat .ag-label[aria-label="修复登录"]')
   await sleep(15)
   assert.equal(document.querySelector('.ag-pinned'), null)
   assert.equal(tree.scrollTop, 75)
   assert.equal(document.querySelector('.ag-chat.selected')?.textContent, '手动聊天')
-  for (const selector of ['.ag-nested .ag-chat', '.ag-tree > .ag-chat']) {
+  for (const selector of ['.ag-nested .ag-chat', '.ag-recent .ag-chat']) {
     const mark = await wait(selector + ' button.ag-workflow')
     assert.ok(mark.querySelector('svg path'))
     assert.equal(mark.hasAttribute('title'), false)
@@ -286,7 +298,7 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(name, '新的会话名')
   name.dispatchEvent(new window.Event('input', { bubbles: true }))
   await click('.ag-dialog button[type=submit]')
-  const renamed = await wait('.ag-tree > .ag-chat [aria-label="新的会话名"]')
+  const renamed = await wait('.ag-recent .ag-chat [aria-label="新的会话名"]')
   assert.equal(document.querySelectorAll('.ag-chat [aria-label="新的会话名"]').length, 2)
   renamed.dispatchEvent(contextMenu)
   await click('.ag-chat-menu [aria-label="归档"]')

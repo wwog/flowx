@@ -49,6 +49,25 @@ test('Codex browser completion never appears in streamed updates or splits the a
   assert.deepEqual([...items.keys()], ['computer', 'next', 'answer'])
 })
 
+test('Codex sleep records a requested duration without splitting the surrounding tool heading', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const headings: string[] = []
+  const { record, items, labels } = transcript({
+    signal: new AbortController().signal, session() {}, item() {}, async ask() { assert.fail() },
+  }, undefined, async input => { headings.push(input) })
+  const complete = (item: object) => record({ method: 'item/completed', params: { item } })
+  complete({ type: 'agentMessage', id: 'm', phase: 'commentary', text: '核对菜单' })
+  complete({ type: 'webSearch', id: 'web', query: '菜单' })
+  const pause = { type: 'sleep', id: 'pause', durationMs: 60000 }
+  record({ method: 'item/started', params: { item: pause } })
+  complete(pause)
+  complete({ type: 'commandExecution', id: 'cmd', command: 'pwd' })
+  t.mock.timers.tick(250)
+  assert.deepEqual(items.get('pause')?.action, { type: 'wait', durationMs: 60000 })
+  assert.deepEqual(headings.map(text => JSON.parse(text).tools), [['web', 'command']])
+  labels!.stop()
+})
+
 test('Codex keeps ordinary text, examples, unknown directives, questions and plans intact', () => {
   const { start, append, complete, items, updates } = stream()
   start('explain', 'commentary')

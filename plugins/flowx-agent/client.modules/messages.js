@@ -1,4 +1,4 @@
-import { createElement as h, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Component, createElement as h, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, button, Reveal, icon, PreviewContext, previewImages } from './ui.js'
 import { ReplyActions } from './reply-actions.js'
 import { openRun, Origin } from './tasks.js'
@@ -10,6 +10,8 @@ import { RichText } from './markdown.js'
 import { ResourceContext, useResourceHints } from './resources.js'
 import { UserMessage } from './user-message.js'
 import { MessageRail } from './message-rail.js'
+import { startsGroup, TimeSeparator, useGroupClock } from './message-time.js'
+import { ScrollDate, firstVisibleRow } from './scroll-date.js'
 
 function generation(item) {
   return item?.type === 'activity' && item.action?.type === 'generate'
@@ -17,7 +19,7 @@ function generation(item) {
 
 function activityGroup(item) {
   if (item?.type !== 'activity' || generation(item)) return null
-  if (['agent', 'compact', 'retry', 'wait'].includes(item.action?.type)) return StandaloneActivity
+  if (['agent', 'compact', 'retry'].includes(item.action?.type)) return StandaloneActivity
   return !item.tool && item.action?.type === 'image' && item.status === 'completed' && !item.exitCode
     ? ImageGroup : ActivityGroup
 }
@@ -73,18 +75,46 @@ function elapsed(ms) {
     .filter(Boolean).join(' ')
 }
 
-const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, edit, editor, pending, task, shell,
+// Feed the rail, timestamps and work groups the same visible items. Streaming
+// replaces one turn at a time, so don't scan old tool calls on every delta.
+const transcripts = new WeakMap()
+function transcriptTurn(turn, questionId, answeredNext) {
+  const cached = transcripts.get(turn)
+  if (cached && cached.questionId === questionId && cached.answeredNext === answeredNext) return cached.result
+  const { items } = turn
+  const visible = []
+  // A panel reply covers the latest question set before that user message,
+  // even across a turn boundary. Plain text keeps the original question.
+  let paired = answeredNext
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]
+    if (item.action?.type === 'wait') continue
+    if (item.type === 'user') paired = item.responses?.length
+    else if (item.questions?.length) {
+      const handled = paired || item.id === questionId
+      paired = false
+      if (handled) continue
+    }
+    visible.push(item)
+  }
+  const result = visible.length === items.length ? turn : { ...turn, items: visible.reverse() }
+  transcripts.set(turn, { questionId, answeredNext, result })
+  return result
+}
+
+const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edit, editor, pending, task, shell,
   connected, restoreText, cardView, followTail, actions }) {
   const [expanded, toggle] = useState(false)
   const running = turn.status === 'running'
   const [startedLive] = useState(running || turn.status === 'queued')
-  const last = turn.items.at(-1)
-  const images = turn.items.filter(generation)
-  const tail = images.length ? turn.items.findLast(item => !generation(item)) : last
-  const reply = tail?.type === 'message' && tail.phase !== 'commentary' ? tail : null
+  const { items } = turn
+  const last = items.at(-1)
+  const images = items.filter(generation)
+  const tail = images.length ? items.findLast(item => !generation(item)) : last
+  const reply = tail?.type === 'message' && !tail.questions?.length && tail.phase !== 'commentary' ? tail : null
   const final = turn.status === 'completed' && reply?.text
   const changes = !running && turn.changes?.length ? h(FileChanges, { turn }) : null
-  const tools = turn.items.filter(item => item.type === 'activity' && !generation(item))
+  const tools = items.filter(item => item.type === 'activity' && !generation(item))
   const count = tools.length
   // Keep the standalone skill read and commentary visible on image replies.
   const grouped = final && count > 0 && !(images.length && count === 1 && describeActivity(tools[0]).imageSkill)
@@ -116,13 +146,14 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
   const total = '已执行 ' + count + ' 项操作'
   // The last tool group owns the status even between calls. Never append a
   // second row just because the next command hasn't arrived yet.
-  const owner = running && (pending && turn.items.find(item => item.type === 'activity' && item.id === pending.itemId)
+  const owner = running && (pending && tools.find(item => item.id === pending.itemId)
     || (last?.type === 'activity' && last))
   const status = turn.input.to ? '正在发送' : pending ? (pending.questions ? '等待你的回答' : '等待批准')
-    : last?.phase === 'final_answer' ? '正在回复' : turn.activityTitle || '正在思考'
+    : reply?.phase === 'final_answer' ? '正在回复' : turn.activityTitle || '正在思考'
   function message(item, outputs) {
     const live = running && turn.live && item === last && !pending && !item?.questions?.length
-    return h('div', { key: outputs ? 'image-reply' : item.id, className: 'ag-message' },
+    return h('div', { key: outputs ? 'image-reply' : item.id, className: 'ag-message',
+      'data-sent-at': item === reply ? item?.sentAt ?? lastMessageAt : undefined },
       item?.text && h(RichText, { text: item.text, onFrame: live ? followTail : undefined }),
       outputs,
       final && item === reply && changes,
@@ -131,7 +162,6 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
   }
   function render(item) {
     if (item.type === 'user') return h(UserMessage, { key: item.id, message: item, images: turn.input.followupImages?.[item.id] })
-    if (pending?.async && pending.itemId === item.id) return null
     if (item.type === 'card') {
       const View = cardView(item.card.kind)
       return View ? h(View, { key: item.id, card: item.card, readOnly: connected === false }) : h('small', { key: item.id }, item.text + ' · 服务不可用')
@@ -143,7 +173,6 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
   // Keep the same grid around live work until it finishes closing. User
   // messages, generated images, cards and the reply stay outside those grids.
   const rows = []
-  const items = turn.items
   let start = 0
   for (let i = 0; i <= items.length; i++) {
     const item = items[i]
@@ -166,14 +195,14 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
   // Image events can precede more commentary and the answer. Keep their
   // keyed previews mounted in the answer slot as its text streams in.
   if (images.length) rows.push(message(reply, h(GeneratedImages, { items: images, turn, followTail })))
-  return h('article', { className: images.length ? 'ag-image-turn' : undefined },
+  return h('article', { className: images.length ? 'ag-image-turn' : undefined, 'data-sent-at': sentAt },
     task && h(Origin, { shell, task }),
     turn.input.source && h('small', { className: 'ag-origin' }, '来自' + turn.input.source),
     turn.input.localOnly && h('small', { className: 'ag-origin' }, '本轮回复仅在 Flowx 显示'),
     turn.input.to && h('small', { className: 'ag-origin' }, '直发' + turn.input.to),
     turn.status === 'queued' && h('small', { className: 'ag-origin' }, '正在排队，等待项目空闲'),
     h(UserMessage, { message: turn.input, images: turn.input.images,
-      sentAt: turn.input.sentAt ?? task?.created ?? startedAt, edit: edit && (() => edit(turn.id)), editor }),
+      sentAt, edit: edit && (() => edit(turn.id)), editor }),
     grouped && button('查看工作过程', () => toggle(!expanded),
       [h('span', { className: expanded && loadOrder ? 'ag-shimmer' : undefined }, Number.isFinite(turn.durationMs) ? elapsed(turn.durationMs) : total), icon('down', 13)],
       { className: startedLive ? 'ag-steps ag-settle' : 'ag-steps', 'data-tooltip': total, 'aria-expanded': expanded, 'aria-busy': expanded && loadOrder }),
@@ -181,7 +210,8 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
     running && !owner && (pending || !images.some(item => item.status === 'inProgress')) &&
     h('div', { className: 'ag-working', role: 'status' },
       h('span', { className: pending ? undefined : 'ag-shimmer' }, status)),
-    turn.status === 'interrupted' && h('small', null, '已停止'),
+    turn.status === 'interrupted' && (!turn.input.imported || turn.input.stoppedAt != null || turn.durationMs != null) &&
+      h('small', null, '已停止'),
     turn.error && h('div', { className: 'ag-error' }, turn.error,
       turn.input.to && connected && button('填回输入框', () => restoreText(turn.input.text), undefined, {
         disabled: !restoreText, 'data-tooltip': restoreText ? undefined : '请先清空草稿和附件',
@@ -196,7 +226,7 @@ const WorkflowMessage = memo(function WorkflowMessage({ message, shell }) {
   const Preview = useContext(PreviewContext)
   const images = useMemo(() => previewImages(chat, 'workflow-image', { message: id }, '工作流图片', imageCount),
     [chat, id, imageCount])
-  return h('article', { className: 'ag-workflow-message' + (received ? ' received' : '') },
+  return h('article', { className: 'ag-workflow-message' + (received ? ' received' : ''), 'data-sent-at': created },
     h('div', { className: 'ag-origin' },
       runs.map(run => {
         const name = run.workflowTitle || run.definitionId
@@ -219,7 +249,7 @@ function useChatTimes(first, latest, connected) {
   const chat = first?.chat
   const opening = first && first.input.sentAt == null && !first.task && !times.has('input-' + first.id) ? first.id : null
   const reply = latest?.items.at(-1)
-  const closing = latest?.status === 'completed' && reply?.type === 'message' && reply.sentAt == null &&
+  const closing = latest?.status === 'completed' && reply?.type === 'message' && !reply.questions?.length && reply.sentAt == null &&
     !times.has('reply-' + latest.id) ? latest.id : null
   useEffect(() => {
     if (!chat || connected != null || (!opening && !closing)) return
@@ -241,7 +271,7 @@ function useChatTimes(first, latest, connected) {
 // The list can receive the final status before the transcript. A cached or
 // background view must not acknowledge a result the user hasn't seen.
 function useReadReceipt(list, turns, unreadTurn, setReadTurn, visit) {
-  const result = unreadTurn && turns.findLast(t => t.id === unreadTurn && ['completed', 'failed'].includes(t.status))
+  const result = unreadTurn && turns.findLast(t => t.id === unreadTurn && ['completed', 'failed', 'interrupted'].includes(t.status))
   const chat = result?.chat
   useLayoutEffect(() => {
     if (!chat || visit.aborted) return
@@ -306,12 +336,44 @@ function useMessageScroll(list, editing) {
   return { follow, followTail, showLatest }
 }
 
-export const Messages = memo(function Messages({ turns, editMessage, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, attachmentCount, actions, storage, unreadTurn, setReadTurn }) {
+// WebKit can clamp scrollTop as the composer shrinks or disappears, before
+// the request or lock panel is inserted. Restore it before checking receipts.
+class MessageViewport extends Component {
+  getSnapshotBeforeUpdate(previous) {
+    const regroup = previous.groups !== this.props.groups
+    if (!regroup && previous.locked === this.props.locked && previous.request === this.props.request) return null
+    const el = this.props.list.current
+    const { scrollTop, scrollHeight, clientHeight } = el
+    if (!clientHeight) return null
+    const bottom = scrollHeight - clientHeight - scrollTop <= 1
+    // A late chat summary can insert the first divider above the reader.
+    const anchor = regroup && !bottom && firstVisibleRow(el)
+    return { top: scrollTop, bottom, anchor, offset: anchor && anchor.offsetTop }
+  }
+  componentDidUpdate(previous, state, snapshot) {
+    if (!snapshot) return
+    const el = this.props.list.current
+    const { bottom, top, anchor, offset } = snapshot
+    el.scrollTop = bottom ? el.scrollHeight : top + (anchor?.isConnected ? anchor.offsetTop - offset : 0)
+  }
+  render() {
+    const { list, onScroll, children } = this.props
+    return h('div', { className: 'ag-messages fx-scroll', ref: list, onScroll }, h('div', null, children))
+  }
+}
+
+export const Messages = memo(function Messages({ turns: history, editMessage, workflowMessages, pending, questionId, shell, tasks, target,
+  connected, restoreText, cardView, attachmentCount, actions, storage, unreadTurn, setReadTurn, locked, scrollDate = true }) {
   const list = useRef(null)
   useResourceHints(list, actions?.visit)
   const visited = useRef(null)
+  const turns = useMemo(() => history.map((turn, i) => transcriptTurn(turn,
+    i === history.length - 1 ? questionId : undefined, !!history[i + 1]?.input.responses?.length)), [history, questionId])
   const latest = turns.at(-1)
   const times = useChatTimes(turns[0], latest, connected)
+  const first = turns[0]
+  const now = useGroupClock(workflowMessages?.[0]?.afterTurn === null ? workflowMessages[0].created :
+    first?.input.sentAt ?? first?.task?.created ?? times.get('input-' + first?.id))
   const running = ['running', 'queued'].includes(latest?.status)
   const [editing, setEditing] = useState(null)
   const beginEdit = useCallback(id => setEditing({ id, after: latest?.id }), [latest?.id])
@@ -329,13 +391,22 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
       }
     }
     followTail()
-  }, [target, turns, workflowMessages, follow, pending, attachmentCount, followTail])
+  }, [target, turns, workflowMessages, follow, pending, attachmentCount, locked, followTail])
   useReadReceipt(list, turns, unreadTurn, setReadTurn, actions?.visit)
-  const rows = []
+  const rows = [], groups = []
+  let previous
+  function separate(id, sentAt, outgoing) {
+    if (startsGroup(sentAt, previous, !rows.length, now, outgoing)) {
+      groups.push(id)
+      rows.push(h(TimeSeparator, { key: 'time-' + id, sentAt, now }))
+    }
+  }
   let next = 0
   function appendMessages(afterTurn) {
     while (workflowMessages?.[next]?.afterTurn === afterTurn) {
       const message = workflowMessages[next++]
+      separate('workflow-' + message.id, message.created, message.direction === 'sent')
+      previous = message.created
       rows.push(h(WorkflowMessage, { key: 'workflow-' + message.id, message, shell }))
     }
   }
@@ -350,16 +421,25 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
         setEditing(current => current === editing ? null : current)
       }),
     } : null
-    rows.push(h(Message, { key: turn.id, turn, latest: turn === latest, pending: turn === latest ? pending : null,
+    const task = tasks?.find(task => task.turn === turn.id) || turn.task
+    const sentAt = turn.input.sentAt ?? task?.created ?? times.get('input-' + turn.id)
+    const lastMessageAt = times.get('reply-' + turn.id)
+    separate(turn.id, sentAt)
+    const tail = turn.items.findLast(item => item.type === 'message' || item.type === 'user')
+    previous = tail ? tail.sentAt ?? lastMessageAt : sentAt
+    rows.push(h(Message, { key: turn.id, turn, latest: turn === latest,
+      pending: turn === latest && !pending?.async ? pending : null,
       shell, connected, restoreText, cardView, actions,
-      startedAt: times.get('input-' + turn.id), lastMessageAt: times.get('reply-' + turn.id),
+      sentAt, lastMessageAt,
       edit: editable && editingIndex < 0 ? beginEdit : undefined, editor,
       followTail: turn.status === 'running' || turn.items.some(generation) ? followTail : undefined,
-      task: tasks?.find(task => task.turn === turn.id) || turn.task }))
+      task }))
     appendMessages(turn.id)
   }
+  const groupKeys = groups.join('\0')
   return h('div', { className: 'ag-thread' },
-    h('div', { className: 'ag-messages fx-scroll', ref: list, onScroll: followTail }, h('div', null, rows)),
+    h(MessageViewport, { list, onScroll: followTail, groups: groupKeys, locked: !!locked, request: pending?.id ?? pending?.itemId }, rows),
+    scrollDate && h(ScrollDate, { list, visit: actions?.visit, groups: groupKeys }),
     h(MessageRail, { list, turns, follow, storage, visit: actions?.visit }),
     button('回到最新消息', () => {
       list.current.scrollTop = list.current.scrollHeight

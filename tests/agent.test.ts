@@ -1000,10 +1000,13 @@ test('a failed unsubscribe retires the shared server without blocking new turns 
   await until(host, pending.chat, s => s.turns[0].status === 'interrupted')
 })
 
-test('ordinary Codex counts 15 idle minutes from the last concurrent turn and restores chat history', async t => {
+test('ordinary Codex keeps project writers until released, then exits after 15 idle minutes and restores history', async t => {
   const config = options()
   const host = await hostFor(t, { ...config, enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
   const project = (await json(host)).projects[0].id
+  // Advancing 15 minutes in one tick would time out any in-flight suggestion
+  // account lookup and retire the server independently of its idle timer.
+  await json(host, '/settings', { ...await json(host, '/settings'), promptSuggestions: false })
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { chat, info: first } = await processInfo(host, project)
   const idle = 15 * 60_000
@@ -1016,6 +1019,9 @@ test('ordinary Codex counts 15 idle minutes from the last concurrent turn and re
   await until(host, pending.chat, s => s.turns[0].status === 'completed')
   t.mock.timers.tick(idle - 1)
   assert.equal((await processInfo(host, project)).info.pid, first.pid)
+  t.mock.timers.tick(idle)
+  assert.equal((await processInfo(host, project)).info.pid, first.pid)
+  for (const entry of (await json(host)).chats) await json(host, '/chats/' + entry.id + '/release', {})
   t.mock.timers.tick(idle)
   await waitForExit(config.plugins['flowx-agent-codex'].binary, first.pid)
   const { info: resumed } = await processInfo(host, project, chat)

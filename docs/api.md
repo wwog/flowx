@@ -228,11 +228,14 @@ DELETE 的 JSON 请求体只接受 `id`。删除配对会撤销该授权并断�
 | GET | `/api/agent/sources/:app` | 已连接应用的候选项目 |
 | POST | `/api/agent/projects`、`/api/agent/projects/:id/{binding,issue,hide}` | 添加目录、绑定或解除关联、读取工作项、移出列表。Agent 写请求均需 `X-Flowx-Agent: 1` |
 | GET | `/api/agent/archive` | 返回已归档对话，包括未绑定项目的会话。标题和首轮运行信息 `workflowRun` 的规则与 `chats` 相同。通讯会话不参与普通改名、归档和恢复 |
-| GET、POST | `/api/agent/settings` | 读取或保存完整设置。布尔值 `promptSuggestions` 控制提示词建议，默认 `true`。整数 `archiveDays` 为 0 到 3650，默认 3，0 关闭归档。整数 `concurrency` 为 1 到 8，默认 1 |
+| GET、POST | `/api/agent/settings` | 读取或保存完整设置。布尔值 `promptSuggestions` 控制提示词建议，`scrollDate` 控制滚动时的日期浮层，均默认 `true`。整数 `archiveDays` 为 0 到 3650，默认 3，0 关闭归档。整数 `concurrency` 为 1 到 8，默认 1 |
 | POST | `/api/agent/chats/:id/prompt-suggestion` | 需 `X-Flowx-Agent: 1`。提供者声明 `canSuggestPrompt` 时传入最新轮次 ID `turn`，返回 `{ turn, suggestion }`。无建议、轮次已变化或设置关闭时 `suggestion` 为 `null`。不发送消息 |
 | POST | `/api/agent/tasks/issue` | 传 `app`、`site`、`project`、`id` 和 TAPD 的 `kind`，列出对应事项的任务，含已归档会话。TAPD 的 `site` 可省略 |
 | POST | `/api/agent/tasks/:id/open`、`/api/agent/tasks/step` | 前者按轮次 ID 传空对象，后者传 `runId`、`callIndex`、`attempt`。必要时恢复原会话，返回 `project`、`chat`、`turn` |
 | POST | `/api/agent/tasks/:id/undo` | 以已合并的修复轮次 ID 和空对象创建撤回任务，返回新任务的 `project`、`chat`、`turn`。重复撤回返回 409，合并需在会话中另行确认 |
+| POST | `/api/agent/chats/:id/sync` | `GET /api/agent` 中 `canSync` 为真的项目会话可提交 `{ view? }`，返回 `{ occupied, added, inProgress? }`。主机按已保存的位置同步已结束的轮次，不使用客户端提供的原生线程 ID。其他应用仍在生成时，当前窗口可在 4 秒后重试。运行中或无法核对位置时返回 409 |
+| POST | `/api/agent/chats/:id/view` | 提交 `{ view, visible }` 更新窗口可见状态。`view` 是客户端为本次查看生成的标识，可见时每分钟续期一次。不会获取写入权 |
+| POST | `/api/agent/chats/:id/release` | `canRelease` 表示当前持有写入权。提交 `{}` 释放空闲会话并清除会话授权，保留消息和续聊位置。运行期间返回 409 |
 | POST | `/api/agent/chats/:id/pin` | 传入布尔字段 `pinned` 置顶或取消置顶。可在运行期间操作。置顶期间不自动归档，取消置顶不改变会话活动时间 |
 | POST | `/api/agent/chats/:id/read` | 需 `X-Flowx-Agent: 1`。传入 `{ turn }` 确认已读。轮次 ID 来自 `GET /api/agent` 的 `chats[].unreadTurn` 或 `channels[].unreadTurn`，无未读时为 `null`。重复确认或轮次不匹配均返回 `{ ok: true }`，不会清除其他轮次的未读标记 |
 | POST | `/api/agent/chats/:id/branch` | 需 `X-Flowx-Agent: 1`。对话快照的 `canBranch` 表示是否支持分支。会话空闲时提交 `{ turn }`，从该会话中已完成的指定轮次创建同项目、同提供者的新聊天，返回 `{ chat, project, provider }`。不支持时返回 400，运行中或目标轮次失效时返回 409 |

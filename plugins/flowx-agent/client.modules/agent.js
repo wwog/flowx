@@ -6,6 +6,7 @@ import { Queue } from './tasks.js'
 import { Messages } from './messages.js'
 import { Request } from './request.js'
 import { Composer } from './composer.js'
+import { Occupied, useProjectSession } from './session.js'
 import { uploadFiles } from './files.js'
 
 const empty = { projects: [], providers: [], chats: [], channels: [], sources: [] }
@@ -87,12 +88,15 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const turns = history?.turns ?? []
   const latest = turns.at(-1)
   const running = ['queued', 'running'].includes(latest?.status)
+  const syncId = chat?.canSync && !chat.running && !running ? chat.id : undefined
+  const session = useProjectSession(syncId, visit, offline, reload, refresh)
+  const locked = session.occupied
   const steerable = running && latest.steerable
   const queue = selection.section === 'queue'
   // An async question may outlive its turn. Keep the form (including edits) until the next message.
   const last = latest?.status === 'completed' && !latest.task &&
     latest.items.findLast(i => i.type === 'message' || i.type === 'user')
-  const question = running ? history.requests.find(r => r.async) : last?.questions?.length
+  const question = running ? history.requests.find(r => r.async) : !locked && last?.questions?.length
     ? { async: true, title: '需要你的回答', itemId: last.id, questions: last.questions } : null
   const pending = running ? history.requests[0] : question
 
@@ -134,6 +138,11 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const submit = (payload, question) => run(async () => {
     if (!steerable && !mode?.id) return fail('请在输入框下方重新选择权限模式')
     const initial = state.selection
+    if (syncId) {
+      const check = await session.sync()
+      if (!check || check.occupied || visit.aborted || state.selection !== initial) return
+      if (check.added) return fail('已同步新消息，请检查对话后再发送')
+    }
     const controller = payload.files?.some(ref => !ref.path) ? new AbortController() : null
     let files
     if (payload.files?.length) {
@@ -147,6 +156,8 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
       ? await api('/chats/' + chat.id + '/steer', { turn: latest.id, text: payload.text, answers: payload.answers,
         images: payload.images?.length ? payload.images : undefined, files, request: question?.id })
       : await api('/turns', { ...payload, files, project: project.id, chat: chat?.id, provider: provider.id, mode: mode.id,
+        // Pin the last turn the user saw, including across sync and file uploads.
+        ...syncId && { after: latest?.id },
         ...draft.confirmed && draft.mode === mode.id && { confirmed: true } })
     if (currentDraft() === draft) {
       if (steerable) {
@@ -166,12 +177,17 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
     input.current?.focus()
   }
   const editMessage = fields => execute(async () => {
+    if (syncId) {
+      const check = await session.sync()
+      if (!check || check.occupied || check.added) throw Error('会话状态已变化，请检查对话后再编辑')
+    }
     await api('/chats/' + chat.id + '/edit-message', fields)
     reload()
     await refresh()
   })
   const canBranch = provider && history?.canBranch && !chat.channel
   const branchDisabled = running || chat?.running || busy || !!branching
+  const branchPoint = locked && canBranch && turns.findLast(turn => turn.status === 'completed')
   const cwd = chat?.project ? project?.cwd : history?.workspace
   const actions = useMemo(() => ({
     visit, browser, cwd, fail, pending: branching, branchDisabled,
@@ -201,10 +217,11 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
       chat && scrollTitle(chat.title),
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…')),
-    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
-      unreadTurn: chat.unreadTurn, setReadTurn,
-      editMessage: provider?.canEditMessages && !chat.channel && !chat.running && !busy ? editMessage : undefined,
-      workflowMessages: history?.workflowMessages, storage: state.storage,
+    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, questionId: question?.itemId,
+      shell, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
+      unreadTurn: chat.unreadTurn, setReadTurn, locked,
+      editMessage: provider?.canEditMessages && !locked && !chat.channel && !chat.running && !busy ? editMessage : undefined,
+      workflowMessages: history?.workflowMessages, storage: state.storage, scrollDate: data.settings?.scrollDate,
       attachmentCount, connected: chat.connected, restoreText: chat.connected && !draft.text && !attachmentCount ? text => {
         change({ text })
         input.current?.focus()
@@ -226,6 +243,8 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
     (error || modelError) && h('div', { className: 'ag-error', role: 'alert' }, error || modelError,
       !error && shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps')),
       error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', retry)),
+    session.error && !error && !modelError && h('div', { className: 'ag-error', role: 'alert' }, session.error,
+      !locked && button('重试', session.sync)),
     data !== empty && !provider && !disconnected && h('div', { className: 'ag-error' }, '未找到可用的 Agent，请启用对应插件并重启 host。'),
     pending && !pending.async && h(Request, { key: pending.id, request: pending, visit, chat: chat.id, fail }),
     question && h(Request, { key: latest.id + '/' + question.itemId, request: question, visit, fail, hidden: question !== pending,
@@ -235,7 +254,9 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
     !queue && disconnected && h('div', { className: 'ag-hint ag-channel ag-disconnected' }, icon('chat', 15),
       h('span', null, chat.channel + '已断开，仅可查看历史。'),
       shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),
-    !queue && project && !disconnected && h(Composer, { key, visit, project, projects: choices, desktop, FilePicker,
+    locked && h(Occupied, { retry: session.sync, busy: session.busy || branchDisabled, inProgress: session.inProgress,
+      branch: branchPoint && (() => actions.branch(branchPoint.id)) }),
+    !queue && project && !disconnected && !locked && h(Composer, { key, visit, project, projects: choices, desktop, FilePicker,
       upload: upload?.key === key ? upload?.controller : null,
       settings, select: switchProject, open, draft, change, changeChannelMode, provider, models, mode,
       providers: data.providers, chooseProvider: id => {
@@ -243,7 +264,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
         switchProject(project.id, id)
       },
       greeting: !chat && festival?.greeting,
-      suggestionTurn: data.settings?.promptSuggestions && provider?.canSuggestPrompt && chat?.project && !chat.channel &&
+      suggestionTurn: (!syncId || session.ready) && data.settings?.promptSuggestions && provider?.canSuggestPrompt && chat?.project && !chat.channel &&
         !chat.running && !pending && !latest?.task && latest?.status === 'completed' ? latest.id : undefined,
       busy: busy || (chat?.running && !steerable) || (chat && !history),
       running, steerable, submit, stop, fail, chat, input, main, compact: !!pending?.questions?.length }),

@@ -6,7 +6,7 @@ import { hidden, safeText } from '@flowx/discovery/privacy'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
 import type { AppProject } from '@flowx/projects'
-import type { AgentUsage, FileChange, Item, SessionQuery } from './provider.ts'
+import type { AgentUsage, FileChange, Item, ProjectTurn, SessionQuery } from './provider.ts'
 import { conversation, historyMessages, historyPreview, replay, type MessageText } from './history-preview.ts'
 import { insights, toolCounts, type InsightOptions } from './insights.ts'
 import type { StoredDetails } from './tool-images.ts'
@@ -278,6 +278,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     },
     hide(id: string) {
       db.prepare('UPDATE agent_projects SET hidden=1 WHERE id=?').run(id)
+      return db.prepare(`SELECT id FROM agent_chats WHERE project=? AND archived=0 AND session IS NOT NULL
+        AND id NOT IN (SELECT chat FROM agent_channels)`).all(id).map(row => String(row.id))
     },
     bind(project: Project) {
       db.prepare('UPDATE agent_projects SET bindings=? WHERE id=?').run(JSON.stringify(project.bindings), project.id)
@@ -305,7 +307,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         JOIN agent_projects p ON p.id=c.project
         ORDER BY j.key`).all(selfCwd, JSON.stringify([...ids])).map(row => ({ ...row, id: String(row.id) }))
     },
-    chats(archived = false, canResume?: (chat: Chat) => boolean) {
+    chats(archived = false, canResume?: (chat: Chat) => boolean,
+      sessionState?: (chat: Chat) => { canSync: boolean; canRelease: boolean } | undefined) {
       const previous = previews
       previews = new Map()
       return db.prepare(`SELECT id,project,provider,title,previewTurn,definitionId,runId,model,effort,serviceTier,mode,updated,owner,session,
@@ -321,6 +324,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
           }
           return { ...summary, id: String(row.id), title: preview || String(row.title), pinned: pinOrder != null,
             workflowRun: runId ? { definitionId, runId } : null,
+            ...sessionState?.(row as unknown as Chat),
             resumable: !!canResume?.(row as unknown as Chat) }
         })
     },
@@ -414,9 +418,55 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       // The provider moved back, but has not yet accepted the replacement.
       db.prepare('UPDATE agent_chats SET session=NULL WHERE id=?').run(chat)
     },
+    incompleteImport(chat: string, session: string) {
+      const row = db.prepare(`SELECT t.id FROM agent_current_turns t
+        JOIN agent_turn_sessions s ON s.turn=t.id
+        LEFT JOIN agent_turn_times d ON d.turn=t.id
+        WHERE t.chat=? AND s.session=? AND t.status='interrupted' AND d.duration_ms IS NULL
+          AND t.input->>'imported'=1 AND t.input->>'stoppedAt' IS NULL AND t.source_turn=t.id`).get(chat, session)
+      return row?.id as string | undefined
+    },
+    appendProjectTurns(chat: string, session: string, turns: ProjectTurn[], incomplete?: string) {
+      const last = turns.at(-1)
+      if (!last) return
+      withTransaction(db, () => {
+        const updated = last.completedAt ?? last.startedAt ?? Date.now()
+        const changed = db.prepare(`UPDATE agent_chats SET session=?, updated=max(updated,?)
+          WHERE id=? AND session=? AND archived=0
+          AND NOT EXISTS (SELECT 1 FROM agent_turns WHERE chat=? AND status IN ('queued','running'))`)
+          .run(last.session, updated, chat, session, chat)
+        if (!changed.changes) throw new HttpError(409, 'EXPIRED', '会话已变化，请重试')
+        const insert = db.prepare('INSERT INTO agent_turns(id,chat,input,status,items) VALUES (?,?,?,?,?)')
+        const record = db.prepare('INSERT INTO agent_turn_sessions(turn,session) VALUES (?,?)')
+        const duration = db.prepare('INSERT INTO agent_turn_times(turn,duration_ms) VALUES (?,?)')
+        db.prepare('DELETE FROM agent_chat_questions WHERE chat=?').run(chat)
+        // Imported turns are history, not Flowx jobs, usage, or approval requests.
+        const unread = turns.findLast(turn => turn.status !== 'interrupted')
+        for (const [index, turn] of turns.entries()) {
+          const id = randomUUID()
+          const stoppedAt = turn.status === 'interrupted' ? turn.completedAt : undefined
+          insert.run(id, chat, JSON.stringify({ ...turn.input, sentAt: turn.startedAt, stoppedAt, imported: true }), turn.status, JSON.stringify(turn.items))
+          record.run(id, turn.session)
+          if (turn.durationMs != null) duration.run(id, turn.durationMs)
+          if (turn.session === session) {
+            // Leave the snapshot immutable, including any branch that copied it.
+            // A delayed read receipt for it cannot acknowledge the final reply.
+            if (index !== 0 || !incomplete) throw new HttpError(409, 'EXPIRED', '会话已变化，请重试')
+            db.prepare('INSERT INTO agent_replaced_turns(turn,replacement) VALUES (?,?)').run(incomplete, id)
+            db.prepare('DELETE FROM agent_chat_unread WHERE chat=? AND turn=?').run(chat, incomplete)
+          }
+          if (turn === unread) db.prepare('INSERT OR REPLACE INTO agent_chat_unread(chat,turn) VALUES (?,?)').run(chat, id)
+          if (turn === last && finalQuestions(id)?.length) markQuestion.run(chat)
+        }
+        touch(chat, updated)
+      })
+    },
     start(chat: Chat, turn: Turn, input: TurnInput, origin?: TaskOrigin, message?: string, edit?: string) {
       withTransaction(db, () => {
         saveChat(chat)
+        // Once a worktree task is queued, even a failed setup requires the
+        // next follow-up to use a worktree. Keep the old per-turn references.
+        if (origin?.worktree) db.prepare('UPDATE agent_chats SET session=NULL WHERE id=?').run(chat.id)
         db.prepare('DELETE FROM agent_chat_questions WHERE chat=?').run(chat.id)
         db.prepare("INSERT INTO agent_turns(id,chat,input,status,items) VALUES (?,?,?,?,'[]')")
           .run(turn.id, chat.id, JSON.stringify({ ...input, sentAt: chat.updated, source: message ? chat.channel : undefined }), turn.status)

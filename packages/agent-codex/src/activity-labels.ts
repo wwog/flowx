@@ -97,10 +97,11 @@ export function activityLabels(generate: GenerateLabel, parent: AbortSignal, app
   }
   return {
     observe(item: Item, previous?: Item) {
-      if (item.action?.type === 'image' || (item.action?.type === 'compact' && item.status === 'inProgress')) return
+      if (item.action?.type === 'image' || item.action?.type === 'wait' ||
+          (item.action?.type === 'compact' && item.status === 'inProgress')) return
       // Flush a fast skill read before the image starts a separate block.
       if (item.action?.type === 'generate' && timer && group?.tools.has('imageGeneration')) void request()
-      if (item.type !== 'activity' || ['agent', 'compact', 'wait', 'generate', 'retry'].includes(item.action?.type ?? '')) {
+      if (item.type !== 'activity' || ['agent', 'compact', 'generate', 'retry'].includes(item.action?.type ?? '')) {
         reset()
         if (item.phase === 'commentary' && item.status === 'completed' && !item.questions?.length) {
           context = toUSVString(safeText(item.text).trim().slice(-320))
