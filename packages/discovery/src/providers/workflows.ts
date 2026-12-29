@@ -1,4 +1,4 @@
-import { parseWorkflowCanvas, type WorkflowGraph } from '@flowx/sdk'
+import { hasGraphTemplate, parseWorkflowCanvas, type WorkflowGraph } from '@flowx/sdk'
 import { blockedCommand } from '@flowx/sdk/commands'
 import type { Context } from '@flowx/kernel'
 import {
@@ -31,6 +31,40 @@ function guard(ctx: Context, workflowId: string) {
   }
 }
 
+// workflow.call resolves the child by ID. A parent revision alone cannot
+// detect edits or a same-ID replacement while the user is approving the run.
+function guardChildren(ctx: Context, graph: WorkflowGraph) {
+  const versions = new Map<string, [string | undefined, string | undefined]>()
+  const pending = [graph]
+  while (pending.length) {
+    for (const node of pending.pop()!.nodes) {
+      if (node.type !== 'workflow.call') continue
+      const target = node.config?.definitionId
+      if (typeof target !== 'string' || versions.has(target)) continue
+      if (hasGraphTemplate(target)) {
+        // The target can depend on a preceding step. Compare the catalog
+        // without loading the contents of every possible child.
+        const catalog = () => JSON.stringify(ctx.definitions.list().map(({ id, revision }) =>
+          [id, revision, ctx.definitions.instanceId(id)]))
+        const before = catalog()
+        return () => {
+          if (catalog() !== before) throw new Error('Workflow catalog changed. Request a new approval.')
+        }
+      }
+      const child = ctx.definitions.get(target)
+      versions.set(target, [child?.revision, ctx.definitions.instanceId(target)])
+      if (child) pending.push(ctx.definitions.load(child).graph)
+    }
+  }
+  return () => {
+    for (const [id, [revision, instance]] of versions) {
+      if (ctx.definitions.get(id)?.revision !== revision || ctx.definitions.instanceId(id) !== instance) {
+        throw new Error('Child workflow changed. Request a new approval.')
+      }
+    }
+  }
+}
+
 function checkCommands(graph?: WorkflowGraph) {
   for (const node of graph?.nodes ?? []) {
     const command = node.config?.command
@@ -47,9 +81,11 @@ export async function start(ctx: Context, key: string, input: unknown, approve: 
   if (incompleteReason) throw new Error(incompleteReason)
   if (guardCommands) checkCommands(graph)
   const check = guard(ctx, key)
+  const checkChildren = guardChildren(ctx, graph)
   const warning = key + ' 将实际执行，可能产生外部副作用。'
   await approve('运行工作流', warning + '\n' + JSON.stringify({ input, graph }, null, 2), warning)
   check()
+  checkChildren()
   return ctx.workflows.start(key, input, { trigger: { type: 'manual', source: 'agent' }, guardCommands })
 }
 
@@ -89,6 +125,7 @@ export async function temporary(ctx: Context, op: 'node' | 'temporary', args: Ar
   const info = checkWorkflow(ctx.nodes, definition, { locale: 'en', dependencies })
   if (info.issues.length || info.incompleteReason) return { ok: false, status: 'not_started', ...info }
   const bindings = [...dependencies.app].map(app => [app, ctx.apps?.bindingEpoch(app)] as const)
+  const checkChildren = guardChildren(ctx, definition.graph)
   const types = new Set(definition.graph.nodes.map(node => node.type))
   const entries = [...types].map(type => {
     const node = ctx.nodes.get(type)
@@ -100,6 +137,7 @@ export async function temporary(ctx: Context, op: 'node' | 'temporary', args: Ar
   await approve(op === 'node' ? '运行节点' : '运行临时工作流',
     summary + '\n' + JSON.stringify({ graph, input: args.input }, null, 2), summary)
   signal.throwIfAborted()
+  checkChildren()
   if (entries.some(node => ctx.nodes.get(node.name) !== node)) throw new Error('Node changed. Read it again.')
   if (bindings.some(([app, epoch]) => ctx.apps?.bindingEpoch(app) !== epoch)) throw new Error('App binding changed. Read it again.')
   const latest = checkWorkflow(ctx.nodes, definition, { locale: 'en' })

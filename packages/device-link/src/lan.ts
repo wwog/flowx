@@ -50,13 +50,16 @@ export class LanAccess {
   revoke(id: string) { return this.session?.pairing.revoke(id) }
 
   // A close (including host shutdown) must also stop a bind still in progress.
-  set(enabled: boolean) {
-    const change = this.pending.then(() => enabled ? this.start() : this.stop())
+  set(enabled: boolean, signal?: AbortSignal) {
+    const change = this.pending.then(() => {
+      signal?.throwIfAborted()
+      return enabled ? this.start(signal) : this.stop()
+    })
     this.pending = change.catch(() => {})
     return change
   }
 
-  private async start() {
+  private async start(signal?: AbortSignal) {
     if (this.session) return
     const network = LanAccess.network()
     if (!network) throw new Error('未找到可用的局域网 IPv4 地址，请检查 Wi-Fi 或以太网连接。')
@@ -77,6 +80,10 @@ export class LanAccess {
       await once(server, 'listening')
     } catch {
       throw new Error('无法监听局域网地址，请检查网络后重试。')
+    }
+    if (signal?.aborted) {
+      server.close()
+      signal.throwIfAborted()
     }
     const bound = server.address()
     if (!bound || typeof bound === 'string') {

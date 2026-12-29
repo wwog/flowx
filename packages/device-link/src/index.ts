@@ -34,7 +34,7 @@ export function apply(ctx: Context, raw: unknown) {
       signal.throwIfAborted()
       if (closed) throw new Error('Device linking unavailable')
       if (mode === 'lan') {
-        await lan.set(enabled)
+        await lan.set(enabled, signal)
         return lan.status()?.url
       }
       if (enabled) return remote.invite(signal)

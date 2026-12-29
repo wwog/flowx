@@ -438,6 +438,33 @@ test('one-off runs enforce scope, graph checks, approval and live registrations 
   assert.deepEqual(await ctx.workflows.list(), [])
 })
 
+test('run approvals do not authorize replaced child workflows, including nested and dynamic calls', async t => {
+  const { host: { ctx } } = await hostFor(t)
+  const leaf = { id: 'leaf', nodes: [{ id: 'step', type: 'delay', config: { durationMs: 1 } }], edges: [] }
+  ctx.definitions.saveGraph(leaf)
+  const call = (definitionId: string) => ({ type: 'workflow.call', config: { definitionId } })
+  ctx.definitions.saveGraph({ id: 'middle', nodes: [{ id: 'step', ...call('leaf') }], edges: [] })
+  const replace = open(ctx, { async approve() {
+    ctx.definitions.deleteGraph('leaf')
+    ctx.definitions.saveGraph(leaf)
+    return true
+  } })
+  assert.match(await replace.call('run.node', call('middle'), false), /changed/)
+  assert.match(await replace.call('run.start', { id: 'middle' }, false), /changed/)
+  const edit = open(ctx, { async approve() {
+    ctx.definitions.saveGraph({ ...leaf, nodes: [{ id: 'step', type: 'delay', config: { durationMs: 2 } }] })
+    return true
+  } })
+  const graph = { nodes: [{ id: 'step', ...call('{{input.target}}') }], edges: [] }
+  assert.match(await edit.call('run.temporary', { graph, input: { target: 'leaf' } }, false), /changed/)
+  assert.deepEqual(await ctx.workflows.list(), [])
+  const stable = open(ctx, { async approve() {
+    ctx.definitions.saveGraph({ ...leaf, id: 'unrelated' })
+    return true
+  } })
+  assert.equal((await stable.call('run.node', call('middle'))).status, 'completed')
+})
+
 test('a waiting one-off node resumes from its archived revision after restart without publishing a workflow', async t => {
   const dataDir = makeTempDir('discovery-restart-')
   const { host } = await startExampleHost({ dataDir })

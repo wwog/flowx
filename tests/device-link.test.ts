@@ -189,6 +189,60 @@ test('a revoked device cannot start queued writes after an asynchronous access c
   assert.equal(calls, 0)
 })
 
+test('aborted LAN changes cannot open a listener or close an existing one', async t => {
+  const { ctx, set } = await start(t)
+  const device = ctx.deviceLink!
+  const opening = new AbortController()
+  const network = t.mock.method(LanAccess, 'network', () => {
+    // Abort while start() is binding, after leaving the serial queue.
+    queueMicrotask(() => opening.abort())
+    return loopback
+  })
+  await assert.rejects(device.set('lan', true, opening.signal), { name: 'AbortError' })
+  assert.equal(device.status().lan, false)
+  network.mock.mockImplementation(() => loopback)
+  const { lan } = await (await set(true)).json()
+  const closing = new AbortController()
+  const pending = device.set('lan', false, closing.signal)
+  closing.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal((await fetch(lan.url)).status, 200)
+})
+
+test('cancelling at tunnel readiness releases only an unclaimed remote listener', async t => {
+  const { ctx, set } = await start(t)
+  const attempts: Array<(origin: string) => void> = []
+  let stops = 0
+  ctx.provide<CloudflareTunnel>('cloudflareTunnel', {
+    installed: () => true,
+    start(_, ready) { attempts.push(ready); return () => { stops++ } },
+  })
+  const device = ctx.deviceLink!
+  const origin = 'https://mock.trycloudflare.com'
+  for (const shared of [false, true]) {
+    const cancel = new AbortController()
+    const pending = device.set('remote', true, cancel.signal)
+    const other = shared && device.set('remote', true, new AbortController().signal)
+    const ready = await waitFor(() => attempts[Number(shared)])
+    ready(origin)
+    cancel.abort()
+    await assert.rejects(pending, { name: 'AbortError' })
+    if (other) assert.equal(new URL((await other)!).origin, origin)
+    assert.equal(device.status().remote, shared ? 'running' : 'stopped')
+    assert.equal(stops, 1)
+  }
+  await set(false, 'remote')
+  await set(true, 'remote')
+  const ready = await waitFor(() => attempts[2])
+  const cancel = new AbortController()
+  const pending = device.set('remote', true, cancel.signal)
+  ready(origin)
+  cancel.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(device.status().remote, 'running')
+  assert.equal(stops, 2)
+})
+
 test('discovery controls only managed pairing, waits for readiness and keeps links out of desktop cards and tool output', async t => {
   const { ctx, url, set } = await start(t)
   ctx.plugin({ name: 'discovery', apply: discovery })

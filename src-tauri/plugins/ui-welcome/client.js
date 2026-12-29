@@ -2,29 +2,38 @@ export const inject = ['desktop', 'shell']
 
 const css = `
 .fx-welcome {
-  width: min(940px, 94vw, calc((100dvh - 148px) * 16 / 9));
-  max-width: none; max-height: 96dvh; padding: 0; border: 0; border-radius: 18px;
-  color: var(--fx-ink); background: var(--fx-card); box-shadow: 0 22px 80px #0004;
-  overscroll-behavior: contain;
+  width: min(940px, 94vw, calc((100dvh - 96px) * 16 / 9));
+  max-width: none; padding: 0; border: 0; border-radius: 18px;
+  background: #111; box-shadow: 0 22px 80px #0004; overflow: hidden;
 }
 .fx-welcome::backdrop {
   background: var(--fx-scrim); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
   overflow: hidden; overscroll-behavior: contain;
 }
-.fx-welcome header { display: flex; align-items: center; gap: 12px; padding: 14px 18px }
-.fx-welcome h1 { margin: 0; font-size: 17px; font-weight: 600 }
-.fx-welcome form { margin-inline-start: auto }
-.fx-welcome button {
-  background: var(--fx-ink); color: var(--fx-inverse); border: 0; border-radius: 22px;
-  min-height: 38px; padding: 6px 18px; font-size: 14px; font-weight: 550; white-space: nowrap;
+.fx-welcome video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9 }
+.fx-welcome form, .fx-welcome-controls {
+  position: absolute; z-index: 1; display: flex; margin: 0;
+  border-radius: 18px; background: #12151ab0; box-shadow: inset 0 0 0 1px #ffffff30;
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
 }
-.fx-welcome button:hover { background: var(--fx-primary-hover) }
-.fx-welcome video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #111 }
+.fx-welcome form { top: 16px; right: 16px }
+.fx-welcome-controls { left: 16px; bottom: 16px }
+.fx-welcome button {
+  display: grid; place-items: center; width: 34px; height: 34px; padding: 0;
+  color: white; background: transparent; border: none; border-radius: 18px;
+}
+.fx-welcome form button {
+  display: flex; gap: 4px; width: auto; height: 32px; padding: 0 10px 0 14px;
+  font-size: 13px; font-weight: 500;
+}
+.fx-welcome button:hover { background: #0003 }
 @media (max-width: 520px), (max-height: 400px) {
-  .fx-welcome { border-radius: 12px; width: min(94vw, calc((100dvh - 140px) * 16 / 9)) }
-  .fx-welcome header { padding: 9px 12px; gap: 7px }
-  .fx-welcome h1 { font-size: 15px }
-  .fx-welcome button { padding-inline: 12px }
+  .fx-welcome { border-radius: 12px }
+  .fx-welcome form { top: 8px; right: 8px }
+  .fx-welcome form button { height: 28px; padding-inline: 10px; font-size: 12px }
+  .fx-welcome form svg { display: none }
+  .fx-welcome-controls { left: 8px; bottom: 8px }
+  .fx-welcome-controls button { width: 28px; height: 28px }
 }
 `
 
@@ -37,20 +46,46 @@ export function apply(ctx) {
   style.textContent = css
   const dialog = document.createElement('dialog')
   dialog.className = 'fx-welcome'
-  dialog.setAttribute('aria-labelledby', 'fx-welcome-heading')
+  dialog.setAttribute('aria-label', '欢迎使用 Flowx')
   dialog.innerHTML = `
-    <header>
-      <h1 id="fx-welcome-heading">欢迎使用 Flowx</h1>
-      <form method="dialog"><button type="submit" autofocus>跳过，进入工作台</button></form>
-    </header>
-    <video width="1920" height="1080" playsinline controls muted
+    <form method="dialog">
+      <button type="submit" autofocus aria-label="跳过，进入工作台">跳过
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none">
+          <path d="m4 4 4 4-4 4m5-8 4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+    </form>
+    <video width="1920" height="1080" playsinline
       aria-label="Flowx 功能介绍" aria-describedby="fx-welcome-description"></video>
+    <div class="fx-welcome-controls">
+      <button type="button"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path/></svg></button>
+      <button type="button"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 7h3l5-4v14l-5-4H2Z"/><path/>
+      </svg></button>
+    </div>
     <p hidden id="fx-welcome-description">在微信中请求外网访问，打开一次性链接，用手机继续电脑上的会话。通过 Telegram Bot 或微信 ClawBot 安装天气插件、设置每天早上八点的天气工作流，再给应用添加骑行指数。</p>`
   const video = dialog.querySelector('video')
+  const [play, sound] = dialog.querySelectorAll('.fx-welcome-controls button')
   let disposed = false
   let seen = false
   let url
   const observer = new window.MutationObserver(show)
+
+  function syncControls() {
+    play.setAttribute('aria-label', video.paused ? '播放' : '暂停')
+    play.querySelector('path').setAttribute('d', video.paused ? 'M5 3v14l12-7Z' : 'M4 3h4v14H4ZM12 3h4v14h-4Z')
+    sound.setAttribute('aria-label', video.muted ? '打开声音' : '静音')
+    sound.querySelector('path:last-child').setAttribute('d', video.muted
+      ? 'm13 8 4 4m0-4-4 4' : 'M13 7q2.5 3 0 6m2.5-8q4.5 5 0 10')
+  }
+  function start() {
+    // Keep a play button available if WebKit requires user interaction.
+    video.play().catch(syncControls)
+  }
+  play.onclick = () => video.paused ? start() : video.pause()
+  sound.onclick = () => { video.muted = !video.muted }
+  video.onplay = video.onpause = video.onvolumechange = syncControls
+  syncControls()
 
   function remember() {
     if (seen) return
@@ -64,15 +99,18 @@ export function apply(ctx) {
     observer.disconnect()
     document.removeEventListener('visibilitychange', show)
     dialog.onclose = video.onplaying = video.onended = video.onerror = null
-    if (dialog.open) dialog.close()
-    dialog.remove()
-    style.remove()
+    video.onplay = video.onpause = video.onvolumechange = null
     if (url) {
+      // WebKit can still be cancelling range reads after load() resets a playing movie.
+      const releaseDelay = video.networkState === video.NETWORK_EMPTY ? 0 : 1000
       video.pause()
       video.removeAttribute('src')
       video.load()
-      window.URL.revokeObjectURL(url)
+      window.setTimeout(() => window.URL.revokeObjectURL(url), releaseDelay)
     }
+    if (dialog.open) dialog.close()
+    dialog.remove()
+    style.remove()
   }
 
   // Wait for a visible, interactive workbench without holding up its first frame.
@@ -83,6 +121,7 @@ export function apply(ctx) {
     try {
       const bytes = await invoke('video')
       if (disposed || !bytes.byteLength || document.querySelector('dialog[open]')) return
+      if (document.hidden || ctx.root.hasAttribute('inert')) return waitForWorkbench()
       url = window.URL.createObjectURL(new window.Blob([bytes], { type: 'video/mp4' }))
       dialog.onclose = () => {
         remember()
@@ -91,25 +130,27 @@ export function apply(ctx) {
       video.onplaying = remember
       video.onended = () => dialog.close()
       video.onerror = dispose
-      video.muted = true
+      video.defaultPlaybackRate = 1.25
       video.src = url
+      video.playbackRate = video.defaultPlaybackRate
       document.head.append(style)
       shell.append(dialog)
       dialog.showModal()
-      if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-        // The native controls also allow manual playback if WebKit blocks autoplay.
-        video.play().catch(() => {})
-      }
+      if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) start()
     } catch (error) {
       dispose()
       console.warn('无法打开首次使用引导', error)
     }
   }
 
-  ctx.effect(() => {
+  function waitForWorkbench() {
     observer.observe(ctx.root, { attributeFilter: ['inert'] })
     document.addEventListener('visibilitychange', show)
     void show()
+  }
+
+  ctx.effect(() => {
+    waitForWorkbench()
     return dispose
   })
 }

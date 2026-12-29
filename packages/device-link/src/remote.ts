@@ -10,7 +10,7 @@ interface Session {
   server: Server
   events: EventPolls
   ready: EventTarget
-  manual: boolean
+  retained: boolean
   waiters: number
   stop?: Disposer
   origin?: string
@@ -49,7 +49,7 @@ export class RemoteAccess {
 
   start() {
     const session = this.ensure()
-    if (session) session.manual = true
+    if (session) session.retained = true
   }
 
   // A tool call needs the actual invite. The desktop switch can return while
@@ -62,10 +62,14 @@ export class RemoteAccess {
     try {
       if (!session.access) await once(session.ready, 'settled', { signal })
       signal.throwIfAborted()
-      if (session === this.session) return session.access?.link.url
+      if (session !== this.session || !session.access) return
+      session.retained = true
+      return session.access.link.url
     } finally {
       session.waiters--
-      if (!session.waiters && !session.manual && !session.access && this.session === session) this.stop()
+      // Readiness can race with cancellation. Keep the tunnel only when a
+      // desktop switch or a successful invite has claimed it.
+      if (!session.waiters && !session.retained && this.session === session) this.stop()
     }
   }
 
@@ -95,7 +99,7 @@ export class RemoteAccess {
       }
       void this.server.dispatch(req, res, { origin, heartbeat, openEvents: () => events.open(owner, path, res) })
     })
-    const session: Session = { server, events, ready: new EventTarget(), manual: false, waiters: 0 }
+    const session: Session = { server, events, ready: new EventTarget(), retained: false, waiters: 0 }
     this.session = session
     this.changed()
     const fail = (message: string) => {
