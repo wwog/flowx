@@ -408,11 +408,26 @@ for await (const line of createInterface({ input: process.stdin })) {
     send('thread/name/updated', { threadName: text.startsWith('请优化消息流') ? '请优化消息流' : '示例对话' })
     send('item/agentMessage/delta', { itemId: 'a', delta: 'other', threadId: 'wrong' })
     send('item/agentMessage/delta', { itemId: 'a', delta: 'hello' })
+    if (text === 'usage snapshot') {
+      const initial = { inputTokens: 12, outputTokens: 3, totalTokens: 15 }
+      send('thread/tokenUsage/updated', { tokenUsage: { total: initial } })
+    }
     reply({ turn: { id: session.turnId } })
     send('item/agentMessage/delta', { itemId: 'a', delta: ' world' })
     if (text === 'model info') {
       const data = { model: p.model, effort: p.effort, resumed: !!config.threadId, ephemeral: config.ephemeral ?? false }
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(data) } })
+      complete('completed')
+    } else if (text === 'usage snapshot') {
+      const total = { inputTokens: 42, outputTokens: 8, totalTokens: 50, cachedInputTokens: 20, reasoningOutputTokens: 1 }
+      const tokenUsage = { total, last: { inputTokens: 30 }, modelContextWindow: 8192 }
+      send('thread/tokenUsage/updated', { tokenUsage })
+      send('thread/tokenUsage/updated', { tokenUsage })
+      send('thread/tokenUsage/updated', { turnId: 'other', tokenUsage: { total: { inputTokens: 90, outputTokens: 10, totalTokens: 100 } } })
+      complete('completed')
+    } else if (text === 'usage resume') {
+      assert.ok(config.threadId)
+      send('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 62, outputTokens: 13, totalTokens: 75 } } })
       complete('completed')
     } else if (text === 'questions' || text === 'finished questions') {
       send('item/started', { item: weatherQuestion })

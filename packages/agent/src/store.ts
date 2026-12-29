@@ -6,7 +6,9 @@ import { hidden, safeText } from '@flowx/discovery/privacy'
 import { openFlowxDatabase, withTransaction } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
 import type { AppProject } from '@flowx/projects'
-import type { AgentProvider, FileChange, HistoryMessage, Item, SessionQuery } from './provider.ts'
+import type { AgentUsage, FileChange, Item, SessionQuery } from './provider.ts'
+import { conversation, historyMessages, historyPreview, replay, type MessageText } from './history-preview.ts'
+import { insights, toolCounts, type InsightOptions } from './insights.ts'
 import type { StoredDetails } from './tool-images.ts'
 import type { Attachment } from './attachments.ts'
 import { taskStore, type TaskOrigin } from './tasks.ts'
@@ -53,34 +55,17 @@ export interface Turn {
   items: Item[]
   durationMs?: number
   activityTitle?: string | null
+  usage?: AgentUsage
   changes?: Omit<FileChange, 'preview'>[]
   steerable?: boolean
   steerImages?: boolean
   error?: string
 }
 
-type MessageText = AgentProvider['messageText']
-
 function previewTitle(text: string) {
   // Redact before clipping so a credential crossing the limit cannot leak a prefix.
   const line = safeText(text).replaceAll(hidden, '•••').replace(/\s+/g, ' ').trim()
   return line.length <= 100 ? line : line.slice(0, 99).replace(/[\uD800-\uDBFF]$/, '') + '…'
-}
-
-// Read only conversation fields for counts and model history. In particular
-// neither path needs to materialize attachments or tool payloads.
-const conversation = `(SELECT json_group_array(json_object('type',value->>'type','text',value->>'text',
-    'phase',value->>'phase','questions',value->'questions') ORDER BY key)
-  FROM json_each(t.items) WHERE value->>'type' IN ('message','user'))`
-
-function replay(raw: string, format: MessageText) {
-  const items: Item[] = JSON.parse(raw)
-  if (!format) return items
-  return items.filter(item => {
-    if (item.type !== 'message' || item.questions?.length) return true
-    item.text = format(item.text, item.phase)
-    return !!item.text
-  })
 }
 
 export function directory(path: string) {
@@ -136,6 +121,11 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     CREATE TABLE IF NOT EXISTS agent_turn_times (
       turn TEXT PRIMARY KEY REFERENCES agent_turns(id), duration_ms INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS agent_turn_metrics (
+      turn TEXT PRIMARY KEY REFERENCES agent_turns(id) ON DELETE CASCADE,
+      started_at INTEGER NOT NULL, usage TEXT, tools TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX IF NOT EXISTS agent_metrics_time ON agent_turn_metrics(started_at);
     CREATE TABLE IF NOT EXISTS agent_file_changes (
       turn TEXT NOT NULL REFERENCES agent_turns(id), idx INTEGER NOT NULL, path TEXT NOT NULL,
       added INTEGER NOT NULL, removed INTEGER NOT NULL, preview TEXT NOT NULL, PRIMARY KEY(turn,idx)
@@ -399,6 +389,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
           .run(turn.id, chat.id, JSON.stringify({ ...input, sentAt: chat.updated, source: message ? chat.channel : undefined }), turn.status)
         if (edit) replace(turn, edit)
         touch(chat.id, chat.updated)
+        // Capture the enqueue time once; later chat edits must not move past activity between days.
+        db.prepare('INSERT INTO agent_turn_metrics(turn,started_at) VALUES (?,?)').run(turn.id, chat.updated)
         if (message) db.prepare('INSERT INTO agent_channel_messages(chat,message,turn) VALUES (?,?,?)')
           .run(chat.id, message, turn.id)
         if (origin) tasks.create(turn.id, origin, chat.updated)
@@ -456,6 +448,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         const saved = db.prepare("UPDATE agent_turns SET status=?,items=?,error=? WHERE id=? AND status IN ('queued','running')")
           .run(turn.status, JSON.stringify(turn.items), turn.error ?? null, turn.id)
         if (!saved.changes) return
+        db.prepare('UPDATE agent_turn_metrics SET usage=?,tools=? WHERE turn=?')
+          .run(turn.usage ? JSON.stringify(turn.usage) : null, JSON.stringify(toolCounts(turn.items)), turn.id)
         for (const [id, value] of details ?? []) {
           saveTool.run(turn.id, id, value.arguments ?? null, value.result ?? null)
           if (value.images) saveImages.run(turn.id, id, JSON.stringify(value.images))
@@ -476,38 +470,9 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         }
       })
     },
-    messages(id: string, format?: MessageText, before?: string): HistoryMessage[] {
-      // Only read conversational text. Tool details, binary attachments and approvals stay local.
-      const rows = db.prepare(`SELECT json_extract(input,'$.text') AS prompt, ${conversation} AS items
-        FROM agent_current_turns t WHERE chat=? AND status='completed' AND json_extract(input,'$.to') IS NULL
-        AND (? IS NULL OR position < (SELECT position FROM agent_current_turns WHERE id=? AND chat=t.chat))
-        ORDER BY position DESC LIMIT 32`)
-      const messages: HistoryMessage[] = []
-      let remaining = 64000
-      for (const row of rows.iterate(id, before ?? null, before ?? null)) {
-        const prompt = String(row.prompt)
-        const replies: HistoryMessage[] = []
-        for (const { type, text } of replay(String(row.items), format)) {
-          if (!text) continue
-          const last = replies.at(-1)
-          if (type === 'message' && last?.role === 'assistant') last.text += '\n' + text
-          else replies.push({ role: type === 'user' ? 'user' : 'assistant', text })
-        }
-        const length = replies.reduce((n, item) => n + item.text.length, 0)
-        if (messages.length && prompt.length + length > remaining) break
-        const size = Math.min(prompt.length, Math.max(remaining - length, remaining / 2))
-        remaining -= size
-        for (const { role, text } of replies.reverse()) {
-          if (!remaining) break
-          const part = toUSVString(text.slice(0, remaining))
-          messages.push({ role, text: part })
-          remaining -= part.length
-        }
-        if (size) messages.push({ role: 'user', text: toUSVString(prompt.slice(0, size)) })
-        if (remaining <= 0) break
-      }
-      return messages.reverse()
-    },
+    messages(id: string, format?: MessageText, before?: string) { return historyMessages(db, id, format, before) },
+    preview(id: string, format?: MessageText) { return historyPreview(db, id, format) },
+    insights(options: InsightOptions) { return insights(db, options) },
     latestTurn(id: string) {
       return db.prepare('SELECT id FROM agent_current_turns WHERE chat=? ORDER BY position DESC LIMIT 1').get(id)?.id
     },
@@ -519,11 +484,14 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     },
     history(id: string, format?: MessageText) {
       return db.prepare(`SELECT t.id,t.chat,t.input,t.items,t.status,t.error, d.duration_ms AS durationMs, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey,
+        m.started_at AS startedAt, m.usage,
         (SELECT json_group_array(json_object('path',path,'added',added,'removed',removed) ORDER BY idx)
          FROM agent_file_changes WHERE turn=t.source_turn) AS changes
         FROM agent_current_turns t LEFT JOIN agent_workflow_turns w ON w.turn=t.id
+        LEFT JOIN agent_turn_metrics m ON m.turn=t.id
         LEFT JOIN agent_turn_times d ON d.turn=t.source_turn WHERE t.chat=? ORDER BY t.position`).all(id)
         .map(row => ({ ...row, id: String(row.id), input: JSON.parse(String(row.input)),
+          usage: row.usage ? JSON.parse(String(row.usage)) : undefined,
           items: replay(String(row.items), format), changes: row.changes === '[]' ? undefined : JSON.parse(String(row.changes)) }))
     },
   }

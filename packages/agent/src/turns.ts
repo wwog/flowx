@@ -4,6 +4,7 @@ import { safeText } from '@flowx/discovery/privacy'
 import type { BlobStore } from '@flowx/blobs'
 import { HttpError, type eventStream } from '@flowx/server'
 import type { agentStore, Chat, Turn, TurnInput } from './store.ts'
+import { normalizeAgentUsage } from './provider.ts'
 import type { AgentPolicy, FileChange, ChannelMessage, Answer, Item, TurnSink } from './provider.ts'
 import type { channelDialog, ChannelPrompt, Request } from './channel-dialog.ts'
 import type { channelProgress } from './channel-progress.ts'
@@ -213,6 +214,13 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     }, { once: true })
     const sink: TurnSink = {
       signal,
+      usage(snapshot) {
+        if (!running()) return
+        const usage = normalizeAgentUsage(snapshot)
+        if (!usage) return
+        turn.usage = usage
+        timer ??= setTimeout(flush, 80)
+      },
       setAutoReview(enable) {
         const { autoMode } = options
         if ((!dialog && !approvalChat) || !running() || !keys || !autoMode ||

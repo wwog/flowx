@@ -180,6 +180,47 @@ export interface Answer {
   answers: Record<string, string>
 }
 
+/** Per-turn snapshot, never a delta. Cached and reasoning tokens are subsets. */
+export interface AgentUsage {
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  cachedInputTokens?: number
+  reasoningOutputTokens?: number
+  modelContextWindow?: number
+  lastInputTokens?: number
+  /** Only a lower bound could be established for this turn. */
+  partial?: boolean
+}
+
+function tokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/** Only allow provider counters across the storage and browser boundary, not raw event payloads. */
+export function normalizeAgentUsage(value: unknown): AgentUsage | undefined {
+  if (!value || typeof value !== 'object' || !('inputTokens' in value) ||
+    !('outputTokens' in value) || !('totalTokens' in value)) return
+  const { inputTokens, outputTokens, totalTokens } = value
+  if (!tokenCount(inputTokens) || !tokenCount(outputTokens) || !tokenCount(totalTokens) ||
+    totalTokens !== inputTokens + outputTokens) return
+  const usage: AgentUsage = { inputTokens, outputTokens, totalTokens }
+  if ('cachedInputTokens' in value && tokenCount(value.cachedInputTokens) && value.cachedInputTokens <= inputTokens) {
+    usage.cachedInputTokens = value.cachedInputTokens
+  }
+  if ('reasoningOutputTokens' in value && tokenCount(value.reasoningOutputTokens) && value.reasoningOutputTokens <= outputTokens) {
+    usage.reasoningOutputTokens = value.reasoningOutputTokens
+  }
+  if ('modelContextWindow' in value && tokenCount(value.modelContextWindow) && value.modelContextWindow > 0) {
+    usage.modelContextWindow = value.modelContextWindow
+  }
+  if ('lastInputTokens' in value && tokenCount(value.lastInputTokens) && value.lastInputTokens <= inputTokens) {
+    usage.lastInputTokens = value.lastInputTokens
+  }
+  if ('partial' in value && value.partial === true) usage.partial = true
+  return usage
+}
+
 export interface TurnSink {
   signal: AbortSignal
   /** A public progress heading for the current turn only. */
@@ -188,6 +229,8 @@ export interface TurnSink {
   chatTitle?: { text: string; suggest(title: string): boolean }
   /** Resolve only after the active turn accepts the input. Opt in to image attachments per model. */
   setSteer?(send?: (text: string, images: string[]) => Promise<void>, supportsImages?: boolean): void
+  /** Replace this turn's last usage snapshot. Missing data is distinct from zero. */
+  usage?(snapshot: AgentUsage): void
   /** Switch the reviewer for subsequent steps of this turn, leaving open requests intact. */
   setAutoReview?(enable: () => Promise<void>): void
   /** Display-only changes for this turn. A new snapshot replaces the previous one. */

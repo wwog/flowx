@@ -7,6 +7,7 @@ import type { ChannelBinding, Model, Prompt, TurnSink } from '@flowx/agent'
 import { connect, type Connection, type Event, type Payload } from './rpc.ts'
 import { reverse, transcript } from './events.ts'
 import { messageText } from './message-text.ts'
+import { turnUsage } from './usage.ts'
 import { subscription } from './subscription.ts'
 import { channelHome, channelModels, channelProject, type ChannelOptions } from './channel.ts'
 import { privateServer } from './login.ts'
@@ -99,6 +100,8 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
   let threadId: string | undefined
   let turnId: string | undefined
   let named = false
+  let meter: ReturnType<typeof turnUsage> | undefined
+  let completed = false
   let timeout: NodeJS.Timeout | undefined
   function stop() {
     clearTimeout(timeout)
@@ -141,7 +144,11 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     } else if (method === 'serverRequest/resolved') {
       approvals.get(p.requestId)?.abort()
       approvals.delete(p.requestId)
+    } else if (method === 'thread/tokenUsage/updated') {
+      if (!completed && p.turnId === turnId && p.threadId === threadId && !signal.aborted) meter?.update(p.tokenUsage)
     } else if (method === 'turn/completed' && p.turn.id === turnId) {
+      // Several queued notifications can arrive in the same batch as the terminal event.
+      completed = true
       done.resolve(p.turn)
     } else record(event)
   }
@@ -196,6 +203,10 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     if (!threadId) throw new Error('Codex 未返回线程 ID')
     unlisten = rpc.listen(threadId, receive, done.resolve)
     personal?.verify(result)
+    // Only reuse a checkpoint at the verified tip. Reverting changes that tip before the next turn.
+    const previous = personal && input.session && !input.editSession && result.initialTurnsPage?.data?.[0]?.status === 'completed'
+      ? JSON.parse(input.session).usage : project?.usage
+    meter = turnUsage(!!resume, previous, usage => sink.usage?.(usage))
     if (!project && !personal && (result.thread.ephemeral !== true || result.thread.path != null)) {
       throw new Error('Codex 未确认临时会话，已停止发送。请检查本机 Codex 版本')
     }
@@ -260,7 +271,9 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     for (const item of end.items ?? []) record({ method: 'item/completed', params: { item } })
     if (end.status !== 'completed') throw new Error(String(end.error?.message || 'Codex 已中断').slice(0, 1600))
     signal.throwIfAborted()
-    await project?.complete(threadId, turnId)
+    const checkpoint = meter.checkpoint()
+    if (personal && checkpoint) sink.session(JSON.stringify({ threadId, turnId, usage: checkpoint }))
+    await project?.complete(threadId, turnId, checkpoint)
   } finally {
     labels?.stop()
     sink.setSteer?.()

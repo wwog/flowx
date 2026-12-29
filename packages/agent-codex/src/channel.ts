@@ -1,4 +1,4 @@
-import type { ChannelBinding, Model } from '@flowx/agent'
+import type { AgentUsage, ChannelBinding, Model } from '@flowx/agent'
 import type { PluginStorage } from '@flowx/kernel'
 import type { Connection, Payload } from './rpc.ts'
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
@@ -49,7 +49,7 @@ interface Space {
   projectId: string
   // Newest first. Only IDs returned by this provider's thread/start are eligible.
   threads: string[]
-  active?: { chat: string; threadId: string; turnId: string; turns: number }
+  active?: { chat: string; threadId: string; turnId: string; turns: number; usage?: AgentUsage }
 }
 
 export async function channelProject(rpc: Connection, storage: PluginStorage, binding: ChannelBinding,
@@ -111,6 +111,7 @@ export async function channelProject(rpc: Connection, storage: PluginStorage, bi
   }
   return {
     resume, projectId,
+    usage: resume ? active?.usage : undefined,
     async begin(thread: Payload) {
       if (!thread.id || !belongs(thread) || !idle(thread.status?.type) || (resume && thread.id !== resume)) {
         throw new Error('Codex 未确认通讯项目的持久线程，已停止发送')
@@ -121,8 +122,9 @@ export async function channelProject(rpc: Connection, storage: PluginStorage, bi
       save()
       await rpc.call('thread/memoryMode/set', { threadId: thread.id, mode: 'enabled' })
     },
-    async complete(threadId: string, turnId: string) {
-      state.active = { chat: binding.chat, threadId, turnId, turns: resume ? active!.turns + 1 : 1 }
+    async complete(threadId: string, turnId: string, usage?: AgentUsage) {
+      state.active = { chat: binding.chat, threadId, turnId, turns: resume && active ? active.turns + 1 : 1 }
+      if (usage) state.active.usage = usage
       save()
       if (state.threads.length <= channelThreadKeep) return
       // Keep failed cleanups in the registry for the next turn. Never retry the message.

@@ -20,6 +20,7 @@ import { checkBinding, type Task } from './tasks.ts'
 import { prepare, review } from './worktree.ts'
 import { registerNodes } from './nodes.ts'
 export type * from './provider.ts'
+export { normalizeAgentUsage } from './provider.ts'
 
 export const inject = ['server']
 
@@ -60,6 +61,25 @@ function messageInput(data: Record<string, unknown>, files?: Attachment[]) {
 
 function checkHeader(req: FlowxRequest) {
   if (req.headers['x-flowx-agent'] !== '1') throw new HttpError(403, 'AGENT_HEADER', '请从 Agent 页面操作')
+}
+
+function insightOptions({ query }: FlowxRequest) {
+  function integer(name: string, fallback: number, min: number, max: number) {
+    const raw = query.get(name)
+    if (raw === null) return fallback
+    const n = Number(raw)
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < min || n > max) invalid('请检查统计范围和分页参数')
+    return n
+  }
+  const day = query.get('day') ?? undefined
+  if (day !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) ||
+    new Date(day).toISOString().slice(0, 10) !== day)) invalid('请检查统计日期')
+  return {
+    days: integer('days', 30, 1, 90), day, archived: integer('archived', 0, 0, 1) === 1,
+    offset: integer('offset', 0, 0, Number.MAX_SAFE_INTEGER), limit: integer('limit', 40, 1, 100),
+    project: query.has('project') ? string(query.get('project')) : undefined,
+    workflow: query.has('workflow') ? string(query.get('workflow')) : undefined,
+  }
 }
 
 function body(req: FlowxRequest) {
@@ -527,6 +547,17 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('GET', '/api/agent/chats/:id/summary', req => {
     const entry = chat(req.params.id)
     return store.chatSummary(entry.id, chatAgent(entry)?.messageText)
+  })
+  ctx.server.route('GET', '/api/agent/insights', req => store.insights(insightOptions(req)))
+  ctx.server.route('GET', '/api/agent/chats/:id/history-preview', req => {
+    const entry = chat(req.params.id)
+    const agent = chatAgent(entry)
+    if (!agent) return { mode: 'unavailable' }
+    // Native project sessions bypass message injection on an ordinary follow-up.
+    if (entry.channel || agent.history !== 'messages' || (entry.project && agent.projectSessions && entry.session)) {
+      return { mode: 'provider' }
+    }
+    return store.preview(entry.id, agent.messageText)
   })
   function toolDetails(chatId: string, turn: string, item: string) {
     const saved = store.toolDetails(chatId, turn, item)

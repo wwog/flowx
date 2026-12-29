@@ -261,6 +261,34 @@ test('Agent message edits keep original attachments and preserve history when th
   assert.equal(readFileSync(file, 'utf8'), 'unchanged')
 })
 
+test('Codex usage counts only new tokens on resume and history preview follows the active session', async t => {
+  const { host, project } = await codexProject(t)
+  const { chat, turn } = await json(host, '/turns', { ...prompt, project, text: 'usage snapshot' })
+  const result = await until(host, chat, s => s.turns[0]?.status === 'completed')
+  assert.deepEqual(result.turns[0].usage, { inputTokens: 42, outputTokens: 8, totalTokens: 50,
+    cachedInputTokens: 20, reasoningOutputTokens: 1, lastInputTokens: 30, modelContextWindow: 8192 })
+  const path = `/chats/${chat}/history-preview`
+  assert.deepEqual(await json(host, path), { mode: 'provider' })
+  const next = await json(host, '/turns', { ...prompt, project, chat, text: 'usage resume' })
+  const resumed = await until(host, chat, s => s.turns[1]?.status === 'completed')
+  assert.equal(resumed.turns[1].usage.totalTokens, 25)
+  const report = await json(host, `/insights?project=${project}`)
+  assert.equal(report.totals.totalTokens, 75)
+  assert.equal(report.totals.measured, 2)
+  assert.equal(report.chats[0].id, chat)
+  // A reverted thread without an accepted replacement falls back to local messages.
+  agentStore(host.dataDir).reverted(chat)
+  const preview = await json(host, path)
+  assert.equal(preview.mode, 'messages')
+  assert.deepEqual(preview.turns, [
+    { id: turn, units: 'usage snapshothello world'.length, partial: false },
+    { id: next.turn, units: 'usage resumehello world'.length, partial: false },
+  ])
+  assert.equal((await api(host, '/insights?days=0')).status, 400)
+  assert.equal((await api(host, '/insights?day=2026-02-31')).status, 400)
+  assert.equal((await api(host, '/insights?limit=101')).status, 400)
+})
+
 test('Codex async questions accept text in the same turn and preserve user roles without echoing or replaying requests', async t => {
   const { host, project } = await codexProject(t)
   const { chat, turn } = await json(host, '/turns', { ...prompt, text: 'questions', project })
