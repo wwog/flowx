@@ -1,0 +1,6 @@
+{
+  "name": "flowx-cloudflare-tunnel",
+  "version": "0.1.0",
+  "description": "Cloudflare Tunnel · 管理 cloudflared 临时隧道",
+  "entry": "./src/index.ts"
+}

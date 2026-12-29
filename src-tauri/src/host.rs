@@ -68,7 +68,10 @@ impl AppDirectory {
 }
 
 impl Host {
-    pub fn launch(app: &AppHandle) -> Result<(Self, Url), Box<dyn std::error::Error>> {
+    pub fn launch(
+        app: &AppHandle,
+        server_key: &str,
+    ) -> Result<(Self, Url), Box<dyn std::error::Error>> {
         #[cfg(dev)]
         let mut command = dev_command();
         #[cfg(not(dev))]
@@ -85,6 +88,7 @@ impl Host {
         #[cfg(target_os = "macos")]
         let channel = crate::tapd::connect(app, &mut command);
         let child = command
+            .env("FLOWX_DESKTOP_SERVER_KEY", server_key)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;

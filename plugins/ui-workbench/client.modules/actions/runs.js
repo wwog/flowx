@@ -1,4 +1,4 @@
-import { apiRequest } from '@flowx/client-modules/ui'
+import { apiRequest, openEvents } from '@flowx/client-modules/ui'
 import { runSnapshot } from '../model/trace.js'
 import { activeRun, clearPendingRun, isLiveRun, LIVE_VIEW_DELAY_MS, RECENT_RUNS } from '../model/history.js'
 import { discoverWorkflows } from './sync.js'
@@ -166,9 +166,9 @@ function scheduleRunRefresh(app) {
 }
 
 export function connectEvents(app, refreshNodes) {
-  if (typeof EventSource === 'undefined') return
   try {
-    app.eventSource = new EventSource('/api/events')
+    app.eventSource = openEvents('/api/events')
+    if (!app.eventSource) return
     app.eventSource.addEventListener('nodes-changed', refreshNodes)
     app.eventSource.addEventListener('hello', refreshNodes)
     for (const event of ['hello', 'workflows-changed', 'run-event']) {

@@ -811,6 +811,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-updater",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]

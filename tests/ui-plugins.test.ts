@@ -319,7 +319,7 @@ test('shell icon animations match registered owners, replay in place and respect
   const kernel = await start([
     'ui-shell', page('flowx-agent', 'agent'), page('flowx-apps', 'apps'),
     page('flowx-city-weather', 'city-weather'), page('flowx-rss', 'rss'),
-    page('flowx-package-viewer', 'package-viewer'), page('other', 'weather'),
+    page('flowx-package-viewer', 'package-viewer'), page('other', 'weather'), page('flowx-device-link', 'device-link'),
   ])
   const plays: {
     part: SVGElement, frames: Keyframe[] | PropertyIndexedKeyframes,
@@ -404,6 +404,12 @@ test('shell icon animations match registered owners, replay in place and respect
   assert.ok(weather.slice(2).every(frames => frames.includes('translate(')))
   assert.deepEqual(activate('city-weather'), weather)
   assert.equal(activate('rss').length, 3)
+  const link = activate('device-link')
+  assert.equal(link.length, 4)
+  assert.match(link[0], /scale/)
+  assert.ok(link.slice(1, 3).every(frames => frames.includes('strokeDashoffset')))
+  assert.match(link[3], /rotate/)
+  assert.deepEqual(activate('device-link'), link)
   const unpack = activate('package-viewer')
   assert.ok(unpack.some(frames => frames.includes('scaleX')))
   assert.ok(unpack.some(frames => frames.includes('translateY')))
@@ -421,15 +427,15 @@ test('shell icon animations match registered owners, replay in place and respect
   assert.equal(tab('weather').querySelector('path')?.getAttribute('d'), 'M1 1h2')
   let reduced = true
   Object.assign(window, { matchMedia: () => ({ matches: reduced }) })
-  for (const id of ['main', 'agent', 'apps', 'plugins', 'settings', 'settings', 'city-weather', 'rss', 'package-viewer']) {
+  for (const id of ['main', 'agent', 'apps', 'plugins', 'settings', 'settings', 'city-weather', 'rss', 'package-viewer', 'device-link']) {
     assert.deepEqual(activate(id), [])
   }
   assert.equal(morphs.length, 2)
   reduced = false
   await kernel.updateModules([
-    kernel.plugins.get('ui-shell').entry, page('other', 'city-weather'), page('another', 'package-viewer'),
+    kernel.plugins.get('ui-shell').entry, page('other', 'city-weather'), page('another', 'package-viewer'), page('different', 'device-link'),
   ])
-  for (const id of ['city-weather', 'package-viewer']) {
+  for (const id of ['city-weather', 'package-viewer', 'device-link']) {
     assert.deepEqual(activate(id), [])
     assert.equal(tab(id).querySelector('path')?.getAttribute('d'), 'M1 1h2')
   }

@@ -172,6 +172,49 @@ test('Agent references picked, pasted and dropped desktop files and uploads only
   assert.deepEqual(turns[1], [{ path }, { upload: 'notes-ref' }, { path: code.path }])
 })
 
+test('Agent keeps sent images above the prompt, with a separate gallery per message and no empty bubble', async t => {
+  const mount = setupClient(t, { unmountMs: 25 })
+  const project = { id: 'p', name: 'demo', bindings: {} }
+  const provider = { id: 'fixture', name: 'Test', modes: [{ id: 'ask', name: 'Ask' }] }
+  const chat = { id: 'c', project: 'p', title: '对话', mode: 'ask', provider: provider.id }
+  const images = ['b25l', 'dHdv'].map(data => 'data:image/webp;base64,' + data)
+  const turn = { id: 'one', chat: 'c', status: 'completed',
+    input: { text: '核对两张截图', images, followupImages: { u: [images[1]] } },
+    items: [{ type: 'user', id: 'u', text: '' }] }
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], channels: [], providers: [provider] })
+    if (url === '/api/agent/models/fixture') return Response.json([])
+    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+    throw Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'flowx-media-preview', 'ui-shell'])
+  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
+  const find = (s: string) => document.querySelector<HTMLElement>(s)
+  const get = (s: string) => waitFor(() => find(s), s)
+  const list = await get('.ag-messages')
+  list.scrollTop = 121
+  assert.equal((await get('.ag-sent-images + .ag-user')).textContent, turn.input.text)
+  assert.equal(find('.ag-user img, .ag-steer .ag-user, .ag-messages .ag-remove'), null)
+  assert.deepEqual([...list.querySelectorAll<HTMLImageElement>('.ag-sent-images img')].map(img => img.src),
+    [...images, images[1]])
+  const second = await get('.ag-sent-images [aria-label="放大查看附件 2"]')
+  second.focus()
+  second.click()
+  const preview = await get('.fx-media-stage img')
+  assert.equal(preview.getAttribute('src'), images[1])
+  find('[aria-label="上一张"]')!.click()
+  await waitFor(() => preview.getAttribute('src') === images[0])
+  find('[aria-label="关闭预览"]')!.click()
+  await waitFor(() => !find('.fx-media-viewer'))
+  assert.equal(document.activeElement, second)
+  find('.ag-steer .fx-media-thumb')!.click()
+  assert.equal((await get('.fx-media-stage img')).getAttribute('src'), images[1])
+  assert.equal(find('[aria-label="下一张"]'), null)
+  find('[aria-label="关闭预览"]')!.click()
+  await waitFor(() => !find('.fx-media-viewer'))
+  assert.equal(list.scrollTop, 121)
+})
+
 test('Agent switches a single action in place and retains image follow-ups until acknowledged', async t => {
   const mount = setupClient(t, { unmountMs: 25 })
   const project = { id: 'p', name: 'demo', bindings: {} }
@@ -217,7 +260,8 @@ test('Agent switches a single action in place and retains image follow-ups until
   const action = await waitAction('停止')
   assert.equal(find('.ag-user .ag-file-card').title, '/project/code.ts')
   assert.equal(find('.ag-followup .ag-file-card bdi').textContent, 'clip.mov')
-  assert.equal((find('.ag-followup img') as HTMLImageElement).src, 'data:image/webp;base64,b2xk')
+  assert.equal((find('.ag-steer .ag-sent-images img') as HTMLImageElement).src, 'data:image/webp;base64,b2xk')
+  assert.equal(find('.ag-steer .ag-sent-images + .ag-followup').lastChild!.textContent, '上次补充')
   const input = find('.ag-box textarea') as HTMLTextAreaElement
   const thread = find('.ag-messages')
   thread.scrollTop = 137

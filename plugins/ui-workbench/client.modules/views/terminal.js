@@ -1,4 +1,4 @@
-import { h } from '@flowx/client-modules/ui'
+import { h, openEvents } from '@flowx/client-modules/ui'
 
 function terminalText(text) {
   return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\r\n?/g, '\n')
@@ -104,7 +104,8 @@ function syncLiveTerminal(app, runId, step) {
   }
   let source
   try {
-    source = new EventSource('/api/runs/' + encodeURIComponent(runId) + '/terminal')
+    source = openEvents('/api/runs/' + encodeURIComponent(runId) + '/terminal')
+    if (!source) throw new Error('Event stream unavailable')
   } catch {
     for (const log of logs) paintOutput(log, [{ stream: 'stderr', chunk: '实时输出不可用，命令完成后可查看结果。' }])
     return

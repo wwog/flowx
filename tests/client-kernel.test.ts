@@ -288,3 +288,24 @@ test('an unloaded view cannot register new services, effects or event listeners'
   kernel.emit('tick')
   assert.equal(calls, 1)
 })
+
+test('polling listeners receive named events and continue with the subscription id until closed', async t => {
+  t.after(installDom())
+  const calls: Array<string | null> = []
+  const batch = Promise.withResolvers<Response>()
+  const stop = Promise.withResolvers<void>()
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    calls.push(new Headers(init.headers).get('x-flowx-events'))
+    if (calls.length === 1) return batch.promise
+    init.signal!.addEventListener('abort', () => stop.resolve())
+    return new Promise(() => {})
+  })
+  const kernel = await boot({ plugins: [], pollEvents: true, events: '/flowx/client-events' })
+  const updated = Promise.withResolvers<string>()
+  kernel.on('invalidate', updated.resolve)
+  batch.resolve(Response.json({ id: 'subscription', events: [['invalidate', '{"key":"example"}']] }))
+  assert.equal(await updated.promise, 'example')
+  assert.deepEqual(calls, [null, 'subscription'])
+  kernel.eventSource.close()
+  await stop.promise
+})

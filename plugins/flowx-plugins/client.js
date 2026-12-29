@@ -435,6 +435,10 @@ function createView({ sidebar, closeSidebar, page }, ctx, count) {
   state.notice = null
   function activate({ initial, target }) {
     if (view.policiesChanged) refreshPolicies()
+    if (target?.marketplace && view.marketplace) {
+      view.pluginDir = undefined
+      if (!initial && !view.marketOpen) return selectPlugin(null, true)
+    }
     if (initial || target?.pluginDir) {
       view.pluginDir = target?.pluginDir
       if (view.pluginDir) showInstalled()

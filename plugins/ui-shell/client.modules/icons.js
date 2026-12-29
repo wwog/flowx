@@ -72,6 +72,42 @@ function appsIcon() {
   }
 }
 
+function deviceLinkIcon() {
+  const display = path('M9 16H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v1M8 16v4m-3 0h5', {
+    style: { transformOrigin: '8px 20px' },
+  })
+  const phone = path('M14 9h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Zm2 9h2', {
+    fill: 'currentColor', 'fill-opacity': 0, style: { transformOrigin: '17px 15px' },
+  })
+  // Send two pulses from the monitor into the phone, then light up its screen.
+  const signals = [0, 1].map(() => path('M6 8C13 8 10 14 17 14', {
+    opacity: 0, 'stroke-width': 3, 'stroke-dasharray': '1 24',
+  }))
+  return {
+    node: svg(display, phone, signals),
+    play: () => [
+      display.animate([
+        { transform: 'none' },
+        { transform: 'scale(.85)', offset: .32 },
+        { transform: 'scale(1.07)', offset: .64 },
+        { transform: 'none' },
+      ], { duration: 360, easing: 'ease-in-out' }),
+      ...signals.map((signal, i) => signal.animate([
+        { strokeDashoffset: '0', opacity: 0 },
+        { strokeDashoffset: '-1', opacity: 1, offset: .14 },
+        { strokeDashoffset: '-11', opacity: 1, offset: .85 },
+        { strokeDashoffset: '-13', opacity: 0 },
+      ], { duration: 360, delay: 150 + 115 * i })),
+      phone.animate([
+        { transform: 'none', fillOpacity: 0 },
+        { transform: 'translateY(-1.8px) rotate(8deg)', fillOpacity: .5, offset: .35 },
+        { transform: 'rotate(-5deg)', fillOpacity: .22, offset: .66 },
+        { transform: 'none', fillOpacity: 0 },
+      ], { duration: 410, delay: 440, easing: 'ease-in-out' }),
+    ],
+  }
+}
+
 export function pluginsIcon() {
   // Straight sides and curved sides share cubic segments. A zero-radius SVG
   // arc can truncate the square in WebKit before it draws the first corner.
@@ -242,6 +278,7 @@ function packageIcon() {
 export function pageIcon(owner, id, iconPath, icon) {
   if (owner === 'flowx-agent' && id === 'agent') return agentIcon()
   if (owner === 'flowx-apps' && id === 'apps') return appsIcon()
+  if (owner === 'flowx-device-link' && id === 'device-link') return deviceLinkIcon()
   if (owner === 'flowx-city-weather' && id === 'city-weather' && iconPath) return weatherIcon(iconPath)
   if (owner === 'flowx-rss' && id === 'rss') return rssIcon()
   if (owner === 'flowx-package-viewer' && id === 'package-viewer') return packageIcon()

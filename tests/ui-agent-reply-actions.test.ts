@@ -21,21 +21,26 @@ test('reply actions read only the answer, stop across chats and branch from the 
     turn('only', [image]),
     turn('long', [{ ...answer, text: '第一段。' + '字'.repeat(4096) }]),
   ]
-  type Audio = { text: string, lang: string, voice: unknown, onstart(): void, onend(): void, onerror(): void }
+  type Audio = { text: string, lang: string, voice: unknown, onstart(): void, onend(): void, onerror(event?: { error: string }): void }
   const spoken: Audio[] = []
   let cancelled = 0
   const voice = { lang: 'zh_CN', localService: true }
+  const online = { lang: 'zh-CN', localService: false }
+  const regional = { lang: 'zh-TW', localService: true }
+  const speech = {
+    getVoices: () => [online, regional, voice],
+    speak: (value: Audio) => spoken.push(value),
+    cancel: () => { cancelled++ },
+  }
   const stream = windowStream(t)
   Object.assign(window, {
     SpeechSynthesisUtterance: class {
       text: string
+      lang = ''
+      voice = null
       constructor(text: string) { this.text = text }
     },
-    speechSynthesis: {
-      getVoices: () => [voice],
-      speak: (value: Audio) => spoken.push(value),
-      cancel: () => { cancelled++ },
-    },
+    speechSynthesis: speech,
   })
   const requests: unknown[] = []
   const pending = Promise.withResolvers<void>()
@@ -69,27 +74,64 @@ test('reply actions read only the answer, stop across chats and branch from the 
   const feed = find('.ag-messages')!
   feed.scrollTop = 96
   const play = first.querySelector<HTMLButtonElement>(label('朗读'))!
-  voice.localService = false
+  const getAll = speech.getVoices
+  for (const getVoices of [
+    () => [],
+    () => [online],
+    () => [{ lang: 'en-US', localService: true }],
+    () => { throw Error('voice list unavailable') },
+  ]) {
+    speech.getVoices = getVoices
+    play.click()
+    assert.equal(spoken.length, 1, 'the first click should speak without waiting for a matching local voice')
+    const audio = spoken.shift()!
+    assert.equal(audio.voice, null)
+    assert.equal(audio.lang, 'zh-CN')
+    audio.onstart()
+    await wait(label('停止朗读'))
+    assert.equal(find('.ag-error'), null)
+    audio.onend()
+    await waitFor(() => play.getAttribute('aria-label') === '朗读')
+    assert.equal(feed.scrollTop, 96)
+  }
+  speech.getVoices = () => [online, regional]
   play.click()
-  assert.equal(spoken.length, 0, 'Do not send reply text to a network voice')
-  assert.match((await wait('.ag-error')).textContent!, /本地语音/)
-  voice.localService = true
+  const preferred = spoken.shift()!
+  assert.equal(preferred.voice, regional)
+  preferred.onerror({ error: 'voice-unavailable' })
+  const fallback = spoken.shift()!
+  assert.equal(fallback.text, preferred.text)
+  assert.equal(fallback.voice, null)
+  assert.equal(fallback.lang, '')
+  fallback.onerror({ error: 'language-unavailable' })
+  assert.equal(spoken.length, 0, 'retry only once')
+  assert.match((await wait('.ag-error')).textContent!, /未能朗读此回复/)
+
+  speech.getVoices = getAll
   play.click()
   await wait(label('正在加载音频…'))
   assert.equal(find('.ag-error'), null)
   assert.equal(spoken[0].text, '夏天。 院子。')
   assert.equal(spoken[0].voice, voice)
+  assert.equal(spoken[0].lang, 'zh-CN')
   spoken[0].onstart()
   await wait(label('停止朗读'))
   const other = latest.querySelector<HTMLButtonElement>(label('朗读'))!
   other.click()
   await wait(label('正在加载音频…'))
   assert.equal(cancelled, 1)
-  spoken[0].onerror()
+  spoken[0].onerror({ error: 'voice-unavailable' })
+  assert.equal(spoken.length, 2, 'a canceled reply must not restart with another voice')
+  const unavailable = spoken.pop()!
+  unavailable.onerror({ error: 'language-unavailable' })
+  unavailable.onend()
+  assert.equal(spoken.length, 2, 'ignore late events from the failed attempt')
   assert.equal(spoken[1].text, '第一段。')
+  assert.equal(spoken[1].voice, null)
   spoken[1].onstart()
   spoken[1].onend()
   assert.equal(spoken[2].text.length, 4096)
+  assert.equal(spoken[2].voice, null, 'keep the working fallback for the next chunk')
   await wait(label('停止朗读'))
   assert.equal(find('.ag-error'), null)
   other.click()

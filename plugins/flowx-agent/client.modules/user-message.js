@@ -1,6 +1,6 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
 import { button, Copy, icon, sentTime } from './ui.js'
-import { FileCard } from './files.js'
+import { FileCard, ImageAttachments } from './files.js'
 
 function Editor({ message, editor }) {
   const [text, change] = useState(message.text)
@@ -57,13 +57,13 @@ export function UserMessage({ message, images, edit, editor, sentAt = message.se
     }
     restore.current = null
   }, [editing])
+  const body = !editing && (responses?.length ? h('dl', { className: 'ag-responses' },
+    responses.map(({ question, answer }, i) => h('div', { key: i },
+      h('dt', null, question), h('dd', null, answer)))) : text)
   return h('div', { className: message.type === 'user' ? 'ag-prompt ag-steer' : 'ag-prompt' },
-    (!editing || !!images?.length || !!files?.length) && h('div', { className: message.type === 'user' ? 'ag-user ag-followup' : 'ag-user' },
-      files?.map((attachment, i) => h(FileCard, { attachment, key: i })),
-      images?.map((src, i) => h('img', { src, key: i, alt: '附件' })),
-      !editing && (responses?.length ? h('dl', { className: 'ag-responses' },
-        responses.map(({ question, answer }, i) => h('div', { key: i },
-          h('dt', null, question), h('dd', null, answer)))) : text)),
+    !!images?.length && h('div', { className: 'ag-sent-images' }, h(ImageAttachments, { images })),
+    (!!body || !!files?.length) && h('div', { className: message.type === 'user' ? 'ag-user ag-followup' : 'ag-user' },
+      files?.map((attachment, i) => h(FileCard, { attachment, key: i })), body),
     editing ? h(Editor, { message, editor }) : h('div', { className: 'ag-user-actions' },
       sentTime(sentAt),
       !!text && h(Copy, { text, label: '复制消息' }),

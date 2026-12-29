@@ -454,9 +454,51 @@ function clientStorage(plugin, on) {
   }
 }
 
+// A listener without SSE returns batches of named events on the same routes.
+// Reconnect from a new snapshot if the poll expired or a response was lost.
+class PollEvents extends EventTarget {
+  constructor(url) {
+    super()
+    this.url = url
+    this.controller = new AbortController()
+    void this.read()
+  }
+
+  async read() {
+    const { signal } = this.controller
+    let id
+    while (!signal.aborted) {
+      try {
+        const response = await fetch(this.url, { signal, headers: id ? { 'x-flowx-events': id } : {} })
+        if (response.status === 204) return
+        if (!response.ok) throw new Error('Event poll failed')
+        const batch = await response.json()
+        id = batch.id
+        for (const [type, data] of batch.events) {
+          if (signal.aborted) return
+          this.dispatchEvent(new MessageEvent(type, { data }))
+        }
+        if (batch.closed) return
+      } catch {
+        if (!signal.aborted) {
+          this.timer = setTimeout(() => this.read(), 2000)
+          this.onerror?.()
+        }
+        return
+      }
+    }
+  }
+
+  close() {
+    this.controller.abort()
+    clearTimeout(this.timer)
+  }
+}
+
 class ClientKernel {
   constructor(manifest, root) {
     this.manifest = manifest
+    if (manifest.pollEvents) this.EventSource = PollEvents
     this.root = root
     this.services = new Map()
     this.listeners = new Map()
@@ -558,10 +600,12 @@ class ClientKernel {
 
   /** Subscribe to the host's client-module revision stream. */
   watch(eventsUrl) {
-    if (!eventsUrl || typeof EventSource === 'undefined') return
+    const Source = this.EventSource ?? globalThis.EventSource
+    if (!eventsUrl || !Source) return
     try {
-      const source = new EventSource(eventsUrl)
+      const source = new Source(eventsUrl)
       this.eventSource = source
+      source.onerror = () => this.emit('events-disconnected')
       const onSnapshot = (event) => {
         try {
           const data = JSON.parse(event.data)

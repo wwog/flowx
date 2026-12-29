@@ -212,7 +212,7 @@ ${themePalette({
 .ag-thread { min-height:0; flex:1; position:relative; --ag-subtle:color-mix(in srgb,var(--ag-ink) 44%,var(--fx-bg)) }
 /* WebKit fills selection gaps across normal blocks. Keep the transcript and
    each positioned prompt's bubble in grid cells so only text is highlighted. */
-.ag-messages,.ag-prompt:has(> .ag-user) { display:grid; grid-template-columns:minmax(0,1fr) }
+.ag-messages,.ag-messages article > .ag-prompt { display:grid; grid-template-columns:minmax(0,1fr) }
 .ag-messages { height:100%; align-content:start; overflow-anchor:none }
 .ag-messages > div { width:var(--ag-column); margin:0 auto; padding:22px 16px 32px; line-height:1.65; overflow-wrap:anywhere; font-weight:450 }
 .ag-messages article + article { margin-top:36px }
@@ -276,7 +276,19 @@ ${themePalette({
 .ag-responses > div + div { margin-top:12px }
 .ag-responses dt { color:color-mix(in srgb, currentColor 68%, var(--fx-agent-response)); font-weight:400 }
 .ag-responses dd { margin:4px 0 0; font-weight:500 }
-.ag-user img { display:block; max-width:100%; max-height:230px; border-radius:9px }
+/* Start at the right edge on narrow screens without reversing the image order. */
+.ag-sent-images {
+  display:flex; flex-direction:row-reverse; justify-self:end; max-width:100%; min-width:0;
+  overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none
+}
+.ag-sent-images::-webkit-scrollbar { display:none }
+.ag-sent-images .fx-media-grid { display:flex; min-width:max-content; gap:8px }
+.ag-sent-images .fx-media-grid button.fx-media-thumb {
+  flex:none; width:80px; height:80px; max-height:none; padding:0; overflow:hidden;
+  border:1px solid var(--ag-line); border-radius:10px; background:var(--fx-card); outline-offset:-2px
+}
+.ag-sent-images .fx-media-grid .fx-media-thumb img { display:block; width:100%; height:100%; object-fit:cover; border-radius:9px }
+.ag-sent-images + .ag-user { margin-top:8px }
 .ag-prompt { position:relative; margin-bottom:46px }
 .ag-prompt.ag-steer { margin-block:20px 36px }
 .ag-user-actions {

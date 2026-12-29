@@ -67,6 +67,8 @@ async function start(args: string[]) {
     const publish = await claimHost(config.dataDir, managed)
     if (!publish) return
     if (managed) {
+      config.deviceLinkKey = process.env.FLOWX_DESKTOP_SERVER_KEY
+      delete process.env.FLOWX_DESKTOP_SERVER_KEY
       const fd = Number(process.env.FLOWX_DESKTOP_TAPD_FD)
       delete process.env.FLOWX_DESKTOP_TAPD_FD
       if (Number.isSafeInteger(fd) && fd >= 3) {

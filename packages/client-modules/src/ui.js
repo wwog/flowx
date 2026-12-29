@@ -1,3 +1,8 @@
+export function openEvents(url, fallback = globalThis.EventSource) {
+  const Source = window.__FLOWX_CLIENT__?.EventSource ?? fallback
+  return Source && new Source(url)
+}
+
 export const pluginUploadLimit = { bytes: 32 * 1024 * 1024, files: 4000, label: '单个插件限 4000 个文件、32 MiB' }
 
 export async function fileBase64(file) {

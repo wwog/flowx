@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { moduleUrl, setupClient } from './dom.ts'
+import { boot, clientPlugin, installDom, moduleUrl, setupClient } from './dom.ts'
 import { makeTempDir, waitFor } from './helpers.ts'
 import { hostFor } from './host-helpers.ts'
 
@@ -56,6 +56,7 @@ test('appearance applies fonts on boot, syncs other windows and resets each font
   assert.equal(font('mono'), '')
   click('[data-nav=settings]')
   assert.equal(find('[data-section=general]'), null)
+  assert.equal(find('[data-section=server]'), null)
   assert.equal(find('[aria-label=启动页面]'), null)
   function choose(label: string, name: string) {
     click('[role=combobox][aria-label="' + label + '"]')
@@ -88,6 +89,141 @@ test('appearance applies fonts on boot, syncs other windows and resets each font
   assert.equal(selector.textContent, 'Monaco')
   assert.equal(selector.isConnected, true)
   assert.equal(writes.length, 4)
+})
+
+test('desktop device links copy the live origin and only show LAN details after confirmation and a successful bind', async t => {
+  const start = setupClient(t)
+  const copies: string[] = []
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: (value: string) => copies.push(value) } })
+  let lan = { url: 'http://192.168.1.24:32172/pair#first', image: 'data:image/gif;base64,AAAA' }
+  const opening = Promise.withResolvers<void>()
+  const changes: boolean[] = []
+  let enabled = false
+  Object.assign(window, { __FLOWX_DESKTOP__: { page: 'settings', async deviceLink(change?: { mode: string; enabled: boolean }) {
+    const value = change?.enabled
+    if (change) assert.equal(change.mode, 'lan')
+    if (value !== undefined) {
+      changes.push(value)
+      if (value) await opening.promise
+      enabled = value
+    }
+    return { lan: enabled ? lan : null }
+  } } })
+  const kernel = await start(['ui-shell', 'flowx-device-link'])
+  click('[data-nav=device-link]')
+  const page = find('.fx-link')
+  const toggle = find('[role=switch][aria-label=局域网访问]')
+  const local = find('[aria-label="复制本地 URL"]')
+  const lanCopy = '.fx-link-pair:not([hidden]) [aria-label=复制局域网配对链接]'
+  await waitFor(() => toggle.getAttribute('aria-disabled') === 'false')
+  assert.equal(find('.fx-link h1').textContent, '设备互联')
+  assert.equal(find('.fx-link .fx-mono').textContent, window.location.origin)
+  local.click()
+  assert.deepEqual(copies, [window.location.origin])
+  assert.equal(find(lanCopy), null)
+  toggle.focus()
+  toggle.click()
+  assert.match(find('dialog').textContent!, /未加密/)
+  click('dialog footer button')
+  assert.equal(document.activeElement, toggle)
+  assert.deepEqual(changes, [])
+  toggle.click()
+  click('dialog .fx-btn-danger')
+  await waitFor(() => changes.length === 1)
+  toggle.click()
+  page.scrollTop = 47
+  assert.equal(find(lanCopy), null)
+  opening.resolve()
+  const copy = await waitFor(() => find(lanCopy))
+  assert.equal(toggle.getAttribute('aria-checked'), 'true')
+  assert.equal(page.scrollTop, 47)
+  copy.click()
+  assert.deepEqual(copies, [window.location.origin, lan.url])
+  const qr = find('.fx-link-pair img')
+  assert.equal(qr.getAttribute('src'), lan.image)
+  lan = { url: 'http://192.168.1.24:32172/pair#second', image: 'data:image/gif;base64,BBBB' }
+  kernel.emit('invalidate', 'device-link')
+  await waitFor(() => qr.getAttribute('src') === lan.image)
+  assert.equal(find(lanCopy), copy)
+  assert.equal(page.scrollTop, 47)
+  assert.equal(page.textContent!.includes('#first'), false)
+  copy.click()
+  assert.equal(copies.at(-1), lan.url)
+  click('[data-nav=device-link]')
+  window.dispatchEvent(new window.Event('focus'))
+  await Promise.resolve()
+  assert.equal(find(lanCopy), copy)
+  toggle.click()
+  await waitFor(() => !find(lanCopy))
+  assert.deepEqual(changes, [true, false])
+  assert.equal(page.textContent!.includes(lan.url), false)
+  assert.equal(qr.hasAttribute('src'), false)
+  assert.equal(toggle.getAttribute('aria-checked'), 'false')
+  enabled = true
+  window.dispatchEvent(new window.Event('focus'))
+  await waitFor(() => find(lanCopy))
+  assert.equal(page.scrollTop, 47)
+  assert.ok(local.isConnected && toggle.isConnected)
+})
+
+test('late device snapshots cannot restore a consumed QR or re-open a disabled card', async t => {
+  const start = setupClient(t)
+  const reads: Array<ReturnType<typeof Promise.withResolvers<unknown>>> = []
+  Object.assign(window, { __FLOWX_DESKTOP__: { page: 'settings', deviceLink(change?: { enabled: boolean }) {
+    const enabled = change?.enabled
+    if (enabled === false) return Promise.resolve({ lan: null })
+    const request = Promise.withResolvers<unknown>()
+    reads.push(request)
+    return request.promise
+  } } })
+  const kernel = await start(['ui-shell', 'flowx-device-link'])
+  click('[data-nav=device-link]')
+  const previous = { lan: { url: 'http://192.168.0.4:32172/pair#used', image: 'data:image/gif;base64,AAAA' } }
+  const current = { lan: { url: 'http://192.168.0.4:32172/pair#next', image: 'data:image/gif;base64,BBBB' } }
+  kernel.emit('invalidate', 'device-link')
+  reads[1].resolve(current)
+  const link = find('.fx-link-pair .fx-mono')
+  await waitFor(() => link.textContent === current.lan.url)
+  reads[0].resolve(previous)
+  await Promise.resolve()
+  assert.equal(link.textContent, current.lan.url)
+  kernel.emit('invalidate', 'device-link')
+  click('[aria-label=局域网访问]')
+  await waitFor(() => link.textContent === '')
+  reads[2].resolve(current)
+  await Promise.resolve()
+  assert.equal(find('.fx-link-pair').hidden, true)
+  assert.equal(link.textContent, '')
+  click('[data-nav=settings]')
+  kernel.emit('invalidate', 'device-link')
+  assert.equal(reads.length, 3)
+})
+
+test('device links keep the local URL usable on a reused CLI host or failed LAN bind', async t => {
+  const start = setupClient(t)
+  let cli = false
+  Object.assign(window, { __FLOWX_DESKTOP__: { page: 'settings', async deviceLink(change?: { enabled: boolean }) {
+    const enabled = change?.enabled
+    if (enabled) throw new Error('未找到局域网地址')
+    return cli ? null : { lan: null }
+  } } })
+  await start(['ui-shell', 'flowx-device-link'])
+  click('[data-nav=device-link]')
+  const toggle = find('[aria-label=局域网访问]')
+  await waitFor(() => toggle.getAttribute('aria-disabled') === 'false')
+  toggle.click()
+  click('dialog .fx-btn-danger')
+  await waitFor(() => find('.fx-link [role=alert]').textContent === '未找到局域网地址')
+  assert.equal(toggle.getAttribute('aria-checked'), 'false')
+  assert.equal(toggle.getAttribute('aria-disabled'), 'false')
+  cli = true
+  click('[data-nav=settings]')
+  click('[data-nav=device-link]')
+  await waitFor(() => find('.fx-link').textContent!.includes('CLI'))
+  assert.equal(find('[aria-label=局域网访问]').getAttribute('aria-disabled'), 'true')
+  click('[aria-label="复制本地 URL"]')
+  assert.equal((find('dialog textarea') as HTMLTextAreaElement).value, window.location.origin)
+  click('dialog footer button')
 })
 
 test('data management refreshes on demand and opens the selected workflow or plugin', async t => {
@@ -191,4 +327,322 @@ test('choosing the fallback tab cancels restoration of a missing page', async t 
   assert.equal(kernel.get('shell').activeView(), 'main')
   click('[data-nav=main]')
   assert.deepEqual(writes, ['main'])
+})
+
+test('ordinary browsers have no device link tab or service settings', async t => {
+  const start = setupClient(t)
+  await start(['ui-shell', 'flowx-device-link'])
+  click('[data-nav=settings]')
+  assert.equal(find('[data-section=server]'), null)
+  assert.equal(find('[data-nav=device-link]'), null)
+})
+
+test('the desktop remote access tab detects cloudflared, confirms, cancels, retries and rotates in place', async t => {
+  const start = setupClient(t)
+  let remote: { state: string; link?: { url: string; image: string }; error?: string } = { state: 'missing' }
+  const copies: string[] = []
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: (value: string) => copies.push(value) } })
+  Object.assign(window, { __FLOWX_DESKTOP__: { page: 'settings', async deviceLink(change?: { mode: string; enabled: boolean }) {
+    if (change) {
+      assert.equal(change.mode, 'remote')
+      remote = { state: change.enabled ? 'starting' : 'stopped' }
+    }
+    return { lan: null, remote }
+  } } })
+  const kernel = await start(['ui-shell', 'flowx-device-link'])
+  assert.equal(find('[data-section=server]'), null)
+  click('[data-nav=device-link]')
+  const toggle = find('[aria-label=远程访问]')
+  const install = find('.fx-link-install')
+  await waitFor(() => !install.hidden)
+  assert.equal(toggle.getAttribute('aria-disabled'), 'true')
+  click('[aria-label=复制安装命令]')
+  assert.deepEqual(copies, ['brew install cloudflared'])
+  remote = { state: 'stopped' }
+  click('.fx-link-install button:last-child')
+  await waitFor(() => install.hidden)
+  toggle.click()
+  assert.match(find('dialog').textContent!, /Cloudflare/)
+  click('dialog .fx-btn-danger')
+  await waitFor(() => find('[data-state=starting]'))
+  assert.equal(toggle.getAttribute('aria-checked'), 'true')
+  toggle.click()
+  await waitFor(() => toggle.getAttribute('aria-checked') === 'false')
+  remote = { state: 'failed', error: '隧道断开' }
+  kernel.emit('invalidate', 'device-link')
+  await waitFor(() => find('[data-state=failed]'))
+  toggle.click()
+  click('dialog .fx-btn-danger')
+  await waitFor(() => find('[data-state=starting]'))
+  const qr = find('[alt=远程配对二维码]')
+  for (const code of ['first', 'next']) {
+    const link = { url: 'https://mock.trycloudflare.com/pair#' + code, image: 'data:image/gif;base64,' + code }
+    remote = { state: 'running', link }
+    kernel.emit('invalidate', 'device-link')
+    await waitFor(() => qr.getAttribute('src') === link.image)
+    click('[aria-label=复制远程配对链接]')
+    assert.equal(copies.at(-1), link.url)
+    assert.equal(find('[aria-label=局域网访问]').getAttribute('aria-checked'), 'false')
+  }
+  toggle.click()
+  await waitFor(() => !qr.hasAttribute('src'))
+  assert.equal(find('.fx-link').textContent!.includes('trycloudflare.com'), false)
+})
+
+test('device sidebar keeps rows in place, confirms the selected pairing and follows revocation in another window', async t => {
+  const start = setupClient(t)
+  const phone = { id: 'phone', mode: 'lan', name: 'iPhone · Safari', pairedAt: 1798570000000, online: true, lastSeenAt: Date.now() }
+  const laptop = { id: 'laptop', mode: 'remote', name: 'Mac · Chrome', pairedAt: 1798570010000, online: false, lastSeenAt: Date.now() - 75_000 }
+  let devices = [phone]
+  const changes: string[] = []
+  const deleted = Promise.withResolvers<void>()
+  Object.assign(window, { __FLOWX_DESKTOP__: { page: 'device-link', async deviceLink(change?: { id: string }) {
+    if (change) {
+      changes.push(change.id)
+      await deleted.promise
+      devices = devices.filter(device => device.id !== change.id)
+    }
+    return { lan: null, remote: { state: 'stopped' }, devices }
+  } } })
+  const kernel = await start(['ui-shell', 'flowx-device-link'])
+  const sidebar = find('.fx-page-sidebar')
+  const count = () => find('.fx-page-sidebar .fx-side-count').textContent
+  const first = await waitFor(() => find('.fx-link-device button'))
+  assert.equal(count(), '1')
+  assert.match(sidebar.textContent!, /iPhone · Safari局域网/)
+  assert.ok(find('.fx-link-empty').hidden)
+  sidebar.scrollTop = 32
+  first.focus()
+  first.click()
+  assert.match(find('dialog').textContent!, /iPhone · Safari/)
+  click('dialog footer button')
+  assert.equal(document.activeElement, first)
+  assert.deepEqual(changes, [])
+  devices = [phone, laptop]
+  kernel.emit('invalidate', 'device-link')
+  await waitFor(() => count() === '2')
+  assert.equal(find('.fx-link-device button'), first)
+  assert.match(sidebar.textContent!, /Mac · Chrome远程/)
+  const second = find('.fx-link-device:last-child button')
+  first.click()
+  click('dialog .fx-btn-danger')
+  await waitFor(() => changes.length === 1)
+  assert.equal(first.getAttribute('aria-disabled'), 'true')
+  second.click()
+  assert.equal(find('dialog'), null)
+  sidebar.scrollTop = 45
+  deleted.resolve()
+  await waitFor(() => count() === '1')
+  assert.deepEqual(changes, ['phone'])
+  assert.equal(find('.fx-link-device button'), second)
+  assert.equal(document.activeElement, second)
+  assert.equal(sidebar.scrollTop, 45)
+  second.click()
+  assert.match(find('dialog').textContent!, /Mac · Chrome/)
+  devices = []
+  kernel.emit('invalidate', 'device-link')
+  await waitFor(() => count() === '0' && !find('dialog'))
+  assert.deepEqual(changes, ['phone'])
+  assert.equal(find('.fx-link-empty').hidden, false)
+  assert.equal(find('.fx-link-device'), null)
+})
+
+test('paired pages send one heartbeat every 20s, refresh on foreground and stop on disposal', async t => {
+  t.after(installDom(undefined, true))
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const calls: string[] = []
+  const modes: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(init.method + ' ' + url)
+    modes.push(init.mode ?? 'cors')
+    return new Response(null, { status: 204 })
+  })
+  const kernel = await boot({ plugins: [clientPlugin('ui-shell'), clientPlugin('flowx-device-link')],
+    heartbeat: '/api/device-link/heartbeat' })
+  assert.deepEqual(calls, ['POST /api/device-link/heartbeat'])
+  // WebKit sends a null Origin for same-origin mode with no-referrer.
+  assert.deepEqual(modes, ['cors'])
+  t.mock.timers.tick(19_999)
+  assert.equal(calls.length, 1)
+  t.mock.timers.tick(1)
+  await Promise.resolve()
+  assert.equal(calls.length, 2)
+  document.dispatchEvent(new window.Event('visibilitychange'))
+  await Promise.resolve()
+  assert.equal(calls.length, 3)
+  window.dispatchEvent(new window.Event('online'))
+  await Promise.resolve()
+  assert.equal(calls.length, 4)
+  kernel.disposePlugins()
+  t.mock.timers.tick(60_000)
+  document.dispatchEvent(new window.Event('visibilitychange'))
+  assert.equal(calls.length, 4)
+})
+
+test('device presence updates in place without refreshing the QR or reviving a removed pairing', async t => {
+  const start = setupClient(t, { visual: true })
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const device = { id: 'phone', mode: 'lan', name: 'iPhone · Safari', pairedAt: now, online: true, lastSeenAt: now }
+  const lan = { url: 'http://192.168.0.2:12345/pair#next', image: 'data:image/gif;base64,AAAA' }
+  let reads = 0
+  let devices = [device]
+  const polls: Array<ReturnType<typeof Promise.withResolvers<unknown>>> = []
+  Object.assign(window, { __FLOWX_DESKTOP__: { page: 'device-link',
+    async deviceLink() {
+      reads++
+      return { devices, lan, remote: { state: 'stopped' } }
+    },
+    pairedDevices() {
+      const request = Promise.withResolvers<unknown>()
+      polls.push(request)
+      return request.promise
+    },
+  } })
+  const kernel = await start(['ui-shell', 'flowx-device-link'])
+  const sidebar = find('.fx-page-sidebar')
+  const row = find('.fx-link-device')
+  const label = find('.fx-link-presence')
+  const time = find('.fx-link-device time')
+  const button = find('.fx-link-device button')
+  const qr = find('.fx-link-pair img')
+  assert.equal(label.textContent, '在线')
+  assert.equal(time.textContent, '刚刚')
+  button.focus()
+  sidebar.scrollTop = 36
+  t.mock.timers.tick(16_000)
+  polls[0].resolve([device])
+  await Promise.resolve()
+  assert.equal(time.textContent, '16 秒前')
+  t.mock.timers.tick(44_000)
+  polls[1].resolve([{ ...device, online: false }])
+  await Promise.resolve()
+  assert.equal(label.textContent, '离线')
+  assert.equal(time.textContent, '1 分钟前')
+  t.mock.timers.tick(2000)
+  polls[2].resolve([{ ...device, lastSeenAt: Date.now() }])
+  await Promise.resolve()
+  assert.equal(label.textContent, '在线')
+  assert.equal(time.textContent, '刚刚')
+  assert.equal(find('.fx-link-device'), row)
+  assert.equal(sidebar.scrollTop, 36)
+  assert.equal(document.activeElement, button)
+  assert.equal(find('.fx-link-pair img'), qr)
+  assert.equal(reads, 1)
+  let hidden = true
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+  document.dispatchEvent(new window.Event('visibilitychange'))
+  t.mock.timers.tick(10_000)
+  assert.equal(polls.length, 3)
+  hidden = false
+  document.dispatchEvent(new window.Event('visibilitychange'))
+  await Promise.resolve()
+  assert.equal(reads, 2)
+  t.mock.timers.tick(2000)
+  devices = []
+  kernel.emit('invalidate', 'device-link')
+  await Promise.resolve()
+  polls[3].resolve([device])
+  await Promise.resolve()
+  assert.equal(find('.fx-link-device'), null)
+  t.mock.timers.tick(20_000)
+  assert.equal(polls.length, 4)
+})
+
+test('the device link icon follows any online device on other tabs without reading pairing links', async t => {
+  const start = setupClient(t, { visual: true })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const phone = { id: 'phone', mode: 'lan', name: 'iPhone', pairedAt: Date.now(), online: true, lastSeenAt: Date.now() }
+  const laptop = { ...phone, id: 'laptop', mode: 'remote', name: 'Mac' }
+  let devices = [phone, { ...laptop, online: false }]
+  let reads = 0, links = 0
+  Object.assign(window, { __FLOWX_DESKTOP__: {
+    async pairedDevices() { reads++; return devices },
+    async deviceLink() { links++; return { devices, lan: null, remote: { state: 'stopped' } } },
+  } })
+  const kernel = await start(['ui-shell', 'flowx-device-link'])
+  const icon = find('[data-nav=device-link] svg')
+  const online = () => !!find('[data-nav=device-link] .fx-link-online')
+  assert.ok(online())
+  assert.equal(links, 0)
+  devices = devices.map(device => ({ ...device, online: false }))
+  t.mock.timers.tick(2000)
+  await Promise.resolve()
+  assert.ok(!online())
+  devices = [laptop]
+  kernel.emit('invalidate', 'device-link')
+  await Promise.resolve()
+  assert.ok(online())
+  assert.equal(links, 0)
+  click('[data-nav=device-link]')
+  await Promise.resolve()
+  assert.ok(online())
+  assert.equal(links, 1)
+  devices = [{ ...laptop, online: false }]
+  t.mock.timers.tick(2000)
+  await Promise.resolve()
+  assert.ok(!online())
+  assert.equal(find('.fx-link-presence').textContent, '离线')
+  assert.equal(reads, 4)
+  click('[data-nav=settings]')
+  await Promise.resolve()
+  devices = [laptop]
+  t.mock.timers.tick(2000)
+  await Promise.resolve()
+  assert.ok(online())
+  assert.equal(find('[data-nav=device-link] svg'), icon)
+  devices = []
+  kernel.emit('invalidate', 'device-link')
+  await Promise.resolve()
+  assert.ok(!online())
+  const done = reads
+  t.mock.timers.tick(15_000)
+  assert.equal(reads, done)
+  assert.equal(links, 1)
+})
+
+test('more connection methods explains plugins and goes to the marketplace even from a cached install view', async t => {
+  const start = setupClient(t)
+  const copies: string[] = []
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: (text: string) => copies.push(text) } })
+  Object.assign(window, { __FLOWX_DESKTOP__: { async deviceLink() { return { devices: [], lan: null } } } })
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ plugins: [] }))
+  await start(['ui-shell', 'flowx-device-link', 'flowx-plugins', { name: 'test-marketplace', url: moduleUrl(`
+    export function apply(ctx) {
+      ctx.provide('pluginMarketplace', () => {
+        const node = document.createElement('article')
+        node.textContent = '插件市场'
+        return { node, activate() {}, deactivate() {}, syncSummary() {} }
+      })
+    }
+  `) }])
+  click('[data-nav=plugins]')
+  await waitFor(() => find('.fx-plugins-page article'))
+  click('[data-action=show-install]')
+  assert.equal(find('.fx-plugins-page article'), null)
+  click('[data-nav=device-link]')
+  const page = find('.fx-link')
+  page.scrollTop = 84
+  const more = find('.fx-link-more')
+  assert.equal(more.textContent, '更多互联方式')
+  more.focus()
+  more.click()
+  const dialog = find('dialog')
+  for (const text of ['插件市场', 'Flowx Agent', '花生壳', 'frps', 'frpc']) assert.ok(dialog.textContent!.includes(text))
+  const prompt = find('dialog .fx-link-prompt p').textContent!
+  assert.match(prompt, /互联插件.*花生壳.*扫码/)
+  click('dialog [aria-label=复制提示词]')
+  await Promise.resolve()
+  assert.deepEqual(copies, [prompt])
+  assert.equal(find('dialog'), dialog)
+  assert.equal(find('dialog [aria-label=复制提示词]').textContent, '已复制')
+  click('dialog footer button')
+  assert.equal(document.activeElement, more)
+  assert.equal(page.scrollTop, 84)
+  more.click()
+  assert.equal(find('dialog .fx-btn-primary').textContent, '前往插件市场')
+  click('dialog .fx-btn-primary')
+  await waitFor(() => find('.fx-plugins-page article'))
+  assert.equal(find('[data-action=show-marketplace]').getAttribute('aria-current'), 'page')
+  assert.equal(find('dialog'), null)
 })

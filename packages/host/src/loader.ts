@@ -203,6 +203,8 @@ export function resolvePluginConfig(
     case 'flowx-run-store-sqlite':
     case 'flowx-blobs':
       return { ...base, dataDir: host.dataDir }
+    case 'flowx-device-link':
+      return { key: host.deviceLinkKey }
     case 'flowx-server': {
       const apps = host.pluginConfigs['flowx-apps'] as { publicOrigin?: string } | undefined
       return {

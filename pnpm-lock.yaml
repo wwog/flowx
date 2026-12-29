@@ -396,6 +396,27 @@ importers:
         specifier: workspace:*
         version: link:../server
 
+  packages/cloudflare-tunnel:
+    dependencies:
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
+  packages/device-link:
+    dependencies:
+      '@flowx/cloudflare-tunnel':
+        specifier: workspace:*
+        version: link:../cloudflare-tunnel
+      '@flowx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@flowx/server':
+        specifier: workspace:*
+        version: link:../server
+      qrcode-generator:
+        specifier: 2.0.4
+        version: 2.0.4
+
   packages/discovery:
     dependencies:
       '@flowx/kernel':
@@ -688,6 +709,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/client-modules
 
+  plugins/flowx-cloudflare-tunnel:
+    dependencies:
+      '@flowx/cloudflare-tunnel':
+        specifier: workspace:*
+        version: link:../../packages/cloudflare-tunnel
+
   plugins/flowx-definitions:
     dependencies:
       '@flowx/kernel':
@@ -699,6 +726,12 @@ importers:
       '@flowx/sqlite':
         specifier: workspace:*
         version: link:../../packages/sqlite
+
+  plugins/flowx-device-link:
+    dependencies:
+      '@flowx/device-link':
+        specifier: workspace:*
+        version: link:../../packages/device-link
 
   plugins/flowx-discovery:
     dependencies:

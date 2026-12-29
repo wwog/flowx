@@ -1,4 +1,4 @@
-import { apiRequest } from '@flowx/client-modules/ui'
+import { apiRequest, openEvents } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { copyModal } from '@flowx/client-modules/modal'
 import { createContext, createElement as h, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useCallback, useRef, useState } from 'react'
@@ -102,7 +102,7 @@ export function useAgentEvents(refresh, onMessage, visit) {
   useEffect(() => {
     if (visit?.aborted) return
     let timer
-    const events = window.EventSource && new window.EventSource('/api/agent/events')
+    const events = openEvents('/api/agent/events', window.EventSource)
     function poll() {
       timer ??= setInterval(sync, 2500)
       disconnect(!!events)

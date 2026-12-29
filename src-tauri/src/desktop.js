@@ -44,6 +44,18 @@
     attachments.set(event, files)
   }, true)
 
+  async function deviceRequest(path, method, body, signal) {
+    const response = await fetch(path, {
+      method, signal, redirect: 'error',
+      headers: { 'x-flowx-desktop': '__FLOWX_SERVER_KEY__', 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    if (response.status === 404) return null // The desktop reused a standalone CLI host.
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error.message)
+    return data
+  }
+
   let decoration = Promise.resolve()
   const desktop = Object.freeze({
     plugins: Object.freeze(plugins.map(({ name, source }) => Object.freeze({
@@ -52,6 +64,11 @@
     label: '__FLOWX_LABEL__',
     page: new URL(location.href).searchParams.get('page'),
     filesForEvent: event => attachments.get(event),
+    deviceLink(change, signal) {
+      const method = change === undefined ? 'GET' : change.id ? 'DELETE' : 'PUT'
+      return deviceRequest('/api/device-link', method, change, signal)
+    },
+    pairedDevices: signal => deviceRequest('/api/device-link/devices', 'GET', undefined, signal),
     open({ label, page, width, height }) {
       return send({ type: 'open', label, page, width, height })
     },

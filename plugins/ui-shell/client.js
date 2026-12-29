@@ -236,6 +236,8 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   border-radius: inherit; background: var(--fx-tint); transform-origin: left center;
 }
 .fx-nav-item-icon { display: grid; place-items: center; height: 19px; font-size: 15px; }
+.fx-nav-item > .fx-link-online { position:absolute }
+.fx-nav-item:has(> .fx-link-online) .fx-nav-item-icon { color:var(--fx-green) }
 .fx-nav-item-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-nav-running {
   position: absolute; top: 1px; right: 0; min-width: 15px; padding: 0 2px; border-radius: 99px;

@@ -18,6 +18,8 @@ export interface FlowxRequest {
   query: URLSearchParams
   headers: IncomingHttpHeaders
   body: unknown
+  /** Transport options for an authenticated, additional listener. */
+  listener?: SharedListener
   /** Available only to a streaming handler, after access checks. */
   stream?: AsyncIterable<Uint8Array>
   /** Raw response, available for SSE / streaming handlers. */
@@ -103,6 +105,7 @@ export interface SseStream {
  * response has already started and leaves the connection open.
  */
 export function openSse(request: FlowxRequest): SseStream {
+  if (request.listener?.openEvents) return request.listener.openEvents()
   const response = request.response
   if (response.headersSent) throw new Error('SSE headers were already sent for this response')
   response.writeHead(200, {
@@ -223,10 +226,18 @@ export interface RouteOptions {
   public?: boolean
 }
 
+export interface SharedListener {
+  origin: string
+  heartbeat?: string
+  openEvents?: () => SseStream
+}
+
 export interface ServerService {
   readonly host: string
   readonly port: number
   readonly ready: Promise<ServerAddress>
+  /** Dispatch an authenticated request on an additional, exact-origin listener. */
+  dispatch(request: IncomingMessage, response: ServerResponse, listener: SharedListener): Promise<void>
   route(method: string, path: string, handler: RouteHandler, options?: RouteOptions): Disposer
   /** Serve files from `directory` under a URL prefix (GET only). */
   static(prefix: string, directory: string): Disposer
@@ -459,6 +470,7 @@ export class FlowxHttpServer implements ServerService {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.ctx.emit('flowx/server-closing')
     if (!this.started) return
     await new Promise<void>((resolve) => {
       this.server.close(() => resolve())
@@ -491,18 +503,19 @@ export class FlowxHttpServer implements ServerService {
     return text
   }
 
-  private checkBrowserRequest({ headers, method }: FlowxRequest): void {
+  private checkBrowserRequest({ headers, method }: FlowxRequest, listener?: SharedListener): void {
     // A local workflow can run commands. Only serve the loopback UI under
     // local names or the explicitly configured reverse proxy's host.
     const host = headers.host?.toLowerCase() ?? ''
     const local = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(host)
-    if (isLoopbackHost(this.host) && !local && host !== this.publicOrigin?.host) {
+    if (!listener && isLoopbackHost(this.host) && !local && host !== this.publicOrigin?.host) {
       throw new HttpError(403, 'INVALID_HOST', 'unexpected host for local server')
     }
     if (method === 'GET' || method === 'HEAD') return
     const { origin } = headers
     const site = headers['sec-fetch-site']
-    const foreignOrigin = origin !== undefined && origin !== `http://${host}` && origin !== this.publicOrigin?.origin
+    const foreignOrigin = origin !== undefined && (listener ? origin !== listener.origin
+      : origin !== `http://${host}` && origin !== this.publicOrigin?.origin)
     if (site === 'cross-site' || site === 'same-site' || foreignOrigin) {
       throw new HttpError(403, 'INVALID_ORIGIN', 'cross-origin write denied')
     }
@@ -520,7 +533,15 @@ export class FlowxHttpServer implements ServerService {
     return false
   }
 
-  private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  async dispatch(request: IncomingMessage, response: ServerResponse, listener: SharedListener): Promise<void> {
+    if (this.closed || request.headers.host !== new URL(listener.origin).host) {
+      response.writeHead(403).end()
+      return
+    }
+    await this.handle(request, response, listener)
+  }
+
+  private async handle(request: IncomingMessage, response: ServerResponse, listener?: SharedListener): Promise<void> {
     try {
       if (this.ctx.get<{ ready: boolean }>('hostLifecycle')?.ready === false) {
         throw new HttpError(503, 'HOST_NOT_READY', 'Host is starting or stopping')
@@ -544,6 +565,7 @@ export class FlowxHttpServer implements ServerService {
         params: {},
         query: url.searchParams,
         headers: request.headers,
+        listener,
         body: undefined,
         response,
         signal: abortController.signal,
@@ -561,8 +583,8 @@ export class FlowxHttpServer implements ServerService {
       }
 
       if (!matched?.streamBody) flowxRequest.body = await this.readBody(request, matched?.maxBodyBytes)
+      if (listener || !matched?.public) this.checkBrowserRequest(flowxRequest, listener)
       if (!matched?.public) {
-        this.checkBrowserRequest(flowxRequest)
         if (!(await this.isAuthorized(flowxRequest))) {
           throw new HttpError(401, 'UNAUTHORIZED', 'access denied by server plugin')
         }

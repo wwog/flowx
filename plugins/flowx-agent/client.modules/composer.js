@@ -1,23 +1,9 @@
-import { createElement as h, useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { createElement as h, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fileBase64 } from '@flowx/client-modules/ui'
-import { confirmModal } from '@flowx/client-modules/modal'
-import { button, icon, Menu, PreviewContext } from './ui.js'
+import { button, icon, Menu } from './ui.js'
 import { ModelPicker, ModePicker } from './pickers.js'
-import { FileCard } from './files.js'
-
-function ImageAttachments({ images, remove }) {
-  const Preview = useContext(PreviewContext)
-  const sources = useMemo(() => images.map((src, i) => ({ src, alt: '附件 ' + (i + 1) })), [images])
-  const renderThumbnail = (thumb, i) => h('div', { className: 'ag-attachment', key: i }, thumb,
-    button('移除图片 ' + (i + 1), () => remove(i), icon('close', 16), { className: 'ag-remove' }))
-  return Preview ? h(Preview, { images: sources, renderThumbnail }) : sources.map(({ src, alt }, i) =>
-    renderThumbnail(button('放大查看' + alt, e => {
-      const content = new window.Image()
-      Object.assign(content, { src, alt, className: 'ag-fallback-image' })
-      void confirmModal(e.currentTarget, { title: '图片预览', message: alt, content })
-    }, h('img', { src, alt, draggable: false }), { className: 'fx-media-thumb' }), i))
-}
+import { FileCard, ImageAttachments } from './files.js'
 
 function useFileDrop(main, attach) {
   const [dragging, show] = useState(false)

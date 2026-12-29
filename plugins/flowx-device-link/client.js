@@ -1,0 +1,438 @@
+import { h } from '@flowx/client-modules/ui'
+import { confirmModal, copyModal } from '@flowx/client-modules/modal'
+
+export const inject = ['shell']
+
+const styles = `
+.fx-link-devices { list-style:none; padding:0; margin:0; container-type:inline-size }
+.fx-link-device { display:flex; align-items:center; gap:10px; padding:9px; border-radius:9px }
+.fx-link-device:hover { background:var(--fx-hover) }
+.fx-link-device svg { flex:none; color:var(--fx-muted) }
+.fx-link-device > div { min-width:0; flex:1 }
+.fx-link-device strong, .fx-link-device small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.fx-link-device strong { font-size:13px; font-weight:500 }
+.fx-link-device small, .fx-link-empty { color:var(--fx-muted); font-size:12px }
+.fx-link-device small { margin-top:4px; font-variant-numeric:tabular-nums }
+.fx-link-presence::before {
+  content:""; display:inline-block; width:7px; height:7px; border-radius:50%;
+  margin:0 5px 1px 0; background:var(--fx-faint);
+}
+.fx-link-presence[data-online=true]::before { background:var(--fx-green) }
+.fx-link-empty { margin:6px 9px; line-height:1.6 }
+.fx-link-device button {
+  flex:none; padding:6px; border:0; border-radius:6px; background:transparent; color:var(--fx-muted); font-size:12px;
+}
+.fx-link-device button:hover { color:var(--fx-red); background:var(--fx-red-bg) }
+.fx-link-device button[aria-disabled=true] { opacity:.55 }
+@container (max-width:265px) {
+  .fx-link-device { gap:6px; padding-inline:6px }
+  .fx-link-device small { font-size:11.5px }
+  .fx-link-device button { padding-inline:4px }
+}
+.fx-link .fx-pref-row { flex-wrap:nowrap; gap:12px }
+.fx-link .fx-pref-row > div { min-width:0; overflow-wrap:anywhere }
+.fx-link .fx-mono { color:var(--fx-label); -webkit-user-select:all; user-select:all }
+.fx-link .fx-btn { flex:none; min-width:70px; justify-content:center }
+.fx-link .fx-trigger-switch { position:static; flex:none; margin-right:-8px }
+.fx-link [role=alert], .fx-link [data-state=failed] { color:var(--fx-amber); font-size:13px }
+.fx-link-pair:not([hidden]) {
+  display:flex; align-items:center; gap:24px; padding:20px 0; border-top:1px solid var(--fx-border);
+}
+.fx-link-pair img { flex:none; width:180px; height:180px; background:white; border-radius:10px }
+.fx-link-pair > div { min-width:0; flex:1 }
+.fx-link-pair strong { font-weight:550 }
+.fx-link-pair .fx-mono { word-break:break-all; font-size:13px }
+.fx-link-pair .fx-btn { margin-top:14px; min-width:86px }
+.fx-link-pair p { margin-top:8px; font-size:13px }
+.fx-link-pair [role=status] { font-size:13px; color:var(--fx-muted) }
+.fx-link-install:not([hidden]) { display:flex; align-items:center; gap:12px; padding:0 0 18px; flex-wrap:wrap }
+.fx-link-install code { flex:auto; font-size:13px }
+.fx-link .fx-link-more.fx-btn {
+  display:flex; align-items:center; gap:9px; width:100%; min-height:52px;
+  margin-top:22px; font-size:15px; border-radius:14px; border-color:var(--fx-border);
+}
+.fx-link-prompt { margin-top:16px; padding:14px 16px; border-radius:12px; background:var(--fx-panel-2) }
+.fx-link-prompt > div { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:13px }
+.fx-link-prompt .fx-btn { min-width:80px; justify-content:center; padding:5px 9px; font-size:12px }
+.fx-link-prompt p { color:var(--fx-ink); -webkit-user-select:all; user-select:all }
+.fx-link-prompt + p { color:var(--fx-muted); font-size:12.5px }
+.fx-modal:has(.fx-link-prompt) .fx-btn-primary {
+  background:#000; color:#fff; border-color:var(--fx-border-strong); font-weight:550;
+}
+.fx-modal:has(.fx-link-prompt) .fx-btn-primary:hover { background:#222 }
+@container (max-width:500px) {
+  .fx-link .fx-pref-group { padding-inline:14px }
+  .fx-link-pair:not([hidden]) { flex-direction:column; gap:16px; text-align:center }
+}
+`
+
+function copyButton(node, label, text, value) {
+  const copy = h('button', { class: 'fx-btn', 'aria-label': label }, text)
+  let timer
+  copy.onclick = async () => {
+    const link = value.textContent
+    try {
+      await window.navigator.clipboard.writeText(link)
+      if (value.textContent !== link) return
+      clearTimeout(timer)
+      copy.textContent = '已复制'
+      timer = setTimeout(() => { copy.textContent = text }, 1800)
+    } catch {
+      await copyModal(node, link, label)
+    }
+  }
+  return copy
+}
+
+function accessCard(node, mode, change) {
+  const remote = mode === 'remote'
+  const name = remote ? '远程' : '局域网'
+  const toggle = h('button', {
+    class: 'fx-trigger-switch', role: 'switch', 'aria-label': name + '访问',
+    'aria-checked': 'false', 'aria-disabled': 'true', onClick: async () => {
+      if (toggle.getAttribute('aria-disabled') === 'true') return
+      const enabled = toggle.getAttribute('aria-checked') !== 'true'
+      if (enabled && !await confirmModal(node, {
+        title: '开启' + name + '访问？', action: '开启访问', danger: true,
+        message: remote
+          ? 'Flowx 将通过 Cloudflare Tunnel 创建临时公网地址，流量会经过 Cloudflare。任何获得配对链接的人都能访问工作台、读写文件和执行命令。请只分享给可信的人。'
+          : '同一子网内扫码或打开配对链接的人可以查看数据、读写文件和执行命令。HTTP 传输未加密，请只在可信网络中使用。',
+      })) return
+      await change({ mode, enabled })
+    },
+  }, h('span', { class: 'fx-switch-track' }))
+  const hint = h('p')
+  const qr = h('img', { alt: name + '配对二维码', width: 180, height: 180 })
+  const link = h('p', { class: 'fx-mono' })
+  const copy = copyButton(node, '复制' + name + '配对链接', '复制链接', link)
+  const status = h('p', { role: 'status' })
+  const pair = h('div', { class: 'fx-link-pair', hidden: true }, qr,
+    h('div', {}, h('strong', {}, name + ' URL'), link, status, copy))
+  const group = h('section', { class: 'fx-pref-group' },
+    h('div', { class: 'fx-pref-row' }, h('div', {},
+      h('strong', {}, remote ? '远程访问 · Cloudflare Tunnel' : '局域网访问'), hint), toggle), pair)
+  function update(state, invite, message) {
+    toggle.setAttribute('aria-checked', String(state === 'starting' || !!invite))
+    hint.dataset.state = state
+    hint.textContent = message
+    const url = invite?.url || ''
+    if (link.textContent === url) return
+    const rotated = !!link.textContent && !!invite
+    pair.hidden = !invite
+    link.textContent = url
+    copy.textContent = '复制链接'
+    if (invite) qr.src = invite.image
+    else qr.removeAttribute('src')
+    status.textContent = rotated ? '配对成功，已刷新二维码。' : '扫码或打开链接配对，成功后自动换码。'
+  }
+  return { group, update, disable: disabled => toggle.setAttribute('aria-disabled', String(disabled)) }
+}
+
+function lastSeenLabel(timestamp, now) {
+  const seconds = Math.max(0, Math.floor((now - timestamp) / 1000))
+  if (seconds < 15) return '刚刚'
+  if (seconds < 60) return seconds + ' 秒前'
+  if (seconds < 3600) return Math.floor(seconds / 60) + ' 分钟前'
+  const date = new Date(timestamp)
+  const clock = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  if (date.toDateString() === new Date(now).toDateString()) return clock
+  return (date.getMonth() + 1) + '/' + date.getDate() + ' ' + clock
+}
+
+function deviceList(sidebar, change) {
+  const count = h('span', { class: 'fx-side-count' })
+  const empty = h('p', { class: 'fx-link-empty' }, '暂无已配对设备')
+  const list = h('ul', { class: 'fx-link-devices', 'aria-label': '已配对设备' })
+  sidebar.append(h('div', { class: 'fx-side-heading' }, '已配对设备', count), list, empty)
+  const rows = new Map()
+  const time = new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  })
+  function createRow({ id, name, mode, pairedAt }) {
+    const mobile = /^(iPhone|iPad|Android)/.test(name)
+    const icon = h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+      'stroke-width': 1.7, 'stroke-linecap': 'round', 'aria-hidden': true },
+    h('path', { d: mobile ? 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm4 17h2'
+      : 'M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm8 14v3m-4 0h8' }))
+    const via = mode === 'lan' ? '局域网' : '远程'
+    const when = time.format(pairedAt)
+    const remove = h('button', { 'aria-label': '删除配对 ' + name + ' ' + via + ' ' + when }, '删除')
+    remove.onclick = async () => {
+      if (remove.getAttribute('aria-disabled') === 'true') return
+      if (await confirmModal(remove, {
+        title: '删除配对？', action: '删除配对', danger: true,
+        message: '将断开「' + name + '」于 ' + when + ' 建立的' + via + '连接。再次访问需要重新配对。',
+      })) await change({ id })
+    }
+    const presence = h('span', { class: 'fx-link-presence' })
+    const seen = h('time')
+    const row = h('li', { class: 'fx-link-device' }, icon,
+      h('div', {}, h('strong', {}, name), h('small', {}, via + ' · ' + when),
+        h('small', {}, presence, ' · 最后访问 ', seen)), remove)
+    function update({ online, lastSeenAt }, now) {
+      if (presence.dataset.online !== String(online)) {
+        presence.dataset.online = String(online)
+        presence.textContent = online ? '在线' : '离线'
+      }
+      const label = lastSeenLabel(lastSeenAt, now)
+      if (seen.textContent !== label) seen.textContent = label
+      const iso = new Date(lastSeenAt).toISOString()
+      if (seen.dateTime !== iso) {
+        seen.dateTime = iso
+        seen.setAttribute('aria-label', time.format(lastSeenAt))
+      }
+    }
+    return { row, update, remove }
+  }
+  return {
+    refreshPresence(devices) {
+      if (devices.length !== rows.size || devices.some(device => !rows.has(device.id))) return false
+      const now = Date.now()
+      for (const device of devices) rows.get(device.id).update(device, now)
+      return true
+    },
+    update(devices) {
+      const current = new Set(devices.map(device => device.id))
+      for (const [id, { row }] of rows) {
+        if (current.has(id)) continue
+        const next = row.nextElementSibling || row.previousElementSibling
+        if (row.contains(document.activeElement)) next?.querySelector('button').focus({ preventScroll: true })
+        row.remove()
+        rows.delete(id)
+      }
+      for (const device of devices) {
+        if (rows.has(device.id)) continue
+        const entry = createRow(device)
+        rows.set(device.id, entry)
+        list.append(entry.row)
+      }
+      this.refreshPresence(devices)
+      count.textContent = String(devices.length)
+      empty.hidden = !!devices.length
+    },
+    disable(disabled) {
+      for (const { remove } of rows.values()) remove.setAttribute('aria-disabled', String(disabled))
+    },
+  }
+}
+
+// The navigation icon outlives the disposable page. Share a single presence
+// request between both, and never request pairing URLs for the icon alone.
+function watchDevices(ctx) {
+  const controller = new AbortController()
+  const { signal } = controller
+  let view, timer, online = false, version = 0
+  function pause() {
+    version++
+    clearTimeout(timer)
+  }
+  function update(devices) {
+    const next = devices.some(device => device.online)
+    if (next !== online) {
+      online = next
+      ctx.shell.setPageBadge('device-link', online
+        ? h('span', { class: 'fx-link-online', role: 'status', 'aria-label': '有设备在线' }) : null)
+    }
+    pause()
+    if (devices.length && !document.hidden) timer = setTimeout(read, 2000)
+  }
+  async function read() {
+    if (document.hidden || signal.aborted) return
+    pause()
+    const current = version
+    try {
+      const devices = await ctx.desktop.pairedDevices(signal) ?? []
+      if (signal.aborted || current !== version) return
+      if (view && !view.devices.refreshPresence(devices)) return view.refresh()
+      update(devices)
+    } catch {
+      if (signal.aborted || current !== version) return
+      if (view) view.refresh()
+      else timer = setTimeout(read, 3000)
+    }
+  }
+  const refresh = () => view ? view.refresh() : void read()
+  function visibilityChanged() {
+    if (document.hidden) pause()
+    else refresh()
+  }
+  ctx.on('invalidate', key => {
+    if (!key || key === 'device-link') refresh()
+  })
+  ctx.effect(() => {
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', visibilityChanged)
+    return () => {
+      controller.abort()
+      pause()
+      document.removeEventListener('visibilitychange', visibilityChanged)
+      window.removeEventListener('focus', refresh)
+    }
+  })
+  return {
+    pause, update,
+    start() { if (!view) void read() },
+    attach(page) { view = page },
+    detach() { view = undefined; void read() },
+  }
+}
+
+async function moreConnections(ctx, node) {
+  const market = ctx.get('pluginMarketplace') && ctx.get('plugins.summary')
+  const prompt = h('p', {}, '帮我做一个 Flowx 互联插件，通过花生壳让手机扫码远程访问工作台。')
+  const open = await confirmModal(node, {
+    title: '更多互联方式',
+    message: '先去插件市场查找并安装互联插件。没有合适的插件？把下面的提示词发给 Flowx Agent 即可。',
+    content: h('div', {},
+      h('div', { class: 'fx-link-prompt' },
+        h('div', {}, h('strong', {}, '示例提示词'), copyButton(prompt, '复制提示词', '复制提示词', prompt)), prompt),
+      h('p', {}, '有自己的服务器时，可将「花生壳」换成「frpc 连接自建的 frps 服务」。')),
+    action: market ? '前往插件市场' : undefined,
+  })
+  if (open && market) ctx.shell.navigate('plugins', { marketplace: true })
+}
+
+function page(ctx, sidebar, monitor) {
+  const controller = new AbortController()
+  const { signal } = controller
+  const inner = h('div', { class: 'fx-settings-inner' })
+  const node = h('div', { class: 'fx-settings fx-link' }, h('style', {}, styles), inner)
+  const devices = deviceList(sidebar, sync)
+  const local = h('p', { class: 'fx-mono' }, window.location.origin)
+  const lan = accessCard(node, 'lan', sync)
+  const remote = accessCard(node, 'remote', sync)
+  const command = h('code', { class: 'fx-mono' }, 'brew install cloudflared')
+  const install = h('div', { class: 'fx-link-install', hidden: true }, command,
+    copyButton(node, '复制安装命令', '复制命令', command),
+    h('button', { class: 'fx-btn', onClick: () => refresh() }, '重新检测'))
+  remote.group.append(install)
+  const error = h('p', { role: 'alert' })
+  inner.append(h('h1', {}, '设备互联'),
+    h('p', {}, '在手机或另一台电脑上打开这台 Mac 的工作台。退出 Flowx 后，所有配对都会失效。'),
+    h('div', { class: 'fx-pref-group' },
+      h('div', { class: 'fx-pref-row' }, h('div', {}, h('strong', {}, '本地 URL'), local),
+        copyButton(node, '复制本地 URL', '复制', local))),
+    lan.group, remote.group, error,
+    h('button', { type: 'button', class: 'fx-btn fx-link-more', 'aria-haspopup': 'dialog',
+      onClick: () => moreConnections(ctx, node) },
+    h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+      'stroke-width': 1.8, 'stroke-linecap': 'round', 'aria-hidden': true }, h('path', { d: 'M5 12h14M12 5v14' })),
+    '更多互联方式'))
+
+  let version = 0
+  let saving = false
+  let retry, unavailable, pending, remoteDisabled = true
+  function render(data) {
+    unavailable = !data
+    devices.update(data?.devices ?? [])
+    monitor.update(data?.devices ?? [])
+    const { state, link, error } = data?.remote ?? { state: 'unavailable' }
+    remoteDisabled = state === 'unavailable' || state === 'missing'
+    install.hidden = state !== 'missing'
+    lan.update(data?.lan ? 'running' : 'stopped', data?.lan, unavailable
+      ? '当前服务由 CLI 启动。请先停止 CLI，再重新启动桌面端。'
+      : '同一 Wi-Fi 或以太网下直接连接。请只在可信网络中开启。')
+    const hints = {
+      unavailable: '需要启用内置的 Cloudflare Tunnel 插件。',
+      missing: '请在终端中安装 cloudflared，完成后重新检测。',
+      starting: '正在建立临时隧道… 关闭开关可取消。',
+      failed: error + ' 重新开启可重试。',
+      stopped: '通过临时公网链接跨网络访问，无需 Cloudflare 账号。',
+      running: '临时隧道已连接。关闭后，远程链接和已配对的远程会话都会失效。',
+    }
+    remote.update(state, link, unavailable ? '请使用桌面端启动的服务。' : hints[state])
+  }
+
+  async function sync(change) {
+    if (unavailable || signal.aborted) return
+    if (saving) {
+      pending = true
+      return
+    }
+    const current = ++version
+    clearTimeout(retry)
+    monitor.pause()
+    saving = !!change
+    if (saving) {
+      devices.disable(true)
+      lan.disable(true)
+      remote.disable(true)
+    }
+    try {
+      const data = await ctx.desktop.deviceLink(change, signal)
+      if (signal.aborted || version !== current) return
+      render(data)
+      error.textContent = ''
+    } catch (cause) {
+      if (signal.aborted || version !== current) return
+      if (change?.id) void confirmModal(sidebar, { title: '删除配对失败', message: cause.message })
+      else error.textContent = saving ? cause.message : '无法读取设备互联状态，正在重试。'
+      retry = setTimeout(refresh, 3000)
+    } finally {
+      if (!signal.aborted && version === current) {
+        saving = false
+        devices.disable(false)
+        lan.disable(unavailable !== false)
+        remote.disable(unavailable !== false || remoteDisabled)
+        if (pending) {
+          pending = false
+          refresh()
+        }
+      }
+    }
+  }
+
+  const refresh = () => { void sync() }
+  monitor.attach({ devices, refresh })
+  refresh()
+  return { node, dispose() {
+    controller.abort()
+    clearTimeout(retry)
+    monitor.detach()
+  } }
+}
+
+function heartbeat(ctx, path) {
+  let request
+  async function beat() {
+    if (request) return
+    request = new AbortController()
+    const timeout = setTimeout(() => request.abort(), 10_000)
+    try {
+      // WebKit sends Origin: null in same-origin mode under the tunnel's
+      // no-referrer policy. The default fetch mode preserves the exact origin.
+      const res = await fetch(path, { method: 'POST', redirect: 'error', signal: request.signal })
+      if (res.status === 401 && res.headers.get('x-flowx-pair') === 'required') window.location.replace('/pair')
+    } catch { /* a lost connection is retried on the next heartbeat */ }
+    finally {
+      clearTimeout(timeout)
+      request = undefined
+    }
+  }
+  const visible = () => { if (!document.hidden) void beat() }
+  ctx.on('events-disconnected', beat)
+  ctx.effect(() => {
+    void beat()
+    const timer = setInterval(beat, 20_000)
+    document.addEventListener('visibilitychange', visible)
+    window.addEventListener('online', beat)
+    return () => {
+      clearInterval(timer)
+      request?.abort()
+      document.removeEventListener('visibilitychange', visible)
+      window.removeEventListener('online', beat)
+    }
+  })
+}
+
+export function apply(ctx) {
+  if (!ctx.get('desktop')) {
+    if (ctx.manifest.heartbeat) heartbeat(ctx, ctx.manifest.heartbeat)
+    return
+  }
+  const monitor = watchDevices(ctx)
+  ctx.shell.registerPage({
+    id: 'device-link', label: '互联', order: 10, sidebar: true, cache: 'disposable',
+  }, ({ sidebar }) => page(ctx, sidebar, monitor))
+  monitor.start()
+}

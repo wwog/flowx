@@ -21,9 +21,20 @@ function* chunks(text) {
   if (text) yield text
 }
 
+// Voice enumeration can be unavailable on the first click. Never wait for
+// voiceschanged before calling speak() within the user's gesture.
+function preferredVoice(speech, language) {
+  try {
+    const locale = language.replace('_', '-').toLowerCase()
+    const voices = speech.getVoices?.().filter(v => v.localService) ?? []
+    return voices.find(v => v.lang.replace('_', '-').toLowerCase() === locale)
+      ?? voices.find(v => v.lang.toLowerCase().split(/[-_]/)[0] === locale.split('-')[0])
+  } catch { return undefined }
+}
+
 // Speech synthesis has a single queue per window, shared by all providers.
 let playback
-const noVoice = '未找到匹配的本地语音，请检查系统语音设置后重试'
+const readError = '未能朗读此回复'
 
 function ReadAloud({ visit, fail }) {
   const [status, setStatus] = useState('idle')
@@ -45,10 +56,13 @@ function ReadAloud({ visit, fail }) {
     playback?.()
     const speech = window.speechSynthesis
     const text = spokenText(e.currentTarget)
-    if (!text) return fail('未能朗读此回复')
-    fail(previous => previous === '未能朗读此回复' || previous === noVoice ? '' : previous)
+    if (!text) return fail(readError)
+    fail(previous => previous === readError ? '' : previous)
     const parts = chunks(text)
     const language = /\p{Script=Han}/u.test(text) ? 'zh-CN' : document.documentElement.lang || window.navigator.language
+    const local = preferredVoice(speech, language)
+    let useDefault = false
+    let current
     function finish() {
       playback = control.current = null
       setStatus('idle')
@@ -60,28 +74,37 @@ function ReadAloud({ visit, fail }) {
     function error() {
       if (playback !== stop) return
       finish()
-      fail('未能朗读此回复')
+      fail(readError)
     }
     function next() {
       if (playback !== stop) return
       const part = parts.next()
       if (part.done) return finish()
+      speak(part.value)
+    }
+    function speak(value) {
       try {
-        // The browser's default voice can send the reply to a remote service.
-        const locale = language.replace('_', '-').toLowerCase()
-        const voices = speech.getVoices?.().filter(v => v.localService) ?? []
-        const local = voices.find(v => v.lang.replace('_', '-').toLowerCase() === locale)
-          ?? voices.find(v => v.lang.toLowerCase().split(/[-_]/)[0] === locale.split('-')[0])
-        if (!local) {
-          finish()
-          return fail(noVoice)
+        const utterance = new window.SpeechSynthesisUtterance(value)
+        current = utterance
+        if (!useDefault) {
+          utterance.lang = local?.lang.replace('_', '-') ?? language
+          if (local) utterance.voice = local
         }
-        const utterance = new window.SpeechSynthesisUtterance(part.value)
-        utterance.lang = local.lang.replace('_', '-')
-        utterance.voice = local
-        utterance.onstart = () => { if (playback === stop) setStatus('playing') }
-        utterance.onend = next
-        utterance.onerror = error
+        let started = false
+        utterance.onstart = () => {
+          if (playback !== stop || current !== utterance) return
+          started = true
+          setStatus('playing')
+        }
+        utterance.onend = () => { if (current === utterance) next() }
+        utterance.onerror = event => {
+          if (playback !== stop || current !== utterance) return
+          if (!started && !useDefault && ['voice-unavailable', 'language-unavailable', 'synthesis-failed'].includes(event?.error)) {
+            useDefault = true
+            return speak(value)
+          }
+          error()
+        }
         speech.speak(utterance)
       } catch { error() }
     }
@@ -91,7 +114,8 @@ function ReadAloud({ visit, fail }) {
   }
   return button(loading ? '正在加载音频…' : active ? '停止朗读' : '朗读', toggle,
     loading ? h('span', { className: 'ag-speech-loading', 'aria-hidden': true }) : icon(active ? 'stop' : 'speaker', 16),
-    { 'aria-pressed': active, 'aria-busy': loading })
+    { 'aria-pressed': active, 'aria-busy': loading,
+      ...(!active && { title: '朗读（优先使用本地语音，浏览器可能使用在线语音）' }) })
 }
 
 function More({ turn, actions }) {

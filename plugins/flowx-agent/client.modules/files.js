@@ -1,6 +1,20 @@
-import { createElement as h } from 'react'
+import { createElement as h, useContext, useMemo } from 'react'
 import { confirmModal } from '@flowx/client-modules/modal'
-import { button, icon } from './ui.js'
+import { button, icon, PreviewContext } from './ui.js'
+
+export function ImageAttachments({ images, remove }) {
+  const Preview = useContext(PreviewContext)
+  const sources = useMemo(() => images.map((src, i) => ({ src, alt: '附件 ' + (i + 1) })), [images])
+  const renderThumbnail = (thumb, i) => remove ? h('div', { className: 'ag-attachment', key: i }, thumb,
+    button('移除图片 ' + (i + 1), () => remove(i), icon('close', 16), { className: 'ag-remove' })) : thumb
+  if (Preview) return h(Preview, { images: sources, renderThumbnail })
+  return h('div', { className: 'fx-media-grid' }, sources.map(({ src, alt }, i) =>
+    renderThumbnail(button('放大查看' + alt, e => {
+      const content = new window.Image()
+      Object.assign(content, { src, alt, className: 'ag-fallback-image' })
+      void confirmModal(e.currentTarget, { title: '图片预览', message: alt, content })
+    }, h('img', { src, alt, draggable: false }), { key: i, className: 'fx-media-thumb' }), i)))
+}
 
 // Retain File handles in memory until send. Only host references enter the JSON request.
 export async function uploadFiles(files, signal) {

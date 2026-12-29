@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom'
 
 const source = readFileSync(new URL('../src-tauri/src/desktop.js', import.meta.url), 'utf8')
   .replace('__FLOWX_ORIGIN__', 'http://localhost')
+  .replace('__FLOWX_SERVER_KEY__', 'fixture')
   .replace('__FLOWX_LABEL__', 'main')
   .replace('__FLOWX_PLUGINS__', '[]')
 
@@ -101,6 +102,35 @@ test('desktop opens external anchors once and preserves local navigation and dow
   link.addEventListener('click', event => event.preventDefault(), { once: true })
   click(urls[0])
   assert.deepEqual(JSON.parse(JSON.stringify(actions)), urls.map(url => ({ type: 'openExternal', url })))
+})
+
+test('desktop device link controls use the launch key only on the fixed local endpoint', async t => {
+  const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/?page=settings', runScripts: 'outside-only' })
+  t.after(() => window.close())
+  const requests: RequestInit[] = []
+  window.fetch = async (url: string, init: RequestInit) => {
+    assert.equal(url, requests.length === 4 ? '/api/device-link/devices' : '/api/device-link')
+    assert.equal(init.redirect, 'error')
+    assert.equal(new Headers(init.headers).get('x-flowx-desktop'), 'fixture')
+    requests.push(init)
+    if (requests.length === 4) return new Response(null, { status: 404 })
+    return Response.json({ lan: null })
+  }
+  window.eval(source)
+  const { deviceLink } = window.__FLOWX_DESKTOP__
+  assert.deepEqual(await deviceLink(), { lan: null })
+  await deviceLink({ mode: 'lan', enabled: true })
+  await deviceLink({ id: 'pairing-id' })
+  assert.equal(await deviceLink(), null)
+  await window.__FLOWX_DESKTOP__.pairedDevices()
+  assert.equal(requests[4].method, 'GET')
+  assert.equal(requests[4].body, undefined)
+  assert.equal(requests[0].method, 'GET')
+  assert.equal(requests[0].body, undefined)
+  assert.equal(requests[1].method, 'PUT')
+  assert.equal(requests[1].body, '{"mode":"lan","enabled":true}')
+  assert.equal(requests[2].method, 'DELETE')
+  assert.equal(requests[2].body, '{"id":"pairing-id"}')
 })
 
 test('desktop restart sends a window command without requiring an update', async t => {

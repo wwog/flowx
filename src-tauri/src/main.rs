@@ -18,6 +18,7 @@ use tauri::{
 
 struct Desktop {
     base: Url,
+    server_key: String,
     host: Mutex<Option<Host>>,
 }
 
@@ -104,6 +105,7 @@ fn open(
     let origin = base.origin();
     let script = include_str!("desktop.js")
         .replace("__FLOWX_ORIGIN__", &origin.ascii_serialization())
+        .replace("__FLOWX_SERVER_KEY__", &app.state::<Desktop>().server_key)
         .replace("__FLOWX_LABEL__", label)
         .replace("__FLOWX_PLUGINS__", &update::plugins());
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
@@ -230,7 +232,8 @@ async fn window_action(
 }
 
 fn start_workbench(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let (host, base) = Host::launch(app)?;
+    let server_key = uuid::Uuid::new_v4().to_string();
+    let (host, base) = Host::launch(app, &server_key)?;
     update::setup(app);
     let capability = CapabilityBuilder::new("workbench")
         .local(false)
@@ -248,6 +251,7 @@ fn start_workbench(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     app.manage(Desktop {
         base: base.clone(),
+        server_key,
         host: Mutex::new(Some(host)),
     });
     open(app, &base, "main", None, 1320, 860)?;

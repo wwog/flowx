@@ -117,11 +117,11 @@ test('CLI and managed launches share a single live host and restart with the sam
   const dir = makeTempDir('shared-host-')
   symlinkSync(join(process.cwd(), 'plugins'), join(dir, 'plugins'), 'dir')
   writeFileSync(join(dir, 'flowx.config.json'), JSON.stringify({
-    enabledPlugins: ['flowx-server', 'flowx-client-modules', 'ui-shell'],
+    enabledPlugins: ['flowx-server', 'flowx-client-modules', 'flowx-device-link', 'ui-shell'],
     listen: { port: 0 },
   }))
   const cli = join(process.cwd(), 'packages/host/src/cli.ts')
-  const options = { cwd: dir, env: { ...process.env, FLOWX_APP_DATA_DIR: undefined } }
+  const options = { cwd: dir, env: { ...process.env, FLOWX_APP_DATA_DIR: undefined, FLOWX_DESKTOP_SERVER_KEY: 'fixture' } }
   async function start(managed: boolean) {
     const child = spawn(process.execPath, [cli, ...(managed ? ['--managed'] : [])], options)
     const done = once(child, 'exit')
@@ -142,6 +142,8 @@ test('CLI and managed launches share a single live host and restart with the sam
   const first = await start(false)
   const view = await start(true)
   assert.equal(view.url, first.url)
+  const access = (url: string) => fetch(url + '/api/device-link', { headers: { 'x-flowx-desktop': 'fixture' } })
+  assert.equal((await access(view.url)).status, 404)
   const path = '/flowx/storage/ui-shell?key=theme'
   const write = await fetch(view.url + path, {
     method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"value":"dark"}',
@@ -152,6 +154,7 @@ test('CLI and managed launches share a single live host and restart with the sam
   await first.stop()
 
   const managed = await start(true)
+  assert.deepEqual(await (await access(managed.url)).json(), { lan: null, remote: { state: 'unavailable' }, devices: [] })
   const output = execFileSync(process.execPath, [cli], { ...options, encoding: 'utf8', timeout: 5000 })
   assert.ok(output.includes(managed.url))
   assert.match(await (await fetch(managed.url)).text(), /color-scheme: dark/)
