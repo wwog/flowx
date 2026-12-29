@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { build } from 'esbuild'
 
-// Keep both large dependencies out of the startup module graph.
+// Keep large dependencies out of the startup module graph.
 const root = resolve(import.meta.dirname, '..')
 async function bundle(name: string, contents: string) {
   const result = await build({
@@ -24,19 +24,42 @@ async function bundle(name: string, contents: string) {
 
 await bundle('terminal', `
   export { Terminal } from '@xterm/xterm'
+  export { WebLinksAddon } from '@xterm/addon-web-links'
   export { FitAddon } from '@xterm/addon-fit'
   export { SearchAddon } from '@xterm/addon-search'
   export { default as css } from '@xterm/xterm/css/xterm.css'
 `)
 await bundle('editor', `
   export { basicSetup, EditorView } from 'codemirror'
-  export { EditorState } from '@codemirror/state'
+  export { EditorState, Compartment } from '@codemirror/state'
   export { openSearchPanel } from '@codemirror/search'
-  export { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+  export { HighlightStyle, syntaxHighlighting, StreamLanguage } from '@codemirror/language'
   export { tags } from '@lezer/highlight'
   export { javascript } from '@codemirror/lang-javascript'
   export { css } from '@codemirror/lang-css'
   export { html } from '@codemirror/lang-html'
   export { markdown } from '@codemirror/lang-markdown'
+  export { c, cpp, csharp, java, kotlin, scala, objectiveC, objectiveCpp } from '@codemirror/legacy-modes/mode/clike'
+  export { standardSQL as sql } from '@codemirror/legacy-modes/mode/sql'
+  export { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile'
+  export { powerShell } from '@codemirror/legacy-modes/mode/powershell'
+  export { diff } from '@codemirror/legacy-modes/mode/diff'
+  export { go } from '@codemirror/legacy-modes/mode/go'
+  export { lua } from '@codemirror/legacy-modes/mode/lua'
+  export { properties } from '@codemirror/legacy-modes/mode/properties'
+  export { python } from '@codemirror/legacy-modes/mode/python'
+  export { ruby } from '@codemirror/legacy-modes/mode/ruby'
+  export { rust } from '@codemirror/legacy-modes/mode/rust'
+  export { shell } from '@codemirror/legacy-modes/mode/shell'
+  export { swift } from '@codemirror/legacy-modes/mode/swift'
+  export { toml } from '@codemirror/legacy-modes/mode/toml'
+  export { xml } from '@codemirror/legacy-modes/mode/xml'
+  export { yaml } from '@codemirror/legacy-modes/mode/yaml'
   export { json } from '@codemirror/lang-json'
+`)
+
+await bundle('preview', `
+  export { marked } from 'marked'
+  export { default as csv } from 'papaparse'
+  export { unzipSync } from 'fflate'
 `)

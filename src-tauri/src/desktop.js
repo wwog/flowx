@@ -78,7 +78,6 @@
       return decoration
     },
     resize: (width, height, label) => send({ type: 'resize', width, height, label }),
-    ensureWidth: width => send({ type: 'ensureWidth', width }),
     resourcePage: (id, action) => window.__TAURI_INTERNALS__.invoke('resource_page', { id, action }),
     focus: label => send({ type: 'focus', label }),
     minimize: label => send({ type: 'minimize', label }),

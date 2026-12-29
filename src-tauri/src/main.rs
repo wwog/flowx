@@ -47,9 +47,6 @@ enum Action {
         width: u32,
         height: u32,
     },
-    EnsureWidth {
-        width: u32,
-    },
     Focus {
         label: Option<String>,
     },
@@ -247,7 +244,6 @@ async fn window_action(
             width,
             height,
         } => target(label)?.set_size(size(width, height)?),
-        Action::EnsureWidth { width } => window_state::ensure_width(&window, width),
         Action::Focus { label } => focus(&target(label)?),
         Action::Minimize { label } => target(label)?.minimize(),
         Action::ToggleMaximize { label } => {

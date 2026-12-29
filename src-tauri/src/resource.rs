@@ -1,7 +1,11 @@
 //! A page gets its own WebKit configuration, with no Tauri scripts, IPC or workbench cookies.
+use block2::RcBlock;
 use objc2::{MainThreadOnly, rc::Retained};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
-use objc2_web_kit::{WKWebView, WKWebViewConfiguration, WKWebsiteDataStore};
+use objc2_app_kit::{NSImage, NSPasteboard, NSPasteboardTypeTIFF, NSPrintInfo};
+use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
+use objc2_web_kit::{
+    WKFindConfiguration, WKFindResult, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap};
@@ -23,11 +27,18 @@ pub enum Action {
     Reload,
     Stop,
     State,
+    Find {
+        query: String,
+        backwards: bool,
+    },
+    Screenshot,
+    Print,
     Layout {
         x: f64,
         y: f64,
         width: f64,
         height: f64,
+        zoom: f64,
     },
     Hide,
     Close,
@@ -105,7 +116,14 @@ fn update(
                 y,
                 width,
                 height,
+                zoom,
             } => {
+                if !zoom.is_finite() || zoom <= 0. {
+                    return Err("缩放比例无效");
+                }
+                if (page.pageZoom() - zoom).abs() > 0.0001 {
+                    page.setPageZoom(zoom);
+                }
                 let bounds = parent.bounds().size;
                 let x = x.clamp(0., bounds.width);
                 let y = y.clamp(0., bounds.height);
@@ -147,7 +165,59 @@ pub async fn resource_page(
         .with_webview(move |platform| {
             // SAFETY: Tauri provides a live WKWebView on the UI thread.
             let parent = unsafe { &*platform.inner().cast::<WKWebView>() };
-            let _ = tx.try_send(update(parent, key, action));
+            // Do not keep a borrow of the page registry across native callbacks or the print dialog.
+            let page = PAGES.with_borrow(|pages| pages.get(&key).cloned());
+            let Some(page) = page else {
+                let _ = tx.try_send(update(parent, key, action));
+                return;
+            };
+            // SAFETY: the WebKit view and these completion callbacks are main-thread only.
+            // WebKit retains each supplied block until its request finishes.
+            unsafe {
+                match action {
+                    Action::Find { query, backwards } if query.len() <= 4096 => {
+                        let config = WKFindConfiguration::new(page.mtm());
+                        config.setBackwards(backwards);
+                        config.setWraps(true);
+                        let done = RcBlock::new(move |result: std::ptr::NonNull<WKFindResult>| {
+                            let _ =
+                                tx.try_send(Ok(json!({ "found": result.as_ref().matchFound() })));
+                        });
+                        page.findString_withConfiguration_completionHandler(
+                            &NSString::from_str(&query),
+                            Some(&config),
+                            &done,
+                        );
+                    }
+                    Action::Find { .. } => {
+                        let _ = tx.try_send(Err("查找内容过长"));
+                    }
+                    Action::Screenshot => {
+                        let done = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
+                            let result = image
+                                .as_ref()
+                                .and_then(|img| img.TIFFRepresentation())
+                                .filter(|data| {
+                                    let board = NSPasteboard::generalPasteboard();
+                                    board.clearContents();
+                                    board.setData_forType(Some(data), NSPasteboardTypeTIFF)
+                                });
+                            let _ =
+                                tx.try_send(result.map(|_| Value::Null).ok_or("无法截取屏幕截图"));
+                        });
+                        page.takeSnapshotWithConfiguration_completionHandler(None, &done);
+                    }
+                    Action::Print => {
+                        let operation =
+                            page.printOperationWithPrintInfo(&NSPrintInfo::sharedPrintInfo());
+                        operation.runOperation();
+                        let _ = tx.try_send(Ok(Value::Null));
+                    }
+                    _ => {
+                        let _ = tx.try_send(update(parent, key, action));
+                    }
+                }
+            }
         })
         .map_err(|_| "无法创建网页")?;
     rx.recv().await.ok_or("窗口已关闭")?

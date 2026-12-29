@@ -1,108 +1,211 @@
-import { h, focus, icon, label, request, tool, urlFor } from './ui.js'
+import { focus, h, icon, label, request, tool, urlFor } from './ui.js'
+import { command, finder, notice, popup, shortcut } from './controls.js'
+import { addressBar } from './address.js'
+import { devices } from './devices.js'
+import { documentFor } from './proxy.js'
 
-// Only this small navigation bridge can run in a proxied document. Never inject a
-// third party page into the workbench DOM or grant the frame the workbench origin.
-function documentFor(data, nonce) {
-  const csp = "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'unsafe-inline' http: https:; " +
-    "img-src http: https: data:; font-src http: https: data:; media-src http: https:; form-action 'none'"
-  const base = data.url.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
-  const prefix = '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">' +
-    '<meta http-equiv="Content-Security-Policy" content="' + csp + '"><base href="' + base + '">' +
-    '<script nonce="' + nonce + '">const key = document.currentScript.nonce;' +
-    'const notify = data => parent.postMessage({key, ...data}, ' + JSON.stringify(window.location.origin) + ');' +
-    `addEventListener('DOMContentLoaded', () => notify({title:document.title}))
-     addEventListener('click', event => {
-       const a = event.target.closest('a[href]')
-       if (!a) return
-       event.preventDefault()
-       if (!event.isTrusted) return
-       const url = new URL(a.getAttribute('href'), document.baseURI)
-       if (url.hash && url.href.split('#')[0] === document.baseURI.split('#')[0]) {
-         document.getElementById(decodeURIComponent(url.hash.slice(1)))?.scrollIntoView()
-       } else notify({href:url.href, newTab:event.metaKey || event.ctrlKey || a.target === '_blank'})
-     }, true)</script>`
-  return prefix + (data.plain ? '<pre>' + data.content.replaceAll('&', '&amp;').replaceAll('<', '&lt;') + '</pre>' : data.content)
-}
+const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500]
 
-export function page({ tab, target, desktop, create }) {
+export function page({ tab, target, desktop, create, web }) {
   const native = desktop?.resourcePage
   const id = tab.id + '-' + crypto.getRandomValues(new Uint32Array(1))[0]
   let visible, url, loading, controller, disposed, frame, timer, lastRect, busy, proxy = true, key, title
   const history = []
-  let index = -1
-  const input = h('input', { type: 'text', 'aria-label': '地址栏', autocomplete: 'off', autocapitalize: 'off',
-    spellcheck: 'false', placeholder: '输入网址', onFocus: () => input.select() })
+  let index = -1, zoom = 100, findSequence = 0
+  const menu = popup(tab, '浏览器操作')
+  const toast = notice()
   const back = tool('back', '后退', () => navigate(null, 'back'))
   const forward = tool('forward', '前进', () => navigate(null, 'forward'))
-  const reload = tool('reload', '重新加载', () => navigate(null, loading ? 'stop' : 'reload'))
-  const external = h('a', { class: 'rb-tool', title: '在外部浏览器中打开', 'aria-label': '在外部浏览器中打开',
-    target: '_blank', rel: 'noopener noreferrer', hidden: true }, icon('external', 17))
-  const mode = tool('proxy', '使用服务代理', () => {
+  const reload = tool('reload', '重新加载页面', () => navigate(null, loading ? 'stop' : 'reload'))
+  const options = tool('more', '浏览器选项', () => showOptions())
+  options.setAttribute('aria-haspopup', 'menu')
+  const device = devices(layout)
+  const { surface } = device
+  const error = h('div', { class: 'rb-page-error', role: 'alert', hidden: true })
+  const address = addressBar(tab, web, destination => {
+    if (!destination) return toast.show('请输入有效网址或搜索内容')
+    focus(node)
+    void navigate(destination)
+  }, siteInfo, bookmark, layout)
+  const navigation = h('div', { class: 'rb-navigation', role: 'group', 'aria-label': '导航' }, back, forward, h('i'), reload)
+  const bar = h('div', { class: 'rb-tools rb-navigation-bar' }, navigation, address.field, options)
+  const find = finder('在页面中查找', search, () => { layout(); focus(node) })
+  const node = h('div', { class: 'rb-pane rb-page rb-blank', tabindex: -1 },
+    bar, device.bar, find.node, device.stage, error, address.list, toast.node)
+  const unsubscribe = web.subscribe(() => address.state(url))
+  const toggleMode = () => {
     proxy = !proxy
-    mode.setAttribute('aria-pressed', String(proxy))
-    mode.title = proxy ? '正在使用服务代理，点击直接访问' : '正在直接访问，点击使用服务代理'
     if (url) navigate(null, 'reload')
-  })
-  mode.hidden = !!native
-  mode.setAttribute('aria-pressed', 'true')
-  mode.title = '正在使用服务代理，点击直接访问'
-  const field = h('div', { class: 'rb-field' }, input)
-  const bar = h('div', { class: 'rb-tools' }, back, forward, reload, field, mode, external)
-  const error = h('div', { class: 'rb-error', role: 'alert' })
-  const surface = h('div', { class: 'rb-web' })
-  const node = h('div', { class: 'rb-pane' }, bar, error, surface)
-  input.onkeydown = event => {
-    if (event.isComposing) return
-    if (event.key === 'Enter') {
-      const address = urlFor(input.value, true)
-      if (!address) { error.textContent = '请输入有效的 HTTP 或 HTTPS 地址'; return }
-      input.select()
-      navigate(address)
+  }
+  const proxyCommand = () => !native && command(proxy ? 'check' : 'proxy', '使用服务代理', toggleMode, proxy ? '已开启' : '直连')
+  const openExternal = () => command('external', '在外部浏览器中打开', () => address.external.click(), '', !url)
+  const copy = () => toast.copy(url)
+  function siteInfo() {
+    if (!url) return
+    const site = new URL(url)
+    menu.show(address.site, [
+      h('div', { class: 'rb-site' }, h('strong', {}, site.host), h('small', {},
+        site.protocol === 'https:' ? 'HTTPS' : 'HTTP · 不安全', native ? '' : proxy ? ' · 服务代理' : ' · 直连')),
+      command('copy', '复制网址', copy), openExternal(), proxyCommand(),
+    ])
+  }
+  async function bookmark() {
+    if (!url) return
+    const saved = web.marks.has(url)
+    try {
+      await web.bookmark(url, title)
+      toast.show(saved ? '已移除书签' : '已添加书签')
+    } catch { toast.show('无法保存书签') }
+  }
+  function changeZoom(direction) {
+    zoom = direction ? levels[levels.indexOf(zoom) + direction] ?? zoom : 100
+    layout()
+  }
+  function zoomRow() {
+    const reset = h('button', { class: 'rb-percentage', 'aria-label': '重置缩放比例', onClick: () => update(0) }, zoom + '%')
+    const minus = tool('minus', '缩小', () => update(-1))
+    const plus = tool('add', '放大', () => update(1))
+    function update(direction) {
+      changeZoom(direction)
+      reset.textContent = zoom + '%'
+      minus.disabled = zoom === levels[0]
+      plus.disabled = zoom === levels.at(-1)
     }
-    if (event.key === 'Escape') { input.value = url || ''; input.select() }
+    minus.disabled = zoom === levels[0]
+    plus.disabled = zoom === levels.at(-1)
+    return h('div', { class: 'rb-zoom-row', 'data-stay': true }, h('span', {}, '缩放'), minus, reset, plus)
+  }
+  function collection(items, text) {
+    const rows = [...items].reverse().map(([href, name]) => {
+      const row = command('globe', name || href, () => navigate(href))
+      row.dataset.hint = href
+      return row
+    })
+    menu.show(options, [command('back', '返回浏览器选项', showOptions), h('hr'),
+      ...rows, !rows.length && h('div', { class: 'rb-note' }, text)])
+  }
+  function startFind() {
+    if (!url || !native && !proxy) return toast.show('请切换到服务代理后查找')
+    find.show()
+    layout()
+  }
+  async function nativeAction(type) {
+    try {
+      await native(id, { type })
+      if (type === 'screenshot') toast.show('截图已保存到剪贴板')
+    } catch (e) { toast.show(String(e.message || e)) }
+  }
+  function showOptions() {
+    menu.show(options, [
+      url && command('search', '在页面中查找', startFind, shortcut('F'), !native && !proxy),
+      native && url && command('camera', '截取屏幕截图', () => nativeAction('screenshot')),
+      native && url && command('print', '打印', () => nativeAction('print'), shortcut('P')),
+      url && zoomRow(),
+      url && command('device', device.bar.hidden ? '显示设备工具栏' : '隐藏设备工具栏',
+        () => device.enable(device.bar.hidden)),
+      url && h('hr'),
+      command('bookmark', '书签', () => collection(web.marks, '暂无书签'), '›'),
+      command('history', '历史记录', () => collection(web.visits, '暂无历史记录'), '›'),
+      web.visits.size > 0 && command('clear', '清除历史记录', () => { web.visits.clear(); toast.show('已清除历史记录') }),
+      url && h('hr'), url && command('copy', '复制网址', copy), url && openExternal(), proxyCommand(),
+    ])
+  }
+  function context(e) {
+    menu.show(tab.select, [
+      command('add', '在右侧新建标签页', () => tab.toRight('add')),
+      command('split', '创建副本', () => tab.toRight('page', url)),
+      command('rename', '重命名标签页', tab.rename),
+      command('reload', '重新加载', () => navigate(null, 'reload'), shortcut('R'), !url),
+      url && command('copy', '复制网址', copy), url && openExternal(),
+      h('hr'), command('close', '关闭标签页', tab.close, shortcut('W')),
+    ], e)
+  }
+  function search(text, direction) {
+    const sequence = ++findSequence
+    if (!native) {
+      if (proxy && key) frame?.contentWindow?.postMessage({ key, text, direction }, '*')
+    } else if (url) {
+      native(id, { type: 'find', query: text, backwards: direction < 0 }).then(result => {
+        if (sequence === findSequence) find.result(result?.found ? '' : '0 个结果')
+      }).catch(() => find.result('无法查找'))
+    }
+  }
+  function handleKey(key) {
+    if (key === 'l') address.focus()
+    else if (key === 'f' && url) startFind()
+    else if (key === 'r' && url) navigate(null, 'reload')
+    else if (key === 'd' && url) bookmark()
+    else if (key === 'p' && url && native) nativeAction('print')
+    else if (key === '[' && !back.disabled) back.click()
+    else if (key === ']' && !forward.disabled) forward.click()
+    else if (url && ['=', '+', '-', '0'].includes(key)) changeZoom(key === '0' ? 0 : key === '-' ? -1 : 1)
+    else return false
+    return true
   }
   node.onkeydown = event => {
-    if (event.metaKey || event.ctrlKey) {
-      if (event.key === 'l') { event.preventDefault(); focus(input); input.select() }
-      if (event.key === 'r' && url) { event.preventDefault(); navigate(null, 'reload') }
-    }
+    if (event.isComposing || event.defaultPrevented) return
+    if ((event.metaKey || event.ctrlKey) && handleKey(event.key.toLowerCase())) event.preventDefault()
+    if (event.key === 'Escape' && loading) { event.preventDefault(); reload.click() }
+    if (event.altKey && event.key === 'ArrowLeft') back.click()
+    if (event.altKey && event.key === 'ArrowRight') forward.click()
   }
   function state(next) {
     if (disposed || !next) return
-    if (next.url && /^https?:\/\//i.test(next.url) && next.url !== url) {
+    let changed = false
+    if (next.url && /^https?:\/\//i.test(next.url) && next.url !== url && urlFor(next.url)) {
       url = next.url
-      input.value = external.href = url
-      external.hidden = false
-      next.title ||= new URL(url).host
+      node.classList.remove('rb-blank')
+      address.state(url)
+      changed = true
     }
-    if (next.title && next.title !== title) {
-      title = next.title
-      tab.title('page', title.slice(0, 150), url)
+    if (changed || next.title && next.title !== title) {
+      title = next.title || new URL(url).host
+      tab.title('globe', title.slice(0, 150), url)
     }
     if (next.loading !== undefined && next.loading !== loading) {
       loading = next.loading
-      surface.classList.toggle('rb-busy', loading)
-      label(reload, loading ? 'close' : 'reload', loading ? '停止加载' : '重新加载')
+      bar.classList.toggle('rb-busy', loading)
+      label(reload, loading ? 'close' : 'reload', loading ? '停止加载' : '重新加载页面')
     }
+    if (url && !loading && (changed || next.title || next.loading === false) && error.hidden) web.visit(url, title)
     reload.disabled = !url
-    back.disabled = native ? !next.back : index <= 0
-    forward.disabled = native ? !next.forward : index + 1 >= history.length
+    if (native) {
+      if (next.back !== undefined) back.disabled = !next.back
+      if (next.forward !== undefined) forward.disabled = !next.forward
+    } else {
+      back.disabled = index <= 0
+      forward.disabled = index + 1 >= history.length
+    }
   }
   function message(event) {
-    if (!proxy || !visible || !frame || event.source !== frame.contentWindow || event.origin !== 'null' ||
-        !key || event.data?.key !== key) return
-    const { href, title, newTab } = event.data ?? {}
-    if (typeof title === 'string' && title) state({ title })
-    if (typeof href === 'string' && /^https?:\/\//i.test(href) && urlFor(href)) {
-      if (newTab) create('page', href)
-      else navigate(href)
+    if (!proxy || !frame || event.source !== frame.contentWindow || event.origin !== 'null' || !key || event.data?.key !== key) return
+    const data = event.data
+    if (typeof data.title === 'string' && data.title) state({ title: data.title })
+    if (!visible) return
+    if (data.text === find.input.value && typeof data.total === 'number') {
+      find.result(data.total ? (data.index + 1) + ' / ' + data.total : '0 个结果')
+    }
+    if (['l', 'f', 'r'].includes(data.shortcut)) handleKey(data.shortcut)
+    if (typeof data.href === 'string' && /^https?:\/\//i.test(data.href) && urlFor(data.href)) {
+      if (data.newTab) create('page', data.href)
+      else navigate(data.href)
     }
   }
+  function failed(reason) {
+    error.replaceChildren(icon('globe', 32), h('strong', {}, '无法打开此页面'), h('span', {}, reason),
+      h('div', {}, command('reload', '重试', () => navigate(null, 'reload')),
+        url && command('external', '在外部浏览器中打开', () => address.external.click())))
+    error.hidden = false
+    state({ loading: false })
+    layout()
+  }
   async function navigate(next, type = 'navigate') {
+    if (disposed || type === 'back' && back.disabled || type === 'forward' && forward.disabled) return
     controller?.abort()
     controller = new AbortController()
     const { signal } = controller
-    error.textContent = ''
+    error.hidden = true
+    if (!find.node.hidden) find.close()
     if (!native && type === 'stop') {
       if (loading) { frame?.remove(); frame = null }
       state({ loading: false })
@@ -138,53 +241,66 @@ export function page({ tab, target, desktop, create }) {
       current.onload = () => { if (!signal.aborted) state({ loading: false }) }
       frame = current
       surface.replaceChildren(frame)
+      layout()
     } catch (e) {
-      if (!signal.aborted) {
-        state({ loading: false })
-        error.textContent = String(e.message || e)
-      }
+      if (!signal.aborted) failed(String(e.message || e))
     }
   }
-  // A native WebKit child sits above DOM content. Hide it while a workbench
-  // dialog covers the page, and keep its frame synchronized with the split.
   function layout() {
-    if (!native || !url || disposed) return
+    if (disposed || !visible) return
+    const scale = device.fit(zoom / 100, frame)
+    if (!native || !url) return
     const { x, y, width, height } = surface.getBoundingClientRect()
-    const show = visible && width && height && !document.querySelector('dialog[open], .rb-drag')
-    const rect = show ? { type: 'layout', x, y, width, height } : { type: 'hide' }
-    const key = JSON.stringify(rect)
-    if (key === lastRect) return
-    lastRect = key
+    // A native page sits above the workbench. Keep it clear of DOM menus and dialogs.
+    const show = width && height && error.hidden && address.list.hidden && !menu.menu.isConnected &&
+      !document.querySelector('dialog[open], .rb-drag')
+    const rect = show ? { type: 'layout', x, y, width, height, zoom: scale } : { type: 'hide' }
+    const signature = JSON.stringify(rect)
+    if (signature === lastRect) return
+    lastRect = signature
     native(id, rect).catch(console.error)
   }
-  const observer = native && new ResizeObserver(layout)
+  const observer = window.ResizeObserver && new ResizeObserver(layout)
   const dialogs = native && new MutationObserver(layout)
-  observer?.observe(surface)
+  observer?.observe(device.stage)
   if (!native) window.addEventListener('message', message)
-  tab.title('page', '页面')
-  state({ loading: false })
+  tab.title('globe', '页面')
+  state({ loading: false, back: false, forward: false })
   if (target) void navigate(target)
   return {
-    node, layout, focus() { if (!url) focus(input) },
+    node, layout, context, focus() { if (!url) focus(address.input) },
     visible(value) {
       visible = value
-      if (!native) return
+      if (!visible) {
+        menu.close(false)
+        address.finish()
+      }
+      if (!native) { layout(); return }
       clearInterval(timer)
       dialogs.disconnect()
-      if (visible) {
-        dialogs.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'], childList: true })
-        timer = setInterval(async () => {
-          if (busy || !url) return
-          busy = true
-          try { state(await native(id, { type: 'state' })); layout() }
-          catch (e) { error.textContent = String(e) }
-          finally { busy = false }
-        }, 400)
+      if (!visible) {
+        if (url) native(id, { type: 'hide' }).catch(console.error)
+        lastRect = null
+        return
       }
+      dialogs.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'class'], childList: true })
+      timer = setInterval(async () => {
+        if (busy || !url || !error.hidden) return
+        busy = true
+        const request = controller
+        try {
+          const data = await native(id, { type: 'state' })
+          if (request === controller) state(data)
+        } catch (e) { if (!disposed) failed(String(e)) }
+        finally { busy = false }
+      }, 400)
       layout()
     },
     dispose() {
       disposed = true
+      menu.close(false)
+      unsubscribe()
+      toast.dispose()
       controller?.abort()
       clearInterval(timer)
       observer?.disconnect()

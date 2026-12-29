@@ -1,6 +1,7 @@
 import type { Context } from '@flowx/kernel'
 import { HttpError, objectBody } from '@flowx/server'
 import { file, search } from './files.ts'
+import { changes, history } from './git.ts'
 import { page } from './page.ts'
 import { terminals } from './terminal.ts'
 
@@ -16,6 +17,8 @@ export function apply(ctx: Context) {
     const body = objectBody(req.body)
     switch (req.params.action) {
       case 'search': return search(body, req.signal)
+      case 'changes': return changes(body.cwd, req.signal)
+      case 'patch': case 'blame': return history(body.path, req.params.action, req.signal)
       case 'file': return file(body, false)
       case 'save': return file(body, true)
       case 'page': return page(body.url, req.signal, req.listener ? undefined : ctx.server.address()?.port)

@@ -560,12 +560,13 @@ Agent 页面在对话主区接收文件拖放。拖放提示使用覆盖层。�
 
 ### 资源浏览器
 
-系统插件 [flowx-resource-browser](../plugins/flowx-resource-browser/client.js) 在 `apply` 中通过 `shell.mountPanel(button, panel)` 挂载入口和右栏。外壳管理它们的生命周期、左栏宽度和完整视图下的键盘访问。资源标签留在窗口中，独立于一级页面缓存。新终端和文件树通过 `agent.projectDirectory` 读取当前 Agent 项目，已有标签保留各自的目录。宽度、标签和网页历史只在本窗口内存中维护。
+系统插件 [flowx-resource-browser](../plugins/flowx-resource-browser/client.js) 在 `apply` 中通过 `shell.mountPanel(button, panel)` 挂载入口和右栏。外壳管理它们的生命周期、左栏宽度和完整视图下的键盘访问。资源标签留在窗口中，独立于一级页面缓存。新终端和文件树通过 `agent.projectDirectory` 读取当前 Agent 项目，已有标签保留各自的目录。宽度、标签和网页历史只在本窗口内存中维护。桌面端与浏览器端共用同一套布局，根据左栏以外的剩余宽度分配主区和资源栏。空间不足时在当前视口内覆盖工作台，不改变系统窗口大小或位置。
 
 [主机入口](../packages/resource-browser/src/index.ts) 使用 `POST /api/resources/:action` 和 `x-flowx-resource: 1`，沿用主机的来源和设备访问检查。终端和文件操作拥有主机用户的权限，配对设备也可以使用。操作不进入工作流日志。
 
 - [终端](../packages/resource-browser/src/terminal.ts) 为每个标签创建独立的 node-pty 会话。同一窗口共用一个长轮询，客户端在 xterm 消费文本后确认偏移，未确认输出达到 256 K 个 UTF-16 码元时暂停读取。只重试读取，不重发输入。主机最多同时保留 24 个会话，关闭标签、插件退出或两分钟没有读取时释放。CLI 按目标架构携带原生模块和启动辅助程序，macOS 签名时一并签署。
-- [文件](../packages/resource-browser/src/files.ts) 按名称搜索，列目录和选择根目录复用 `flowx-file-picker`。保存时按文件设备号和 inode 防止同时写入，并核对打开时的内容摘要。终端和 CodeMirror 按需加载，升级依赖后运行 `pnpm build:resources` 生成浏览器模块。
+- [文件](../packages/resource-browser/src/files.ts) 支持按路径筛选和按文本逐行查找，列目录和选择根目录复用 `flowx-file-picker`。正文搜索用普通文件描述符限制读取量并跳过链接。保存时按文件设备号和 inode 防止同时写入，并核对打开时的内容摘要。[Git 查询](../packages/resource-browser/src/git.ts) 只在用户展开更改列表或选择文件历史时执行，文件名通过独立参数传入，限制执行时间和输出量。
+- [预览](../plugins/flowx-resource-browser/client.modules/preview.js) 在客户端处理。Markdown 和 HTML 放入禁用脚本的隔离 iframe，SVG 以图片加载。ZIP 只读目录，Office 只读取限定的 XML 部件，解压预算 6 MiB，不执行宏和公式。PDF 和音视频使用有明确 MIME 类型的临时对象 URL，关闭或更换文件时释放。终端、CodeMirror 和文件解析依赖按需加载，升级后运行 `pnpm build:resources` 生成浏览器模块。
 - [桌面网页](../src-tauri/src/resource.rs) 在主线程为每个网页标签创建独立的 WKWebView，使用非持久化数据存储，无工作台脚本和 Tauri 通信接口。页面按右栏位置调整，切换标签、收起或打开对话框时隐藏。工作台重新加载、销毁或关闭网页时清理。
 - [浏览器代理](../packages/resource-browser/src/page.ts) 只返回 JSON。主机对每一跳校验 HTTP(S) 地址并连接到已检查的 IP，不转发工作台的 Cookie 或授权头。仅允许公网单播地址和本地入口显式指定的回环开发端口，排除 Flowx 自身端口。限制 5 次重定向、15 秒和 4 MiB。[页面插件](../plugins/flowx-resource-browser/client.modules/page.js) 在隔离的 iframe 中显示文档，仅允许带本次随机值的链接处理脚本，按窗口、来源和随机值检查消息。
 

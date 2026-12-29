@@ -136,7 +136,7 @@ export function apply(ctx) {
   ctx.provide('filePicker', FilePicker)
   let close
   ctx.effect(() => () => close?.(null))
-  function openPicker(props, signal) {
+  function openPicker({ allowDownload, ...props }, signal) {
     return new Promise(resolve => {
       close?.(null)
       const root = createRoot(document.createElement('div'))
@@ -151,13 +151,13 @@ export function apply(ctx) {
       close = finish
       signal?.addEventListener('abort', cancel, { once: true })
       root.render(h(FilePicker, { ...props, onClose: finish,
-        onDownload: props.browse ? undefined : () => finish({ download: true }) }))
+        onDownload: allowDownload ? () => finish({ download: true }) : undefined }))
     })
   }
   ctx.provide('pickDirectory', (initial, signal) =>
     openPicker({ mode: 'directory', initial, caption: '选择文件树根目录' }, signal))
   ctx.provide('pickExportDirectory', async ({ caption, note }) => {
-    const result = await openPicker({ mode: 'directory', caption, note })
+    const result = await openPicker({ mode: 'directory', caption, note, allowDownload: true })
     return typeof result === 'string' ? { directory: result } : result
   })
   ctx.provide('browseDirectory', (initial, signal) =>

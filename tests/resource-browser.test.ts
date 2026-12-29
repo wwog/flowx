@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -16,7 +17,7 @@ async function setup(t: TestContext) {
 
 test('resource requests require the workbench header and same origin before reaching files or shells', async t => {
   const { send, host } = await setup(t)
-  for (const action of ['file', 'save', 'search', 'start', 'control', 'read', 'page']) {
+  for (const action of ['file', 'save', 'search', 'changes', 'patch', 'blame', 'start', 'control', 'read', 'page']) {
     assert.equal((await host.url('/api/resources/' + action, { method: 'POST', body: {} })).status, 403)
     assert.equal((await send(action, {}, { origin: 'null' })).status, 403)
   }
@@ -117,4 +118,61 @@ test('proxy returns inert JSON, follows relative redirects without credentials a
     assert.equal((await load(invalid)).status, 403)
   }
   assert.deepEqual(seen, ['/redirect', '/hello', '/private'])
+})
+
+test('file tree filters names, searches literal text with masks and returns line offsets', async t => {
+  const { send } = await setup(t)
+  const cwd = realpathSync(makeTempDir())
+  const path = join(cwd, 'a.ts')
+  writeFileSync(path, 'let i = 1\n  Foo[0] = 2\n')
+  writeFileSync(join(cwd, 'b.md'), 'foo[0]')
+  writeFileSync(join(cwd, '.hidden.ts'), 'foo[0]')
+  symlinkSync(path, join(cwd, 'link.ts'))
+  writeFileSync(join(cwd, 'bin.ts'), 'foo[0]\0')
+  const query = { cwd, contents: true, mask: '*.ts', query: 'foo[0]' }
+  const found = await (await send('search', query)).json()
+  assert.deepEqual(found.entries, [{ name: 'a.ts', path, line: 2, column: 2, length: 6, excerpt: 'Foo[0] = 2' }])
+  const hidden = await (await send('search', { cwd, query: 'hidden', hidden: true })).json()
+  assert.equal(hidden.entries[0].name, '.hidden.ts')
+  assert.equal((await send('search', { ...query, query: 'a\nb' })).status, 400)
+  assert.equal((await send('search', { ...query, mask: '../*' })).status, 400)
+  writeFileSync(path, 'foo[0]\n'.repeat(101))
+  const limited = await (await send('search', query)).json()
+  assert.equal(limited.truncated, true)
+  assert.equal(limited.entries.length, 100)
+})
+
+test('Git changes stay relative to the selected folder, with literal filenames and read-only history', async t => {
+  const { send } = await setup(t)
+  const repo = realpathSync(makeTempDir())
+  const cwd = join(repo, 'src')
+  const path = join(cwd, '- test[1].ts')
+  mkdirSync(cwd)
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args])
+  git('init', '--quiet')
+  writeFileSync(path, 'first\n')
+  git('add', '.')
+  git('-c', 'commit.gpgsign=false', '-c', 'user.name=Flowx Test', '-c', 'user.email=test@example.org', 'commit', '--quiet', '-m', 'first')
+  writeFileSync(path, 'first\nsecond\n')
+  writeFileSync(join(repo, 'skip.txt'), 'outside')
+  writeFileSync(join(cwd, 'new.txt'), 'inside')
+  const result = await (await send('changes', { cwd })).json()
+  assert.deepEqual(result.entries, [
+    { name: '- test[1].ts', path, status: 'M' },
+    { name: 'new.txt', path: join(cwd, 'new.txt'), status: 'A' },
+  ])
+  assert.match((await (await send('patch', { path })).json()).content, /\+second/)
+  assert.match((await (await send('blame', { path })).json()).content, /Flowx Test/)
+})
+
+test('binary previews have explicit types and cannot use the text save path', async t => {
+  const { send } = await setup(t)
+  const cwd = makeTempDir()
+  for (const [ext, mime] of [['pdf', 'application/pdf'], ['zip', 'application/zip'], ['mp4', 'video/mp4'], ['wav', 'audio/wav']]) {
+    const path = join(cwd, 'file.' + ext)
+    const bytes = Buffer.of(0, 253, 254, 255)
+    writeFileSync(path, bytes)
+    assert.deepEqual(await (await send('file', { path })).json(), { mime, base64: bytes.toString('base64') })
+    assert.equal((await send('save', { path, content: '', version: '' })).status, 400)
+  }
 })

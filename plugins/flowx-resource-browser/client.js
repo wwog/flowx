@@ -1,12 +1,13 @@
-import { h, focus, icon, label, request, tool, urlFor, fileIcon } from './client.modules/ui.js'
+import { h, tooltips, focus, icon, label, request, tool, urlFor, fileIcon } from './client.modules/ui.js'
 import { css } from './client.modules/style.js'
 import { files } from './client.modules/files.js'
+import { webSession } from './client.modules/address.js'
 import { page } from './client.modules/page.js'
 import { terminal, terminalReader } from './client.modules/terminal.js'
 
 export const inject = ['shell']
-const minMain = 460
-const minPanel = 340
+const minMain = 320
+const minPanel = 304
 
 function launcher(tab, directory, open) {
   const input = h('input', { type: 'text', placeholder: '搜索文件或输入 URL', 'aria-label': '搜索文件或输入 URL',
@@ -26,7 +27,7 @@ function launcher(tab, directory, open) {
     item?.setAttribute('aria-current', 'true')
   }
   function row(name, title, action) {
-    const button = h('button', { type: 'button', class: 'rb-row', onClick: action, title }, icon(name), h('span', {}, title))
+    const button = h('button', { type: 'button', class: 'rb-row', onClick: action, dataset: { hint: title } }, icon(name), h('span', {}, title))
     results.append(button)
     if (!selected) select(button)
   }
@@ -44,7 +45,7 @@ function launcher(tab, directory, open) {
     results.replaceChildren()
     if (!query) return
     const url = urlFor(query)
-    const fileName = !query.includes('/') && /\.(tsx?|jsx?|css|vue|html?|json|mjs|md|py|rs|txt|go|sh|ya?ml|toml|png|jpe?g|webp)$/i.test(query)
+    const fileName = !query.includes('/') && /\.(tsx?|jsx?|css|vue|html?|json|mjs|md|py|rs|txt|go|sh|ya?ml|toml|png|jpe?g|webp|svg|pdf|csv|tsv|zip|docx|pptx|xlsx|mp[34]|wav|mov|webm|gif|sql|java|cpp|swift|mdx)$/i.test(query)
     if (url && !fileName) row('page', url, () => open('page', url))
     if (query.startsWith('/')) {
       row('file', query, () => open('folder', { path: query, name: query, directory: query.endsWith('/') }))
@@ -93,23 +94,26 @@ function launcher(tab, directory, open) {
 export function apply(ctx) {
   const desktop = ctx.get('desktop')
   const reader = terminalReader()
+  const web = webSession(ctx)
   const tabs = []
   const toggle = tool('panel', '打开资源浏览器', show)
   const hide = tool('panel', '收起资源浏览器', collapse)
+  hide.setAttribute('aria-expanded', 'true')
   const add = tool('add', '新建标签页', () => create())
   const expand = tool('full', '展开到完整视图', () => { full = !full; layout() })
   const strip = h('div', { class: 'rb-tabs', role: 'tablist', 'aria-label': '资源标签页' })
   const content = h('div', { class: 'rb-content' })
   const resize = h('div', { class: 'rb-resize fx-nav-resizer', role: 'separator', 'aria-label': '资源浏览器宽度',
-    'aria-orientation': 'vertical', tabindex: 0, 'aria-valuemin': minPanel, title: '拖动调整宽度，双击恢复默认宽度' })
+    'aria-orientation': 'vertical', tabindex: 0, 'aria-valuemin': minPanel, dataset: { hint: '拖动调整宽度，双击恢复默认宽度' } })
   const panel = h('aside', { class: 'rb-panel', 'aria-label': '资源浏览器', hidden: true },
-    h('style', {}, css), resize, h('div', { class: 'rb-bar fx-titlebar' }, strip, add, expand, hide), content)
+    h('style', {}, css), resize, h('div', { class: 'rb-bar fx-titlebar' }, strip, add, h('div', { class: 'rb-space' }), expand, hide), content)
   const mount = ctx.shell.mountPanel(toggle, panel)
   const directory = () => ctx.shell.activeView() === 'agent' ? ctx.get('agent.projectDirectory')?.() : undefined
   const lifetime = new window.AbortController()
   const { signal } = lifetime
+  tooltips(toggle, panel, signal)
   let current, full = false, drag, preferred, serial = 0
-  const room = () => Math.floor(window.innerWidth - mount.sidebarWidth() - (desktop ? minMain : 340))
+  const room = () => Math.floor(window.innerWidth - mount.sidebarWidth() - minMain)
   const width = () => Math.min(room(), preferred ?? Math.max(minPanel, Math.min(600, Math.round(window.innerWidth * .355))))
   function layout() {
     if (panel.hidden) return
@@ -125,16 +129,8 @@ export function apply(ctx) {
     if (current) reveal(current.head)
     current?.view.layout?.()
   }
-  async function show() {
+  function show() {
     ctx.shell.closeSidebar()
-    const target = Math.ceil(mount.sidebarWidth() + minMain + minPanel)
-    if (window.innerWidth < target && desktop?.ensureWidth) {
-      toggle.disabled = true
-      try { await desktop.ensureWidth(target) }
-      catch (error) { console.error('无法扩展窗口', error) }
-      finally { toggle.disabled = false }
-      if (signal.aborted) return
-    }
     toggle.hidden = true
     panel.hidden = false
     layout()
@@ -168,11 +164,16 @@ export function apply(ctx) {
       strip.scrollLeft = item.offsetLeft + item.offsetWidth - strip.clientWidth
     }
   }
+  function numberTerminals() {
+    const terminals = tabs.filter(t => t.view?.number)
+    terminals.forEach((t, index) => t.view.number(index + 1, terminals.length))
+  }
   async function close(tab) {
     if (tab.view.canClose && !await tab.view.canClose()) return
     const index = tabs.indexOf(tab)
     if (index < 0) return
     tabs.splice(index, 1)
+    if (tab.view.number) numberTerminals()
     tab.view.dispose?.()
     tab.head.remove()
     tab.pane.remove()
@@ -181,18 +182,51 @@ export function apply(ctx) {
     if (!tabs.length) collapse()
     else activate(tabs[Math.min(index, tabs.length - 1)])
   }
-  function create(kind = 'add', target, cwd = directory()) {
+  function create(kind = 'add', target, cwd = directory(), after) {
     const select = h('button', { type: 'button', role: 'tab', 'aria-selected': 'false', onClick: () => activate(tab) })
     const remove = tool('close', '关闭标签页', () => close(tab))
     remove.tabIndex = -1
     const head = h('div', { class: 'rb-tab', role: 'presentation' }, select, remove)
     const pane = h('div', { class: 'rb-pane', role: 'tabpanel', hidden: true })
     const tab = { head, select, pane, id: 'resource-' + ++serial, title(iconName, name, hint = name) {
+      tab.original = { iconName, name, hint }
+      name = tab.customName || name
       select.replaceChildren(icon(iconName), h('span', {}, name))
-      select.title = hint
+      select.dataset.hint = hint
       remove.setAttribute('aria-label', '关闭 ' + name)
       pane.setAttribute('aria-label', name)
     } }
+    tab.rename = () => {
+      if (head.querySelector('input')) return
+      const input = h('input', { 'aria-label': '重命名标签页', maxlength: 80, value: select.textContent })
+      head.append(input)
+      function done(save) {
+        if (!input.isConnected) return
+        input.onblur = null
+        if (save) tab.customName = input.value.trim()
+        input.remove()
+        const { iconName, name, hint } = tab.original
+        tab.title(iconName, name, hint)
+      }
+      input.onblur = () => done(true)
+      input.onkeydown = e => {
+        if (e.isComposing || !['Enter', 'Escape'].includes(e.key)) return
+        e.preventDefault()
+        done(e.key === 'Enter')
+        focus(select)
+      }
+      focus(input)
+      input.select()
+    }
+    tab.close = () => close(tab)
+    tab.toRight = (kind, target, cwd) => create(kind, target, cwd, tab)
+    select.ondblclick = () => { if (tab.view.context) tab.rename() }
+    select.oncontextmenu = event => {
+      if (!tab.view.context) return
+      event.preventDefault()
+      activate(tab, false)
+      tab.view.context(event)
+    }
     select.onkeydown = async event => {
       const index = tabs.indexOf(tab)
       const next = { ArrowLeft: tabs.at(index - 1), ArrowRight: tabs[(index + 1) % tabs.length], Home: tabs[0], End: tabs.at(-1) }[event.key]
@@ -205,14 +239,16 @@ export function apply(ctx) {
     head.onauxclick = event => { if (event.button === 1) close(tab) }
     function open(type, value, path = directory()) {
       tab.view?.dispose?.()
-      const options = { tab, cwd: path, target: value, create, desktop, reader, ctx }
+      const options = { tab, cwd: path, target: value, create, desktop, reader, web, ctx }
       tab.view = type === 'add' ? launcher(tab, directory, open)
         : type === 'folder' ? files(options) : type === 'terminal' ? terminal(options) : page(options)
       pane.replaceChildren(tab.view.node)
+      if (tab.view.number) numberTerminals()
       activate(tab)
     }
-    tabs.push(tab)
-    strip.append(head)
+    const index = after ? tabs.indexOf(after) + 1 : tabs.length
+    strip.insertBefore(head, tabs[index]?.head ?? null)
+    tabs.splice(index, 0, tab)
     content.append(pane)
     open(kind, target, cwd)
   }

@@ -1,4 +1,5 @@
-import { h, focus, request, tool } from './ui.js'
+import { command, finder, mac, notice, popup, shortcut } from './controls.js'
+import { basename, h, focus, request, tool, urlFor } from './ui.js'
 
 const control = (id, action, fields) => request('control', { id, action, ...fields }, undefined, action === 'close')
 const end = id => control(id, 'close').catch(() => {})
@@ -76,45 +77,100 @@ function theme(node) {
 }
 
 export function terminal({ tab, cwd, reader, create }) {
-  tab.title('terminal', '终端')
   const container = h('div', { class: 'rb-terminal' })
-  const status = h('div', { class: 'rb-path', role: 'status' }, '正在打开终端…')
-  const query = h('input', { type: 'text', placeholder: '查找', 'aria-label': '查找终端输出' })
-  const find = h('div', { class: 'rb-find', hidden: true }, query,
-    tool('up', '上一个', () => search?.findPrevious(query.value)),
-    tool('down', '下一个', () => search?.findNext(query.value)), tool('close', '关闭查找', hideFind))
-  const again = h('button', { class: 'rb-text', hidden: true, onClick: () => start() }, '重新打开')
-  const bar = h('div', { class: 'rb-tools' }, status, again, find,
-    tool('search', '查找终端输出', showFind), tool('clear', '清空终端', () => { term?.clear(); term?.focus() }),
-    tool('add', '打开新终端', () => create('terminal', undefined, cwd)))
-  const node = h('div', { class: 'rb-pane' }, bar, container)
+  const status = h('span', { role: 'status' })
+  const again = h('button', { class: 'rb-text', onClick: () => start() }, '重新打开')
+  const footer = h('div', { class: 'rb-terminal-status' }, status, again)
+  const menu = popup(tab, '终端选项')
+  const toast = notice()
+  const more = tool('more', '终端选项', () => options())
+  more.setAttribute('aria-haspopup', 'menu')
+  const find = finder('查找终端输出', (value, direction) => {
+    if (!value) return search?.clearDecorations()
+    search?.[direction === -1 ? 'findPrevious' : 'findNext'](value, {
+      incremental: !direction, decorations: { matchBorder: '#c28a2a', activeMatchBorder: '#f08a24',
+        matchOverviewRuler: '#c28a2a', activeMatchColorOverviewRuler: '#f08a24' } })
+  }, () => term?.focus())
+  const node = h('div', { class: 'rb-pane rb-shell' }, container, footer, more, find.node, toast.node)
   let term, fit, search, id, off, disposed, ready, queued = Promise.resolve(), pendingWrite
-  function showFind() {
-    find.hidden = false
-    focus(query)
-    query.select()
+  let index, total
+  function number(position, count) {
+    index = position
+    total = count
+    const name = cwd ? basename(cwd) : '终端'
+    tab.title('terminal', count > 1 ? name + ' ' + position : name, cwd || name)
   }
-  function hideFind() {
-    find.hidden = true
-    term?.clearSelection()
-    term?.focus()
-  }
-  query.oninput = () => search?.findNext(query.value, { incremental: true })
-  query.onkeydown = event => {
-    if (event.key === 'Escape') { event.preventDefault(); hideFind() }
-    if (event.key === 'Enter') search?.[event.shiftKey ? 'findPrevious' : 'findNext'](query.value)
-  }
-  node.onkeydown = event => {
-    if ((event.metaKey || event.ctrlKey && event.shiftKey) && event.key.toLowerCase() === 'f') {
+  function follow(event, href) {
+    const url = urlFor(href)
+    if (url && /^https?:\/\//i.test(href)) {
       event.preventDefault()
-      showFind()
+      create('page', url)
+    }
+  }
+  const newTerminal = () => tab.toRight('terminal', undefined, cwd)
+  const clear = () => { term?.clear(); term?.focus() }
+  const copy = () => { if (term?.hasSelection()) toast.copy(term.getSelection()) }
+  async function paste() {
+    const session = id
+    try {
+      const text = await navigator.clipboard.readText()
+      if (session && id === session && !disposed && ready) { term.paste(text); term.focus() }
+    } catch { toast.show('无法读取剪贴板，请使用粘贴快捷键') }
+  }
+  function options(event, fromTab = false) {
+    event?.preventDefault()
+    menu.show(fromTab ? tab.select : more, [
+      command('add', '打开新终端', newTerminal, shortcut('T')),
+      command('rename', '重命名标签页', tab.rename),
+      h('hr'),
+      command('copy', '复制', copy, shortcut('C'), !term?.hasSelection()),
+      command('paste', '粘贴', paste, shortcut('V'), !id),
+      command('terminal', '全选', () => { term?.focus(); term?.selectAll() }, mac() ? '⌘A' : ''),
+      command('search', '查找终端输出', find.show, mac() ? '⌘F' : 'Ctrl+Shift+F'),
+      command('clear', '清空终端', clear, mac() ? '⌘K' : ''),
+      cwd && command('folder', '复制工作目录路径', () => toast.copy(cwd)),
+      h('hr'), command('close', '关闭标签页', tab.close, shortcut('W')),
+    ], event)
+  }
+  container.oncontextmenu = e => options(e)
+  function keys(e) {
+    if (e.defaultPrevented) return false
+    if (e.type !== 'keydown' || e.isComposing || e.altKey) return true
+    const key = e.key.toLowerCase()
+    if (e.metaKey && !e.ctrlKey && !e.shiftKey) {
+      const edit = { ArrowLeft: '\x01', ArrowUp: '\x01', ArrowRight: '\x05', ArrowDown: '\x05',
+        Backspace: '\x15', Delete: '\x0b' }[e.key]
+      const action = { t: newTerminal, f: find.show, k: clear, a: () => term.selectAll(), w: tab.close }[key]
+      if (!edit && !action) return true
+      e.preventDefault()
+      e.stopPropagation()
+      if (edit) send('write', { data: edit })
+      else action()
+      return false
+    }
+    if (e.ctrlKey && (key === 'c' && (term.hasSelection() || e.shiftKey) || key === 'insert' && !e.shiftKey)) {
+      e.preventDefault()
+      copy()
+      return false
+    }
+    if (e.ctrlKey && e.shiftKey && key === 'v' || !e.ctrlKey && e.shiftKey && key === 'insert') {
+      e.preventDefault()
+      void paste()
+      return false
+    }
+    return !(e.ctrlKey && e.shiftKey && key === 'f')
+  }
+  node.onkeydown = e => {
+    if ((e.metaKey || e.ctrlKey && e.shiftKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault()
+      find.show()
     }
   }
   function finish(message) {
     id = null
     off?.()
-    status.textContent = status.title = message
-    again.hidden = false
+    status.textContent = status.dataset.hint = message
+    again.hidden = footer.hidden = false
     if (term) term.options.disableStdin = true
   }
   function send(action, fields) {
@@ -143,17 +199,22 @@ export function terminal({ tab, cwd, reader, create }) {
   media.addEventListener('change', colorsChanged)
   async function start() {
     again.hidden = true
+    footer.hidden = false
     status.textContent = '正在打开终端…'
     try {
-      const { Terminal, FitAddon, SearchAddon, css } = await import('./terminal-vendor.js')
+      const { Terminal, FitAddon, SearchAddon, WebLinksAddon, css } = await import('./terminal-vendor.js')
       if (disposed) return
       term?.dispose()
       container.replaceChildren(h('style', {}, css))
-      term = new Terminal({ fontSize: 13, lineHeight: 1.14, cursorBlink: true,
-        scrollback: 8000, allowProposedApi: false, theme: theme(container), disableStdin: true,
+      term = new Terminal({ fontSize: 13, lineHeight: 1.2, letterSpacing: 0, cursorStyle: 'bar', cursorBlink: true,
+        scrollback: 8000, allowProposedApi: true, linkHandler: { activate: follow }, theme: theme(container), disableStdin: true,
         fontFamily: getComputedStyle(node).getPropertyValue('--fx-mono') })
       term.loadAddon(fit = new FitAddon())
       term.loadAddon(search = new SearchAddon())
+      term.loadAddon(new WebLinksAddon(follow))
+      search.onDidChangeResults(({ resultIndex, resultCount }) =>
+        find.result(resultCount ? (resultIndex < 0 ? resultCount + '+' : (resultIndex + 1) + ' / ' + resultCount) : '0 个结果'))
+      term.attachCustomKeyEventHandler(keys)
       term.open(container)
       layout()
       const initial = { rows: term.rows, cols: term.cols }
@@ -161,8 +222,8 @@ export function terminal({ tab, cwd, reader, create }) {
       if (disposed) return end(session.id)
       cwd = session.cwd
       id = session.id
-      status.textContent = status.title = cwd
-      tab.title('terminal', session.program.split('/').pop(), cwd)
+      footer.hidden = true
+      number(index, total)
       term.options.disableStdin = false
       term.onData(data => {
         for (let at = 0; at < data.length;) {
@@ -178,14 +239,18 @@ export function terminal({ tab, cwd, reader, create }) {
         pendingWrite = resolve
         term.write(data, resolve)
       }), finish)
-      if (ready && !find.contains(document.activeElement)) term.focus()
+      if (ready && find.node.hidden && !menu.menu.isConnected) term.focus()
     } catch (error) {
       if (!disposed) finish(error.message)
     }
   }
   void start()
-  return { node, layout, focus: () => term?.focus(), visible(value) { ready = value; if (value) layout() },
+  return { node, layout, number, context: e => options(e, true),
+    focus() { if (find.node.hidden) term?.focus(); else focus(find.input) },
+    visible(value) { ready = value; if (value) layout(); else menu.close(false) },
     dispose() {
+      menu.close(false)
+      toast.dispose()
       disposed = true
       id = null
       off?.()
