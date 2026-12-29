@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
-import { makeTempDir, sleep, writeConfirmation } from './helpers.ts'
+import { makeTempDir, writeConfirmation } from './helpers.ts'
 import { hostFor, openSse } from './host-helpers.ts'
 
 const testIcon = new URL('../packages/client-modules/src/favicon.png', import.meta.url)
@@ -17,6 +17,8 @@ test('status SSE snapshots count live runs, waits and definition changes without
     const next = async (name = 'status') => (await stream.waitForEvent(e => e.event === name, name)).data
     const idle = { workflows: 1, running: 0, waiting: 0, interrupted: 0, retry_wait: 0 }
     assert.deepEqual(await next('hello'), idle)
+    h.host.ctx.emit('flowx/client-invalidate', 'device-link')
+    assert.deepEqual(await next('device-link'), {}, 'the status stream never contains pairing information')
     const { runId } = await workflows.start('confirmation', { question: 'private' })
     assert.deepEqual(await next(), { ...idle, running: 1 })
     assert.deepEqual(await next(), { ...idle, waiting: 1 })
@@ -58,7 +60,11 @@ test('quota providers are isolated and a replaced binding cannot publish stale d
   ])
 })
 
-test('background panel updates the tray, only reads AI on focus and handles offline and restore', async t => {
+const statusScript = readFileSync(new URL('../src-tauri/src/status.js', import.meta.url), 'utf8')
+  .replace('__FLOWX_SERVER_KEY__', 'fixture')
+const flush = () => new Promise(resolve => setImmediate(resolve))
+
+test('the tray keeps workflow status and history while the online section collapses without devices', async t => {
   const h = await hostFor(t)
   const html = await (await h.url('/flowx/status')).text()
   const { window } = new JSDOM(html, { url: h.base + '/flowx/status', runScripts: 'outside-only' })
@@ -66,10 +72,8 @@ test('background panel updates the tray, only reads AI on focus and handles offl
   const { document } = window
   const actions: any[] = []
   const events = new window.EventTarget()
-  let reads = 0, animations = 0, reducedMotion = false
-  const updated = Promise.withResolvers<Response>()
-  let now = Date.now()
-  t.mock.method(window.Date, 'now', () => now)
+  const paths: string[] = []
+  let animations = 0, reducedMotion = false
   Object.assign(window.HTMLElement.prototype, { animate() { animations++ } })
   Object.assign(window, {
     matchMedia: () => ({ matches: reducedMotion }),
@@ -83,29 +87,18 @@ test('background panel updates the tray, only reads AI on focus and handles offl
       assert.equal(command, 'status_action')
       actions.push(JSON.parse(JSON.stringify(action)))
     } },
-    async fetch(url: string, options: RequestInit) {
-      reads++
-      assert.equal(url, '/api/apps/quotas')
-      assert.equal(options.method, 'POST')
-      if (reads === 2) return Response.json([], { headers: { 'x-flowx-refreshing': '1' } })
-      if (reads === 3) {
-        assert.deepEqual(JSON.parse(String(options.body)), { wait: true })
-        return updated.promise
-      }
-      return Response.json([
-        { name: '<img src=x>', quota: { balance: '0', windows: [{ minutes: 300, used: 92.5 }, { minutes: 10080, used: 0 }] } },
-        { name: 'Other', unavailable: true },
-      ], { headers: { 'x-flowx-next-read': String(now + 30000) } })
+    async fetch(url: string) {
+      paths.push(url)
+      return new Response(null, { status: 404 })
     },
   })
-  window.eval(readFileSync(new URL('../src-tauri/src/status.js', import.meta.url), 'utf8'))
-  await sleep(0)
+  window.eval(statusScript.replace('__FLOWX_ORIGIN__', h.base))
+  await flush()
   const status = (name: string, running: number, interrupted = 0) => events.dispatchEvent(new window.MessageEvent(name, {
     data: JSON.stringify({ workflows: 4, running, waiting: 1, retry_wait: 2, interrupted }),
   }))
   status('hello', 0)
   status('status', 1)
-  await sleep(0)
   assert.deepEqual(actions.at(-1), { type: 'status', workflows: 4, running: 1, waiting: 3, interrupted: 0 })
   const history = document.querySelector<HTMLButtonElement>('#history')!
   assert.ok(history.disabled)
@@ -115,100 +108,136 @@ test('background panel updates the tray, only reads AI on focus and handles offl
   assert.doesNotMatch(window.getComputedStyle(history.querySelector('span')!).textDecoration, /underline/)
   history.click()
   assert.deepEqual(actions.at(-1), { type: 'openInterrupted' })
-  assert.equal(reads, 0)
+  assert.deepEqual(paths, [])
   window.dispatchEvent(new window.Event('flowx-panel-open'))
-  await sleep(0)
-  assert.equal(reads, 1)
+  await flush()
+  assert.deepEqual(paths, ['/api/device-link/devices'])
   assert.equal(animations, 1)
-  assert.match(document.body.textContent!, /7\.5%/)
-  assert.match(document.body.textContent!, /每周100%/)
-  assert.match(document.body.textContent!, /积分 0/)
-  assert.match(document.body.textContent!, /暂时无法读取/)
-  assert.equal(document.querySelector('img'), null)
+  assert.doesNotMatch(document.body.textContent!, /订阅|刷新|打开 Flowx/)
+  assert.equal(document.querySelector('#providers, #open, #refresh'), null)
+  assert.ok(document.getElementById('members')!.hidden)
   window.dispatchEvent(new window.Event('flowx-panel-close'))
-  assert.match(document.getElementById('providers')!.textContent!, /7\.5%/)
   reducedMotion = true
   window.dispatchEvent(new window.Event('flowx-panel-open'))
-  await sleep(0)
+  await flush()
   assert.equal(animations, 1)
-  document.getElementById('refresh')!.click()
-  await sleep(0)
-  assert.equal(reads, 1)
-  now += 30000
-  const previous = document.querySelector('article')
-  window.dispatchEvent(new window.Event('flowx-panel-open'))
-  await sleep(180)
-  assert.equal(document.querySelector('article'), previous)
-  assert.equal(document.getElementById('refresh')!.getAttribute('aria-busy'), 'true')
-  assert.doesNotMatch(document.body.textContent!, /正在读取|刷新中/)
-  updated.resolve(Response.json([{ name: 'AI', quota: { windows: [{ minutes: 300, used: 28 }] } }]))
-  await sleep(0)
-  assert.match(document.body.textContent!, /72%/)
-  assert.equal(document.getElementById('refresh')!.hasAttribute('aria-busy'), false)
-  events.dispatchEvent(new window.Event('bindings-changed'))
-  assert.equal(document.getElementById('providers')!.textContent, '')
-  window.dispatchEvent(new window.Event('flowx-panel-open'))
-  await sleep(0)
-  assert.equal(reads, 4)
   events.dispatchEvent(new window.Event('error'))
   assert.ok(history.disabled)
   assert.equal(document.getElementById('running')!.textContent, '—')
   status('hello', 0)
   assert.equal(document.getElementById('health')!.textContent, '主机在线')
   window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
-  document.getElementById('open')!.click()
-  await sleep(0)
-  assert.deepEqual(actions.slice(-4).map(a => a.type), ['offline', 'status', 'hide', 'open'])
+  assert.deepEqual(actions.slice(-3).map(a => a.type), ['offline', 'status', 'hide'])
 })
 
-test('tray refreshes at each subscription deadline only while expanded, including after a late response', async t => {
+test('tray shows only online peers, follows pairing and heartbeat changes and ignores late replies after closing', async t => {
   const { window } = new JSDOM('', { url: 'http://localhost/flowx/status', runScripts: 'outside-only' })
   t.after(() => window.close())
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
-  t.mock.method(window.Date, 'now', () => Date.now())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const events = new window.EventTarget()
+  const heights: number[] = []
+  const navigation: unknown[] = []
+  const requests: { path: string; options: RequestInit }[] = []
   const late = Promise.withResolvers<Response>()
-  let reads = 0
-  const result = () => Response.json([{ name: 'AI', quota: { windows: [{ used: reads }] } }],
-    { headers: { 'x-flowx-next-read': String(Date.now() + 30_000) } })
+  const phone = { id: 'a', name: 'iPhone · Safari', mode: 'lan', online: true }
+  const mac = { id: 'b', name: '<img src=x>', mode: 'remote', online: false }
+  let devices: typeof phone[] = []
+  const { document } = window
   Object.assign(window, {
-    EventSource: window.EventTarget,
-    async fetch() { return ++reads === 3 ? late.promise : result() },
+    innerHeight: 128,
+    EventSource: class { constructor() { return events } },
+    __TAURI_INTERNALS__: { async invoke(_: string, { action }: any) {
+      if (action.type === 'resize') heights.push(action.height)
+      else navigation.push(JSON.parse(JSON.stringify(action)))
+    } },
+    async fetch(path: string, options: RequestInit) {
+      requests.push({ path, options })
+      return requests.length === 6 ? late.promise : Response.json(devices)
+    },
   })
-  const flush = () => new Promise(resolve => setImmediate(resolve))
+  Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', { get() {
+    const count = document.querySelectorAll('li').length
+    return count ? 164 + 30 * Math.min(count, 5) : 128
+  } })
   const panel = (action: string) => window.dispatchEvent(new window.Event('flowx-panel-' + action))
-  window.eval(readFileSync(new URL('../src-tauri/src/status.js', import.meta.url), 'utf8'))
+  const changed = () => events.dispatchEvent(new window.Event('device-link'))
+  window.eval(statusScript.replace('__FLOWX_ORIGIN__', 'http://localhost'))
   await flush()
+  const section = document.getElementById('members')!
+  const list = section.querySelector('ul')!
+  changed()
+  assert.equal(requests.length, 0)
   panel('open')
   await flush()
-  panel('close')
-  t.mock.timers.tick(25_000)
-  panel('open')
-  t.mock.timers.tick(4999)
-  assert.equal(reads, 1)
+  t.mock.timers.tick(10_000)
+  assert.equal(requests.length, 1, 'no periodic reads before a pairing exists')
+  assert.ok(section.hidden)
+  devices = [phone, mac]
+  changed()
+  await flush()
+  assert.equal(section.hidden, false)
+  assert.equal(list.textContent, 'iPhone · Safari局域网')
+  assert.equal(document.getElementById('count')!.textContent, '1 台在线')
+  const first = list.firstChild
+  const button = list.querySelector('button')!
+  assert.match(button.getAttribute('aria-label')!, /iPhone.*局域网.*打开互联/)
+  button.focus()
+  list.scrollTop = 20
+  devices = [phone, { ...mac, online: true }]
+  t.mock.timers.tick(1999)
+  assert.equal(requests.length, 2)
   t.mock.timers.tick(1)
   await flush()
-  assert.match(window.document.body.textContent!, /98%/)
-  t.mock.timers.tick(30_000)
-  assert.equal(reads, 3)
-  assert.match(window.document.body.textContent!, /98%/)
-  panel('close')
-  late.resolve(result())
+  assert.equal(list.firstChild, first)
+  assert.equal(document.activeElement, button)
+  assert.equal(list.scrollTop, 20)
+  assert.equal(list.lastChild!.textContent, '<img src=x>远程')
+  assert.equal(document.querySelector('img'), null)
+  assert.equal(document.getElementById('count')!.textContent, '2 台在线')
+  list.querySelector('b')!.click()
+  list.querySelector<HTMLElement>('li:last-child small')!.click()
+  assert.deepEqual(navigation, [{ type: 'openDeviceLink' }, { type: 'openDeviceLink' }])
+  devices = [mac]
+  t.mock.timers.tick(2000)
   await flush()
-  t.mock.timers.tick(90_000)
-  assert.equal(reads, 3)
+  assert.ok(section.hidden)
+  assert.equal(list.childElementCount, 0)
+  assert.equal(list.querySelector('button'), null)
+  devices = [phone]
+  t.mock.timers.tick(2000)
+  await flush()
+  assert.equal(section.hidden, false, 'an offline peer can reconnect without re-pairing')
+  assert.deepEqual(heights, [194, 224, 128, 194])
+  changed()
+  panel('close')
+  assert.ok(requests[5].options.signal?.aborted)
+  devices = []
   panel('open')
   await flush()
-  assert.equal(reads, 4)
-  panel('close')
-  t.mock.timers.tick(60_000)
-  assert.equal(reads, 4)
+  late.resolve(Response.json([phone]))
+  await flush()
+  assert.ok(section.hidden)
+  t.mock.timers.tick(20_000)
+  assert.equal(requests.length, 7)
+  devices = [phone]
+  changed()
+  await flush()
+  events.dispatchEvent(new window.Event('error'))
+  assert.ok(section.hidden)
+  t.mock.timers.tick(4000)
+  assert.equal(requests.length, 8)
+  for (const { path, options } of requests) {
+    assert.equal(path, '/api/device-link/devices')
+    assert.equal(options.redirect, 'error')
+    assert.equal(new Headers(options.headers).get('x-flowx-desktop'), 'fixture')
+  }
 })
 
-test('details and panel coalesce, throttle retries and show the previous snapshot while refreshing', async t => {
+test('details and quota summaries coalesce, throttle retries and show the previous snapshot while refreshing', async t => {
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
   const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
   const details = (wait = false) => h.url('/api/apps/test/details', { ...post, body: { wait } })
-  const panel = (wait = false) => h.url('/api/apps/quotas', { ...post, body: { wait } })
+  const quotas = (wait = false) => h.url('/api/apps/quotas', { ...post, body: { wait } })
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
   let reads = 0
@@ -225,15 +254,15 @@ test('details and panel coalesce, throttle retries and show the previous snapsho
     })
   } })
   await h.url('/api/apps/test/connect', post)
-  const [first, summary] = await Promise.all([details(), panel()])
+  const [first, summary] = await Promise.all([details(), quotas()])
   assert.deepEqual(await first.json(), { value: 1, private: true })
   assert.equal(first.headers.get('x-flowx-updated-at'), String(now))
   assert.deepEqual(await summary.json(), [{ id: 'test', name: 'Test', quota: { windows: [{ used: 1 }] } }])
   now += 29999
-  await Promise.all([details(true), panel(true)])
+  await Promise.all([details(true), quotas(true)])
   assert.equal(reads, 1)
   now++
-  const cached = await panel()
+  const cached = await quotas()
   assert.equal(cached.headers.get('x-flowx-refreshing'), '1')
   assert.equal((await cached.json())[0].quota.windows[0].used, 1)
   assert.equal((await (await details()).json()).value, 1)
@@ -245,8 +274,8 @@ test('details and panel coalesce, throttle retries and show the previous snapsho
   const failed = await details(true)
   assert.equal(failed.headers.get('x-flowx-stale'), '1')
   assert.equal((await failed.json()).value, 2)
-  assert.equal((await (await panel()).json())[0].stale, true)
+  assert.equal((await (await quotas()).json())[0].stale, true)
   assert.equal(reads, 3)
   now += 30000
-  assert.equal((await (await panel(true)).json())[0].quota.windows[0].used, 4)
+  assert.equal((await (await quotas(true)).json())[0].quota.windows[0].used, 4)
 })

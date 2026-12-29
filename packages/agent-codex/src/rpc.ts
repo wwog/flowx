@@ -50,7 +50,7 @@ interface PrivateServer {
   refresh(params: Payload): Promise<Payload>
 }
 
-export function connect(binary?: string, isolated?: PrivateServer) {
+export function connect(binary?: string, isolated?: PrivateServer, onRateLimitsChanged?: () => void) {
   const env = codexEnvironment(process.env)
   const file = executable(binary)
   const args = ['app-server', '--stdio']
@@ -121,6 +121,13 @@ export function connect(binary?: string, isolated?: PrivateServer) {
         return
       }
       if (data.method) {
+        // Rolling notifications are sparse and account-wide. Re-read the
+        // active account instead of attributing them to a particular thread.
+        if (data.method === 'account/rateLimits/updated' && data.id == null) {
+          const id = data.params?.rateLimits?.limitId
+          if (id == null || id === 'codex') onRateLimitsChanged?.()
+          return
+        }
         const listener = listeners.get(data.params?.threadId)
         if (listener) {
           try { listener.receive(data) } catch {

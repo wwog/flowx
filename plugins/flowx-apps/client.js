@@ -532,7 +532,7 @@ function page(ctx, { sidebar, closeSidebar, page: owner }, cache) {
         // A binding may have changed. Don't reuse the old list on a quick return.
         cache.prefetch.abort()
         cache.apps = undefined
-      } else if (!issue && !catalog) {
+      } else if (!issue && !connected && !catalog) {
         if (cache.apps) display(cache.apps)
         else cache.ready.then(() => {
           if (!request.signal.aborted && !catalog && cache.apps) display(cache.apps)
@@ -683,6 +683,17 @@ function page(ctx, { sidebar, closeSidebar, page: owner }, cache) {
   window.addEventListener('pageshow', onReturn)
   cache.refresh = () => { if (!busy && !dialog.open) load({ opening: true }) }
   function activate({ initial, target }) {
+    if (target?.localApp && !busy && !dialog.open) {
+      const key = 'local:' + target.localApp
+      if (!(catalog ?? buildCatalog(cache.apps ?? [])).has(key)) {
+        return load({ opening: true, connected: target.localApp })
+      }
+      if (!catalog) filter = key
+      else if (filter !== key) {
+        select(key)
+        return load({ opening: true })
+      }
+    }
     if (target?.issue) issue = target.issue
     if (!initial && !issue) view?.activate?.()
     if (cancelAuthorization && !dialog.open) dialog.showModal()

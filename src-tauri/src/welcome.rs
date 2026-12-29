@@ -54,11 +54,11 @@ mod tests {
                 .map(|p| p["name"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names("settings"), ["ui-update"]);
-        assert_eq!(names("main"), ["ui-update", "ui-welcome"]);
+        assert_eq!(names("settings"), ["ui-update", "ui-open-with"]);
+        assert_eq!(names("main"), ["ui-update", "ui-open-with", "ui-welcome"]);
         assert_eq!(&VIDEO[4..8], b"ftyp");
         fs::write(dir.path().join(SEEN), []).unwrap();
         assert!(!pending("main", dir.path()));
-        assert_eq!(names("main"), ["ui-update"]);
+        assert_eq!(names("main"), ["ui-update", "ui-open-with"]);
     }
 }

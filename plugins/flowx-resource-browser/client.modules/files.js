@@ -1,5 +1,6 @@
 import { confirmModal } from '@flowx/client-modules/modal'
 import { basename, fileIcon, focus, h, icon, label, request, tool } from './ui.js'
+import { command, popup } from './controls.js'
 import { fileTree } from './tree.js'
 import { placeholder, viewer } from './viewer.js'
 
@@ -29,8 +30,17 @@ export function files({ tab, cwd, target, create, ctx }) {
   const flip = tool('code', '显示源码', () => setMode(loaded.mode === 'preview' ? 'source' : 'preview'))
   const menu = h('div', { class: 'rb-menu fx-scroll', hidden: true })
   const more = tool('more', '文件预览选项', options)
+  const opener = ctx.get('fileOpener')?.({
+    h, icon, command, popup: popup(tab, '使用应用打开'), storage: ctx.storage, signal,
+    onError(message) { error.textContent = message },
+    draft() {
+      if (!dirty()) return
+      const { doc } = loaded.editor.state
+      return doc.sliceString(0, doc.length, loaded.newline)
+    },
+  })
   const bar = h('div', { class: 'rb-filebar' }, title, h('div', { class: 'rb-space' }),
-    flip, find, save, more, search, toggle)
+    flip, find, save, more, search, opener?.node, toggle)
   const node = h('div', { class: 'rb-pane rb-files' }, bar, split, error, menu)
 
   function dirty() { return !!loaded?.editor && !loaded.editor.state.doc.eq(loaded.original) }
@@ -56,6 +66,7 @@ export function files({ tab, cwd, target, create, ctx }) {
     }
     find.hidden = !source || loaded.mode === 'preview'
     more.hidden = !path
+    opener?.update(loaded, root)
     tab.title(path ? fileIcon(path) : 'folder', path ? (changed ? '• ' : '') + basename(path) : '打开文件', path || '打开文件')
   }
   function docChanged() {
@@ -133,7 +144,7 @@ export function files({ tab, cwd, target, create, ctx }) {
       action && item('file', '显示文件', () => open({ path }, true)),
       editor && !action && item('diff', '显示更改', () => open({ path, action: 'patch' })),
       editor && !action && item('code', 'Git 逐行追溯', () => open({ path, action: 'blame' })),
-      item('reload', '刷新', () => { tree.refresh(); open({ path, action }, true) }),
+      action !== 'review' && item('reload', '刷新', () => { tree.refresh(); open({ path, action }, true) }),
       item('terminal', '在当前目录打开终端', () => create('terminal', undefined, root)),
     ].filter(Boolean))
     menu.hidden = false
@@ -244,13 +255,23 @@ export function files({ tab, cwd, target, create, ctx }) {
   }
   const observer = window.ResizeObserver && new ResizeObserver(layout)
   observer?.observe(split)
+  // A saved review is independent of the working tree. Mount it once and
+  // keep it visible if opening the current file fails (e.g. after deletion).
+  if (target?.review) {
+    const { path } = target
+    loaded = { path, action: 'review', ...target.review(() => open({ path }, true)) }
+    view.replaceChildren(loaded.node)
+    tree.select(path)
+    mode = null
+  }
   update()
   layout()
-  if (target && !target.directory) void open(target)
+  if (target && !target.directory && !target.review) void open(target)
   return { node, layout, canClose, dirty, focus() { if (mode && !loaded) tree.focus() },
     visible(value) {
       if (!value) {
         closeMenu()
+        opener?.close()
         view.querySelector('audio, video')?.pause()
       }
     },

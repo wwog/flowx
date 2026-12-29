@@ -59,9 +59,10 @@ export function apply(ctx: Context, config: unknown): void {
   ctx.on('flowx/triggers-enabled', workflowsChanged)
   ctx.on('flowx/triggers-disabled', workflowsChanged)
   ctx.on('flowx/nodes-changed', () => send('nodes-changed'))
-  ctx.on('flowx/bindings-changed', () => {
-    send('nodes-changed')
-    broadcast('bindings-changed')
+  ctx.on('flowx/bindings-changed', () => send('nodes-changed'))
+  ctx.on('flowx/client-invalidate', key => {
+    // Device identities are only available through the desktop-authorized read.
+    if (key === 'device-link') broadcast('device-link')
   })
   ctx.on('flowx/run-event', ({ runId, event }: { runId: string; event: JournalEvent }) => {
     const { seq, ts, type, data } = event

@@ -47,6 +47,7 @@ test('navigation streams running project, private channel and workflow chats ind
     { runningChats: 0, runningWorkflows: 0 })
   // Direct delivery must not emit even a transient increment before the local chat starts.
   await read(h, '/turns', { project, provider, chat: wx.chat, text: 'send as-is', direct: true })
+  assert.ok((await read(h)).channels.every((c: any) => c.unreadTurn === null))
   const local = await read(h, '/turns', { project, provider, text: 'local' })
   await check(1, 0)
   assert.equal((await read(h)).chats[0].title, 'local')
@@ -92,6 +93,14 @@ test('navigation streams running project, private channel and workflow chats ind
   await check(0, 0)
   assert.deepEqual(await running(), { runs: [] })
   assert.deepEqual(await read(h, '/running'), { chats: [] })
+  const ended = await read(h)
+  for (const task of ended.tasks) {
+    assert.equal(ended.chats.find((c: any) => c.id === task.chat).unreadTurn, task.status === 'completed' ? task.turn : null)
+  }
+  assert.ok(ended.channels.every((c: any) => c.unreadTurn))
+  const channel = ended.channels[0]
+  await read(h, '/chats/' + channel.id + '/read', { turn: channel.unreadTurn })
+  assert.equal((await read(h)).channels.find((c: any) => c.id === channel.id).unreadTurn, null)
 })
 
 test('Agent nodes without a project keep their own directories, sessions and queue history', async t => {
@@ -289,6 +298,52 @@ test('workflow chat titles use the first task time, preserving personal chats an
   assert.deepEqual(store.chats().find(chat => chat.id === 'first')!.workflowRun, { definitionId: 'daily', runId: 'r' })
 })
 
+test('unread results survive restart and only a receipt for the same chat and turn clears them', async t => {
+  const enabledPlugins = ['flowx-server', 'flowx-agent']
+  let h = await startExampleHost({ enabledPlugins })
+  t.after(() => h.host.stop())
+  const gate = Promise.withResolvers<void>()
+  register(h, async ({ text }, sink) => {
+    if (text === 'fail') throw Error('failed')
+    await gate.promise
+    sink.item({ id: 'm', type: 'message', text: 'done' })
+  })
+  const project = (await read(h)).projects[0].id
+  const input = { project, provider: 'fixture', text: 'first' }
+  const { chat, turn } = await read(h, '/turns', input)
+  const path = '/chats/' + chat
+  const current = async () => (await read(h)).chats.find((c: any) => c.id === chat)
+  assert.equal((await current()).unreadTurn, null)
+  gate.resolve()
+  await until(async () => (await current()).unreadTurn === turn)
+  await read(h, path)
+  await read(h, path + '/summary')
+  const copy = await read(h, path + '/branch', { turn })
+  assert.equal((await read(h)).chats.find((c: any) => c.id === copy.chat).unreadTurn, null)
+  await read(h, '/chats/' + copy.chat + '/read', { turn })
+  assert.equal((await current()).unreadTurn, turn)
+  const next = await read(h, '/turns', { ...input, chat, text: 'fail' })
+  await until(async () => (await current()).unreadTurn === next.turn)
+  await h.host.stop()
+  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  const receipt = path + '/read'
+  assert.equal((await h.url('/api/agent' + receipt, { method: 'POST', body: next })).status, 403)
+  assert.equal((await api(h, receipt, {})).status, 400)
+  await read(h, receipt, { turn })
+  const before = await current()
+  assert.equal(before.unreadTurn, next.turn)
+  const stream = await openSse(h.base + '/api/agent/events')
+  try {
+    await read(h, receipt, { turn: next.turn })
+    await stream.waitForEvent(e => e.event === 'refresh', 'another window learns of the read')
+  } finally { await stream.close() }
+  await read(h, receipt, { turn: next.turn })
+  assert.deepEqual(await current(), { ...before, unreadTurn: null })
+  await h.host.stop()
+  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  assert.equal((await current()).unreadTurn, null)
+})
+
 test('chat pins survive restart, preserve activity and can change while a turn is running', async t => {
   const enabledPlugins = ['flowx-server', 'flowx-agent']
   let h = await startExampleHost({ enabledPlugins })
@@ -458,13 +513,16 @@ test('Automatic archive skips pinned and active chats, keeps idle time on unpin 
   const enabledPlugins = ['flowx-server', 'flowx-agent']
   let h = await startExampleHost({ enabledPlugins })
   t.after(() => h.host.stop())
-  assert.deepEqual(await read(h, '/settings'), { archiveDays: 3, concurrency: 1 })
-  assert.equal((await api(h, '/settings', { archiveDays: -1, concurrency: 1 })).status, 400)
-  assert.equal((await api(h, '/settings', { archiveDays: 1, concurrency: 1.5 })).status, 400)
-  await read(h, '/settings', { archiveDays: 5, concurrency: 2 })
+  const defaults = { archiveDays: 3, concurrency: 1, promptSuggestions: true }
+  assert.deepEqual(await read(h, '/settings'), defaults)
+  for (const invalid of [{ archiveDays: -1 }, { concurrency: 1.5 }, { promptSuggestions: 'false' }]) {
+    assert.equal((await api(h, '/settings', { ...defaults, ...invalid })).status, 400)
+  }
+  await read(h, '/settings', { archiveDays: 5, concurrency: 2, promptSuggestions: false })
   await h.host.stop()
   h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
-  assert.deepEqual(await read(h, '/settings'), { archiveDays: 5, concurrency: 2 })
+  assert.deepEqual(await read(h, '/settings'), { archiveDays: 5, concurrency: 2, promptSuggestions: false })
+  assert.equal((await read(h)).settings.promptSuggestions, false)
 })
 
 async function gitProject(h: TestHost) {
@@ -502,7 +560,7 @@ test('Independent worktrees can share two slots but the same issue stays seriali
   try {
     await until(async () => entered.has('first'))
     assert.equal((await read(h)).tasks.find((task: any) => task.runId === 'other').status, 'queued')
-    await read(h, '/settings', { concurrency: 2, archiveDays: 3 })
+    await read(h, '/settings', { concurrency: 2, archiveDays: 3, promptSuggestions: true })
     await until(async () => entered.has('other'))
     await other
     assert.notEqual(entered.get('first'), entered.get('other'))

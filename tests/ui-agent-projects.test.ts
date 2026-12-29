@@ -21,6 +21,91 @@ async function sidebar(t: TestContext, names: string[]) {
   return { tree, wait }
 }
 
+test('background results share a dot across sidebar rows until the matching reply is visible', async t => {
+  const mount = setupClient(t, { unmountMs: 25 })
+  const stream = windowStream(t)
+  const project = { id: 'p', name: 'flowx', cwd: '/tmp/flowx', bindings: {} }
+  const chat = { id: 'c', project: 'p', title: '测试', running: true, pinned: false, unreadTurn: null as string | null }
+  const channel = { ...chat, id: 'tg', title: 'Telegram', channel: 'Telegram', connected: true, running: false, unreadTurn: 'other' }
+  const turn = { id: 'one', chat: chat.id, input: { text: '提问', images: [], sentAt: 1 },
+    status: 'running', items: [{ id: 'reply', type: 'message', text: '回答', sentAt: 2 }] }
+  const reads: string[] = []
+  let focused = true, hidden = false
+  t.mock.method(document, 'hasFocus', () => focused)
+  Object.defineProperty(document, 'hidden', { get: () => hidden })
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], providers: [], chats: [chat], channels: [channel] })
+    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+    if (url === '/api/agent/chats/c/read') {
+      reads.push(JSON.parse(String(init.body)).turn)
+      if (reads.length === 2) return Response.json({}, { status: 503 })
+      chat.unreadTurn = null
+      return Response.json({ ok: true })
+    }
+    throw Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
+  const shell = kernel.get('shell')
+  shell.navigate('agent', { project: 'p', chat: chat.id })
+  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
+  const dots = () => document.querySelectorAll('.ag-tree .ag-unread').length
+  await wait('.ag-working')
+  const label = await wait('.ag-nested .ag-label')
+  const tree = await wait('.ag-tree')
+  tree.scrollTop = 72
+  const newChat = await wait('.ag-new')
+  newChat.click()
+  await wait('.ag-empty')
+  chat.running = false
+  chat.unreadTurn = turn.id
+  stream().emit('refresh', {})
+  await waitFor(() => dots() === 2)
+  assert.equal(await wait('.ag-nested .ag-label'), label)
+  assert.equal(label.getAttribute('aria-description'), '未读')
+  assert.equal(tree.scrollTop, 72)
+  assert.ok(document.querySelector('.ag-side > .ag-chat .ag-unread'))
+  chat.pinned = true
+  stream().emit('refresh', {})
+  await wait('.ag-tree > .ag-chat .ag-pinned')
+  assert.equal(dots(), 2)
+  label.click()
+  // The summary arrived first. A stale running snapshot cannot consume it.
+  await wait('.ag-working')
+  assert.equal(reads.length, 0)
+  focused = false
+  turn.status = 'completed'
+  stream().emit('turn', { turn, requests: [] })
+  await waitFor(() => !document.querySelector('.ag-working'))
+  assert.equal(dots(), 2)
+  const list = await wait('.ag-messages')
+  Object.defineProperties(list, { scrollHeight: { value: 800 }, clientHeight: { value: 400 } })
+  focused = true
+  window.dispatchEvent(new window.Event('focus'))
+  assert.equal(reads.length, 0)
+  list.scrollTop = 400
+  list.dispatchEvent(new window.Event('scroll'))
+  await waitFor(() => dots() === 0)
+  assert.deepEqual(reads, ['one'])
+  assert.equal(tree.scrollTop, 72)
+  assert.ok(document.querySelector('.ag-side > .ag-chat .ag-unread'))
+
+  hidden = true
+  turn.id = 'two'
+  chat.unreadTurn = turn.id
+  stream().emit('refresh', { started: chat.id })
+  await waitFor(() => dots() === 2)
+  shell.navigate('main')
+  hidden = false
+  document.dispatchEvent(new window.Event('visibilitychange'))
+  assert.deepEqual(reads, ['one'])
+  shell.navigate('agent')
+  await waitFor(() => reads.at(-1) === 'two')
+  await waitFor(() => dots() === 2)
+  window.dispatchEvent(new window.Event('focus'))
+  await waitFor(() => dots() === 0)
+  assert.deepEqual(reads, ['one', 'two', 'two'])
+})
+
 test('New chat leaves the project, keeps drafts separate and sends an unbound conversation to Recent', async t => {
   const mount = setupClient(t, { unmountMs: 25 })
   const stream = windowStream(t)

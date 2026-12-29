@@ -16,6 +16,7 @@ import { channelProgress } from './channel-progress.ts'
 import { decodeImage, rasterType, viewedImage } from './tool-images.ts'
 import { attachmentStore, filePrompt, type Attachment } from './attachments.ts'
 import { requests, turnQueue, type TurnOptions } from './turns.ts'
+import { promptSuggestions } from './suggestions.ts'
 import { checkBinding, type Task } from './tasks.ts'
 import { prepare, review } from './worktree.ts'
 import { registerNodes } from './nodes.ts'
@@ -90,8 +91,13 @@ function body(req: FlowxRequest) {
 export function apply(ctx: Context, raw: unknown) {
   const { dataDir, defaultProjectDir } = raw as { dataDir: string; defaultProjectDir?: string }
   const store = agentStore(dataDir, defaultProjectDir)
-  const attachments = attachmentStore(directory(dataDir))
+  const root = directory(dataDir)
+  const attachments = attachmentStore(root)
+  const workspace = (id: string) => join(root, 'agent-workspaces', id)
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
+  const suggestionsEnabled = () => ctx.storage.get('promptSuggestions') !== false
+  const settings = () => ({ ...store.tasks.settings(), promptSuggestions: suggestionsEnabled() })
+  const suggestions = promptSuggestions(store, suggestionsEnabled, chatAgent, entry => checkedDirectory(project(entry.project).cwd))
   const send = eventStream(ctx, '/api/agent/events', () => ({}))
   const { active, enqueue, dispatchQueued, stopTurns, grants, runningChats } = turnQueue(
     store, send, () => ctx.blobs, () => ctx.emit('flowx/agent-activity-changed'), routeApproval)
@@ -150,7 +156,10 @@ export function apply(ctx: Context, raw: unknown) {
   }
   function archive() {
     const ids = store.tasks.archive()
-    for (const id of ids) grants.delete(id)
+    for (const id of ids) {
+      grants.delete(id)
+      suggestions.forget(id)
+    }
     if (ids.length) send('refresh')
   }
   function sessions(query: SessionQuery) {
@@ -359,6 +368,7 @@ export function apply(ctx: Context, raw: unknown) {
         send('refresh')
         return () => {
           providers.delete(value.id)
+          suggestions.clear(value)
           stopTurns(value.id)
           send('refresh')
         }
@@ -375,6 +385,7 @@ export function apply(ctx: Context, raw: unknown) {
     }, 60_000)
     return () => {
       clearInterval(sweep)
+      suggestions.clear()
       stopTurns()
     }
   })
@@ -399,18 +410,21 @@ export function apply(ctx: Context, raw: unknown) {
     ctx.storage.set(key, accessGrant)
     return { accessGrant }
   })
-  ctx.server.route('GET', '/api/agent/settings', () => store.tasks.settings())
+  ctx.server.route('GET', '/api/agent/settings', settings)
   post('/settings', data => {
-    const { archiveDays, concurrency } = data
+    const { archiveDays, concurrency, promptSuggestions } = data
     if (typeof archiveDays !== 'number' || !Number.isInteger(archiveDays) || archiveDays < 0 || archiveDays > 3650 ||
         typeof concurrency !== 'number' || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
       invalid('归档天数须为 0 至 3650 的整数，并发数须为 1 至 8 的整数')
     }
+    if (typeof promptSuggestions !== 'boolean') invalid('请选择是否开启提示词建议')
+    ctx.storage.set('promptSuggestions', promptSuggestions)
+    if (!promptSuggestions) suggestions.clear()
     store.tasks.configure(archiveDays, concurrency)
     archive()
     dispatchQueued(concurrency)
     send('refresh')
-    return store.tasks.settings()
+    return settings()
   })
   function summary(task: Task) {
     const job = active.get(task.chat)
@@ -476,10 +490,11 @@ export function apply(ctx: Context, raw: unknown) {
   }))
   ctx.server.route('GET', '/api/agent', () => ({
     tasks: store.tasks.queue().map(summary),
-    settings: store.tasks.settings(),
+    settings: settings(),
     providers: Array.from(providers.values(), ({ provider }) => ({
       id: provider.id, name: provider.name, modes: provider.modes, defaultChatMode: defaultChatMode(provider),
       projectSessions: provider.projectSessions, canEditMessages: provider.history === 'messages',
+      canSuggestPrompt: !!provider.suggestPrompt,
     })),
     sources: projectSources(ctx),
     projects: store.projects(),
@@ -658,9 +673,18 @@ export function apply(ctx: Context, raw: unknown) {
       if (index >= 0) turns.splice(index, turns.length - index - 1)
     }
     return { turns, requests: requests(job), canBranch: !!branchMode(entry),
+      workspace: entry.project ? undefined : workspace(id),
       workflowMessages: channel ? store.workflowMessages.list(id) : undefined }
   })
+  post('/chats/:id/prompt-suggestion', async (data, id) => {
+    const turn = string(data.turn)
+    return { turn, suggestion: await suggestions.get(id, turn, 'catch_up') ?? null }
+  })
   ctx.server.route('GET', '/api/agent/archive', () => store.chats(true))
+  post('/chats/:id/read', (data, id) => {
+    if (store.markRead(chat(id).id, string(data.turn))) send('refresh')
+    return { ok: true }
+  })
   post('/chats/:id/pin', (data, id) => {
     if (typeof data.pinned !== 'boolean') invalid('请指定是否置顶')
     store.pin(chat(id).id, data.pinned)
@@ -677,7 +701,10 @@ export function apply(ctx: Context, raw: unknown) {
     idle(entry.id)
     if (entry.channel) invalid('通讯会话由对应应用管理，不能改名或归档')
     store.edit(entry.id, data.archive === true ? null : string(data.title, 100), data.archive === true)
-    if (data.archive === true) grants.delete(entry.id)
+    if (data.archive === true) {
+      grants.delete(entry.id)
+      suggestions.forget(entry.id)
+    }
     send('refresh')
     return { ok: true }
   })
@@ -752,10 +779,15 @@ export function apply(ctx: Context, raw: unknown) {
     const dialog = deliver && !direct ? channel?.dialog : undefined
     const progress = deliver && !direct ? channelProgress(deliver) : undefined
     const autoMode = agent.modes.find(m => m.policy === 'auto' && !m.confirmation)?.id
-    return enqueue(entry, stored, { ...options, dialog, progress, policy: input.policy, autoMode,
+    const job = enqueue(entry, stored, { ...options, dialog, progress, policy: input.policy, autoMode,
       recordPosition: input.projectChat && agent.projectEdits,
       clearSession: !!origin && agent.projectSessions,
       approvalChat: origin && input.policy !== 'full-access' ? options.approvalChat : undefined }, execute)
+    suggestions.forget(entry.id)
+    if (input.projectChat && agent.suggestPrompt) void job.done.then(() => {
+      if (job.turn.status === 'completed') return suggestions.get(entry.id, job.turn.id, 'live')
+    })
+    return job
 
     async function invoke(prompt: Prompt, sink: TurnSink) {
       const { signal } = sink
@@ -927,7 +959,7 @@ export function apply(ctx: Context, raw: unknown) {
       model: keepModel ? existing?.model : data.model ? string(data.model) : undefined,
       effort: keepEffort ? existing?.effort : data.effort ? string(data.effort) : undefined,
     }
-    const cwd = value?.cwd ?? join(directory(dataDir), 'agent-workspaces', entry.id)
+    const cwd = value?.cwd ?? workspace(entry.id)
     if (!value) mkdirSync(cwd, { recursive: true })
     checkedDirectory(cwd)
     if (options.edit || existing?.mode !== mode) grants.delete(entry.id)

@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fileBase64 } from '@flowx/client-modules/ui'
-import { button, icon, Menu } from './ui.js'
+import { button, icon, Menu, useAgentRead } from './ui.js'
 import { ModelPicker, ModePicker } from './pickers.js'
 import { FileCard, ImageAttachments } from './files.js'
 
@@ -39,23 +39,46 @@ function useFileDrop(main, attach) {
   return dragging && createPortal(h('div', { className: 'ag-drop' }, h('span', null, '松开即可添加')), main.current)
 }
 
-export function Composer({ visit, project, projects, select, settings, open, draft, change, models, provider, providers,
+export function Composer({ visit, project, projects, select, settings, open, draft, change, models, provider, providers, suggestionTurn,
   mode, chooseProvider, changeChannelMode, busy, upload, running, steerable, submit, stop, fail, chat, input, main, desktop, FilePicker, greeting }) {
   const picker = useRef(null)
   const speech = useRef(null)
   const [recording, record] = useState(false)
   const [browsing, browse] = useState(false)
+  const [composing, compose] = useState(false)
+  const [dismissed, dismiss] = useState()
   const text = draft.text || ''
+  const images = draft.images || []
+  const files = draft.files || []
+  const hasAttachments = !!(images.length || files.length)
+  const target = suggestionTurn && dismissed !== suggestionTurn && !text && !hasAttachments && !running && !busy
+  const prediction = useAgentRead(target && '/chats/' + encodeURIComponent(chat.id) + '/prompt-suggestion',
+    { body: { turn: suggestionTurn }, visit, version: visit })
+  const suggestion = target && !prediction.loading && !recording && !composing && !browsing && !visit.aborted &&
+    prediction.data?.turn === suggestionTurn && prediction.data.suggestion
+  function accept() {
+    if (!suggestion || input.current.value || visit.aborted) return
+    dismiss(suggestionTurn)
+    change({ text: suggestion })
+    input.current.focus({ preventScroll: true })
+  }
   function onKeyDown(e) {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
+    if (composing || e.nativeEvent.isComposing || e.keyCode === 229) return
+    if (suggestion && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey &&
+        ['Tab', 'ArrowRight', 'Enter', 'Escape'].includes(e.key)) {
+      e.preventDefault()
+      if (e.key === 'Escape') dismiss(suggestionTurn)
+      else if (!e.repeat) accept()
+      return
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      if (!e.repeat) send()
+    }
   }
   const model = models.find(m => m.id === draft.model) || models.find(m => m.default) || models[0]
   const effort = model?.efforts.includes(draft.effort) ? draft.effort : model?.defaultEffort
   const projectDefaults = !!(provider?.projectSessions && project.id && !chat?.channel)
-  const images = draft.images || []
-  const files = draft.files || []
-  const hasAttachments = !!(images.length || files.length)
   const bound = Object.keys(project.bindings).length > 0
   const hasContent = !!text.trim() || hasAttachments
   const disabled = !hasContent || busy || (running ? !steerable : !provider || !model)
@@ -163,8 +186,11 @@ export function Composer({ visit, project, projects, select, settings, open, dra
         images.length > 0 && h(ImageAttachments, { images, remove: i => remove('images', i) }),
         files.map((attachment, i) => h(FileCard, { key: i, attachment, remove: () => remove('files', i) }))),
       h('textarea', { ref: input, rows: 2, value: text, 'aria-label': '发送消息', autoFocus: true,
-        placeholder: steerable ? '补充信息或调整当前任务' : (greeting || '') + '向 ' + (provider?.name || 'Agent') + ' 提问',
-        title: steerable ? '补充信息或调整当前任务' : '向 Agent 提问',
+        className: suggestion ? 'ag-prediction' : undefined,
+        placeholder: suggestion || (steerable ? '补充信息或调整当前任务' : (greeting || '') + '向 ' + (provider?.name || 'Agent') + ' 提问'),
+        title: suggestion || (steerable ? '补充信息或调整当前任务' : '向 Agent 提问'),
+        'aria-description': suggestion ? '建议输入“' + suggestion + '”。按 Tab 采纳，按 Esc 忽略。' : undefined,
+        onCompositionStart: () => compose(true), onCompositionEnd: () => compose(false),
         onChange: e => change({ text: e.target.value }),
         onPaste: attachEvent,
         onKeyDown,
@@ -180,7 +206,9 @@ export function Composer({ visit, project, projects, select, settings, open, dra
         mode && h(ModePicker, { key: provider.id, mode, provider, channel: chat?.channel, running,
           runningMode: chat?.runningMode ?? (running && chat?.mode),
           change: chat?.channel ? changeChannelMode : change }),
-        h('div', { className: 'ag-spacer' }, upload && h('small', { role: 'status', className: 'ag-upload' }, '正在上传附件…')),
+        h('div', { className: 'ag-spacer' },
+          suggestion && button('采纳建议', accept, [h('kbd', { key: 'tab' }, 'Tab'), '采纳'], { className: 'ag-accept' }),
+          upload && h('small', { role: 'status', className: 'ag-upload' }, '正在上传附件…')),
         provider && !model && h('small', null, provider.name),
         model && h(ModelPicker, { model, models, effort, change, automatic: projectDefaults || !!chat?.channel }),
         button(recording ? '停止听写' : '语音输入', dictate, icon('mic', 17), { className: recording ? 'ag-danger' : 'ag-mic' }),

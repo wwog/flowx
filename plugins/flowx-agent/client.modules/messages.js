@@ -7,6 +7,7 @@ import { describeActivity } from './activity-summary.js'
 import { GeneratedImages } from './generation.js'
 import { FileChanges } from './changes.js'
 import { RichText } from './markdown.js'
+import { ResourceContext, useResourceHints } from './resources.js'
 import { UserMessage } from './user-message.js'
 import { MessageRail } from './message-rail.js'
 
@@ -90,6 +91,8 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
   const [order, setOrder] = useState(null)
   const loadOrder = grouped && !order && tools.some(item => ['command', 'read', 'list', 'search'].includes(item.action?.type))
   const visit = actions?.visit
+  const workspace = task?.workspace
+  const resources = workspace && !workspace.cleaned ? { ...actions, cwd: workspace.path } : actions
   useEffect(() => {
     if (!expanded || !loadOrder || visit?.aborted) return
     const controller = new AbortController()
@@ -174,8 +177,7 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
     grouped && button('查看工作过程', () => toggle(!expanded),
       [h('span', { className: expanded && loadOrder ? 'ag-shimmer' : undefined }, Number.isFinite(turn.durationMs) ? elapsed(turn.durationMs) : total), icon('down', 13)],
       { className: startedLive ? 'ag-steps ag-settle' : 'ag-steps', title: total, 'aria-expanded': expanded, 'aria-busy': expanded && loadOrder }),
-    rows,
-    !final && changes,
+    h(ResourceContext.Provider, { value: resources }, rows, !final && changes),
     running && !owner && (pending || !images.some(item => item.status === 'inProgress')) &&
     h('div', { className: 'ag-working', role: 'status' },
       h('span', { className: pending ? undefined : 'ag-shimmer' }, status)),
@@ -236,6 +238,41 @@ function useChatTimes(first, latest, connected) {
   return times
 }
 
+// The list can receive the final status before the transcript. A cached or
+// background view must not acknowledge a result the user hasn't seen.
+function useReadReceipt(list, turns, unreadTurn, setReadTurn, visit) {
+  const result = unreadTurn && turns.findLast(t => t.id === unreadTurn && ['completed', 'failed'].includes(t.status))
+  const chat = result?.chat
+  useLayoutEffect(() => {
+    if (!chat || visit.aborted) return
+    const el = list.current
+    let pending = false
+    function check() {
+      if (pending || visit.aborted || !el.isConnected || document.hidden || !document.hasFocus()) return
+      if (el.scrollHeight - el.clientHeight - el.scrollTop > 24) return
+      pending = true
+      setReadTurn(unreadTurn)
+      api('/chats/' + encodeURIComponent(chat) + '/read', { turn: unreadTurn }).then(stop, () => {
+        // Restore the dot and retry on the next visit to the latest message.
+        pending = false
+        setReadTurn(current => current === unreadTurn ? null : current)
+      })
+    }
+    function stop() {
+      el.removeEventListener('scroll', check)
+      window.removeEventListener('focus', check)
+      document.removeEventListener('visibilitychange', check)
+      visit.removeEventListener('abort', stop)
+    }
+    el.addEventListener('scroll', check)
+    window.addEventListener('focus', check)
+    document.addEventListener('visibilitychange', check)
+    visit.addEventListener('abort', stop)
+    check()
+    return stop
+  }, [chat, unreadTurn, setReadTurn, visit])
+}
+
 // A disclosure can grow over many frames, then grow again when its data arrives.
 // Keep the last measured position so a resize can't be mistaken for a scroll.
 function useMessageScroll(list, editing) {
@@ -269,8 +306,9 @@ function useMessageScroll(list, editing) {
   return { follow, followTail, showLatest }
 }
 
-export const Messages = memo(function Messages({ turns, editMessage, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, attachmentCount, actions, storage }) {
+export const Messages = memo(function Messages({ turns, editMessage, workflowMessages, pending, shell, tasks, target, connected, restoreText, cardView, attachmentCount, actions, storage, unreadTurn, setReadTurn }) {
   const list = useRef(null)
+  useResourceHints(list, actions?.visit)
   const visited = useRef(null)
   const latest = turns.at(-1)
   const times = useChatTimes(turns[0], latest, connected)
@@ -292,6 +330,7 @@ export const Messages = memo(function Messages({ turns, editMessage, workflowMes
     }
     followTail()
   }, [target, turns, workflowMessages, follow, pending, attachmentCount, followTail])
+  useReadReceipt(list, turns, unreadTurn, setReadTurn, actions?.visit)
   const rows = []
   let next = 0
   function appendMessages(afterTurn) {

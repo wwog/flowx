@@ -1,6 +1,9 @@
-import { createElement as h, memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, memo, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
 import { icon, Reveal, useAgentRead } from './ui.js'
 import { codeTokens } from './markdown.js'
+import { absolutePath, ResourceContext } from './resources.js'
+import { diffCss } from './style.js'
 
 export function stats({ added, removed }) {
   return h('span', { className: 'ag-change-stats' },
@@ -48,16 +51,44 @@ const Diff = memo(function Diff({ preview, path }) {
     truncated && h('div', { className: 'ag-diff-note' }, '仅显示部分差异'))
 })
 
+function diffBody(file, preview, error) {
+  return preview ? h(Diff, { preview, path: file.path })
+    : h('div', { className: 'ag-diff-note' }, error ? '无法加载文件差异' : '正在加载…')
+}
+
 export function DiffCard({ file, preview = file.preview, error, ...props }) {
   return h('div', { className: 'ag-diff ag-inline-diff', role: 'region', 'aria-label': file.path, ...props },
     h('div', { className: 'ag-diff-head' }, h('span', null, file.path), stats(file)),
-    preview ? h(Diff, { preview, path: file.path })
-      : h('div', { className: 'ag-diff-note' }, error ? '无法加载文件差异' : '正在加载…'))
+    diffBody(file, preview, error))
 }
 
-function Preview({ id, file, chat, turn, index, close }) {
+function usePreview(chat, turn, index) {
+  return useAgentRead(chat && '/chats/' + encodeURIComponent(chat) + '/file-preview', { body: { turn, index } })
+}
+
+function Review({ file, chat, turn, index, preview, openFile }) {
+  const { data, error } = usePreview(preview ? null : chat, turn, index)
+  return h('section', { className: 'ag-review', 'aria-label': file.path },
+    h('style', null, diffCss),
+    h('header', null, '本轮改动', stats(file), h('button', { type: 'button', onClick: openFile }, '打开文件')),
+    diffBody(file, preview || data, error))
+}
+
+// The tab can outlive the chat. Keep only this file and its saved preview.
+function reviewTab(props) {
+  return openFile => {
+    const node = document.createElement('div')
+    node.style.display = 'contents'
+    const root = createRoot(node)
+    root.render(h(Review, { ...props, openFile }))
+    return { node, dispose: () => root.unmount() }
+  }
+}
+
+function Preview({ id, file, chat, turn, index, close, snapshot }) {
   const ref = useRef(null)
-  const { data: preview, error } = useAgentRead('/chats/' + encodeURIComponent(chat) + '/file-preview', { body: { turn, index } })
+  const { data: preview, error } = usePreview(chat, turn, index)
+  useImperativeHandle(snapshot, () => preview, [preview])
   useLayoutEffect(() => {
     const panel = ref.current
     const row = panel.previousElementSibling
@@ -92,6 +123,8 @@ function Preview({ id, file, chat, turn, index, close }) {
 }
 
 export function FileChanges({ turn: { id: turn, chat, changes } }) {
+  const { browser, cwd } = useContext(ResourceContext) || {}
+  const snapshot = useRef(null)
   const [expanded, expand] = useState(false)
   const [active, show] = useState(null)
   const id = useId()
@@ -112,17 +145,31 @@ export function FileChanges({ turn: { id: turn, chat, changes } }) {
     const split = file.path.lastIndexOf('/') + 1
     const selected = active === index
     return h('div', { key: index,
-      onPointerEnter: e => { if (e.pointerType !== 'touch') open(index, active == null ? 200 : 0) },
+      onPointerEnter: e => {
+        if (e.pointerType === 'touch' || e.buttons) return
+        if (selected) return cancel()
+        show(null)
+        open(index, 1000)
+      },
       onPointerLeave: e => { if (e.pointerType !== 'touch') open(null, 120) },
       onBlur: e => { if (!e.currentTarget.contains(e.relatedTarget)) open(null) },
     },
       h('button', { className: 'ag-change-row', type: 'button', 'aria-expanded': selected,
         'aria-controls': selected ? id : undefined,
         onFocus: e => { if (e.target.matches(':focus-visible')) open(index) },
-        onClick: () => open(index),
+        onClick: e => {
+          const path = absolutePath(file.path, cwd)
+          if (!browser || !path) return open(index)
+          const target = { path }
+          if (!e.metaKey && !e.ctrlKey) {
+            target.review = reviewTab({ file, chat, turn, index, preview: selected && snapshot.current })
+          }
+          open(null)
+          browser.open(target, cwd)
+        },
       }, h('span', { className: 'ag-change-path' },
         h('span', null, file.path.slice(0, split)), h('span', null, file.path.slice(split))), stats(file)),
-      selected && h(Preview, { id, file, chat, turn, index, close: () => open(null) }))
+      selected && h(Preview, { id, file, chat, turn, index, snapshot, close: () => open(null) }))
   }
   return h('div', { className: 'ag-changes' },
     h('div', { className: 'ag-changes-head' }, icon('changes', 22),

@@ -8,11 +8,12 @@ import { connect, type Connection, type Event, type Payload } from './rpc.ts'
 import { reverse, transcript } from './events.ts'
 import { messageText } from './message-text.ts'
 import { turnUsage } from './usage.ts'
-import { subscription } from './subscription.ts'
+import { refreshDelay, subscription } from './subscription.ts'
 import { channelHome, channelModels, channelProject, type ChannelOptions } from './channel.ts'
 import { privateServer } from './login.ts'
 import { commandGuard } from './guard.ts'
 import { projectActivities, projectImage, projectModels, projectThread } from './project.ts'
+import { predictions } from './predictions.ts'
 
 export const inject = ['agents']
 
@@ -26,7 +27,7 @@ async function checkAccount(rpc: Connection) {
   if (account.requiresOpenaiAuth && !account.account) {
     throw new Error('本机 Codex 尚未登录，请在 Codex 中登录后到 Apps 重新连接 ChatGPT-Codex')
   }
-  return account.account
+  return account
 }
 
 async function models(rpc: Connection) {
@@ -324,7 +325,9 @@ function serverPool(create: () => SharedServer) {
 export function apply(ctx: Context, raw: unknown) {
   const options = raw as ChannelOptions & { binary?: string; dataDir: string }
   const { binary, dataDir } = options
-  const ordinary = serverPool(() => ({ rpc: connect(binary) }))
+  const usageChanged = () => ctx.emit('flowx/subscription-changed', connector)
+  const ordinary = serverPool(() => ({ rpc: connect(binary, undefined, usageChanged) }))
+  const composer = predictions(binary)
   // Native memories belong to CODEX_HOME. Only bindings for that home may share a process.
   const channels = new Map<string, { pool: ReturnType<typeof serverPool>; bindings: Map<ChannelBinding, () => void> }>()
   function channelServer(binding: ChannelBinding): SharedServer {
@@ -350,6 +353,7 @@ export function apply(ctx: Context, raw: unknown) {
     return entry.pool.get()
   }
   function reset() {
+    composer.reset()
     for (const { bindings, pool } of channels.values()) {
       for (const [binding, detach] of bindings) binding.signal.removeEventListener('abort', detach)
       pool.close()
@@ -369,12 +373,11 @@ export function apply(ctx: Context, raw: unknown) {
     async aiSubscription(signal) {
       signal.throwIfAborted()
       const rpc = ordinary.get().rpc
-      const account = await checkAccount(rpc)
+      const identity = await checkAccount(rpc)
       signal.throwIfAborted()
-      const details = { ...await rpc.ready, ...await subscription(rpc, account) }
+      const { details, quota } = await subscription(rpc, identity, signal)
       signal.throwIfAborted()
-      const { windows, plan, balance } = details
-      return { details, quota: account?.type === 'chatgpt' ? { windows, plan, balance } : undefined }
+      return { details: { ...await rpc.ready, ...details }, quota, refreshAfterMs: quota && refreshDelay(quota) }
     },
   }
   // Keep the provider usable when Apps is absent or loaded after this plugin.
@@ -434,6 +437,11 @@ export function apply(ctx: Context, raw: unknown) {
     models: (channel, cwd) => withCodex(async (rpc, list) => channel?.space ? channelModels(list)
       : cwd ? projectModels(rpc, list, cwd) : list, channel?.signal),
     generatedImage: (cwd, session, item, signal) => withCodex(rpc => projectImage(rpc, cwd, session, item, signal), signal),
+    async suggestPrompt(cwd, session, trigger, signal) {
+      const apps = ctx.get<AppsService>('apps')
+      if (signal.aborted || (apps && !apps.hasBinding(appId))) return
+      return composer.suggest(ordinary.get().rpc, cwd, session, trigger, signal)
+    },
     async activityOrder(cwd, session, signal) {
       // History needs the current account and project, but no model catalog.
       // Viewing it must not change the connection state in Apps.
@@ -453,7 +461,7 @@ export function apply(ctx: Context, raw: unknown) {
         input = { ...input, model: model.id,
           effort: input.effort && model.efforts.includes(input.effort) ? input.effort : model.defaultEffort }
       }
-      return run(rpc, { ...input, supportsImages: model?.images }, sink, ctx, options)
+      return run(rpc, { ...input, supportsImages: model?.images }, sink, ctx, options).finally(usageChanged)
     }, sink.signal, input.channel),
   })
 }

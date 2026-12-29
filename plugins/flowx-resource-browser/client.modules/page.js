@@ -2,6 +2,7 @@ import { focus, h, icon, label, request, tool, urlFor } from './ui.js'
 import { command, finder, notice, popup, shortcut } from './controls.js'
 import { addressBar } from './address.js'
 import { devices } from './devices.js'
+import { siteIcon } from './history.js'
 import { documentFor } from './proxy.js'
 
 const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500]
@@ -19,20 +20,38 @@ export function page({ tab, target, desktop, create, web }) {
   const reload = tool('reload', '重新加载页面', () => navigate(null, loading ? 'stop' : 'reload'))
   const options = tool('more', '浏览器选项', () => showOptions())
   options.setAttribute('aria-haspopup', 'menu')
-  const device = devices(layout)
+  const device = devices(layout, !!native)
   const { surface } = device
   const error = h('div', { class: 'rb-page-error', role: 'alert', hidden: true })
   const address = addressBar(tab, web, destination => {
     if (!destination) return toast.show('请输入有效网址或搜索内容')
     focus(node)
     void navigate(destination)
-  }, siteInfo, bookmark, layout)
+  }, siteInfo, layout)
   const navigation = h('div', { class: 'rb-navigation', role: 'group', 'aria-label': '导航' }, back, forward, h('i'), reload)
   const bar = h('div', { class: 'rb-tools rb-navigation-bar' }, navigation, address.field, options)
   const find = finder('在页面中查找', search, () => { layout(); focus(node) })
-  const node = h('div', { class: 'rb-pane rb-page rb-blank', tabindex: -1 },
+  const node = h('div', { class: 'rb-pane rb-page', tabindex: -1 },
     bar, device.bar, find.node, device.stage, error, address.list, toast.node)
-  const unsubscribe = web.subscribe(() => address.state(url))
+  let iconHint, image
+  const readNative = native && (() => native(id, { type: 'favicon' }))
+  function updateTitle() {
+    image = web.visits.get(url)?.image || image
+    tab.title('globe', title.slice(0, 150), url, image)
+  }
+  void web.load()
+  const unsubscribe = web.subscribe(() => {
+    address.refresh()
+    const saved = web.visits.get(url)?.image
+    if (title && saved && image !== saved) updateTitle()
+    // Swap just the icon if history is already open. Keep menu focus and scroll.
+    if (menu.menu.isConnected) {
+      for (const row of menu.menu.querySelectorAll('button[data-hint]')) {
+        const next = web.visits.get(row.dataset.hint)?.image
+        if (next && row.firstElementChild.src !== next) row.firstElementChild.replaceWith(siteIcon(next))
+      }
+    }
+  })
   const toggleMode = () => {
     proxy = !proxy
     if (url) navigate(null, 'reload')
@@ -48,14 +67,6 @@ export function page({ tab, target, desktop, create, web }) {
         site.protocol === 'https:' ? 'HTTPS' : 'HTTP · 不安全', native ? '' : proxy ? ' · 服务代理' : ' · 直连')),
       command('copy', '复制网址', copy), openExternal(), proxyCommand(),
     ])
-  }
-  async function bookmark() {
-    if (!url) return
-    const saved = web.marks.has(url)
-    try {
-      await web.bookmark(url, title)
-      toast.show(saved ? '已移除书签' : '已添加书签')
-    } catch { toast.show('无法保存书签') }
   }
   function changeZoom(direction) {
     zoom = direction ? levels[levels.indexOf(zoom) + direction] ?? zoom : 100
@@ -75,14 +86,14 @@ export function page({ tab, target, desktop, create, web }) {
     plus.disabled = zoom === levels.at(-1)
     return h('div', { class: 'rb-zoom-row', 'data-stay': true }, h('span', {}, '缩放'), minus, reset, plus)
   }
-  function collection(items, text) {
-    const rows = [...items].reverse().map(([href, name]) => {
-      const row = command('globe', name || href, () => navigate(href))
+  function collection() {
+    const rows = [...web.visits.values()].reverse().map(({ url: href, title: name, image }) => {
+      const row = command(siteIcon(image), name || href, () => navigate(href))
       row.dataset.hint = href
       return row
     })
     menu.show(options, [command('back', '返回浏览器选项', showOptions), h('hr'),
-      ...rows, !rows.length && h('div', { class: 'rb-note' }, text)])
+      ...rows, !rows.length && h('div', { class: 'rb-note' }, '暂无历史记录')])
   }
   function startFind() {
     if (!url || !native && !proxy) return toast.show('请切换到服务代理后查找')
@@ -91,6 +102,8 @@ export function page({ tab, target, desktop, create, web }) {
   }
   async function nativeAction(type) {
     try {
+      // Restore the native page immediately after the menu closes, before capturing it.
+      layout()
       await native(id, { type })
       if (type === 'screenshot') toast.show('截图已保存到剪贴板')
     } catch (e) { toast.show(String(e.message || e)) }
@@ -104,9 +117,11 @@ export function page({ tab, target, desktop, create, web }) {
       url && command('device', device.bar.hidden ? '显示设备工具栏' : '隐藏设备工具栏',
         () => device.enable(device.bar.hidden)),
       url && h('hr'),
-      command('bookmark', '书签', () => collection(web.marks, '暂无书签'), '›'),
-      command('history', '历史记录', () => collection(web.visits, '暂无历史记录'), '›'),
-      web.visits.size > 0 && command('clear', '清除历史记录', () => { web.visits.clear(); toast.show('已清除历史记录') }),
+      command('history', '历史记录', collection, '›'),
+      web.visits.size > 0 && command('clear', '清除历史记录', async () => {
+        try { await web.remove(); toast.show('已清除历史记录') }
+        catch { toast.show('无法清除历史记录') }
+      }),
       url && h('hr'), url && command('copy', '复制网址', copy), url && openExternal(), proxyCommand(),
     ])
   }
@@ -134,7 +149,6 @@ export function page({ tab, target, desktop, create, web }) {
     if (key === 'l') address.focus()
     else if (key === 'f' && url) startFind()
     else if (key === 'r' && url) navigate(null, 'reload')
-    else if (key === 'd' && url) bookmark()
     else if (key === 'p' && url && native) nativeAction('print')
     else if (key === '[' && !back.disabled) back.click()
     else if (key === ']' && !forward.disabled) forward.click()
@@ -151,23 +165,29 @@ export function page({ tab, target, desktop, create, web }) {
   }
   function state(next) {
     if (disposed || !next) return
+    const wasLoading = loading
     let changed = false
     if (next.url && /^https?:\/\//i.test(next.url) && next.url !== url && urlFor(next.url)) {
       url = next.url
-      node.classList.remove('rb-blank')
+      iconHint = undefined
+      image = undefined
       address.state(url)
       changed = true
     }
-    if (changed || next.title && next.title !== title) {
+    const newTitle = next.title && next.title !== title
+    if (changed || newTitle) {
       title = next.title || new URL(url).host
-      tab.title('globe', title.slice(0, 150), url)
+      updateTitle()
     }
     if (next.loading !== undefined && next.loading !== loading) {
       loading = next.loading
       bar.classList.toggle('rb-busy', loading)
       label(reload, loading ? 'close' : 'reload', loading ? '停止加载' : '重新加载页面')
     }
-    if (url && !loading && (changed || next.title || next.loading === false) && error.hidden) web.visit(url, title)
+    if (url && !loading && (changed || wasLoading || newTitle) && error.hidden && !next.stopped) {
+      web.visit(url, title, { hint: iconHint, readNative, updateOnly: !changed && !wasLoading })
+        .catch(() => toast.show('无法保存访问记录'))
+    }
     reload.disabled = !url
     if (native) {
       if (next.back !== undefined) back.disabled = !next.back
@@ -180,6 +200,7 @@ export function page({ tab, target, desktop, create, web }) {
   function message(event) {
     if (!proxy || !frame || event.source !== frame.contentWindow || event.origin !== 'null' || !key || event.data?.key !== key) return
     const data = event.data
+    if (typeof data.icon === 'string') iconHint = data.icon
     if (typeof data.title === 'string' && data.title) state({ title: data.title })
     if (!visible) return
     if (data.text === find.input.value && typeof data.total === 'number') {
@@ -208,7 +229,7 @@ export function page({ tab, target, desktop, create, web }) {
     if (!find.node.hidden) find.close()
     if (!native && type === 'stop') {
       if (loading) { frame?.remove(); frame = null }
-      state({ loading: false })
+      state({ loading: false, stopped: true })
       return
     }
     try {
@@ -216,7 +237,7 @@ export function page({ tab, target, desktop, create, web }) {
         if (next) state({ url: next, loading: true })
         const result = await native(id, next ? { type, url: next } : { type })
         if (!signal.aborted) {
-          state(result)
+          state(type === 'stop' ? { ...result, stopped: true } : result)
           lastRect = null
           layout()
         }
@@ -261,14 +282,21 @@ export function page({ tab, target, desktop, create, web }) {
     native(id, rect).catch(console.error)
   }
   const observer = window.ResizeObserver && new ResizeObserver(layout)
-  const dialogs = native && new MutationObserver(layout)
+  const dialogs = native && new MutationObserver(records => {
+    // Ignore ordinary streaming updates in the other panes.
+    if (records.some(record => {
+      if (record.type === 'attributes') return record.attributeName === 'open' || record.target.matches('.rb-resize,.rb-grip')
+      const overlay = element => element === menu.menu || element.nodeType === 1 &&
+        (element.matches('dialog') || element.querySelector('dialog[open]'))
+      return [...record.addedNodes, ...record.removedNodes].some(overlay)
+    })) layout()
+  })
   observer?.observe(device.stage)
   if (!native) window.addEventListener('message', message)
-  tab.title('globe', '页面')
   state({ loading: false, back: false, forward: false })
-  if (target) void navigate(target)
+  void navigate(target)
   return {
-    node, layout, context, focus() { if (!url) focus(address.input) },
+    node, layout, context, focus() { focus(node) },
     visible(value) {
       visible = value
       if (!visible) {
@@ -290,8 +318,8 @@ export function page({ tab, target, desktop, create, web }) {
         const request = controller
         try {
           const data = await native(id, { type: 'state' })
-          if (request === controller) state(data)
-        } catch (e) { if (!disposed) failed(String(e)) }
+          if (request === controller && visible) state(data)
+        } catch (e) { if (!disposed && request === controller && visible) failed(String(e)) }
         finally { busy = false }
       }, 400)
       layout()

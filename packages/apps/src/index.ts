@@ -310,6 +310,13 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     queueMicrotask(() => ctx.emit('flowx/bindings-changed'))
   }
   const apps = new Map<string, Registration>()
+  ctx.on('flowx/bindings-changed', () => ctx.emit('flowx/client-invalidate', 'app-bindings'))
+  ctx.on('flowx/subscription-changed', (connector: Connector) => {
+    const app = apps.get(connector.id)
+    if (app?.connector === connector && app.subscription?.invalidate()) {
+      ctx.emit('flowx/client-invalidate', 'app-quota:' + connector.id)
+    }
+  })
   function origin() {
     const url = new URL(publicOrigin ?? ctx.server.address()!.url)
     if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname.replace(/^\[|\]$/g, '')))) {
@@ -600,13 +607,15 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   ctx.server.route('POST', '/api/apps/quotas', async req => {
     checkRequest(req)
     const wait = waitForRefresh(req)
+    const id = (req.body as { id?: string } | undefined)?.id
     const connected = (app: Registration) => {
       if (app.probeFailed) return false
       if (app.connector.local) return store.local(app.owner) === true
       const grant = store.read(app.owner)
       return grant && binding(app, grant)
     }
-    const providers = [...apps.values()].filter(app => app.connector.aiSubscription && connected(app))
+    const providers = [...apps.values()].filter(app =>
+      (id === undefined || app.connector.id === id) && app.connector.aiSubscription && connected(app))
     const results = await Promise.all(providers.map(async app => {
       const cache = subscription(app)
       const { id, name } = app.connector

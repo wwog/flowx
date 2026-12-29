@@ -2,6 +2,7 @@ mod decoration;
 #[cfg(target_os = "macos")]
 mod file_input;
 mod host;
+mod open_with;
 mod resource;
 #[cfg(target_os = "macos")]
 mod tapd;
@@ -22,6 +23,7 @@ struct Desktop {
     base: Url,
     server_key: String,
     host: Mutex<Option<Host>>,
+    windows: window_state::WindowState,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +97,10 @@ fn desktop_plugins(label: &str, directory: &std::path::Path) -> String {
         include_str!("../plugins/ui-update/plugin.json"),
         include_str!("../plugins/ui-update/client.js"),
     );
+    add(
+        include_str!("../plugins/ui-open-with/plugin.json"),
+        include_str!("../plugins/ui-open-with/client.js"),
+    );
     if welcome::pending(label, directory) {
         add(
             include_str!("../plugins/ui-welcome/plugin.json"),
@@ -139,9 +145,10 @@ fn open(
         .background_color(tauri::window::Color(4, 6, 13, 255))
         .title_bar_style(TitleBarStyle::Overlay)
         .hidden_title(true)
-        .traffic_light_position(LogicalPosition::new(16., 20.))
+        // Align the traffic lights with the center of the 44pt workbench title bar.
+        .traffic_light_position(LogicalPosition::new(13., 24.))
         .min_inner_size(360., 300.);
-    let builder = match window_state::load(app, label) {
+    let builder = match app.state::<Desktop>().windows.load(label) {
         Some(frame) => {
             let builder = builder.inner_size(frame.size.width as f64, frame.size.height as f64);
             if frame.reachable(app) {
@@ -269,6 +276,7 @@ fn start_workbench(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .remote(base.to_string())
         .window("*")
         .permission("allow-workbench-windows")
+        .permission("allow-open-with")
         .permission("allow-workbench-updates");
     app.add_capability(capability)?;
     app.add_capability(
@@ -289,6 +297,7 @@ fn start_workbench(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         base: base.clone(),
         server_key,
         host: Mutex::new(Some(host)),
+        windows: window_state::WindowState::new(&app.state::<host::AppDirectory>().path),
     });
     open(app, &base, "main", None, 1320, 860)?;
     tray::setup(app, &base)?;
@@ -309,6 +318,7 @@ fn main() {
     builder
         .invoke_handler(tauri::generate_handler![
             window_action,
+            open_with::file_action,
             resource::resource_page,
             welcome::welcome_action,
             tray::status_action,
@@ -331,12 +341,12 @@ fn main() {
                 let _ = tray::restore(app);
             }
             RunEvent::WindowEvent { label, event, .. } if valid_id(&label, false) => {
+                app.state::<Desktop>().windows.track(app, &label, &event);
                 if let tauri::WindowEvent::CloseRequested { api, .. } = &event {
                     if update::blocked(app) {
                         api.prevent_close();
                         return;
                     }
-                    window_state::save(app, Some(&label));
                     if label == "main" {
                         api.prevent_close();
                         if let Some(main) = app.get_webview_window(&label) {
@@ -357,7 +367,7 @@ fn main() {
             }
             RunEvent::Exit => {
                 if let Some(desktop) = app.try_state::<Desktop>() {
-                    window_state::save(app, None);
+                    desktop.windows.save_all(app);
                     desktop.host.lock().unwrap().take();
                 }
                 if let Some(directory) = app.try_state::<host::AppDirectory>() {

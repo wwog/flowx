@@ -5,11 +5,12 @@ export const shortcut = key => (mac() ? '⌘' : 'Ctrl+') + key
 
 export function command(symbol, text, action, keys, disabled = false) {
   return h('button', { type: 'button', class: 'rb-row', disabled, 'aria-label': text, onClick: action },
-    icon(symbol), h('span', {}, text), keys && h('kbd', {}, keys))
+    typeof symbol === 'string' ? icon(symbol) : symbol, h('span', {}, text), keys && h('kbd', {}, keys))
 }
 
 export function popup(tab, name) {
   const menu = h('div', { class: 'rb-popup rb-scroll fx-scroll', role: 'menu', 'aria-label': name, popover: 'manual' })
+  if (!menu.showPopover) menu.removeAttribute('popover')
   const items = () => [...menu.querySelectorAll('button:enabled,a[href]')]
   let owner, life
   function close(restore = true) {

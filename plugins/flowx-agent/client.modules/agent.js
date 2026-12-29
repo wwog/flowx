@@ -41,12 +41,14 @@ function useChatStream(id, refresh, visit) {
   return { history: data, offline, reload: retry, error }
 }
 
-export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePicker, cardView, visit }) {
+export function Agent({ sidebar, shell, state, css, festivals, resources, desktop, FilePicker, cardView, visit }) {
   const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
+  const browser = useSyncExternalStore(resources.subscribe, resources.snapshot)
   const { data = empty, error: listError, retry: refresh } = useAgentRead('', { visit })
   const selection = state.selection || {}
   const { compose } = selection
   const [dialog, open] = useState(null)
+  const [readTurn, setReadTurn] = useState(null)
   const { busy, error, fail, run, execute } = useAction()
   const [branching, setBranching] = useState(null)
   const [upload, setUpload] = useState(null)
@@ -168,8 +170,9 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
   })
   const canBranch = provider && history?.canBranch && !chat.channel
   const branchDisabled = running || chat?.running || busy || !!branching
+  const cwd = chat?.project ? project?.cwd : history?.workspace
   const actions = useMemo(() => ({
-    visit, fail, pending: branching, branchDisabled,
+    visit, browser, cwd, fail, pending: branching, branchDisabled,
     branch: canBranch ? async turn => {
       if (branchDisabled) return
       const initial = state.selection
@@ -185,11 +188,11 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
         if (!visit.aborted && state.selection === initial) fail(e.message)
       } finally { setBranching(null) }
     } : undefined,
-  }), [visit, chat?.id, canBranch, branching, branchDisabled])
+  }), [visit, chat?.id, canBranch, branching, branchDisabled, browser, cwd])
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   return h('div', { className: 'ag-main', ref: main },
     h('style', null, css),
-    createPortal(h(Sidebar, { data, project, chatId: chat?.id, section: selection.section, select, shell, updateChat, visit,
+    createPortal(h(Sidebar, { data, project, chatId: chat?.id, readTurn, section: selection.section, select, shell, updateChat, visit,
       showQueue: () => select(project?.id, null, provider?.id, 'queue'), open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
     queue ? h(Queue, { data, shell, open: t => select(t.project, { id: t.chat, turn: t.turn }) }) :
     h('header', { className: 'ag-head fx-titlebar' },
@@ -197,6 +200,7 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, '正在重新连接…')),
     queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, shell, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
+      unreadTurn: chat.unreadTurn, setReadTurn,
       editMessage: provider?.canEditMessages && !chat.channel && !chat.running && !busy ? editMessage : undefined,
       workflowMessages: history?.workflowMessages, storage: state.storage,
       attachmentCount, connected: chat.connected, restoreText: chat.connected && !draft.text && !attachmentCount ? text => {
@@ -233,6 +237,8 @@ export function Agent({ sidebar, shell, state, css, festivals, desktop, FilePick
       settings, select: switchProject, open, draft, change, changeChannelMode, provider, models, mode,
       providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null, confirmed: undefined }); switchProject(project.id, id) },
       greeting: !chat && festival?.greeting,
+      suggestionTurn: data.settings?.promptSuggestions && provider?.canSuggestPrompt && chat?.project && !chat.channel &&
+        !chat.running && !pending && !latest?.task && latest?.status === 'completed' ? latest.id : undefined,
       busy: busy || (chat?.running && !steerable) || (chat && !history),
       running, steerable, submit, stop, fail, chat, input, main }),
     dialog && h(Dialog, { dialog, close: () => open(null), data, update: refresh, select, shell, FilePicker,

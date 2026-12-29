@@ -1,7 +1,7 @@
 import { h, tooltips, focus, icon, label, request, tool, urlFor, fileIcon } from './client.modules/ui.js'
 import { css } from './client.modules/style.js'
 import { files } from './client.modules/files.js'
-import { webSession } from './client.modules/address.js'
+import { siteIcon, visitRow, webSession } from './client.modules/history.js'
 import { page } from './client.modules/page.js'
 import { terminal, terminalReader } from './client.modules/terminal.js'
 
@@ -9,27 +9,69 @@ export const inject = ['shell']
 const minMain = 320
 const minPanel = 304
 
-function launcher(tab, directory, open) {
+function launcher(tab, directory, open, web) {
   const input = h('input', { type: 'text', placeholder: '搜索文件或输入 URL', 'aria-label': '搜索文件或输入 URL',
     autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' })
   const go = tool('enter', '打开', submit)
   const field = h('div', { class: 'rb-field' }, icon('search', 18), input, go)
-  const choices = [['terminal', '终端'], ['page', '页面'], ['folder', '文件']]
+  const choices = [['terminal', '终端'], ['folder', '文件']]
   const tiles = h('div', {}, h('h3', {}, '打开'), h('div', { class: 'rb-tiles' }, choices.map(([type, title]) =>
     h('button', { type: 'button', onClick: () => open(type) }, icon(type, 18), title))))
-  const results = h('div', { class: 'rb-results rb-scroll fx-scroll' })
+  const direct = h('div')
+  const recent = h('div')
+  const files = h('div')
+  const results = h('div', { class: 'rb-results rb-scroll fx-scroll', id: tab.id + '-results',
+    role: 'listbox', 'aria-label': '文件和访问记录' }, direct, recent, files)
   const note = text => h('div', { class: 'rb-note', role: 'status' }, text)
   const node = h('div', { class: 'rb-start rb-scroll fx-scroll' }, h('div', { class: 'rb-launch' }, field, tiles, results))
-  let timer, lookup, selected
+  input.setAttribute('role', 'combobox')
+  input.setAttribute('aria-autocomplete', 'list')
+  input.setAttribute('aria-controls', results.id)
+  let timer, lookup, selected, showing = false, serial = 0
+  const rows = () => [...results.querySelectorAll('[role=option]')]
   function select(item) {
-    selected?.removeAttribute('aria-current')
+    selected?.removeAttribute('aria-selected')
     selected = item
-    item?.setAttribute('aria-current', 'true')
+    if (!item) return input.removeAttribute('aria-activedescendant')
+    item.setAttribute('aria-selected', 'true')
+    input.setAttribute('aria-activedescendant', item.id)
   }
-  function row(name, title, action) {
-    const button = h('button', { type: 'button', class: 'rb-row', onClick: action, dataset: { hint: title } }, icon(name), h('span', {}, title))
-    results.append(button)
-    if (!selected) select(button)
+  function append(parent, item) {
+    item.id = results.id + '-' + ++serial
+    item.onpointermove = event => { if (event.pointerType !== 'touch' && item !== selected) select(item) }
+    parent.append(item)
+    if (!selected) select(item)
+  }
+  function row(name, title, action, parent = files) {
+    append(parent, h('div', { class: 'rb-row', role: 'option', onClick: action,
+      dataset: { hint: title } }, icon(name), h('span', {}, title)))
+  }
+  function refresh() {
+    const query = input.value.trim()
+    const previous = selected?.dataset.url
+    if (recent.contains(selected)) select()
+    const scroll = results.scrollTop
+    recent.replaceChildren()
+    if (showing) {
+      for (const item of web.recent(query, direct.firstElementChild ? urlFor(query) : undefined)) {
+        const entry = visitRow(item, href => open('page', href), href => web.remove(href).catch(() => {
+          recent.append(note('无法删除访问记录'))
+        }))
+        append(recent, entry)
+        if (item.url === previous) select(entry)
+      }
+    }
+    if (!selected) select(rows()[0])
+    tiles.hidden = !!query || !!recent.childElementCount
+    results.hidden = !tiles.hidden
+    input.setAttribute('aria-expanded', String(!results.hidden))
+    results.scrollTop = scroll
+  }
+  const unsubscribe = web.subscribe(refresh)
+  function showRecent() {
+    showing = true
+    void web.load()
+    refresh()
   }
   function submit() {
     if (selected) selected.click()
@@ -40,23 +82,27 @@ function launcher(tab, directory, open) {
     lookup?.abort()
     select()
     const query = input.value.trim()
-    tiles.hidden = !!query
-    results.hidden = go.hidden = !query
-    results.replaceChildren()
+    direct.replaceChildren()
+    files.replaceChildren()
+    go.hidden = !query
+    showing = false
+    refresh()
+    results.scrollTop = 0
     if (!query) return
     const url = urlFor(query)
     const fileName = !query.includes('/') && /\.(tsx?|jsx?|css|vue|html?|json|mjs|md|py|rs|txt|go|sh|ya?ml|toml|png|jpe?g|webp|svg|pdf|csv|tsv|zip|docx|pptx|xlsx|mp[34]|wav|mov|webm|gif|sql|java|cpp|swift|mdx)$/i.test(query)
-    if (url && !fileName) row('page', url, () => open('page', url))
+    if (url && !fileName) row('globe', url, () => open('page', url), direct)
     if (query.startsWith('/')) {
       row('file', query, () => open('folder', { path: query, name: query, directory: query.endsWith('/') }))
       return
     }
+    showRecent()
     if (/^https?:\/\//i.test(query)) {
-      if (!url) results.append(note('网址无效'))
+      if (!url) files.append(note('网址无效'))
       return
     }
     const status = note('正在搜索…')
-    results.append(status)
+    files.append(status)
     lookup = new AbortController()
     const { signal } = lookup
     timer = setTimeout(async () => {
@@ -65,30 +111,41 @@ function launcher(tab, directory, open) {
         if (signal.aborted) return
         status.remove()
         for (const item of entries) row(item.directory ? 'directory' : fileIcon(item.name), item.name, () => open('folder', item))
-        if (url && fileName) row('page', url, () => open('page', url))
-        if (!entries.length && !url) results.append(note('没有找到匹配的文件'))
-        if (truncated) results.append(note('搜索范围有限，试试更具体的目录或文件名'))
+        if (url && fileName) row('globe', url, () => open('page', url))
+        if (!entries.length && !url && !recent.childElementCount) files.append(note('没有找到匹配的文件'))
+        if (truncated) files.append(note('搜索范围有限，试试更具体的目录或文件名'))
       } catch (error) {
         if (!signal.aborted) status.textContent = error.message
       }
     }, 180)
   }
+  results.onmousedown = e => e.preventDefault()
+  input.onclick = () => { if (!input.value.trim()) showRecent() }
+  input.onblur = () => { if (!input.value.trim()) { showing = false; refresh() } }
   input.oninput = update
   input.onkeydown = event => {
     if (event.isComposing) return
-    if (event.key === 'Enter') submit()
-    if (event.key === 'Escape') { input.value = ''; update() }
-    if (['ArrowUp', 'ArrowDown'].includes(event.key)) {
-      const rows = [...results.querySelectorAll('button')]
-      if (!rows.length) return
+    if (event.key === 'Enter') { event.preventDefault(); submit() }
+    if (event.key === 'Escape') { event.preventDefault(); input.value = ''; update() }
+    if (event.shiftKey && event.key === 'Delete' && selected?.classList.contains('rb-visit')) {
       event.preventDefault()
-      select(rows[(rows.indexOf(selected) + (event.key === 'ArrowUp' ? -1 : 1) + rows.length) % rows.length])
-      selected.scrollIntoView({ block: 'nearest' })
+      selected.querySelector('button').click()
+    }
+    if (['ArrowUp', 'ArrowDown'].includes(event.key)) {
+      const first = results.hidden
+      if (first) showRecent()
+      const choices = rows()
+      if (!choices.length) return
+      event.preventDefault()
+      const offset = event.key === 'ArrowUp' ? -1 : 1
+      select(first ? choices[offset === 1 ? 0 : choices.length - 1]
+        : choices[(choices.indexOf(selected) + offset + choices.length) % choices.length])
+      selected.scrollIntoView?.({ block: 'nearest' })
     }
   }
   tab.title('add', '新标签页')
   update()
-  return { node, focus: () => focus(input), dispose() { clearTimeout(timer); lookup?.abort() } }
+  return { node, focus: () => focus(input), dispose() { unsubscribe(); clearTimeout(timer); lookup?.abort() } }
 }
 
 export function apply(ctx) {
@@ -105,23 +162,34 @@ export function apply(ctx) {
   const content = h('div', { class: 'rb-content' })
   const resize = h('div', { class: 'rb-resize fx-nav-resizer', role: 'separator', 'aria-label': '资源浏览器宽度',
     'aria-orientation': 'vertical', tabindex: 0, 'aria-valuemin': minPanel, dataset: { hint: '拖动调整宽度，双击恢复默认宽度' } })
+  const bar = h('div', { class: 'rb-bar fx-titlebar' }, strip, add, h('div', { class: 'rb-space' }), expand, hide)
   const panel = h('aside', { class: 'rb-panel', 'aria-label': '资源浏览器', hidden: true },
-    h('style', {}, css), resize, h('div', { class: 'rb-bar fx-titlebar' }, strip, add, h('div', { class: 'rb-space' }), expand, hide), content)
+    h('style', {}, css), resize, bar, content)
   const mount = ctx.shell.mountPanel(toggle, panel)
   const directory = () => ctx.shell.activeView() === 'agent' ? ctx.get('agent.projectDirectory')?.() : undefined
   const lifetime = new window.AbortController()
   const { signal } = lifetime
   tooltips(toggle, panel, signal)
   let current, full = false, drag, preferred, serial = 0
+  // Track the actual animated widths. Only the tab strip may scroll, never its ancestors.
+  const tabSizes = window.ResizeObserver && new ResizeObserver(entries => {
+    let resized = false
+    for (const { target } of entries) {
+      if (target.tagName === 'SPAN') target.classList.toggle('rb-truncated', target.scrollWidth > target.clientWidth)
+      else resized = true
+    }
+    if (resized && current && !panel.hidden) reveal(current.head)
+  })
+  tabSizes?.observe(strip)
+  strip.addEventListener('scroll', fadeEdges, { passive: true, signal })
   const room = () => Math.floor(window.innerWidth - mount.sidebarWidth() - minMain)
   const width = () => Math.min(room(), preferred ?? Math.max(minPanel, Math.min(600, Math.round(window.innerWidth * .355))))
   function layout() {
     if (panel.hidden) return
+    releaseWidths()
     const narrow = room() < minPanel
-    const cover = narrow || full
-    mount.cover(cover)
-    panel.classList.toggle('rb-full', cover)
-    panel.style.width = Math.max(minPanel, width()) + 'px'
+    mount.cover(narrow ? 'main' : full ? 'window' : undefined)
+    panel.style.width = narrow || full ? '' : width() + 'px'
     resize.setAttribute('aria-valuemax', Math.max(minPanel, room()))
     resize.setAttribute('aria-valuenow', Math.max(minPanel, width()))
     expand.hidden = narrow
@@ -129,17 +197,34 @@ export function apply(ctx) {
     if (current) reveal(current.head)
     current?.view.layout?.()
   }
-  function show() {
+  function showPanel() {
     ctx.shell.closeSidebar()
     toggle.hidden = true
     panel.hidden = false
     layout()
+  }
+  function show() {
+    showPanel()
     if (!current) create()
     else activate(current)
   }
+  ctx.provide('resourceBrowser', {
+    open(target, cwd) {
+      if (panel.hidden) showPanel()
+      if (target.url) create('page', target.url)
+      else create('folder', target, cwd)
+    },
+    async image(path, signal) {
+      const data = await request('file', { path, imageOnly: true }, signal)
+      if (!data.image) throw Error('无法预览图片')
+      return data.image
+    },
+  })
   function collapse() {
+    releaseWidths()
+    finishExits()
     current?.view.visible?.(false)
-    mount.cover(false)
+    mount.cover()
     full = false
     toggle.hidden = false
     panel.hidden = true
@@ -158,40 +243,100 @@ export function apply(ctx) {
     tab.view.visible?.(!panel.hidden)
     if (moveFocus) tab.view.focus?.()
   }
+  // Leave room for one 90px tab even in a very narrow desktop title bar.
+  function edgeWidth() {
+    return Math.min(40, Math.max(0, (strip.clientWidth - 90) / 2))
+  }
+  function fadeEdges() {
+    const end = Math.max(0, strip.scrollWidth - strip.clientWidth)
+    const left = Math.max(0, Math.min(end, strip.scrollLeft))
+    const edge = edgeWidth()
+    strip.style.setProperty('--rb-edge', edge + 'px')
+    strip.style.setProperty('--rb-left', Math.min(edge, left) + 'px')
+    strip.style.setProperty('--rb-right', Math.min(edge, end - left) + 'px')
+  }
   function reveal(item) {
-    if (item.offsetLeft < strip.scrollLeft) strip.scrollLeft = item.offsetLeft
-    if (item.offsetLeft + item.offsetWidth > strip.scrollLeft + strip.clientWidth) {
-      strip.scrollLeft = item.offsetLeft + item.offsetWidth - strip.clientWidth
-    }
+    // A clipped neighbour slides into the vacant slot. Scrolling to it now would move it twice.
+    if (strip.querySelector('.rb-exit')) return fadeEdges()
+    const edge = edgeWidth()
+    const start = item.offsetLeft - edge
+    const end = item.offsetLeft + item.offsetWidth + edge - strip.clientWidth
+    if (start < strip.scrollLeft) strip.scrollLeft = Math.max(0, start)
+    else if (end > strip.scrollLeft) strip.scrollLeft = Math.min(strip.scrollWidth - strip.clientWidth, end)
+    fadeEdges()
   }
   function numberTerminals() {
     const terminals = tabs.filter(t => t.view?.number)
     terminals.forEach((t, index) => t.view.number(index + 1, terminals.length))
   }
-  async function close(tab) {
+  // Keep the next close button under the pointer during a sequence of closes.
+  let releaseTimer
+  function releaseWidths() {
+    if (!strip.classList.contains('rb-hold')) return
+    clearTimeout(releaseTimer)
+    strip.style.removeProperty('--rb-held-width')
+    strip.classList.remove('rb-hold')
+  }
+  bar.onpointerenter = () => clearTimeout(releaseTimer)
+  bar.onpointerleave = () => {
+    if (strip.classList.contains('rb-hold')) releaseTimer = setTimeout(releaseWidths, 300)
+  }
+  window.addEventListener('blur', releaseWidths, { signal })
+  bar.addEventListener('wheel', releaseWidths, { signal, passive: true })
+  function finishExits() {
+    for (const head of strip.querySelectorAll('.rb-exit')) head.remove()
+  }
+  function dismissHead({ head, select }, hold) {
+    // Keep only the inert header for the exit. A tab may still be opening or flex-shrunk.
+    const width = tabs.length && !panel.hidden && head.getAnimations && head.getBoundingClientRect().width
+    if (!width) return head.remove()
+    if (hold && bar.matches(':hover') && !strip.querySelector('.rb-enter, .rb-enter-keyframes')) {
+      strip.style.setProperty('--rb-held-width', width + 'px')
+      strip.classList.add('rb-hold')
+    } else releaseWidths()
+    head.inert = true
+    select.setAttribute('aria-selected', 'false')
+    head.style.setProperty('--rb-exit-width', width + 'px')
+    head.className = 'rb-tab rb-exit'
+    const animations = head.getAnimations()
+    if (!animations.length) return head.remove()
+    Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+      if (!head.isConnected) return
+      head.remove()
+      if (current && !panel.hidden) reveal(current.head)
+    })
+  }
+  async function close(tab, pointer = false) {
     if (tab.view.canClose && !await tab.view.canClose()) return
     const index = tabs.indexOf(tab)
     if (index < 0) return
     tabs.splice(index, 1)
     if (tab.view.number) numberTerminals()
     tab.view.dispose?.()
-    tab.head.remove()
+    tabSizes?.unobserve?.(tab.head)
+    if (tab.select.lastElementChild) tabSizes?.unobserve?.(tab.select.lastElementChild)
+    dismissHead(tab, pointer && index < tabs.length)
     tab.pane.remove()
-    if (current !== tab) return
+    if (current !== tab) return fadeEdges()
     current = undefined
     if (!tabs.length) collapse()
     else activate(tabs[Math.min(index, tabs.length - 1)])
   }
   function create(kind = 'add', target, cwd = directory(), after) {
+    releaseWidths()
+    finishExits()
     const select = h('button', { type: 'button', role: 'tab', 'aria-selected': 'false', onClick: () => activate(tab) })
-    const remove = tool('close', '关闭标签页', () => close(tab))
+    const remove = tool('close', '关闭标签页', event => close(tab, event.detail > 0 && event.pointerType !== 'touch'))
     remove.tabIndex = -1
     const head = h('div', { class: 'rb-tab', role: 'presentation' }, select, remove)
     const pane = h('div', { class: 'rb-pane', role: 'tabpanel', hidden: true })
-    const tab = { head, select, pane, id: 'resource-' + ++serial, title(iconName, name, hint = name) {
-      tab.original = { iconName, name, hint }
+    const tab = { head, select, pane, id: 'resource-' + ++serial, title(iconName, name, hint = name, image) {
+      tab.original = { iconName, name, hint, image }
       name = tab.customName || name
-      select.replaceChildren(icon(iconName), h('span', {}, name))
+      if (select.lastElementChild) tabSizes?.unobserve?.(select.lastElementChild)
+      const caption = h('span', {}, name)
+      select.replaceChildren(image ? siteIcon(image) : icon(iconName), caption)
+      if (head.isConnected) tabSizes?.observe(caption)
       select.dataset.hint = hint
       remove.setAttribute('aria-label', '关闭 ' + name)
       pane.setAttribute('aria-label', name)
@@ -205,8 +350,8 @@ export function apply(ctx) {
         input.onblur = null
         if (save) tab.customName = input.value.trim()
         input.remove()
-        const { iconName, name, hint } = tab.original
-        tab.title(iconName, name, hint)
+        const { iconName, name, hint, image } = tab.original
+        tab.title(iconName, name, hint, image)
       }
       input.onblur = () => done(true)
       input.onkeydown = e => {
@@ -236,21 +381,30 @@ export function apply(ctx) {
       activate(next, false)
       focus(next.select)
     }
-    head.onauxclick = event => { if (event.button === 1) close(tab) }
+    head.onauxclick = event => { if (event.button === 1) close(tab, true) }
     function open(type, value, path = directory()) {
       tab.view?.dispose?.()
       const options = { tab, cwd: path, target: value, create, desktop, reader, web, ctx }
-      tab.view = type === 'add' ? launcher(tab, directory, open)
+      tab.view = type === 'add' ? launcher(tab, directory, open, web)
         : type === 'folder' ? files(options) : type === 'terminal' ? terminal(options) : page(options)
       pane.replaceChildren(tab.view.node)
       if (tab.view.number) numberTerminals()
       activate(tab)
     }
     const index = after ? tabs.indexOf(after) + 1 : tabs.length
+    // Safari 17.0 has CSS animations but lacks @starting-style.
+    const entry = 'CSSStartingStyleRule' in window ? 'rb-enter' : 'rb-enter-keyframes'
+    const animate = tabs.length && !panel.hidden && head.getAnimations
+    if (animate) head.classList.add(entry)
     strip.insertBefore(head, tabs[index]?.head ?? null)
+    tabSizes?.observe(head)
     tabs.splice(index, 0, tab)
     content.append(pane)
     open(kind, target, cwd)
+    if (animate) {
+      // Clear the entry state on cancellation too, so reopening the panel never replays it.
+      Promise.allSettled(head.getAnimations().map(animation => animation.finished)).then(() => head.classList.remove(entry))
+    }
   }
   function setWidth(value) {
     preferred = value == null ? undefined : Math.max(minPanel, Math.min(Math.round(value), room()))
@@ -278,6 +432,7 @@ export function apply(ctx) {
     if (tabs.some(tab => tab.view.dirty?.())) { event.preventDefault(); event.returnValue = true }
   }, { signal })
   panel.addEventListener('keydown', event => {
+    releaseWidths()
     if (event.defaultPrevented || event.isComposing) return
     if (event.key === 'Escape' && full) { full = false; layout() }
     if (!event.metaKey && (!event.ctrlKey || event.target.closest('.rb-terminal'))) return
@@ -286,7 +441,10 @@ export function apply(ctx) {
   })
   function dispose() {
     lifetime.abort()
+    releaseWidths()
+    finishExits()
     observer?.disconnect()
+    tabSizes?.disconnect()
     for (const tab of tabs.splice(0)) tab.view.dispose?.()
     reader.dispose()
   }

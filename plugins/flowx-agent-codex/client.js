@@ -1,10 +1,12 @@
 import { themePalette } from '@flowx/client-modules/ui'
+import { usageButton } from './client.modules/usage.js'
 
-export const inject = []
+export const inject = ['slots', 'shell']
 
 export function apply(ctx) {
   const snapshots = new WeakMap()
-  ctx.provide('apps.view.codex', props => details(props, snapshots))
+  ctx.provide('apps.view.codex', props => details(props, snapshots, ctx))
+  ctx.slots.register('settings-actions', () => usageButton(ctx))
 }
 
 const CSS = `
@@ -83,7 +85,7 @@ function period(minutes, index) {
   return minutes + ' 分钟额度'
 }
 
-function details({ app, el, button, icon, post, manage }, snapshots) {
+function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
   const node = el('div', 'fx-codex')
   const head = el('header', 'fx-codex-head')
   const name = el('div', 'fx-apps-info')
@@ -95,10 +97,10 @@ function details({ app, el, button, icon, post, manage }, snapshots) {
   node.append(el('style', '', CSS), head, body)
   let disposed = false
 
-  function quota({ minutes, used, resetAt }, index) {
+  function quota({ minutes, used, resetAt }, index, allowed) {
     const block = el('div')
     const label = period(minutes, index)
-    const left = Number((100 - used).toFixed(2))
+    const left = Math.max(allowed ? 1 : 0, Number((100 - used).toFixed(2)))
     const top = el('div', 'fx-codex-line')
     top.append(el('span', '', label), el('strong', '', '剩余 ' + left + '%'))
     const meter = el('div', 'fx-codex-meter')
@@ -141,7 +143,7 @@ function details({ app, el, button, icon, post, manage }, snapshots) {
     box.append(account)
     if (data.windows.length) {
       const limits = el('div', 'fx-codex-limits')
-      limits.append(...data.windows.map(quota))
+      limits.append(...data.windows.map((period, index) => quota(period, index, data.allowed)))
       box.append(limits)
     } else {
       box.append(el('p', 'fx-codex-note', data.login === 'ChatGPT'
@@ -218,6 +220,12 @@ function details({ app, el, button, icon, post, manage }, snapshots) {
     else load()
   }
   document.addEventListener('visibilitychange', onVisibilityChange)
+  const off = ctx.on('invalidate', key => {
+    if (key !== 'app-quota:codex') return
+    const cached = snapshots.get(app)
+    if (cached) cached.nextRead = 0
+    load()
+  })
   load()
   return {
     node,
@@ -225,6 +233,7 @@ function details({ app, el, button, icon, post, manage }, snapshots) {
     deactivate() { active = false; clearTimeout(timer) },
     dispose() {
       disposed = true
+      off()
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       node.remove()

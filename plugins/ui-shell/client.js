@@ -1,4 +1,4 @@
-import { el, h, scrollPane, themePalette } from '@flowx/client-modules/ui'
+import { el, h, scrollPane, sidebarIcon, themePalette } from '@flowx/client-modules/ui'
 import { navIcon, pageIcon, pluginsIcon, settingsIcon, workflowIcon } from './client.modules/icons.js'
 import { installNavTabs, installNavLayout } from './client.modules/nav.js'
 import { runningStyles } from './client.modules/running.js'
@@ -22,7 +22,6 @@ const CSS = `
 ${themePalette({
   bg: ['#fff', '#0e0f12'],
   paper: ['#fdfcfb', '#141519'],
-  canvas: ['#f8f8f9', '#101012'],
   grid: ['#dcdde1', '#323237'],
   panel: ['#fff', '#15161b'],
   'panel-2': ['#f6f6f7', '#1d1f26'],
@@ -78,6 +77,7 @@ ${themePalette({
   color-scheme: light dark;
   --fx-mono: var(--fx-default-mono);
   --fx-sans: var(--fx-default-sans);
+  --fx-nav-label-size: 11px;
   --fx-default-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   --fx-default-sans: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -118,11 +118,14 @@ button, input, textarea, select { font: inherit; color: inherit; }
   ${scrollPane}
 }
 .fx-shell {
-  --fx-compact-header: 47px;
+  --fx-title-height: 44px;
+  --fx-title-start: 10px;
+  --fx-title-end: 10px;
+  --fx-compact-header: calc(var(--fx-title-height) + 1px);
   --fx-compact-footer: calc(${TAB_SIZE}px + 13px + env(safe-area-inset-bottom, 0px));
   height: 100%; width: 100%; display: flex; min-height: 0;
 }
-.fx-shell.fx-desktop { --fx-compact-header: 55px; }
+.fx-shell.fx-desktop { --fx-title-start: 87px; }
 /* Let the full-width page slide over the stationary navigation without resizing either pane per frame. */
 .fx-shell.fx-nav-moving { position: relative; overflow: clip; }
 .fx-nav-moving .fx-shell-nav { position: absolute; inset: 0 auto 0 0; pointer-events: none; }
@@ -136,6 +139,14 @@ button, input, textarea, select { font: inherit; color: inherit; }
   background: var(--fx-bg); box-shadow: -1px 0 var(--fx-border);
 }
 .fx-shell-main { flex: 1; min-height: 0; display: flex; min-width: 0; }
+.fx-shell > [data-panel-cover] { position: fixed; inset: 0; z-index: 85; }
+/* Stack the panel over the existing main view without taking the sidebar out of layout. */
+.fx-shell:not(.fx-compact):has(> [data-panel-cover="main"]) {
+  display: grid; grid-template: minmax(0, 1fr) / auto minmax(0, 1fr);
+  .fx-shell-main, > [data-panel-cover] { grid-area: 1 / 2; }
+  .fx-shell-main { visibility: hidden; }
+  > [data-panel-cover] { position: relative; inset: auto; z-index: auto; }
+}
 .fx-skip-main {
   position: fixed; z-index: 100; inset: 8px auto auto 8px; padding: 10px 16px; border-radius: 8px;
   text-decoration: none;
@@ -149,7 +160,7 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 .fx-shell-nav, .fx-settings { color: var(--fx-label); }
 .fx-shell-nav {
   position: relative; width: var(--fx-nav-width); flex: none; min-height: 0; display: flex; flex-direction: column;
-  gap: 8px; padding: 16px ${NAV_PADDING}px 0; background: var(--fx-paper); border-right: 1px solid var(--fx-border);
+  gap: 8px; padding: 0 ${NAV_PADDING}px; background: var(--fx-paper); border-right: 1px solid var(--fx-border);
 }
 .fx-nav-resizer {
   position: absolute; inset: 0 -5px 0 auto; width: 9px; z-index: 40;
@@ -159,15 +170,33 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   content: ''; position: absolute; inset: 0 4px;
   background: linear-gradient(var(--fx-border), var(--fx-focus) 28% 72%, var(--fx-border));
 }
-.fx-brand-row { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 4px; }
-.fx-desktop .fx-brand-row { padding-inline-start: 84px; }
-.fx-panel-toggle { margin-inline: auto 8px; }
-.fx-shell:not(.fx-compact):has(.ag-head) .fx-panel-toggle {
-  position: fixed; inset: 9px 9px auto auto; z-index: 35; margin: 0;
+.fx-brand-row {
+  display: grid; align-items: center; flex: none;
+  grid-template: var(--fx-title-height) 42px / minmax(0, 1fr) auto;
 }
-.fx-shell:not(.fx-compact):has(.fx-panel-toggle:not([hidden])) .ag-head { padding-inline-end: 52px; }
+.fx-nav-toggle {
+  display: none; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; color: var(--fx-muted);
+}
+.fx-nav-toggle svg { pointer-events: none; }
+.fx-nav-toggle:hover { color: var(--fx-ink); background: var(--fx-hover); }
+.fx-panel-toggle {
+  position: fixed; z-index: 35; top: calc(var(--fx-title-height) / 2 - 14px); right: var(--fx-title-end);
+}
+/* Scroll page content below the window controls. The graph extends to the top. */
+.fx-shell:not(.fx-compact):has(> .fx-panel-toggle) {
+  .ag-head, .fx-topbar { padding-inline-end: 52px; }
+  .fx-shell-main:has(> .fx-settings) { padding-block-start: var(--fx-title-height); }
+  .fx-shell-main > .fx-settings { padding-block-start: clamp(4px, 5vw - var(--fx-title-height), 16px); }
+  .ag-queue { margin-block-start: var(--fx-title-height); padding-block-start: 6px; }
+}
+@container workbench (width >= 560px) {
+  .fx-shell:not(.fx-compact):has(> .fx-panel-toggle) .fx-editor-panel:not(.fx-edge-panel-left) {
+    padding-top: var(--fx-title-height);
+  }
+}
 .fx-theme-picker {
-  display: grid; place-items: center; width: 30px; height: 30px; padding: 0; margin: -3px -4px -3px 0;
+  grid-area: 1 / 2; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; margin-inline-end: 2px;
   background: transparent; color: var(--fx-muted); border: 0; border-radius: 50%;
 }
 .fx-theme-picker:hover { background: var(--fx-hover); color: var(--fx-ink); }
@@ -219,7 +248,10 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
       transparent calc(var(--fx-wave-radius) + 14px));
   }
 }
-.fx-nav-brand { display: flex; align-items: center; height: 24px; font-size: 18px; }
+.fx-nav-brand {
+  grid-row: 2; display: flex; align-items: center; width: max-content; height: 24px;
+  font-size: 18px; margin-inline-start: 5px;
+}
 .fx-nav-brand > svg { height: .9em; width: auto; pointer-events: none; }
 .fx-nav-list {
   position: relative; display: grid; grid-template-columns: repeat(auto-fit, ${TAB_SIZE}px);
@@ -227,13 +259,11 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   justify-content: center; flex: none; min-width: 0; gap: ${TAB_GAP}px; padding-bottom: 8px; isolation: isolate;
   border-bottom: 1px solid var(--fx-border);
 }
-.fx-nav-item, .fx-nav-toggle {
-  display: flex; align-items: center; justify-content: center;
-  flex-direction: column; gap: 2px; padding: 6px 3px; border: 0; border-radius: 9px;
-  font-size: 11px; font-weight: 500; background: transparent;
-}
 .fx-nav-item {
-  position: relative; flex: none; width: ${TAB_SIZE}px; height: ${TAB_SIZE}px; padding-inline: 2px;
+  display: flex; align-items: center; justify-content: center;
+  flex-direction: column; gap: 2px; padding: 6px 2px; border: 0; border-radius: 9px;
+  font-size: var(--fx-nav-label-size); font-weight: 500; background: transparent;
+  position: relative; flex: none; width: ${TAB_SIZE}px; height: ${TAB_SIZE}px;
   touch-action: none; -webkit-touch-callout: none;
 }
 .fx-nav-highlight {
@@ -272,9 +302,6 @@ ${runningStyles}
   position: fixed; z-index: 100; pointer-events: none; color: var(--fx-ink); background: var(--fx-panel);
   box-shadow: inset 0 0 0 1px var(--fx-border-strong), 0 2px 6px var(--fx-shadow-deep);
 }
-.fx-nav-toggle:is(:hover, [aria-expanded="true"]) {
-  background: var(--fx-tint); color: var(--fx-ink);
-}
 /* Snapshot just the two content areas so the navigation stays live. */
 :root.fx-page-switch { view-transition-name: none; }
 .fx-page-switch .fx-shell-main { view-transition-name: fx-main; }
@@ -283,7 +310,7 @@ ${runningStyles}
 .fx-page-switch::view-transition-group(fx-main),
 .fx-page-switch::view-transition-group(fx-sidebar) { animation-duration: 180ms; }
 .fx-page-sidebar { flex: 1; min-height: 0; min-width: 0; overflow: auto; }
-.fx-nav-toggle, .fx-nav-scrim, .fx-page-sidebar:empty { display: none; }
+.fx-nav-scrim, .fx-page-sidebar:empty { display: none; }
 .fx-side-row, .fx-side-heading {
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px;
   font-size: 13.5px; background: transparent; text-align: left; border: none; border-radius: 9px;
@@ -389,10 +416,14 @@ body:has(dialog[open], [popover]:popover-open, [role="menu"], [role="listbox"], 
 .fx-small { font-size: 11.5px; }
 .fx-mono { font-family: var(--fx-mono); }
 
-.fx-open-settings { flex:none; order:1; margin:auto 0 10px; color:var(--fx-label); padding:10px; font-weight:500 }
-.fx-desktop-actions { flex:none; order:1; margin-top:auto }
+.fx-nav-footer {
+  flex: none; order: 1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  row-gap: 8px; margin: auto 0 10px;
+}
+.fx-open-settings { color:var(--fx-label); padding:10px; font-weight:500 }
+.fx-settings-actions { display: flex; align-items: center; }
+.fx-desktop-actions { grid-column: 1 / -1; }
 .fx-desktop-actions:not(:has(> :not([hidden]))) { display:none }
-.fx-desktop-actions:has(> :not([hidden])) + .fx-open-settings { margin-top:0 }
 .fx-pref-group { border:1px solid var(--fx-border); border-radius:14px; background:var(--fx-card); padding:0 20px; margin-top:22px }
 .fx-pref-row { display:flex; align-items:center; justify-content:space-between; gap:22px; padding:20px 0 }
 .fx-pref-row + .fx-pref-row { border-top:1px solid var(--fx-border) }
@@ -537,10 +568,9 @@ ${storageStyles}
 
 .fx-main { position: relative; flex: 1; min-height: 0; display: flex; min-width: 0; }
 .fx-main:has(> .fx-editor-panel) { container: workbench / size; }
-.fx-canvas-wrap { position: relative; flex: 1; min-width: 0; min-height: 0; background: var(--fx-canvas); overflow: hidden; }
+.fx-canvas-wrap { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .fx-canvas {
   position: absolute; inset: 0; overflow: clip; cursor: grab; touch-action: pinch-zoom;
-  background: var(--fx-canvas);
 }
 /* Keep the cursor zones in screen coordinates underneath the transformed graph. */
 .fx-desktop:not(.fx-compact) .fx-canvas-wrap:not(.fx-history-canvas-wrap) .fx-canvas:not(.panning) {
@@ -1220,28 +1250,26 @@ button.fx-dropdown:not([hidden]) {
 /* Keep the same header and full-width footer tracks on every compact page. */
 .fx-shell.fx-compact {
   display: grid;
-  grid-template: var(--fx-compact-header) minmax(0, 1fr) auto / auto auto minmax(0, 1fr) auto auto auto;
+  grid-template: var(--fx-compact-header) minmax(0, 1fr) auto / auto minmax(0, 1fr) auto auto auto auto;
   .fx-shell-nav { display: contents; }
   .fx-shell-main, .fx-page-sidebar { grid-area: 2 / 1 / 3 / -1; }
   .fx-nav-resizer { display: none; }
   .fx-brand-row {
-    display: grid; grid-area: 1 / 1 / 2 / -1; grid-template-columns: subgrid;
-    padding: 0 ${NAV_PADDING}px; background: var(--fx-paper); border-bottom: 1px solid var(--fx-border);
+    grid-area: 1 / 1 / 2 / -1; grid-template: var(--fx-title-height) / subgrid;
+    padding-inline: var(--fx-title-start) var(--fx-title-end); background: var(--fx-paper); border-bottom: 1px solid var(--fx-border);
   }
-  &.fx-desktop .fx-brand-row { padding-inline-start: calc(84px + ${NAV_PADDING}px); }
+  &:has(> .fx-panel-toggle) .fx-brand-row { padding-inline-end: calc(var(--fx-title-end) + 32px); }
   .fx-brand-row > * { grid-row: 1; z-index: 31; }
-  .fx-nav-brand { grid-column: 1; font-size: 15px; margin-right: 3px; }
-  .fx-nav-toggle { grid-column: 2; width: 34px; height: 34px; }
-  .fx-theme-picker { grid-column: 4; width: 34px; height: 34px; margin: 0 3px 0 0; }
-  .fx-open-settings { grid-column: 5; width: 34px; height: 34px; margin: 0; padding: 8px; justify-content: center; }
+  .fx-nav-trigger { grid-column: 1; }
+  .fx-theme-picker { grid-column: 3; width: 34px; height: 34px; margin: 0 3px 0 0; }
+  .fx-open-settings { grid-column: 4; width: 34px; height: 34px; margin: 0; padding: 8px; justify-content: center; }
   .fx-open-settings span { display: none; }
+  .fx-settings-actions { grid-column: 5; }
   .fx-desktop-actions { grid-column: 6; margin: 0 0 0 3px; }
-  &:has(.fx-panel-toggle) { grid-template-columns: auto auto minmax(0, 1fr) auto auto auto auto; }
-  .fx-panel-toggle { grid-column: 7; margin: 0; }
-  &.fx-desktop:has(.fx-desktop-actions > :not([hidden])) .fx-nav-brand { display: none; }
-  @media (max-width: 500px) {
-    .fx-nav-brand { display: none; }
+  .fx-nav-brand {
+    position: absolute; top: calc(var(--fx-compact-header) + 10px); left: 8px; z-index: 82; pointer-events: none;
   }
+  .fx-shell-nav[data-sidebar="closed"] .fx-nav-brand { display: none; }
   .fx-nav-list {
     grid-area: 3 / 1 / 4 / -1; justify-content: safe center; min-height: var(--fx-compact-footer);
     max-height: calc(var(--fx-compact-footer) + ${TAB_SIZE + TAB_GAP}px);
@@ -1250,7 +1278,8 @@ button.fx-dropdown:not([hidden]) {
     background: var(--fx-paper); color: var(--fx-label);
   }
   .fx-nav-overflow:not([hidden]) { top: auto; bottom: 100%; }
-  .fx-shell-nav:has(.fx-page-sidebar:not(:empty)) .fx-nav-toggle { display: flex; }
+  .fx-shell-nav:has(.fx-page-sidebar:not(:empty)) .fx-nav-toggle { display: grid; }
+  .fx-shell-nav[data-sidebar="open"] .fx-nav-toggle { visibility: hidden; }
   /* Keep the overlay laid out so the cache can read and restore nested scroll offsets. */
   .fx-shell-nav[data-sidebar="closed"] .fx-page-sidebar { visibility: hidden; }
   .fx-shell-nav[data-sidebar="open"] .fx-nav-scrim {
@@ -1259,7 +1288,9 @@ button.fx-dropdown:not([hidden]) {
   .fx-page-sidebar:has(.fx-workflow-tree, .ag-side) { width: min(265px, 100vw - 112px); }
   .fx-page-sidebar {
     z-index: 81; width: min(265px, 84vw);
-    background: var(--fx-paper); padding: 12px 8px 0; box-shadow: 4px 0 18px var(--fx-shadow);
+    /* Reserve the wordmark above the scrollport even when the sidebar itself scrolls. */
+    border-block-start: var(--fx-title-height) solid transparent;
+    background: var(--fx-paper); padding: 0 8px; box-shadow: 4px 0 18px var(--fx-shadow);
   }
 }
 /* Only the compact shell needs a title while the workflow list is hidden. */
@@ -1270,7 +1301,7 @@ button.fx-dropdown:not([hidden]) {
   }
   .fx-editor { container: normal; position: relative; background: transparent; }
   .fx-workflow-title {
-    display: block; grid-area: 1 / 3; align-self: center; min-width: 0; margin: 0 10px;
+    display: block; grid-area: 1 / 2; align-self: center; min-width: 0; margin: 0 10px;
     font-size: 15px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   }
   .fx-main { grid-area: 2 / 1 / 3 / -1; }
@@ -1619,9 +1650,11 @@ export function apply(ctx) {
         { transform: 'none' },
       ], { duration: 230, easing: 'cubic-bezier(.22, 1, .36, 1)' })
     }
-    const toggle = el('button', 'fx-nav-toggle')
-    toggle.type = 'button'
-    toggle.append(navIcon('M3 5h18v14H3zM10 5v14'))
+    const toggle = h('button', { type: 'button', class: 'fx-nav-toggle' }, sidebarIcon('left'))
+    // Keep the hover target under the pointer while the button is hidden. Restoring
+    // it on Escape must not start a second preview until the pointer re-enters.
+    const trigger = h('div', { class: 'fx-nav-trigger' }, toggle)
+    brand.prepend(trigger)
     const scrim = el('div', 'fx-nav-scrim')
     nav.append(scrim)
     const main = el('main', 'fx-shell-main')
@@ -1636,7 +1669,14 @@ export function apply(ctx) {
     root.appendChild(shell)
     const compact = window.matchMedia?.('(max-width: 760px)')
     const isCompact = () => shell.classList.contains('fx-compact')
-    let sidebar, hidePreview, panelCovers = false
+    let sidebar, hidePreview, panelCover
+    function syncAccess() {
+      const open = nav.dataset.sidebar === 'open'
+      nav.inert = panelCover === 'window' || (panelCover === 'main' && isCompact())
+      navList.inert = nav.inert || open
+      skip.inert = !!panelCover
+      main.inert = !!panelCover || open
+    }
     function keepPreview() {
       clearTimeout(hidePreview)
       hidePreview = undefined
@@ -1646,7 +1686,7 @@ export function apply(ctx) {
       nav.dataset.sidebar = state
       if (sidebar) sidebar.inert = isCompact() && state === 'closed'
       toggle.setAttribute('aria-expanded', String(state !== 'closed'))
-      main.inert = navList.inert = panelCovers || state === 'open'
+      syncAccess()
     }
     const closeSidebar = () => setSidebar('closed')
     function previewSidebar(event) {
@@ -1661,8 +1701,8 @@ export function apply(ctx) {
       // Allow the pointer to cross the gap between the button and the list.
       hidePreview = setTimeout(closeSidebar, 160)
     }
-    toggle.onpointerenter = previewSidebar
-    toggle.onpointerleave = leavePreview
+    trigger.onpointerenter = previewSidebar
+    trigger.onpointerleave = leavePreview
     main.addEventListener('pointermove', event => {
       if (event.clientX <= 6) previewSidebar(event)
       else leavePreview()
@@ -1685,19 +1725,24 @@ export function apply(ctx) {
     }
     document.addEventListener('keydown', dismissSidebar)
     const disposeResizer = installNavResizer(nav, compact, ctx, save)
+    const footer = el('div', 'fx-nav-footer')
+    const settingsActions = el('div', 'fx-settings-actions')
+    ctx.slots.define('settings-actions')
     const desktopActions = desktop ? el('div', 'fx-desktop-actions') : null
     if (desktopActions) ctx.slots.define('desktop-actions')
     const disposeLayout = installNavLayout(shell, nav, main, compact, narrow => {
       tabs.reset()
       closeSidebar()
       if (narrow) {
-        brand.insertBefore(toggle, theme.button)
+        footer.remove()
         brand.append(settings)
         if (desktopActions) brand.append(desktopActions)
+        brand.append(settingsActions)
         shell.append(navList)
       } else {
-        scrim.before(navList, toggle, settings)
-        if (desktopActions) settings.before(desktopActions)
+        if (desktopActions) footer.append(desktopActions)
+        footer.append(settings, settingsActions)
+        scrim.before(navList, footer)
       }
     })
 
@@ -1719,8 +1764,10 @@ export function apply(ctx) {
     let destination
     let destroyed = false
     const initialPage = desktop?.page || ctx.manifest.preferences?.lastPage
-    let activeView = pages.has(initialPage) ? initialPage : undefined
-    let pendingStartup = !!initialPage && !activeView
+    // A replacement shell inherits this window's selection, even if another
+    // window changed lastPage or the desktop specified a different launch page.
+    let activeView = root.dataset.reloadPage || (pages.has(initialPage) ? initialPage : undefined)
+    let pendingStartup = root.dataset.pendingPage || (activeView ? undefined : initialPage)
     function registerSettings(id, label, iconPath, view) {
       if (!PAGE_ID_PATTERN.test(id) || sections.has(id)) throw new Error('Invalid settings section ' + id)
       const slot = 'settings:' + id
@@ -1846,8 +1893,8 @@ export function apply(ctx) {
       }
     }
     function showPage() {
-      if (destroyed || !activeView) return
       const page = pages.get(activeView)
+      if (destroyed || !page) return
       document.title = page.label + ' · ' + (ctx.manifest.title || originalTitle || 'Flowx')
       main.setAttribute('aria-label', page.label)
       closeSidebar()
@@ -1865,14 +1912,15 @@ export function apply(ctx) {
           panel.onpointerenter = keepPreview
           panel.onpointerleave = leavePreview
           attach(nav, panel)
-          if (activeView !== 'main') return { sidebar: panel, closeSidebar }
+          function openSidebar() {
+            if (isCompact() && panel === sidebar) setSidebar('open')
+          }
+          if (activeView !== 'main') return { sidebar: panel, openSidebar, closeSidebar }
           panel.classList.add('fx-nav-children')
           panel.addEventListener('click', event => {
             if (event.target.closest('[data-action="select-workflow"], [data-action="import-workflow"]')) closeSidebar()
           })
-          return { navigation: panel, openSidebar() {
-            if (isCompact() && panel === sidebar) setSidebar('open')
-          } }
+          return { navigation: panel, openSidebar }
         },
       })
       sidebar = props.navigation || props.sidebar
@@ -1912,7 +1960,7 @@ export function apply(ctx) {
         iconAnimations = animate && icon.node.animate && icon.play ? icon.play() : []
       }
       if (pendingStartup || activeView !== id) save('lastPage', id)
-      pendingStartup = false
+      pendingStartup = undefined
       if (activeView === id && !target) return
       if (activeView === 'settings' && id === activeView && target?.section === section &&
           Object.keys(target).length === 1 && !destination) return closeSidebar()
@@ -1977,13 +2025,11 @@ export function apply(ctx) {
       caller.effect(() => () => {
         unregister()
         if (pages.get(id)?.slot === slot) pages.delete(id)
-        const wasActive = activeView === id
-        if (wasActive) activeView = 'main'
+        // Keep the selection until the replacement or rollback has registered.
         renderNav()
-        if (wasActive) renderMain()
       })
-      if (pendingStartup && initialPage === id) {
-        pendingStartup = false
+      if (pendingStartup === id) {
+        pendingStartup = undefined
         activeView = id
       }
       renderNav()
@@ -1996,14 +2042,16 @@ export function apply(ctx) {
       mountPanel(button, panel) {
         const owner = ctx.slots.caller()
         button.classList.add('fx-panel-toggle')
-        theme.button.before(button)
-        shell.append(panel)
-        function cover(full) {
-          panelCovers = nav.inert = full
-          main.inert = navList.inert = full || nav.dataset.sidebar === 'open'
+        shell.append(button, panel)
+        function cover(area) {
+          if (area === panelCover) return
+          panelCover = area
+          if (area) panel.dataset.panelCover = area
+          else delete panel.dataset.panelCover
+          syncAccess()
         }
         owner.effect(() => () => {
-          cover(false)
+          cover()
           button.remove()
           panel.remove()
         })
@@ -2026,25 +2074,29 @@ export function apply(ctx) {
 
     renderNav()
     tabs.watchRunning(ctx, 'main', 'runningWorkflows', ' 个工作流实例')
-    if (activeView) renderMain()
-    else {
-      // Wait for page registration before choosing the first tab, including on shell reload.
-      const openFirstPage = () => {
-        if (activeView) return
-        activeView = navOrder().find(id => pages.has(id))
-        updateSelection(false)
-        renderMain()
-      }
-      ctx.on('client-ready', openFirstPage)
-      ctx.on('modules-changed', openFirstPage)
+    if (pages.has(activeView)) renderMain()
+    function finishRegistration() {
+      if (pages.has(activeView)) return
+      // On startup use the first available tab. Only a removed tab falls back to workflows.
+      activeView = activeView ? 'main' : navOrder().find(id => pages.has(id))
+      destination = undefined
+      updateSelection(false)
+      renderMain()
     }
+    ctx.on('client-ready', finishRegistration)
+    ctx.on('modules-changed', finishRegistration)
     const off = ctx.slots.onChange((name) => {
+      if (name === 'settings-actions') ctx.slots.renderInto(settingsActions, name)
       if (desktopActions && name === 'desktop-actions') ctx.slots.renderInto(desktopActions, name)
       const page = pages.get(activeView)
       if (page && name === page.slot) renderMain()
     })
+    delete root.dataset.reloadPage
+    delete root.dataset.pendingPage
     return () => {
       destroyed = true
+      if (activeView) root.dataset.reloadPage = activeView
+      if (pendingStartup) root.dataset.pendingPage = pendingStartup
       document.title = originalTitle
       stopPageTransition()
       slide?.cancel()

@@ -159,8 +159,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === 'getAuthStatus') {
     assert.ok(!isolated)
-    reply({ authMethod: 'apikey', authToken: 'fixture' })
+    reply({ authMethod: option('predictions') || option('quota-menu') ? 'chatgpt' : 'apikey', authToken: 'fixture' })
   }
+  if (method === 'accountSession/list') reply({ sessions: [{ isActive: true, selectedWorkspaceAccountId: 'fixture-team' }] })
   if (method === 'account/login/start') {
     assert.ok(isolated)
     reply({ type: 'apiKey' })
@@ -173,6 +174,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.ok(!option('key'))
     if (option('no-limits')) write({ id, error: { message: 'exclude-me' } })
     else reply({
+      ordinaryUsageAllowed: option('quota-push') ? false : undefined,
       accountId: 'exclude-me', rateLimits: { primary: { usedPercent: 99 } },
       rateLimitsByLimitId: { codex: {
         primary: { windowDurationMins: 300, usedPercent: 12, resetsAt: 1800000000 },
@@ -185,6 +187,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === 'account/usage/read') {
     assert.ok(!option('key'))
     reply({ dailyUsageBuckets: [{ startDate: '2026-12-22', tokens: 12345 }, { startDate: '2026-12-20', tokens: 33 }] })
+  }
+  if (method === 'model/list' && option('quota-push')) {
+    for (const limitId of ['other', 'codex', 'codex']) write({
+      method: 'account/rateLimits/updated', params: { rateLimits: { limitId, primary: { usedPercent: 99 } } },
+    })
   }
   if (method === 'model/list') reply({ data: option('empty') ? [] : [{ model: 'test', displayName: 'Test', isDefault: true,
     inputModalities: option('text-only') ? ['text'] : ['text', 'image'],
@@ -231,6 +238,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply(option('remote-image') ? { url: 'https://invalid.example/image.png' } : { result: generated })
     continue
   }
+  if (method === 'thread/sample') {
+    assert.ok(option('predictions'))
+    assert.ok(loaded.has(p.threadId))
+    assert.equal(p.expectedTurnId, stored(p.threadId).last.id)
+    assert.equal(p.disableMcp, true)
+    assert.equal(p.turnTrigger, 'composer_predictions')
+    assert.equal(p.threadSource, 'composer_predictions')
+    assert.equal(p.responsesapiClientMetadata.prediction_source_turn_id, p.expectedTurnId)
+    assert.equal(p.responsesapiClientMetadata.prediction_source_thread_id, p.threadId)
+    const trigger = p.responsesapiClientMetadata.prediction_trigger
+    writeFileSync(threadFile('sample-' + randomUUID()), JSON.stringify({ trigger, prompt: p.prompt, model: p.model, effort: p.effort }))
+    if (!option('waiting')) reply({ sourceTurnId: option('wrong-source') ? 'wrong' : p.expectedTurnId,
+      text: JSON.stringify({ suggestion: option('empty-suggestion') ? null : '  为这个改动补上测试。  ' }) })
+    continue
+  }
   if (method?.startsWith('thread/')) assert.ok(['thread/start', 'thread/resume', 'thread/revert', 'thread/inject_items', 'thread/unsubscribe'].includes(method))
   if (method === 'thread/start' || method === 'thread/resume') {
     assert.equal(released + loaded.size, threads)
@@ -255,7 +277,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     session = { threadId: p.threadId ?? 'remote-thread-' + randomUUID(), turnId: randomUUID() }
     if (threads > 1) send('item/completed', { threadId: 'unloaded-thread', item: { type: 'agentMessage', id: 'old', text: 'stale' } })
     history = saved ? saved.history : []
-    if (isolated || p.permissions === ':read-only') assert.equal(p.ephemeral, true)
+    const sampling = resume && p.permissions === ':read-only'
+    if (sampling) {
+      assert.ok(option('predictions') && !isolated)
+      assert.deepEqual(p.config.mcp_servers, {})
+      assert.equal(p.config['mcp_servers.flowx_runtime'], undefined)
+    } else if (isolated || p.permissions === ':read-only') assert.equal(p.ephemeral, true)
     assert.equal(p.dynamicTools, undefined)
     assert.equal('serviceTier' in p, false)
     config = p
@@ -275,11 +302,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     loaded.set(session.threadId, { session, config, history, native: !thread.ephemeral && thread, messages: new Map(),
       positions: saved ? saved.positions : [] })
     const full = p.permissions === ':danger-full-access'
-    assert.equal(p.approvalPolicy, full ? 'never' : 'on-request')
+    assert.equal(p.approvalPolicy, full || sampling ? 'never' : 'on-request')
     assert.ok(!('sandbox' in p))
     assert.ok([':read-only', ':workspace', ':danger-full-access'].includes(p.permissions))
     reply({ thread, initialTurnsPage: saved ? { data: [saved.last] } : null, isolatedDynamicTools: p.isolatedDynamicTools,
-      cwd: p.cwd, model: p.model, approvalPolicy: p.approvalPolicy,
+      cwd: p.cwd, model: sampling ? 'test' : p.model, approvalPolicy: p.approvalPolicy,
+      modelProvider: option('other-provider') ? 'other' : 'openai', collaborationMode: option('plan') ? { mode: 'plan' } : null,
       approvalsReviewer: p.model === 'no-reviewer' ? undefined : p.model === 'manual-review' ? 'user' : p.approvalsReviewer,
       activePermissionProfile: p.model === 'no-profile' ? null : {
         id: p.model === 'bad' ? ':danger-full-access' : p.model === 'restricted' ? ':workspace' : p.permissions,
@@ -428,6 +456,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (text === 'usage resume') {
       assert.ok(config.threadId)
       send('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 62, outputTokens: 13, totalTokens: 75 } } })
+      complete('completed')
+    } else if (text === 'compact only') {
+      send('item/completed', { item: { type: 'contextCompaction', id: 'compaction' } })
       complete('completed')
     } else if (text === 'questions' || text === 'finished questions') {
       send('item/started', { item: weatherQuestion })

@@ -1,10 +1,11 @@
 //! A page gets its own WebKit configuration, with no Tauri scripts, IPC or workbench cookies.
 use block2::RcBlock;
-use objc2::{MainThreadOnly, rc::Retained};
+use objc2::{MainThreadOnly, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{NSImage, NSPasteboard, NSPasteboardTypeTIFF, NSPrintInfo};
 use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
-    WKFindConfiguration, WKFindResult, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKContentWorld, WKFindConfiguration, WKFindResult, WKWebView, WKWebViewConfiguration,
+    WKWebsiteDataStore,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,6 +28,7 @@ pub enum Action {
     Reload,
     Stop,
     State,
+    Favicon,
     Find {
         query: String,
         backwards: bool,
@@ -175,6 +177,26 @@ pub async fn resource_page(
             // WebKit retains each supplied block until its request finishes.
             unsafe {
                 match action {
+                    Action::Favicon => {
+                        // Only this fixed script runs in the isolated world. The page gets no IPC.
+                        let world = WKContentWorld::defaultClientWorld(page.mtm());
+                        let done = RcBlock::new(move |result: *mut AnyObject, _: *mut NSError| {
+                            let icon = result
+                                .as_ref()
+                                .and_then(|obj| obj.downcast_ref::<NSString>())
+                                .and_then(|text| serde_json::from_str(&text.to_string()).ok())
+                                .unwrap_or(Value::Null);
+                            let _ = tx.try_send(Ok(icon));
+                        });
+                        let script = concat!("return (", include_str!("resource-icon.js"), ")()");
+                        page.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                            &NSString::from_str(script),
+                            None,
+                            None,
+                            &world,
+                            Some(&done),
+                        );
+                    }
                     Action::Find { query, backwards } if query.len() <= 4096 => {
                         let config = WKFindConfiguration::new(page.mtm());
                         config.setBackwards(backwards);

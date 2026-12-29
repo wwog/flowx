@@ -150,7 +150,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     function flush(refresh = false, reloadInput = false) {
       clearTimeout(timer)
       timer = undefined
-      store.save(turn, messageAt, pendingDetails, changes, options.clearSession)
+      store.save(turn, messageAt, pendingDetails, changes, options)
       pendingDetails.clear()
       messageAt = undefined
       send('turn', { turn, requests: requests(job) })

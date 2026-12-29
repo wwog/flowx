@@ -63,6 +63,20 @@ test('Agent code spans and blocks preserve whitespace, Markdown and incomplete s
   assert.equal(el.querySelector('strong'), null)
 })
 
+test('Agent recognizes only standalone file references in inline code', () => {
+  const literal = ['![预览](图.png)', '[网站](https://example.org/a.png)', '打开 [文件](a.ts)', '[a](a.ts) [b](b.ts)',
+    '[调试](run)', '[空]()', '[危险](javascript:alert)', '[内层](a.ts)']
+  const el = message('`[示例](sandbox:/tmp/图 1.png)` `@src/demo.ts`',
+    ...literal.slice(0, -1).map(text => '`' + text + '`'), '[`[内层](a.ts)`](https://example.org)',
+    '', '~~~md', '[查看效果](图.png)', '~~~')
+  assert.equal(el.querySelector('[title="/tmp/图 1.png"]')!.textContent, '示例')
+  assert.equal(el.querySelector('[title="src/demo.ts"]')!.textContent, 'demo.ts')
+  assert.deepEqual(Array.from(el.querySelectorAll('p code'), code => code.textContent), literal)
+  assert.equal(el.querySelector('pre code')!.textContent, '[查看效果](图.png)')
+  assert.equal(el.querySelectorAll('a').length, 1)
+  assert.equal(el.querySelector('img, .ag-md-image, a [role=link]'), null)
+})
+
 test('Agent numbers source lines through blank lines and multiline tokens without changing selectable code', () => {
   const source = '/* 首行\n\n\t注释 */\nconst x = "' + 'a'.repeat(240) + '"'
   const el = message('行内 `x`', '', '```js', source, '```', '', '~~~text', 'one', '', 'three', '~~~', '', '    indented')

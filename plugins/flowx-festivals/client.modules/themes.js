@@ -83,7 +83,6 @@ const colors = {
   'fest-switch': ['#207d5d', '#218963'],
   'fest-base-bg': ['white', '#0e0f12'],
   'fest-base-paper': ['white', '#141519'],
-  'fest-base-canvas': ['#fbfbfc', '#101012'],
   'fest-base-panel-2': ['#f6f6f7', '#1d1f26'],
   'fest-base-card': ['white', '#1c1d23'],
 }
@@ -98,7 +97,6 @@ ${Object.entries(festivals).map(([id, item]) => variables(id, item)).join('')}
 :root:is(${themed}) {
   --fx-bg: color-mix(in srgb, var(--fest-sky) 16%, var(--fx-fest-base-bg));
   --fx-paper: color-mix(in srgb, var(--fest-sky) 41%, var(--fx-fest-base-paper));
-  --fx-canvas: color-mix(in srgb, var(--fest-sky) 22%, var(--fx-fest-base-canvas));
   --fx-panel: var(--fx-bg);
   --fx-panel-2: color-mix(in srgb, var(--fest-sky) 40%, var(--fx-fest-base-panel-2));
   --fx-card: color-mix(in srgb, var(--fest-sky) 9%, var(--fx-fest-base-card));

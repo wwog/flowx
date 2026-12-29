@@ -22,7 +22,7 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   const task = { runId: 'run-19', definitionId: 'repair', workflowTitle: workflow.title, callIndex: 4,
     turn: 'turn', chat: 'chat', title: '修复登录', created: 1, status: 'completed', project: 'p', issue,
     archived: true, canUndo: true, workspace: { branch: 'refs/heads/main', path: 'here', merged: 'abc123' } }
-  let settings = { archiveDays: 3, concurrency: 1 }
+  let settings = { archiveDays: 3, concurrency: 1, promptSuggestions: true }
   let undo = 0
   let pinned = false
   let personal = '手动聊天'
@@ -113,12 +113,20 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   assert.equal(document.documentElement.style.colorScheme, 'dark')
   await click('[data-section=agent]')
   const field = await wait('input[aria-label=工作流会话归档天数]') as HTMLInputElement
+  const toggle = await wait('.fx-pref-row [role=switch][aria-checked=true]')
+  const pane = await wait('.fx-settings')
+  pane.scrollTop = 72
+  toggle.click()
+  assert.equal(await wait('.fx-pref-row [role=switch][aria-checked=false]'), toggle)
+  assert.ok(settings.promptSuggestions)
   assert.equal(field.value, '3')
   Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(field, '7')
   field.dispatchEvent(new window.Event('input', { bubbles: true }))
   await click('.fx-pref-actions button')
   await wait('.fx-pref-actions [role=status]')
-  assert.deepEqual(settings, { archiveDays: 7, concurrency: 1 })
+  assert.deepEqual(settings, { archiveDays: 7, concurrency: 1, promptSuggestions: false })
+  assert.equal(pane.scrollTop, 72)
+  assert.equal(await wait('.fx-pref-row [role=switch][aria-checked=false]'), toggle)
   await click('[data-nav=apps]')
   await click('.fx-apps-account')
   await click('.fx-explorer-row')

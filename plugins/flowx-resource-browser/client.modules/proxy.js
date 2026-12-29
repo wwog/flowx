@@ -2,7 +2,10 @@
 // is this navigation and text-search bridge. Do not close over workbench state.
 function bridge(key, origin) {
   const notify = data => parent.postMessage({ key, ...data }, origin)
-  addEventListener('DOMContentLoaded', () => notify({ title: document.title }))
+  addEventListener('DOMContentLoaded', () => notify({
+    title: document.title, icon: (document.querySelector('link[rel~="icon" i][href]') ||
+      document.querySelector('link[rel~="apple-touch-icon" i][href]'))?.href,
+  }))
   addEventListener('click', event => {
     const a = event.target.closest('a[href]')
     if (!a) return

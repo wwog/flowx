@@ -6,7 +6,7 @@ import { ActionMenu, button, Copy, icon, sentTime } from './ui.js'
 function spokenText(trigger) {
   const body = trigger.closest('.ag-message').querySelector(':scope > .ag-md, :scope > .ag-literal')?.cloneNode(true)
   if (!body) return ''
-  for (const node of body.querySelectorAll('header, button, .ag-md-image, [aria-hidden=true]')) node.remove()
+  for (const node of body.querySelectorAll('header, button:not([role=link]), .ag-md-image, [aria-hidden=true]')) node.remove()
   for (const node of body.querySelectorAll('p, h1, h2, h3, h4, h5, h6, br, pre, li, td, th, hr')) node.after(' ')
   return body.textContent.replace(/\s+/gu, ' ').trim()
 }

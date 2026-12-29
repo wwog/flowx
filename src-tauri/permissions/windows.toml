@@ -4,6 +4,11 @@ description = "Control local workbench windows"
 commands.allow = ["window_action", "resource_page"]
 
 [[permission]]
+identifier = "allow-open-with"
+description = "Open, reveal or save a copy of a local workbench file"
+commands.allow = ["file_action"]
+
+[[permission]]
 identifier = "allow-workbench-updates"
 description = "Inspect and apply the desktop application's verified release"
 commands.allow = ["update_action"]

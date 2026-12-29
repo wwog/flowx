@@ -493,5 +493,15 @@ export function apply(ctx) {
   ctx.shell.registerPage({
     id: 'device-link', label: '互联', order: 10, sidebar: true, cache: 'disposable',
   }, ({ sidebar }) => page(ctx, sidebar, monitor))
+  ctx.effect(() => {
+    function openDeviceLink() {
+      delete window.__flowxOpenDeviceLink
+      ctx.shell.navigate('device-link')
+    }
+    window.addEventListener('flowx-open-device-link', openDeviceLink)
+    // The tray can be used while the main window is still loading its plugins.
+    if (window.__flowxOpenDeviceLink) openDeviceLink()
+    return () => window.removeEventListener('flowx-open-device-link', openDeviceLink)
+  })
   monitor.start()
 }

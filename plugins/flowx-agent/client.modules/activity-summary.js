@@ -113,16 +113,19 @@ function webQuery(text) {
   return sites.size && rest ? rest + ' | ' + [...sites].join(' · ') : text
 }
 
-// Resolve relative skill reads against the actual working directory, not
-// against the project root. A project's ordinary SKILL.md is still a file.
+// A command may run in a subdirectory of the project. Resolve its reads
+// before classifying skills, counting files and opening the selected path.
 function readPath(path, cwd) {
   if (!cwd || path.startsWith('/')) return path
-  const parts = cwd.split('/')
-  for (const segment of path.split('/')) {
-    if (segment === '..') parts.pop()
-    else if (segment && segment !== '.') parts.push(segment)
+  const rooted = cwd.startsWith('/')
+  const parts = []
+  for (const segment of (cwd + '/' + path).split('/')) {
+    if (!segment || segment === '.') continue
+    if (segment !== '..') parts.push(segment)
+    else if (parts.length && parts.at(-1) !== '..') parts.pop()
+    else if (!rooted) parts.push('..')
   }
-  return parts.join('/')
+  return (rooted ? '/' : '') + parts.join('/')
 }
 
 function skillName(path) {

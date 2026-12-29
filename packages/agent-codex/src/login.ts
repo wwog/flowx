@@ -4,9 +4,14 @@ import { connect, type Connection, type Payload } from './rpc.ts'
 type Login = { type: 'apiKey'; apiKey: string } |
   { type: 'chatgptAuthTokens'; accessToken: string; chatgptAccountId: string }
 
+export async function activeAccount(local: Connection) {
+  const { sessions } = await local.call('accountSession/list', { refreshWorkspaceMetadata: false })
+  return sessions.find((s: Payload) => s.isActive) as Payload | undefined
+}
+
 // Only the ordinary app-server opens the local credential store. Read the
 // selected workspace and credentials again for every channel turn.
-async function localLogin(local: Connection, signal: AbortSignal, refresh: boolean): Promise<Login> {
+export async function localLogin(local: Connection, signal: AbortSignal, refresh: boolean): Promise<Login> {
   signal.throwIfAborted()
   try {
     await local.ready
@@ -14,8 +19,7 @@ async function localLogin(local: Connection, signal: AbortSignal, refresh: boole
     if (typeof authToken !== 'string' || !authToken) throw new Error()
     if (authMethod === 'apikey') return { type: 'apiKey', apiKey: authToken }
     if (authMethod !== 'chatgpt' && authMethod !== 'chatgptAuthTokens') throw new Error()
-    const { sessions } = await local.call('accountSession/list', { refreshWorkspaceMetadata: false })
-    const selected = sessions.find((s: Payload) => s.isActive)?.selectedWorkspaceAccountId
+    const selected = (await activeAccount(local))?.selectedWorkspaceAccountId
     const chatgptAccountId = selected ?? (await local.call('account/read')).workspaceRouting?.chatgptAccountId
     if (!chatgptAccountId) throw new Error()
     return { type: 'chatgptAuthTokens', accessToken: authToken, chatgptAccountId }

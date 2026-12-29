@@ -91,6 +91,43 @@ test('appearance applies fonts on boot, syncs other windows and resets each font
   assert.equal(writes.length, 4)
 })
 
+test('tray device requests survive startup and navigate to the existing device link view without resetting it', async t => {
+  const start = setupClient(t)
+  let reads = 0
+  const main = Object.assign(window, {
+    __flowxOpenDeviceLink: true,
+    __FLOWX_DESKTOP__: { page: 'settings',
+      async deviceLink() { reads++; return { devices: [] } },
+      async pairedDevices() { return [] },
+    },
+  })
+  const kernel = await start(['ui-shell', 'flowx-device-link'])
+  assert.equal(main.__flowxOpenDeviceLink, undefined)
+  assert.equal(find('[aria-current=page][data-nav=device-link]').textContent?.includes('互联'), true)
+  assert.equal(find('.fx-link h1').textContent, '设备互联')
+  click('[data-nav=settings]')
+  const open = () => {
+    main.__flowxOpenDeviceLink = true
+    window.dispatchEvent(new window.Event('flowx-open-device-link'))
+    assert.equal(main.__flowxOpenDeviceLink, undefined)
+  }
+  open()
+  const page = find('.fx-link')
+  const sidebar = find('.fx-page-sidebar')
+  page.scrollTop = 82
+  sidebar.scrollTop = 36
+  open()
+  assert.equal(find('.fx-link'), page)
+  assert.equal(find('.fx-page-sidebar'), sidebar)
+  assert.equal(page.scrollTop, 82)
+  assert.equal(sidebar.scrollTop, 36)
+  assert.equal(reads, 2)
+  kernel.disposePlugins()
+  main.__flowxOpenDeviceLink = true
+  window.dispatchEvent(new window.Event('flowx-open-device-link'))
+  assert.ok(main.__flowxOpenDeviceLink, 'disposed plugins no longer handle tray requests')
+})
+
 test('desktop device links copy the live origin and only show LAN details after confirmation and a successful bind', async t => {
   const start = setupClient(t)
   const copies: string[] = []

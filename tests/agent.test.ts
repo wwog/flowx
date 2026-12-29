@@ -467,7 +467,8 @@ test('Manual chats without a project keep separate workspaces and recover their 
   const { projects } = await json(h)
   const input = { ...prompt, project: '', text: 'first' }
   const { chat } = await json(h, '/turns', input)
-  await until(h, chat, s => s.turns[0].status === 'completed')
+  const first = await until(h, chat, s => s.turns[0].status === 'completed')
+  assert.equal(first.workspace, join(realpathSync(h.dataDir), 'agent-workspaces', chat))
   assert.ok(existsSync(join(h.dataDir, 'agent-workspaces', chat)))
   assert.equal((await api(h, '/turns', { ...input, chat, project: projects[0].id })).status, 400)
   assert.equal((await api(h, '/turns', { ...input, project: ' ' })).status, 400)
@@ -483,6 +484,7 @@ test('Manual chats without a project keep separate workspaces and recover their 
   assert.deepEqual(meta.chats.map((c: any) => c.project), ['', ''])
   await json(h, '/turns', { ...input, chat, text: 'show-history' })
   const resumed = await until(h, chat, s => s.turns[1]?.status === 'completed')
+  assert.equal(resumed.workspace, first.workspace)
   assert.deepEqual(JSON.parse(resumed.turns[1].items.at(-1).text), [['user', 'first'], ['assistant', 'new first']])
 })
 

@@ -606,6 +606,7 @@ test('a background Apps refresh keeps an open account view when another app chan
     status: 'connected', icon: '/api/apps/codex/icon' }
   let reads = 0
   t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/apps/quotas') return Response.json([])
     if (url === '/api/apps?local=1') return Response.json([codex])
     if (url === '/api/apps') return live.promise
     assert.equal(url, '/api/apps/codex/details')
@@ -727,6 +728,7 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
   let reads = 0
   const actions: string[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/apps/quotas') return Response.json([])
     if (url === '/api/apps' || url === '/api/apps?local=1') return Response.json([{
       id: 'codex', method: 'local', name: 'ChatGPT-Codex', category: 'AI 助手', description: '本机 Codex',
       status, view: 'codex', icon: '/api/apps/codex/icon',
@@ -889,6 +891,7 @@ test('Codex details reopen instantly and refresh silently at shared deadlines on
   }
   visibility('visible')
   t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/apps/quotas') return Response.json([])
     if (url.startsWith('/api/apps/codex/details')) {
       if (++reads === 2) return Response.json({ login: 'ChatGPT', windows: [{ minutes: 300, used: 20 }] },
         { headers: { 'x-flowx-refreshing': '1' } })
@@ -898,7 +901,7 @@ test('Codex details reopen instantly and refresh silently at shared deadlines on
     }
     return Response.json([app])
   })
-  await start(['flowx-apps', 'flowx-agent-codex', 'ui-shell'], { lastPage: 'apps' })
+  const kernel = await start(['flowx-apps', 'flowx-agent-codex', 'ui-shell'], { lastPage: 'apps' })
   await flush()
   const side = '[data-filter="local:codex"]'
   find(side).click()
@@ -933,9 +936,13 @@ test('Codex details reopen instantly and refresh silently at shared deadlines on
   visibility('visible')
   await flush()
   assert.equal(reads, 5)
+  kernel.emit('invalidate', 'app-quota:codex')
+  await flush()
+  assert.equal(reads, 6)
   find('[data-filter="all"]').click()
+  kernel.emit('invalidate', 'app-quota:codex')
   visibility('hidden')
   t.mock.timers.tick(60_000)
   visibility('visible')
-  assert.equal(reads, 5)
+  assert.equal(reads, 6)
 })

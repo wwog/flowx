@@ -285,6 +285,8 @@ export function installNavTabs(list, size, gap, select, onReorder, onMenuOpen) {
 // mounted behind the page so reversing the drag can reuse the same animations.
 export function installNavLayout(shell, nav, main, media, arrange) {
   const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+  // The slide moves only the main view. An open panel must switch tracks with the sidebar.
+  const canSlide = () => main.animate && !reduced?.matches && !shell.querySelector(':scope > .fx-panel-toggle[hidden]')
   let narrow = !!media?.matches
   let timer, motion
 
@@ -305,7 +307,7 @@ export function installNavLayout(shell, nav, main, media, arrange) {
   function commit() {
     if (narrow === media.matches) return
     narrow = media.matches
-    if (reduced?.matches || !main.animate) {
+    if (!canSlide()) {
       clearMotion()
       return layout(narrow)
     }
@@ -331,7 +333,7 @@ export function installNavLayout(shell, nav, main, media, arrange) {
 
   function change() {
     clearTimeout(timer)
-    if (reduced?.matches || !main.animate) commit()
+    if (!canSlide()) commit()
     else if (narrow !== media.matches) timer = setTimeout(commit, 120)
   }
 

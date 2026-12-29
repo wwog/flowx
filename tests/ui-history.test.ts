@@ -2668,6 +2668,10 @@ test('compact editor reserves the full toolbar width and layers both menus above
   const find = (selector: string) => rootEl.querySelector<HTMLElement>(selector)!
   const style = (selector: string) => window.getComputedStyle(find(selector))
   assert.equal(style('.fx-canvas').overflow, 'clip')
+  for (const selector of ['.fx-canvas-wrap', '.fx-canvas', '.fx-grid']) {
+    assert.equal(style(selector).backgroundColor, 'rgba(0, 0, 0, 0)')
+  }
+  assert.match(style('.fx-grid').backgroundImage, /radial-gradient/)
   assert.equal(style('.fx-canvas').getPropertyValue('touch-action'), 'pinch-zoom')
   // jsdom parses container queries but has no layout engine. Apply the compact
   // rules to the mounted editor and check the cascade against the desktop rules.

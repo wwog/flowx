@@ -3,6 +3,7 @@ import { useAgentRead, button, Copy, Reveal, icon, PreviewContext, previewImage,
 import { activityRows, activityRuns, describeActivity, groupSummary } from './activity-summary.js'
 import { ActivityIcon } from './activity-icon.js'
 import { DiffCard, stats } from './changes.js'
+import { ResourceLink } from './resources.js'
 
 export function StandaloneActivity({ items: [item], turn, owner, history }) {
   const row = describeActivity(item, turn.status === 'running', false)
@@ -196,6 +197,16 @@ function Panel({ row: { item, type, command, original, status }, turn }) {
 function Activity({ row, calls, turn, inspect, index, active }) {
   const [open, toggle] = useDisclosure()
   const { item, glyph, file, edit, status, failed, waiting, inlineStatus, source, command } = row
+  const className = 'ag-activity-row' + (active ? ' active' : '')
+  const summary = 'ag-summary' + (active ? ' ag-shimmer' : '')
+  // Each read in a compound command has its own path. It is a literal
+  // filesystem name, so characters such as # and % must stay intact.
+  if (row.category === 'read' && !failed && row.target && row.paths.length === 1) {
+    return h('div', { className: 'ag-activity' },
+      h('div', { className }, icon(glyph, 16),
+        h('span', { className: summary + ' ag-read' }, row.label,
+          h(ResourceLink, { activity: true, target: { path: row.paths[0] } }, row.target))))
+  }
   const repeated = calls?.length > 1
   const unit = command ? ' 次运行' : ' 次调用'
   const suffix = repeated ? ' · ' + calls.length + unit : ''
@@ -206,14 +217,13 @@ function Activity({ row, calls, turn, inspect, index, active }) {
   const title = source && !repeated ? [item.text, item.tool.input].filter(Boolean).join(' · ') : row.paths[0] || item.action?.path || command || name
   const content = [
     icon(glyph, 16),
-    h('span', { className: 'ag-summary' + (active ? ' ag-shimmer' : '') }, label,
+    h('span', { className: summary }, label,
       target && h('span', { className: file ? 'ag-file' : undefined }, target)),
     edit && !open && stats(edit),
     repeated && h('span', { className: 'ag-count' }, suffix),
     showStatus && !inlineStatus && h('span', { className: 'ag-result' }, status),
     h('span', { className: 'ag-chevron' }, icon('down', 14)),
   ]
-  const className = 'ag-activity-row' + (active ? ' active' : '')
   function click() {
     if (inspect && (source || command) && !open && !repeated && turn.status === 'running') inspect(item.id)
     toggle(!open)

@@ -12,7 +12,8 @@ export function AgentSettings({ shell, css, FilePicker }) {
   function submit(e) {
     e.preventDefault()
     return run(async () => {
-      set(await api('/settings', { archiveDays: Number(values.archiveDays), concurrency: Number(values.concurrency) }))
+      set(await api('/settings', { archiveDays: Number(values.archiveDays), concurrency: Number(values.concurrency),
+        promptSuggestions: values.promptSuggestions }))
       save(true)
     })
   }
@@ -26,6 +27,15 @@ export function AgentSettings({ shell, css, FilePicker }) {
     h('h1', null, 'Agent 设置'), h('p', null, '对这台主机上的所有项目生效。'),
     values && h('form', { onSubmit: submit },
       h('div', { className: 'fx-pref-group' },
+        h('div', { className: 'fx-pref-row' },
+          h('div', null, h('strong', { id: 'ag-suggestions-label' }, '提示词建议'),
+            h('p', { id: 'ag-suggestions-help' }, 'Codex 偶尔会根据项目对话建议下一条消息。按 Tab 填入草稿。生成建议可能消耗模型额度。')),
+          h('button', { type: 'button', role: 'switch', className: 'fx-trigger-switch',
+            style: { position: 'static', flex: 'none', marginRight: -8 },
+            'aria-labelledby': 'ag-suggestions-label', 'aria-describedby': 'ag-suggestions-help',
+            'aria-checked': values.promptSuggestions, disabled: busy, 'aria-disabled': busy,
+            onClick: () => { set({ ...values, promptSuggestions: !values.promptSuggestions }); save(false) },
+          }, h('span', { className: 'fx-switch-track' }))),
         setting('archiveDays', '工作流会话归档天数', '默认闲置 3 天后归档，填 0 关闭。置顶、手动创建和进行中的会话会保留。取消置顶后按上次活动时间计算，恢复归档后重新计时。', 0, 3650),
         setting('concurrency', '每个项目的并发数', '独立 worktree 任务可同时运行 1 到 8 个。同一事项和直接写入项目目录的任务依次执行。', 1, 8)),
       h('div', { className: 'fx-pref-actions' }, saved && h('span', { role: 'status' }, '已保存'),

@@ -71,12 +71,14 @@ export async function viewer(path, data, changed, backToFile) {
       this.wrapped = enabled
       edit.dispatch({ effects: wrap.reconfigure(enabled ? cm.EditorView.lineWrapping : []) })
     },
-    goTo({ line, column = 0, length = 0 }) {
+    goTo({ line, column = 0, length = 0, endLine, endColumn }) {
       if (!edit || !line) return
       this.setMode('source')
       const row = edit.state.doc.line(Math.min(line, edit.state.doc.lines))
       const anchor = Math.min(row.to, row.from + column)
-      edit.dispatch({ selection: { anchor, head: Math.min(row.to, anchor + length) },
+      const end = endLine && edit.state.doc.line(Math.min(endLine, edit.state.doc.lines))
+      const head = end ? Math.min(end.to, end.from + (endColumn ?? end.length)) : Math.min(row.to, anchor + length)
+      edit.dispatch({ selection: { anchor, head },
         effects: cm.EditorView.scrollIntoView(anchor, { y: 'center' }) })
       edit.focus()
     },

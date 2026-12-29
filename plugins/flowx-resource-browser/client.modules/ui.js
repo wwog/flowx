@@ -1,4 +1,4 @@
-import { h, apiRequest } from '@flowx/client-modules/ui'
+import { h, apiRequest, sidebarIcon } from '@flowx/client-modules/ui'
 
 export { h }
 export function request(action, body, signal, keepalive = false) {
@@ -6,11 +6,9 @@ export function request(action, body, signal, keepalive = false) {
 }
 
 const paths = {
-  panel: 'M7 4.5h10A3.5 3.5 0 0 1 20.5 8v8a3.5 3.5 0 0 1-3.5 3.5H7A3.5 3.5 0 0 1 3.5 16V8A3.5 3.5 0 0 1 7 4.5Zm7.5 0v15',
   full: 'M13 7h4v4M11 17H7v-4', shrink: 'M19 10h-5V5M5 14h5v5',
   add: 'M4 12h16M12 4v16', close: 'M6 6l12 12M18 6 6 18',
   terminal: 'M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm1 5 3 3-3 3m6 0h4',
-  page: 'M7 3h10a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Zm1 7h8m-8 4h5',
   folder: 'M2.5 10a3 3 0 0 1 3-3H8c1.8 0 1.8 1.8 3.6 1.8h3.5a3 3 0 0 1 3 3v6.2a3 3 0 0 1-3 3H5.5a3 3 0 0 1-3-3Zm4-3V6a3 3 0 0 1 3-3h2.3c1.8 0 1.8 1.8 3.6 1.8h3.1a3 3 0 0 1 3 3V14a3 3 0 0 1-3 3h-.4',
   directory: 'M2.5 7a2 2 0 0 1 2-2H10l2 2.5h7.5a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2Z',
   file: 'M5 4a1 1 0 0 1 1-1h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1Zm8-1v6h6',
@@ -27,8 +25,8 @@ const paths = {
   split: 'M4 4h16v16H4zM12 4v16', minus: 'M4 12h16', wrap: 'M4 6h16M4 11h13a3 3 0 0 1 0 6h-4m2-2-2 2 2 2M4 17h4',
   diff: 'M4 4h16v16H4zM8 9h8M12 6v6M8 16h8',
   hidden: 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+  diagonal: 'M6 18 18 6M7 6h11v11',
   globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c-5 4-5 14 0 18 5-4 5-14 0-18Z',
-  bookmark: 'M6 5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4-6 4Z',
   history: 'M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2',
   device: 'M14 16H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2M7 20h5m-2-4v4M16 9h4a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1Z',
   rotate: 'm10 5 9 9-5 5-9-9ZM3 7a5 5 0 0 1 5-5M21 17a5 5 0 0 1-5 5',
@@ -40,6 +38,7 @@ const paths = {
   proxy: 'M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8 11l3 3 5-5',
 }
 export function icon(name, size = 16) {
+  if (name === 'panel') return sidebarIcon('right')
   return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
     'stroke-width': name === 'more' ? 3.4 : 1.45, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'aria-hidden': true },
     h('path', { d: paths[name] }))
@@ -72,6 +71,7 @@ export function urlFor(value, page = false) {
 // Keep the hint above the native page, which is a sibling of the workbench WebView.
 export function tooltips(toggle, panel, signal) {
   const tip = h('div', { class: 'rb-tip', role: 'tooltip', popover: 'manual' })
+  if (!tip.showPopover) tip.removeAttribute('popover')
   let owner, timer
   function hide() {
     clearTimeout(timer)
@@ -81,14 +81,19 @@ export function tooltips(toggle, panel, signal) {
   function enter(event) {
     if (event.pointerType === 'touch' || event.buttons ||
         event.type === 'focusin' && !document.documentElement.hasAttribute('data-fx-keyboard')) return
-    const item = event.target.closest('button, .rb-tool, [data-hint]')
+    const item = event.target.closest('.rb-tool, [data-hint]')
     if (!item || item === owner || item.closest('.xterm')) return
     hide()
     owner = item
     timer = setTimeout(() => {
       if (!item.isConnected || item.closest('[hidden]')) return hide()
-      const text = item.dataset.hint || item.getAttribute('aria-label') || item.textContent.trim()
+      const text = item.dataset.hint || item.getAttribute('aria-label')
       if (!text) return hide()
+      // A tab or result may finish resizing during the delay. Only repeat a clipped label.
+      if (text === item.textContent.trim()) {
+        const caption = item.querySelector(':scope > span') || item
+        if (caption.scrollWidth <= caption.clientWidth) return hide()
+      }
       tip.textContent = text
       document.body.append(tip)
       tip.showPopover?.()

@@ -17,7 +17,7 @@ async function setup(t: TestContext) {
 
 test('resource requests require the workbench header and same origin before reaching files or shells', async t => {
   const { send, host } = await setup(t)
-  for (const action of ['file', 'save', 'search', 'changes', 'patch', 'blame', 'start', 'control', 'read', 'page']) {
+  for (const action of ['file', 'save', 'search', 'changes', 'patch', 'blame', 'start', 'control', 'read', 'page', 'favicon']) {
     assert.equal((await host.url('/api/resources/' + action, { method: 'POST', body: {} })).status, 403)
     assert.equal((await send(action, {}, { origin: 'null' })).status, 403)
   }
@@ -52,6 +52,16 @@ test('resource search skips links and hidden trees, file saves refuse stale revi
   writeFileSync(image, Buffer.of(137, 80, 78, 71))
   assert.match((await (await send('file', { path: image })).json()).image, /^data:image\/png;base64,/)
   assert.equal((await send('save', { path: image, version: 'x', content })).status, 400)
+  const preview = (path: string) => send('file', { path, imageOnly: true })
+  assert.equal((await preview(path)).status, 415)
+  assert.equal((await preview(image)).status, 200)
+  const link = join(cwd, 'link.png')
+  symlinkSync(image, link)
+  assert.equal((await preview(link)).status, 404)
+  const vector = join(cwd, '图.svg')
+  writeFileSync(vector, '<svg/>')
+  assert.deepEqual(await (await preview(vector)).json(), { image: 'data:image/svg+xml;base64,PHN2Zy8+' })
+  assert.equal((await (await send('file', { path: vector })).json()).content, '<svg/>')
 })
 
 test('terminal resizes a real PTY, keeps cwd and shell state, and acknowledges output only after reading', {
@@ -97,6 +107,9 @@ test('proxy returns inert JSON, follows relative redirects without credentials a
     assert.equal(req.headers.authorization, undefined)
     if (req.url === '/redirect') return res.writeHead(302, { location: '/hello' }).end()
     if (req.url === '/private') return res.writeHead(302, { location: 'http://10.0.0.1/' }).end()
+    if (req.url === '/icon') return res.writeHead(200, { 'content-type': 'image/png' }).end(Buffer.from([1, 2, 3]))
+    if (req.url === '/icon.svg') return res.writeHead(200, { 'content-type': 'image/svg+xml; charset=utf-8' }).end('<svg/>')
+    if (req.url === '/large') return res.writeHead(200, { 'content-type': 'image/png' }).end(Buffer.alloc(262145))
     res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'secret=1', 'x-frame-options': 'DENY' })
     res.end('<h1>网页</h1>')
   })
@@ -118,6 +131,16 @@ test('proxy returns inert JSON, follows relative redirects without credentials a
     assert.equal((await load(invalid)).status, 403)
   }
   assert.deepEqual(seen, ['/redirect', '/hello', '/private'])
+  const picture = await (await load(base + '/icon.svg')).json()
+  assert.match(picture.content, /<img src="data:image\/svg\+xml;base64,PHN2Zy8\+"/)
+  assert.doesNotMatch(picture.content, /<svg/)
+  const icon = (path: string) => send('favicon', { url: base + path }, { cookie: 'device=1', authorization: 'Bearer test' })
+  assert.deepEqual(await (await icon('/icon')).json(), { icon: 'data:image/png;base64,AQID' })
+  assert.deepEqual(await (await icon('/icon.svg')).json(), { icon: 'data:image/svg+xml;base64,PHN2Zy8+' })
+  assert.deepEqual(await (await icon('/large')).json(), { icon: null })
+  assert.deepEqual(await (await icon('/hello')).json(), { icon: null })
+  assert.equal((await icon('/private')).status, 403)
+  assert.equal((await send('favicon', { url: host.base })).status, 403)
 })
 
 test('file tree filters names, searches literal text with masks and returns line offsets', async t => {

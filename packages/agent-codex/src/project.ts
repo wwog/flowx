@@ -77,6 +77,7 @@ export async function projectThread(rpc: Connection, cwd: string, session?: stri
   if (saved) await checkThread(rpc, cwd, saved.threadId)
   return {
     resume: saved?.threadId,
+    turnId: saved?.turnId,
     async revert() {
       if (!edit) throw new Error(changed)
       const { thread } = await rpc.call('thread/revert', { threadId: edit.threadId, beforeTurnId: edit.turnId })

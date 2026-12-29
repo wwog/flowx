@@ -1,9 +1,37 @@
-import { createElement as h, memo, useId, useMemo, useState } from 'react'
+import { createElement as h, memo, useId, useMemo } from 'react'
 import { Lexer, Tokenizer, common, createLowlight, decodeHTMLStrict as decode } from './markdown-vendor.js'
 import { Copy, Reveal, icon, useDisclosure } from './ui.js'
 import { useReveal } from './reply.js'
+import { destination, inlineFile, MarkdownImage, ResourceLink } from './resources.js'
 
 class MessageTokenizer extends Tokenizer {
+  codespan(src) {
+    const token = super.codespan(src)
+    if (!token || this.lexer.state.inLink) return token
+    const file = inlineFile(token.text)
+    return file ? { type: 'file', raw: token.raw, text: file.label, target: file.target } : token
+  }
+
+  link(src) {
+    const token = super.link(src)
+    if (token || this.lexer.state.inLink) return token
+    // Replies sometimes omit the angle brackets around local paths with spaces.
+    // Reuse Marked for the label and keep the original length for its cursor.
+    const prefix = /^!?\[[^\n[\]]*\]\([ \t]*(?=(?:file:\/\/|sandbox:)?\/(?!\/)|[^:()/\s<>]+\/)/i.exec(src)?.[0]
+    if (!prefix) return
+    let depth = 1
+    for (let i = prefix.length; i < Math.min(src.length, prefix.length + 4097); i++) {
+      if (/[\n\r<>]/.test(src[i])) return
+      if (src[i] === '\\') { i++; continue }
+      if (src[i] === '(') depth++
+      if (src[i] !== ')' || --depth) continue
+      const path = src.slice(prefix.length, i).trim()
+      const recovered = super.link(prefix + '<' + path + '>)')
+      if (recovered) recovered.raw = src.slice(0, i + 1)
+      return recovered
+    }
+  }
+
   table(src) {
     const block = this.rules.block.table.exec(src)?.[0]
     if (!block) return
@@ -30,17 +58,6 @@ class MessageTokenizer extends Tokenizer {
     const end = token?.raw.search(/[。，、！？：；）】》」』”’]/)
     return end > 0 ? super.url(src.slice(0, end)) : token
   }
-}
-
-function ImagePreview({ href, alt }) {
-  const [open, toggle] = useDisclosure()
-  const [failed, fail] = useState(false)
-  return h('span', { className: 'ag-md-image' },
-    h('button', { type: 'button', title: href, 'aria-expanded': open, onClick: () => toggle(!open) },
-      open ? '收起图片' : '加载图片', ' · ', alt || new URL(href).hostname),
-    h(Reveal, { open, inline: true }, h('a', { href, target: '_blank', rel: 'noreferrer' },
-      failed ? '图片加载失败，打开原链接' : h('img', { src: href, alt: alt || '图片', referrerPolicy: 'no-referrer',
-        width: 480, height: 270, onError: () => fail(true) }))))
 }
 
 function tableRow(cells, key) {
@@ -218,6 +235,7 @@ function renderToken(token, key, stream, inLink) {
       return h('input', { key, type: 'checkbox', disabled: true, checked: token.checked,
         'aria-label': token.checked ? '已完成' : '待处理' })
     case 'codespan': return h('code', { key }, write(token.text))
+    case 'file': return h(ResourceLink, { key, target: token.target, label: token.text }, write(token.text))
     case 'code': return h(CodeBlock, { key, text: token.text, lang: token.lang })
     case 'table':
       return h('div', { key, className: 'ag-table' }, h('table', null,
@@ -225,13 +243,17 @@ function renderToken(token, key, stream, inLink) {
         h('tbody', null, token.rows.map(tableRow))))
     case 'image':
     case 'link': {
-      if (inLink) return write(decode(token.text))
+      if (inLink && token.type === 'link') return write(decode(token.text))
       const href = decode(token.href)
-      if (!/^https?:\/\//i.test(href) || !URL.canParse(href)) return token.raw
+      const target = destination(href, token.type === 'image')
+      if (!target) return token.raw
       // Changing the URL in a streaming reply must not reuse an earlier opt-in.
-      if (token.type === 'image') return h(ImagePreview, { key: key + href, href, alt: decode(token.text) })
-      return h('a', { key, href, title: token.title ? decode(token.title) : undefined, target: '_blank',
-        rel: 'noreferrer' }, token.text ? render(token.tokens, stream, true) : write(href))
+      if (token.type === 'image') return h(MarkdownImage, { key: key + href, target, alt: decode(token.text), nested: inLink })
+      const label = decode(token.text)
+      const name = target.path?.split('/').filter(Boolean).at(-1)
+      const compact = !label || name && (label === href || label === target.path)
+      return h(ResourceLink, { key, target, label: compact ? name : label, title: token.title ? decode(token.title) : undefined },
+        compact ? write(name || href) : render(token.tokens, stream, true))
     }
     default: return token.raw
   }

@@ -11,7 +11,8 @@ use tauri::{
 const PANEL: &str = "__status";
 const ICON: &str = "flowx";
 const WIDTH: f64 = 332.;
-const HEIGHT: f64 = 316.;
+const HEIGHT: f64 = 128.;
+const MAX_HEIGHT: f64 = 316.;
 
 // 22 pt canvas at 2× with transparent margins around the 16 pt bird.
 #[cfg(target_os = "macos")]
@@ -27,8 +28,13 @@ pub enum Action {
         interrupted: u32,
     },
     Offline,
-    Open,
+    Resize {
+        height: u32,
+    },
     OpenInterrupted,
+    OpenDeviceLink {
+        id: String,
+    },
     Hide,
 }
 
@@ -60,16 +66,23 @@ pub fn status_action(window: WebviewWindow, action: Action) -> Result<(), String
     let app = window.app_handle();
     let (title, tooltip) = match action {
         Action::Hide => return hide(&window).map_err(|e| e.to_string()),
-        Action::Open | Action::OpenInterrupted => {
+        Action::Resize { height } => {
+            let height = f64::from(height).clamp(HEIGHT, MAX_HEIGHT);
+            return resize(&window, height).map_err(|e| e.to_string());
+        }
+        Action::OpenInterrupted | Action::OpenDeviceLink { .. } => {
             hide(&window).map_err(|e| e.to_string())?;
             restore(app).map_err(|e| e.to_string())?;
-            if matches!(action, Action::OpenInterrupted) {
-                let main = app
-                    .get_webview_window("main")
-                    .ok_or("Missing main window")?;
-                main.eval("window.__flowxOpenInterrupted = true; window.dispatchEvent(new Event('flowx-open-interrupted'))")
-                    .map_err(|e| e.to_string())?;
-            }
+            let main = app
+                .get_webview_window("main")
+                .ok_or("Missing main window")?;
+            let script = if let Action::OpenDeviceLink { id } = action {
+                let id = serde_json::to_string(&id).map_err(|e| e.to_string())?;
+                format!("window.__flowxOpenDeviceLink = {id}; window.dispatchEvent(new Event('flowx-open-device-link'))")
+            } else {
+                "window.__flowxOpenInterrupted = true; window.dispatchEvent(new Event('flowx-open-interrupted'))".into()
+            };
+            main.eval(script).map_err(|e| e.to_string())?;
             return Ok(());
         }
         Action::Offline => (Some(" 离线".into()), "Flowx · 暂时无法连接主机".into()),
@@ -88,6 +101,23 @@ pub fn status_action(window: WebviewWindow, action: Action) -> Result<(), String
     let icon = app.tray_by_id(ICON).ok_or("Missing status icon")?;
     icon.set_title(title).map_err(|e| e.to_string())?;
     icon.set_tooltip(Some(tooltip)).map_err(|e| e.to_string())
+}
+
+// On desktops with a bottom taskbar, keep the bottom edge attached to the icon.
+#[cfg(not(target_os = "macos"))]
+#[derive(Default)]
+struct BottomAnchor(std::sync::Mutex<Option<f64>>);
+
+fn resize(panel: &WebviewWindow, height: f64) -> tauri::Result<()> {
+    #[cfg(not(target_os = "macos"))]
+    if let Some(bottom) = *panel.state::<BottomAnchor>().0.lock().unwrap() {
+        let x = panel
+            .outer_position()?
+            .to_logical::<f64>(panel.scale_factor()?)
+            .x;
+        panel.set_position(tauri::LogicalPosition::new(x, bottom - height))?;
+    }
+    panel.set_size(tauri::LogicalSize::new(WIDTH, height))
 }
 
 fn fit(center: f64, width: f64, start: f64, available: f64) -> f64 {
@@ -189,11 +219,9 @@ fn present(
             size.width - 12.,
         );
         let below = icon.y + bounds.height + 6.;
-        let y = if below + HEIGHT > origin.y + size.height {
-            icon.y - HEIGHT - 6.
-        } else {
-            below
-        };
+        let bottom = (below + MAX_HEIGHT > origin.y + size.height).then_some(icon.y - 6.);
+        *panel.state::<BottomAnchor>().0.lock().unwrap() = bottom;
+        let y = bottom.map_or(below, |edge| edge - HEIGHT);
         panel.set_position(tauri::LogicalPosition::new(x, y.max(origin.y + 4.)))?;
     }
     panel.show()?;
@@ -201,6 +229,8 @@ fn present(
 }
 
 pub fn setup(app: &AppHandle, base: &Url) -> tauri::Result<()> {
+    #[cfg(not(target_os = "macos"))]
+    app.manage(BottomAnchor::default());
     let url = base.join("flowx/status").unwrap();
     let menu = MenuBuilder::new(app)
         .text("tray-open", "打开 Flowx")
@@ -278,6 +308,11 @@ pub fn setup(app: &AppHandle, base: &Url) -> tauri::Result<()> {
         .on_navigation(move |target| target == &url)
         .initialization_script(
             include_str!("status.js")
+                .replace("__FLOWX_ORIGIN__", &base.origin().ascii_serialization())
+                .replace(
+                    "__FLOWX_SERVER_KEY__",
+                    &app.state::<crate::Desktop>().server_key,
+                )
                 .replace("__FLOWX_VERSION__", &app.package_info().version.to_string()),
         )
         .build()?;

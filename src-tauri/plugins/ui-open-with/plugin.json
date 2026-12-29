@@ -1,0 +1,6 @@
+{
+  "name": "ui-open-with",
+  "version": "0.1.0",
+  "description": "使用本机应用打开工作台文件、在访达中显示或另存为",
+  "client": "./client.js"
+}

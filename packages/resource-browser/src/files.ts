@@ -34,6 +34,8 @@ export async function file(body: Record<string, unknown>, save: boolean) {
   const conflict = () => new HttpError(409, 'FILE_CHANGED', '文件已更改。请先复制你的修改，再重新加载文件。')
   const ext = extname(path).toLowerCase()
   const image = images[ext]
+  const imageOnly = !save && body.imageOnly === true
+  if (imageOnly && !image && ext !== '.svg') throw new HttpError(415, 'FILE_TYPE', '不支持的图片格式')
   const mime = media[ext]
   const limit = mime ? 24 * 1024 * 1024 : image ? 12 * 1024 * 1024 : textLimit
   const tooBig = () => new HttpError(413, 'FILE_SIZE', '文件过大，预览上限为 ' + limit / 1024 / 1024 + ' MiB')
@@ -41,7 +43,8 @@ export async function file(body: Record<string, unknown>, save: boolean) {
     throw new HttpError(400, 'FILE_CONTENT', '只能保存已打开的文本文件')
   }
   if (save && Buffer.byteLength(body.content as string) > limit) throw tooBig()
-  const handle = await open(path, (save ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NONBLOCK)
+  const handle = await open(path, (save ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NONBLOCK |
+    (imageOnly ? constants.O_NOFOLLOW : 0))
     .catch(() => { throw new HttpError(404, 'FILE_MISSING', '无法打开文件，请检查路径和权限') })
   let lock: string | undefined
   try {
@@ -62,7 +65,7 @@ export async function file(body: Record<string, unknown>, save: boolean) {
       if (!bytesRead) throw conflict()
       offset += bytesRead
     }
-    if (image) return { image: 'data:image/' + image + ';base64,' + buffer.toString('base64') }
+    if (image || imageOnly) return { image: 'data:image/' + (image || 'svg+xml') + ';base64,' + buffer.toString('base64') }
     if (mime) return { mime, base64: buffer.toString('base64') }
     const version = hash('sha256', buffer)
     const content = buffer.toString('utf8')

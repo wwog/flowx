@@ -60,15 +60,15 @@ function progress(waiting, spin) {
   if (waiting) return h('i', { className: 'ag-wait', title: '等待确认' })
   return h('svg', { className: 'ag-spin', width: 11, height: 11, viewBox: '0 0 11 11',
     fill: 'none', strokeWidth: 1.5, role: 'img', 'aria-label': '进行中' },
-    h('title', null, '进行中'),
     h('circle', { cx: 5.5, cy: 5.5, r: 4.75, stroke: 'var(--fx-border-strong)' }),
     h('path', { ref: spin, d: 'M10.25 5.5a4.75 4.75 0 0 1-9.5 0', stroke: 'var(--fx-muted)' }))
 }
 
-function chatLabel(chat) {
+function chatLabel(chat, unread) {
+  const status = chat.queued ? '排队中' : chat.running ? (chat.waiting ? '等待确认' : '进行中') : unread && '未读'
   return {
     className: 'ag-label', title: undefined,
-    'aria-description': chat.workflowRun ? '工作流创建' : undefined,
+    'aria-description': [chat.workflowRun && '工作流创建', chat.pinned && '已置顶', status].filter(Boolean).join('，') || undefined,
     ref(node) {
       if (!node) return
       titleDetails.set(node, async signal => {
@@ -100,7 +100,7 @@ function ChatMenu({ target, chat, dismiss, updateChat, open }) {
 
 const projectChatLimit = 5
 
-export function Sidebar({ data, project, chatId, section, select, open, showQueue, shell, updateChat, visit }) {
+export function Sidebar({ data, project, chatId, readTurn, section, select, open, showQueue, shell, updateChat, visit }) {
   const spin = useMemo(() => progressMotion(visit), [visit])
   const [search, filter] = useState('')
   const [openProjects, setOpenProjects] = useState({})
@@ -135,16 +135,22 @@ export function Sidebar({ data, project, chatId, section, select, open, showQueu
   const inProject = groups.some(({ expanded, chats, showAll }) =>
     expanded && chats.some((c, i) => (showAll || i < projectChatLimit) && c.id === chatId))
   const selected = !inProject || (section === 'recent' && (pinned.some(c => c.id === chatId) || recent.some(c => c.id === chatId))) ? 'recent' : 'project'
-  const row = source => chat => h('div', { key: chat.id, onContextMenu: e => showMenu(e, chat),
-    onKeyDown: e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showMenu(e, chat) },
-    className: 'ag-row ag-chat' +
-    (chatId === chat.id && (source === 'channel' || source === selected) ? ' selected' : '') },
-    workflowLink(shell, chat),
-    button(chat.title, () => select(chat.project, chat, chat.provider, source),
-      [chat.channel && icon('chat'), scrollTitle(chat.title)], chatLabel(chat)),
-    chat.pinned && h('i', { className: 'ag-pinned', role: 'img', 'aria-label': '已置顶' }, icon('pin', 13)),
-    chat.queued ? h('small', { className: 'fx-side-count' }, '排队中')
-    : chat.running && progress(chat.waiting, spin))
+  const row = source => chat => {
+    const unread = chat.unreadTurn && chat.unreadTurn !== readTurn
+    return h('div', { key: chat.id, onContextMenu: e => showMenu(e, chat),
+      onKeyDown: e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showMenu(e, chat) },
+      className: 'ag-row ag-chat' +
+      (chatId === chat.id && (source === 'channel' || source === selected) ? ' selected' : '') },
+      workflowLink(shell, chat),
+      button(chat.title, () => select(chat.project, chat, chat.provider, source), [
+        chat.channel && icon('chat'), scrollTitle(chat.title),
+        h('span', { className: 'ag-chat-meta', 'aria-hidden': true },
+          chat.pinned && h('i', { className: 'ag-pinned' }, icon('pin', 13)),
+          chat.queued ? h('small', { className: 'fx-side-count' }, '排队中')
+            : h('span', { className: 'ag-chat-status' }, chat.running ? progress(chat.waiting, spin)
+              : unread && h('i', { className: 'ag-unread' }))),
+      ], chatLabel(chat, unread)))
+  }
   return h('aside', { className: 'ag-side' },
     h('input', { className: 'ag-search', type: 'search', value: search, placeholder: '搜索项目或聊天',
       'aria-label': '搜索项目或聊天', onChange: e => filter(e.target.value),

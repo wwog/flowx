@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { cpSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { boot, installDom } from './dom.ts'
+import { boot, clientPlugin, installDom, moduleUrl, setupClient } from './dom.ts'
 import { makeTempDir, sleep, waitFor } from './helpers.ts'
 
 test('a missing plugin keeps its tab position even across a cancelled drag and subsequent moves', async t => {
@@ -58,6 +58,85 @@ test('a missing plugin keeps its tab position even across a cancelled drag and s
   kernel.emit('storage', { plugin: 'ui-shell', key: 'navOrder' })
   assert.deepEqual(order(), ['plugins', 'main', 'nav-test'], 'new tabs follow the saved tabs')
   assert.equal(writes.length, 1)
+})
+
+test('shell reload preserves pending startup and a later navigation wins during page replacement', async t => {
+  const start = setupClient(t)
+  const kernel = await start(['ui-shell'], { lastPage: 'late' })
+  const shell = { ...clientPlugin('ui-shell'), rev: 'new' }
+  const page = { name: 'late', url: moduleUrl(`
+    export const inject = ['shell']
+    export function apply(ctx) {
+      ctx.shell.registerPage({ id: 'late' }, () => 'ready')
+    }
+  `) }
+  kernel.manifest.preferences = { lastPage: 'settings' }
+  await kernel.updateModules([shell])
+  assert.equal(kernel.get('shell').activeView(), 'main')
+  await kernel.updateModules([shell, page])
+  assert.equal(kernel.get('shell').activeView(), 'late')
+
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
+  let duringReload
+  kernel.on('before-register', () => {
+    duringReload = kernel.get('shell').activeView()
+    kernel.get('shell').navigate('plugins')
+  })
+  await kernel.updateModules([shell, { ...page, url: moduleUrl(`
+    export const inject = ['shell']
+    export function apply(ctx) {
+      ctx.emit('before-register')
+      ctx.shell.registerPage({ id: 'late' }, () => 'updated')
+    }
+  `) }])
+  assert.equal(duringReload, 'late')
+  assert.equal(kernel.get('shell').activeView(), 'plugins')
+})
+
+test('a reload keeps the current tab through shell replacement and rollback, falling back only on removal', async t => {
+  const start = setupClient(t, { persistTabs: true })
+  const writes: string[] = []
+  t.mock.method(globalThis, 'fetch', async (_path: string, init: RequestInit) => {
+    writes.push(JSON.parse(String(init.body)).value)
+    return Response.json({ ok: true })
+  })
+  Object.assign(window, { __FLOWX_DESKTOP__: { page: 'main' } })
+  const shell = clientPlugin('ui-shell')
+  const pages = { name: 'pages', url: moduleUrl(`
+    export const inject = ['shell']
+    export function apply(ctx) {
+      ctx.slots.register('main', () => { ctx.emit('visited-main'); return 'workflow' })
+      ctx.shell.registerPage({ id: 'sample' }, () => 'sample')
+    }
+  `) }
+  const kernel = await start([shell, pages])
+  const active = () => document.querySelector('[data-nav][aria-current=page]')?.getAttribute('data-nav')
+  assert.equal(active(), 'main')
+  kernel.get('shell').navigate('sample')
+  kernel.manifest.preferences = { lastPage: 'plugins' }
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'lastPage' })
+  let mainVisits = 0
+  kernel.on('visited-main', () => mainVisits++)
+  const replacement = { ...shell, rev: 'new' }
+  await kernel.updateModules([replacement, pages])
+  assert.equal(active(), 'sample')
+  assert.equal(document.querySelector('main')!.textContent, 'sample')
+  await kernel.updateModules([replacement, { ...pages, url: moduleUrl(`
+    export const inject = ['shell']
+    export function apply(ctx) {
+      ctx.shell.registerPage({ id: 'sample' }, () => 'broken')
+      throw Error('broken')
+    }
+  `) }])
+  assert.ok(document.getElementById('flowx-reload-error'))
+  assert.equal(active(), 'sample')
+  assert.equal(document.querySelector('main')!.textContent, 'sample')
+  assert.equal(mainVisits, 0)
+  await kernel.updateModules([replacement])
+  assert.equal(active(), 'main')
+  await kernel.updateModules([replacement, pages])
+  assert.equal(active(), 'main')
+  assert.deepEqual(writes, ['sample'])
 })
 
 test('an external React view plugin adds a nav page and hot reloads without a restart', async (t) => {
@@ -143,8 +222,8 @@ export function apply(ctx) {
     'hot reloaded nav label',
   )
   assert.equal(document.querySelectorAll('.fx-nav-item').length, 3)
-  assert.ok(document.querySelector('#stub-main'), 'removing the active page falls back to main')
-  ;(document.querySelector('[data-nav="nav-test"]') as HTMLElement).click()
+  assert.equal(document.querySelector('#stub-main'), null)
+  assert.equal(document.querySelector('[data-nav="nav-test"]')!.getAttribute('aria-current'), 'page')
   await waitFor(
     () => document.querySelector('[data-nav-test-page]')?.textContent?.includes('导航测试页 v2'),
     'hot reloaded page content',

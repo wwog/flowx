@@ -95,6 +95,16 @@ export function el(tag, className, text) {
   return node
 }
 
+export function sidebarIcon(side) {
+  return h('svg', {
+    width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    'stroke-width': 1.45, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'aria-hidden': 'true',
+  }, h('path', {
+    d: 'M7 4.5h10A3.5 3.5 0 0 1 20.5 8v8a3.5 3.5 0 0 1-3.5 3.5H7A3.5 3.5 0 0 1 3.5 16V8A3.5 3.5 0 0 1 7 4.5Zm7.5 0v15',
+    transform: side === 'left' ? 'translate(24 0) scale(-1 1)' : undefined,
+  }))
+}
+
 export function officialPluginIcon(login) {
   if (login?.toLowerCase() !== 'wwog') return
   return h('svg', { class: 'fx-plugin-official-icon', width: 14, height: 14, viewBox: '0 0 24 24', 'aria-hidden': true },

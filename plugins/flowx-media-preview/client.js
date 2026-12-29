@@ -93,7 +93,7 @@ function Viewer({ images, position, select, trigger, close }) {
     onClick: e => { if (e.target === dialog.current || e.target === stage.current) close() },
   },
   h('div', { ref: stage, className: 'fx-media-stage fx-scroll' + (actual ? ' actual' : '') },
-    h('img', { src: image.src, alt: image.alt, draggable: false, onClick: event => {
+    h('img', { src: image.src, alt: image.alt, referrerPolicy: 'no-referrer', draggable: false, onClick: event => {
       const rect = event.currentTarget.getBoundingClientRect()
       point.current = { x: (event.clientX - rect.x) / rect.width, y: (event.clientY - rect.y) / rect.height }
       zoom(!actual)
@@ -152,7 +152,7 @@ function ImageLoader({ image, index, update }) {
 
 // Each entry supplies either an existing src or a load(signal) returning a Blob.
 // The thumbnails and the dialog share the same temporary URLs.
-function MediaPreview({ images, renderThumbnail, onUnavailable }) {
+function MediaPreview({ images, renderThumbnail, onUnavailable, inline }) {
   const [loaded, update] = useState([])
   const [active, show] = useState(null)
   const sources = images.map((image, i) => ({
@@ -166,11 +166,11 @@ function MediaPreview({ images, renderThumbnail, onUnavailable }) {
       type: 'button', key: index, className: 'fx-media-thumb' + (retry ? ' failed' : ''),
       disabled: !src && !retry, 'aria-label': (retry ? '重试加载' : '放大查看') + alt,
       onClick: retry || (e => show({ index, trigger: e.currentTarget })),
-    }, src ? h('img', { src, alt, draggable: false, onError: () => {
+    }, src ? h('img', { src, alt, referrerPolicy: 'no-referrer', draggable: false, onError: () => {
       if (active?.index === index) show(null)
       failed?.()
     } }) : retry ? '图片加载失败，点击重试' : '正在加载图片…'))
-  return h('div', { className: 'fx-media-grid' },
+  return h(inline ? 'span' : 'div', { className: 'fx-media-grid' },
     images.map((image, index) => image.load && h(ImageLoader, { key: index, image, index, update })),
     renderThumbnail ? thumbnails.map(renderThumbnail) : thumbnails,
     active && sources[active.index]?.src && h(Viewer, { images: ready, position: active.index,

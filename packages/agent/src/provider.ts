@@ -261,6 +261,8 @@ export interface AgentProvider {
   generatedImage?(cwd: string, session: string, item: string, signal: AbortSignal): Promise<string | undefined>
   /** Recorded order of a finished project turn and its individual shell actions. */
   activityOrder?(cwd: string, session: string, signal: AbortSignal): Promise<Pick<Item, 'id' | 'action'>[]>
+  /** Optional, display-only prediction for the latest finished project turn. Never submit a turn. */
+  suggestPrompt?(cwd: string, session: string, trigger: 'live' | 'catch_up', signal: AbortSignal): Promise<string | undefined>
   canResume?(session: string): boolean
   /** Default for new chats and workflow calls. Falls back to the first mode. */
   defaultChatMode?: string

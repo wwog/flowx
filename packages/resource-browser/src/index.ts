@@ -22,6 +22,7 @@ export function apply(ctx: Context) {
       case 'file': return file(body, false)
       case 'save': return file(body, true)
       case 'page': return page(body.url, req.signal, req.listener ? undefined : ctx.server.address()?.port)
+      case 'favicon': return page(body.url, req.signal, req.listener ? undefined : ctx.server.address()?.port, true)
       case 'start': return sessions.start(body, req.signal)
       case 'read': return sessions.read(body, req.signal)
       case 'control': return sessions.control(body)

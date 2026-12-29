@@ -7,7 +7,7 @@ const presets = [
   ['Samsung Galaxy S24 Ultra', 384, 824], ['iPhone SE', 375, 667],
 ]
 
-export function devices(layout) {
+export function devices(layout, native) {
   const select = h('select', { 'aria-label': '设备尺寸' }, presets.map(([name], index) => h('option', { value: index }, name)))
   const dimension = name => h('input', { 'aria-label': name, type: 'number', min: 100, max: 4096, inputmode: 'numeric' })
   const width = dimension('视口宽度')
@@ -44,16 +44,24 @@ export function devices(layout) {
     const i = select.selectedIndex
     resize(presets[i][1], presets[i][2], i)
   }
-  for (const [side, horizontal, vertical] of [['left', -1, 0], ['right', 1, 0], ['bottom', 0, 1], ['sw', -1, 1], ['se', 1, 1]]) {
-    const grip = h('div', { class: 'rb-grip fx-nav-resizer ' + side })
+  const edges = [
+    ['left', -1, 0, '左侧'], ['right', 1, 0, '右侧'], ['bottom', 0, 1, '底部'],
+    ['sw', -1, 1, '左下角'], ['se', 1, 1, '右下角'],
+  ]
+  for (const [side, horizontal, vertical, label] of edges) {
+    const grip = h('div', { class: 'rb-grip fx-nav-resizer ' + side, dataset: { hint: '从' + label + '调整视口大小' } })
     grip.onpointerdown = e => {
       if (e.button) return
       e.preventDefault()
       grip.setPointerCapture(e.pointerId)
+      grip.classList.add('rb-drag')
       const w = x, h = y, ratio = factor
       grip.onpointermove = event => resize(w + horizontal * (event.clientX - e.clientX) * 2 / ratio,
         h + vertical * (event.clientY - e.clientY) / ratio)
-      grip.onlostpointercapture = () => { grip.onpointermove = null }
+      grip.onlostpointercapture = () => {
+        grip.onpointermove = null
+        grip.classList.remove('rb-drag')
+      }
     }
     viewport.append(grip)
   }
@@ -63,8 +71,10 @@ export function devices(layout) {
       factor = 1
     } else {
       factor = Math.max(.01, Math.min(1, (stage.clientWidth - 40) / x, (stage.clientHeight - 36) / y))
-      viewport.style.width = x * factor + 'px'
-      viewport.style.height = y * factor + 'px'
+      // WKWebView truncates fractional frame sizes before applying page zoom.
+      const size = value => (native ? Math.round(value * factor) : value * factor) + 'px'
+      viewport.style.width = size(x)
+      viewport.style.height = size(y)
       const percent = Math.round(factor * 100) + '%'
       if (scale.textContent !== percent) scale.textContent = percent
     }
