@@ -215,6 +215,8 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 
 ## 触发器、子流程、取消
 
+`ctx.workflows.startTemporary(graph, input?, restrictions?)` 启动一次无触发器的完整图。主机生成工作流 ID，将图归档至 `definitions`，不写入 `definition_current`、`workflow_instances` 或画布文件。运行通过 `run/created` 固定版本和独立实例标识。等待、取消、中断恢复和历史读取沿用普通运行的接口和规则。
+
 - **定时触发编辑**默认使用「面板选择」，也可切换到「Cron 表达式」。两个标签共用 `trigger.schedule.config.cron`，时区和输入独立保存。面板生成 5 段规则，固定间隔只列出能整除一小时的分钟数或整除一天的小时数。每天、周一至周五、每周多选和每月指定日期（含 `L` 月末）按配置时区执行。面板可回显对应的 5 段规则和秒为 0 的等价 6 段规则，其他表达式保留原文，用户选择新频率后才替换。
 - **触发器声明**由 `trigger.schedule`、`trigger.manual` 等画布节点派生。`definition.triggers` 保留每个触发器的 id 和配置，类型去掉 `trigger.` 前缀。这些节点只声明入口，不参与步骤执行。
 - **触发器的启动者是 host 插件**。`flowx-schedule` 扫描 definitions 的 `trigger.schedule`，用 Croner 按 `config.cron`（5 段或 6 段，支持 `timezone`）建立任务。到点调用 `ctx.workflows.start(definitionId, config.input ?? null, { trigger: { type:'schedule', definitionId, triggerId } })`。启动和无参数的 `flowx/definitions-changed` 会重建全部定时器。保存、克隆、导入或删除时，事件携带工作流 ID，只替换该工作流的定时器。在途记录按工作流实例标识与触发节点 ID 保留，调整节点顺序不会改变触发身份。`trigger-webhook` 为 host 配置的每个 hook 注册一条 public POST 路由，把请求转成 `start` / `resume`。`trigger-webhook` 和 `flowx-schedule` 都是可选的独立插件。

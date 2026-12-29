@@ -3,6 +3,7 @@
 ## 范围
 
 
+- 我不让修改readme时不要修改readme
 - 本仓库的目标是把 flowx 框架本身做完整：内核、SDK、runtime、存储、HTTP/API、客户端内核、首方插件、示例和测试。
 - 以 [docs/architecture.md](docs/architecture.md) 为设计依据。第一版坚持单 host 进程 + 单 SQLite 数据目录；不做多副本、消息队列、多租户、沙箱隔离。可视化图形工作流支持分支（`flow.if`）、按次数循环（`flow.loop`）、数组迭代（`flow.foreach`）、合并与回边，但**不支持并行分支/通用 DAG**，也没有任意表达式/IR/通用 JSON DSL（复杂条件用 `bash` 或 TS 脚本）。
 - 内核和基础服务插件**不注册任何节点**；同一产品的连接、服务、页面和工作流节点放在同一个系统插件中。通用节点由 `plugins/flowx-node-*` 和 `flowx-workflow-call` 提供。系统节点均标记 `builtin: true`。发行版不再有示例节点插件，`examples/basic/` 只保留工作流。

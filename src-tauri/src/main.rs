@@ -6,6 +6,7 @@ mod host;
 mod tapd;
 mod tray;
 mod update;
+mod welcome;
 mod window_state;
 
 use host::Host;
@@ -83,6 +84,25 @@ fn size(width: u32, height: u32) -> Result<LogicalSize<u32>, String> {
     Ok(LogicalSize::new(width, height))
 }
 
+fn desktop_plugins(label: &str, directory: &std::path::Path) -> String {
+    let mut plugins = Vec::new();
+    let mut add = |manifest: &str, source: &str| {
+        let plugin: serde_json::Value = serde_json::from_str(manifest).unwrap();
+        plugins.push(serde_json::json!({ "name": plugin["name"], "source": source }));
+    };
+    add(
+        include_str!("../plugins/ui-update/plugin.json"),
+        include_str!("../plugins/ui-update/client.js"),
+    );
+    if welcome::pending(label, directory) {
+        add(
+            include_str!("../plugins/ui-welcome/plugin.json"),
+            include_str!("../plugins/ui-welcome/client.js"),
+        );
+    }
+    serde_json::to_string(&plugins).unwrap()
+}
+
 fn open(
     app: &AppHandle,
     base: &Url,
@@ -107,7 +127,10 @@ fn open(
         .replace("__FLOWX_ORIGIN__", &origin.ascii_serialization())
         .replace("__FLOWX_SERVER_KEY__", &app.state::<Desktop>().server_key)
         .replace("__FLOWX_LABEL__", label)
-        .replace("__FLOWX_PLUGINS__", &update::plugins());
+        .replace(
+            "__FLOWX_PLUGINS__",
+            &desktop_plugins(label, &app.state::<host::AppDirectory>().path),
+        );
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .disable_drag_drop_handler()
         .title("Flowx")
@@ -243,6 +266,13 @@ fn start_workbench(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .permission("allow-workbench-updates");
     app.add_capability(capability)?;
     app.add_capability(
+        CapabilityBuilder::new("welcome")
+            .local(false)
+            .remote(base.to_string())
+            .window("main")
+            .permission("allow-welcome"),
+    )?;
+    app.add_capability(
         CapabilityBuilder::new("status-panel")
             .local(false)
             .remote(base.to_string())
@@ -273,6 +303,7 @@ fn main() {
     builder
         .invoke_handler(tauri::generate_handler![
             window_action,
+            welcome::welcome_action,
             tray::status_action,
             update::update_action
         ])

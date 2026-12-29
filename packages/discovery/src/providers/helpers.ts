@@ -26,3 +26,12 @@ export function preview(value: unknown, max = 1024) {
   const text = serialize(value)
   return text.length <= max ? value : { truncated: true, preview: text.slice(0, max) }
 }
+
+// A partial page is not an answer. Show a small sample and the exact continuation.
+export function runOutput(runId: string, value: unknown, max = 1024) {
+  if (value === undefined) return
+  const text = serialize(value)
+  if (text.length <= max) return value
+  return { truncated: true, preview: text.slice(0, 384),
+    next: { id: 'action:run.inspect', args: { runId, outputOffset: 0 } } }
+}

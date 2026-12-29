@@ -1,5 +1,6 @@
 import { h } from '@flowx/client-modules/ui'
 import { confirmModal, copyModal } from '@flowx/client-modules/modal'
+import { createElement, useEffect, useState } from 'react'
 
 export const inject = ['shell']
 
@@ -453,6 +454,37 @@ function heartbeat(ctx, path) {
 }
 
 export function apply(ctx) {
+  ctx.provide('agent.card.deviceLink', function DeviceLinkCard({ card, readOnly }) {
+    const [busy, setBusy] = useState(false)
+    const [copied, setCopied] = useState(false)
+    useEffect(() => {
+      if (!copied) return
+      const timer = setTimeout(() => setCopied(false), 1800)
+      return () => clearTimeout(timer)
+    }, [copied])
+    const desktop = ctx.get('desktop')
+    if (!desktop || readOnly) return createElement('small', null, '请在桌面端「互联」查看' + card.title)
+    // The transcript contains only the mode. Fetch the current invite on demand,
+    // even for a card opened after another device has consumed the original URL.
+    async function copy(event) {
+      if (busy) return
+      const owner = event.currentTarget
+      setBusy(true)
+      setCopied(false)
+      try {
+        const state = await desktop.deviceLink()
+        if (!owner.isConnected) return
+        const url = card.data.mode === 'lan' ? state?.lan?.url : state?.remote?.link?.url
+        if (!url) return ctx.shell.navigate('device-link')
+        try { await window.navigator.clipboard.writeText(url); setCopied(true) }
+        catch { await copyModal(owner, url, card.title) }
+      } catch {
+        if (owner.isConnected) ctx.shell.navigate('device-link')
+      } finally { setBusy(false) }
+    }
+    return createElement('button', { className: 'fx-btn', type: 'button', onClick: copy, 'aria-disabled': busy,
+      style: { width: '14em', maxWidth: '100%', justifyContent: 'center' } }, copied ? '已复制' : '复制当前' + card.title)
+  })
   if (!ctx.get('desktop')) {
     if (ctx.manifest.heartbeat) heartbeat(ctx, ctx.manifest.heartbeat)
     return

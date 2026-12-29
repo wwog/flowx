@@ -149,6 +149,8 @@ Apps 管理连接和授权。项目浏览由 `ui-projects` 提供，`flowx-app-j
 | `tapd.comment` | 以绑定账户的昵称提交评论正文 `body` |
 | `tapd.assign` | 选择一位项目成员或传入昵称 `assignee`，替换原有处理人 |
 
+查询缺陷时，`tapd.list` 和 `tapd.get` 会按 TAPD 实际返回的内容提供修复人列表 `fixers`、解决时间原值 `resolvedAt` 和解决方式 `resolution`。`fixerMatchesAccount` 仅表示修复人中有与连接显示名完全相同的名字。别名、同名和共享账号需要另行核实。缺字段时可查详情，完整流转历史需要额外数据。统计实际修复量时要排除重复、无效等解决方式，并检查来源时区和分页。
+
 若 TAPD 要求填写额外的流转字段，请在 TAPD 完成该次流转。写入中断时请先核实结果，避免重复操作。
 
 ## Jira 工作流节点

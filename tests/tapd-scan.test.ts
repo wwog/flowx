@@ -14,7 +14,8 @@ import { makeTempDir } from './helpers.ts'
 const enabledPlugins = ['flowx-server', 'flowx-apps']
 const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
 const id = '1145336192001010606'
-const bug = { id, project_id: '42', title: '缺陷', status: 'new', current_owner: '小李;', description: '详情' }
+const bug = { id, project_id: '42', title: '缺陷', status: 'new', current_owner: '小李;', description: '详情',
+  fixer: '小张; 小王;', resolved: '2026-12-29 08:10:20', resolution: 'fixed' }
 const signal = new AbortController().signal
 
 test('TAPD login only accepts the current WeCom frame and detects a short confirmation before the next poll', async t => {
@@ -191,9 +192,12 @@ test('TAPD QR verifies the account, supports the bug catalog and validates each 
   assert.equal(page.total, 1)
   assert.deepEqual(page.warnings, [])
   assert.equal(page.items[0].status, '新')
-  assert.equal((await tapd.list(target, signal)).items[0].id, id)
+  const listed = (await tapd.list(target, signal)).items[0]
+  assert.equal(listed.id, id)
+  assert.deepEqual(listed, { ...listed, fixers: ['小张', '小王'], resolvedAt: bug.resolved, resolution: 'fixed', fixerMatchesAccount: true })
   const detail = await tapd.get(target, signal)
   assert.equal(detail.description, '详情')
+  assert.deepEqual(detail, { ...detail, fixers: ['小张', '小王'], resolvedAt: bug.resolved, resolution: 'fixed', fixerMatchesAccount: true })
   assert.deepEqual(detail.transitions, [{ id: 'open', to: '接受' }])
   for (const catalog of [true, false]) {
     assert.deepEqual(await (await h.send('options', { field: 'kind', catalog })).json(), { items: [{ value: 'bug', label: '缺陷' }] })

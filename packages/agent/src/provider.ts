@@ -1,4 +1,4 @@
-import type { DiscoveryCard, DiscoverySession } from '@flowx/discovery'
+import type { BoundChannel, DiscoveryCard, DiscoverySession } from '@flowx/discovery'
 import type { NodeLocation } from '@flowx/sdk'
 import type { Disposer } from '@flowx/kernel'
 import type { Attachment } from './attachments.ts'
@@ -356,6 +356,8 @@ export interface AgentsService {
   requiredApp(provider: string): string | undefined
   checkWorkflow(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>, location?: NodeLocation): string | undefined
   channelProjects(): { id: string; name: string; cwd: string; self: boolean }[]
+  /** Host-only delivery handles for live private conversations. */
+  boundChannels(current?: string): BoundChannel[]
   /** Validate before showing a QR code. Invoke the returned function inside the grant transaction. */
   prepareChannel(input: { name: string; title: string; project: string; provider: string }): () => string
   attachChannel(chat: string, signal: AbortSignal, channel: AgentChannel): {

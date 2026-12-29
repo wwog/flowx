@@ -1,0 +1,6 @@
+{
+  "name": "ui-welcome",
+  "version": "0.1.0",
+  "description": "桌面版首次使用引导",
+  "client": "./client.js"
+}

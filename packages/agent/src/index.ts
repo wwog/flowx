@@ -225,6 +225,10 @@ export function apply(ctx: Context, raw: unknown) {
       }
     },
     channelProjects: () => store.projects().map(({ id, name, cwd, self }) => ({ id, name, cwd, self })),
+    boundChannels: current => Array.from(channels.values(), target => ({
+      name: target.binding.name, current: target.binding.chat === current, signal: target.binding.signal,
+      sendBlocked: target.sendBlocked, send: target.send,
+    })),
     prepareChannel({ name, title, project: id, provider: agent }) {
       const { owner, provider: current } = provider(agent)
       // Connectors identify the chat. Only the provider and the owner choose permissions.
@@ -765,6 +769,7 @@ export function apply(ctx: Context, raw: unknown) {
         signal: AbortSignal.any([signal, lifetime.signal]),
         approval: input.policy === 'full-access' ? 'full-access'
           : agent.supportsMcp && input.policy === 'auto' ? 'provider' : 'user',
+        currentChannel: channel?.binding.chat,
         present(card) {
           sink.item({ id: 'discovery/' + card.kind + '/' + card.id, type: 'card', text: card.title, card })
         },

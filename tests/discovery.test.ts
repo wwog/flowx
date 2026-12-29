@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import type { Context } from '@flowx/kernel'
@@ -7,7 +7,7 @@ import type { DiscoverySession, SessionOptions } from '../packages/discovery/src
 import { development } from '../packages/discovery/src/providers/plugins.ts'
 import { withRuntimeMcp } from '../packages/agent/src/mcp.ts'
 import { probePlugin } from '../packages/host/src/index.ts'
-import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
 import { makeTempDir, sleep } from './helpers.ts'
 
 function open(ctx: Context, options: Partial<SessionOptions> = {}) {
@@ -35,6 +35,8 @@ test('discovery is independent of Agent and initialization never enumerates the 
   async function definitions() {
     const { session } = open(ctx)
     assert.ok(Buffer.byteLength(session.instructions) <= 650)
+    assert.match(session.instructions, /flowx_read id=workflows or id=runs directly/)
+    assert.doesNotMatch(session.instructions, /skill:app-usage first/)
     await withRuntimeMcp(session, async server => {
       const rpc = async (method: string) => {
         const res = await fetch(server.url, { method: 'POST', headers: { ...server.headers, 'Content-Type': 'application/json' },
@@ -98,6 +100,9 @@ test('real plugin install and removal refresh nodes, manifests and registered ac
   assert.deepEqual(approvals.splice(0), ['测试插件'])
   await d.call('plugin.install', { name })
   assert.equal((await d.read('plugin:' + name)).active, true)
+  const features = (await d.read('plugin:' + name)).capabilities
+  assert.deepEqual(features.map((feature: { id: string }) => feature.id), ['node:fixture.upper', 'capability:' + key])
+  assert.equal(features[1].action, 'action:' + key)
   assert.equal((await d.read('node:fixture.upper')).plugin, name)
   assert.equal((await d.search({ query: 'uppercase', kind: 'capability' })).total, 1)
   assert.deepEqual((await d.read('action:' + key)).inputSchema.required, ['text'])
@@ -115,6 +120,43 @@ test('real plugin install and removal refresh nodes, manifests and registered ac
   for (const id of ['node:fixture.upper', 'plugin:' + name, 'capability:' + key, 'action:' + key]) await d.read(id, false)
   await d.call(key, { text: 'hi' }, false)
   assert.equal(approvals.length, 2)
+})
+
+test('bound sends use only live private chats, pin the approved connection and never echo transport errors', async t => {
+  const { host: { ctx } } = await hostFor(t)
+  const sent: string[] = []
+  const original = new AbortController()
+  let blocked: string | undefined = '请先给 ClawBot 发消息'
+  const weixin = { name: '微信', current: false, signal: original.signal, sendBlocked: () => blocked,
+    async send(text: string) { sent.push(text); return ['private-id'] } }
+  const next = { ...weixin, signal: new AbortController().signal }
+  let live = [weixin]
+  ctx.provide('agents', { boundChannels: () => live })
+  const args = { channel: 'WeChat', text: '通知我' }
+  const read = open(ctx, { scope: 'read' })
+  assert.equal((await read.read('capability:channel.send')).action, undefined)
+  await read.call('channel.send', args, false)
+  const normal = open(ctx, { approval: 'provider', async approve() { return false } })
+  assert.match(await normal.call('channel.send', args, false), /ClawBot/)
+  blocked = undefined
+  assert.match(await normal.call('channel.send', args, false), /declined/)
+  const full = open(ctx, { approval: 'full-access' })
+  for (const invalid of [{ ...args, recipient: 'another' }, { ...args, text: '  ' }, { ...args, channel: 'tg' }]) {
+    await full.call('channel.send', invalid, false)
+  }
+  live = [weixin, next]
+  assert.match(await full.call('channel.send', args, false), /Ambiguous/)
+  live = [weixin]
+  const changes = open(ctx, { async approve() { original.abort(); live = [next]; return true } })
+  assert.match(await changes.call('channel.send', args, false), /disconnected/)
+  assert.deepEqual(sent, [])
+  assert.deepEqual(await full.call('channel.send', args), { sent: true, channel: '微信' })
+  live = [{ ...next, name: 'Another', async send() { throw new Error('private-network') } }]
+  assert.match((await full.search({ kind: 'capability', query: 'Another' })).items[0].id, /channel.send/)
+  const error = await full.call('channel.send', { ...args, channel: 'Another' }, false)
+  assert.doesNotMatch(error, /private-/)
+  assert.match(error, /Do not resend/)
+  assert.deepEqual(sent, ['通知我'])
 })
 
 test('release guides and templates load on demand and pass isolated plugin checks', async t => {
@@ -250,6 +292,192 @@ test('workflow skill resolves requested schemas once and distinguishes missing t
   await d.read(key, false, { nodes: Array(13).fill('delay') })
   const record = ctx.definitions.saveGraph({ id: name, nodes: [{ id: 'step', type: 'delay', config: { durationMs: 1 } }], edges: [] })
   assert.deepEqual((await d.read(key, true, args)).existing, { id: name, revision: record.revision })
+})
+
+test('progressive discovery follows live TAPD bindings and executes the documented single node and graph', async t => {
+  const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-tapd', 'flowx-node-js'] })
+  const { ctx } = h.host
+  const approvals: string[] = []
+  const d = open(ctx, { async approve(title) { approvals.push(title); return true } })
+  assert.match(d.session.instructions, /skill:app-usage/)
+  const guide = await d.read('skill:app-usage')
+  assert.ok(Buffer.byteLength(guide.content) < 2048)
+  assert.equal(guide.apps[0].id, 'app:tapd')
+  assert.equal(guide.apps[0].bound, false)
+  assert.ok(guide.timeZone && Date.parse(guide.now))
+  assert.ok(guide.operations.includes('action:run.node(type,config?)'))
+  assert.match(guide.content, /actor and timestamp/)
+  const app = await d.read(guide.apps[0].id)
+  assert.equal(app.guide, 'skill:app-usage')
+  assert.ok(app.nodes.find((n: any) => n.id === 'node:tapd.projects' && n.effect === 'idempotent'))
+  assert.ok(app.nodes.find((n: any) => n.id === 'node:tapd.assign' && n.effect === 'external'))
+  assert.deepEqual(app.nodes.find((n: any) => n.id === 'node:tapd.list').configKeys, ['project', 'kind', 'cursor?'])
+  assert.match(app.usage, /Connect in Apps/)
+  assert.doesNotMatch(JSON.stringify(app), /inputSchema|outputSchema/)
+  assert.equal((await d.search({ kind: 'node', query: '按名称或编号搜索' })).items[0].id, 'node:tapd.projects')
+  const args = { type: 'tapd.projects', config: { limit: 10 } }
+  const invalid = JSON.parse(await d.call('run.node', args, false))
+  assert.equal(invalid.issues[0].kind, 'local')
+  assert.deepEqual(approvals, [])
+  const network = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith(h.base)) return network(url, init)
+    const { pathname, searchParams } = new URL(url)
+    const ok = (data: unknown) => Response.json({ status: 1, data })
+    if (pathname === '/users/info') return ok({ nick: 'sam' })
+    if (pathname === '/workspaces/get_workspace_info') return ok({ Workspace: { id: '42', name: 'Demo' } })
+    assert.equal(pathname, '/bugs')
+    assert.match(searchParams.get('fields')!, /fixer,resolved,resolution/)
+    const bug = { workspace_id: '42', title: 'test', fixer: 'sam;', resolved: '2026-12-29 08:00:00', resolution: 'fixed' }
+    return ok([{ Bug: { ...bug, id: '1' } }, { Bug: { ...bug, id: '2', fixer: 'alex;', current_owner: 'sam;' } },
+      { Bug: { ...bug, id: '3', resolution: 'duplicate' } }, { Bug: { ...bug, id: '4', resolved: '2026-12-28 23:59:59' } }])
+  })
+  assert.ok((await h.url('/api/apps/tapd/bind', { method: 'POST', headers: { 'x-flowx-apps': '1' },
+    body: { token: 'synthetic-token' } })).ok)
+  const node = await d.read('node:tapd.projects')
+  const connected = await d.read('app:tapd')
+  assert.match(connected.usage, /action:run.node/)
+  assert.equal((await open(ctx, { scope: 'read' }).read('app:tapd')).usage, undefined)
+  assert.ok(Buffer.byteLength(JSON.stringify(connected)) < 2300)
+  assert.equal(node.app, 'app:tapd')
+  assert.equal(node.bound, true)
+  assert.equal(node.invoke.id, 'action:run.node')
+  assert.equal(node.inputSchema.properties.limit.maximum, 100)
+  const single = await d.call('run.node', args)
+  assert.equal(single.status, 'completed')
+  assert.equal(single.output.total, 0)
+  const example = JSON.parse(guide.content.match(/^    (\{.*\})$/m)![1])
+  const result = await d.call(example.id.slice(7), example.args)
+  assert.equal(result.status, 'completed')
+  assert.equal(result.output.total, single.output.total)
+  const stats = await d.call('run.temporary', { input: { day: '2026-12-29' }, graph: { nodes: [
+    { id: 'bugs', type: 'tapd.list', config: { project: '42', kind: 'bug' } },
+    { id: 'stats', type: 'js', config: { code: `const fixes = ctx.prev.items.filter(b =>
+      b.resolution === "fixed" && b.fixerMatchesAccount && b.resolvedAt.startsWith(ctx.input.day))
+      return { count: new Set(fixes.map(b => b.id)).size, next: ctx.prev.next }` } },
+  ], edges: [{ id: 'e', from: 'bugs', to: 'stats' }] } })
+  assert.deepEqual(stats.output, { count: 1, next: '' })
+  assert.doesNotMatch(JSON.stringify([result, single, node, await d.read('app:tapd')]), /synthetic-token/)
+  assert.deepEqual(approvals, ['运行节点', '运行临时工作流', '运行临时工作流'])
+  const changed = open(ctx, { async approve() {
+    const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
+    assert.ok((await h.url('/api/apps/tapd/disconnect', post)).ok)
+    assert.ok((await h.url('/api/apps/tapd/bind', { ...post, body: { token: 'replacement' } })).ok)
+    return true
+  } })
+  assert.match(await changed.call('run.node', args, false), /binding changed/)
+  assert.equal((await ctx.workflows.list()).length, 3)
+})
+
+test('a temporary graph counts distinct fixes for the requested person and day and retains only run history', async t => {
+  const { host: { ctx }, dataDir } = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-node-js'] })
+  const files = () => readdirSync(join(dataDir, 'workflows')).filter(name => name.endsWith('.flowx.json'))
+  const before = files()
+  let calls = 0
+  ctx.plugin({ name: 'fixture-tracker', inject: ['apps'], apply(api) {
+    api.apps.register({ id: 'tracker', name: 'Tracker', description: 'Bug history', category: 'test', view: 'tracker', async local() {} })
+  } })
+  ctx.plugin({ name: 'fixture-history', inject: ['nodes'], apply(api) {
+    const { z } = api.nodes
+    api.nodes.register({
+      name: 'tracker.fixes', title: 'Fixes', requiresApp: 'tracker', effect: 'idempotent',
+      input: z.object({ project: z.string() }), output: z.array(z.object({ id: z.string(), by: z.string(), at: z.number() })),
+      execute({ project }) {
+        calls++
+        assert.equal(project, 'DEMO')
+        return [{ id: 'a', by: 'me', at: 100 }, { id: 'a', by: 'me', at: 110 }, { id: 'b', by: 'me', at: 150 },
+          { id: 'c', by: 'other', at: 120 }, { id: 'd', by: 'me', at: 99 }, { id: 'e', by: 'me', at: 200 }]
+      },
+    })
+  } })
+  const d = open(ctx, { async approve(_, detail, _signal, channel) {
+    assert.match(detail, /DEMO/)
+    assert.match(channel!, /tracker.fixes.*js/)
+    assert.doesNotMatch(channel!, /DEMO|ctx.prev/)
+    return true
+  } })
+  const app = await d.read('app:tracker')
+  assert.equal(app.nodes[0].plugin, 'fixture-history')
+  const graph = { nodes: [
+    { id: 'fixes', type: 'tracker.fixes', config: { project: '{{input.project}}' } },
+    { id: 'count', type: 'js', config: { code: 'const {me,start,end}=ctx.input; return {count:new Set(ctx.prev.filter(e=>e.by===me && e.at>=start && e.at<end).map(e=>e.id)).size}' } },
+  ], edges: [{ id: 'next', from: 'fixes', to: 'count' }] }
+  const result = await d.call('run.temporary', { graph, input: { project: 'DEMO', me: 'me', start: 100, end: 200 } })
+  assert.deepEqual(result.output, { count: 2 })
+  const inspect = await d.call('run.inspect', { runId: result.runId })
+  assert.equal(inspect.callCount, 2)
+  assert.equal(ctx.definitions.get(inspect.definitionId), undefined)
+  assert.equal(ctx.definitions.instanceId(inspect.definitionId), undefined)
+  assert.deepEqual(ctx.definitions.list(), [])
+  assert.deepEqual(files(), before)
+  const revision = await d.call('workflow.get', { id: inspect.definitionId, revision: inspect.revision })
+  assert.deepEqual(revision.graph, graph)
+  assert.equal(calls, 1)
+})
+
+test('one-off runs enforce scope, graph checks, approval and live registrations before starting', async t => {
+  const { host: { ctx } } = await hostFor(t)
+  const args = { type: 'delay', config: { durationMs: 1 } }
+  const read = open(ctx, { scope: 'read' })
+  assert.equal((await read.read('node:delay')).invoke, undefined)
+  await read.call('run.node', args, false)
+  await read.read('action:run.temporary', false)
+  const d = open(ctx)
+  await d.call('run.node', { type: 'delay', config: { durationMs: -1 } }, false)
+  await d.call('run.node', { type: 'missing' }, false)
+  await d.call('run.temporary', { graph: { nodes: [{ id: 'a', ...args }, { id: 'b', ...args }], edges: [] } }, false)
+  assert.match(await d.call('run.node', { type: 'trigger.manual' }, false), /trigger/)
+  assert.match(await open(ctx, { approve: async () => false }).call('run.node', args, false), /declined/)
+  let dispose!: () => void
+  ctx.plugin({ name: 'fixture-removed', inject: ['nodes'], apply(api) {
+    const schema = api.nodes.z.object({})
+    dispose = api.nodes.register({ name: 'removed', input: schema, output: schema, effect: 'pure', execute: v => v })
+  } })
+  const changing = open(ctx, { async approve() { dispose(); return true } })
+  assert.match(await changing.call('run.node', { type: 'removed' }, false), /changed/)
+  assert.deepEqual(await ctx.workflows.list(), [])
+})
+
+test('a waiting one-off node resumes from its archived revision after restart without publishing a workflow', async t => {
+  const dataDir = makeTempDir('discovery-restart-')
+  const { host } = await startExampleHost({ dataDir })
+  const started = await open(host.ctx, { approval: 'provider' }).call('run.node',
+    { type: 'human.confirm', config: { question: 'Continue?' } }).finally(() => host.stop())
+  assert.equal(started.status, 'waiting')
+  assert.deepEqual(started.next, { id: 'action:run.inspect', args: { runId: started.runId } })
+  const { host: { ctx } } = await hostFor(t, { dataDir })
+  const d = open(ctx, { approval: 'provider' })
+  const { runId } = started
+  const { wait } = await d.call('run.inspect', { runId })
+  await d.call('run.resume', { runId, waitId: wait.waitId, input: true })
+  await ctx.workflows.waitForIdle()
+  const result = await d.call('run.inspect', { runId })
+  assert.equal(result.status, 'completed')
+  assert.equal(result.output, true)
+  assert.equal(result.callCount, 1)
+  assert.deepEqual(ctx.definitions.list(), [])
+})
+
+test('large one-off outputs can be read in redacted pages without executing twice', async t => {
+  const { host: { ctx } } = await hostFor(t)
+  const data = '查询结果'.repeat(5000)
+  ctx.plugin({ name: 'fixture-large', inject: ['nodes'], apply(api) {
+    const { z } = api.nodes
+    api.nodes.register({ name: 'large', input: z.object({}), output: z.object({ data: z.string(), password: z.string() }),
+      effect: 'pure', execute: () => ({ data, password: 'hidden-value' }) })
+  } })
+  const d = open(ctx, { approval: 'provider' })
+  const { output, runId } = await d.call('run.node', { type: 'large' })
+  assert.equal(output.truncated, true)
+  assert.ok(output.preview.length <= 384)
+  assert.deepEqual(output.next, { id: 'action:run.inspect', args: { runId, outputOffset: 0 } })
+  assert.deepEqual((await d.call('run.inspect', { runId })).output.next, output.next)
+  const first = await d.call(output.next.id.slice(7), output.next.args)
+  const last = await d.call('run.inspect', { runId, outputOffset: first.nextOutputOffset })
+  assert.equal(last.nextOutputOffset, undefined)
+  assert.doesNotMatch(first.json + last.json, /hidden-value/)
+  assert.equal(JSON.parse(first.json + last.json).data, data)
+  assert.equal((await ctx.workflows.list()).length, 1)
 })
 
 test('workflow save and run validates first, asks twice and returns the actual result without replaying the graph', async t => {

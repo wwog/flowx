@@ -1,8 +1,8 @@
 import type { Context } from '@flowx/kernel'
 import { foldRun } from '@flowx/runtime'
 import type { Args, Approve } from '../types.ts'
-import { id, index, page, preview } from './helpers.ts'
-import { readMetadata } from '../privacy.ts'
+import { id, index, page, preview, runOutput } from './helpers.ts'
+import { outputPage, readMetadata } from '../privacy.ts'
 import { start } from './workflows.ts'
 
 export async function run(ctx: Context, action: string, args: Args, approve: Approve, guardCommands: boolean) {
@@ -20,8 +20,12 @@ export async function run(ctx: Context, action: string, args: Args, approve: App
     if (!events.length) throw new Error('Run not found')
     const fold = foldRun(runId, events)
     const { definitionId, revision, status, input, output, error, wait, callCount } = fold
+    if (args.outputOffset !== undefined) {
+      if (args.callIndex !== undefined || args.offset !== undefined) throw new Error('Use outputOffset alone with runId')
+      return { runId, status, ...outputPage(output, index(args.outputOffset)) }
+    }
     const summary = { runId, definitionId, revision, status, callCount, error: preview(error, 2048),
-      input: preview(input), output: preview(output), reason: preview(fold.cancellationReason),
+      input: preview(input), output: runOutput(runId, output), reason: preview(fold.cancellationReason),
       wait: wait && { ...wait, payload: preview(wait.payload), responseSchema: preview(wait.responseSchema) } }
     if (args.callIndex !== undefined) {
       const callIndex = index(args.callIndex)

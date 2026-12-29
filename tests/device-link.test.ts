@@ -5,6 +5,7 @@ import test, { type TestContext } from 'node:test'
 import { createKernel } from '../packages/kernel/src/index.ts'
 import { apply, openSse } from '../packages/server/src/index.ts'
 import { apply as deviceLink } from '../packages/device-link/src/index.ts'
+import { apply as discovery } from '../packages/discovery/src/index.ts'
 import { LanAccess } from '../packages/device-link/src/lan.ts'
 import type { CloudflareTunnel } from '../packages/cloudflare-tunnel/src/index.ts'
 import { waitFor } from './helpers.ts'
@@ -186,6 +187,61 @@ test('a revoked device cannot start queued writes after an asynchronous access c
   resume.resolve()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(calls, 0)
+})
+
+test('discovery controls only managed pairing, waits for readiness and keeps links out of desktop cards and tool output', async t => {
+  const { ctx, url, set } = await start(t)
+  ctx.plugin({ name: 'discovery', apply: discovery })
+  const cards: unknown[] = []
+  const attempts: Array<(origin: string) => void> = []
+  let stopped = 0
+  const session = ctx.discovery!.session({ scope: 'manage', signal: new AbortController().signal,
+    approval: 'full-access', present: card => cards.push(card), async approve() { assert.fail() } })
+  const id = 'action:deviceLink.set'
+  const args = { mode: 'remote', enabled: true }
+  const enable = (signal?: AbortSignal) => session.tools[2].execute({ id, args }, signal)
+  const query = () => session.tools[1].execute({ id: 'capability:deviceLink' })
+  assert.match((await enable()).text, /Cloudflare Tunnel/)
+  ctx.provide<CloudflareTunnel>('cloudflareTunnel', {
+    installed: () => true,
+    start(_, ready) { attempts.push(ready); return () => { stopped++ } },
+  })
+  for (const scope of ['manage', 'read'] as const) {
+    const deny = ctx.discovery!.session({ scope, approval: 'provider', signal: session.signal, approve: async () => false })
+    assert.equal((await deny.tools[2].execute({ id, args })).success, false)
+  }
+  assert.equal((await session.tools[2].execute({ id, args: { ...args, port: 1000 } })).success, false)
+  assert.equal((await session.tools[2].execute({ id, args: { ...args, channel: 'weixin' } })).success, false)
+  assert.equal(ctx.deviceLink!.status().remote, 'stopped')
+  const cancel = new AbortController()
+  const aborted = enable(cancel.signal)
+  await waitFor(() => attempts[0])
+  cancel.abort()
+  assert.equal((await aborted).success, false)
+  assert.equal(stopped, 1)
+  assert.equal(ctx.deviceLink!.status().remote, 'stopped')
+  await set(true, 'remote')
+  const started = await waitFor(() => attempts[1])
+  const request = enable()
+  assert.match((await query()).text, /starting/)
+  assert.equal(cards.length, 0)
+  started('https://mock.trycloudflare.com')
+  const result = await request
+  assert.equal(result.success, true, result.text)
+  assert.match((await query()).text, /running/)
+  const state = await (await fetch(url + path, { headers })).json()
+  assert.match(state.remote.link.url, /pair#/)
+  assert.deepEqual(cards, [{ kind: 'deviceLink', id: 'remote', title: '远程访问配对链接', data: { mode: 'remote' } }])
+  assert.doesNotMatch(JSON.stringify([result, cards, await query()]), /trycloudflare|pair#|image\/gif|fixture/)
+  assert.equal((await enable()).success, true)
+  assert.equal(attempts.length, 2)
+  assert.equal((await session.tools[2].execute({ id, args: { ...args, enabled: false } })).success, true)
+  assert.equal(ctx.deviceLink!.status().remote, 'stopped')
+  assert.equal(stopped, 2)
+  const cli = await start(t, false)
+  cli.ctx.plugin({ name: 'discovery', apply: discovery })
+  const standalone = cli.ctx.discovery!.session({ scope: 'manage', signal: session.signal, approve: async () => true })
+  assert.equal((await standalone.tools[1].execute({ id })).success, false)
 })
 
 test('remote pairing is confined to the dedicated tunnel port and its own grants and event subscriptions', async t => {

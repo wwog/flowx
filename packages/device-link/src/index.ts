@@ -7,6 +7,18 @@ import { RemoteAccess } from './remote.ts'
 
 export const inject = ['server']
 
+export interface DeviceLinkService {
+  status(): { lan: boolean; remote: string }
+  /** For delivery by the host only. Never expose the return value to the model. */
+  set(mode: 'lan' | 'remote', enabled: boolean, signal: AbortSignal): Promise<string | undefined>
+}
+
+declare module '@flowx/kernel' {
+  interface Context {
+    deviceLink?: DeviceLinkService
+  }
+}
+
 export function apply(ctx: Context, raw: unknown) {
   const key = (raw as { key?: string } | undefined)?.key
   if (!key || ctx.server.host !== '127.0.0.1') return
@@ -16,6 +28,19 @@ export function apply(ctx: Context, raw: unknown) {
   const remote = new RemoteAccess(ctx.server, () => ctx.get<CloudflareTunnel>('cloudflareTunnel'), changed)
   const devices = () => [...lan.devices(), ...remote.devices()].sort((a, b) => a.pairedAt - b.pairedAt)
   const status = () => ({ lan: lan.status(), remote: remote.status(), devices: devices() })
+  ctx.provide<DeviceLinkService>('deviceLink', {
+    status: () => ({ lan: !!lan.status(), remote: remote.status().state }),
+    async set(mode, enabled, signal) {
+      signal.throwIfAborted()
+      if (closed) throw new Error('Device linking unavailable')
+      if (mode === 'lan') {
+        await lan.set(enabled)
+        return lan.status()?.url
+      }
+      if (enabled) return remote.invite(signal)
+      remote.stop()
+    },
+  })
   const check = (req: FlowxRequest) => {
     const socket = req.response.socket
     if (closed || socket?.remoteAddress !== '127.0.0.1' || socket.localPort !== ctx.server.address()?.port ||

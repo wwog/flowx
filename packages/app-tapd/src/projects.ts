@@ -5,14 +5,26 @@ import { discover, type Workspace } from './discovery.ts'
 export const sources = {
   story: { route: 'stories', model: 'Story', label: '需求', fields: 'name,owner,workitem_type_id' },
   task: { route: 'tasks', model: 'Task', label: '任务', fields: 'name,owner' },
-  bug: { route: 'bugs', model: 'Bug', label: '缺陷', fields: 'title,current_owner' },
+  bug: { route: 'bugs', model: 'Bug', label: '缺陷', fields: 'title,current_owner,fixer,resolved,resolution' },
 }
 export type Kind = keyof typeof sources
-type Item = {
+export type BugResolution = { fixer?: string; resolved?: string; resolution?: string }
+type Item = BugResolution & {
   id: string; workspace_id: string; title?: string; name?: string; description?: string
   status?: string; current_owner?: string; owner?: string; modified?: string; workitem_type_id?: string
 }
 type Row = Record<string, Item>
+
+// Only return fields the provider supplied. An omitted field is not evidence
+// of an unresolved issue, and the current owner need not be the fixer.
+export function bugResolution(item: BugResolution, account: string) {
+  const fixers = typeof item.fixer === 'string' ? item.fixer.split(';').map(s => s.trim()).filter(Boolean) : undefined
+  return {
+    ...fixers && { fixers, fixerMatchesAccount: fixers.includes(account.trim()) },
+    ...typeof item.resolved === 'string' && { resolvedAt: item.resolved },
+    ...typeof item.resolution === 'string' && { resolution: item.resolution },
+  }
+}
 
 export async function read<T>(grant: Connection, key: string, route: string, fields = {}) {
   if (grant.method === 'qr') invalidBinding('扫码连接不能使用 TAPD 开放接口')
@@ -60,6 +72,7 @@ async function summaries(grant: Connection, key: string, kind: Kind, rows: Row[]
       id: String(item.id), title: item.title || item.name || '', type: label, kind,
       status, statusKey, assignee: (item.current_owner || item.owner || '').split(';').filter(Boolean).join('、'),
       updated: item.modified || '',
+      ...kind === 'bug' && bugResolution(item, grant.label),
     } satisfies AppIssueSummary
   }))
 }

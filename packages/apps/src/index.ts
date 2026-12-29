@@ -140,12 +140,16 @@ export type DeviceMethod = DeviceProvider & ({
 
 export interface AppsService {
   register(connector: Connector, clearData?: () => void): Disposer
+  /** Public connector metadata only. Do not refresh credentials or probe accounts. */
+  listConnectors(): { plugin: string; id: string; name: string; description: string; bound: boolean; messaging: boolean }[]
   /** Share a local availability check with an operation using the same process. */
   checkLocal<T>(connector: Connector, check: () => Promise<T>, signal?: AbortSignal): Promise<T>
   /** Host-only. Returns a live grant, refreshing it when supported. */
   connection(id: string): Promise<Connection | undefined>
   /** A failed probe preserves the binding. An unloaded connector has unknown status. */
   hasBinding(id: string): boolean | undefined
+  /** Host-only identity of a binding. Changes on reconnect, not token refresh. */
+  bindingEpoch(id: string): string | undefined
   checkBinding(id: string, config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
   isCurrent(id: string, grant: Connection): boolean
   /** Restore a QR session synchronously before workflow recovery. */
@@ -163,6 +167,7 @@ declare module '@flowx/kernel' {
 
 interface Registration {
   connector: Connector
+  plugin: string
   clearData?: () => void
   owner: string
   credentials?: OAuthClient
@@ -443,12 +448,17 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   const service: AppsService = {
     connection, checkRequest,
+    listConnectors() {
+      return Array.from(apps.values(), ({ plugin, connector: { id, name, description, agentChat } }) =>
+        ({ plugin, id, name, description, bound: !!service.hasBinding(id), messaging: !!agentChat }))
+    },
     hasBinding(id) {
       const app = apps.get(id)
       if (!app) return
       // A local tool can be used before its first check. Only an explicit disconnect blocks it.
       return app.connector.local ? store.local(app.owner) !== false : store.has(app.owner)
     },
+    bindingEpoch(id) { return apps.get(id)?.bindingEpoch },
     checkBinding(id, config, dynamic) {
       const app = apps.get(id)
       if (!app) return `找不到应用「${id}」，请启用对应插件`
@@ -501,7 +511,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
         throw new Error('Invalid OAuth callbackPort for ' + id)
       }
-      const app: Registration = { connector, clearData, owner: caller.name + ':' + id, bindingEpoch: random() }
+      const app: Registration = { connector, plugin: caller.name, clearData, owner: caller.name + ':' + id, bindingEpoch: random() }
       if (oauth) {
         const client = clients.find(item => item.plugin === caller.name && item.id === id && item.issuer === oauth.issuer)
         const clientId = client?.clientId ?? (oauth.clientIdEnv && process.env[oauth.clientIdEnv]?.trim())

@@ -278,16 +278,6 @@ pub fn setup(app: &AppHandle) {
     app.manage(updates);
 }
 
-pub fn plugins() -> String {
-    let plugin: serde_json::Value =
-        serde_json::from_str(include_str!("../plugins/ui-update/plugin.json")).unwrap();
-    serde_json::json!([{
-        "name": plugin["name"],
-        "source": include_str!("../plugins/ui-update/client.js"),
-    }])
-    .to_string()
-}
-
 fn change<T>(app: &AppHandle, apply: impl FnOnce(&mut Session) -> T) -> T {
     let updates = app.state::<Updates>();
     let mut session = updates.session.lock().unwrap();

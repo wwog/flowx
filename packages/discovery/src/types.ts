@@ -26,6 +26,15 @@ export interface DiscoveryCard {
   data: Args
 }
 
+/** A live, owner-bound private conversation. No account or recipient identifiers. */
+export interface BoundChannel {
+  name: string
+  current: boolean
+  signal: AbortSignal
+  sendBlocked?(): string | undefined
+  send(text: string, signal: AbortSignal): Promise<unknown>
+}
+
 export interface SessionOptions {
   scope: 'summary' | 'read' | 'manage'
   /** Preferred installation UI only. The scope determines access. */
@@ -33,6 +42,8 @@ export interface SessionOptions {
   signal: AbortSignal
   /** Provider review covers workflow/run writes. Full access covers every action. */
   approval?: 'user' | 'provider' | 'full-access'
+  /** Host-provided origin used only to select the requesting private chat. */
+  currentChannel?: string
   present?(card: DiscoveryCard): void
   approve(title: string, detail: string, signal: AbortSignal, channelDetail?: string): Promise<boolean>
 }

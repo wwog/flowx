@@ -4,7 +4,8 @@ import type { Args, Contribution, SessionOptions } from './types.ts'
 import { marketInstall, type Listings } from './providers/marketplace.ts'
 import { actions, type Action } from './actions.ts'
 import { plugins } from './providers/plugins.ts'
-import { nodes, workflowSchemas } from './providers/nodes.ts'
+import { appNodes, nodes, workflowSchemas } from './providers/nodes.ts'
+import { connectionActions, connectionCapabilities } from './providers/connections.ts'
 import { guides } from './skills.ts'
 import { readMetadata } from './privacy.ts'
 import { fields, id } from './providers/helpers.ts'
@@ -12,6 +13,13 @@ import { fields, id } from './providers/helpers.ts'
 interface Resource {
   id: string
   description: string
+  plugin?: string
+  owner?: string
+  bound?: boolean
+  capability?: string
+  action?: string
+  app?: string
+  available?: boolean
   read(): unknown
 }
 
@@ -20,13 +28,14 @@ export interface Extension extends Contribution {
   signal: AbortSignal
 }
 
-export const kinds = ['skill', 'action', 'plugin', 'node', 'trigger', 'template', 'reference', 'capability']
+export const kinds = ['skill', 'action', 'plugin', 'app', 'node', 'trigger', 'template', 'reference', 'capability']
 export function catalog(ctx: Context, extensions: Map<string, Extension>, options: SessionOptions) {
   const manage = options.scope === 'manage'
   const listings: Listings | undefined = manage && ctx.marketplaceSearch && ctx.marketplaceRequestInstall ? new Map() : undefined
   function operations() {
     const guardCommands = options.approval === 'full-access'
     const list = actions(ctx, manage, guardCommands)
+    if (manage) list.push(...connectionActions(ctx, options))
     if (listings && ctx.marketplaceRequestInstall && ctx.marketplaceSearch) list.push(marketInstall(ctx, listings, options))
     if (manage) for (const [key, entry] of extensions) {
       const { operation, description, signal } = entry
@@ -57,24 +66,37 @@ export function catalog(ctx: Context, extensions: Map<string, Extension>, option
     const { id, description, write } = action
     return { id, description, write, read: () => ({ inputSchema: action.inputSchema }) }
   }
+  function features(kind?: string) {
+    const rows: Resource[] = []
+    if (!kind || kind === 'node' || kind === 'trigger') rows.push(...nodes(ctx))
+    if (!kind || kind === 'trigger') {
+      for (const { name, title, plugin } of ctx.triggers?.list() ?? []) {
+        rows.push({ id: 'trigger:external/' + name, description: title ?? name, plugin, read: () => ({ canvas: false }) })
+      }
+    }
+    if (!kind || kind === 'app') {
+      for (const { id, name, description, plugin, bound, messaging } of ctx.apps?.listConnectors() ?? []) {
+        rows.push({ id: 'app:' + id, description: name + ' · ' + description, plugin, bound,
+          capability: messaging && ctx.agents ? 'capability:channel.send' : undefined,
+          read: () => ({ name, messaging }) })
+      }
+    }
+    if (!kind || kind === 'capability') {
+      rows.push(...connectionCapabilities(ctx, options))
+      for (const [key, entry] of extensions) {
+        rows.push({ id: 'capability:' + key, description: entry.description, owner: entry.owner,
+          action: manage && entry.operation ? 'action:' + key : undefined,
+          read: () => ({ documentation: entry.documentation }) })
+      }
+    }
+    return rows
+  }
   function collect(kind?: string) {
     const rows: Resource[] = []
     if (!kind || ['skill', 'template', 'reference'].includes(kind)) rows.push(...guides(ctx))
     if (!kind || kind === 'action') rows.push(...operations().map(describe))
-    if (!kind || kind === 'node' || kind === 'trigger') rows.push(...nodes(ctx))
-    if (!kind || kind === 'trigger') {
-      for (const { name, title, plugin } of ctx.triggers?.list() ?? []) {
-        rows.push({ id: 'trigger:external/' + name, description: title ?? name, read: () => ({ plugin, canvas: false }) })
-      }
-    }
+    rows.push(...features(kind))
     if (!kind || kind === 'plugin') rows.push(...plugins(ctx))
-    if (!kind || kind === 'capability') {
-      for (const [key, entry] of extensions) {
-        rows.push({ id: 'capability:' + key, description: entry.description,
-          read: () => ({ owner: entry.owner, documentation: entry.documentation,
-            action: manage && entry.operation ? 'action:' + key : undefined }) })
-      }
-    }
     return rows.filter(item => !kind || item.id.startsWith(kind + ':'))
   }
   function resources(kind?: string) {
@@ -90,16 +112,45 @@ export function catalog(ctx: Context, extensions: Map<string, Extension>, option
     if (!item) throw new Error('Missing or inaccessible resource. Use flowx_search for current IDs.')
     const { read, ...meta } = item
     const result: Args = { ...meta, ...readMetadata(read) as Args }
+    if (key.startsWith('app:')) {
+      result.nodes = readMetadata(() => appNodes(ctx, key, meta.plugin))
+      if (!meta.bound) result.usage = 'Connect in Apps before using this binding.'
+      else if (manage && ctx.workflows && ctx.definitions) {
+        result.usage = 'action:run.node {type,config}. Omit node: prefix. ? optional. Read node ID if unsure or before writes. Queries only authorize reads.'
+      }
+      result.guide = 'skill:app-usage'
+    }
+    if (key.startsWith('node:')) {
+      if (meta.app) result.bound = resources('app').find(app => app.id === meta.app)?.bound ?? false
+      if (manage && meta.available && result.bound !== false && ctx.workflows && ctx.definitions) {
+        result.invoke = { id: 'action:run.node', args: { type: result.name, config: {} }, hint: 'Fill config from inputSchema' }
+      }
+    }
+    if (key.startsWith('plugin:')) {
+      const owner = key.slice('plugin:'.length)
+      const capabilities = readMetadata(() => features())
+        .filter(row => row.plugin === owner || row.owner === owner)
+        .map(({ read, ...meta }) => meta)
+      result.capabilities = capabilities
+    }
     // Return compact signatures with the requested guide, without registering extra tools.
-    if (workflow || plugin) {
-      result.operations = operations().filter(a => workflow
-        ? a.group === 'workflow' || a.group === 'run' : a.id.startsWith('action:plugin.'))
+    const usage = key === 'skill:app-usage'
+    if (workflow || plugin || usage) {
+      result.operations = operations().filter(a => usage
+        ? ['action:run.node', 'action:run.temporary', 'action:run.inspect'].includes(a.id)
+        : workflow ? a.group === 'workflow' || a.group === 'run' : a.id.startsWith('action:plugin.'))
         .map(({ id, inputSchema }) => {
           const required = inputSchema.required as string[]
           const args = Object.keys(inputSchema.properties as Args).map(k => required.includes(k) ? k : k + '?')
           return id + '(' + args.join(',') + ')'
         })
-      if (workflow) {
+      if (usage) {
+        const apps = resources('app')
+        result.apps = apps.slice(0, 30).map(({ id, description, bound, capability }) => ({ id, description, bound, capability }))
+        if (apps.length > 30) result.nextOffset = 30
+        result.now = new Date().toISOString()
+        result.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+      } else if (workflow) {
         const available = readMetadata(() => nodes(ctx)).filter(n => n.available)
         result.available = available.slice(0, 50).map(n => n.id)
         result.total = available.length

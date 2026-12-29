@@ -174,6 +174,38 @@ test('device link examples open fresh editable Agent drafts and only submit on s
   await waitFor(() => input()?.value === '会话草稿')
 })
 
+test('device link cards read a fresh pairing URL only on a desktop copy click', async t => {
+  const mount = setupClient(t, { unmountMs: 25 })
+  windowStream(t)
+  let reads = 0
+  const copies: string[] = []
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: (text: string) => copies.push(text) } })
+  Object.assign(window, { __FLOWX_DESKTOP__: { page: 'agent', async pairedDevices() { return [] },
+    async deviceLink() { return { remote: { link: { url: 'https://test.invalid/pair#' + ++reads } } } },
+  } })
+  const project = { id: 'p', name: 'flowx', self: true, cwd: '/work/flowx', bindings: {} }
+  const chat = { id: 'c', project: project.id, title: '互联', provider: 'fixture' }
+  const card = { id: 'remote', title: '远程访问配对链接', kind: 'deviceLink', data: { mode: 'remote' } }
+  const turn = { id: 'one', status: 'completed', input: { text: '开启远程访问' }, items: [
+    { id: 'link', type: 'card', card, text: card.title }, { id: 'final', type: 'message', text: '已开启' },
+  ] }
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], providers: [], channels: [] })
+    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+    throw Error(url)
+  })
+  const kernel = await mount(['ui-shell', 'flowx-device-link', 'flowx-agent'])
+  kernel.get('shell').navigate('agent', { chat: chat.id })
+  const button = await waitFor(() => Array.from(document.querySelectorAll('button')).find(b => b.textContent === '复制当前远程访问配对链接'))
+  assert.equal(reads, 0)
+  button.click()
+  await waitFor(() => button.textContent === '已复制')
+  button.click()
+  await waitFor(() => copies.length === 2)
+  assert.deepEqual(copies, ['https://test.invalid/pair#1', 'https://test.invalid/pair#2'])
+  assert.doesNotMatch(document.body.innerHTML, /test\.invalid\/pair/)
+})
+
 test('Agent keeps the initially open project expanded when switching projects', async t => {
   const { tree, wait } = await sidebar(t, ['flowx', 'majiang'])
   const first = await wait('[aria-label="flowx，/tmp/flowx"][aria-expanded=true]')

@@ -24,7 +24,7 @@ import { canonicalJson, sha256 } from './json.ts'
 import { decideFailure } from './retry.ts'
 import { affectedSchedules, takeReadyWorkflows } from './editor.ts'
 import { canvasTriggerError } from './checks.ts'
-import type { DefinitionsService, TriggerPause } from './definitions.ts'
+import type { DefinitionRecord, DefinitionsService, TriggerPause } from './definitions.ts'
 import { missingNodeError, type AnyNodeDefinition, type NodesService } from './nodes.ts'
 import type {
   JournalEvent,
@@ -165,6 +165,20 @@ export class RuntimeService implements WorkflowsService {
     if (!record || !workflowInstanceId) {
       throw new FlowxError('DEFINITION_NOT_FOUND', `workflow definition "${definitionId}" was not found`)
     }
+    return this.startRevision(record, workflowInstanceId, input, options)
+  }
+
+  async startTemporary(graph: WorkflowGraph, input?: unknown, restrictions?: RunRestrictions) {
+    this.requireReady()
+    journalJson(input ?? null, 'workflow input')
+    const record = this.definitions.archiveTemporary(graph)
+    return this.startRevision(record, randomUUID(), input, {
+      trigger: { type: 'manual', source: 'temporary' }, guardCommands: restrictions?.guardCommands,
+    })
+  }
+
+  private startRevision(record: DefinitionRecord, workflowInstanceId: string, input: unknown, options?: StartOptions) {
+    const definitionId = record.id
     const trigger = options?.trigger
     const type = trigger && typeof trigger === 'object' && 'type' in trigger ? trigger.type : undefined
     if (trigger != null && type !== 'manual' && type !== 'workflow' && !this.definitions.triggersEnabled(definitionId)) {

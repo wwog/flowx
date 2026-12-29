@@ -6,9 +6,11 @@ import {
 import { dirname, join, resolve } from 'node:path'
 import {
   FlowxError,
+  defineGraphWorkflow,
   parseWorkflowCanvas,
   type GraphWorkflowSpec,
   type WorkflowDefinition,
+  type WorkflowGraph,
   type WorkflowGraphEdge,
   type WorkflowGraphNode,
 } from '@flowx/sdk'
@@ -80,6 +82,8 @@ export interface DefinitionsService {
   load(record: DefinitionRecord): WorkflowDefinition
   registerDirectory(directory: string): Array<{ file: string; error: string }>
   saveGraph(spec: SaveGraphSpec, options?: { disableTriggers?: boolean }): DefinitionRecord
+  /** Pin a run-only revision without publishing a canvas or enabling triggers. */
+  archiveTemporary(graph: WorkflowGraph): DefinitionRecord
   cloneGraph(id: string): DefinitionRecord
   importGraph(spec: GraphWorkflowSpec): DefinitionRecord
   deleteGraph(id: string): void
@@ -274,25 +278,39 @@ export class SqliteDefinitions implements DefinitionsService {
     if (cached?.revision === record.revision) return cached.definition
     const definition = parseWorkflowCanvas(JSON.parse(record.artifact))
     if (definition.id !== record.id) throw new Error('graph id does not match its definition')
-    this.cache.set(record.id, { revision: record.revision, definition })
+    if (record.sourcePath) this.cache.set(record.id, { revision: record.revision, definition })
     return definition
   }
 
-  private persist(record: DefinitionRecord, options: { clearTitle?: boolean; disableTriggers?: boolean } = {}): DefinitionRecord {
+  archiveTemporary(graph: WorkflowGraph): DefinitionRecord {
+    const spec = { id: 'temporary-' + randomUUID(), title: '临时工作流', graph }
+    const definition = defineGraphWorkflow(spec)
+    if (definition.triggers.length) throw new FlowxError('INVALID_GRAPH', 'Temporary workflows cannot have triggers')
+    const artifact = canonicalJson(spec)
+    const revision = sha256(artifact)
+    const record = { id: spec.id, title: spec.title, artifact, revision, sourcePath: '', sourceHash: revision, createdAt: nowIso() }
+    this.archive(record)
+    return record
+  }
+
+  private archive(record: DefinitionRecord) {
     const { id, revision, sourcePath, sourceHash, artifact, title, description, createdAt } = record
+    this.db.prepare(
+      `INSERT INTO definitions
+         (id, revision, source_hash, source_path, artifact, title, description, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id, revision) DO UPDATE SET
+         source_hash = excluded.source_hash,
+         source_path = excluded.source_path,
+         title = excluded.title,
+         description = excluded.description`,
+    ).run(id, revision, sourceHash, sourcePath, artifact, title ?? null, description ?? null, createdAt)
+  }
+
+  private persist(record: DefinitionRecord, options: { clearTitle?: boolean; disableTriggers?: boolean } = {}): DefinitionRecord {
+    const { id, revision } = record
     withTransaction(this.db, () => {
-      this.db
-        .prepare(
-          `INSERT INTO definitions
-             (id, revision, source_hash, source_path, artifact, title, description, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id, revision) DO UPDATE SET
-             source_hash = excluded.source_hash,
-             source_path = excluded.source_path,
-             title = excluded.title,
-             description = excluded.description`,
-        )
-        .run(id, revision, sourceHash, sourcePath, artifact, title ?? null, description ?? null, createdAt)
+      this.archive(record)
       this.db
         .prepare(
           `INSERT INTO definition_current (id, revision) VALUES (?, ?)

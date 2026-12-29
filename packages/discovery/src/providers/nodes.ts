@@ -13,10 +13,30 @@ export function nodes(ctx: Context) {
     })),
     ...[...catalog.nodes, ...catalog.unavailableNodes].map(node => ({
       id: (node.name.startsWith('trigger.') ? 'trigger:' : 'node:') + node.name,
-      description: node.title, plugin: node.plugin, builtin: node.builtin, available: !node.unavailable,
+      description: [node.title, node.description].filter(Boolean).join(' · '),
+      plugin: node.plugin, builtin: node.builtin, available: !node.unavailable, effect: node.effect,
+      app: node.requiresApp ? 'app:' + node.requiresApp : undefined,
       read: () => node,
     })),
   ]
+}
+
+// Keep the app index small. Full schemas, conditional rules and help stay on node:<type>.
+export function appNodes(ctx: Context, app: string, plugin?: string) {
+  return nodes(ctx).flatMap(row => {
+    if (!row.id.startsWith('node:') || !('app' in row) ||
+        (row.app ? row.app !== app : row.plugin !== plugin)) return []
+    const node = row.read()
+    const schema = node.inputSchema
+    const required = new Set(schema?.required)
+    const configKeys = schema?.properties && Object.keys(schema.properties)
+      .map(key => required.has(key) ? key : key + '?')
+    return [{
+      id: row.id, description: row.description, effect: node.effect,
+      ...row.plugin !== plugin && { plugin: row.plugin },
+      ...node.unavailable ? { unavailable: node.unavailable } : { configKeys },
+    }]
+  })
 }
 
 // Only walk schema positions. Property names, literals, defaults and enum values

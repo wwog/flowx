@@ -9,6 +9,11 @@ description = "Inspect and apply the desktop application's verified release"
 commands.allow = ["update_action"]
 
 [[permission]]
+identifier = "allow-welcome"
+description = "Read the bundled introduction and dismiss it in the main window"
+commands.allow = ["welcome_action"]
+
+[[permission]]
 identifier = "allow-status-panel"
 description = "Update the menu bar and restore the main window"
 commands.allow = ["status_action"]

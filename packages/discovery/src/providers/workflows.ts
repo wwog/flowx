@@ -1,4 +1,4 @@
-import type { WorkflowGraph } from '@flowx/sdk'
+import { parseWorkflowCanvas, type WorkflowGraph } from '@flowx/sdk'
 import { blockedCommand } from '@flowx/sdk/commands'
 import type { Context } from '@flowx/kernel'
 import {
@@ -6,7 +6,7 @@ import {
   type DefinitionRecord, type SaveGraphSpec,
 } from '@flowx/runtime'
 import type { Args, Approve } from '../types.ts'
-import { fields, id, preview } from './helpers.ts'
+import { fields, id, preview, runOutput } from './helpers.ts'
 
 function snapshot(ctx: Context, record: DefinitionRecord) {
   const { id, revision, title, description } = record
@@ -54,11 +54,11 @@ export async function start(ctx: Context, key: string, input: unknown, approve: 
 }
 
 // Stop waiting after a short interval. A started run belongs to the runtime.
-async function runSaved(ctx: Context, record: DefinitionRecord, input: unknown, approve: Approve, signal: AbortSignal, guardCommands: boolean) {
+async function runResult(ctx: Context, signal: AbortSignal, launch: () => Promise<{ runId: string }>, temporary = false) {
   let runId: string | undefined
   try {
-    runId = (await start(ctx, record.id, input, approve, guardCommands, record.revision)).runId
-    const timeout = AbortSignal.timeout(1000)
+    runId = (await launch()).runId
+    const timeout = AbortSignal.timeout(temporary ? 10_000 : 1000)
     try {
       await ctx.workflows.waitForIdle(new Set([runId]), AbortSignal.any([signal, timeout]))
     } catch (error) {
@@ -67,11 +67,46 @@ async function runSaved(ctx: Context, record: DefinitionRecord, input: unknown, 
     signal.throwIfAborted()
     const view = await ctx.workflows.get(runId)
     if (!view) throw new Error('Run not found')
-    return { runId, status: view.status, output: preview(view.output), error: preview(view.error, 2048) }
+    return { runId, status: view.status, output: runOutput(runId, view.output, temporary ? 16_384 : 1024),
+      error: preview(view.error, 2048),
+      ...['waiting', 'running', 'retry_wait', 'interrupted'].includes(view.status) &&
+        { next: { id: 'action:run.inspect', args: { runId } } } }
   } catch (error) {
     signal.throwIfAborted()
     return { runId, status: runId ? 'unknown' : 'not_started', error: error instanceof Error ? error.message : 'Run failed' }
   }
+}
+
+export async function temporary(ctx: Context, op: 'node' | 'temporary', args: Args, approve: Approve, signal: AbortSignal, guardCommands: boolean) {
+  const graph = op === 'node'
+    ? { nodes: [{ id: 'step', type: id(args.type, 'type'), ...args.config !== undefined && { config: args.config } }], edges: [] }
+    : args.graph
+  if (Buffer.byteLength(JSON.stringify(graph)) > 126 * 1024) throw new Error('Reduce graph size to 126 KiB or less')
+  const definition = parseWorkflowCanvas({ id: 'temporary', graph: graph as WorkflowGraph })
+  if (definition.triggers.length) throw new Error('Omit triggers for a one-off run')
+  if (guardCommands) checkCommands(definition.graph)
+  const dependencies = { app: new Set<string>(), plugin: new Set<string>() }
+  const info = checkWorkflow(ctx.nodes, definition, { locale: 'en', dependencies })
+  if (info.issues.length || info.incompleteReason) return { ok: false, status: 'not_started', ...info }
+  const bindings = [...dependencies.app].map(app => [app, ctx.apps?.bindingEpoch(app)] as const)
+  const types = new Set(definition.graph.nodes.map(node => node.type))
+  const entries = [...types].map(type => {
+    const node = ctx.nodes.get(type)
+    if (!node) throw new Error('Node changed. Read it again.')
+    return node
+  })
+  const summary = entries.map(node => node.name + (node.effect === 'external' ? '（外部操作）' : '')).join('、')
+    + '\n实际执行并保留运行记录，可能产生外部副作用。'
+  await approve(op === 'node' ? '运行节点' : '运行临时工作流',
+    summary + '\n' + JSON.stringify({ graph, input: args.input }, null, 2), summary)
+  signal.throwIfAborted()
+  if (entries.some(node => ctx.nodes.get(node.name) !== node)) throw new Error('Node changed. Read it again.')
+  if (bindings.some(([app, epoch]) => ctx.apps?.bindingEpoch(app) !== epoch)) throw new Error('App binding changed. Read it again.')
+  const latest = checkWorkflow(ctx.nodes, definition, { locale: 'en' })
+  if (latest.issues.length || latest.incompleteReason) return { ok: false, status: 'not_started', ...latest }
+  const result = await runResult(ctx, signal,
+    () => ctx.workflows.startTemporary(definition.graph, args.input, { guardCommands }), true)
+  return { ...result, ok: ['completed', 'running', 'waiting', 'retry_wait'].includes(result.status) }
 }
 
 export async function workflow(ctx: Context, action: string, args: Args, approve: Approve, signal: AbortSignal, guardCommands: boolean) {
@@ -156,7 +191,8 @@ export async function workflow(ctx: Context, action: string, args: Args, approve
   const record = await commitGraphSave(ctx, spec, { ...latest, disableTriggers })
   const saved = { ...snapshot(ctx, record), ...info, stopped: plan.stop.length }
   if (!run) return saved
-  const result = await runSaved(ctx, record, (run as Args).input, approve, signal, guardCommands)
+  const result = await runResult(ctx, signal,
+    () => start(ctx, record.id, (run as Args).input, approve, guardCommands, record.revision))
   const ok = ['completed', 'running', 'waiting', 'retry_wait'].includes(result.status)
   return { ...saved, saved: true, run: result, ok }
 }

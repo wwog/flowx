@@ -1,5 +1,5 @@
 import type { Context } from '@flowx/kernel'
-import { workflow } from './providers/workflows.ts'
+import { temporary, workflow } from './providers/workflows.ts'
 import { run } from './providers/runs.ts'
 import { development, plugin } from './providers/plugins.ts'
 import { fields } from './providers/helpers.ts'
@@ -44,6 +44,7 @@ export function actions(ctx: Context, manage: boolean, guardCommands: boolean) {
         fields(args, ...Object.keys(properties))
         for (const key of required) if (args[key] === undefined) throw new Error('Missing argument ' + key)
         if (domain === 'workflow') return workflow(ctx, op, args, approve, signal, guardCommands)
+        if (domain === 'run' && (op === 'node' || op === 'temporary')) return temporary(ctx, op, args, approve, signal, guardCommands)
         if (domain === 'run') return run(ctx, op, args, approve, guardCommands)
         return plugin(ctx, op as 'check' | 'test' | 'install' | 'reload', args, approve, signal)
       },
@@ -58,8 +59,12 @@ export function actions(ctx: Context, manage: boolean, guardCommands: boolean) {
     add('workflow.triggers', 'Enable or disable automatic triggers', true, { ...version, enabled: { type: 'boolean' } })
     if (ctx.runStore?.recentRuns) add('run.recent', 'Find recent runs by workflow id', false,
       { id: string, limit: { type: 'integer', minimum: 1, maximum: 50 } }, [])
-    add('run.inspect', 'Get status and steps by runId. Add callIndex for input and output.', false,
-      { ...runId, callIndex: { type: 'integer', minimum: 1 }, offset: number }, ['runId'])
+    add('run.inspect', 'Get status and steps. Add callIndex for step data or outputOffset for a page of final output JSON.', false,
+      { ...runId, callIndex: { type: 'integer', minimum: 1 }, offset: number, outputOffset: number }, ['runId'])
+    add('run.node', 'Execute one real node once using its inputSchema as config. Returns runId, status and output. No saved canvas.',
+      true, { type: string, config: { type: 'object' } }, ['type'])
+    add('run.temporary', 'Execute a one-off graph without triggers. Returns runId, status and last output. Keeps run history only.',
+      true, { graph, input: {} }, ['graph'])
     add('run.start', 'Start a real manual run by workflow id', true, { id: string, input: {} }, ['id'])
     add('run.cancel', 'Cancel a run', true, runId)
     add('run.resume', 'Answer the current wait and resume', true, { ...runId, waitId: string, input: {} })

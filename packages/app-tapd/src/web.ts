@@ -1,8 +1,9 @@
 import { invalidBinding, type Connection } from '@flowx/apps'
 import type { AppIssueSummary, IssueChange, ProjectConnector } from '@flowx/projects'
 import type { WebSession } from './session.ts'
+import { bugResolution, type BugResolution } from './projects.ts'
 
-type Bug = {
+type Bug = BugResolution & {
   id: string; project_id?: string; workspace_id?: string; title: string; status: string
   current_owner?: string; modified?: string; description?: string
 }
@@ -27,13 +28,14 @@ function checkKind(kind: string) {
   if (kind !== 'bug') invalidBinding('扫码连接仅支持缺陷，需求或任务请改用个人令牌')
 }
 
-function summary(bug: Bug, project: string, names?: Names): AppIssueSummary {
+function summary(bug: Bug, project: string, account: string, names?: Names): AppIssueSummary {
   if (!bug || String(bug.workspace_id || bug.project_id) !== project || !/^\d+$/.test(String(bug.id)) ||
       typeof bug.id === 'number' && !Number.isSafeInteger(bug.id)) invalidBinding('TAPD 缺陷与项目不匹配')
   const key = bug.status || ''
   return {
     id: String(bug.id), title: bug.title || '', kind: 'bug', type: '缺陷', updated: bug.modified || '',
     assignee: (bug.current_owner || '').split(';').filter(Boolean).join('、'),
+    ...bugResolution(bug, account),
     statusKey: key, status: names?.[project]?.[key] || key,
   }
 }
@@ -83,11 +85,11 @@ export function webProjects(session: WebSession) {
         location: '/bugtrace/bugreports/my_view', target: key + '/bug/normal', entity_types: ['bug'], use_scene: 'bug_list',
         return_url: 'https://www.tapd.cn/tapd_fe/' + key + '/bug/list',
         identifier: 'app_for_list_tools,app_for_list_operation', multiple_group_location: 'multiple_group/bug_list',
-        show_fields: ['id', 'title', 'status', 'current_owner', 'modified'],
+        show_fields: ['id', 'title', 'status', 'current_owner', 'modified', 'fixer', 'resolved', 'resolution'],
       })
       const data = result.bugs_list_ret.data
       if (!Array.isArray(data.bugs_list) || data.page && String(data.page) !== page) invalidBinding('TAPD 缺陷分页异常')
-      const items = data.bugs_list.map(row => summary(row.Bug, key, data.status_map))
+      const items = data.bugs_list.map(row => summary(row.Bug, key, grant.label, data.status_map))
       const size = Number(data.perpage) || limit
       const more = data.total_count == null ? items.length === size : Number(page) * size < Number(data.total_count)
       if (more && !items.length) invalidBinding('TAPD 缺陷分页不完整')
@@ -103,7 +105,7 @@ export function webProjects(session: WebSession) {
         identifier: 'app_for_editor,app_for_obj_more,app_for_obj_dialog_dropdown,app_for_obj_detail_panel,app_for_obj_detail_bottom_card,app_for_obj_attachment,app_for_obj_copy_link,app_for_obj_additional_panel',
       })
       const { Bug, workspace } = result.get_info_ret.data
-      const issue = summary(Bug, key, workspace?.workflow_infos?.bug?.status_map)
+      const issue = summary(Bug, key, grant.label, workspace?.workflow_infos?.bug?.status_map)
       if (issue.id !== id) invalidBinding('此项目下未找到该缺陷')
       return { ...issue, description: String(Bug.description || '').slice(0, 32000) }
     },

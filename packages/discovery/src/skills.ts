@@ -5,6 +5,7 @@ import { development } from './providers/plugins.ts'
 
 const skills = {
   'flowx-overview': 'Host features, apps and status',
+  'app-usage': 'Use bound Apps and plugin nodes for live data, one-off queries and temporary workflows',
   'workflow-development': 'Build and validate workflows, edges and templates',
   'plugin-development': 'Develop and test external plugins with local sources and templates',
   'workflow-debugging': 'Debug, inspect waits and resume runs',

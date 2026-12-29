@@ -363,6 +363,10 @@ async function openSettings(ctx) {
 
 ## 向 Agent 公开能力
 
+注册工作流节点后，Agent 即可按名称、标题或描述搜索，并读取输入输出约束。在节点中声明 `requiresApp` 可将节点关联到对应的 `app:<id>`，包括由其他插件提供的应用。动态依赖在运行前按配置检查。请在描述和帮助中写明数据范围、分页、时效和写入行为。具备运行权限的 Agent 可使用 `action:run.node` 或 `action:run.temporary` 调用已有节点，无需再封装同名操作。
+
+`flowx_read` 读取 `plugin:<插件名>` 时会汇总该插件的应用、节点、触发器和声明的能力。`flowx_search` 的 `app` 类别可以查询本机绑定状态。通过 `agents.attachChannel` 接入本人私聊的插件会出现在 `capability:channel.send` 的实时渠道列表里。发送沿用连接器的 `sendBlocked` 和 `send`，不必为每个通讯插件重复注册文字发送操作。
+
 启用 `flowx-discovery` 后，插件的公开清单和已注册节点会自动出现在目录中。只提供节点的插件无需额外操作。要增加可搜索的说明或可调用的操作，可以声明注入 `discovery`，在同步 `apply` 内登记。建议用英文填写面向模型的 description 和 documentation。发现插件保留扩展提供的原文。以下示例借用节点服务提供的 Zod 来定义输入。
 
 ```js

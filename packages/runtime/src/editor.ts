@@ -168,12 +168,13 @@ export function nodeCatalog(registry: NodesService) {
     description: node.description ?? '',
     help: node.help ?? '',
     effect: node.effect,
+    requiresApp: typeof node.requiresApp === 'string' ? node.requiresApp : undefined,
     builtin,
     plugin,
     unavailable: unavailable?.message,
     fieldRules: node.fieldRules,
-    inputSchema: inputSchema(node),
-    outputSchema: outputSchema(node.output),
+    get inputSchema() { return inputSchema(node) },
+    get outputSchema() { return outputSchema(node.output) },
   }))
   return {
     retrySchema: retryPolicySchema.toJSONSchema(),

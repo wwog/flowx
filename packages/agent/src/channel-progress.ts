@@ -4,10 +4,12 @@ import type { Turn } from './store.ts'
 
 // Fallback messages use fixed labels. Never interpolate tool data or plan text.
 const operations = new Map([
+  ['action:deviceLink.set', '设置设备互联'], ['action:channel.send', '发送私聊消息'],
   ['action:workflow.get', '读取工作流'], ['action:workflow.validate', '校验工作流'],
   ['action:workflow.create', '创建工作流'], ['action:workflow.update', '更新工作流'],
   ['action:workflow.delete', '删除工作流'], ['action:workflow.triggers', '设置自动触发'],
   ['action:run.start', '启动工作流'], ['action:run.inspect', '检查运行结果'],
+  ['action:run.node', '运行节点'], ['action:run.temporary', '运行临时工作流'],
   ['action:run.cancel', '停止工作流'], ['action:run.resume', '恢复工作流'], ['action:run.retry', '重试工作流'],
   ['action:run.recent', '查询运行记录'], ['action:plugin.check', '检查插件'],
   ['action:plugin.test', '测试插件'], ['action:plugin.install', '安装插件'],
@@ -19,6 +21,7 @@ function activity({ tool, action }: Item) {
   if (name === 'flowx_call') return operations.get(tool?.input ?? '') ?? '执行 Flowx 操作'
   if (name === 'flowx_search') return '搜索 Flowx 能力'
   if (name === 'flowx_read') {
+    if (tool?.input === 'skill:app-usage' || tool?.input?.startsWith('app:')) return '查看应用能力'
     if (tool?.input === 'skill:workflow-development') return '查阅工作流开发指南'
     if (tool?.input === 'skill:plugin-development') return '查阅插件开发规范'
     if (tool?.input?.startsWith('node:')) return '核对节点参数'

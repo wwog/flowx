@@ -17,9 +17,24 @@ export function safeText(text: string) {
 }
 
 export function redact(key: string, value: unknown) {
+  if (value instanceof RedactedSlice) return value.text
   return privateKey.test(key) ? hidden : typeof value === 'string' ? safeText(value) : value
 }
 
 export function serialize(value: unknown) {
   return JSON.stringify(value, redact)
+}
+
+// Redact the whole value before slicing. Running free-text matching on a
+// fragment a second time can corrupt JSON strings and pagination offsets.
+class RedactedSlice {
+  readonly text: string
+  constructor(text: string) { this.text = text }
+}
+
+export function outputPage(value: unknown, offset: number) {
+  const text = value === undefined ? '' : serialize(value)
+  const end = offset + 16_384
+  return { outputOffset: offset, json: new RedactedSlice(text.slice(offset, end)),
+    nextOutputOffset: end < text.length ? end : undefined }
 }

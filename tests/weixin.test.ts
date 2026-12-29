@@ -8,6 +8,8 @@ import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { boot } from './dom.ts'
 import type { Answer, Prompt } from '../packages/agent/src/provider.ts'
+import type { CloudflareTunnel } from '../packages/cloudflare-tunnel/src/index.ts'
+import { apply as linkDevices } from '../packages/device-link/src/index.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 import { BASE_ENABLED, openSse, startExampleHost, type TestHost } from './host-helpers.ts'
@@ -38,7 +40,7 @@ function photo(id: string, items: object[], caption = '') {
   ] }
 }
 
-async function fixture(t: TestContext, workflowDir?: string, extraPlugins: string[] = []) {
+async function fixture(t: TestContext, workflowDir?: string, extraPlugins: string[] = [], run?: (input: Prompt) => Promise<void>) {
   const original = globalThis.fetch
   const statuses: object[] = []
   const polls: { cursor: string; signal: AbortSignal; answer(data: object): void }[] = []
@@ -92,13 +94,14 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
     const plugins = workflowDir ? [...BASE_ENABLED, ...enabledPlugins.slice(1), ...extraPlugins] : enabledPlugins
     const h = await startExampleHost({ enabledPlugins: plugins, dataDir, workflowDir })
     h.host.ctx.plugin({ name: 'test-channel-agent', inject: ['agents'], apply(ctx) {
-      ctx.agents.register({ id: 'codex', name: 'Test', history: 'messages',
+      ctx.agents.register({ id: 'codex', name: 'Test', history: 'messages', supportsTools: !!run,
         defaultChatMode: 'auto',
         modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }, { id: 'auto', policy: 'auto', name: '帮我批准' }],
         models: async channel => [{ id: 'test', name: channel?.space ? 'Claw model' : 'Test',
           default: true, defaultEffort: 'medium', efforts: ['low', 'medium'], images: true }],
         async run(input, sink) {
           prompts.push(input)
+          await run?.(input)
           if (input.text === 'approve') answers.push(await sink.ask({ title: 'approve?', detail: 'private-tool',
             session: { key: 'command', hint: 'all' } }, sink.signal))
           if (input.text === 'ask') answers.push(await sink.ask({ title: '选择', detail: '', questions: [
@@ -142,6 +145,71 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
 async function history(h: TestHost, id: string) {
   return (await h.url('/api/agent/chats/' + id)).json()
 }
+
+test('a Weixin request can approve remote pairing and send to the bound Telegram chat without leaking the URL to the model', async t => {
+  const results: { success: boolean; text: string }[] = []
+  const f = await fixture(t, makeTempDir(), [], async ({ tools, text }) => {
+    const [search, read, call] = tools!.tools
+    results.push(await search.execute({ kind: 'capability', query: text }))
+    results.push(await read.execute({ id: 'capability:channel.send' }))
+    results.push(await call.execute(text === '开启远端访问'
+      ? { id: 'action:deviceLink.set', args: { mode: 'remote', enabled: true } }
+      : { id: 'action:channel.send', args: { channel: 'tg', text: '跨渠道通知' } }))
+  })
+  const ctx = f.host.host.ctx
+  ctx.plugin({ name: 'flowx-device-link', inject: ['server'], apply: linkDevices }, { key: 'private-desktop' })
+  const directory = ctx.discovery!.session({ scope: 'read', signal: new AbortController().signal, approve: async () => false })
+  const app = async () => JSON.parse((await directory.tools[1].execute({ id: 'app:weixin' })).text)
+  assert.equal((await app()).bound, false)
+  let open: ((origin: string) => void) | undefined
+  ctx.provide<CloudflareTunnel>('cloudflareTunnel', {
+    installed: () => true,
+    start(_port, ready) { open = ready; return () => {} },
+  })
+  const { chat, project } = await f.bind()
+  assert.equal((await app()).bound, true)
+  const plugin = await directory.tools[1].execute({ id: 'plugin:flowx-app-weixin' })
+  assert.match(plugin.text, /app:weixin/)
+  assert.match(plugin.text, /node:weixin.send/)
+  assert.doesNotMatch(plugin.text, /private-|iLinkUser|sessionId|context_token/)
+  const telegram = ctx.agents.prepareChannel({ name: 'Telegram', title: 'private-title', project, provider: 'codex' })()
+  const delivered: string[] = []
+  ctx.agents.attachChannel(telegram, new AbortController().signal, {
+    space: 'telegram', spaceOwner: 'private-account', async send(text) { delivered.push(text) },
+  })
+  const sent = (n: number) => f.sent[n].item_list[0].text_item.text as string
+  async function receive(n: number, text: string) {
+    await until(() => !!f.polls[n])
+    f.polls[n].answer({ msgs: [message(String(n + 1), text)], get_updates_buf: String(n + 1) })
+    await until(() => !!f.polls[n + 1])
+  }
+  await receive(0, '开启远端访问')
+  await until(() => f.sent.length === 1)
+  assert.match(sent(0), /开启远程访问.*Cloudflare.*微信.*执行命令.*允许此次/s)
+  assert.equal(open, undefined)
+  await receive(1, '允许此次')
+  await until(() => !!open)
+  assert.equal(f.sent.length, 1)
+  open!('https://fixture.trycloudflare.com')
+  await until(() => f.sent.length === 3)
+  assert.match(sent(1), /https:\/\/fixture\.trycloudflare\.com\/pair#[\w-]{32}$/)
+  assert.equal(f.sent[1].to_user_id, 'private-user')
+  assert.deepEqual(delivered, [])
+  assert.match(results[0].text, /capability:deviceLink/)
+  assert.deepEqual(JSON.parse(results[1].text).channels, [{ name: '微信', current: true }, { name: 'Telegram', current: false }])
+  assert.deepEqual(JSON.parse(results[2].text), { mode: 'remote', enabled: true, sent: true, channel: '微信' })
+  await receive(2, '发 TG')
+  await until(() => f.sent.length === 4)
+  assert.match(results[3].text, /capability:channel.send/)
+  assert.match(sent(3), /发送私聊消息.*Telegram/s)
+  assert.doesNotMatch(sent(3), /跨渠道通知/)
+  await receive(3, '允许此次')
+  await until(() => f.sent.length === 5)
+  assert.deepEqual(delivered, ['跨渠道通知'])
+  assert.equal(f.prompts.length, 2)
+  assert.ok(results.every(result => result.success), JSON.stringify(results))
+  assert.doesNotMatch(JSON.stringify([results, f.prompts[1].history, await history(f.host, chat)]), /trycloudflare|pair#|private-account|private-desktop|private-title/)
+})
 
 test('Weixin exposes only send and receive while bound and never sends without a current context', async t => {
   const dir = makeTempDir()
