@@ -29,6 +29,8 @@ git push --no-follow-tags origin HEAD:refs/heads/main
 pnpm release:local
 ```
 
+脚本每批最多同时上传 6 个附件，每个附件有独立的 40 分钟超时。若一项失败，脚本等待同批上传结束，保留草稿供 `--resume` 复核并续传。全部 10 项通过文件名和摘要校验后才公开发布。
+
 脚本不执行 Git 提交、推送或打标签操作。[GitHub Releases API](https://docs.github.com/en/rest/releases/releases#create-a-release) 要求提供 `tag_name`，发布时由 GitHub 针对已验证的提交 SHA 自动生成远端 `v<版本>` 标签。仓库没有标签触发的发布工作流。[普通 CI](../.github/workflows/ci.yml) 仍用于日常主分支、PR 和手动检查。
 
 ### 分步执行与恢复

@@ -156,7 +156,7 @@ function fakeGitHub() {
       return Response.json(file)
     }
     if (path === '/releases/32' && method === 'PATCH') {
-      assert.deepEqual(remote.uploaded.map(file => file.name), assets)
+      assert.deepEqual(remote.uploaded.map(file => file.name).sort(), [...assets].sort())
       assert.deepEqual(body, { tag_name: candidate.tag, target_commitish: candidate.sha,
         draft: false, prerelease: false, make_latest: 'true' })
       remote.published = true
@@ -182,7 +182,7 @@ test('a failed upload stays private and resumes the exact draft before publishin
   remote.failures = 1
   await assert.rejects(run(), /interrupted/)
   assert.equal(remote.published, false)
-  assert.equal(remote.uploaded.length, 2)
+  assert.deepEqual(remote.uploaded.map(file => file.name), assets.slice(0, 6).filter((_, index) => index !== 2))
   await run()
   assert.equal(remote.published, true)
   assert.equal(remote.creates, 1)
@@ -204,5 +204,5 @@ test('publication refuses existing tags, mismatched commits and conflicting draf
   remote.uploaded[0].digest = 'sha256:wrong'
   await assert.rejects(run(), /mismatched/)
   assert.equal(remote.published, false)
-  assert.equal(remote.uploaded.length, 2)
+  assert.equal(remote.uploaded.length, 5)
 })

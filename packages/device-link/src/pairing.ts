@@ -92,15 +92,17 @@ export function pairing(mode: 'lan' | 'remote', origin: string, changed: () => v
       return false
     },
     authorize(req: IncomingMessage, res: ServerResponse) {
+      // Browser authentication also applies to the workbench after pairing.
+      res.setHeader('content-security-policy', "frame-ancestors 'none'")
+      res.setHeader('cache-control', 'no-store')
       if (req.url === '/pair' && req.method === 'GET') {
         res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+          'content-type': 'text/html; charset=utf-8',
           'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
         }).end(page)
         return false
       }
       if (req.url === '/pair' && req.method === 'POST') {
-        res.setHeader('cache-control', 'no-store')
         if (req.headers.origin !== origin || req.headers['x-flowx-pair'] !== current.code) {
           res.writeHead(403).end()
           return false
@@ -119,13 +121,12 @@ export function pairing(mode: 'lan' | 'remote', origin: string, changed: () => v
       }
       const grant = sessions.get(hash('sha256', req.headers.authorization ?? ''))
       if (req.url === '/session' && req.method === 'GET') {
-        res.setHeader('cache-control', 'no-store')
         if (grant) res.writeHead(204).end()
         else res.writeHead(401, { 'www-authenticate': 'Basic realm="Flowx"' }).end()
         return false
       }
       if (!grant) {
-        res.writeHead(401, { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8', 'x-flowx-pair': 'required' })
+        res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'x-flowx-pair': 'required' })
           .end('请在 Flowx 桌面端「设备互联」中扫码或复制配对链接。')
         return false
       }
@@ -138,7 +139,7 @@ export function pairing(mode: 'lan' | 'remote', origin: string, changed: () => v
           return false
         }
         grant.device.lastSeenAt = Date.now()
-        res.writeHead(204, { 'cache-control': 'no-store' }).end()
+        res.writeHead(204).end()
         return false
       }
       grant.active.add(res)

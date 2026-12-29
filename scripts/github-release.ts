@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync } from 'node:fs'
+import { request as httpsRequest } from 'node:https'
 import { join } from 'node:path'
 import { minimumVersion, releaseTitle, repo, type Release } from './release.ts'
 
@@ -29,6 +30,27 @@ interface Remote extends Release { id: number; name: string; target_commitish: s
 export interface Candidate { tag: string; sha: string; notes: string }
 type Request = (path: string, method?: string, data?: object) => Promise<Response>
 
+// Give each archive its own connection and upload deadline. A slow upload
+// must not block other files or share the API's short response timeout.
+function uploadAsset(url: string, headers: Record<string, string>, data: Buffer) {
+  return new Promise<Response>((resolve, reject) => {
+    const request = httpsRequest(url, {
+      method: 'POST', agent: false, signal: AbortSignal.timeout(2_400_000),
+      headers: { ...headers, 'content-length': data.length },
+    }, response => {
+      const chunks: Buffer[] = []
+      response.on('data', chunk => chunks.push(chunk))
+      response.on('error', reject)
+      response.on('end', () => {
+        if (response.statusCode !== 201) return reject(new Error('Asset upload HTTP ' + response.statusCode))
+        resolve(new Response(Buffer.concat(chunks), { status: 201 }))
+      })
+    })
+    request.on('error', reject)
+    request.end(data)
+  })
+}
+
 export function github(): Request {
   // Use the same HTTPS credential helper as Git. No token on the command line.
   const login = execFileSync('git', ['credential', 'fill'], {
@@ -40,13 +62,16 @@ export function github(): Request {
   return async (path, method = 'GET', data) => {
     const upload = Buffer.isBuffer(data)
     const host = upload ? 'uploads.github.com' : 'api.github.com'
-    const res = await fetch('https://' + host + '/repos/' + repo + path, {
-      method, redirect: 'error', signal: AbortSignal.timeout(upload ? 600_000 : 45_000),
-      headers: {
-        authorization: 'Bearer ' + token, accept: 'application/vnd.github+json',
-        'content-type': upload ? 'application/octet-stream' : 'application/json',
-      },
-      body: upload ? new Uint8Array(data) : JSON.stringify(data),
+    const url = 'https://' + host + '/repos/' + repo + path
+    const headers = {
+      authorization: 'Bearer ' + token, accept: 'application/vnd.github+json',
+      'user-agent': 'flowx-local-release',
+      'content-type': upload ? 'application/octet-stream' : 'application/json',
+    }
+    if (upload) return uploadAsset(url, headers, data)
+    const res = await fetch(url, {
+      method, redirect: 'error', signal: AbortSignal.timeout(45_000), headers,
+      body: JSON.stringify(data),
     })
     if (!res.ok && !(res.status === 404 && path.startsWith('/git/ref/tags/'))) {
       throw new Error(method + ' ' + path + ' HTTP ' + res.status)
@@ -115,13 +140,22 @@ export async function publish(request: Request, candidate: Candidate, directory:
     ...target, draft: true, name: releaseTitle(tag, notes), body: notes,
   })).json()
   match(pending, candidate, true)
-  for (const name of inspect(pending.assets, hashes)) {
-    console.log('Uploading ' + name)
-    const data = readFileSync(join(directory, name))
-    if (digest(data) !== hashes[name]) throw new Error('Changed during upload: ' + name)
-    const file: Asset = await (await request('/releases/' + pending.id + '/assets?name=' + name, 'POST', data)).json()
-    if (file.name !== name) throw new Error('Upload mismatch: ' + name)
-    inspect([file], hashes)
+  const missing = [...inspect(pending.assets, hashes)]
+  while (missing.length) {
+    const batch = missing.splice(0, 6).map(name => {
+      const data = readFileSync(join(directory, name))
+      if (digest(data) !== hashes[name]) throw new Error('Changed during upload: ' + name)
+      return { name, data }
+    })
+    // Wait for all in-flight uploads before allowing a retry of this draft.
+    const results = await Promise.allSettled(batch.map(async ({ name, data }) => {
+      console.log('Uploading ' + name)
+      const file: Asset = await (await request('/releases/' + pending.id + '/assets?name=' + name, 'POST', data)).json()
+      if (file.name !== name) throw new Error('Upload mismatch: ' + name)
+      inspect([file], hashes)
+      console.log('Verified upload ' + name)
+    }))
+    for (const result of results) if (result.status === 'rejected') throw result.reason
   }
   const current = await preflight(request, candidate)
   if (current.minimum !== minimum || current.draft?.id !== pending.id || inspect(current.draft.assets, hashes).size) {

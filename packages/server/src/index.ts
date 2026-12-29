@@ -514,9 +514,9 @@ export class FlowxHttpServer implements ServerService {
     if (method === 'GET' || method === 'HEAD') return
     const { origin } = headers
     const site = headers['sec-fetch-site']
-    const foreignOrigin = origin !== undefined && (listener ? origin !== listener.origin
-      : origin !== `http://${host}` && origin !== this.publicOrigin?.origin)
-    if (site === 'cross-site' || site === 'same-site' || foreignOrigin) {
+    const invalidOrigin = listener ? origin !== listener.origin
+      : origin !== undefined && origin !== `http://${host}` && origin !== this.publicOrigin?.origin
+    if (site === 'cross-site' || site === 'same-site' || invalidOrigin) {
       throw new HttpError(403, 'INVALID_ORIGIN', 'cross-origin write denied')
     }
   }
@@ -582,13 +582,16 @@ export class FlowxHttpServer implements ServerService {
         break
       }
 
-      if (!matched?.streamBody) flowxRequest.body = await this.readBody(request, matched?.maxBodyBytes)
       if (listener || !matched?.public) this.checkBrowserRequest(flowxRequest, listener)
+      if (!matched?.streamBody) flowxRequest.body = await this.readBody(request, matched?.maxBodyBytes)
       if (!matched?.public) {
         if (!(await this.isAuthorized(flowxRequest))) {
           throw new HttpError(401, 'UNAUTHORIZED', 'access denied by server plugin')
         }
       }
+      // Revoking a device destroys its responses. It may have happened while
+      // reading the body or awaiting an access check, before the close event.
+      if (listener && (this.closed || response.destroyed || response.socket?.destroyed || flowxRequest.signal.aborted)) return
       if (!matched) throw new HttpError(404, 'NOT_FOUND', `no route for ${method} ${pathname}`)
       if (matched.streamBody) flowxRequest.stream = request
       const result = await matched.handler(flowxRequest)

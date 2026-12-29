@@ -123,7 +123,9 @@ test('a separate authenticated listener serves the workbench and is revoked with
     assert.equal((await fetch(origin + endpoint)).status, 401)
   }
   assert.equal((await fetch(origin, { headers: { authorization: 'Basic invalid' } })).status, 401)
-  assert.deepEqual(await (await fetch(origin, { headers: auth })).json(), { host: new URL(origin).host })
+  const home = await fetch(origin, { headers: auth })
+  assert.deepEqual(await home.json(), { host: new URL(origin).host })
+  assert.match(home.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/)
   assert.equal((await fetch(origin + path, { headers: { ...headers, ...auth } })).status, 403)
   const spoof = await new Promise<number | undefined>((resolve, reject) => {
     request(origin, { headers: { ...auth, host: new URL(url).host } }, res => {
@@ -133,6 +135,7 @@ test('a separate authenticated listener serves the workbench and is revoked with
   })
   assert.equal(spoof, 403)
   const write = (from: string) => fetch(origin + '/write', { method: 'POST', headers: { ...auth, origin: from } })
+  assert.equal((await fetch(origin + '/write', { method: 'POST', headers: auth })).status, 403)
   assert.equal((await write(url)).status, 403)
   assert.equal((await write(origin)).status, 200)
   const stream = await fetch(origin + '/stream', { headers: auth, signal: AbortSignal.timeout(5000) })
@@ -148,6 +151,41 @@ test('a separate authenticated listener serves the workbench and is revoked with
   assert.equal((await fetch(new URL(next.url).origin, { headers: auth })).status, 401)
   await ctx.server.close()
   await assert.rejects(fetch(next.url))
+})
+
+test('a revoked device cannot start queued writes after an asynchronous access check', async t => {
+  t.mock.method(LanAccess, 'network', () => loopback)
+  const { ctx, url, set } = await start(t)
+  const { lan } = await (await set(true)).json()
+  const link = new URL(lan.url)
+  const grant = await fetch(link, {
+    method: 'POST', headers: { origin: link.origin, 'x-flowx-pair': link.hash.slice(1) },
+  })
+  const authorization = 'Basic ' + Buffer.from('flowx:' + await grant.text()).toString('base64')
+  const { devices } = await (await fetch(url + path, { headers })).json()
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  let calls = 0
+  ctx.plugin({ apply(ctx) {
+    ctx.server.addAccessCheck(async req => {
+      if (req.pathname === '/deferred') {
+        entered.resolve()
+        await resume.promise
+      }
+      return true
+    })
+    ctx.server.route('POST', '/deferred', () => { calls++ })
+  } })
+  const write = assert.rejects(fetch(link.origin + '/deferred', {
+    method: 'POST', headers: { origin: link.origin, authorization },
+  }))
+  await entered.promise
+  const removed = await fetch(url + path, { method: 'DELETE', headers, body: JSON.stringify({ id: devices[0].id }) })
+  assert.equal(removed.status, 200)
+  await write
+  resume.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls, 0)
 })
 
 test('remote pairing is confined to the dedicated tunnel port and its own grants and event subscriptions', async t => {
@@ -205,6 +243,7 @@ test('remote pairing is confined to the dedicated tunnel port and its own grants
   assert.equal((await fetch(new URL(lan.url).origin, { headers: auth })).status, 401)
   assert.deepEqual(JSON.parse((await visit('/', auth)).body), { host })
   assert.equal((await visit(path, { ...auth, ...headers })).status, 403)
+  assert.equal((await visit('/write', auth, 'POST')).status, 403)
   assert.equal((await visit('/write', { ...auth, origin: url }, 'POST')).status, 403)
   assert.equal((await visit('/write', { ...auth, origin }, 'POST')).status, 200)
   assert.equal((await visit(path + '/heartbeat', { ...auth, origin: url }, 'POST')).status, 403)

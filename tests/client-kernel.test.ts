@@ -309,3 +309,29 @@ test('polling listeners receive named events and continue with the subscription 
   kernel.eventSource.close()
   await stop.promise
 })
+
+test('a stalled remote event poll times out and reconnects from a fresh snapshot', async t => {
+  t.after(installDom())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const calls: Array<string | null> = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    calls.push(new Headers(init.headers).get('x-flowx-events'))
+    if (calls.length === 1) return Response.json({ id: 'old', events: [] })
+    if (calls.length === 2) return new Promise<Response>((_, reject) => {
+      init.signal!.addEventListener('abort', () => reject(init.signal!.reason))
+    })
+    return Response.json({ id: 'new', events: [['hello', '{"key":"fresh"}']] })
+  })
+  const kernel = await boot({ plugins: [], pollEvents: true, events: '/flowx/client-events' })
+  t.after(() => kernel.eventSource.close())
+  let refreshed
+  kernel.on('invalidate', (key: string) => { refreshed = key; kernel.eventSource.close() })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [null, 'old'])
+  t.mock.timers.tick(30_000)
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(2_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [null, 'old', null])
+  assert.equal(refreshed, 'fresh')
+})

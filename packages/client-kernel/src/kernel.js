@@ -460,14 +460,18 @@ class PollEvents extends EventTarget {
   constructor(url) {
     super()
     this.url = url
-    this.controller = new AbortController()
+    this.closed = false
     void this.read()
   }
 
   async read() {
-    const { signal } = this.controller
     let id
-    while (!signal.aborted) {
+    while (!this.closed) {
+      // The server flushes within 12s. A stalled tunnel can leave fetch
+      // pending even after the server has discarded the subscription.
+      const controller = this.controller = new AbortController()
+      const { signal } = controller
+      this.timeout = setTimeout(() => controller.abort(), 30_000)
       try {
         const response = await fetch(this.url, { signal, headers: id ? { 'x-flowx-events': id } : {} })
         if (response.status === 204) return
@@ -480,17 +484,21 @@ class PollEvents extends EventTarget {
         }
         if (batch.closed) return
       } catch {
-        if (!signal.aborted) {
+        if (!this.closed) {
           this.timer = setTimeout(() => this.read(), 2000)
           this.onerror?.()
         }
         return
+      } finally {
+        clearTimeout(this.timeout)
       }
     }
   }
 
   close() {
+    this.closed = true
     this.controller.abort()
+    clearTimeout(this.timeout)
     clearTimeout(this.timer)
   }
 }
