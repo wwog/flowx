@@ -1,7 +1,9 @@
 import { el, h, scrollPane, sidebarIcon, themePalette } from '@flowx/client-modules/ui'
 import { navIcon, pageIcon, pluginsIcon, settingsIcon, workflowIcon } from './client.modules/icons.js'
-import { installNavTabs, installNavLayout } from './client.modules/nav.js'
+import { hiddenIcon, installNavTabs, installNavLayout } from './client.modules/nav.js'
+import { hiddenViewSettings } from './client.modules/hidden-views.js'
 import { runningStyles } from './client.modules/running.js'
+import { installTooltips } from './client.modules/tooltip.js'
 import { installTitleScroll } from './client.modules/title-scroll.js'
 import { installFonts } from './client.modules/fonts.js'
 import { storageSettings, storageStyles } from './client.modules/storage.js'
@@ -93,12 +95,14 @@ body {
 button, input, textarea, select { font: inherit; color: inherit; }
 /* Dialog autofocus and restored focus can match :focus-visible even on click.
    Keep focus in place, including for dialogs mounted directly under body. */
-:root:not([data-fx-keyboard]) :focus { outline: none; }
-:root[data-fx-keyboard] :is(input, textarea, select, .fx-dropdown):focus-visible {
+:root:not([data-fx-keyboard]) :focus,
+:root :is(:read-write, [readonly]):focus { outline: none; }
+:root[data-fx-keyboard] :is(input:not(:read-write, [readonly]), select, .fx-dropdown):focus-visible {
   outline: 2px solid var(--fx-blue); outline-offset: -2px;
 }
 @media (forced-colors: active) {
-  :root:not([data-fx-keyboard]) :focus-visible { outline: 2px solid Highlight; }
+  :root:not([data-fx-keyboard]) :focus-visible,
+  :root :is(:read-write, [readonly]):focus-visible { outline: 2px solid Highlight; }
 }
 :where(pre, code, kbd, samp) { font-family: var(--fx-mono); }
 /* Include plugin controls and dialogs mounted under body. The graph owns its cursors. */
@@ -283,7 +287,8 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 ${runningStyles}
 .fx-nav-item:is(.active, :hover) { color: var(--fx-ink); }
 .fx-nav-item:not(.active):hover { background: var(--fx-hover); }
-.fx-nav-list:has(.fx-nav-overflow:not([hidden])), .fx-nav-list.reordering { z-index: 39; }
+.fx-nav-list:empty { display: none; }
+.fx-nav-list:has(.fx-nav-overflow:not([hidden]), .fx-nav-menu), .fx-nav-list.reordering { z-index: 39; }
 .fx-nav-more svg { stroke-width: 4; }
 .fx-nav-more[aria-expanded="true"]:not(.active) { background: var(--fx-hover); }
 .fx-nav-overflow:not([hidden]) {
@@ -321,7 +326,7 @@ ${runningStyles}
 .fx-side-heading { font-size: 12px; color: var(--fx-muted); margin: 14px 0 2px; }
 .fx-side-count { margin-left: auto; font-size: 12px; color: var(--fx-muted); font-variant-numeric: tabular-nums; }
 .fx-workflow-tree { height: 100%; ${scrollPane} padding-bottom: 12px; }
-.fx-workflow-row, .fx-workflow-new, :is(.fx-workflow-menu, .fx-node-menu) button {
+.fx-workflow-row, .fx-workflow-new, :is(.fx-workflow-menu, .fx-node-menu, .fx-nav-menu) button {
   border: 0; background: transparent; width: 100%; align-items: center;
   border-radius: 9px; text-align: left;
 }
@@ -331,6 +336,16 @@ ${runningStyles}
 }
 [data-scroll-title].fx-reading-title { text-overflow: clip; }
 .fx-reading-title > bdi { display: block; width: max-content; }
+/* Keep the gap hoverable without moving the surrounding controls. */
+.fx-tooltip {
+  position: fixed; inset: auto; z-index: 1000; margin: 0; border: none; padding: 5px 9px;
+  width: max-content; max-width: min(360px, 100vw - 12px); box-sizing: border-box;
+  font: 12px/1.45 var(--fx-sans); white-space: pre-line; overflow-wrap: anywhere; overflow: visible;
+  background: var(--fx-ink); color: var(--fx-inverse); border-radius: 7px; box-shadow: 0 3px 12px var(--fx-shadow);
+}
+.fx-tooltip > div { max-height: min(40vh, 280px); overflow: auto; overscroll-behavior: contain; }
+.fx-tooltip::before { content: ''; position: absolute; inset: -6px 0 auto; height: 6px; }
+.fx-tooltip.above::before { inset: auto 0 -6px; }
 /* The arrow sits in the gap between the hovered row and the passive tooltip. */
 .fx-title-details {
   position: fixed; top: 0; width: max-content; z-index: 29; pointer-events: none; margin: 0; padding: 9px 10px;
@@ -372,20 +387,21 @@ body:has(dialog[open], [popover]:popover-open, [role="menu"], [role="listbox"], 
 }
 .fx-workflow-item:has([data-workflow-title]) :is(.fx-workflow-name, .fx-trigger-switch, .fx-interrupted) { visibility: hidden; }
 .fx-workflow-row:is(:hover, [aria-expanded="true"]),
-:is(.fx-workflow-menu, .fx-node-menu) button:is(:hover, :focus-visible) { background: var(--fx-hover); }
+:is(.fx-workflow-menu, .fx-node-menu, .fx-nav-menu) button:is(:hover, :focus-visible) { background: var(--fx-hover); }
 .fx-workflow-row[aria-current], .fx-workflow-new:hover { background: var(--fx-tint); color: var(--fx-ink); }
 @media (prefers-reduced-motion: no-preference) {
-  .fx-workflow-menu { animation: fx-workflow-menu-in 140ms cubic-bezier(.2,.8,.2,1); }
+  .fx-workflow-menu, .fx-nav-menu { animation: fx-workflow-menu-in 140ms cubic-bezier(.2,.8,.2,1); }
   @keyframes fx-workflow-menu-in {
     from { opacity: 0; transform: scale(.95); }
   }
 }
-.fx-workflow-menu, .fx-node-menu {
+.fx-workflow-menu, .fx-node-menu, .fx-nav-menu {
   position: fixed; z-index: 90; width: 168px; max-height: calc(100vh - 16px); ${scrollPane}
   padding: 5px; border: 1px solid var(--fx-border); border-radius: 11px;
   background: var(--fx-card); box-shadow: 0 10px 30px var(--fx-shadow-deep);
 }
-:is(.fx-workflow-menu, .fx-node-menu) button { display: flex; gap: 10px; padding: 9px 11px; color: var(--fx-ink); }
+.fx-nav-menu { inset: auto; margin: 0; width: min(144px, 100vw - 16px); font-size: 14px; }
+:is(.fx-workflow-menu, .fx-node-menu, .fx-nav-menu) button { display: flex; gap: 10px; padding: 9px 11px; color: var(--fx-ink); }
 .fx-workflow-menu [data-action="delete-workflow"], .fx-node-menu [data-action="delete-node"] { color: var(--fx-red); }
 .fx-workflow-actions {
   display: grid; grid-template-columns: 1fr auto; gap: 4px;
@@ -565,6 +581,17 @@ ${storageStyles}
 .fx-settings .fx-btn-danger { color: var(--fx-red); }
 .fx-settings .fx-btn-danger:hover { background: var(--fx-red-bg); border-color: var(--fx-red-line); }
 .fx-settings .fx-empty { color: var(--fx-muted); }
+.fx-hide-view { float: right; margin-left: 12px; max-width: 100%; }
+.fx-hide-view ~ p { clear: right; }
+.fx-hidden-views { list-style: none; }
+.fx-hidden-views .fx-pref-row { gap: 10px; padding-block: 16px; }
+.fx-hidden-views strong { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 90px; overflow-wrap: anywhere; }
+.fx-hidden-views .fx-nav-item-icon { flex: none; width: 20px; overflow: hidden; color: var(--fx-label); }
+.fx-hidden-views .fx-btn { flex: none; }
+@container (max-width: 300px) {
+  .fx-hide-view { float: none; margin: 0 0 12px; }
+  .fx-hidden-views strong { min-width: 100%; }
+}
 
 .fx-main { position: relative; flex: 1; min-height: 0; display: flex; min-width: 0; }
 .fx-main:has(> .fx-editor-panel) { container: workbench / size; }
@@ -1344,13 +1371,13 @@ function applyTheme(element, theme) {
 function themePicker(ctx, save) {
   const button = el('button', 'fx-theme-picker')
   button.type = 'button'
+  button.dataset.tooltip = ''
   const root = document.documentElement
   let wave
 
   function render() {
     const [name, path] = themes[button.value]
-    button.title = '外观主题 · ' + name + '，点击切换到' + themes[nextTheme(button.value)][0]
-    button.setAttribute('aria-label', button.title)
+    button.setAttribute('aria-label', '外观主题 · ' + name + '，点击切换到' + themes[nextTheme(button.value)][0])
     button.replaceChildren(navIcon(path))
     // Native color-scheme also follows live OS changes in system mode.
     applyTheme(root, button.value)
@@ -1438,7 +1465,7 @@ function themePicker(ctx, save) {
 function installNavResizer(nav, compact, ctx, save) {
   const handle = el('div', 'fx-nav-resizer')
   handle.tabIndex = 0
-  handle.title = '拖动调整左栏宽度，双击恢复默认宽度'
+  handle.dataset.tooltip = '拖动调整左栏宽度，双击恢复默认宽度'
   handle.setAttribute('role', 'separator')
   handle.setAttribute('aria-label', '左栏宽度')
   handle.setAttribute('aria-orientation', 'vertical')
@@ -1570,7 +1597,7 @@ function installFocusIndicators() {
     if (event.key !== 'Tab') {
       // Typing or moving the caret after a click is still text editing.
       if (event.target.isContentEditable || event.target.matches?.('textarea, input:not([type=range])')) return
-      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' ', 'F10'].includes(event.key)) return
+      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' ', 'F10', 'ContextMenu'].includes(event.key)) return
     }
     root.toggleAttribute('data-fx-keyboard', true)
   }
@@ -1595,6 +1622,7 @@ export function apply(ctx) {
     root.replaceChildren()
     const shell = el('div', 'fx-shell')
     const disposeFocus = installFocusIndicators()
+    const disposeTooltips = installTooltips()
     const disposeTitleScroll = installTitleScroll(shell)
     const originalTitle = document.title
     const nav = el('aside', 'fx-shell-nav')
@@ -1621,22 +1649,29 @@ export function apply(ctx) {
 
     const settings = el('button', 'fx-side-row fx-open-settings')
     settings.dataset.nav = 'settings'
-    settings.title = '设置'
+    settings.dataset.tooltip = ''
     settings.setAttribute('aria-label', '设置')
     const gear = settingsIcon()
     settings.append(gear.node, el('span', '', '设置'))
     settings.onclick = () => navigate('settings')
     const navList = el('nav', 'fx-nav-list')
     navList.setAttribute('aria-label', '页面导航')
-    const tabs = installNavTabs(navList, TAB_SIZE, TAB_GAP, selectNav, ids => {
-      // Only permute live pages. A temporarily absent plugin keeps its slot.
-      let index = 0
-      save('navOrder', navOrder().map(id => pages.has(id) ? ids[index++] : id))
-    }, () => pageTransition?.skipTransition())
+    const tabs = installNavTabs(navList, TAB_SIZE, TAB_GAP, {
+      select: selectNav,
+      onMenuOpen: () => pageTransition?.skipTransition(),
+      onHide: id => setHidden(id, true),
+      onReorder(ids) {
+        // Hidden and temporarily absent pages both keep their slots.
+        const visible = new Set(ids)
+        let index = 0
+        save('navOrder', navOrder().map(id => visible.has(id) ? ids[index++] : id))
+      },
+    })
     const highlight = el('span', 'fx-nav-highlight')
     highlight.setAttribute('aria-hidden', 'true')
     let slide
     function selectNav(button, animate) {
+      if (!button) return highlight.remove()
       if (highlight.parentElement === button) return
       // Read the in-flight position before reparenting so rapid clicks retarget smoothly.
       const from = animate && highlight.getBoundingClientRect()
@@ -1763,7 +1798,10 @@ export function apply(ctx) {
     let section = 'appearance'
     let destination
     let destroyed = false
-    const initialPage = desktop?.page || ctx.manifest.preferences?.lastPage
+    let hiddenViews = savedTabs('hiddenViews')
+    let updateHiddenViews
+    const lastPage = ctx.manifest.preferences?.lastPage
+    const initialPage = desktop?.page || (hiddenViews.has(lastPage) ? undefined : lastPage)
     // A replacement shell inherits this window's selection, even if another
     // window changed lastPage or the desktop specified a different launch page.
     let activeView = root.dataset.reloadPage || (pages.has(initialPage) ? initialPage : undefined)
@@ -1818,6 +1856,12 @@ export function apply(ctx) {
       } }
     }
     registerSettings('appearance', '外观设置', themes.light[1], appearance)
+    registerSettings('hidden-views', '隐藏视图', hiddenIcon, () => {
+      const pane = preferences('隐藏视图', '隐藏不影响插件和工作流节点。点击「访问」可临时打开视图，点击「恢复」可将它放回导航栏。')
+      updateHiddenViews = hiddenViewSettings(pane, navigate, setHidden)
+      updateHiddenViews(orderedPages(), hiddenViews)
+      return { node: pane.node, dispose() { updateHiddenViews = undefined } }
+    })
     registerSettings('storage', '数据管理', 'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12c0 4 18 4 18 0V6M3 12c0 4 18 4 18 0',
       () => storageSettings(preferences('数据管理', '查看 Flowx 在这台主机上的存储用量，管理工作流和插件。'), ctx, navigate, sections.has('agent')))
     function settingsMenu() {
@@ -1837,37 +1881,61 @@ export function apply(ctx) {
       }
     }
 
-    function navOrder() {
-      const saved = ctx.manifest.preferences?.navOrder
-      const order = new Set(Array.isArray(saved) ? saved.filter(id =>
+    function savedTabs(key) {
+      const saved = ctx.manifest.preferences?.[key]
+      return new Set(Array.isArray(saved) ? saved.filter(id =>
         typeof id === 'string' && id !== 'settings' && PAGE_ID_PATTERN.test(id)) : [])
+    }
+    function navOrder() {
+      const order = savedTabs('navOrder')
       const defaults = [...pages.values()].filter(page => page.id !== 'settings').sort(
         (left, right) => left.order - right.order || left.label.localeCompare(right.label),
       )
       for (const page of defaults) order.add(page.id)
       return [...order]
     }
+    function orderedPages() {
+      return navOrder().map(id => pages.get(id)).filter(Boolean)
+    }
+    function firstVisible() {
+      return orderedPages().find(page => !hiddenViews.has(page.id))?.id ?? 'settings'
+    }
+    function setHidden(id, hidden) {
+      if (destroyed || !pages.has(id) || id === 'settings' || hiddenViews.has(id) === hidden) return
+      if (hidden) hiddenViews.add(id)
+      else hiddenViews.delete(id)
+      save('hiddenViews', [...hiddenViews])
+      renderNav()
+      if (hidden && id === activeView) {
+        const next = firstVisible()
+        navigate(next, next === 'settings' ? { section: 'hidden-views' } : undefined)
+        const selected = next === 'settings' ? settings : pages.get(next).button
+        selected.focus({ preventScroll: true })
+      }
+    }
     const renderNav = () => {
       if (destroyed) return
       const buttons = []
       if (activeView === 'settings') settings.setAttribute('aria-current', 'page')
       else settings.removeAttribute('aria-current')
-      for (const id of navOrder()) {
-        const page = pages.get(id)
-        if (!page) continue
+      const ordered = orderedPages()
+      for (const page of ordered) {
+        const { id } = page
         if (!page.button) {
           const button = h('button', {
             type: 'button', class: 'fx-nav-item', 'data-nav': id,
-            title: page.label + '（拖动或按 Alt + ← / → 调整顺序）',
-            'aria-keyshortcuts': 'Alt+ArrowLeft Alt+ArrowRight',
+            'data-tooltip': '拖动或按 Alt + ← / → 排序，右键或按 Shift + F10 隐藏视图',
+            'aria-keyshortcuts': 'Alt+ArrowLeft Alt+ArrowRight Shift+F10',
             onClick: () => { if (pages.get(id) === page) navigate(id) },
           }, h('span', { class: 'fx-nav-item-icon' }, page.icon.node), el('span', 'fx-nav-item-label', page.label), page.badge)
           page.button = button
         }
-        buttons.push(page.button)
+        // Keep the detached button available to plugins that update its badge.
+        if (!hiddenViews.has(id)) buttons.push(page.button)
       }
       tabs.setItems(buttons)
       updateSelection(false)
+      updateHiddenViews?.(ordered, hiddenViews)
     }
     function updateSelection(animate) {
       for (const button of navList.querySelectorAll('[data-nav]')) {
@@ -1879,7 +1947,11 @@ export function apply(ctx) {
       tabs.highlight(animate)
     }
     ctx.storage.onChange(key => {
-      if (!key || key === 'navOrder') renderNav()
+      if (!key || key === 'hiddenViews') {
+        hiddenViews = savedTabs('hiddenViews')
+        if (hiddenViews.has(pendingStartup) && pendingStartup !== desktop?.page) pendingStartup = undefined
+      }
+      if (!key || key === 'navOrder' || key === 'hiddenViews') renderNav()
     })
     let rendering, pendingNavigation
     function renderMain() {
@@ -1957,18 +2029,16 @@ export function apply(ctx) {
       if (activeView !== id || !target) {
         for (const animation of iconAnimations) animation.cancel()
         const icon = pages.get(id).icon
-        iconAnimations = animate && icon.node.animate && icon.play ? icon.play() : []
+        iconAnimations = animate && icon.node.isConnected && icon.node.animate && icon.play ? icon.play() : []
       }
-      if (pendingStartup || activeView !== id) save('lastPage', id)
+      if (!hiddenViews.has(id) && (pendingStartup || activeView !== id)) save('lastPage', id)
       pendingStartup = undefined
       if (activeView === id && !target) return
       if (activeView === 'settings' && id === activeView && target?.section === section &&
           Object.keys(target).length === 1 && !destination) return closeSidebar()
       destination = target
-      if (id === 'settings') {
-        settings.setAttribute('aria-current', 'page')
-        highlight.remove()
-      } else settings.removeAttribute('aria-current')
+      if (id === 'settings') settings.setAttribute('aria-current', 'page')
+      else settings.removeAttribute('aria-current')
       stopPageTransition()
       activeView = id
       updateSelection(animate)
@@ -2077,10 +2147,11 @@ export function apply(ctx) {
     if (pages.has(activeView)) renderMain()
     function finishRegistration() {
       if (pages.has(activeView)) return
-      // On startup use the first available tab. Only a removed tab falls back to workflows.
-      activeView = activeView ? 'main' : navOrder().find(id => pages.has(id))
+      // On removal prefer workflows if visible. Settings is always reachable.
+      activeView = activeView && !hiddenViews.has('main') ? 'main' : firstVisible()
+      if (activeView === 'settings') section = 'hidden-views'
       destination = undefined
-      updateSelection(false)
+      renderNav()
       renderMain()
     }
     ctx.on('client-ready', finishRegistration)
@@ -2107,6 +2178,7 @@ export function apply(ctx) {
       clearTimeout(hidePreview)
       document.removeEventListener('keydown', dismissSidebar)
       disposeFocus()
+      disposeTooltips()
       disposeTitleScroll()
       disposeLayout()
       off()

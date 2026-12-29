@@ -119,7 +119,6 @@ function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
       const date = new Date(resetAt)
       const reset = el('time', '', (date.getMonth() + 1) + '/' + date.getDate() + ' ' + time(date) + ' 重置')
       reset.dateTime = date.toISOString()
-      reset.title = date.toLocaleString()
       bottom.append(reset)
     }
     block.append(top, meter, bottom)

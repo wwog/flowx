@@ -68,7 +68,9 @@ export function FileCard({ attachment, remove }) {
   const detail = size === undefined ? '主机文件' : bytes(size) + (path && remove ? ' · 原文件' : '')
   const label = h('span', { className: 'ag-file-label' }, icon(video ? 'video' : 'document', 22),
     h('span', null, h('bdi', { dir: 'auto' }, name), h('small', null, kind + ' · ' + detail)))
-  return h('div', { className: 'ag-file-card' + (remove ? ' ag-attachment' : ''), title: path || name },
-    video && file ? button('预览视频 ' + name, e => previewVideo(e.currentTarget, file), label, { className: 'ag-play' }) : label,
+  return h('div', { className: 'ag-file-card' + (remove ? ' ag-attachment' : '') },
+    video && file ? button('预览视频 ' + name, e => previewVideo(e.currentTarget, file), label, {
+      className: 'ag-play', 'data-tooltip': path || '',
+    }) : label,
     remove && button('移除文件 ' + name, remove, icon('close', 15), { className: 'ag-remove' }))
 }

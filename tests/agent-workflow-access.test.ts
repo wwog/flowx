@@ -54,8 +54,14 @@ test('one workflow grant survives repeated runs and restart, with Codex guards a
   // The fixture asserts acceptance of ordinary calls, denial of rm -fr and no reusable grants.
   const prompt = await waitFor(async () => (await read(h, '/chats/' + chat)).requests[0])
   assert.equal(prompt.questions[0].id, 'q')
+  const list = await read(h)
+  assert.equal(list.chats[0].waiting, 'input')
+  assert.deepEqual(list.tasks.filter((task: any) => task.waiting).map((task: any) => [task.runId, task.waiting]), [[runId, 'input']])
+  const { turns } = await read(h, '/chats/' + chat)
+  assert.deepEqual(turns.map((turn: any) => turn.task.waiting), [null, null, null, 'input'])
   await read(h, '/chats/' + chat + '/reply', { request: prompt.id, accept: true, answers: { q: 'yes' } })
   await h.host.ctx.workflows.waitForIdle()
+  assert.equal((await read(h)).tasks[0].waiting, null)
   assert.equal((await h.host.ctx.workflows.get(runId))!.status, 'completed')
   const { definitions, workflows } = h.host.ctx
   const revision = definitions.get('daily')!.revision
@@ -99,7 +105,9 @@ test('a linked private chat serializes workflow and native prompts, rejects stal
   const ordinary = channel.receive({ id: 'private', text: 'native' })
   await waitFor(() => sent[0])
   const first = run('run1')
-  await waitFor(async () => (await read(h)).tasks.some((task: any) => task.waiting))
+  const pending = await waitFor(async () => (await read(h)).tasks.find((task: any) => task.waiting))
+  assert.equal(pending.waiting, 'approval')
+  assert.doesNotMatch(JSON.stringify(pending), /private-secret|hidden payload/)
   assert.equal(sent.length, 1)
   await channel.receive({ id: 'no', text: '拒绝此次', replyTo: '1' })
   await ordinary
@@ -116,6 +124,7 @@ test('a linked private chat serializes workflow and native prompts, rejects stal
   await channel.receive({ id: 'ok', text: '允许此次', replyTo: String(workflow + 1) })
   const { chat, text } = await first
   assert.equal(text, 'approved')
+  assert.equal((await read(h)).tasks[0].waiting, null)
   assert.ok(!sent.includes('approved'))
   const local = '/chats/' + chat
   const second = run('run2')

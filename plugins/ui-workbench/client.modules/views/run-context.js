@@ -68,11 +68,11 @@ export function renderLatestRunContext(state, node) {
     badge(run.status), h('div', { class: 'fx-run-head-spacer' }),
     h('button', {
       class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'open-history', 'data-run-id': run.runId,
-      title: '在画布中查看这次运行', text: state.pendingRun?.runId === run.runId ? '查看运行' : '查看回放',
+      'data-tooltip': '在画布中查看这次运行', text: state.pendingRun?.runId === run.runId ? '查看运行' : '查看回放',
     })),
   source && h('button', {
     class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'open-history', 'data-run-id': source,
-    text: '已复用上游数据 · ' + shortRev(source), title: '查看来源运行',
+    text: '已复用上游数据 · ' + shortRev(source), 'data-tooltip': '查看来源运行',
   }),
   step ? stepContext(state, step) : withoutStep(run, targeted))
 }

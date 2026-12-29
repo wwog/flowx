@@ -298,6 +298,39 @@ test('workflow chat titles use the first task time, preserving personal chats an
   assert.deepEqual(store.chats().find(chat => chat.id === 'first')!.workflowRun, { definitionId: 'daily', runId: 'r' })
 })
 
+test('chat list follows the first request and keeps only answerable final questions across restarts and branches', async t => {
+  const enabledPlugins = ['flowx-server', 'flowx-agent']
+  let h = await startExampleHost({ enabledPlugins })
+  t.after(() => h.host.stop())
+  register(h, async (_, sink) => {
+    sink.setSteer?.(async () => {})
+    sink.item({ id: 'q', type: 'message', text: '城市？', questions: [{ id: 'city', text: '城市？' }] })
+    await sink.ask({ title: '允许访问？', detail: 'private' }, sink.signal)
+    sink.item({ id: 'op', type: 'activity', text: '结束' })
+  })
+  const project = (await read(h)).projects[0].id
+  const { chat, turn } = await read(h, '/turns', { project, provider: 'fixture', text: '天气' })
+  const path = '/chats/' + chat
+  const [approval, question] = await until(async () => {
+    const { requests } = await read(h, path)
+    return requests.length === 2 && requests
+  })
+  assert.ok(question.async)
+  assert.equal((await read(h)).chats[0].waiting, 'approval')
+  await read(h, path + '/reply', { request: approval.id, accept: false })
+  await until(async () => !(await read(h)).chats[0].running)
+  await h.host.stop()
+  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  register(h, async (_, sink) => { sink.item({ id: 'm', type: 'message', text: '完成' }) })
+  assert.equal((await read(h)).chats[0].waiting, 'asyncInput')
+  await read(h, '/turns', { project, chat, provider: 'fixture', text: '上海' })
+  await until(async () => !(await read(h)).chats[0].running)
+  const branch = await read(h, path + '/branch', { turn })
+  const { chats } = await read(h)
+  assert.equal(chats.find((c: any) => c.id === chat).waiting, null)
+  assert.equal(chats.find((c: any) => c.id === branch.chat).waiting, 'asyncInput')
+})
+
 test('unread results survive restart and only a receipt for the same chat and turn clears them', async t => {
   const enabledPlugins = ['flowx-server', 'flowx-agent']
   let h = await startExampleHost({ enabledPlugins })

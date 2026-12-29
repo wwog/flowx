@@ -59,7 +59,7 @@ function previousCall(state, step, nodes) {
   return block('上一步的上下文',
     h('button', {
       class: 'fx-history-prev', type: 'button', 'data-action': 'history-select-step',
-      'data-step-index': previous.index, title: '查看上一步的输入和输出',
+      'data-step-index': previous.index, 'data-tooltip': '查看上一步的输入和输出',
     },
     h('span', { class: 'fx-history-prev-main' },
       h('span', { class: 'fx-history-prev-title', text: `${stepNodeTitle(state, previous, nodes)} · call #${previous.callIndex}` }),

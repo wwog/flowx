@@ -8,13 +8,14 @@ function setSaveStatus(status, edit) {
   const error = edit?.error
   status.classList.toggle('error', Boolean(error))
   const label = error ? '自动保存失败' : edit ? '正在保存…' : ''
-  if (status.title === (error?.message || label) && status.classList.contains('error') === !!error) return
+  const state = error?.conflict ? 'conflict' : label
+  if (status.dataset.state === state) return
+  status.dataset.state = state
   status.setAttribute('aria-live', error ? 'polite' : 'off')
-  status.title = error?.message || label
   if (error?.conflict) {
     status.replaceChildren(h('span', { class: 'fx-conflict-label', text: '版本冲突，' }), h('button', {
       class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'save-draft-copy',
-      title: '版本冲突，另存为副本', 'aria-label': '另存为副本',
+      'data-tooltip': '版本冲突，另存为副本', 'aria-label': '另存为副本',
     }, icon('copy'), h('span', { text: '另存为副本' })))
     return
   }
@@ -32,7 +33,7 @@ function renderActiveRun(state) {
   return h('div', { class: 'fx-active-run', 'data-active-run': '' }, run && [
     h('button', {
       class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'open-history',
-      'data-run-id': run.runId, title: '查看运行', 'aria-label': '查看运行',
+      'data-run-id': run.runId, 'data-tooltip': '', 'aria-label': '查看运行',
     }, icon('view'), h('span', { text: '查看运行' })),
     renderCancelRun(run),
   ])
@@ -51,7 +52,7 @@ function setRunButton(button, state) {
   const label = running ? '运行中…' : '触发'
   button.disabled = !state.workflow || state.busy !== null || running
   button.setAttribute('aria-label', label)
-  button.title = running ? label : '触发工作流（跳过触发器）'
+  button.dataset.tooltip = running ? label : '触发工作流（跳过触发器）'
   button.lastElementChild.textContent = label
 }
 
@@ -75,7 +76,7 @@ export function renderWorkflowActions(state) {
   return [
     h('button', {
       type: 'button', class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'toggle-runpanel',
-      'aria-expanded': String(state.runPanelOpen), 'aria-label': '历史', title: '历史',
+      'aria-expanded': String(state.runPanelOpen), 'aria-label': '历史', 'data-tooltip': '',
     }, icon('history'), h('span', { text: '历史' })),
     run,
     h('div', { class: 'fx-workflow-feedback' }, status,

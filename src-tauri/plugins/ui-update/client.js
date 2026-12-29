@@ -169,6 +169,7 @@ export function apply(ctx) {
     else show()
   })
   badge.className = 'fx-update-button'
+  badge.dataset.tooltip = ''
   badge.hidden = true
   const wide = el('span', 'wide')
   const compact = el('span', 'compact')
@@ -309,8 +310,7 @@ export function apply(ctx) {
       wide.textContent = data.label
       compact.textContent = data.compact
       detail.textContent = data.detail || 'v' + state.version
-      badge.title = data.label + ' · ' + detail.textContent
-      badge.setAttribute('aria-label', badge.title)
+      badge.setAttribute('aria-label', data.label + ' · ' + detail.textContent)
       badge.toggleAttribute('data-failed', state.phase.endsWith('Failed'))
       badge.style.setProperty('--fill', (data.percent || 0) + '%')
     }

@@ -185,7 +185,7 @@ export function installRunning(list, signal, onOpen) {
   }
 
   function watch(ctx, id, field, unit) {
-    const badge = h('span', { class: 'fx-nav-running', role: 'status', title: '' })
+    const badge = h('span', { class: 'fx-nav-running', role: 'status' })
     const item = { id, ctx, agent: id === 'agent', badge, count: 0 }
     items.set(id, item)
     badge.onpointerenter = event => { if (!event.buttons && event.pointerType !== 'touch') open(item) }

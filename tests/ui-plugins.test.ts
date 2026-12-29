@@ -8,6 +8,62 @@ const marketPlugins = ['flowx-marketplace', 'flowx-plugins', 'ui-shell']
 const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
 const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
 
+test('shell tooltips follow the current control across dialogs, responsive labels and dynamic updates', async t => {
+  const kernel = await setupClient(t, { visual: true })(['ui-shell'])
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const tip = () => find('.fx-tooltip[role=tooltip]')
+  const hover = (node: Element, pointerType = 'mouse') => {
+    node.dispatchEvent(new window.PointerEvent('pointerover', { bubbles: true, pointerType }))
+    t.mock.timers.tick(240)
+  }
+  const settings = button('.fx-open-settings')
+  const theme = button('.fx-theme-picker')
+  assert.equal(find('.fx-shell [title]'), null)
+  hover(theme, 'touch')
+  assert.equal(tip(), null)
+  document.documentElement.classList.add('fx-page-switch')
+  theme.dispatchEvent(new window.PointerEvent('pointerover', {
+    bubbles: true, pointerType: 'mouse', relatedTarget: document.documentElement,
+  }))
+  t.mock.timers.tick(240)
+  assert.equal(tip(), null, 'a stationary pointer during a page transition should not reopen the tooltip')
+  document.documentElement.classList.remove('fx-page-switch')
+  hover(settings)
+  assert.equal(tip(), null, 'the full settings label is visible')
+  settings.querySelector('span')!.style.display = 'none'
+  hover(settings.querySelector('svg')!)
+  assert.equal(tip().textContent, '设置')
+  hover(theme)
+  assert.equal(document.querySelectorAll('[role=tooltip]').length, 1)
+  assert.equal(tip().textContent, theme.getAttribute('aria-label'))
+  window.dispatchEvent(new window.Event('scroll'))
+  assert.equal(tip(), null)
+
+  const dialog = document.createElement('dialog')
+  dialog.open = true
+  dialog.innerHTML = '<button data-tooltip="更多详情">切换</button><span aria-label="已完成">已完成</span>'
+  document.body.append(dialog)
+  const control = dialog.querySelector('button')!
+  hover(dialog.querySelector('span')!)
+  assert.equal(tip(), null)
+  hover(control)
+  assert.equal(tip().parentElement, dialog)
+  assert.equal(control.getAttribute('aria-describedby'), tip().id)
+  control.dataset.tooltip = '新的说明'
+  await Promise.resolve()
+  assert.equal(tip(), null)
+  assert.equal(control.hasAttribute('aria-describedby'), false)
+  control.setAttribute('aria-describedby', 'existing')
+  hover(control)
+  assert.equal(tip().textContent, '新的说明')
+  control.click()
+  assert.equal(tip(), null)
+  assert.equal(control.getAttribute('aria-describedby'), 'existing')
+  hover(control)
+  kernel.disposePlugins()
+  assert.equal(tip(), null)
+})
+
 test('only vertical scroll panes reserve space, including the fallback for older WebKit', async t => {
   await setupClient(t)(['ui-shell'])
   const dialog = document.createElement('dialog')
@@ -120,6 +176,34 @@ test('the shell shows focus indicators only for keyboard navigation, including t
   assert.ok(!keyboard())
   press(root, 'Tab')
   assert.ok(!keyboard())
+})
+
+test('Tab leaves text fields unoutlined and keeps keyboard indicators on other controls', async t => {
+  await setupClient(t)(['ui-shell'])
+  const dialog = document.createElement('dialog')
+  dialog.open = true
+  dialog.innerHTML = `
+    <section>
+      <input><input type="search"><input type="password"><input type="number"><input readonly>
+      <textarea></textarea><textarea readonly></textarea><div contenteditable></div>
+    </section>
+    <footer>
+      <input type="checkbox"><input type="radio"><input type="range"><select></select>
+      <button class="fx-input fx-dropdown"></button>
+    </footer>`
+  document.body.append(dialog)
+  button('.fx-theme-picker').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+  const outline = (field: HTMLElement) => {
+    field.focus()
+    assert.equal(document.activeElement, field)
+    return window.getComputedStyle(field).outlineStyle
+  }
+  for (const field of dialog.querySelectorAll<HTMLElement>('section > *')) {
+    assert.equal(outline(field), 'none', field.outerHTML)
+  }
+  for (const control of dialog.querySelectorAll<HTMLElement>('footer > *')) {
+    assert.equal(outline(control), 'solid', control.outerHTML)
+  }
 })
 
 test('running badges follow the shared stream without opening pages or moving the navigation', async t => {
@@ -739,6 +823,38 @@ test('two rows use the measured width and reserve the last slot only on overflow
   assert.ok(disconnected())
 })
 
+test('the overflow tab menu closes independently and hiding frees the last grid cell', async t => {
+  const { kernel, resize, writes } = await tabGrid(t, 9)
+  resize(258)
+  const more = button('.fx-nav-more')
+  more.click()
+  const panel = find('.fx-nav-overflow')
+  const tab = button('[data-nav=page8]')
+  tab.focus()
+  const key = (key: string) => document.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', {
+    bubbles: true, cancelable: true, key, shiftKey: key === 'F10',
+  }))
+  assert.equal(key('F10'), false)
+  assert.equal(document.activeElement, button('.fx-nav-menu [role=menuitem]'))
+  key('Escape')
+  assert.equal(find('.fx-nav-menu'), null)
+  assert.equal(document.activeElement, tab)
+  assert.equal(panel.hidden, false)
+  key('ContextMenu')
+  document.body.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true }))
+  assert.equal(find('.fx-nav-menu'), null)
+  assert.equal(panel.hidden, true)
+  assert.deepEqual(writes, [])
+  more.click()
+  tab.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, button: 2 }))
+  button('[data-action=hide-view]').click()
+  assert.equal(more.isConnected, false)
+  assert.equal(tab.isConnected, false)
+  assert.equal(find('.fx-nav-list').childElementCount, 10)
+  assert.equal(kernel.get('shell').activeView(), 'main')
+  assert.deepEqual(writes, [['page8']])
+})
+
 test('dragging across rows and the overflow panel previews, cancels and saves one shared order', async t => {
   const { kernel, resize, writes } = await tabGrid(t, 9)
   resize(258)
@@ -1249,7 +1365,7 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
   assert.equal(theme.value, 'system')
   assert.equal(theme.textContent, '')
   assert.equal(theme.children.length, 1)
-  assert.match(theme.title, /跟随系统.*浅色/)
+  assert.match(theme.getAttribute('aria-label')!, /跟随系统.*浅色/)
   const icon = () => theme.querySelector('svg path')!.getAttribute('d')
   const icons = new Set([icon()])
   function cycleTheme(value: string) {
@@ -1459,7 +1575,7 @@ test('plugin export uses a button and the shared host directory picker, with can
   row.click()
   const pick = async () => {
     button('button[data-action=export-plugin]').click()
-    await waitFor(() => find('.fx-file-picker [title="/home/out"]'), 'plugin export picker')
+    await waitFor(() => find('.fx-file-picker [data-tooltip="/home/out"]'), 'plugin export picker')
     assert.equal(find('.fx-file-picker').getAttribute('aria-label'), '导出插件')
     assert.match(find('.fx-file-picker').textContent, /demo-export\.flowx-plugin\.json/)
   }
@@ -1469,7 +1585,7 @@ test('plugin export uses a button and the shared host directory picker, with can
   assert.equal(saves, 0)
   assert.equal(downloads.length, 0)
   await pick()
-  find('.fx-file-picker [title="/home/out"]').click()
+  find('.fx-file-picker [data-tooltip="/home/out"]').click()
   await waitFor(() => find('.fx-file-picker input[value="/home/out"]'), 'destination folder')
   button('.fx-picker-confirm:enabled').click()
   await waitFor(() => find('.fx-plugin-notice')?.textContent.includes('/home/out/demo-export.flowx-plugin.json'), 'export saved')

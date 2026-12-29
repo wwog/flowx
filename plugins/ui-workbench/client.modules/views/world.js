@@ -27,7 +27,7 @@ function renderInsertButton(state, edge) {
   const title = `在「${from}」和「${to}」之间插入一步`
   return h('button', {
     class: 'fx-next-step connected', type: 'button', 'data-action': 'insert-step',
-    'data-insert-edge': edge.id, 'aria-label': title, title, text: '＋',
+    'data-insert-edge': edge.id, 'aria-label': title, 'data-tooltip': '', text: '＋',
   })
 }
 
@@ -36,7 +36,7 @@ export function renderZoomBar(state) {
     'div',
     { class: 'fx-zoom-bar', role: 'group', 'aria-label': '画布工具' },
     h('button', {
-      type: 'button', class: 'fx-icon-btn', 'data-action': 'fit', title: '适应画布', 'aria-label': '适应画布',
+      type: 'button', class: 'fx-icon-btn', 'data-action': 'fit', 'data-tooltip': '', 'aria-label': '适应画布',
     }, icon('fit', 17)),
     !state.history.open && [
       h('span', { class: 'fx-zoom-sep' }),
@@ -58,11 +58,11 @@ function renderNodeActions(node) {
   const ghost = 'fx-btn fx-btn-ghost fx-btn-sm'
   const add = h('button', {
     type: 'button', 'data-action': 'add-node-focus',
-    ...(node ? { role: 'menuitem' } : { class: ghost, title: '添加节点', 'aria-label': '添加节点' }),
+    ...(node ? { role: 'menuitem' } : { class: ghost, 'data-tooltip': '', 'aria-label': '添加节点' }),
   }, icon('plus'), h('span', {}, '添加节点'))
   if (!node) return add
   const toggle = h('button', {
-    type: 'button', class: ghost, 'data-action': 'more-menu', title: '更多', 'aria-label': '更多',
+    type: 'button', class: ghost, 'data-action': 'more-menu', 'data-tooltip': '', 'aria-label': '更多',
   }, icon('more'), h('span', {}, '更多'))
   const menu = h('div', { class: 'fx-more-menu', role: 'menu', 'aria-label': '节点操作', hidden: true },
     add, h('button', {
@@ -84,7 +84,7 @@ function upstreamSource(state, node) {
 function renderRunMenu(state, node) {
   const toggle = h('button', {
     type: 'button', class: 'fx-btn fx-btn-sm fx-btn-ghost', 'data-action': 'run-menu',
-    title: '节点运行', 'aria-label': '节点运行', disabled: !!state.busy || !!state.pendingRun,
+    'data-tooltip': '', 'aria-label': '节点运行', disabled: !!state.busy || !!state.pendingRun,
   }, icon('graph', 15), h('span', {}, '节点运行'), icon('up', 13))
   const item = (mode, label, hint, disabled = false) => h('button', {
     type: 'button', role: 'menuitem', 'data-action': 'run-node', 'data-mode': mode, 'data-node': node.id,

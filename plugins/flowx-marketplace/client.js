@@ -112,7 +112,7 @@ export function apply(ctx) {
       syncSummary()
     } })
     const refresh = h('button', {
-      class: 'fx-market-refresh', title: '刷新当前仓库', 'aria-label': '刷新当前仓库', 'data-action': 'refresh-market',
+      class: 'fx-market-refresh', 'data-tooltip': '', 'aria-label': '刷新当前仓库', 'data-action': 'refresh-market',
       onClick: refreshRepo,
     }, icon('refresh'))
     function refreshRepo() {
@@ -417,7 +417,7 @@ export function apply(ctx) {
       const repo = current?.repository
       info.textContent = repo ? [repo.url, repo.ref, repo.dir, catalog && catalog.revision.slice(0, 8)]
         .filter(Boolean).join(' · ') : ''
-      source.title = info.textContent
+      source.dataset.tooltip = info.textContent
       hint.textContent = catalogHint(current, entry)
       hint.hidden = !hint.textContent
       renderList()

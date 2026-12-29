@@ -35,6 +35,9 @@
     :focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
     button { font:inherit; border:0; background:none; border-radius:0; padding:0; color:inherit }
     #history:enabled span { color:var(--warn) }
+    #history-hint { position:absolute; top:32px; right:16px; padding:4px 9px; border-radius:7px;
+      background:var(--ink); color:Canvas; font-size:12px; box-shadow:0 3px 12px #0002 }
+    #history-hint::after { content:''; position:absolute; inset:100% 0 auto; height:3px }
     button:enabled:hover { background:var(--line) }
     h2 { margin:0 0 6px; font-size:13px; height:18px }
     h2 span { margin-left:auto; font-weight:400 }
@@ -62,14 +65,34 @@
         <div><b id="workflows">—</b><span>工作流</span></div>
         <div><b id="running">—</b><span>运行中</span></div>
         <div><b id="waiting">—</b><span>等待中</span></div>
-        <button id="history" disabled title="查看所有工作流的中断记录"><b id="interrupted">—</b><span>已中断</span></button>
+        <button id="history" disabled aria-describedby="history-hint"><b id="interrupted">—</b><span>已中断</span></button>
       </main>
+      <div id="history-hint" role="tooltip" hidden>查看所有工作流的中断记录</div>
       <section id="members" hidden>
         <h2>互联<span id="count"></span></h2>
         <ul aria-label="在线设备"></ul>
       </section>`
     const get = id => document.getElementById(id)
     const health = get('health')
+    const history = get('history')
+    const hint = get('history-hint')
+    let hintTimer
+    function hideHint() {
+      clearTimeout(hintTimer)
+      hint.hidden = true
+    }
+    function showHint(event) {
+      if (history.disabled || event.pointerType === 'touch' || event.buttons ||
+          event.type === 'focus' && !history.matches(':focus-visible')) return
+      clearTimeout(hintTimer)
+      hintTimer = setTimeout(() => { hint.hidden = false }, 240)
+    }
+    history.onpointerenter = history.onfocus = showHint
+    history.onpointerleave = hint.onpointerleave = event => {
+      if (!history.contains(event.relatedTarget) && !hint.contains(event.relatedTarget)) hideHint()
+    }
+    history.onblur = history.onpointerdown = hideHint
+    window.addEventListener('blur', hideHint)
     const members = get('members')
     const list = members.querySelector('ul')
     const rows = new Map()
@@ -80,10 +103,10 @@
       const waiting = snapshot && snapshot.waiting + snapshot.retry_wait
       const counts = { workflows: snapshot?.workflows, running, waiting, interrupted: snapshot?.interrupted }
       for (const [id, value] of Object.entries(counts)) get(id).textContent = value ?? '—'
-      get('waiting').title = snapshot ? snapshot.waiting + ' 等待响应，' + snapshot.retry_wait + ' 等待重试' : ''
       get('running').classList.toggle('active', !!running)
       get('interrupted').classList.toggle('warn', !!snapshot?.interrupted)
-      get('history').disabled = !snapshot?.interrupted
+      history.disabled = !snapshot?.interrupted
+      if (history.disabled) hideHint()
       health.textContent = !snapshot ? '主机离线' : running ? '正在运行' : '主机在线'
       health.classList.toggle('offline', !snapshot)
       send(snapshot ? { type:'status', ...counts } : { type:'offline' })
@@ -171,9 +194,12 @@
       showDevices([])
       render(null)
     })
-    get('history').onclick = () => send({ type:'openInterrupted' })
+    history.onclick = () => { hideHint(); send({ type:'openInterrupted' }) }
     window.addEventListener('keydown', event => {
-      if (event.key === 'Escape') send({ type:'hide' })
+      if (event.key !== 'Escape') return
+      const showing = !hint.hidden
+      hideHint()
+      if (!showing) send({ type:'hide' })
     })
     function reveal() {
       window.__flowxPanelOpen = true
@@ -188,6 +214,7 @@
     window.addEventListener('flowx-panel-open', reveal)
     window.addEventListener('flowx-panel-close', () => {
       window.__flowxPanelOpen = false
+      hideHint()
       stop()
       showDevices([])
     })

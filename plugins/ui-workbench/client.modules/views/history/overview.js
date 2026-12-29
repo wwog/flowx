@@ -35,7 +35,7 @@ export function renderHistoryStepRow(state, step) {
       'data-action': 'history-select-step',
       'data-step-index': String(step.index),
       disabled: !revealed,
-      title: revealed ? summary || title : '该步骤尚未播放到',
+      'data-tooltip': revealed ? undefined : '该步骤尚未播放到',
     },
     h('span', { class: 'fx-history-step-index', text: `#${step.callIndex}` }),
     h('span', { class: `fx-history-step-dot ${step.status}` }),
@@ -54,7 +54,7 @@ export function renderHistoryStepRow(state, step) {
       ),
       sub ? h('span', { class: 'fx-history-step-sub', text: sub }) : null,
       summary
-        ? h('span', { class: 'fx-history-step-preview', text: summary, title: summary })
+        ? h('span', { class: 'fx-history-step-preview', text: summary })
         : null,
     ),
   )

@@ -56,7 +56,7 @@ test('Agent groups viewed images, preserves live previews and releases them on c
   assert.equal(window.getComputedStyle(arrow).opacity, '0')
   assert.equal(group.textContent, '已查看 1 张图像')
   assert.equal(group.getAttribute('aria-expanded'), 'true')
-  assert.equal(group.title, image.text)
+  assert.equal(group.dataset.tooltip, image.text)
   assert.ok(!find('.ag-panel, .ag-activity-row'))
   const feed = find('.ag-messages')!
   feed.scrollTop = 75
@@ -160,7 +160,7 @@ test('Agent groups viewed images, preserves live previews and releases them on c
   assert.equal(find('.ag-viewed .fx-media-thumb'), null)
   assert.equal(requests.length, 6)
   galleryButton.click()
-  const unavailable = await get('.ag-viewed button[title^="无法预览"]')
+  const unavailable = await get('.ag-viewed button[data-tooltip^="无法预览"]')
   await waitFor(() => !find('.ag-viewed .fx-media-thumb'))
   assert.equal(document.querySelectorAll('.ag-viewed').length, 1, 'a command does not split the gallery')
   assert.equal(unavailable.getAttribute('aria-expanded'), 'false')

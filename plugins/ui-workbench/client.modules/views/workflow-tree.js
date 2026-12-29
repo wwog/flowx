@@ -33,7 +33,7 @@ function updateTriggerSwitch(row, item, automatic, problem) {
   toggle.classList.toggle('has-errors', !!problem)
   toggle.disabled = disabled
   toggle.setAttribute('aria-disabled', String(disabled || !!item.savingTriggers))
-  toggle.title = problem ? `${enabled ? kind + '触发暂停' : '无法开启' + kind + '触发'}：${problem}` :
+  toggle.dataset.tooltip = problem ? `${enabled ? kind + '触发暂停' : '无法开启' + kind + '触发'}：${problem}` :
     pending ? '请等待画布保存并检查通过' : enabled ? '关闭自动触发' : '开启自动触发'
 }
 
@@ -56,14 +56,19 @@ function updateStatus(row, item, state) {
   const signature = [mode, active, next, warning].join('|')
   if (row.dataset.status === signature) return
   row.dataset.status = signature
+  titleDetails.set(row, () => [
+    ['工作流 ID', item.id],
+    warning && ['编译错误', warning],
+    pending && ['依赖已恢复', '右键选择「开启」或「保持停用」'],
+  ].filter(Boolean))
   row.querySelector('.fx-workflow-status').replaceChildren(
     pending
-      ? h('span', { class: 'is-pending-enable', title: '依赖已恢复，右键选择「开启」或「保持停用」' }, icon('pause', 13), mode)
+      ? h('span', { class: 'is-pending-enable' }, icon('pause', 13), mode)
       : h('span', { class: automatic && enabled && !problem ? 'is-enabled' : '', text: mode }),
-    ...(warning ? [h('span', { class: 'fx-workflow-warning', title: warning, 'aria-label': `编译错误，${warning}` },
+    ...(warning ? [h('span', { class: 'fx-workflow-warning', 'aria-label': `编译错误，${warning}` },
       icon('warning', 14), '编译错误')] : []),
     ...(active ? [h('span', { class: `is-${info.status}`, text: active })] : []),
-    ...(next ? [h('time', { datetime: info.nextRunAt, text: next, title: next })] : []),
+    ...(next ? [h('time', { datetime: info.nextRunAt, text: next })] : []),
   )
 }
 
@@ -153,7 +158,6 @@ function workflowRow(state, item) {
   }, icon('graph', 16),
   h('span', { class: 'fx-workflow-name', 'data-scroll-title': '' }, h('bdi')),
   h('span', { class: 'fx-workflow-status' }))
-  titleDetails.set(row, () => [['工作流 ID', item.id]])
   return h('div', { class: 'fx-workflow-item' }, row, interruptionButton(state, item))
 }
 
@@ -166,7 +170,7 @@ export function renderWorkflowTree(app) {
       h('button', { class: 'fx-workflow-new', 'data-action': 'new-workflow' }, icon('plus'), h('span')),
       h('button', {
         class: 'fx-workflow-new', 'data-action': 'import-workflow',
-        'aria-label': '导入工作流或插件', title: '选择工作流或插件文件，可多选。也可将文件和插件目录一起拖入窗口',
+        'aria-label': '导入工作流或插件', 'data-tooltip': '选择工作流或插件文件，可多选。也可将文件和插件目录一起拖入窗口',
       }, icon('upload'), '导入')))
   }
   const actions = tree.firstElementChild

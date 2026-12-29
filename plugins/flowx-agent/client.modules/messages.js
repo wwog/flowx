@@ -176,7 +176,7 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
       sentAt: turn.input.sentAt ?? task?.created ?? startedAt, edit: edit && (() => edit(turn.id)), editor }),
     grouped && button('查看工作过程', () => toggle(!expanded),
       [h('span', { className: expanded && loadOrder ? 'ag-shimmer' : undefined }, Number.isFinite(turn.durationMs) ? elapsed(turn.durationMs) : total), icon('down', 13)],
-      { className: startedLive ? 'ag-steps ag-settle' : 'ag-steps', title: total, 'aria-expanded': expanded, 'aria-busy': expanded && loadOrder }),
+      { className: startedLive ? 'ag-steps ag-settle' : 'ag-steps', 'data-tooltip': total, 'aria-expanded': expanded, 'aria-busy': expanded && loadOrder }),
     h(ResourceContext.Provider, { value: resources }, rows, !final && changes),
     running && !owner && (pending || !images.some(item => item.status === 'inProgress')) &&
     h('div', { className: 'ag-working', role: 'status' },
@@ -184,7 +184,7 @@ const Message = memo(function Message({ turn, latest, startedAt, lastMessageAt, 
     turn.status === 'interrupted' && h('small', null, '已停止'),
     turn.error && h('div', { className: 'ag-error' }, turn.error,
       turn.input.to && connected && button('填回输入框', () => restoreText(turn.input.text), undefined, {
-        disabled: !restoreText, title: restoreText ? '填回输入框' : '请先清空草稿和附件',
+        disabled: !restoreText, 'data-tooltip': restoreText ? undefined : '请先清空草稿和附件',
       })))
 })
 

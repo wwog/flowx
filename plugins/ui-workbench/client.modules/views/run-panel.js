@@ -15,7 +15,7 @@ function renderRunEvents(state) {
         'div',
         { class: `fx-run-event${errorEvent ? ' err' : ''}` },
         h('span', { class: 'fx-run-event-type', text: `#${event.seq} ${event.type}` }),
-        text ? h('span', { class: 'fx-run-event-text', text, title: text }) : null,
+        text ? h('span', { class: 'fx-run-event-text', text }) : null,
       ),
     )
   }
@@ -26,7 +26,7 @@ export function renderCancelRun(run) {
   if (!isLiveRun(run) && run?.status !== 'interrupted') return null
   return h('button', {
     class: 'fx-btn fx-btn-danger fx-btn-sm', 'data-action': 'cancel-run',
-    'data-run-id': run.runId, title: '取消运行', 'aria-label': '取消运行',
+    'data-run-id': run.runId, 'data-tooltip': '', 'aria-label': '取消运行',
   }, icon('close'), h('span', { text: '取消运行' }))
 }
 
@@ -107,13 +107,13 @@ export function renderRunPanel(state) {
         class: 'fx-btn fx-btn-sm', 'data-action': 'browse-runs', 'aria-haspopup': 'dialog',
       }, '查看全部', icon('next', 13)),
       h('button', {
-        class: 'fx-icon-btn', 'data-action': 'toggle-runpanel', 'aria-label': '关闭历史',
+        class: 'fx-icon-btn', 'data-action': 'toggle-runpanel', 'aria-label': '关闭历史', 'data-tooltip': '',
       }, icon('close'))),
     latest ? [
       h('div', { class: 'fx-run-list' }, runs.map((run) =>
         h('button', {
           class: 'fx-run-row', 'data-action': 'open-history', 'data-run-id': run.runId,
-          title: `查看回放 · ${run.runId}`,
+          'data-tooltip': `查看回放 · ${run.runId}`,
         },
         h('span', { class: `fx-badge ${run.status}`, text: STATUS_LABELS[run.status] || run.status }),
         h('span', { class: 'fx-run-source', text: triggerLabel(run) }),

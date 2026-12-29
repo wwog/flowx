@@ -4,7 +4,7 @@ import { icon } from '../ui/icons.js'
 export function interruptionButton(state, item) {
   const button = h('button', {
     class: 'fx-interrupted', 'data-action': 'browse-interrupted', 'data-id': item.id,
-    'aria-haspopup': 'dialog', disabled: state.busy !== null,
+    'aria-haspopup': 'dialog', 'data-tooltip': '', disabled: state.busy !== null,
   }, icon('warning', 13), h('span'))
   updateInterruption(button, item, state.overview.get(item.id))
   return button
@@ -14,9 +14,8 @@ export function updateInterruption(button, item, info) {
   if (!button) return
   const count = info?.interrupted || 0
   const label = `查看「${item.title}」的 ${count} 条中断记录`
-  if (button.title === label) return
+  if (button.getAttribute('aria-label') === label) return
   button.hidden = !count
-  button.title = label
   button.setAttribute('aria-label', label)
   if (count) button.lastElementChild.replaceChildren(h('span', { text: '已中断 ' }), count > 99 ? '99+' : String(count))
   else button.lastElementChild.replaceChildren()

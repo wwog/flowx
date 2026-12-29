@@ -33,7 +33,7 @@ export function dropdown({ label, options = [], value, className = 'fx-input', o
   function display(item) {
     button.value = item?.value ?? ''
     text.textContent = formatValue?.(button.value) ?? item?.label ?? ''
-    button.title = formatValue ? [label, item?.label].filter(Boolean).join(' · ') : text.textContent
+    button.dataset.tooltip = formatValue ? [label, item?.label].filter(Boolean).join(' · ') : text.textContent
   }
 
   button.setOptions = (options, value) => {

@@ -22,7 +22,7 @@ export function renderHistoryTopbar(state) {
     h('button', {
       class: 'fx-btn fx-btn-ghost fx-btn-sm',
       'data-action': 'close-history',
-      title: '返回编辑画布',
+      'data-tooltip': '返回编辑画布',
     }, icon('back'), '返回编辑'),
     h('div', { class: 'fx-top-divider' }),
     h(
@@ -34,7 +34,7 @@ export function renderHistoryTopbar(state) {
     h('button', {
       class: 'fx-btn fx-btn-sm fx-history-browse', 'data-action': 'browse-runs',
       'data-run-id': hist.runId, 'aria-haspopup': 'dialog',
-      title: run ? `${triggerLabel(run)} · ${run.runId}` : '查询执行历史',
+      'data-tooltip': run ? `${triggerLabel(run)} · ${run.runId}` : '查询执行历史',
     }, icon('history'), '切换运行',
     run && h('span', { text: `${formatDateTime(run.createdAt)} · ${shortRev(run.runId)}` })),
     h('span', {
@@ -149,17 +149,17 @@ function renderHistoryPlaybar(state) {
       h('button', {
         class: 'fx-btn fx-btn-ghost fx-btn-sm',
         'data-action': 'history-overview',
-        title: '回到全览，显示所有步骤',
+        'data-tooltip': '回到全览，显示所有步骤',
         text: '全览',
       }),
-      h('button', { class: 'fx-icon-btn', 'data-action': 'history-prev', title: '上一步', 'aria-label': '上一步' }, icon('prev')),
+      h('button', { class: 'fx-icon-btn', 'data-action': 'history-prev', 'data-tooltip': '', 'aria-label': '上一步' }, icon('prev')),
       h('button', {
         class: 'fx-btn fx-btn-primary fx-btn-sm fx-play-btn',
         'data-action': 'history-play',
       }, icon(hist.playing ? 'pause' : 'play', 14), playLabel),
-      h('button', { class: 'fx-icon-btn', 'data-action': 'history-next', title: '下一步', 'aria-label': '下一步' }, icon('next')),
+      h('button', { class: 'fx-icon-btn', 'data-action': 'history-next', 'data-tooltip': '', 'aria-label': '下一步' }, icon('next')),
       h('span', { class: 'fx-playbar-count', text: countText }),
-      h('span', { class: 'fx-playbar-info', text: info, title: info }),
+      h('span', { class: 'fx-playbar-info', text: info }),
       speed,
     ),
     h(

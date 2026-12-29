@@ -274,7 +274,7 @@ test('Agent renders the same integration, read and command groups live and in co
   }
   const toggle = await get('.ag-group-toggle')
   assert.equal(toggle.textContent, description)
-  assert.match(toggle.title, /读取现有工作流定义.*1 项未成功/)
+  assert.match(toggle.dataset.tooltip!, /读取现有工作流定义.*1 项未成功/)
   assert.equal(toggle.getAttribute('aria-expanded'), 'false')
   toggle.click()
   await get('.ag-count')
@@ -288,7 +288,7 @@ test('Agent renders the same integration, read and command groups live and in co
     command('again', 'cat b', ['b']), command('or', 'cat a || cat b', ['a', 'b'])]
   update([...items, ...following, final], 'completed')
   const steps = await get('.ag-steps')
-  assert.equal(steps.title, '已执行 17 项操作')
+  assert.equal(steps.dataset.tooltip, '已执行 17 项操作')
   steps.click()
   const history = await get('.ag-history-group')
   const headers = [...document.querySelectorAll<HTMLElement>('.ag-history-group .ag-group-toggle')]

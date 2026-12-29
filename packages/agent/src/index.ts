@@ -15,7 +15,7 @@ import { answerMessage } from './answers.ts'
 import { channelProgress } from './channel-progress.ts'
 import { decodeImage, rasterType, viewedImage } from './tool-images.ts'
 import { attachmentStore, filePrompt, type Attachment } from './attachments.ts'
-import { requests, turnQueue, type TurnOptions } from './turns.ts'
+import { requests, turnQueue, type TurnOptions, waitingFor } from './turns.ts'
 import { promptSuggestions } from './suggestions.ts'
 import { checkBinding, type Task } from './tasks.ts'
 import { prepare, review } from './worktree.ts'
@@ -428,7 +428,7 @@ export function apply(ctx: Context, raw: unknown) {
   })
   function summary(task: Task) {
     const job = active.get(task.chat)
-    const waiting = job?.turn.id === task.turn && !!job.pending.size
+    const waiting = job?.turn.id === task.turn ? waitingFor(job) : null
     const canUndo = !!task.workspace?.merged && !task.undoOf && task.status === 'completed' &&
       (!task.undoStatus || task.undoStatus === 'failed' || task.undoStatus === 'interrupted')
     return { ...task, waiting, canUndo }
@@ -477,10 +477,6 @@ export function apply(ctx: Context, raw: unknown) {
       effort: original.effort, text }, { origin: { ...worktreeOrigin(task), undoOf: task.turn } })
     return { ...turnRef(job), project: task.project }
   })
-  function activity(id: string) {
-    const job = active.get(id)
-    return { running: !!job, runningMode: job?.entry.mode, queued: job?.turn.status === 'queued', waiting: !!job?.pending.size || !!job?.question }
-  }
   ctx.server.route('GET', '/api/agent/mascot.webp', () =>
     new HttpResult(readFileSync(new URL('./mascot.webp', import.meta.url)), {
       headers: { 'content-type': 'image/webp', 'cache-control': 'no-cache' },
@@ -488,23 +484,31 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('GET', '/api/agent/running', () => ({
     chats: store.runningChats(runningChats).map(row => ({ ...row, workflow: !!active.get(row.id)?.origin })),
   }))
-  ctx.server.route('GET', '/api/agent', () => ({
-    tasks: store.tasks.queue().map(summary),
-    settings: settings(),
-    providers: Array.from(providers.values(), ({ provider }) => ({
-      id: provider.id, name: provider.name, modes: provider.modes, defaultChatMode: defaultChatMode(provider),
-      projectSessions: provider.projectSessions, canEditMessages: provider.history === 'messages',
-      canSuggestPrompt: !!provider.suggestPrompt,
-    })),
-    sources: projectSources(ctx),
-    projects: store.projects(),
-    chats: store.chats(false, canResume).map(row => ({ ...row, ...activity(row.id) })),
-    channels: store.channels().map(row => {
-      const channel = channels.get(row.id)
-      return { ...row, ...activity(row.id), connected: !!channel, space: channel?.binding.space,
-        sendBlocked: channel?.sendBlocked?.(), resumable: false }
-    }),
-  }))
+  ctx.server.route('GET', '/api/agent', () => {
+    const questions = store.questionChats()
+    function activity(id: string) {
+      const job = active.get(id)
+      const waiting = waitingFor(job) ?? (questions.has(id) ? 'asyncInput' : null)
+      return { running: !!job, runningMode: job?.entry.mode, queued: job?.turn.status === 'queued', waiting }
+    }
+    return {
+      tasks: store.tasks.queue().map(summary),
+      settings: settings(),
+      providers: Array.from(providers.values(), ({ provider }) => ({
+        id: provider.id, name: provider.name, modes: provider.modes, defaultChatMode: defaultChatMode(provider),
+        projectSessions: provider.projectSessions, canEditMessages: provider.history === 'messages',
+        canSuggestPrompt: !!provider.suggestPrompt,
+      })),
+      sources: projectSources(ctx),
+      projects: store.projects(),
+      chats: store.chats(false, canResume).map(row => ({ ...row, ...activity(row.id) })),
+      channels: store.channels().map(row => {
+        const channel = channels.get(row.id)
+        return { ...row, ...activity(row.id), connected: !!channel, space: channel?.binding.space,
+          sendBlocked: channel?.sendBlocked?.(), resumable: false }
+      }),
+    }
+  })
   ctx.server.route('GET', '/api/agent/models/:provider', async req => {
     const entry = provider(req.params.provider)
     const id = req.query.get('channel')
@@ -953,11 +957,13 @@ export function apply(ctx: Context, raw: unknown) {
     const resume = (!options.edit || options.edit.session) && (projectChat || agent.history !== 'messages')
     const keepModel = direct || (projectChat && data.model === undefined)
     const keepEffort = direct || (projectChat && data.effort === undefined && data.model === undefined)
+    const keepSpeed = direct || options.origin || data.serviceTier === undefined
     const entry: Chat = {
       id: existing?.id ?? randomUUID(), project: projectId, provider: agent.id, owner, channel: existing?.channel,
       title: existing?.title ?? '', updated: Date.now(), mode,
       model: keepModel ? existing?.model : data.model ? string(data.model) : undefined,
       effort: keepEffort ? existing?.effort : data.effort ? string(data.effort) : undefined,
+      serviceTier: keepSpeed ? existing?.serviceTier : data.serviceTier === null ? null : string(data.serviceTier),
     }
     const cwd = value?.cwd ?? workspace(entry.id)
     if (!value) mkdirSync(cwd, { recursive: true })
@@ -973,6 +979,7 @@ export function apply(ctx: Context, raw: unknown) {
       session: resume ? existing?.session ?? undefined : undefined,
       cwd, text, images, mode, policy: permission.policy,
       model: entry.model, effort: entry.effort,
+      serviceTier: options.origin ? undefined : entry.serviceTier ?? null,
     })
   }
 

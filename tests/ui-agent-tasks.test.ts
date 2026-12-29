@@ -2,8 +2,68 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
-import { sleep } from './helpers.ts'
-import { boot } from './dom.ts'
+import { sleep, waitFor } from './helpers.ts'
+import { boot, setupClient, windowStream } from './dom.ts'
+
+test('Agent queue groups, sidebar and issue rows share the chat prompts and clear them on refresh', async t => {
+  const mount = setupClient(t, { unmountMs: 25 })
+  const stream = windowStream(t)
+  const task = (turn: string, status: string, waiting: string | null = null) => ({
+    turn, chat: turn, title: turn, status, waiting, project: 'p', created: 1, runId: turn, callIndex: 1,
+  })
+  const first = { ...task('发送报告', 'running', 'approval'), workspace: { branch: 'refs/heads/demo', path: 'here' } }
+  const second = task('选择范围', 'running', 'input')
+  const tasks = [first, second, task('汇总', 'running'), task('同步', 'queued'), task('整理', 'completed')]
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent/tasks/issue') return Response.json(tasks)
+    assert.equal(url, '/api/agent')
+    return Response.json({ tasks, settings: { concurrency: 3 }, projects: [{ id: 'p', name: 'Demo', bindings: {} }],
+      providers: [], channels: [], chats: tasks.map(t => ({ id: t.chat, title: t.title, project: t.project, waiting: t.waiting })) })
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
+  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
+  const texts = (selector: string) => [...document.querySelectorAll(selector)].map(el => el.textContent)
+  const prompts = ['待审批', '需要用户输入']
+  const issue = document.body.appendChild(document.createElement('div'))
+  const close = kernel.get('agent.issueTasks')(issue, { app: 'jira', id: '42' })
+  await wait('.ag-task-line .input')
+  assert.deepEqual(texts('.ag-task-line .ag-chat-prompt'), prompts)
+  close()
+  kernel.get('shell').navigate('agent', { project: 'p' })
+  const button = await wait('[aria-label="Agent 队列"]')
+  assert.equal(button.getAttribute('aria-description'), '4 个任务，待审批，需要用户输入')
+  assert.deepEqual(texts('.ag-queue-link .ag-chat-prompt'), prompts)
+  assert.deepEqual(texts('.ag-tree > .ag-chat .ag-chat-prompt'), prompts)
+  button.querySelector<HTMLElement>('.input')!.click()
+  const queue = await wait('.ag-queue')
+  assert.deepEqual(texts('.ag-queue h2'), ['待审批 · 1', '需要用户输入 · 1', '处理中 · 1', '排队中 · 1', '最近结束 · 1'])
+  assert.deepEqual(texts('.ag-task-line span'), [...prompts, '处理中', '排队中', '已完成'])
+  const details = queue.querySelector('details')!
+  details.open = true
+  // jsdom has no layout. Model the last row moving up as 52px headings disappear.
+  const history = queue.querySelector('.ag-task:last-child')!
+  queue.scrollTop = 720
+  t.mock.method(queue, 'getBoundingClientRect', () => ({ top: 0, bottom: 300 }))
+  t.mock.method(history, 'getBoundingClientRect', () => {
+    const top = 520 + queue.querySelectorAll('h2').length * 52 - queue.scrollTop
+    return { top, bottom: top + 120 }
+  })
+  const position = history.getBoundingClientRect().top
+  first.waiting = 'input'
+  stream().emit('refresh', {})
+  await waitFor(() => queue.querySelector('h2')?.textContent === '需要用户输入 · 2')
+  assert.deepEqual(texts('.ag-queue-link .ag-chat-prompt'), ['需要用户输入'])
+  assert.equal(queue.querySelector('details'), details)
+  assert.ok(details.open)
+  assert.equal(history.getBoundingClientRect().top, position)
+  first.waiting = second.waiting = null
+  stream().emit('refresh', {})
+  await waitFor(() => queue.querySelector('h2')?.textContent === '处理中 · 3')
+  assert.equal(document.querySelector('.ag-chat-prompt'), null)
+  assert.equal(button.getAttribute('aria-description'), '4 个任务')
+  assert.deepEqual(texts('.ag-queue-link .fx-side-count'), ['4'])
+  assert.equal(history.getBoundingClientRect().top, position)
+})
 
 test('Settings, issue history, restored Agent chat, queue and run snapshot share the same task identity', async t => {
   const dom = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost', pretendToBeVisual: true })

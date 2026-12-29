@@ -43,7 +43,7 @@ const icons = {
 }
 
 function control(name, label, onClick, caption) {
-  return h('button', { type: 'button', onClick, 'aria-label': label, title: label },
+  return h('button', { type: 'button', onClick, 'aria-label': label, 'data-tooltip': '' },
     h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
       strokeLinecap: 'round', strokeLinejoin: 'round', strokeWidth: 1.7, 'aria-hidden': true },
     h('path', { d: icons[name] })), caption && h('span', null, label))

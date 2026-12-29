@@ -26,6 +26,38 @@ export function api(path = '', data, signal) {
   })
 }
 
+// A late recognition result belongs only to the field that started it.
+export function useDictation(visit, append, fail, field) {
+  const speech = useRef(null)
+  const [recording, record] = useState(false)
+  useLayoutEffect(() => {
+    function stop() {
+      if (!speech.current) return
+      speech.current.onresult = speech.current.onend = null
+      speech.current.onerror = null
+      speech.current.abort()
+      speech.current = null
+      record(false)
+    }
+    visit.addEventListener('abort', stop, { once: true })
+    return () => { visit.removeEventListener('abort', stop); stop() }
+  }, [visit, field])
+  function dictate() {
+    if (speech.current) return speech.current.stop()
+    const Dictation = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!Dictation) return fail('此浏览器不支持语音输入，可使用系统听写。')
+    const session = new Dictation()
+    session.lang = 'zh-CN'
+    session.onresult = event => append(event.results[0][0].transcript)
+    session.onend = () => { speech.current = null; record(false) }
+    session.onerror = () => fail('无法使用听写，请检查浏览器麦克风权限。')
+    session.start()
+    speech.current = session
+    record(true)
+  }
+  return { recording, dictate }
+}
+
 // One submission per form. Lock synchronously, including a second submit before React renders.
 export function useAction() {
   const pending = useRef(false)
@@ -157,6 +189,7 @@ const paths = {
   warning: 'M10.3 4.3a2 2 0 0 1 3.4 0l8.1 14a2 2 0 0 1-1.7 3H3.9a2 2 0 0 1-1.7-3ZM12 9v4.5m0 3.5v.1',
   changes: 'M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3ZM9 10h6m-3-3v6m-3 4h6',
   reset: 'M3 4v6h6M3.8 9A9 9 0 1 1 4 16',
+  bolt: 'M14.2 2.7a1 1 0 0 0-1.8-.7L4 13a1 1 0 0 0 .8 1.6h5.5l-.6 6.5a1 1 0 0 0 1.8.7L20 11a1 1 0 0 0-.8-1.6h-5.6Z',
   right: 'm9 5 7 7-7 7', left: 'm15 5-7 7 7 7',
   down: 'm5 9 7 7 7-7', bottom: 'M12 4v16m-7-7 7 7 7-7',
   integration: 'M10 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0ZM21 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0ZM14 7a3.5 3.5 0 1 1 7 0 3.5 3.5 0 1 1-7 0ZM10 17a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0ZM9.2 14.6l5.6-5.2',
@@ -188,12 +221,15 @@ const paths = {
   more: 'M5 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2m7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2m7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2',
   speaker: 'M3 9q0-2 2-2h2l5-4q1-.5 1 1v16q0 1.5-1 1l-5-4H5q-2 0-2-2ZM16.5 8.5a6 6 0 0 1 0 7M20 6a10 10 0 0 1 0 12',
   branch: 'M6 3v11a5 5 0 0 0 5 5h9m-4-4 4 4-4 4M6 8h8a4 4 0 0 0 4-4V2',
+  question: 'M21 11.5a9 9 0 0 1-9 9c-1.6 0-3-.3-4.3-1L3 21l1.5-4.7A9 9 0 1 1 21 11.5ZM9.5 9a2.5 2.5 0 1 1 3.6 2.3Q12 11.9 12 13m0 3v.2',
+  tune: 'M3 7h10m5 0h3M3 17h3m5 0h10M18 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0ZM11 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z',
   mic: 'M8 6a4 4 0 1 1 8 0v5a4 4 0 1 1-8 0V6ZM4 11a8 8 0 0 0 16 0m-8 8v3',
   chat: 'M21 11a9 8 0 0 1-9 8c-1.2 0-2.4-.2-3.5-.6L3 21l1.7-5.2A8 8 0 0 1 3 11a9 8 0 0 1 18 0ZM8 11h.1m4 0h.1m4 0h.1',
   send: 'M12 20V4m-7 7 7-7 7 7', stop: 'M7 7h10v10H7z',
   menu: 'M4 6h16M4 12h16M4 18h16', check: 'M4 12l5 5L20 6',
   clip: 'M20 12 11 21A6 6 0 0 1 3 13L13 3a4 4 0 0 1 6 6L9 19a2 2 0 0 1-3-3l9-9',
   copy: 'M9 8h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM3 16V5a2 2 0 0 1 2-2h11',
+  expand: 'M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7',
 }
 
 export function icon(name, size = 17, motion) {
@@ -210,7 +246,9 @@ export function button(title, onClick, content, props = {}) {
     : child?.props?.['aria-hidden'] ? null : child?.props?.children)
     .filter(text => typeof text === 'string').join(' ')
   const label = visible && !title.includes(visible) ? visible + '，' + title : title
-  return h('button', { type: 'button', title, 'aria-label': label, onClick, ...props }, ...children)
+  return h('button', {
+    type: 'button', 'aria-label': label, 'data-tooltip': content == null ? undefined : title, onClick, ...props,
+  }, ...children)
 }
 
 export function ActionMenu({ target, label, dismiss, children }) {
@@ -285,7 +323,6 @@ const clock = { hour: '2-digit', minute: '2-digit' }
 const today = new Intl.DateTimeFormat('zh-CN', clock)
 const week = new Intl.DateTimeFormat('zh-CN', { ...clock, weekday: 'long' })
 const date = new Intl.DateTimeFormat('zh-CN', { ...clock, month: 'short', day: 'numeric' })
-const full = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full', timeStyle: 'long' })
 
 export function sentTime(sentAt) {
   if (!Number.isFinite(sentAt)) return null
@@ -293,14 +330,24 @@ export function sentTime(sentAt) {
   const now = new Date()
   const recent = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6)
   const format = sent.toDateString() === now.toDateString() ? today : sent < now && sent >= recent ? week : date
-  return h('time', { dateTime: sent.toISOString(), title: full.format(sent) }, format.format(sent))
+  return h('time', { dateTime: sent.toISOString() }, format.format(sent))
 }
 
-export function Copy({ text, label = '复制' }) {
+export function Copy({ text, label = '复制', getHtml }) {
   const [ok, set] = useState(false)
   return button(ok ? '已复制' : label, async event => {
     const owner = event.currentTarget
-    try { await window.navigator.clipboard.writeText(text); set(true) }
+    const clipboard = window.navigator.clipboard
+    if (getHtml && clipboard?.write && window.ClipboardItem) {
+      try {
+        await clipboard.write([new window.ClipboardItem({
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+          'text/html': new Blob([getHtml()], { type: 'text/html' }),
+        })])
+        return set(true)
+      } catch { /* Some WebViews allow only plain text. */ }
+    }
+    try { await clipboard.writeText(text); set(true) }
     catch { await copyModal(owner, text) }
   }, icon(ok ? 'check' : 'copy', 15), { onBlur: () => set(false) })
 }

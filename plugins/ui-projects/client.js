@@ -57,7 +57,7 @@ export function explorer({ app, space, el, button, icon, post, authorize, issue,
   header.append(icon(app.icon), identity)
   const refresh = button('同步项目', '', () => load('sync'))
   const full = button('完整同步', '', () => load('full'))
-  full.title = '重新核对全部记录，包括已移除的项目或事项'
+  full.dataset.tooltip = '重新核对全部记录，包括已移除的项目或事项'
   header.append(refresh, full)
   node.append(header)
   if (space.reauthorize) {
@@ -116,7 +116,7 @@ export function explorer({ app, space, el, button, icon, post, authorize, issue,
         if (current && issueTasks && ['jira', 'tapd'].includes(app.id)) {
           const wrapper = el('div', 'fx-explorer-item')
           const actions = button('Agent', 'fx-btn-sm', () => showTasks(row))
-          actions.title = 'Agent 会话、执行历史与撤回'
+          actions.dataset.tooltip = 'Agent 会话、执行历史与撤回'
           actions.setAttribute('aria-label', row.id + ' 的 Agent 操作')
           wrapper.append(item, actions)
           group.append(wrapper)

@@ -64,7 +64,7 @@ test('Agent shows generation progress, then the answer, natural-size result and 
   await waitFor(() => parseInt(badge.textContent!) > initial)
   assert.ok(find('.ag-generation-dots') === dots)
   assert.equal(find('.ag-group-toggle')!.textContent, '制作图像')
-  assert.equal(find('.ag-group-toggle')!.title, '已读取Imagegen 技能')
+  assert.equal(find('.ag-group-toggle')!.dataset.tooltip, '已读取Imagegen 技能')
   assert.equal(find('.ag-group-toggle')!.getAttribute('aria-expanded'), 'false')
   send([skill, result])
   const thumb = await get('.ag-generation .fx-media-thumb:enabled')

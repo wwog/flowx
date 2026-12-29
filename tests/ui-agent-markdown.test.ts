@@ -69,8 +69,8 @@ test('Agent recognizes only standalone file references in inline code', () => {
   const el = message('`[示例](sandbox:/tmp/图 1.png)` `@src/demo.ts`',
     ...literal.slice(0, -1).map(text => '`' + text + '`'), '[`[内层](a.ts)`](https://example.org)',
     '', '~~~md', '[查看效果](图.png)', '~~~')
-  assert.equal(el.querySelector('[title="/tmp/图 1.png"]')!.textContent, '示例')
-  assert.equal(el.querySelector('[title="src/demo.ts"]')!.textContent, 'demo.ts')
+  assert.match(el.querySelector('p')!.textContent, /^示例 demo\.ts/)
+  assert.equal(el.querySelector('[title], span[data-tooltip]'), null)
   assert.deepEqual(Array.from(el.querySelectorAll('p code'), code => code.textContent), literal)
   assert.equal(el.querySelector('pre code')!.textContent, '[查看效果](图.png)')
   assert.equal(el.querySelectorAll('a').length, 1)
@@ -192,7 +192,7 @@ test('Agent links handle references, balanced URLs and Chinese punctuation witho
     '', '<img src=x onerror=alert(1)>', '', '<script>unsafe()</script>')
   const links = [...el.querySelectorAll('a')]
   assert.deepEqual(links.map(link => link.href), ['https://example.org/a_(b)', 'https://example.org/a', 'https://example.org/b'])
-  assert.equal(links[0]!.title, '说明')
+  assert.equal(links[0]!.dataset.tooltip, '说明')
   assert.equal(links[0]!.querySelector('strong')!.textContent, '文档')
   assert.ok(links.every(link => link.target === '_blank' && link.relList.contains('noreferrer')))
   assert.match(el.textContent!, /。下一句/)

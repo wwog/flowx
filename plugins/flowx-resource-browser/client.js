@@ -1,4 +1,4 @@
-import { h, tooltips, focus, icon, label, request, tool, urlFor, fileIcon } from './client.modules/ui.js'
+import { h, focus, icon, label, request, tool, urlFor, fileIcon } from './client.modules/ui.js'
 import { css } from './client.modules/style.js'
 import { files } from './client.modules/files.js'
 import { siteIcon, visitRow, webSession } from './client.modules/history.js'
@@ -44,7 +44,7 @@ function launcher(tab, directory, open, web) {
   }
   function row(name, title, action, parent = files) {
     append(parent, h('div', { class: 'rb-row', role: 'option', onClick: action,
-      dataset: { hint: title } }, icon(name), h('span', {}, title)))
+      dataset: { tooltip: title } }, icon(name), h('span', {}, title)))
   }
   function refresh() {
     const query = input.value.trim()
@@ -161,7 +161,7 @@ export function apply(ctx) {
   const strip = h('div', { class: 'rb-tabs', role: 'tablist', 'aria-label': '资源标签页' })
   const content = h('div', { class: 'rb-content' })
   const resize = h('div', { class: 'rb-resize fx-nav-resizer', role: 'separator', 'aria-label': '资源浏览器宽度',
-    'aria-orientation': 'vertical', tabindex: 0, 'aria-valuemin': minPanel, dataset: { hint: '拖动调整宽度，双击恢复默认宽度' } })
+    'aria-orientation': 'vertical', tabindex: 0, 'aria-valuemin': minPanel, dataset: { tooltip: '拖动调整宽度，双击恢复默认宽度' } })
   const bar = h('div', { class: 'rb-bar fx-titlebar' }, strip, add, h('div', { class: 'rb-space' }), expand, hide)
   const panel = h('aside', { class: 'rb-panel', 'aria-label': '资源浏览器', hidden: true },
     h('style', {}, css), resize, bar, content)
@@ -169,7 +169,6 @@ export function apply(ctx) {
   const directory = () => ctx.shell.activeView() === 'agent' ? ctx.get('agent.projectDirectory')?.() : undefined
   const lifetime = new window.AbortController()
   const { signal } = lifetime
-  tooltips(toggle, panel, signal)
   let current, full = false, drag, preferred, serial = 0
   // Track the actual animated widths. Only the tab strip may scroll, never its ancestors.
   const tabSizes = window.ResizeObserver && new ResizeObserver(entries => {
@@ -337,7 +336,7 @@ export function apply(ctx) {
       const caption = h('span', {}, name)
       select.replaceChildren(image ? siteIcon(image) : icon(iconName), caption)
       if (head.isConnected) tabSizes?.observe(caption)
-      select.dataset.hint = hint
+      select.dataset.tooltip = hint
       remove.setAttribute('aria-label', '关闭 ' + name)
       pane.setAttribute('aria-label', name)
     } }

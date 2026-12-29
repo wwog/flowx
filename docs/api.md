@@ -238,7 +238,13 @@ DELETE 的 JSON 请求体只接受 `id`。删除配对会撤销该授权并断�
 | POST | `/api/agent/chats/:id/branch` | 需 `X-Flowx-Agent: 1`。对话快照的 `canBranch` 表示是否支持分支。会话空闲时提交 `{ turn }`，从该会话中已完成的指定轮次创建同项目、同提供者的新聊天，返回 `{ chat, project, provider }`。不支持时返回 400，运行中或目标轮次失效时返回 409 |
 | POST | `/api/agent/turns`、`/api/agent/chats/:id/{interrupt,reply,edit,restore}` | 发消息、停止指定轮次、回复审批或提问、改名、归档或恢复。发送时省略 `project` 或传空字符串表示未绑定项目。续聊时项目必须与原会话一致。已连接的通讯会话可传 `direct: true` 直发文本给绑定账号。缺少微信回复凭据时，直发返回 409 `CHANNEL_NOT_READY`，普通提问记录 `input.localOnly: true` |
 
-面板提交异步回答时，`steer` 传 `turn` 和 `request`，`turns` 用 `after` 指定刚结束的提问轮次。两者均传 `answers`（问题 ID 到答案的映射，每题 1 至 8192 个字符），不同时传正文或附件。主机保留纯文本 `text`，并在本轮用户消息或新轮次的 `input` 中返回按顺序排列的 `responses` 数组，每项为 `{ question, answer }`。
+模型接口可带 `?project=<项目 ID>` 查询该目录生效的默认设置。支持速度选择的模型返回 `serviceTiers`（每项包含 `id`、`name`，可含 `kind` 和 `description`）与 `defaultServiceTier`。`POST /api/agent/turns` 的 `serviceTier` 可传档位 ID、`"default"`（固定标准速度）或 `null`（恢复跟随配置）。省略时沿用会话的选择，保存在 `chats[].serviceTier` 或 `channels[].serviceTier`。直发和插话不修改速度。
+
+`GET /api/agent` 的 `chats[].waiting`、`channels[].waiting` 和 `tasks[].waiting` 表示当前要处理的请求。`approval` 表示操作审批，`input` 表示需回答后才能继续的提问，`asyncInput` 表示可在运行中或结束后回答的异步提问，无请求时为 `null`。会话是否仍在运行以 `running` 为准，任务状态看 `status`。
+
+任务的 `waiting` 只反映该轮次的请求。同一会话中的其他轮次为 `null`。`POST /api/agent/tasks/issue` 返回的任务和 `GET /api/agent/chats/:id` 的 `turns[].task` 使用相同的字段。
+
+面板提交异步回答时，`steer` 传 `turn` 和 `request`，`turns` 用 `after` 指定刚结束的提问轮次。两者均传 `answers`，不同时传正文或附件。每个问题 ID 都要提供一个值，回答为 1 至 8192 个字符的非空白字符串，跳过为 `null`。至少回答一题。主机只将已回答的题目写入纯文本 `text`，并在本轮用户消息或新轮次的 `input` 中返回按题序排列的 `responses` 数组，每项为 `{ question, answer }`。
 
 普通消息调用 `turns` 与 `steer` 至少提供非空 `text`、图片数组 `images` 或文件数组 `files` 中的一项。`files` 每项使用上传接口返回的 `{ upload }` 或 `{ path }` 指定主机上已有文件的绝对路径。最多 16 个文件，单次上传合计最多 1 GiB。消息快照的 `input.files` 和补充消息的 `files` 返回 `{ name, path, size }` 数组。直发只支持文字。
 

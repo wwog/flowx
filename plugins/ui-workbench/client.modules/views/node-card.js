@@ -150,7 +150,6 @@ export function renderNodeCard(state, node, options = {}) {
             h('span', {
               class: 'fx-history-io-val',
               text: summarizeValue(step.input, 76) || '—',
-              title: summarizeValue(step.input, 400),
             }),
           ),
           h(
@@ -160,7 +159,6 @@ export function renderNodeCard(state, node, options = {}) {
             h('span', {
               class: 'fx-history-io-val',
               text: outcomeText,
-              title: summarizeValue(step.status === 'failed' ? step.error : step.output, 400),
             }),
           ),
         ),
@@ -174,7 +172,7 @@ export function renderNodeCard(state, node, options = {}) {
     const colors = new Set(incoming.map((edge) => edgeColor(edge.fromPort)))
     card.appendChild(h('div', {
       class: `fx-port in${incoming.length ? ' connected' : ''}`,
-      'data-port': 'in', title: '输入端口',
+      'data-port': 'in', 'data-tooltip': historyMode ? undefined : '输入端口',
       style: { color: colors.size === 1 ? [...colors][0] : edgeColor() },
     }))
   }
@@ -186,7 +184,7 @@ export function renderNodeCard(state, node, options = {}) {
       h('div', {
         class: `fx-port out${connected ? ' connected' : ''}`,
         'data-port': output.port,
-        title: output.title,
+        'data-tooltip': historyMode ? undefined : output.title,
         style: { top, color: edgeColor(output.edgePort) },
       }),
     )
@@ -195,7 +193,7 @@ export function renderNodeCard(state, node, options = {}) {
       card.appendChild(h('button', {
         class: 'fx-next-step', type: 'button',
         'data-action': 'next-step', 'data-from-port': output.edgePort,
-        'aria-label': title, title, text: '＋', style: { top },
+        'aria-label': title, 'data-tooltip': '', text: '＋', style: { top },
       }))
     }
     if (output.label) {

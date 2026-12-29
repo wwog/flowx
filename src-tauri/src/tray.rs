@@ -78,7 +78,9 @@ pub fn status_action(window: WebviewWindow, action: Action) -> Result<(), String
                 .ok_or("Missing main window")?;
             let script = if let Action::OpenDeviceLink { id } = action {
                 let id = serde_json::to_string(&id).map_err(|e| e.to_string())?;
-                format!("window.__flowxOpenDeviceLink = {id}; window.dispatchEvent(new Event('flowx-open-device-link'))")
+                format!(
+                    "window.__flowxOpenDeviceLink = {id}; window.dispatchEvent(new Event('flowx-open-device-link'))"
+                )
             } else {
                 "window.__flowxOpenInterrupted = true; window.dispatchEvent(new Event('flowx-open-interrupted'))".into()
             };

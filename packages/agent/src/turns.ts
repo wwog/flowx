@@ -52,6 +52,13 @@ export function requests(job?: Active) {
   return list
 }
 
+// Follow the first panel in requests() without sending the request contents to lists.
+export function waitingFor(job?: Active) {
+  const request = job?.pending.values().next().value?.request
+  if (request) return request.questions?.length ? 'input' : 'approval'
+  return job?.question ? 'asyncInput' : null
+}
+
 export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType<typeof eventStream>,
   blobs: () => BlobStore | undefined, activityChanged: () => void,
   routeApproval: (chat: string, turn: string, prompt?: ChannelPrompt) => void) {

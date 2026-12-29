@@ -167,7 +167,7 @@ export function choiceField(node, key, property, input, field, state, upstream) 
     selected.hidden = !selectOnly && !item
     clear.hidden = !item && !(selectOnly && input.value)
     input.hidden = !!selectOnly || !!item
-    selected.textContent = selected.title = item?.label || (selectOnly && input.value ? '已选择，点击重新选择' : '请选择' + property.title)
+    selected.textContent = selected.dataset.tooltip = item?.label || (selectOnly && input.value ? '已选择，点击重新选择' : '请选择' + property.title)
     input.dataset.optionLabel = item?.label || ''
     input.dataset.selectedValue = item?.value || ''
     if (!selectOnly) open.textContent = item ? '更换' : '选择'
@@ -190,7 +190,7 @@ export function choiceField(node, key, property, input, field, state, upstream) 
   if (property.agentOptions && key === 'approvalChat') {
     function syncPermission() {
       open.disabled = !!node.config?.accessGrant
-      if (open.disabled) open.textContent = open.title = '完全访问无需审批'
+      if (open.disabled) open.textContent = open.dataset.tooltip = '完全访问无需审批'
       else if (!input.value) display(null)
     }
     field.addEventListener('permission-change', syncPermission)

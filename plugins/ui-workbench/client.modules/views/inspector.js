@@ -99,7 +99,7 @@ function renderNodeInspector(state, node) {
               class: `fx-help-btn${helpOpen ? ' active' : ''}`,
               type: 'button',
               'data-action': 'toggle-help',
-              title: '查看节点说明',
+              'data-tooltip': '',
               'aria-label': '查看节点说明',
               'aria-expanded': helpOpen ? 'true' : 'false',
               text: '?',

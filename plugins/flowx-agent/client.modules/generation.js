@@ -132,7 +132,7 @@ function GenerationProgress({ startedAt }) {
     }
   }, [start])
   const estimate = '预计进度 ' + percent + '%'
-  return h('div', { className: 'ag-generation ag-generating', title: '正在生成图像，' + estimate },
+  return h('div', { className: 'ag-generation ag-generating' },
     h('progress', { max: 100, value: percent, 'aria-label': '正在生成图像', 'aria-valuetext': estimate }),
     h('canvas', { className: 'ag-generation-dots', ref: canvas, 'aria-hidden': true }),
     h('span', { className: 'ag-generation-percent', 'aria-hidden': true }, percent + '%'))

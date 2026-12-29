@@ -49,7 +49,7 @@ export function label(button, name, title) {
   return button
 }
 export function tool(name, title, onClick) {
-  return label(h('button', { type: 'button', class: 'rb-tool', onClick }), name, title)
+  return label(h('button', { type: 'button', class: 'rb-tool', 'data-tooltip': '', onClick }), name, title)
 }
 export const focus = element => element?.focus({ preventScroll: true })
 export const basename = path => path.split(/[\\/]/).pop() || path
@@ -65,61 +65,4 @@ export function urlFor(value, page = false) {
     const url = new URL(/^https?:\/\//i.test(raw) ? raw : (local ? 'http://' : 'https://') + raw)
     if (!url.username && !url.password && !raw.startsWith('/')) return url.href
   } catch {}
-}
-
-// One timer for the whole panel, including controls inserted after a tab opens.
-// Keep the hint above the native page, which is a sibling of the workbench WebView.
-export function tooltips(toggle, panel, signal) {
-  const tip = h('div', { class: 'rb-tip', role: 'tooltip', popover: 'manual' })
-  if (!tip.showPopover) tip.removeAttribute('popover')
-  let owner, timer
-  function hide() {
-    clearTimeout(timer)
-    tip.remove()
-    owner = undefined
-  }
-  function enter(event) {
-    if (event.pointerType === 'touch' || event.buttons ||
-        event.type === 'focusin' && !document.documentElement.hasAttribute('data-fx-keyboard')) return
-    const item = event.target.closest('.rb-tool, [data-hint]')
-    if (!item || item === owner || item.closest('.xterm')) return
-    hide()
-    owner = item
-    timer = setTimeout(() => {
-      if (!item.isConnected || item.closest('[hidden]')) return hide()
-      const text = item.dataset.hint || item.getAttribute('aria-label')
-      if (!text) return hide()
-      // A tab or result may finish resizing during the delay. Only repeat a clipped label.
-      if (text === item.textContent.trim()) {
-        const caption = item.querySelector(':scope > span') || item
-        if (caption.scrollWidth <= caption.clientWidth) return hide()
-      }
-      tip.textContent = text
-      document.body.append(tip)
-      tip.showPopover?.()
-      const anchor = item.getBoundingClientRect()
-      const { width, height } = tip.getBoundingClientRect()
-      const above = anchor.top >= height + 12 && (item.closest('.rb-tools') || anchor.bottom + height + 12 > window.innerHeight)
-      tip.classList.toggle('rb-above', !!above)
-      tip.style.top = (above ? anchor.top - height - 6 : anchor.bottom + 6) + 'px'
-      tip.style.left = Math.max(6, Math.min(window.innerWidth - width - 6, anchor.left + (anchor.width - width) / 2)) + 'px'
-    }, 240)
-  }
-  function leave({ relatedTarget }) {
-    if (!owner?.contains(relatedTarget) && !tip.contains(relatedTarget)) hide()
-  }
-  for (const root of [toggle, panel]) {
-    root.addEventListener('pointerover', enter, { signal })
-    root.addEventListener('focusin', enter, { signal })
-    root.addEventListener('pointerout', leave, { signal })
-    root.addEventListener('focusout', hide, { signal })
-    root.addEventListener('click', hide, { signal, capture: true })
-  }
-  tip.onpointerleave = leave
-  window.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && tip.isConnected) { e.preventDefault(); e.stopPropagation(); hide() }
-  }, { signal, capture: true })
-  for (const event of ['scroll', 'resize', 'pointerdown']) window.addEventListener(event, hide, { signal, capture: true })
-  window.addEventListener('blur', hide, { signal })
-  signal.addEventListener('abort', hide)
 }

@@ -46,8 +46,8 @@ export function page({ tab, target, desktop, create, web }) {
     if (title && saved && image !== saved) updateTitle()
     // Swap just the icon if history is already open. Keep menu focus and scroll.
     if (menu.menu.isConnected) {
-      for (const row of menu.menu.querySelectorAll('button[data-hint]')) {
-        const next = web.visits.get(row.dataset.hint)?.image
+      for (const row of menu.menu.querySelectorAll('button[data-tooltip]')) {
+        const next = web.visits.get(row.dataset.tooltip)?.image
         if (next && row.firstElementChild.src !== next) row.firstElementChild.replaceWith(siteIcon(next))
       }
     }
@@ -89,7 +89,7 @@ export function page({ tab, target, desktop, create, web }) {
   function collection() {
     const rows = [...web.visits.values()].reverse().map(({ url: href, title: name, image }) => {
       const row = command(siteIcon(image), name || href, () => navigate(href))
-      row.dataset.hint = href
+      row.dataset.tooltip = href
       return row
     })
     menu.show(options, [command('back', '返回浏览器选项', showOptions), h('hr'),

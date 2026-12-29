@@ -158,7 +158,10 @@ test('new tabs follow the growing edge, fade only clipped content and never repl
     constructor(callback: ResizeCallback) { this.callback = callback }
     observe(element: Element) { callbacks.set(element, this.callback) }
     unobserve(element: Element) { callbacks.delete(element) }
-    disconnect() { callbacks.clear() }
+    disconnect() {
+      // The shell and the resource tabs use independent observers.
+      for (const [element, callback] of callbacks) if (callback === this.callback) callbacks.delete(element)
+    }
   }
   Object.assign(globalThis, { ResizeObserver: Sizes })
   Object.assign(window, { ResizeObserver: Sizes })
@@ -306,9 +309,9 @@ test('terminal context menu opens an adjacent shell, keeps custom names and time
   const options = button('终端选项')
   options.dispatchEvent(new window.MouseEvent('pointerover', { bubbles: true }))
   t.mock.timers.tick(239)
-  assert.equal(find('.rb-tip'), null)
+  assert.equal(find('.fx-tooltip'), null)
   t.mock.timers.tick(1)
-  assert.equal(find('.rb-tip').textContent, '终端选项')
+  assert.equal(find('.fx-tooltip').textContent, '终端选项')
   options.click()
   button('查找终端输出').click()
   assert.equal(document.activeElement, find('.rb-find input'))
@@ -473,9 +476,9 @@ test('the launcher opens a URL directly and page menus preserve the document thr
   t.mock.timers.enable({ apis: ['setTimeout'] })
   options.dispatchEvent(new window.MouseEvent('pointerover', { bubbles: true }))
   t.mock.timers.tick(239)
-  assert.equal(find('.rb-tip'), null)
+  assert.equal(find('.fx-tooltip'), null)
   t.mock.timers.tick(1)
-  assert.equal(find('.rb-tip').textContent, '浏览器选项')
+  assert.equal(find('.fx-tooltip').textContent, '浏览器选项')
   t.mock.timers.reset()
   options.click()
   const menu = find('.rb-popup')
@@ -484,7 +487,7 @@ test('the launcher opens a URL directly and page menus preserve the document thr
   t.mock.timers.enable({ apis: ['setTimeout'] })
   button('在页面中查找').dispatchEvent(new window.MouseEvent('pointerover', { bubbles: true }))
   t.mock.timers.tick(300)
-  assert.equal(find('.rb-tip'), null)
+  assert.equal(find('.fx-tooltip'), null)
   t.mock.timers.reset()
   key(menu, 'End')
   assert.equal(document.activeElement, button('使用服务代理'))
@@ -667,15 +670,15 @@ test('resource tooltips skip visible labels and keep clipped captions and icon a
   const caption = find('[role=tab] span')
   for (const el of [tile('终端'), tile('文件'), caption]) {
     hover(el)
-    assert.equal(find('.rb-tip'), null)
+    assert.equal(find('.fx-tooltip'), null)
   }
   Object.defineProperties(caption, { scrollWidth: { value: 60 }, clientWidth: { value: 42 } })
   hover(caption)
-  assert.equal(find('.rb-tip').textContent, '新标签页')
+  assert.equal(find('.fx-tooltip').textContent, '新标签页')
   hover(button('关闭 新标签页'))
-  assert.equal(find('.rb-tip').textContent, '关闭 新标签页')
+  assert.equal(find('.fx-tooltip').textContent, '关闭 新标签页')
   hover(find('.rb-resize'))
-  assert.equal(find('.rb-tip').textContent, '拖动调整宽度，双击恢复默认宽度')
+  assert.equal(find('.fx-tooltip').textContent, '拖动调整宽度，双击恢复默认宽度')
 })
 
 test('resource controls have a 240ms tooltip with Escape dismissal, keyboard access and no native duplicate', async t => {
@@ -687,22 +690,22 @@ test('resource controls have a 240ms tooltip with Escape dismissal, keyboard acc
   assert.equal(open.hasAttribute('title'), false)
   hover(open)
   t.mock.timers.tick(239)
-  assert.equal(find('.rb-tip'), null)
+  assert.equal(find('.fx-tooltip'), null)
   t.mock.timers.tick(1)
-  assert.equal(find('.rb-tip').textContent, '打开资源浏览器')
+  assert.equal(find('.fx-tooltip').textContent, '打开资源浏览器')
   open.click()
-  assert.equal(find('.rb-tip'), null)
+  assert.equal(find('.fx-tooltip'), null)
   const expand = button('展开到完整视图')
   hover(expand)
   expand.dispatchEvent(new window.MouseEvent('pointerout', { bubbles: true }))
   t.mock.timers.tick(300)
-  assert.equal(find('.rb-tip'), null)
+  assert.equal(find('.fx-tooltip'), null)
   document.documentElement.setAttribute('data-fx-keyboard', '')
   expand.focus()
   t.mock.timers.tick(240)
-  assert.equal(find('.rb-tip').textContent, '展开到完整视图')
+  assert.equal(find('.fx-tooltip').textContent, '展开到完整视图')
   window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
-  assert.equal(find('.rb-tip'), null)
+  assert.equal(find('.fx-tooltip'), null)
   assert.equal(document.activeElement, expand)
 })
 
@@ -811,5 +814,5 @@ test('choosing a file tree root only offers selection, with no export or downloa
   const choose = await waitFor(() => find('.fx-picker-confirm:enabled'))
   choose.click()
   await waitFor(() => !find('.fx-file-picker'))
-  assert.equal(find('.rb-crumb').dataset.hint, '/project')
+  assert.equal(find('.rb-crumb').dataset.tooltip, '/project')
 })

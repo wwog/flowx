@@ -41,7 +41,7 @@ export function renderTerminal(step, run) {
   const prompt = run.terminalPrompts?.[step.callIndex] || '%'
   const command = step.input?.command || step.output?.command || ''
   const terminal = h('div', { class: 'fx-terminal', 'data-live-terminal': running },
-    h('div', { class: 'fx-terminal-line', title: prompt + ' ' + command },
+    h('div', { class: 'fx-terminal-line' },
       h('span', { class: 'fx-terminal-prompt', text: prompt }), ' ',
       h('span', { class: 'fx-terminal-command', text: command })),
     h('pre', { class: 'fx-terminal-log', 'aria-label': 'Bash 终端输出' }))

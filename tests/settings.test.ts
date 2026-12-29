@@ -91,41 +91,105 @@ test('appearance applies fonts on boot, syncs other windows and resets each font
   assert.equal(writes.length, 4)
 })
 
-test('tray device requests survive startup and navigate to the existing device link view without resetting it', async t => {
+test('tray navigation reveals the correct pairing on startup, repeated clicks and delayed reads', async t => {
   const start = setupClient(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const now = Date.now()
+  const devices = ['one', 'two'].map(id => ({
+    id, name: 'iPhone · Safari', mode: 'lan', pairedAt: now, lastSeenAt: now, online: true,
+  }))
+  const delayed = Promise.withResolvers<{ devices: typeof devices }>()
   let reads = 0
   const main = Object.assign(window, {
-    __flowxOpenDeviceLink: true,
+    __flowxOpenDeviceLink: 'two',
     __FLOWX_DESKTOP__: { page: 'settings',
-      async deviceLink() { reads++; return { devices: [] } },
+      async deviceLink() { return ++reads === 2 ? delayed.promise : { devices } },
       async pairedDevices() { return [] },
     },
   })
   const kernel = await start(['ui-shell', 'flowx-device-link'])
   assert.equal(main.__flowxOpenDeviceLink, undefined)
-  assert.equal(find('[aria-current=page][data-nav=device-link]').textContent?.includes('互联'), true)
+  const highlighted = () => find('.fx-link-device[data-highlighted]')
+  assert.ok(find('[aria-current=page][data-nav=device-link]'))
   assert.equal(find('.fx-link h1').textContent, '设备互联')
+  assert.equal(highlighted(), find('.fx-link-device:nth-child(2)'))
   click('[data-nav=settings]')
-  const open = () => {
-    main.__flowxOpenDeviceLink = true
+  const open = (id: string) => {
+    main.__flowxOpenDeviceLink = id
     window.dispatchEvent(new window.Event('flowx-open-device-link'))
     assert.equal(main.__flowxOpenDeviceLink, undefined)
   }
-  open()
+  open('one')
   const page = find('.fx-link')
   const sidebar = find('.fx-page-sidebar')
   page.scrollTop = 82
   sidebar.scrollTop = 36
-  open()
+  assert.equal(highlighted(), null)
+  delayed.resolve({ devices })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(highlighted(), find('.fx-link-device:first-child'))
+  t.mock.timers.tick(900)
+  open('two')
+  await Promise.resolve()
+  assert.equal(highlighted(), find('.fx-link-device:nth-child(2)'))
+  assert.equal(document.querySelectorAll('.fx-link-device[data-highlighted]').length, 1)
+  t.mock.timers.tick(900)
+  open('two')
+  await Promise.resolve()
+  t.mock.timers.tick(900)
+  assert.ok(highlighted())
+  t.mock.timers.tick(600)
+  assert.equal(highlighted(), null)
   assert.equal(find('.fx-link'), page)
   assert.equal(find('.fx-page-sidebar'), sidebar)
   assert.equal(page.scrollTop, 82)
   assert.equal(sidebar.scrollTop, 36)
   assert.equal(reads, 2)
+  open('unpaired')
+  await Promise.resolve()
+  assert.equal(highlighted(), null)
+  assert.equal(sidebar.scrollTop, 36)
   kernel.disposePlugins()
-  main.__flowxOpenDeviceLink = true
+  main.__flowxOpenDeviceLink = 'one'
   window.dispatchEvent(new window.Event('flowx-open-device-link'))
   assert.ok(main.__flowxOpenDeviceLink, 'disposed plugins no longer handle tray requests')
+})
+
+test('tray navigation opens the compact sidebar and only scrolls when the target is outside the viewport', async t => {
+  const start = setupClient(t)
+  const compact = Object.assign(new window.EventTarget(), { matches: true })
+  const now = Date.now()
+  const devices = ['first', 'last'].map(id => ({
+    id, name: 'Mac', mode: 'remote', pairedAt: now, lastSeenAt: now, online: true,
+  }))
+  Object.assign(window, { matchMedia: () => compact, __FLOWX_DESKTOP__: {
+    page: 'device-link', async deviceLink() { return { devices } }, async pairedDevices() { return devices },
+  } })
+  await start(['ui-shell', 'flowx-device-link'])
+  const sidebar = find('.fx-page-sidebar')
+  const page = find('.fx-link')
+  const row = find('.fx-link-device:last-child')
+  const nav = find('.fx-shell-nav')
+  assert.equal(nav.dataset.sidebar, 'closed')
+  Object.defineProperties(sidebar, { clientHeight: { value: 200 }, clientTop: { value: 40 } })
+  t.mock.method(sidebar, 'getBoundingClientRect', () => ({ top: 50 }))
+  t.mock.method(row, 'getBoundingClientRect', () => ({ top: 490 - sidebar.scrollTop, height: 60 }))
+  page.scrollTop = 85
+  async function open() {
+    Object.assign(window, { __flowxOpenDeviceLink: 'last' })
+    window.dispatchEvent(new window.Event('flowx-open-device-link'))
+    await Promise.resolve()
+    assert.equal(nav.dataset.sidebar, 'open')
+    assert.equal(sidebar.inert, false)
+    assert.equal(page.scrollTop, 85)
+    assert.ok(row.hasAttribute('data-highlighted'))
+  }
+  await open()
+  assert.equal(sidebar.scrollTop, 330)
+  click('.fx-nav-scrim')
+  sidebar.scrollTop = 310
+  await open()
+  assert.equal(sidebar.scrollTop, 310)
 })
 
 test('desktop device links copy the live origin and only show LAN details after confirmation and a successful bind', async t => {

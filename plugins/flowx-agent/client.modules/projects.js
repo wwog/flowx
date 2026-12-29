@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { apiRequest, titleDetails } from '@flowx/client-modules/ui'
+import { promptBadge, promptKind, promptLabels } from './prompts.js'
 import { ActionMenu, api, button, Dropdown, icon, Reveal, useAction, useAgentRead } from './ui.js'
 
 export function scrollTitle(text) {
@@ -14,7 +15,7 @@ const formatTime = time => time == null ? '未记录' : dateTime.format(time)
 function workflowLink(shell, chat) {
   if (!chat.workflowRun) return null
   return button('查看「' + chat.title + '」的执行记录', () => shell.navigate('main', chat.workflowRun),
-    icon('workflow', 14), { className: 'ag-workflow', title: undefined })
+    icon('workflow', 14), { className: 'ag-workflow' })
 }
 
 // Keep all copies on one clock, independent of CSS animation timelines.
@@ -56,18 +57,31 @@ function progressMotion(visit) {
   }
 }
 
-function progress(waiting, spin) {
-  if (waiting) return h('i', { className: 'ag-wait', title: '等待确认' })
+function progress(spin) {
   return h('svg', { className: 'ag-spin', width: 11, height: 11, viewBox: '0 0 11 11',
     fill: 'none', strokeWidth: 1.5, role: 'img', 'aria-label': '进行中' },
     h('circle', { cx: 5.5, cy: 5.5, r: 4.75, stroke: 'var(--fx-border-strong)' }),
     h('path', { ref: spin, d: 'M10.25 5.5a4.75 4.75 0 0 1-9.5 0', stroke: 'var(--fx-muted)' }))
 }
 
-function chatLabel(chat, unread) {
-  const status = chat.queued ? '排队中' : chat.running ? (chat.waiting ? '等待确认' : '进行中') : unread && '未读'
+function chatStatus(chat, current, unread, spin) {
+  if (chat.queued) return { status: '排队中', indicator: h('small', { className: 'fx-side-count' }, '排队中') }
+  const kind = promptKind(chat.waiting)
+  const prompt = promptLabels[kind]
+  // The open chat already shows its questions. Async questions can coexist with ongoing work.
+  if (kind === 'approval' || (kind === 'input' && !current)) {
+    return { status: prompt, indicator: promptBadge(kind) }
+  }
   return {
-    className: 'ag-label', title: undefined,
+    status: prompt || (chat.running ? '进行中' : unread && '未读'),
+    indicator: h('span', { className: 'ag-chat-status' },
+      chat.running ? chat.waiting !== 'input' && progress(spin) : unread && h('i', { className: 'ag-unread' })),
+  }
+}
+
+function chatLabel(chat, status) {
+  return {
+    className: 'ag-label', 'data-tooltip': undefined,
     'aria-description': [chat.workflowRun && '工作流创建', chat.pinned && '已置顶', status].filter(Boolean).join('，') || undefined,
     ref(node) {
       if (!node) return
@@ -89,7 +103,7 @@ function ChatMenu({ target, chat, dismiss, updateChat, open }) {
     return button(label, () => {
       dismiss(null)
       run()
-    }, [icon(glyph, 15), label], { role: 'menuitem', title: undefined, tabIndex: -1, disabled })
+    }, [icon(glyph, 15), label], { role: 'menuitem', 'data-tooltip': undefined, tabIndex: -1, disabled })
   }
   const busy = chat.running || chat.queued
   return h(ActionMenu, { label: '会话操作', target, dismiss },
@@ -121,6 +135,7 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
   }
   const matches = text => !search || text.toLowerCase().includes(search.trim().toLowerCase())
   const queued = (data.tasks || []).filter(t => ['queued', 'running'].includes(t.status))
+  const prompts = Object.keys(promptLabels).filter(kind => queued.some(t => promptKind(t.waiting) === kind))
   const channels = data.channels
   const pinned = data.chats.filter(c => c.pinned && matches(c.title))
   const recent = data.chats.filter(c => !c.pinned && matches(c.title)).slice(0, search ? undefined : 20)
@@ -137,6 +152,7 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
   const selected = !inProject || (section === 'recent' && (pinned.some(c => c.id === chatId) || recent.some(c => c.id === chatId))) ? 'recent' : 'project'
   const row = source => chat => {
     const unread = chat.unreadTurn && chat.unreadTurn !== readTurn
+    const { status, indicator } = chatStatus(chat, chatId === chat.id, unread, spin)
     return h('div', { key: chat.id, onContextMenu: e => showMenu(e, chat),
       onKeyDown: e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showMenu(e, chat) },
       className: 'ag-row ag-chat' +
@@ -146,10 +162,8 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
         chat.channel && icon('chat'), scrollTitle(chat.title),
         h('span', { className: 'ag-chat-meta', 'aria-hidden': true },
           chat.pinned && h('i', { className: 'ag-pinned' }, icon('pin', 13)),
-          chat.queued ? h('small', { className: 'fx-side-count' }, '排队中')
-            : h('span', { className: 'ag-chat-status' }, chat.running ? progress(chat.waiting, spin)
-              : unread && h('i', { className: 'ag-unread' }))),
-      ], chatLabel(chat, unread)))
+          indicator),
+      ], chatLabel(chat, status)))
   }
   return h('aside', { className: 'ag-side' },
     h('input', { className: 'ag-search', type: 'search', value: search, placeholder: '搜索项目或聊天',
@@ -158,10 +172,13 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
     button('新聊天', () => select(''), [icon('new'), '新聊天'], {
       className: 'ag-new', 'aria-current': project?.id === '' && !chatId && section !== 'queue' ? 'page' : undefined,
     }),
-    h('div', { className: 'ag-row' + (section === 'queue' ? ' selected' : '') },
-      button('Agent 队列', showQueue, [icon('menu'), 'Agent 队列'], { className: 'ag-label' }),
-      queued.some(t => t.waiting) && progress(true),
-      queued.length > 0 && h('span', { className: 'fx-side-count' }, queued.length)),
+    h('div', { className: 'ag-row ag-queue-link' + (section === 'queue' ? ' selected' : '') },
+      button('Agent 队列', showQueue, [icon('menu'), h('span', null, h('span', { className: 'ag-queue-prefix' }, 'Agent '), '队列'),
+        queued.length > 0 && h('span', { className: 'ag-queue-meta', 'aria-hidden': true },
+          prompts.map(promptBadge), h('span', { className: 'fx-side-count' }, queued.length))], {
+        className: 'ag-label',
+        'aria-description': queued.length ? [queued.length + ' 个任务', ...prompts.map(kind => promptLabels[kind])].join('，') : undefined,
+      })),
     channels.filter(c => c.connected && matches(c.title)).map(row('channel')),
     h('div', { className: 'ag-tree fx-scroll', onScroll: () => setMenu(null) },
       !!pinned.length && h('div', { className: 'ag-section' }, '置顶'),
@@ -175,7 +192,7 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
               setProjectOpen(p.id, current && !chatId ? !expanded : true)
               if (!current || chatId || section === 'queue') select(p.id)
             }, [icon(expanded ? 'open' : 'folder'), scrollTitle(p.name)], {
-              className: 'ag-label', 'aria-expanded': !!expanded, title: undefined,
+              className: 'ag-label', 'aria-expanded': !!expanded, 'data-tooltip': undefined,
               'aria-label': p.name + '，' + p.cwd,
               ref(node) { if (node) titleDetails.set(node, () => [['项目目录', p.cwd]]) },
             }),

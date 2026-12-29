@@ -40,7 +40,7 @@ export function fileTree({ directory, onRoot, onError, open, create, signal }) {
   function row(entry) {
     const { name, path, status, directory, line, excerpt } = entry
     const button = h('button', { type: 'button', class: 'rb-row' + (line ? ' rb-match' : ''),
-      dataset: { path, hint: path + (line ? ' · ' + line : '') } },
+      dataset: { path, tooltip: path + (line ? ' · ' + line : '') } },
       icon(directory ? 'directory' : fileIcon(name), 14),
       h('span', {}, name + (line ? ':' + line : ''), line && h('small', {}, excerpt)),
       status && h('small', { dataset: { status } }, status))
@@ -137,7 +137,7 @@ export function fileTree({ directory, onRoot, onError, open, create, signal }) {
         const old = existing.get(path)
         const button = old && old.hasAttribute('aria-expanded') === !!directory ? old :
           h('button', { type: 'button', class: 'rb-row' + (directory ? '' : ' rb-leaf'),
-            dataset: { path, hint: path }, 'aria-expanded': directory ? 'false' : undefined },
+            dataset: { path, tooltip: path }, 'aria-expanded': directory ? 'false' : undefined },
             directory ? icon('right', 13) : icon(fileIcon(name), 14), h('span', {}, name))
         rows.push(button)
         if (!directory) {

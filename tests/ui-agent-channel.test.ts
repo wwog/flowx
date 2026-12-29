@@ -8,7 +8,7 @@ test('Agent keeps channel, project and recent rings moving across refresh, visib
   const mount = setupClient(t, { unmountMs: 25 })
   const project = { id: 'p', name: 'flowx', cwd: '/tmp/flowx', bindings: {} }
   const chat = { id: 'c', title: '项目聊天', project: 'p', provider: 'fixture', mode: 'ask', running: true }
-  const channel = { ...chat, id: 'tg', title: 'Telegram · @bot', channel: 'Telegram', connected: true, waiting: false }
+  const channel = { ...chat, id: 'tg', title: 'Telegram · @bot', channel: 'Telegram', connected: true, waiting: null as string | null }
   const stream = windowStream(t)
   const frames = new Map<number, FrameRequestCallback>()
   let sequence = 0
@@ -65,11 +65,12 @@ test('Agent keeps channel, project and recent rings moving across refresh, visib
   assert.equal(rings()[0], telegram)
   advance(2600, 90)
   chat.running = false
-  channel.waiting = true
+  channel.waiting = 'approval'
   stream().emit('refresh', {})
-  await waitFor(() => document.querySelector('.ag-side > .ag-chat .ag-wait'))
+  const approval = await waitFor(() => document.querySelector('.ag-side > .ag-chat .ag-chat-prompt.approval'))
+  assert.equal(approval.textContent, '待审批')
   assert.equal(frames.size, 0)
-  channel.waiting = false
+  channel.waiting = null
   chat.running = true
   stream().emit('refresh', {})
   await waitFor(() => rings().length === 3)

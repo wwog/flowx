@@ -1,4 +1,5 @@
 import { createElement as h, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { button, icon, Menu } from './ui.js'
 
 const levels = { none: '无', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高', ultra: '超高', persistent: '持续' }
@@ -6,7 +7,7 @@ const label = value => levels[value] || value
 const name = model => model.name.replace(/^GPT-([0-9.]+)-/, 'GPT-$1 ')
 const advanced = value => ['max', 'ultra', 'persistent'].includes(value)
 
-function EffortSlider({ steps, effort, change }) {
+function EffortSlider({ steps, effort, speed, change }) {
   const [drag, setDrag] = useState(null)
   const pointer = useRef(null)
   const last = steps.length - 1
@@ -37,6 +38,7 @@ function EffortSlider({ steps, effort, change }) {
     setDrag(null)
   }
   return h('div', { className: 'ag-effort' + (drag === null ? '' : ' dragging'), style: { '--level': position / last } },
+    h('span', { className: 'ag-effort-fill', 'aria-hidden': true, 'data-speed': speed }),
     h('div', { 'aria-hidden': true }, steps.map((v, i) => h('i', { key: v, className: i < position ? 'lit' : '' }))),
     h('input', { type: 'range', min: 0, max: last, step: 'any', value: position,
       'aria-label': '推理强度', 'aria-valuetext': label(steps[index]), onKeyDown: keydown,
@@ -62,44 +64,106 @@ function EffortSlider({ steps, effort, change }) {
     }))
 }
 
-function ModelPanel({ models, model, effort, change, automatic }) {
-  const [list, show] = useState(false)
+const speedTitle = '1.5 倍速度'
+const speedUsage = '用量更多'
+
+function SpeedButton({ tiers, selected, change, show }) {
+  const toggle = tiers.length === 1 && tiers[0].kind === 'fast'
+  const trigger = useRef(null)
+  const tip = useRef(null)
+  const id = useId()
+  const [hint, display] = useState(false)
+  useLayoutEffect(() => {
+    if (!hint || !toggle) return
+    const { top, bottom, left, width } = trigger.current.getBoundingClientRect()
+    const node = tip.current
+    const x = left + (width - node.offsetWidth) / 2
+    const y = top - node.offsetHeight - 5
+    node.style.left = Math.max(8, Math.min(x, window.innerWidth - node.offsetWidth - 8)) + 'px'
+    node.style.top = (y >= 8 ? y : bottom + 5) + 'px'
+    const hide = () => display(false)
+    window.addEventListener('scroll', hide, true)
+    window.addEventListener('resize', hide)
+    return () => {
+      window.removeEventListener('scroll', hide, true)
+      window.removeEventListener('resize', hide)
+    }
+  }, [hint, toggle])
+  const props = { ref: trigger, className: 'ag-speed', 'data-active': !!selected }
+  if (!toggle) return button('选择速度', () => show('speed'), icon('bolt', 16), props)
+  return button('快速模式', () => change({ serviceTier: selected ? 'default' : tiers[0].id }), [
+    icon('bolt', 16),
+    hint && createPortal(h('div', { ref: tip, role: 'tooltip', id, className: 'ag-resource-tip ag-speed-tip' },
+      speedTitle, h('div', null, speedUsage)), document.body),
+  ], { ...props, 'data-tooltip': undefined, 'aria-pressed': !!selected, 'aria-describedby': hint ? id : undefined,
+    onPointerEnter: e => { if (e.pointerType !== 'touch') display(true) },
+    onPointerLeave: () => display(false),
+    onFocus: () => { if (document.documentElement.hasAttribute('data-fx-keyboard')) display(true) },
+    onBlur: () => display(false),
+  })
+}
+
+function ModelPanel({ models, model, effort, serviceTier, tiers, selected, change, automatic }) {
+  const [list, show] = useState(null)
   // Keep the same scale while dragging from an extended effort back to a standard one.
   const [expanded, expand] = useState(advanced(effort))
   const extended = model.efforts.filter(advanced)
   const steps = expanded ? model.efforts : model.efforts.filter(v => !advanced(v))
-  function choose(m) {
+  function choose(m, reset = false) {
     const effort = m.defaultEffort || m.efforts[0]
-    change({ model: m.id, effort })
+    let speed = serviceTier
+    if (reset) speed = null
+    else if (speed && speed !== 'default') {
+      speed = m.serviceTiers?.find(t => t.id === speed || (selected?.kind && t.kind === selected.kind))?.id ?? null
+    }
+    change({ model: m.id, effort, serviceTier: speed })
     expand(advanced(effort))
-    show(false)
+    show(null)
   }
+  if (list === 'speed') return h('div', { className: 'ag-model-list ag-speed-list' },
+    button('返回推理强度', () => show(null), [icon('left', 13), '速度']),
+    [{ id: 'default', name: '标准', description: '默认速度' }, ...tiers].map(t => {
+      const active = t.id === (selected?.id ?? 'default')
+      const title = t.kind === 'fast' ? '快速' : t.kind === 'ultrafast' ? '极速' : t.name
+      const detail = t.kind === 'fast' ? speedTitle + '，' + speedUsage : t.description
+      return button(title, () => { change({ serviceTier: t.id }); show(null) },
+        [h('span', null, title, detail && h('small', null, detail)), active && icon('check', 15)],
+        { key: t.id, 'aria-pressed': active, 'data-tooltip': undefined })
+    }))
   if (list) return h('div', { className: 'ag-model-list' },
-    button('返回推理强度', () => show(false), [icon('left', 13), '模型']),
+    button('返回推理强度', () => show(null), [icon('left', 13), '模型']),
     models.map(m => button(name(m), () => choose(m), [name(m), m.id === model.id && icon('check', 15)],
       { key: m.id, 'aria-pressed': model.id === m.id })),
     !!extended.length && h('small', null, '更多推理强度'),
-    extended.map(v => button(label(v), () => { expand(true); change({ effort: v }); show(false) },
+    extended.map(v => button(label(v), () => { expand(true); change({ effort: v }); show(null) },
       [label(v), v === effort && icon('check', 15)], { key: v })))
   return h('div', { className: 'ag-tuning' },
     h('div', { className: 'ag-tuning-head' },
+      tiers.length > 0 && h(SpeedButton, { tiers, selected, change, show }),
       h('strong', { 'aria-live': 'polite' }, label(effort) || '模型'),
       button('恢复默认设置', () => {
         if (automatic) {
-          change({ model: null, effort: null })
+          change({ model: null, effort: null, serviceTier: null })
           expand(advanced(models.find(m => m.default)?.defaultEffort))
         }
-        else choose(models.find(m => m.default) || models[0])
+        else choose(models.find(m => m.default) || models[0], true)
       }, icon('reset', 15))),
-    button('选择模型', () => show(true), [h('span', null, name(model)), icon('right', 10)], { className: 'ag-model-name' }),
-    steps.length > 1 && h(EffortSlider, { steps, effort, change }))
+    button('选择模型', () => show('model'), [h('span', null, name(model)), icon('right', 10)], { className: 'ag-model-name' }),
+    steps.length > 1 && h(EffortSlider, { steps, effort, speed: selected?.kind, change }))
 }
 
 export function ModelPicker(props) {
-  const { model, effort } = props
-  return h(Menu, { title: '模型与推理强度', className: 'ag-model', closeOnSelect: false, trigger: [
-    h('span', null, name(model)), effort && h('small', null, label(effort))] },
-    h(ModelPanel, props))
+  const { model, effort, serviceTier } = props
+  const tiers = model.serviceTiers ?? []
+  const speedId = serviceTier ?? model.defaultServiceTier
+  const selected = tiers.find(t => t.id === speedId) ??
+    (['fast', 'priority'].includes(speedId) ? tiers.find(t => t.kind === 'fast') : undefined)
+  const speed = selected?.kind
+  const title = (speed === 'ultrafast' ? '极速模式，' : speed ? '快速模式，' : '') + '模型与推理强度'
+  return h(Menu, { title, className: 'ag-model', closeOnSelect: false, trigger: [
+    tiers.some(t => t.kind) && h('span', { className: 'ag-model-speed', 'aria-hidden': true }, speed && icon('bolt', 14)),
+    h('span', null, name(model)), effort && h('small', null, label(effort)), icon('tune', 16)] },
+    h(ModelPanel, { ...props, tiers, selected }))
 }
 
 const accessScopes = [

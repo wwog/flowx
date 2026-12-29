@@ -54,7 +54,7 @@ export function files({ tab, cwd, target, create, ctx }) {
     const path = loaded?.path
     const source = !!loaded?.editor
     title.textContent = path ? '/' + (path.startsWith(root + '/') ? path.slice(root.length + 1) : basename(path)) : '/'
-    title.dataset.hint = path || root || '选择文件树根目录'
+    title.dataset.tooltip = path || root || '选择文件树根目录'
     title.setAttribute('aria-label', '选择文件树根目录')
     title.disabled = !pick
     save.hidden = !source || !changed

@@ -126,11 +126,11 @@ function renderList() {
       plugins.length ? plugins.map(plugin => {
         const [kind, statusText] = status(plugin)
         const source = plugin.source === 'installed' ? '自行安装' : system ? '系统内置' : '外部目录'
-        const dot = h('span', { class: 'fx-plugin-dot ' + kind, role: 'img', 'aria-label': statusText, title: statusText })
+        const dot = h('span', { class: 'fx-plugin-dot ' + kind, role: 'img', 'aria-label': statusText })
         const row = h('button', {
           class: 'fx-side-row fx-plugin-row', 'data-plugin-name': plugin.name, disabled: !!state.busy,
           'aria-current': plugin.name === state.selected ? 'page' : null,
-          title: [plugin.name, source, statusText].join(' · '), onClick: () => selectPlugin(plugin.name),
+          'data-tooltip': [plugin.name, source, statusText].join(' · '), onClick: () => selectPlugin(plugin.name),
         }, icon(system ? 'system' : 'box'), h('span', { class: 'fx-plugin-name', text: plugin.name }), dot)
         if (plugin.source === 'installed' && plugin.owner !== null) {
           const syncOwner = rowOwnerUpdater(plugin, row, dot, statusText)
@@ -401,7 +401,7 @@ async function managePlugin(plugin, operation, changed = false) {
 function updateBadge(count) {
   if (!count) return null
   const label = count + ' 个插件可更新'
-  return h('span', { class: 'fx-plugin-update-count', role: 'status', 'aria-label': label, title: label, text: count })
+  return h('span', { class: 'fx-plugin-update-count', role: 'status', 'aria-label': label, text: count })
 }
 
 function createView({ sidebar, closeSidebar, page }, ctx, count) {
@@ -414,7 +414,7 @@ function createView({ sidebar, closeSidebar, page }, ctx, count) {
     class: 'fx-side-row', 'data-action': 'show-install', onClick: () => selectPlugin(null),
   }, icon('add', 18), '安装插件')
   const refresh = h('button', {
-    class: 'fx-side-row fx-refresh', title: '刷新插件', 'aria-label': '刷新插件',
+    class: 'fx-side-row fx-refresh', 'data-tooltip': '', 'aria-label': '刷新插件',
     'data-action': 'reload-plugins', onClick: () => loadPlugins(),
   }, icon('refresh'))
   const search = h('input', { type: 'search', placeholder: '搜索已安装插件', 'aria-label': '搜索已安装插件', onInput: renderList })

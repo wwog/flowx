@@ -7,7 +7,7 @@ export function recommendations(logo, select, signal) {
   let paused = false
   const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
   const rotation = h('button', {
-    type: 'button', class: 'fx-market-rotation', onClick: () => setPaused(!paused),
+    type: 'button', class: 'fx-market-rotation', 'data-tooltip': '', onClick: () => setPaused(!paused),
   })
   const status = h('span', { class: 'fx-sr-only', role: 'status', 'aria-atomic': 'true' })
   const slide = h('button', {
@@ -23,8 +23,7 @@ export function recommendations(logo, select, signal) {
 
   function updateRotation() {
     rotation.hidden = items.length < 2 || !!motion?.matches
-    rotation.title = paused ? '继续自动轮播' : '暂停自动轮播'
-    rotation.setAttribute('aria-label', rotation.title)
+    rotation.setAttribute('aria-label', paused ? '继续自动轮播' : '暂停自动轮播')
     rotation.classList.toggle('paused', paused)
   }
 

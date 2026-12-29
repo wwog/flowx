@@ -19,11 +19,6 @@ export const css = `
 .rb-panel[data-panel-cover] .rb-resize { display:none }
 .rb-bar,.rb-tools,.rb-tabs,.rb-tab,.rb-tab > button,.rb-field,.rb-tiles,.rb-row,.rb-find,.rb-path {
   display:flex; align-items:center; min-width:0; gap:4px }
-.rb-tip { position:fixed; margin:0; inset:auto; border:none; z-index:1000; padding:5px 9px; border-radius:7px; font:12px/1.45 var(--fx-sans);
-  width:max-content; max-width:min(360px,calc(100vw - 12px)); overflow-wrap:anywhere; background:var(--fx-ink); color:var(--fx-inverse);
-  box-shadow:0 3px 12px var(--fx-shadow) }
-.rb-tip::before { content:''; position:absolute; inset:-6px 0 auto; height:6px }
-.rb-tip.rb-above::before { inset:auto 0 -6px }
 .rb-bar { padding:0 var(--fx-title-end) 0 7px; height:calc(var(--fx-title-height) + 1px); flex:none; gap:6px; border-bottom:1px solid var(--fx-border); user-select:none }
 .fx-desktop.fx-compact .rb-bar,.fx-desktop .rb-panel[data-panel-cover=window] .rb-bar { padding-left:var(--fx-title-start) }
 .rb-bar > .rb-tool,.rb-tool.fx-panel-toggle { width:28px; height:28px; border-radius:50% }

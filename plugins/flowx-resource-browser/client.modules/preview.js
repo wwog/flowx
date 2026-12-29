@@ -74,7 +74,7 @@ function archive(vendor, bytes) {
   if (!entries.length) return message('压缩包为空')
   return h('div', { class: 'rb-archive' }, entries.slice(0, 1000).map(item =>
     h('div', { class: 'rb-row' }, icon(item.name.endsWith('/') ? 'directory' : 'file'),
-      h('span', { dataset: { hint: item.name } }, item.name), h('small', {}, item.originalSize.toLocaleString() + ' B'))),
+      h('span', {}, item.name), h('small', {}, item.originalSize.toLocaleString() + ' B'))),
     entries.length > 1000 && message('仅显示前 1,000 项'))
 }
 

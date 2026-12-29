@@ -50,7 +50,7 @@ export function ActivityGroup({ items, owner, pending, turn, history, nextImage 
       h('span', { className: 'ag-group-label' + (active && (!open || !executing) ? ' ag-shimmer' : ''),
         role: owner ? 'status' : undefined }, text),
       icon('down', 13),
-    ], { className: 'ag-group-toggle', 'aria-expanded': open, title: executing || pending ? text : description }),
+    ], { className: 'ag-group-toggle', 'aria-expanded': open, 'data-tooltip': executing || pending ? text : description }),
     h(Reveal, { open }, () => h(ActivityList, { rows, turn, current: executing && current })))
 }
 
@@ -160,7 +160,7 @@ export function ImageGroup({ items, turn, owner, history }) {
       icon('image', 16),
       h('span', { className: 'ag-group-label' + (owner ? ' ag-shimmer' : ''), role: owner ? 'status' : undefined }, label),
       !unavailable && icon('down', 13),
-    ], { className: 'ag-group-toggle', 'aria-expanded': open, title: unavailable ? '无法预览，点击重试\n' + paths : paths }),
+    ], { className: 'ag-group-toggle', 'aria-expanded': open, 'data-tooltip': unavailable ? '无法预览，点击重试\n' + paths : paths }),
     h('div', { className: 'ag-reveal' + (open ? ' expanded' : ''), inert: !open },
       h('div', null, Preview ? h('div', { className: 'ag-viewed-strip', onLoad: loaded, onScroll: track,
         onFocus: () => { follow.current = false }, onBlur: track,
@@ -214,7 +214,7 @@ function Activity({ row, calls, turn, inspect, index, active }) {
   const target = index == null ? row.target : ' · ' + (command || item.tool?.input || item.text)
   const showStatus = failed || waiting
   const name = label + (target || '') + suffix + (showStatus ? ' · ' + status : '')
-  const title = source && !repeated ? [item.text, item.tool.input].filter(Boolean).join(' · ') : row.paths[0] || item.action?.path || command || name
+  const hint = source && !repeated ? [item.text, item.tool.input].filter(Boolean).join(' · ') : row.paths[0] || item.action?.path || command || name
   const content = [
     icon(glyph, 16),
     h('span', { className: summary }, label,
@@ -229,7 +229,7 @@ function Activity({ row, calls, turn, inspect, index, active }) {
     toggle(!open)
   }
   return h('div', { className: 'ag-activity' },
-    button(name, click, content, { className, 'aria-expanded': open, title }),
+    button(name, click, content, { className, 'aria-expanded': open, 'data-tooltip': hint }),
     h(Reveal, { open }, () => edit ? h(DiffCard, { file: edit }) : repeated
       ? h('div', { className: 'ag-activity-list' }, calls.map((entry, index) =>
           h(Activity, { key: entry.item.id, row: entry, turn, index })))

@@ -316,6 +316,10 @@ test('client KV persists JSON by plugin, streams invalidations and keeps host ke
   await h.url('/flowx/storage/ui-shell?key=navOrder', { method: 'PUT', body: { value: navOrder } })
   const reordered = await sse.waitForEvent(e => e.data.key === 'navOrder', 'navigation order')
   assert.deepEqual(reordered.data.preferences.navOrder, navOrder)
+  const hiddenViews = ['plugins', 'unloaded-page']
+  await h.url('/flowx/storage/ui-shell?key=hiddenViews', { method: 'PUT', body: { value: [...hiddenViews, null] } })
+  const hidden = await sse.waitForEvent(e => e.data.key === 'hiddenViews', 'hidden navigation views')
+  assert.deepEqual(hidden.data.preferences.hiddenViews, hiddenViews)
   assert.doesNotMatch(await (await h.url('/')).text(), /private|nested|localStorage/)
   await sse.close()
   await h.host.stop()
@@ -324,6 +328,7 @@ test('client KV persists JSON by plugin, streams invalidations and keeps host ke
   const html = await (await h.url('/')).text()
   assert.ok(html.includes('"lastPage":"plugins"'))
   assert.ok(html.includes('"navOrder":' + JSON.stringify(navOrder)))
+  assert.ok(html.includes('"hiddenViews":' + JSON.stringify(hiddenViews)))
   assert.match(html, /"uiFont":"Inter"/)
   assert.match(html, /"codeFont":"Menlo"/)
   assert.deepEqual(await (await h.url(path + key)).json(), { value })

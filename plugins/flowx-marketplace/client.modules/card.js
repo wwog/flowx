@@ -146,9 +146,8 @@ export function registerCards(ctx, { summary, catalogs, cachedCatalog, lifetime,
     return h('section', { className: 'fx-market-card', 'aria-label': card.title + ' · ' + source },
       h(CardIcon, { key: market?.revision, image }),
       h('div', null, h('strong', null, card.title), version && h('span', null, version.startsWith('v') ? version : 'v' + version),
-        description && h('p', { title: description }, description),
-        h('small', { className: 'fx-market-meta', title: status === info ? [repo?.url, repo?.ref, repo?.dir].filter(Boolean).join(' · ') : status,
-          role: error ? 'alert' : 'status' }, status)),
+        description && h('p', null, description),
+        h('small', { className: 'fx-market-meta', role: error ? 'alert' : 'status' }, status)),
       // Removing the approval owner closes its modal without remounting the card.
       h('button', { type: 'button', ref: owner, key: String(canInstall), 'aria-label': label + ' ' + card.title + ' · ' + source, 'aria-disabled': !!blocked,
         'data-installed': label === '已安装', onClick: install }, label))

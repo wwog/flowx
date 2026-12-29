@@ -147,11 +147,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue
   }
   assert.ok(initialized)
+  if (method === 'configRequirements/read') {
+    if (option('no-policy')) write({ id, error: { message: 'private-policy' } })
+    else reply({ supportsIndependentSpeedModes: option('independent'),
+      requirements: { featureRequirements: { fast_mode: !option('deny-fast') } } })
+  }
   if (method === 'config/read') {
     if (!isolated) {
-      assert.ok(p.cwd && p.excludeOrigins && !p.includeLayers)
-      reply({ config: option('configured') ? { model: 'custom', model_reasoning_effort: option('changed') ? 'medium' : 'xhigh',
-        developer_instructions: 'private-config' } : {} })
+      assert.ok((p.cwd || p.cwd === null) && p.excludeOrigins && !p.includeLayers)
+      reply({ config: { service_tier: option('fast') ? 'priority' : option('standard') ? 'default' : null,
+        ...option('configured') && { model: 'custom', model_reasoning_effort: option('changed') ? 'medium' : 'xhigh',
+          developer_instructions: 'private-config' } } })
       continue
     }
     reply({ config: { cli_auth_credentials_store: 'ephemeral', sqlite_home: process.env.CODEX_HOME,
@@ -195,7 +201,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === 'model/list') reply({ data: option('empty') ? [] : [{ model: 'test', displayName: 'Test', isDefault: true,
     inputModalities: option('text-only') ? ['text'] : ['text', 'image'],
-    serviceTiers: [{ id: 'priority' }], supportedReasoningEfforts: [{ reasoningEffort: 'high' }], defaultReasoningEffort: 'high' },
+    serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x speed', internal: 'private-tier' },
+      ...option('ultrafast') ? [{ id: 'ultrafast', name: 'Ultrafast' }] : []],
+    defaultServiceTier: option('catalog-fast') ? 'fast' : null,
+    supportedReasoningEfforts: [{ reasoningEffort: 'high' }], defaultReasoningEffort: 'high' },
     ...option('configured') ? [{ model: 'custom', defaultReasoningEffort: 'low',
       supportedReasoningEfforts: ['low', 'medium', 'xhigh'].map(reasoningEffort => ({ reasoningEffort })) }] : []] })
   if (method === 'thread/list') {
@@ -284,7 +293,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(p.config['mcp_servers.flowx_runtime'], undefined)
     } else if (isolated || p.permissions === ':read-only') assert.equal(p.ephemeral, true)
     assert.equal(p.dynamicTools, undefined)
-    assert.equal('serviceTier' in p, false)
+    if (p.permissions === ':read-only') assert.equal('serviceTier' in p, false)
+    if (p.serviceTier != null) {
+      assert.equal(p.model, 'test')
+      assert.ok(['priority', 'ultrafast'].includes(p.serviceTier))
+    }
     config = p
     if (p.isolatedDynamicTools) {
       assert.equal(p.permissions, ':read-only')
@@ -363,6 +376,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({ status: option('review-failed') ? 'targetUnavailable' : 'applied' })
   }
   if (method === 'turn/steer') {
+    assert.equal('serviceTier' in p, false)
     assert.equal(p.expectedTurnId, session.turnId)
     const text = p.input[0].text ?? ''
     const images = p.input.slice(text ? 1 : 0)
@@ -394,6 +408,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === 'turn/start') {
     assert.equal(p.threadId, session.threadId)
+    assert.equal(p.serviceTier, config.serviceTier)
     if (config.isolatedDynamicTools) {
       if (p.outputSchema?.properties?.summary) {
         assert.deepEqual(p.outputSchema, { type: 'object', properties: { summary: { type: 'string' }, past: { type: 'string' } },
@@ -425,7 +440,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(p.outputSchema, undefined)
     assert.equal(p.turnTrigger, loaded.get(session.threadId).reverted ? 'edit_user_message' : undefined)
     if (p.model !== 'custom') assert.equal(p.effort, 'high')
-    assert.equal('serviceTier' in p, false)
     const text = p.input[0].text ?? ''
     if (text === 'reject-edit') {
       write({ id, error: { message: 'Replacement refused' } })
@@ -443,7 +457,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({ turn: { id: session.turnId } })
     send('item/agentMessage/delta', { itemId: 'a', delta: ' world' })
     if (text === 'model info') {
-      const data = { model: p.model, effort: p.effort, resumed: !!config.threadId, ephemeral: config.ephemeral ?? false }
+      const data = { model: p.model, effort: p.effort, serviceTier: p.serviceTier,
+        resumed: !!config.threadId, ephemeral: config.ephemeral ?? false }
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(data) } })
       complete('completed')
     } else if (text === 'usage snapshot') {

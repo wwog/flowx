@@ -8,6 +8,10 @@ const styles = `
 .fx-link-devices { list-style:none; padding:0; margin:0; container-type:inline-size }
 .fx-link-device { display:flex; align-items:center; gap:10px; padding:9px; border-radius:9px }
 .fx-link-device:hover { background:var(--fx-hover) }
+.fx-link-device[data-highlighted] { background:color-mix(in srgb, var(--fx-blue) 20%, transparent) }
+@media (prefers-reduced-motion:no-preference) {
+  .fx-link-device:not([data-highlighted]):not(:hover) { transition:background-color .35s ease-out }
+}
 .fx-link-device svg { flex:none; color:var(--fx-muted) }
 .fx-link-device > div { min-width:0; flex:1 }
 .fx-link-device strong, .fx-link-device small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
@@ -150,12 +154,32 @@ function lastSeenLabel(timestamp, now) {
   return (date.getMonth() + 1) + '/' + date.getDate() + ' ' + clock
 }
 
-function deviceList(sidebar, change) {
+function deviceList(sidebar, change, openSidebar) {
   const count = h('span', { class: 'fx-side-count' })
   const empty = h('p', { class: 'fx-link-empty' }, '暂无已配对设备')
   const list = h('ul', { class: 'fx-link-devices', 'aria-label': '已配对设备' })
   sidebar.append(h('div', { class: 'fx-side-heading' }, '已配对设备', count), list, empty)
   const rows = new Map()
+  let highlighted, timer
+  function clearHighlight() {
+    clearTimeout(timer)
+    highlighted?.removeAttribute('data-highlighted')
+    highlighted = undefined
+  }
+  function reveal(id) {
+    const row = rows.get(id)?.row
+    if (!row) return
+    openSidebar()
+    // Keep the main pane still. The compact sidebar has a border above its scrollport.
+    const box = row.getBoundingClientRect()
+    const top = box.top - sidebar.getBoundingClientRect().top - sidebar.clientTop
+    if (top < 0 || top + box.height > sidebar.clientHeight) {
+      sidebar.scrollTop += top + (box.height - sidebar.clientHeight) / 2
+    }
+    highlighted = row
+    row.setAttribute('data-highlighted', '')
+    timer = setTimeout(clearHighlight, 1500)
+  }
   const time = new Intl.DateTimeFormat('zh-CN', {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
   })
@@ -196,6 +220,7 @@ function deviceList(sidebar, change) {
     return { row, update, remove }
   }
   return {
+    reveal, clearHighlight, has: id => rows.has(id),
     refreshPresence(devices) {
       if (devices.length !== rows.size || devices.some(device => !rows.has(device.id))) return false
       const now = Date.now()
@@ -206,6 +231,7 @@ function deviceList(sidebar, change) {
       const current = new Set(devices.map(device => device.id))
       for (const [id, { row }] of rows) {
         if (current.has(id)) continue
+        if (row === highlighted) clearHighlight()
         const next = row.nextElementSibling || row.previousElementSibling
         if (row.contains(document.activeElement)) next?.querySelector('button').focus({ preventScroll: true })
         row.remove()
@@ -320,12 +346,12 @@ async function moreConnections(ctx, node) {
   if (open && market) ctx.shell.navigate('plugins', { marketplace: true })
 }
 
-function page(ctx, sidebar, monitor) {
+function page(ctx, { sidebar, openSidebar }, monitor) {
   const controller = new AbortController()
   const { signal } = controller
   const inner = h('div', { class: 'fx-settings-inner' })
   const node = h('div', { class: 'fx-settings fx-link' }, h('style', {}, styles), inner)
-  const devices = deviceList(sidebar, sync)
+  const devices = deviceList(sidebar, sync, openSidebar)
   const local = h('p', { class: 'fx-mono' }, window.location.origin)
   const lan = accessCard(node, 'lan', sync)
   const remote = accessCard(node, 'remote', sync)
@@ -350,9 +376,16 @@ function page(ctx, sidebar, monitor) {
   let version = 0
   let saving = false
   let retry, unavailable, pending, remoteDisabled = true
+  let targetDevice
+  function revealTarget() {
+    if (!targetDevice || signal.aborted) return
+    devices.reveal(targetDevice)
+    targetDevice = undefined
+  }
   function render(data) {
     unavailable = !data
     devices.update(data?.devices ?? [])
+    revealTarget()
     monitor.update(data?.devices ?? [])
     const { state, link, error } = data?.remote ?? { state: 'unavailable' }
     remoteDisabled = state === 'unavailable' || state === 'missing'
@@ -413,11 +446,23 @@ function page(ctx, sidebar, monitor) {
   const refresh = () => { void sync() }
   monitor.attach({ devices, refresh })
   refresh()
-  return { node, dispose() {
-    controller.abort()
-    clearTimeout(retry)
-    monitor.detach()
-  } }
+  return {
+    node,
+    activate({ target, initial }) {
+      devices.clearHighlight()
+      targetDevice = target?.deviceId
+      if (!targetDevice || initial) return
+      // Let the shell finish attaching the sidebar before opening it on narrow windows.
+      if (devices.has(targetDevice)) queueMicrotask(revealTarget)
+      else refresh()
+    },
+    dispose() {
+      controller.abort()
+      clearTimeout(retry)
+      devices.clearHighlight()
+      monitor.detach()
+    },
+  }
 }
 
 function heartbeat(ctx, path) {
@@ -492,11 +537,12 @@ export function apply(ctx) {
   const monitor = watchDevices(ctx)
   ctx.shell.registerPage({
     id: 'device-link', label: '互联', order: 10, sidebar: true, cache: 'disposable',
-  }, ({ sidebar }) => page(ctx, sidebar, monitor))
+  }, props => page(ctx, props, monitor))
   ctx.effect(() => {
     function openDeviceLink() {
+      const deviceId = window.__flowxOpenDeviceLink
       delete window.__flowxOpenDeviceLink
-      ctx.shell.navigate('device-link')
+      if (deviceId) ctx.shell.navigate('device-link', { deviceId })
     }
     window.addEventListener('flowx-open-device-link', openDeviceLink)
     // The tray can be used while the main window is still loading its plugins.

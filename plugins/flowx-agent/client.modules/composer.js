@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fileBase64 } from '@flowx/client-modules/ui'
-import { button, icon, Menu, useAgentRead } from './ui.js'
+import { button, icon, Menu, useAgentRead, useDictation } from './ui.js'
 import { ModelPicker, ModePicker } from './pickers.js'
 import { FileCard, ImageAttachments } from './files.js'
 
@@ -39,11 +39,10 @@ function useFileDrop(main, attach) {
   return dragging && createPortal(h('div', { className: 'ag-drop' }, h('span', null, '松开即可添加')), main.current)
 }
 
-export function Composer({ visit, project, projects, select, settings, open, draft, change, models, provider, providers, suggestionTurn,
+export function Composer({ visit, project, projects, select, settings, open, draft, change, models, provider, providers, suggestionTurn, compact,
   mode, chooseProvider, changeChannelMode, busy, upload, running, steerable, submit, stop, fail, chat, input, main, desktop, FilePicker, greeting }) {
   const picker = useRef(null)
-  const speech = useRef(null)
-  const [recording, record] = useState(false)
+  const { recording, dictate } = useDictation(visit, words => change({ text: input.current.value + words }), fail)
   const [browsing, browse] = useState(false)
   const [composing, compose] = useState(false)
   const [dismissed, dismiss] = useState()
@@ -86,6 +85,7 @@ export function Composer({ visit, project, projects, select, settings, open, dra
     if (disabled) return
     const message = { text: text.trim(), images, files: files.length ? files : undefined }
     if (steerable) return submit(message)
+    message.serviceTier = draft.serviceTier
     if (images.length && !model.images) return fail('此模型不支持图片，请移除附件或切换模型')
     // An explicit reset clears the chat override. Displaying a default must not pin it.
     if (projectDefaults && !draft.model && !draft.effort) {
@@ -94,29 +94,6 @@ export function Composer({ visit, project, projects, select, settings, open, dra
     submit({ ...message,
       model: !chat?.channel || draft.model === model.id ? model.id : undefined,
       effort: !chat?.channel || draft.effort === effort ? effort : undefined })
-  }
-  useEffect(() => {
-    function stop() {
-      if (!speech.current) return
-      speech.current.onresult = null
-      speech.current.onerror = null
-      speech.current.abort()
-      speech.current = null
-    }
-    visit.addEventListener('abort', stop, { once: true })
-    return () => { visit.removeEventListener('abort', stop); stop() }
-  }, [visit])
-  function dictate() {
-    if (recording) return speech.current.stop()
-    const Dictation = window.SpeechRecognition || window.webkitSpeechRecognition
-    if (!Dictation) return fail('此浏览器不支持语音输入，可使用系统听写。')
-    const session = speech.current = new Dictation()
-    session.lang = 'zh-CN'
-    session.onresult = event => change({ text: input.current.value + event.results[0][0].transcript })
-    session.onend = () => record(false)
-    session.onerror = () => fail('无法使用听写，请检查浏览器麦克风权限。')
-    session.start()
-    record(true)
   }
   function attachEvent(e) {
     const event = e.nativeEvent || e
@@ -170,7 +147,7 @@ export function Composer({ visit, project, projects, select, settings, open, dra
     chat?.connected && h('div', { className: 'ag-hint ag-channel' }, icon('chat', 15),
       h('span', { role: 'status' }, chat.sendBlocked || '进度和最终回复会同步到' + chat.channel + '。'),
       button('直发' + chat.channel, () => submit({ direct: true, text: text.trim() }), undefined, {
-        title: chat.sendBlocked || '直接发送文字，不调用 Agent',
+        'data-tooltip': chat.sendBlocked || '直接发送文字，不调用 Agent',
         disabled: !!chat.sendBlocked || !text.trim() || busy || running || !provider || hasAttachments,
       })),
     !chat && h('div', { className: 'ag-context' },
@@ -181,14 +158,13 @@ export function Composer({ visit, project, projects, select, settings, open, dra
         button('添加项目', () => open({ type: 'add' }))),
       settings && button('项目设置与绑定', settings, icon('more')),
       bound && h('span', { className: 'ag-bound' }, Object.values(project.bindings).map(b => b.key).join(' · '))),
-    h('div', { className: 'ag-box' },
+    h('div', { className: compact ? 'ag-box ag-compact' : 'ag-box' },
       hasAttachments && h('div', { className: 'ag-images' },
         images.length > 0 && h(ImageAttachments, { images, remove: i => remove('images', i) }),
         files.map((attachment, i) => h(FileCard, { key: i, attachment, remove: () => remove('files', i) }))),
-      h('textarea', { ref: input, rows: 2, value: text, 'aria-label': '发送消息', autoFocus: true,
+      h('textarea', { ref: input, rows: compact ? 1 : 2, value: text, 'aria-label': '发送消息', autoFocus: true,
         className: suggestion ? 'ag-prediction' : undefined,
-        placeholder: suggestion || (steerable ? '补充信息或调整当前任务' : (greeting || '') + '向 ' + (provider?.name || 'Agent') + ' 提问'),
-        title: suggestion || (steerable ? '补充信息或调整当前任务' : '向 Agent 提问'),
+        placeholder: suggestion || (steerable ? (compact ? '补充消息' : '补充信息或调整当前任务') : (greeting || '') + '向 ' + (provider?.name || 'Agent') + ' 提问'),
         'aria-description': suggestion ? '建议输入“' + suggestion + '”。按 Tab 采纳，按 Esc 忽略。' : undefined,
         onCompositionStart: () => compose(true), onCompositionEnd: () => compose(false),
         onChange: e => change({ text: e.target.value }),
@@ -210,7 +186,8 @@ export function Composer({ visit, project, projects, select, settings, open, dra
           suggestion && button('采纳建议', accept, [h('kbd', { key: 'tab' }, 'Tab'), '采纳'], { className: 'ag-accept' }),
           upload && h('small', { role: 'status', className: 'ag-upload' }, '正在上传附件…')),
         provider && !model && h('small', null, provider.name),
-        model && h(ModelPicker, { model, models, effort, change, automatic: projectDefaults || !!chat?.channel }),
+        model && h(ModelPicker, { model, models, effort, serviceTier: draft.serviceTier, change,
+          automatic: projectDefaults || !!chat?.channel }),
         button(recording ? '停止听写' : '语音输入', dictate, icon('mic', 17), { className: recording ? 'ag-danger' : 'ag-mic' }),
         upload ? button('取消上传', () => upload.abort(), icon('close', 17), { className: 'ag-send' })
           : running && !hasContent ? button('停止', stop, icon('stop', 17), { className: 'ag-send' })

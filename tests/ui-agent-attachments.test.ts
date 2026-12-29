@@ -135,7 +135,8 @@ test('Agent references picked, pasted and dropped desktop files and uploads only
   bindings.set(drop, [original])
   input.dispatchEvent(drop)
   const card = await waitFor(() => find('.ag-box .ag-file-card'))
-  assert.equal(card.title, path)
+  assert.equal(card.hasAttribute('title'), false)
+  assert.equal(card.querySelector<HTMLElement>('.ag-play')!.dataset.tooltip, path)
   assert.match(card.textContent!, /2 GiB · 原文件/)
   assert.ok(find('[aria-label="预览视频 演示.mov"]'))
   find('.ag-send:enabled').click()
@@ -150,7 +151,7 @@ test('Agent references picked, pasted and dropped desktop files and uploads only
   bindings.set(selection, [original, { file: other, name: other.name, size: other.size }])
   picker.dispatchEvent(selection)
   await waitFor(() => find('[aria-label="移除文件 notes.txt"]'))
-  assert.equal(find('.ag-box .ag-file-card').title, path)
+  assert.equal(find('.ag-box .ag-file-card .ag-play').dataset.tooltip, path)
   assert.ok(find('[aria-label="预览视频 演示.mov"]'))
 
   const paste = (files: File[], refs?: object[]) => {
@@ -258,7 +259,8 @@ test('Agent switches a single action in place and retains image follow-ups until
     return button
   }
   const action = await waitAction('停止')
-  assert.equal(find('.ag-user .ag-file-card').title, '/project/code.ts')
+  assert.equal(find('.ag-user .ag-file-card bdi').textContent, 'code.ts')
+  assert.equal(find('.ag-user .ag-file-card[title], .ag-user .ag-file-card[data-tooltip]'), null)
   assert.equal(find('.ag-followup .ag-file-card bdi').textContent, 'clip.mov')
   assert.equal((find('.ag-steer .ag-sent-images img') as HTMLImageElement).src, 'data:image/webp;base64,b2xk')
   assert.equal(find('.ag-steer .ag-sent-images + .ag-followup').lastChild!.textContent, '上次补充')

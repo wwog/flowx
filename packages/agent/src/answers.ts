@@ -9,13 +9,16 @@ export function answerMessage(questions: Question[] | undefined, answers: unknow
   if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
     throw new HttpError(400, 'INVALID_AGENT_INPUT', '请按问题 ID 提交回答')
   }
-  const responses = questions.map(q => {
+  const responses = questions.flatMap(q => {
     const answer = (answers as Record<string, unknown>)[q.id]
+    // Only an explicit skip may omit a question from the message.
+    if (answer === null) return []
     if (typeof answer !== 'string' || !answer.trim() || answer.length > 8192) {
-      throw new HttpError(400, 'INVALID_AGENT_INPUT', '请逐题回答，每题最多 8192 个字符')
+      throw new HttpError(400, 'INVALID_AGENT_INPUT', '请逐题回答或跳过，每题最多 8192 个字符')
     }
-    return { question: q.text, answer: answer.trim() }
+    return [{ question: q.text, answer: answer.trim() }]
   })
+  if (!responses.length) throw new HttpError(400, 'INVALID_AGENT_INPUT', '请至少回答一题')
   const text = responses.map(pair => pair.question + ' ' + pair.answer).join('\n')
   if (text.length > 200000) throw new HttpError(400, 'INVALID_AGENT_INPUT', '请缩短回答')
   return { text, responses, images: [] }

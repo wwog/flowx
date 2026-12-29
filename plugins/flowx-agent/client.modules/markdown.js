@@ -1,8 +1,8 @@
-import { createElement as h, memo, useId, useMemo } from 'react'
+import { createElement as h, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Lexer, Tokenizer, common, createLowlight, decodeHTMLStrict as decode } from './markdown-vendor.js'
-import { Copy, Reveal, icon, useDisclosure } from './ui.js'
+import { button, Copy, Reveal, icon, useDisclosure } from './ui.js'
 import { useReveal } from './reply.js'
-import { destination, inlineFile, MarkdownImage, ResourceLink } from './resources.js'
+import { destination, inlineFile, MarkdownImage, ResourceContext, ResourceLink } from './resources.js'
 
 class MessageTokenizer extends Tokenizer {
   codespan(src) {
@@ -63,6 +63,59 @@ class MessageTokenizer extends Tokenizer {
 function tableRow(cells, key) {
   return h('tr', { key }, cells.map(({ header, align, tokens }, i) =>
     h(header ? 'th' : 'td', { key: i, scope: header ? 'col' : undefined, style: { textAlign: align || 'left' } }, render(tokens))))
+}
+
+function TableBlock({ source, children }) {
+  const scroller = useRef(null)
+  const trigger = useRef(null)
+  const dialog = useRef(null)
+  const [wide, setWide] = useState(false)
+  const [expanded, expand] = useDisclosure(false)
+  const visit = useContext(ResourceContext)?.visit
+  useLayoutEffect(() => {
+    const el = scroller.current
+    const measure = () => setWide(el.scrollWidth > el.clientWidth)
+    measure()
+    if (!window.ResizeObserver) return
+    const observer = new window.ResizeObserver(measure)
+    observer.observe(el)
+    observer.observe(el.firstElementChild)
+    return () => observer.disconnect()
+  }, [])
+  useLayoutEffect(() => {
+    if (!expanded) return
+    const preview = dialog.current
+    const dismiss = () => expand(false)
+    preview.showModal()
+    visit?.addEventListener('abort', dismiss, { once: true })
+    return () => {
+      visit?.removeEventListener('abort', dismiss)
+      if (preview.open) preview.close()
+    }
+  }, [expanded, visit])
+  function close() {
+    dialog.current.close()
+    trigger.current.focus({ preventScroll: true })
+    expand(false)
+  }
+  function getHtml() {
+    // Serialize only the rendered table. Do not export controls, preview URLs or local path hints.
+    const table = scroller.current.firstElementChild.cloneNode(true)
+    for (const node of table.querySelectorAll('.ag-md-image,button,svg')) node.replaceWith(node.textContent)
+    for (const link of table.querySelectorAll('[data-resource-hint]')) link.removeAttribute('data-resource-hint')
+    return table.outerHTML
+  }
+  const copy = h(Copy, { text: source, label: '复制表格', getHtml })
+  const region = { tabIndex: 0, role: 'region', 'aria-label': '可滚动表格' }
+  return h('div', { className: 'ag-table-block' },
+    h('div', { className: 'ag-table-actions' }, copy,
+      button('放大表格', () => expand(true), icon('expand'), { ref: trigger, 'aria-haspopup': 'dialog' })),
+    h('div', { className: 'ag-table', ref: scroller, ...wide && region }, children),
+    expanded && h('dialog', { ref: dialog, className: 'ag-table-preview', 'aria-label': '表格预览',
+      onCancel: e => { e.preventDefault(); close() }, onClick: e => { if (e.target === e.currentTarget) close() } },
+      h('div', { className: 'ag-table-bar' }, copy,
+        button('关闭表格预览', close, icon('close', 18))),
+      h('div', { className: 'ag-table fx-scroll', ...region }, children)))
 }
 
 const syntax = createLowlight(common)
@@ -238,7 +291,7 @@ function renderToken(token, key, stream, inLink) {
     case 'file': return h(ResourceLink, { key, target: token.target, label: token.text }, write(token.text))
     case 'code': return h(CodeBlock, { key, text: token.text, lang: token.lang })
     case 'table':
-      return h('div', { key, className: 'ag-table' }, h('table', null,
+      return h(TableBlock, { key, source: token.raw.trim() }, h('table', null,
         h('thead', null, tableRow(token.header, 0)),
         h('tbody', null, token.rows.map(tableRow))))
     case 'image':

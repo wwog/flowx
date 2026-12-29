@@ -141,17 +141,16 @@ export function useResourceHints(list, visit) {
 export function ResourceLink({ target, title, label, children, activity }) {
   const { browser, cwd } = useContext(ResourceContext) || {}
   if (target.url) {
-    return h('a', { href: target.url, title: browser ? undefined : title, 'data-resource-hint': browser ? target.url : undefined,
+    return h('a', { href: target.url, 'data-tooltip': browser ? undefined : title, 'data-resource-hint': browser ? target.url : undefined,
       rel: 'noreferrer', target: browser ? undefined : '_blank',
       onClick: browser && (event => { event.preventDefault(); browser.open(target) }) }, children)
   }
   const path = absolutePath(target.path, cwd)
-  const hint = path || target.path
-  if (!browser || !path) return h('span', { title: hint }, children)
+  if (!browser || !path) return h('span', null, children)
   const point = (line, column) => line + (column == null ? '' : ':' + (column + 1))
   const start = target.line ? ':' + point(target.line, target.column) : ''
   const end = target.endLine ? '–' + point(target.endLine, target.endColumn) : ''
-  const props = { type: 'button', role: 'link', 'data-resource-hint': hint + start + end,
+  const props = { type: 'button', role: 'link', 'data-resource-hint': path + start + end,
     onClick: () => browser.open({ ...target, path }, cwd) }
   if (activity) return h('button', { ...props, className: 'ag-file' }, children)
   const glyph = target.directory ? 'folder' : imageFile.test(path) ? 'imageFile' : 'document'

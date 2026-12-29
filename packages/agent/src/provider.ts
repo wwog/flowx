@@ -9,6 +9,8 @@ export interface Model {
   default: boolean
   efforts: string[]
   defaultEffort?: string
+  serviceTiers?: { id: string; name: string; description?: string; kind?: 'fast' | 'ultrafast' }[]
+  defaultServiceTier?: string | null
   images: boolean
 }
 
@@ -58,6 +60,8 @@ export interface Prompt {
   history?: HistoryMessage[]
   model?: string
   effort?: string
+  /** Interactive speed override. null follows the provider, "default" selects standard speed. */
+  serviceTier?: string | null
   mode: string
   /** Resolved by the host once per turn. Never taken from the request body. */
   policy: AgentPolicy

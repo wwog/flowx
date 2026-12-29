@@ -1,58 +1,161 @@
-import { createElement as h, useState } from 'react'
-import { api, button, icon, Menu } from './ui.js'
+import { createElement as h, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { api, button, icon, Menu, useDictation } from './ui.js'
 
 const kinds = {
   merge: ['check', '合并到本地分支'], command: ['terminal', '终端'], edit: ['new', '编辑文件'],
   network: ['web', '网络访问'], permissions: ['shield', '权限请求'],
 }
 
-function Questions({ request, busy, reply, hidden }) {
+function Questions({ request, busy, reply, hidden, visit, fail }) {
   const { questions, title } = request
   const [index, go] = useState(0)
   const [fields, set] = useState([])
   const [collapsed, collapse] = useState(false)
+  const [advancing, mark] = useState(false)
+  const panel = useRef(null)
+  const input = useRef(null)
   const question = questions[index]
-  const field = fields[index] || {}
-  const answer = f => f?.choice ?? f?.text?.trim()
-  const update = patch => set(old => {
-    const next = old.slice()
-    next[index] = { ...old[index], ...patch }
-    return next
-  })
-  const last = index === questions.length - 1
-  function advance(e) {
-    e.preventDefault()
-    if (busy || !answer(field)) return
-    if (!last) return go(index + 1)
-    reply(true, undefined, Object.fromEntries(questions.map((q, i) => [q.id, answer(fields[i])])))
+  const options = question.options || []
+  const field = fields[index]
+  const answer = f => f?.choice || f?.text?.trim() || null
+  // A skipped page leaves the pager, but the reply still uses the original question IDs.
+  const pages = questions.map((_, i) => i).filter(i => fields[i] !== null)
+  const page = pages.indexOf(index)
+  const last = page === pages.length - 1
+  const { recording, dictate } = useDictation(visit, words => edit(input.current.value + words), fail,
+    hidden || collapsed || busy ? null : question.id)
+
+  function update(value) {
+    set(old => {
+      const next = old.slice()
+      next[index] = value
+      return next
+    })
   }
-  return h('form', { className: 'ag-request ag-questions', hidden, 'aria-label': title, onSubmit: advance },
-    h('header', null, icon('chat', 15), title,
-      questions.length > 1 && h('span', null, (index + 1) + ' / ' + questions.length),
-      h('div', { className: 'ag-spacer' }),
-      button(collapsed ? '展开问题' : '收起问题', () => collapse(!collapsed), icon('down', 15), { 'aria-expanded': !collapsed })),
+  function edit(text) {
+    mark(false)
+    update({ text: text.slice(0, 8192) })
+  }
+  function navigate(to) {
+    mark(false)
+    go(pages[to])
+  }
+  function toggle() {
+    mark(false)
+    collapse(!collapsed)
+  }
+  function advance(skip = false) {
+    if (busy || hidden || collapsed || visit.aborted || (!skip && !answer(field))) return
+    mark(false)
+    if (skip && !request.async) return reply(false)
+    if (!last) {
+      if (skip) update(null)
+      return navigate(page + 1)
+    }
+    const values = questions.map((_, i) => skip && i === index ? null : answer(fields[i]))
+    // Blocking provider requests require all fields. Paging ahead never submits missing answers.
+    if (!request.async && values.includes(null)) return go(values.indexOf(null))
+    if (!values.some(Boolean)) {
+      set([])
+      go(0)
+      return collapse(true)
+    }
+    reply(true, undefined, Object.fromEntries(questions.map((q, i) => [q.id, values[i]])))
+  }
+  function choose(option) {
+    if (busy || recording || advancing) return
+    update({ choice: option })
+    mark(true)
+  }
+
+  // The turn can finish during the selection feedback. Use the current reply route and draft.
+  const complete = useEffectEvent(() => advance())
+  useLayoutEffect(() => {
+    if (!advancing) return
+    if (busy || hidden || visit.aborted) return mark(false)
+    const timer = setTimeout(complete, 180)
+    const cancel = () => mark(false)
+    visit.addEventListener('abort', cancel, { once: true })
+    return () => { clearTimeout(timer); visit.removeEventListener('abort', cancel) }
+  }, [advancing, busy, hidden, visit])
+  useLayoutEffect(() => {
+    if (hidden || collapsed) return
+    const active = document.activeElement
+    if (active === document.body || panel.current.contains(active) || active?.matches('.ag-box textarea:placeholder-shown')) {
+      const target = options.length ? panel.current : input.current
+      target.focus({ preventScroll: true })
+    }
+  }, [index, hidden, collapsed, options.length])
+
+  function keys(e) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || collapsed) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      return toggle()
+    }
+    if (busy || recording) return
+    if (e.target === input.current) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault()
+        if (!e.repeat) advance()
+      }
+      return
+    }
+    if (e.shiftKey) return
+    if (/^[1-9]$/.test(e.key)) {
+      e.preventDefault()
+      const i = Number(e.key) - 1
+      if (e.repeat) return
+      if (i < options.length) choose(options[i])
+      else if (i === options.length) input.current.focus({ preventScroll: true })
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault()
+      const to = page + (e.key === 'ArrowLeft' ? -1 : 1)
+      if (pages[to] !== undefined) navigate(to)
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const choices = Array.from(panel.current.querySelectorAll('.ag-choice'))
+      const i = choices.indexOf(e.target)
+      const next = e.key === 'ArrowDown' ? i + 1 : i < 0 ? choices.length - 1 : i - 1
+      if (next === choices.length) input.current.focus({ preventScroll: true })
+      else choices[next]?.focus()
+    } else if (e.key === 'Enter' && e.target === panel.current && !e.repeat) advance()
+  }
+
+  return h('form', { className: 'ag-request ag-questions', hidden, ref: panel, tabIndex: -1, 'aria-label': title,
+    onKeyDown: keys, onSubmit: e => { e.preventDefault(); if (!recording) advance() } },
+    h('header', null, icon('question', 16), '问题', h('div', { className: 'ag-spacer' }),
+      !collapsed && pages.length > 1 && h('div', { className: 'ag-question-nav' },
+        button('上一题', () => navigate(page - 1), icon('left', 13), { disabled: busy || page === 0 }),
+        h('span', null, '第 ' + (page + 1) + ' 题，共 ' + pages.length + ' 题'),
+        button('下一题', () => navigate(page + 1), icon('right', 13), { disabled: busy || last })),
+      button(collapsed ? '展开问题' : '收起问题', toggle, icon(collapsed ? 'down' : 'close', 15), { 'aria-expanded': !collapsed })),
     !collapsed && h('div', { className: 'ag-question-body fx-scroll', key: question.id },
-      h('strong', { 'aria-live': 'polite' }, question.text),
-      question.options?.map((option, i) => {
-        const selected = field.choice === option
+      h('div', { className: 'ag-question-text', 'aria-live': 'polite' },
+        pages.length > 1 && !/^\s*\d+[.、．]/.test(question.text) && h('b', null, (page + 1) + '. '), question.text),
+      options.map((option, i) => {
+        const selected = field?.choice === option
         const description = question.descriptions?.[i]
         return h('button', { type: 'button', className: 'ag-choice', key: i, 'aria-pressed': selected,
-          disabled: busy, onClick: () => update({ choice: selected ? undefined : option }) },
+          disabled: busy || recording, onClick: () => choose(option) },
         h('span', { 'aria-hidden': true }, selected ? icon('check', 14) : i + 1),
-        h('div', null, option, description && h('small', null, description)))
-      }),
-      h('input', { 'aria-label': question.text, type: question.secret ? 'password' : 'text', autoComplete: 'off',
-        placeholder: question.options?.length ? '或自行输入答案' : '输入你的回答', maxLength: 8192, disabled: busy,
-        value: field.choice ? '' : field.text || '', onChange: e => update({ text: e.target.value, choice: undefined }),
-        onKeyDown: e => { if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault() } })),
+        h('span', null, option, description && h('small', null, description)), icon('right', 14))
+      })),
     !collapsed && h('footer', null,
-      !request.async && button('跳过', () => reply(false), undefined, { disabled: busy }),
-      h('div', { className: 'ag-spacer' }),
-      index > 0 && button('上一题', () => go(index - 1), undefined, { disabled: busy }),
-      h('button', { type: 'submit', className: 'ag-primary', disabled: busy || !answer(field) }, last ? '提交回答' : '下一题')))
+      h('label', { className: 'ag-question-reply' }, icon('rename', 16),
+        h(question.secret ? 'input' : 'textarea', { key: question.id, ref: input, 'aria-label': question.text,
+          ...(question.secret ? { type: 'password' } : { rows: 1 }), autoComplete: 'off', maxLength: 8192, disabled: busy,
+          placeholder: options.length ? '或自行撰写回复' : '回复…', value: field?.text || '',
+          onFocus: () => { if (field?.choice) edit('') }, onChange: e => edit(e.target.value) })),
+      !question.secret && button(recording ? '停止听写回答' : '听写回答', dictate, icon('mic', 17),
+        { className: recording ? 'ag-question-mic ag-danger' : 'ag-question-mic', disabled: busy || advancing }),
+      button('跳过', () => advance(true), undefined, { className: 'ag-skip', disabled: busy || recording }),
+      h('button', { type: 'submit', className: 'ag-primary', disabled: busy || recording || !answer(field) },
+        last ? '发送' : '下一步')))
 }
 
-export function Request({ request, chat, fail, answer, sending, hidden }) {
+export function Request({ request, chat, fail, answer, sending, hidden, visit }) {
   const [busy, wait] = useState(false)
   const { questions, sessionHint, once, title, reason, summary, detail } = request
   const [details, show] = useState(false)
@@ -66,12 +169,12 @@ export function Request({ request, chat, fail, answer, sending, hidden }) {
       await api('/chats/' + chat + '/reply', { request: request.id, accept, scope, answers })
     } catch (e) { fail(e.message); wait(false) }
   }
-  if (questions?.length) return h(Questions, { request, busy: busy || sending, reply, hidden })
+  if (questions?.length) return h(Questions, { request, busy: busy || sending, reply, hidden, visit, fail })
   const approve = () => reply(true, 'once')
   const session = () => reply(true, 'session')
   function actions() {
     const primary = { disabled: busy, className: 'ag-primary' }
-    if (once === false) return sessionHint && button('允许这次对话', session, undefined, { ...primary, title: sessionHint })
+    if (once === false) return sessionHint && button('允许这次对话', session, undefined, { ...primary, 'data-tooltip': sessionHint })
     const allow = button(request.kind === 'merge' ? '确认合并' : '允许这次', approve, undefined, primary)
     if (!sessionHint) return allow
     return h('div', { className: 'ag-split' }, allow,

@@ -1,16 +1,24 @@
 import type { Item, Model } from '@flowx/agent'
 import { commandAction } from './events.ts'
 import type { Connection, Payload } from './rpc.ts'
+import { tierId } from './service-tiers.ts'
 
 // Keep project config out of the shared model catalog and the browser response.
-export async function projectModels(rpc: Connection, models: Model[], cwd: string) {
-  const { config } = await rpc.call('config/read', { cwd, includeLayers: false, excludeOrigins: true })
+export async function projectModels(rpc: Connection, models: Model[], cwd?: string) {
+  if (!cwd && !models.some(m => m.serviceTiers?.length)) return models
+  const { config } = await rpc.call('config/read', { cwd: cwd ?? null, includeLayers: false, excludeOrigins: true })
     .catch(() => { throw new Error('无法读取项目的 Codex 模型配置，请检查本机 Codex 设置') })
   const selected = models.find(m => m.id === config.model) ?? models.find(m => m.default) ?? models[0]
   const effort = config.model_reasoning_effort
-  return models.map(m => m === selected
-    ? { ...m, default: true, defaultEffort: m.efforts.includes(effort) ? effort : m.defaultEffort }
-    : { ...m, default: false })
+  return models.map(m => {
+    const result = { ...m }
+    if (cwd) {
+      result.default = m === selected
+      if (m === selected && m.efforts.includes(effort)) result.defaultEffort = effort
+    }
+    if (m.serviceTiers && config.service_tier != null) result.defaultServiceTier = tierId(m.serviceTiers, config.service_tier)
+    return result
+  })
 }
 
 function matches(thread: Payload, cwd: string, allowActive = false) {

@@ -789,7 +789,7 @@ class ClientKernel {
       restart.type = 'button'
       restart.textContent = '重启'
       const desktop = this.get('desktop')
-      restart.title = desktop ? '重启 Flowx 应用' : '重新加载当前工作台'
+      restart.dataset.tooltip = desktop ? '重启 Flowx 应用' : '重新加载当前工作台'
       restart.style.cssText = [
         'flex:none', 'width:76px', 'height:30px', 'border:1px solid currentColor',
         'border-radius:7px', 'background:transparent', 'color:inherit',

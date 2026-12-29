@@ -71,7 +71,9 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const modelProject = !channelId && provider?.projectSessions && project?.id
   const key = compose?.key ?? (chat?.id || project?.id)
   // Only model preferences carry over. A chat snapshot must never refill sent content.
-  const currentDraft = () => compose?.draft ?? state.drafts.get(key) ?? { model: chat?.model, effort: chat?.effort }
+  const currentDraft = () => compose?.draft ?? state.drafts.get(key) ?? {
+    model: chat?.model, effort: chat?.effort, serviceTier: chat?.serviceTier ?? undefined,
+  }
   const draft = currentDraft()
   // Even a second file can resize the composer when WebKit adds a scrollbar.
   const attachmentCount = (draft.images?.length || 0) + (draft.files?.length || 0)
@@ -225,22 +227,26 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
       !error && shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps')),
       error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', retry)),
     data !== empty && !provider && !disconnected && h('div', { className: 'ag-error' }, '未找到可用的 Agent，请启用对应插件并重启 host。'),
-    pending && !pending.async && h(Request, { key: pending.id, request: pending, chat: chat.id, fail }),
-    question && h(Request, { key: latest.id + '/' + question.itemId, request: question, hidden: question !== pending,
+    pending && !pending.async && h(Request, { key: pending.id, request: pending, visit, chat: chat.id, fail }),
+    question && h(Request, { key: latest.id + '/' + question.itemId, request: question, visit, fail, hidden: question !== pending,
       sending: busy || (running ? !steerable : !provider || disconnected),
-      answer: answers => submit({ answers, model: chat.model, effort: chat.effort, after: latest.id }, question) }),
+      answer: answers => submit({ answers, model: chat.model, effort: chat.effort,
+        serviceTier: draft.serviceTier, after: latest.id }, question) }),
     !queue && disconnected && h('div', { className: 'ag-hint ag-channel ag-disconnected' }, icon('chat', 15),
       h('span', null, chat.channel + '已断开，仅可查看历史。'),
       shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),
     !queue && project && !disconnected && h(Composer, { key, visit, project, projects: choices, desktop, FilePicker,
       upload: upload?.key === key ? upload?.controller : null,
       settings, select: switchProject, open, draft, change, changeChannelMode, provider, models, mode,
-      providers: data.providers, chooseProvider: id => { change({ model: null, mode: null, effort: null, confirmed: undefined }); switchProject(project.id, id) },
+      providers: data.providers, chooseProvider: id => {
+        change({ model: null, mode: null, effort: null, serviceTier: undefined, confirmed: undefined })
+        switchProject(project.id, id)
+      },
       greeting: !chat && festival?.greeting,
       suggestionTurn: data.settings?.promptSuggestions && provider?.canSuggestPrompt && chat?.project && !chat.channel &&
         !chat.running && !pending && !latest?.task && latest?.status === 'completed' ? latest.id : undefined,
       busy: busy || (chat?.running && !steerable) || (chat && !history),
-      running, steerable, submit, stop, fail, chat, input, main }),
+      running, steerable, submit, stop, fail, chat, input, main, compact: !!pending?.questions?.length }),
     dialog && h(Dialog, { dialog, close: () => open(null), data, update: refresh, select, shell, FilePicker,
       insert: text => change({ text: (draft.text ? draft.text + '\n' : '') + text }) }))
 }

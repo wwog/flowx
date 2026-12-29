@@ -14,6 +14,7 @@ import { privateServer } from './login.ts'
 import { commandGuard } from './guard.ts'
 import { projectActivities, projectImage, projectModels, projectThread } from './project.ts'
 import { predictions } from './predictions.ts'
+import { modelSpeed, speedPolicy, tierId } from './service-tiers.ts'
 
 export const inject = ['agents']
 
@@ -31,7 +32,7 @@ async function checkAccount(rpc: Connection) {
 }
 
 async function models(rpc: Connection) {
-  await checkAccount(rpc)
+  const { account } = await checkAccount(rpc)
   const catalog: Payload[] = []
   let cursor: string | undefined
   do {
@@ -41,10 +42,12 @@ async function models(rpc: Connection) {
     catalog.push(...page.data)
     cursor = page.nextCursor
   } while (cursor)
+  const policy = await speedPolicy(rpc, account?.type, catalog)
   const available = catalog.filter(m => !m.hidden).map((m): Model => ({
     id: m.model, name: m.displayName || m.model, default: m.isDefault,
     efforts: m.supportedReasoningEfforts.map((e: Payload) => e.reasoningEffort),
     defaultEffort: m.defaultReasoningEffort, images: m.inputModalities?.includes('image') ?? true,
+    ...modelSpeed(m, policy),
   }))
   if (!available.length) throw new Error('本机 Codex 没有可用模型，请检查账号和模型配置')
   return available
@@ -189,7 +192,8 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
       tool_timeout_sec: 600, // Allow time to review the pending Flowx action.
     }
     const config = {
-      cwd: input.cwd, model: input.model, approvalPolicy: policy, approvalsReviewer: reviewer, permissions,
+      cwd: input.cwd, model: input.model, serviceTier: input.serviceTier,
+      approvalPolicy: policy, approvalsReviewer: reviewer, permissions,
       ...metadata && { isolatedDynamicTools: true, environments: [],
         baseInstructions: metadata.baseInstructions, developerInstructions: metadata.developerInstructions },
       config: project || mcp || reviewOnly || metadata || guard ? overrides : undefined,
@@ -238,7 +242,7 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     }
     const { turn } = await rpc.call('turn/start', {
       threadId, model: input.model, effort: input.effort, turnTrigger: input.editSession ? 'edit_user_message' : undefined,
-      outputSchema: metadata?.schema,
+      serviceTier: input.serviceTier, outputSchema: metadata?.schema,
       input: userInput(input.text, input.images),
     })
     turnId = turn.id
@@ -434,8 +438,10 @@ export function apply(ctx: Context, raw: unknown) {
     ],
     // Browsing a channel only needs the local catalog. Check its private
     // server's login and models when a turn actually uses it.
-    models: (channel, cwd) => withCodex(async (rpc, list) => channel?.space ? channelModels(list)
-      : cwd ? projectModels(rpc, list, cwd) : list, channel?.signal),
+    models: (channel, cwd) => withCodex(async (rpc, list) => {
+      if (channel) return channel.space ? channelModels(list) : list
+      return projectModels(rpc, list, cwd)
+    }, channel?.signal),
     generatedImage: (cwd, session, item, signal) => withCodex(rpc => projectImage(rpc, cwd, session, item, signal), signal),
     async suggestPrompt(cwd, session, trigger, signal) {
       const apps = ctx.get<AppsService>('apps')
@@ -453,15 +459,23 @@ export function apply(ctx: Context, raw: unknown) {
       return projectActivities(rpc, cwd, session, signal)
     },
     run: (input, sink) => withCodex(async (rpc, available) => {
-      const list = input.channel?.space ? channelModels(available)
-        : input.projectChat && (!input.model || !input.effort) ? await projectModels(rpc, available, input.cwd) : available
+      const followModel = input.projectChat && (!input.model || !input.effort)
+      const followSpeed = input.serviceTier === null && available.some(m => m.serviceTiers?.length)
+      let list = available
+      if (input.channel?.space) list = channelModels(available)
+      else if (!input.channel && (followModel || followSpeed)) {
+        list = await projectModels(rpc, available, input.projectChat ? input.cwd : undefined)
+      }
       const model = input.model ? list.find(m => m.id === input.model) : list.find(m => m.default)
       if (input.images.length && model && !model.images) throw new Error('当前模型不支持图片，请切换到支持图片的模型。')
       if ((input.channel?.space || input.projectChat) && model) {
         input = { ...input, model: model.id,
           effort: input.effort && model.efforts.includes(input.effort) ? input.effort : model.defaultEffort }
       }
-      return run(rpc, { ...input, supportsImages: model?.images }, sink, ctx, options).finally(usageChanged)
+      // An explicit null clears a prior turn's speed on resume. Non-chat calls leave the field absent.
+      const serviceTier = input.serviceTier === undefined ? undefined
+        : tierId(model?.serviceTiers, input.serviceTier ?? model?.defaultServiceTier)
+      return run(rpc, { ...input, serviceTier, supportsImages: model?.images }, sink, ctx, options).finally(usageChanged)
     }, sink.signal, input.channel),
   })
 }

@@ -396,7 +396,7 @@ function page(ctx, { sidebar, closeSidebar, page: owner }, cache) {
         'stroke-linecap': 'round', 'aria-hidden': 'true' }, h('path', { d: paths[key] || paths.category }))
       rows.push(h('button', {
         class: 'fx-side-row fx-apps-filter' + (app ? ' fx-apps-account' : ''), 'data-filter': key,
-        title: app && label, 'aria-current': filter === key && 'page', onclick: () => select(key),
+        'data-tooltip': app && label, 'aria-current': filter === key && 'page', onclick: () => select(key),
       }, glyph, el('span', '', label), items && el('span', 'fx-side-count', items.length)))
     }
     sidebar.replaceChildren(...rows)

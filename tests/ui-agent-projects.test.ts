@@ -21,6 +21,63 @@ async function sidebar(t: TestContext, names: string[]) {
   return { tree, wait }
 }
 
+test('sidebar rows show approvals even in the open chat and questions when the chat is in the background', async t => {
+  const mount = setupClient(t, { unmountMs: 25 })
+  const stream = windowStream(t)
+  const project = { id: 'p', name: 'flowx', cwd: '/tmp/flowx', bindings: {} }
+  const chat = { id: 'c', project: 'p', title: '通过TG发送晚间问候', running: true, waiting: 'approval' as string | null,
+    pinned: false, unreadTurn: 'previous' }
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], providers: [], chats: [chat], channels: [] })
+    if (url === '/api/agent/chats/c') return Response.json({ turns: [], requests: [] })
+    throw Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
+  kernel.get('shell').navigate('agent', { project: 'p', chat: chat.id })
+  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
+  const labels = () => [...document.querySelectorAll('.ag-tree .ag-chat-prompt')].map(el => el.textContent)
+  const tree = await wait('.ag-tree')
+  const title = await wait('.ag-nested .ag-label')
+  const newChat = await wait('.ag-new')
+  tree.scrollTop = 72
+  assert.deepEqual(labels(), ['待审批', '待审批'])
+  assert.equal(title.getAttribute('aria-label'), chat.title)
+  assert.equal(title.getAttribute('aria-description'), '待审批')
+  assert.equal(tree.querySelector('.ag-spin, .ag-unread'), null)
+
+  chat.waiting = 'input'
+  stream().emit('refresh', {})
+  await waitFor(() => title.getAttribute('aria-description') === '需要用户输入')
+  assert.deepEqual(labels(), [])
+  assert.equal(tree.querySelector('.ag-spin'), null)
+  newChat.click()
+  await wait('.ag-tree > .ag-chat .ag-chat-prompt.input')
+  assert.deepEqual(labels(), ['需要用户输入', '需要用户输入'])
+  chat.pinned = true
+  chat.waiting = 'asyncInput'
+  stream().emit('refresh', {})
+  await wait('.ag-tree > .ag-chat .ag-pinned')
+  assert.equal(title.getAttribute('aria-description'), '已置顶，需要用户输入')
+  const prompt = await wait('.ag-nested .ag-chat-prompt')
+  prompt.click()
+  await wait('.ag-nested .ag-chat.selected .ag-spin')
+  assert.deepEqual(labels(), [])
+
+  chat.running = false
+  stream().emit('refresh', {})
+  await wait('.ag-nested .ag-unread')
+  newChat.click()
+  await wait('.ag-tree > .ag-chat .ag-chat-prompt.input')
+  assert.deepEqual(labels(), ['需要用户输入', '需要用户输入'])
+  assert.equal(tree.querySelector('.ag-unread'), null)
+  chat.waiting = null
+  stream().emit('refresh', {})
+  await wait('.ag-nested .ag-unread')
+  assert.deepEqual(labels(), [])
+  assert.equal(tree.querySelector('.ag-nested .ag-label'), title)
+  assert.equal(tree.scrollTop, 72)
+})
+
 test('background results share a dot across sidebar rows until the matching reply is visible', async t => {
   const mount = setupClient(t, { unmountMs: 25 })
   const stream = windowStream(t)
@@ -149,7 +206,7 @@ test('New chat leaves the project, keeps drafts separate and sends an unbound co
   Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), '聊聊天')
   input().dispatchEvent(new window.Event('input', { bubbles: true }))
   await click(unbound)
-  await click('.ag-project-picker [title="/tmp/flowx"]')
+  await click('.ag-project-picker [data-tooltip="/tmp/flowx"]')
   await wait('[aria-label="flowx，选择项目"]')
   assert.equal(input().value, '帮我创建一个插件，')
   await click('[aria-label="flowx，选择项目"]')

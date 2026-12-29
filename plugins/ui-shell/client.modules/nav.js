@@ -2,7 +2,9 @@ import { h } from '@flowx/client-modules/ui'
 import { navIcon } from './icons.js'
 import { installRunning } from './running.js'
 
-export function installNavTabs(list, size, gap, select, onReorder, onMenuOpen) {
+export const hiddenIcon = 'M3 3l18 18M10.5 5.2 12 5c5 0 8.5 4 10 7a15 15 0 0 1-3 4M6.5 6.5A16 16 0 0 0 2 12c1.5 3 5 7 10 7a10 10 0 0 0 5.5-1.5M10 10a3 3 0 0 0 4 4'
+
+export function installNavTabs(list, size, gap, { select, onReorder, onMenuOpen, onHide }) {
   const pitch = size + gap
   const more = h('button', {
     type: 'button', class: 'fx-nav-item fx-nav-more', 'aria-expanded': 'false', 'aria-controls': 'fx-nav-overflow',
@@ -12,7 +14,66 @@ export function installNavTabs(list, size, gap, select, onReorder, onMenuOpen) {
   )
   const panel = h('div', { id: 'fx-nav-overflow', class: 'fx-nav-overflow', role: 'group', 'aria-label': '更多页面', hidden: true })
   let items = [], columns = Infinity, visibleCount = 0
-  let cancel, suppressClick, hideTimer
+  let cancel, suppressClick, hideTimer, menu
+
+  function closeMenu(restore = false) {
+    if (!menu) return
+    const { popup, button } = menu
+    menu = undefined
+    popup.remove()
+    if (restore) button.focus({ preventScroll: true })
+  }
+  function openMenu(event) {
+    const button = event.target.closest('[data-nav]')
+    if (!items.includes(button) || list.inert) return
+    event.preventDefault()
+    if (list.classList.contains('reordering')) return
+    cancel?.()
+    closeMenu()
+    running.close()
+    onMenuOpen()
+    const hide = h('button', {
+      type: 'button', role: 'menuitem', tabindex: -1, 'data-action': 'hide-view',
+      onClick() {
+        if (menu?.popup !== popup) return
+        close()
+        onHide(button.dataset.nav)
+      },
+    }, navIcon(hiddenIcon), '隐藏视图')
+    const popup = h('div', {
+      class: 'fx-nav-menu', role: 'menu',
+      'aria-label': button.querySelector('.fx-nav-item-label').textContent + '视图操作',
+    }, hide)
+    menu = { popup, button }
+    popup.onkeydown = e => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        return closeMenu(true)
+      }
+      if (e.key === 'Tab') return closeMenu(true)
+      if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) e.preventDefault()
+    }
+    // Stay inside the overflow panel's focus boundary. WebKit 17 needs
+    // viewport coordinates for pointer and keyboard context menus.
+    button.after(popup)
+    if (popup.showPopover) {
+      // On macOS contextmenu precedes pointerup, which would immediately
+      // dismiss an auto popover. The tab list already handles outside clicks.
+      popup.setAttribute('popover', 'manual')
+      popup.showPopover({ source: button })
+    }
+    const rect = button.getBoundingClientRect()
+    const x = event.clientX ?? rect.left
+    const y = event.clientY ?? rect.bottom
+    const left = x + popup.offsetWidth + 8 > window.innerWidth
+    const above = y + popup.offsetHeight + 8 > window.innerHeight
+    popup.style.left = Math.max(8, left ? x - popup.offsetWidth : x) + 'px'
+    popup.style.top = Math.max(8, above ? (event.clientY ?? rect.top) - popup.offsetHeight : y) + 'px'
+    popup.style.transformOrigin = (left ? 'right' : 'left') + (above ? ' bottom' : ' top')
+    hide.focus({ preventScroll: true })
+  }
+  list.oncontextmenu = openMenu
 
   function open() {
     clearTimeout(hideTimer)
@@ -22,6 +83,7 @@ export function installNavTabs(list, size, gap, select, onReorder, onMenuOpen) {
   }
   function close() {
     clearTimeout(hideTimer)
+    closeMenu(true)
     if (panel.hidden) return
     if (panel.querySelector('.fx-running-panel')) running.close()
     if (panel.contains(document.activeElement)) more.focus({ preventScroll: true })
@@ -32,7 +94,7 @@ export function installNavTabs(list, size, gap, select, onReorder, onMenuOpen) {
     if (event.pointerType === 'touch') return
     clearTimeout(hideTimer)
     hideTimer = setTimeout(() => {
-      if (!cancel && !panel.contains(document.activeElement)) close()
+      if (!cancel && !menu && !panel.contains(document.activeElement)) close()
     }, 150)
   }
   more.onpointerenter = e => { if (e.pointerType !== 'touch') open() }
@@ -49,6 +111,8 @@ export function installNavTabs(list, size, gap, select, onReorder, onMenuOpen) {
     else open()
   }
   function outside(e) {
+    if (menu?.popup.contains(e.target)) return
+    closeMenu()
     if (!cancel && !more.contains(e.target) && !panel.contains(e.target)) close()
   }
   function escape(e) {
@@ -62,13 +126,15 @@ export function installNavTabs(list, size, gap, select, onReorder, onMenuOpen) {
   document.addEventListener('pointerdown', outside, { ...options, capture: true })
   document.addEventListener('focusin', outside, options)
   window.addEventListener('keydown', escape, options)
+  window.addEventListener('resize', () => closeMenu(true), options)
+  panel.onscroll = () => closeMenu(true)
   window.addEventListener('blur', close, options)
 
   function highlight(animate = false) {
     const active = items.find(item => item.classList.contains('active'))
     const overflow = !!active && panel.contains(active)
     more.classList.toggle('active', overflow)
-    if (active) select(overflow ? more : active, animate)
+    select(overflow ? more : active, animate)
   }
 
   // Keep one order for both grids. Only move buttons that changed slots, so
@@ -96,8 +162,10 @@ export function installNavTabs(list, size, gap, select, onReorder, onMenuOpen) {
   function setItems(next, nextColumns = columns) {
     if (nextColumns === columns && next.length === items.length && next.every((item, i) => item === items[i])) return
     cancel?.()
+    closeMenu(true)
     columns = nextColumns
     const focused = document.activeElement
+    const index = items.indexOf(focused)
     for (const item of items) if (!next.includes(item)) item.remove()
     items = next
     place(items)
@@ -105,6 +173,7 @@ export function installNavTabs(list, size, gap, select, onReorder, onMenuOpen) {
       if (panel.hidden && panel.contains(focused)) more.focus({ preventScroll: true })
       else if (focused !== document.activeElement) focused.focus({ preventScroll: true })
     } else if (focused === more && !more.isConnected) items.at(-1)?.focus({ preventScroll: true })
+    else if (index >= 0) (items[index] ?? items.at(-1))?.focus({ preventScroll: true })
   }
 
   const observer = window.ResizeObserver && new window.ResizeObserver(([entry]) => {
@@ -124,6 +193,7 @@ export function installNavTabs(list, size, gap, select, onReorder, onMenuOpen) {
     onReorder(items.map(item => item.dataset.nav))
   }
   list.onkeydown = event => {
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) return openMenu(event)
     if (event.target === more && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
       event.preventDefault()
       return focusFirst()

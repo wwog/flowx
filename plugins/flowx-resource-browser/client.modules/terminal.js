@@ -169,7 +169,7 @@ export function terminal({ tab, cwd, reader, create }) {
   function finish(message) {
     id = null
     off?.()
-    status.textContent = status.dataset.hint = message
+    status.textContent = message
     again.hidden = footer.hidden = false
     if (term) term.options.disableStdin = true
   }

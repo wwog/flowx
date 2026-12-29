@@ -115,7 +115,7 @@ function ReadAloud({ visit, fail }) {
   return button(loading ? '正在加载音频…' : active ? '停止朗读' : '朗读', toggle,
     loading ? h('span', { className: 'ag-speech-loading', 'aria-hidden': true }) : icon(active ? 'stop' : 'speaker', 16),
     { 'aria-pressed': active, 'aria-busy': loading,
-      ...(!active && { title: '朗读（优先使用本地语音，浏览器可能使用在线语音）' }) })
+      ...(!active && { 'data-tooltip': '朗读（优先使用本地语音，浏览器可能使用在线语音）' }) })
 }
 
 function More({ turn, actions }) {

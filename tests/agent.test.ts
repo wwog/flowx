@@ -301,7 +301,7 @@ test('Codex async questions accept text in the same turn and preserve user roles
   assert.deepEqual(ready.requests[0].questions, [
     { id: '0', text: '城市？' }, { id: '1', text: '渠道？', options: ['微信', '邮件'] },
   ])
-  assert.equal((await json(host)).chats[0].waiting, true)
+  assert.equal((await json(host)).chats[0].waiting, 'asyncInput')
   const response = { turn, request, text: '杭州，微信' }
   const send = (extra: object) => api(host, path + '/steer', { ...response, ...extra })
   assert.equal((await api(host, path + '/reply', { request, accept: true })).status, 409)
@@ -316,7 +316,7 @@ test('Codex async questions accept text in the same turn and preserve user roles
   assert.equal(mid.requests.length, 0)
   assert.equal(mid.turns[0].status, 'running')
   assert.equal((await send({})).status, 409)
-  assert.equal((await json(host)).chats[0].waiting, false)
+  assert.equal((await json(host)).chats[0].waiting, null)
   await json(host, path + '/steer', { turn, text: '继续' })
   const end = await until(host, chat, s => s.turns[0].status === 'completed')
   assert.equal(end.turns.length, 1)
@@ -343,6 +343,8 @@ test('Agent keeps panel answers paired in live and completed turns while sending
   const text = '城市？ 杭州 西湖\n渠道？ 微信'
   assert.equal((await api(host, path, { turn, request, answers: 'ab' })).status, 400)
   assert.equal((await api(host, path, { turn, request, answers: { 0: '杭州' } })).status, 400)
+  assert.equal((await api(host, path, { turn, request, answers: { 0: null, 1: null } })).status, 400)
+  assert.equal((await api(host, path, { turn, request, answers: { 0: '  ', 1: '微信' } })).status, 400)
   assert.equal((await api(host, path, { turn, answers })).status, 400)
   await json(host, path, { turn, request, answers })
   await json(host, path, { turn, text: '继续' })
@@ -355,10 +357,25 @@ test('Agent keeps panel answers paired in live and completed turns while sending
   assert.equal((await api(host, '/turns', { ...next, after: turn, answers })).status, 409)
   const { turn: after } = await json(host, '/turns', { ...next, text: 'finished questions' })
   await until(host, chat, s => s.turns[1]?.status === 'completed')
+  assert.equal((await json(host)).chats[0].waiting, 'asyncInput')
+  await json(host, '/chats/' + chat + '/read', { turn: after })
+  const pending = (await json(host)).chats[0]
+  assert.equal(pending.running, false)
+  assert.equal(pending.unreadTurn, null)
+  assert.equal(pending.waiting, 'asyncInput')
+  assert.doesNotMatch(JSON.stringify(pending), /城市|渠道/)
   await json(host, '/turns', { ...next, after, answers })
   const resumed = await until(host, chat, s => s.turns[2]?.status === 'completed')
+  assert.equal((await json(host)).chats[0].waiting, null)
   assert.deepEqual(resumed.turns[2].input.responses, responses)
   assert.equal(resumed.turns[2].input.text, text)
+
+  const followUp = await json(host, '/turns', { ...next, text: 'finished questions' })
+  await until(host, chat, s => s.turns[3]?.status === 'completed')
+  await json(host, '/turns', { ...next, after: followUp.turn, answers: { 0: null, 1: '邮件' } })
+  const partial = await until(host, chat, s => s.turns[4]?.status === 'completed')
+  assert.deepEqual(partial.turns[4].input.responses, [{ question: '渠道？', answer: '邮件' }])
+  assert.equal(partial.turns[4].input.text, '渠道？ 邮件')
 })
 
 async function processInfo(host: TestHost, project: string, chat?: string) {
@@ -509,6 +526,7 @@ test('Agent routes check the write header, isolate approvals and resume the nati
   assert.equal(next.data.turn.items[0].text, 'hello world')
   await stream.close()
   const one = await until(host, chat, s => s.requests.length)
+  assert.equal((await json(host)).chats[0].waiting, 'approval')
   assert.equal(one.turns[0].items[0].text, 'hello world')
   const summary = await json(host, path + '/summary')
   assert.equal(summary.messageCount, 2)
@@ -523,10 +541,12 @@ test('Agent routes check the write header, isolate approvals and resume the nati
   const two = await until(host, chat, s => s.requests[0]?.detail.includes('network'))
   await json(host, path + '/reply', { request: two.requests[0].id, accept: false })
   const three = await until(host, chat, s => s.requests[0]?.questions)
+  assert.equal((await json(host)).chats[0].waiting, 'input')
   assert.equal((await api(host, path + '/reply', { request: three.requests[0].id, accept: true,
     scope: 'session', answers: { q: 'yes' } })).status, 400)
   await json(host, path + '/reply', { request: three.requests[0].id, accept: true, answers: { q: 'yes' } })
   await until(host, chat, s => s.turns[0].status === 'completed')
+  assert.equal((await json(host)).chats[0].waiting, null)
   await host.host.stop()
   host = await startExampleHost({ ...config, dataDir: host.dataDir })
   assert.equal((await json(host)).chats[0].id, chat)
@@ -1120,6 +1140,7 @@ test('private questions collect numbered and free-form answers during a turn and
   await until(host, chat, s => s.turns[0].status === 'completed')
   await start('finished questions')
   await until(host, chat, s => s.turns[1]?.status === 'completed')
+  assert.equal((await json(host)).channels[0].waiting, 'asyncInput')
   assert.equal(sent.filter(text => text.includes('城市')).length, 2)
   await channel.receive({ id: 'reserved', text: '允许此次' })
   assert.match(sent.at(-1)!, /当前正在提问/)
@@ -1127,6 +1148,7 @@ test('private questions collect numbered and free-form answers during a turn and
   await channel.receive({ id: '3', text: '广州' })
   await channel.receive({ id: '4', text: '1' })
   const done = await until(host, chat, s => s.turns[2]?.status === 'completed')
+  assert.equal((await json(host)).channels[0].waiting, null)
   assert.equal(done.turns[2].input.text, '城市？ 广州\n渠道？ 微信')
   assert.deepEqual(done.turns[2].input.responses[0], { question: '城市？', answer: '广州' })
   assert.equal(done.turns[2].input.source, '手机')
@@ -2689,6 +2711,91 @@ test('Codex verifies native project threads and keeps workflow calls ephemeral e
     ['user', 'first'], ['assistant', 'new first'], ['user', 'task'], ['assistant', 'continued task'],
   ])
   assert.notEqual(JSON.parse(store.chat(chat)!.session!).threadId, JSON.parse(handle).threadId)
+})
+
+test('Codex resolves Fast per model and chat, clears it on resume and rechecks workspace policy', async t => {
+  const config = options()
+  const binary = config.plugins['flowx-agent-codex'].binary
+  const flag = (name: string) => writeFileSync(binary + '.' + name, '')
+  flag('catalog-fast')
+  let h = await startExampleHost(config)
+  t.after(() => h.host.stop())
+  const project = (await json(h)).projects[0].id
+  const models = () => json(h, '/models/codex?project=' + project)
+  const [model] = await models()
+  assert.equal(model.defaultServiceTier, 'priority')
+  assert.deepEqual(model.serviceTiers.map((tier: any) => [tier.id, tier.kind]), [['priority', 'fast']])
+  assert.doesNotMatch(JSON.stringify(model), /private-tier/)
+  async function send(expected: string | null, chat?: string, fields = {}) {
+    const result = await json(h, '/turns', { project, provider: 'codex', text: 'model info', chat, ...fields })
+    const state = await until(h, result.chat, s => ['completed', 'failed'].includes(s.turns.at(-1).status))
+    const last = state.turns.at(-1)
+    assert.equal(last.status, 'completed', last.error)
+    const info = JSON.parse(last.items[0].text)
+    assert.equal(info.serviceTier, expected)
+    assert.equal(info.resumed, !!chat)
+    return result.chat
+  }
+  const first = await send('priority')
+  flag('standard')
+  await send(null, first)
+  await send('priority', first, { serviceTier: 'priority' })
+  const second = await send(null, undefined, { model: 'test', effort: 'high' })
+  await h.host.stop()
+  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  const saved = async () => (await json(h)).chats.find((c: any) => c.id === first)
+  assert.equal((await saved()).serviceTier, 'priority')
+  assert.equal((await saved()).model, null)
+  await send('priority', first)
+  flag('fast')
+  await send(null, first, { serviceTier: 'default' })
+  await send(null, first)
+  assert.equal((await saved()).serviceTier, 'default')
+  await send('priority', second)
+  await send('priority', first, { serviceTier: null })
+  assert.equal((await saved()).serviceTier, null)
+  flag('configured')
+  assert.equal((await models())[1].serviceTiers, undefined)
+  await send(null, first, { model: 'custom', effort: 'low', serviceTier: 'priority' })
+  await send(null, second, { serviceTier: 'forged' })
+  assert.equal((await api(h, '/turns', { ...prompt, project, serviceTier: true })).status, 400)
+  flag('deny-fast')
+  assert.equal((await models())[0].serviceTiers, undefined)
+  await send(null, second, { serviceTier: 'priority' })
+  flag('ultrafast')
+  flag('independent')
+  assert.deepEqual((await models())[0].serviceTiers.map((tier: any) => tier.id), ['ultrafast'])
+  await send('ultrafast', second, { serviceTier: 'ultrafast' })
+  flag('no-policy')
+  assert.equal((await models())[0].serviceTiers, undefined)
+  await send(null, second)
+})
+
+test('Codex checks Fast for unbound chats and keeps workflow requests independent of manual speed', async t => {
+  const config = options()
+  const binary = config.plugins['flowx-agent-codex'].binary
+  writeFileSync(binary + '.fast', '')
+  const { host, project } = await codexProject(t, config)
+  assert.equal((await json(host, '/models/codex'))[0].defaultServiceTier, 'priority')
+  const input = { ...prompt, text: 'model info' }
+  const send = async (fields: object) => {
+    const { chat, turn } = await json(host, '/turns', { ...input, ...fields })
+    const state = await until(host, chat, s => s.turns.at(-1).status === 'completed')
+    return { chat, turn, info: JSON.parse(state.turns.at(-1).items[0].text) }
+  }
+  const unbound = await send({})
+  assert.equal(unbound.info.ephemeral, true)
+  assert.equal(unbound.info.serviceTier, 'priority')
+  const { chat, turn } = await send({ project, serviceTier: 'priority' })
+  const branch = await json(host, '/chats/' + chat + '/branch', { turn })
+  const task = await host.host.ctx.agents.call({ ...input, project, chat, strategy: 'resume' },
+    { runId: 'task', callIndex: 1 }, AbortSignal.timeout(5000))
+  assert.equal('serviceTier' in JSON.parse(task.text), false)
+  const { chats } = await json(host)
+  for (const id of [chat, branch.chat]) assert.equal(chats.find((c: any) => c.id === id).serviceTier, 'priority')
+  writeFileSync(binary + '.key', '')
+  assert.equal((await json(host, '/models/codex'))[0].serviceTiers, undefined)
+  assert.equal((await send({ chat: unbound.chat, serviceTier: 'priority' })).info.serviceTier, null)
 })
 
 test('project chat follows Codex config, pins overrides per chat, and resumes after model changes and restart', async t => {

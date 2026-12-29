@@ -7,13 +7,13 @@ const PAGE_SIZE = 10
 function renderRun(run, current, choose, workflowNames) {
   const source = workflowNames ? workflowNames.get(run.definitionId) || run.definitionId : triggerLabel(run)
   return h('button', {
-    class: 'fx-run-result', 'data-run-id': run.runId, title: run.runId,
+    class: 'fx-run-result', 'data-run-id': run.runId,
+    'data-tooltip': workflowNames ? [source, source !== run.definitionId && run.definitionId, run.runId].filter(Boolean).join(' · ') : run.runId,
     'aria-current': current ? 'true' : undefined, onclick: () => choose(run),
   },
   h('time', { datetime: run.createdAt, text: formatDateTime(run.createdAt, true) }),
   h('span', { class: `fx-badge ${run.status}`, text: STATUS_LABELS[run.status] || run.status }),
-  h('span', { class: 'fx-run-source', text: source,
-    title: workflowNames && source !== run.definitionId ? `${source} · ${run.definitionId}` : source }),
+  h('span', { class: 'fx-run-source', text: source }),
   h('code', { text: shortRev(run.runId) }),
   current ? h('span', { text: '当前' }) : icon('next', 14))
 }

@@ -17,7 +17,7 @@ export function addressBar(tab, session, submit, siteInfo, layout) {
     id: tab.id + '-suggestions', hidden: true })
   input.setAttribute('aria-controls', list.id)
   const site = tool('site', '查看网站信息', siteInfo)
-  const external = h('a', { class: 'rb-tool', 'aria-label': '在外部浏览器中打开',
+  const external = h('a', { class: 'rb-tool', 'data-tooltip': '', 'aria-label': '在外部浏览器中打开',
     target: '_blank', rel: 'noopener noreferrer' }, icon('diagonal', 16))
   const field = h('div', { class: 'rb-field rb-address' }, site, input, external)
   let url, active = -1, editing = false, typing = false

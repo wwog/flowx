@@ -14,7 +14,7 @@ export function devices(layout, native) {
   const height = dimension('视口高度')
   const rotate = tool('rotate', '旋转视口', () => resize(y, x))
   const close = tool('close', '退出设备工具栏模式', () => enable(false))
-  const scale = h('span', { class: 'rb-ratio', dataset: { hint: '适应可用空间' } })
+  const scale = h('span', { class: 'rb-ratio' })
   const bar = h('div', { class: 'rb-devices rb-tools', hidden: true }, select, width, '×', height, scale, rotate, close)
   const surface = h('div', { class: 'rb-web' })
   const viewport = h('div', { class: 'rb-viewport' }, surface)
@@ -49,7 +49,7 @@ export function devices(layout, native) {
     ['sw', -1, 1, '左下角'], ['se', 1, 1, '右下角'],
   ]
   for (const [side, horizontal, vertical, label] of edges) {
-    const grip = h('div', { class: 'rb-grip fx-nav-resizer ' + side, dataset: { hint: '从' + label + '调整视口大小' } })
+    const grip = h('div', { class: 'rb-grip fx-nav-resizer ' + side, dataset: { tooltip: '从' + label + '调整视口大小' } })
     grip.onpointerdown = e => {
       if (e.button) return
       e.preventDefault()

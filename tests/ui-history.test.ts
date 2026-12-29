@@ -425,7 +425,8 @@ test('workflow switches target their own row and keep the selected canvas, scrol
   for (const [action, label] of [['toggle-runpanel', '历史'], ['run', '触发']]) {
     const button = root.querySelector<HTMLButtonElement>(`.fx-zoom-bar [data-action="${action}"]`)!
     assert.equal(button.getAttribute('aria-label'), label)
-    assert.ok(button.title.includes(label))
+    assert.equal(button.hasAttribute('title'), false)
+    assert.ok(button.hasAttribute('data-tooltip'))
     assert.ok(button.querySelector('svg'))
   }
   const tree = row('beta').closest<HTMLElement>('.fx-workflow-tree')!
@@ -1095,7 +1096,7 @@ test('node edits ask once, keep layout changes live and leave automatic starts o
   await waitFor(saved, 'insert while off')
   assert.equal(document.querySelector('.fx-modal'), null)
   assert.equal(toggle().disabled, true)
-  assert.match(toggle().title, /请填写「command」/)
+  assert.match(toggle().dataset.tooltip!, /请填写「command」/)
   assert.match(row('auto').querySelector('.fx-workflow-warning')!.textContent, /编译错误/)
   assert.match(find('[data-node-warnings]').textContent, /command/)
   assert.ok(find('[data-node-id="bash"]').classList.contains('invalid'))
@@ -1269,6 +1270,7 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   )
   assert.equal(root.querySelectorAll('.fx-history-node').length, 6)
   assert.equal(root.querySelector('.fx-next-step, [data-action="select-node"], .fx-node-controls'), null)
+  assert.equal(root.querySelector('.fx-port[data-tooltip], .fx-port[title], .fx-history-node-io [title]'), null)
   assert.equal(root.querySelector('[data-action="toggle-hand"], [data-action="save"]'), null)
   const nodeIds = [...root.querySelectorAll('.fx-history-node')].map(
     (node) => (node as HTMLElement).dataset.nodeId,
@@ -1404,6 +1406,8 @@ test('run history reuses the canvas, shows step details, and plays steps one at 
   await t.test('only nearby input ports snap and accept a connection', async () => {
     await waitFor(() => root.querySelector('[data-edge-line]'), 'editor edge layer')
     const output = root.querySelector<HTMLElement>('[data-node-id="summary"] .fx-port.out')!
+    assert.equal(output.dataset.tooltip, '拖到目标节点左侧的输入端口')
+    assert.equal(output.hasAttribute('title'), false)
     const target = root.querySelector<HTMLElement>('[data-node-id="fallback"]')!
     const input = target.querySelector<HTMLElement>('.fx-port.in')!
     const otherOutput = target.querySelector<HTMLElement>('.fx-port.out')!
@@ -2977,7 +2981,7 @@ test('unavailable Weixin keeps its schema and refreshes both warnings and the sc
   assert.match(card.textContent, /微信未绑定/)
   assert.equal(card.querySelector('.fx-missing-plugin'), null)
   assert.ok(toggle().disabled)
-  assert.match(warning('notify')!.title, /微信未绑定/)
+  assert.match(warning('notify')!.getAttribute('aria-label')!, /微信未绑定/)
   assert.match(warning('receive')!.textContent, /编译错误/)
   assert.equal(warning('other'), null)
   for (const name of ['pointerdown', 'pointerup']) card.dispatchEvent(new domWindow.MouseEvent(name, { bubbles: true }))
@@ -3003,7 +3007,7 @@ test('unavailable Weixin keeps its schema and refreshes both warnings and the sc
   await waitFor(() => toggle().disabled && panel.textContent.includes('微信未绑定'), 'binding removed')
   assert.equal(toggle().getAttribute('aria-checked'), 'false')
   assert.match(row('receive').textContent, /已停用.*编译错误/)
-  assert.match(warning('notify')!.title, /微信未绑定/)
+  assert.match(warning('notify')!.getAttribute('aria-label')!, /微信未绑定/)
   bind()
   await waitFor(() => !toggle().disabled && !warning('receive'), 'cleared on rebind')
   assert.equal(warning('notify'), null)
