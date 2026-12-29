@@ -43,6 +43,12 @@ pnpm release:local
 
 验证通过的产物放在 `dist/release/v<版本>/`，旁边的 `v<版本>.verified.json` 记录提交和各附件的 SHA-256。上传中断时保留两者。提交、草稿说明或附件不匹配时停止发布并排查，禁止覆盖。若在公开阶段断线，先检查发布页，已公开就用 `--verify`。若尚未生成验证记录，修复构建或公证错误后重新运行发版命令。开发自测可运行 `pnpm build:mac`，该命令只做临时签名。
 
+## 手动 CI 发布
+
+默认仍在本机发版。明确获准通过 CI 发布并推送对应版本标签时，先按上文准备版本、说明和发布提交，完成测试并同步 main。确认远端没有同名标签或发布记录后，为该提交推送对应的轻量标签。推送本身不会发版。在 GitHub Actions 手动触发 [Flowx Desktop and CLI Release](../.github/workflows/release.yml)，用该标签作为 `workflow_dispatch` 的 `ref`。
+
+[CI 脚本](../scripts/release-ci.ts) 要求标签、检出提交和远端 main 一致，版本与根目录 `package.json` 匹配。macOS Runner 使用 `release` 环境的公钥和签名配置，分别在签名、公证和更新包签名步骤加载对应凭据。任一环节失败即停止。两种发行方式共用产物校验、上传白名单、摘要复核和 Latest 检查。已有草稿时停止，不能用另一批构建产物覆盖。
+
 ## 验证与交付
 
 1. 脚本依次运行类型检查、Node 全量测试、Rust 格式检查和全目标测试。[双架构构建脚本](../scripts/build-macos.sh) 核对 Intel Node 的版本和 SHA-256，按架构分别封装 CLI 和应用，Intel 测试使用 Rosetta。

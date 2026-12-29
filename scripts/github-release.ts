@@ -27,7 +27,7 @@ export function checksums(directory: string) {
 
 interface Asset { name: string; digest: string; state: string }
 interface Remote extends Release { id: number; name: string; target_commitish: string; assets: Asset[] }
-export interface Candidate { tag: string; sha: string; notes: string }
+export interface Candidate { tag: string; sha: string; notes: string; tagged?: boolean }
 type Request = (path: string, method?: string, data?: object) => Promise<Response>
 
 // Give each archive its own connection and upload deadline. A slow upload
@@ -51,13 +51,16 @@ function uploadAsset(url: string, headers: Record<string, string>, data: Buffer)
   })
 }
 
-export function github(): Request {
+function gitCredential() {
   // Use the same HTTPS credential helper as Git. No token on the command line.
   const login = execFileSync('git', ['credential', 'fill'], {
     encoding: 'utf8', input: 'protocol=https\nhost=github.com\npath=' + repo + '.git\n\n',
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
   })
-  const token = /^password=(.+)$/m.exec(login)?.[1]
+  return /^password=(.+)$/m.exec(login)?.[1]
+}
+
+export function github(token = gitCredential()): Request {
   if (!token) throw new Error('Missing GitHub HTTPS credential')
   return async (path, method = 'GET', data) => {
     const upload = Buffer.isBuffer(data)
@@ -100,7 +103,12 @@ export async function preflight(request: Request, candidate: Candidate) {
   const { tag, sha, notes } = candidate
   const main = await (await request('/commits/main')).json()
   if (main.sha !== sha) throw new Error('HEAD must match ' + repo + ':main')
-  if ((await request('/git/ref/tags/' + tag)).status !== 404) throw new Error('Remote tag already exists: ' + tag)
+  const ref = await request('/git/ref/tags/' + tag)
+  if (candidate.tagged) {
+    // Only the explicitly dispatched CI path accepts an existing lightweight tag.
+    const object = ref.ok && (await ref.json()).object
+    if (object?.type !== 'commit' || object.sha !== sha) throw new Error('Release tag must point to HEAD: ' + tag)
+  } else if (ref.status !== 404) throw new Error('Remote tag already exists: ' + tag)
   const releases = await history(request)
   const minimum = minimumVersion(tag, notes, releases)
   const drafts = releases.filter(r => r.tag_name === tag)

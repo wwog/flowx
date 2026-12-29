@@ -1,0 +1,83 @@
+name: Flowx Desktop and CLI Release
+run-name: Release Flowx ${{ github.ref_name }}
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stable-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'wwog/flowx' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: macos-15
+    timeout-minutes: 100
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
+      - name: Check tag, main, version and release history
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: node scripts/release-ci.ts check
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
+      - name: Build Apple Silicon and Intel desktops and CLIs
+        run: |
+          set -euo pipefail
+          arch -x86_64 /usr/bin/true
+          rustup target add x86_64-apple-darwin
+          stage="$RUNNER_TEMP/flowx-release"
+          python3 -m venv "$stage/venv"
+          "$stage/venv/bin/python" -m pip install --only-binary=:all: --require-hashes -r scripts/dmg/requirements.txt
+          bash scripts/build-macos.sh "$stage"
+          git diff --exit-code HEAD
+      - name: Sign both applications and embedded runtimes with Developer ID
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          bash scripts/sign-macos-cli.sh "$RUNNER_TEMP/flowx-release"
+      - name: Notarize, staple and check Gatekeeper
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/flowx-release/notary.keychain-db"
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$keychain"
+          trap 'security delete-keychain "$keychain" >/dev/null' EXIT
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          xcrun notarytool store-credentials Flowx-Notary --keychain "$keychain" \
+            --apple-id "${APPLE_ID:?}" --password "${APPLE_PASSWORD:?}" --team-id "${APPLE_TEAM_ID:?}" >/dev/null 2>&1
+          unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID password
+          node scripts/release-ci.ts notarize
+      - name: Build DMGs and archives from stapled apps
+        run: node scripts/release-ci.ts bundle
+      - name: Sign versioned update packages
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/release-ci.ts sign
+      - name: Verify checksums, install both updates and test all distributions
+        run: node scripts/release-ci.ts verify
+      - name: Publish Latest and verify public downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-ci.ts publish

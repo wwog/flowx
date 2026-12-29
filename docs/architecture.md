@@ -595,7 +595,7 @@ Agent 页面在对话主区接收文件拖放。拖放提示使用覆盖层。�
 [主机入口](../packages/resource-browser/src/index.ts) 使用 `POST /api/resources/:action` 和 `x-flowx-resource: 1`，沿用主机的来源和设备访问检查。终端和文件操作拥有主机用户的权限，配对设备也可以使用。操作不进入工作流日志。
 
 - [终端](../packages/resource-browser/src/terminal.ts) 为每个标签创建独立的 node-pty 会话。各标签独立管理输出查找、选区、尺寸和重命名，点击 HTTP(S) 链接会创建网页标签。同一窗口共用一个长轮询，客户端在 xterm 消费文本后确认偏移，未确认输出达到 256 K 个 UTF-16 码元时暂停读取。只重试读取，不重发输入。主机最多同时保留 24 个会话，关闭标签、插件退出或两分钟没有读取时释放。CLI 按目标架构携带原生模块和启动辅助程序，macOS 签名时一并签署。
-- [文件](../packages/resource-browser/src/files.ts) 支持按路径筛选和按文本逐行查找，列目录和选择根目录复用 `flowx-file-picker`。正文搜索用普通文件描述符限制读取量并跳过链接。保存时按文件设备号和 inode 防止同时写入，并核对打开时的内容摘要。[Git 查询](../packages/resource-browser/src/git.ts) 只在用户展开更改列表或选择文件历史时执行，文件名通过独立参数传入，限制执行时间和输出量。
+- [文件](../packages/resource-browser/src/files.ts) 支持按路径筛选和按文本逐行查找，列目录和选择根目录复用 `flowx-file-picker`。正文搜索用普通文件描述符限制读取量并跳过链接。保存时按设备号和 inode 防止同时写入，核对原内容摘要，在实际目标的同目录写入临时文件并同步。再次核对路径、文件身份、时间和大小后原子替换，保留符号链接和普通权限位。多个硬链接指向同一文件时拒绝替换。[Git 查询](../packages/resource-browser/src/git.ts) 只在用户展开更改列表或选择文件历史时执行，文件名通过独立参数传入，限制执行时间和输出量。
 - 仅 Tauri 工作台注入 [ui-open-with](../src-tauri/plugins/ui-open-with/client.js)。文件工具栏通过可选的 `fileOpener` 服务挂载“打开”按钮。[原生命令](../src-tauri/src/open_with.rs) 按文件类型查询本机应用和图标，启动前重新解析目标标识，另存为的路径由系统保存面板提供。浏览器和配对设备没有这个入口，主机不提供打开应用的 HTTP 接口。显式选用编辑器后，资源浏览器用自己的 `ctx.storage` 记录文件树根目录首选项和全局后备，跨窗口更新时只替换主按钮图标和提示。
 - [预览](../plugins/flowx-resource-browser/client.modules/preview.js) 在客户端处理。Markdown 和 HTML 放入禁用脚本的隔离 iframe，SVG 以图片加载。ZIP 只读目录，Office 只读取限定的 XML 部件，解压预算 6 MiB，不执行宏和公式。PDF 和音视频使用有明确 MIME 类型的临时对象 URL，关闭或更换文件时释放。终端、CodeMirror 和文件解析依赖按需加载，升级后运行 `pnpm build:resources` 生成浏览器模块。
 - [网页访问记录](../plugins/flowx-resource-browser/client.modules/history.js) 通过页面插件的 `ctx.storage` 保存最近 100 个不同的 HTTP(S) 地址、标题和站点图标。桌面端优先在 WebKit 的独立脚本环境中[读取图标](../src-tauri/src/resource-icon.js)，仅访问当前页面声明的内嵌或同源图标及同源 `/favicon.ico`，不发送凭据。浏览器端和桌面端的后备请求复用网页代理的地址检查与重定向限制。图标请求限 256 KiB，超时 5 秒。图标只按图片解码，包括 SVG，统一缩为 32×32 的 PNG 并补齐同源记录。显示或筛选历史记录时不会请求这些网站。
@@ -625,7 +625,7 @@ Agent 页面在对话主区接收文件拖放。拖放提示使用覆盖层。�
 - **开发** 在仓库根目录执行 `pnpm dev` 或 `pnpm tauri dev`。如果 PATH 中已有 Tauri CLI，也可直接运行 `tauri dev`。开发版使用本机 Node 执行 `packages/host/src/cli.ts`，读取根目录配置和插件源码，无需预先构建 CLI 或另起 Web 服务。终端会显示访问地址、配置文件和数据目录。默认与 `pnpm flowx` 共用仓库的 `data/`。客户端插件文件变更会热更新，修改主机 TS 或插件清单后需重新运行命令。
 - **开发打包** `pnpm build:mac` 先运行 `pnpm build:cli`，再将完整分发目录打包进 `src-tauri/target/release/bundle/macos/Flowx.app`。该命令使用临时签名，未公证。
 - **桌面签名** [本地发版脚本](../scripts/release-local.ts) 在 Apple Silicon Mac 上构建两个架构的应用和 CLI，用同一 Developer ID 分别签署内置 Node 和应用。仅 Node 启用 JIT 权限。应用通过 Apple 公证并附加票据后才制作 DMG 和更新包，最终更新包单独签名并绑定版本。
-- **正式发布** `pnpm release:local` 核对远端 main 提交，在本机完成[双架构验证](release.md#验证与交付)，通过 GitHub API 上传草稿，核对全部附件的 SHA-256 后发布为 Latest。RC 只写在发布标题和说明中，GitHub 自动创建的远端标签和更新清单沿用数字版本号。[普通 CI](../.github/workflows/ci.yml) 仅用于日常检查，发版不依赖 GitHub Runner。
+- **正式发布** 默认用 `pnpm release:local` 核对远端 main 提交，在本机完成[双架构验证](release.md#验证与交付)，通过 GitHub API 上传草稿，核对全部附件的 SHA-256 后发布为 Latest。GitHub 在发布时自动创建远端标签。另有[手动 CI 发布](../.github/workflows/release.yml)，仅在明确授权的版本标签上运行，核对标签与 main 指向同一提交，复用签名、公证、验证与发布逻辑。RC 只写在标题和说明中，标签和更新清单沿用数字版本号。
 
 Tauri 仅为尚未播放或跳过引导的主窗口加载 [ui-welcome](../src-tauri/plugins/ui-welcome)。工作台可见且可交互后，插件通过主窗口专用的 [原生命令](../src-tauri/src/welcome.rs) 读取内嵌的[宽屏视频](media/flowx.mp4)，在工作台上弹窗播放。它不参与开屏流程，也不增加 HTTP 路由。开始播放或主动跳过时，桌面进程在应用数据根目录写入 `welcome-seen`，后续升级、端口变化或复用独立 CLI 主机均沿用该记录。未播放就加载失败时直接进入工作台，保留下次引导机会。
 
@@ -635,7 +635,7 @@ Tauri 仅为尚未播放或跳过引导的主窗口加载 [ui-welcome](../src-ta
 
 发行版工作台就绪后，[更新器](../src-tauri/src/update.rs)在后台检查一次，之后每 2 小时检查。所有窗口共用一个定时器。自动和手动检查共用任务，每轮失败最多重试 3 次。窗口共享原生进程中的进度与已验证的更新包。页面可请求检查、忽略或下载已公布的版本及重启，不能指定下载地址、签名或安装文件。原生进程校验更新包签名和版本。
 
-原生端取所有稳定版正文中标记强制更新的最高版本、清单中的强制要求和应用数据根目录的 `minimum-version` 三者的最大值。当前版本低于该值时，所有桌面窗口都必须更新到最新版，下载成功后自动安装并重启。普通更新下载后在重启或正常退出时安装。用户可忽略普通更新并丢弃待安装包，原生端在同一目录的 `ignored-version` 记录版本号。忽略只隐藏该版本的侧栏提醒，不影响手动下载、后续版本或强制更新。详见[发布和更新](release.md)。
+原生端取所有稳定版正文中标记强制更新的最高版本、清单中的强制要求和应用数据根目录的 `minimum-version` 三者的最大值。当前版本低于该值时，所有桌面窗口都必须更新到最新版，下载成功后自动安装并重启。进入强制更新或安装状态时，主线程隐藏所有资源网页，锁定期间网页仅允许隐藏和关闭，防止遮挡更新弹窗。普通更新下载后在重启或正常退出时安装。用户可忽略普通更新并丢弃待安装包，原生端在同一目录的 `ignored-version` 记录版本号。忽略只隐藏该版本的侧栏提醒，不影响手动下载、后续版本或强制更新。详见[发布和更新](release.md)。
 
 桌面端锁定应用数据目录后，以 `--managed` 启动或复用主机。正式版与独立 CLI 默认共用 `~/Library/Application Support/Flowx-App/data/`。新启动的托管主机仅监听 `127.0.0.1`，优先复用上次的端口。首次启动或端口已占用时由系统分配端口。应用等待子进程发出 `FLOWX_READY`，所有窗口共用该地址和同一份工作台。最先启动的入口负责主机生命周期。关闭复用该主机的窗口不会停止原主机。客户端可通过[窗口服务](extensions.md#桌面窗口)打开指定页面和调整窗口。
 

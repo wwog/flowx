@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { open, type FileHandle } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { makeTempDir } from './helpers.ts'
 import { hostFor } from './host-helpers.ts'
+import { file } from '../packages/resource-browser/src/files.ts'
 
 async function setup(t: TestContext) {
   const host = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-resource-browser'] })
@@ -62,6 +64,45 @@ test('resource search skips links and hidden trees, file saves refuse stale revi
   writeFileSync(vector, '<svg/>')
   assert.deepEqual(await (await preview(vector)).json(), { image: 'data:image/svg+xml;base64,PHN2Zy8+' })
   assert.equal((await (await send('file', { path: vector })).json()).content, '<svg/>')
+})
+
+test('a failed or superseded resource save leaves the original file intact', async t => {
+  const cwd = realpathSync(makeTempDir())
+  const path = join(cwd, 'script')
+  const alias = join(cwd, 'alias')
+  writeFileSync(path, 'before', { mode: 0o750 })
+  symlinkSync(path, alias)
+  const { version } = await file({ path: alias }, false)
+  const save = () => file({ path: alias, version, content: 'after' }, true)
+  const handle = await open(path)
+  const proto = Object.getPrototypeOf(handle)
+  await handle.close()
+  const write = t.mock.method(proto, 'writeFile', async function (this: FileHandle) {
+    await this.write('partial')
+    throw new Error('disk full')
+  })
+  await assert.rejects(save(), /disk full/)
+  write.mock.restore()
+  assert.equal(readFileSync(path, 'utf8'), 'before')
+  assert.deepEqual(readdirSync(cwd).sort(), ['alias', 'script'])
+  await save()
+  assert.ok(lstatSync(alias).isSymbolicLink())
+  assert.equal(readFileSync(path, 'utf8'), 'after')
+  assert.equal(lstatSync(path).mode & 0o777, 0o750)
+
+  writeFileSync(path, 'before')
+  const sync = t.mock.method(proto, 'sync', async () => {
+    writeFileSync(join(cwd, 'editor'), 'theirs')
+    renameSync(join(cwd, 'editor'), path)
+  })
+  await assert.rejects(save(), { code: 'FILE_CHANGED' })
+  sync.mock.restore()
+  assert.equal(readFileSync(path, 'utf8'), 'theirs')
+  assert.deepEqual(readdirSync(cwd).sort(), ['alias', 'script'])
+  writeFileSync(path, 'before')
+  linkSync(path, join(cwd, 'hardlink'))
+  await assert.rejects(save(), { code: 'FILE_LINKED' })
+  assert.equal(readFileSync(path, 'utf8'), 'before')
 })
 
 test('terminal resizes a real PTY, keeps cwd and shell state, and acknowledges output only after reading', {

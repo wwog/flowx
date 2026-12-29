@@ -6,7 +6,10 @@ umask 077
 stage="${1:?Pass the staging directory}"
 keydir="$(mktemp -d "${TMPDIR:-/tmp}/flowx-sign.XXXXXX")"
 keychain="$keydir/signing.keychain-db"
+cert="$PWD/signing-local/Flowx.p12"
+temporary_cert=false
 cleanup() {
+  if [[ "$temporary_cert" == true ]]; then unlink "$cert"; fi
   if [[ -f "$keychain" ]]; then security delete-keychain "$keychain" >/dev/null; fi
   if [[ -f "$keydir/import.p12" ]]; then unlink "$keydir/import.p12"; fi
   rmdir "$keydir"
@@ -15,8 +18,16 @@ trap cleanup EXIT
 password="$(openssl rand -hex 32)"
 security create-keychain -p "$password" "$keychain"
 security unlock-keychain -p "$password" "$keychain"
-cert="$PWD/signing-local/Flowx.p12"
-p12pass="$(security find-generic-password -s Flowx-Developer-ID-P12 -w)"
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  : "${APPLE_CERTIFICATE:?}" "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_TEAM_ID:?}" "${APPLE_SIGNING_IDENTITY:?}"
+  mkdir signing-local
+  temporary_cert=true
+  printf '%s' "$APPLE_CERTIFICATE" | /usr/bin/base64 -D > "$cert"
+  p12pass="$APPLE_CERTIFICATE_PASSWORD"
+  unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+else
+  p12pass="$(security find-generic-password -s Flowx-Developer-ID-P12 -w)"
+fi
 if ! security import "$cert" -k "$keychain" -f pkcs12 -T /usr/bin/codesign -T /usr/bin/security -P "$p12pass" >/dev/null 2>&1; then
   echo 'Normalizing certificate for macOS'
   FLOWX_P12_PASS="$p12pass" openssl pkcs12 -legacy -in "$cert" -passin env:FLOWX_P12_PASS -nodes |
@@ -30,6 +41,10 @@ fingerprint="$(security find-identity -v -p codesigning "$keychain" | awk '/"Dev
 [[ "$fingerprint" =~ ^[0-9A-Fa-f]{40}$ ]]
 team="$(security find-identity -v -p codesigning "$keychain" | sed -nE 's/.*Developer ID Application: .*\(([A-Z0-9]{10})\)".*/\1/p')"
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]]
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  [[ "$team" == "$APPLE_TEAM_ID" ]]
+  security find-identity -v -p codesigning "$keychain" | grep -F "$fingerprint" | grep -F -- "$APPLE_SIGNING_IDENTITY" >/dev/null
+fi
 sign() {
   for attempt in 1 2 3; do
     if codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$fingerprint" "$@"; then return; fi

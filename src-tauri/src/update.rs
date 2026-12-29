@@ -245,11 +245,15 @@ impl Session {
     }
 }
 
+impl Snapshot {
+    fn blocked(&self) -> bool {
+        self.forced || self.phase == Phase::Installing
+    }
+}
+
 pub fn blocked(app: &AppHandle) -> bool {
-    app.try_state::<Updates>().is_some_and(|updates| {
-        let session = updates.session.lock().unwrap();
-        session.view.forced || session.view.phase == Phase::Installing
-    })
+    app.try_state::<Updates>()
+        .is_some_and(|updates| updates.session.lock().unwrap().view.blocked())
 }
 
 fn enable_installation(app: &AppHandle) -> bool {
@@ -287,7 +291,11 @@ fn change<T>(app: &AppHandle, apply: impl FnOnce(&mut Session) -> T) -> T {
         return result;
     }
     session.view.revision += 1;
+    let hide_pages = !before.blocked() && session.view.blocked();
     drop(session);
+    if hide_pages {
+        let _ = app.run_on_main_thread(crate::resource::hide_all);
+    }
     for window in app
         .webview_windows()
         .values()

@@ -42,18 +42,18 @@ function checkMac() {
   output('xcrun', 'notarytool', 'history', ...credentials, '-f', 'json')
 }
 
-function notarize(stage: string) {
+export function notarize(stage: string, profile = credentials) {
   const jobs = ['arm64', 'x64'].map(arch => {
     const dir = join(stage, arch)
     console.log('Submitting to Apple: ' + arch)
     const { id } = JSON.parse(output('xcrun', 'notarytool', 'submit', join(dir, 'Flowx.zip'),
-      ...credentials, '--no-wait', '-f', 'json'))
+      ...profile, '--no-wait', '-f', 'json'))
     if (!id) throw new Error('Missing Apple submission ID')
     console.log(arch, id)
     return { id, dir }
   })
   for (const { id, dir } of jobs) {
-    const { status } = JSON.parse(output('xcrun', 'notarytool', 'wait', id, ...credentials, '--timeout', '30m', '-f', 'json'))
+    const { status } = JSON.parse(output('xcrun', 'notarytool', 'wait', id, ...profile, '--timeout', '30m', '-f', 'json'))
     if (status !== 'Accepted') throw new Error('Apple notarization: ' + id + ' ' + status)
     const app = join(dir, 'Flowx.app')
     run('xcrun', 'stapler', 'staple', app)
@@ -63,24 +63,40 @@ function notarize(stage: string) {
 }
 
 function packageApps(stage: string, notes: string, releases: Release[]) {
-  const out = join(stage, 'output')
   const python = join(stage, 'venv/bin/python')
   run('uv', 'venv', '--no-project', join(stage, 'venv'))
   run('uv', 'pip', 'install', '--python', python, '--only-binary', ':all:', '--require-hashes', '-r', 'scripts/dmg/requirements.txt')
   run('bash', 'scripts/build-macos.sh', stage)
   run('bash', 'scripts/sign-macos-cli.sh', stage)
   notarize(stage)
+  bundleApps(stage)
+  const out = join(stage, 'output')
+  signUpdates(out, { TAURI_SIGNING_PRIVATE_KEY_PATH: key,
+    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: output('security', 'find-generic-password', '-s', 'app.flowx.desktop.updater', '-w') })
+  writeManifest(out, notes, releases)
+}
+
+export function bundleApps(stage: string) {
+  const out = join(stage, 'output')
+  const python = join(stage, 'venv/bin/python')
   for (const arch of ['arm64', 'x64']) {
     const dir = join(stage, arch)
     const archive = join(out, arch === 'arm64' ? 'Flowx.app.tar.gz' : 'Flowx-x64.app.tar.gz')
     execFileSync('tar', ['-czf', archive, '-C', dir, 'Flowx.app'], { env: { ...process.env, COPYFILE_DISABLE: '1' } })
-    // Limit key access to the signer. Never put credentials in argv or test environments.
-    execFileSync('node_modules/.bin/tauri', ['signer', 'sign', '--app-version', version, archive], {
-      stdio: 'ignore', env: { ...process.env, TAURI_SIGNING_PRIVATE_KEY_PATH: key,
-        TAURI_SIGNING_PRIVATE_KEY_PASSWORD: output('security', 'find-generic-password', '-s', 'app.flowx.desktop.updater', '-w') },
-    })
     run(python, 'scripts/dmg/build.py', join(dir, 'Flowx.app'), join(out, 'Flowx-darwin-' + arch + '.dmg'))
   }
+}
+
+export function signUpdates(out: string, signing: NodeJS.ProcessEnv) {
+  for (const name of ['Flowx.app.tar.gz', 'Flowx-x64.app.tar.gz']) {
+    // Limit key access to the signer. Never put credentials in argv or test environments.
+    execFileSync('node_modules/.bin/tauri', ['signer', 'sign', '--app-version', version, join(out, name)], {
+      stdio: 'ignore', env: { ...process.env, ...signing },
+    })
+  }
+}
+
+export function writeManifest(out: string, notes: string, releases: Release[]) {
   write(join(out, 'latest.json'), releaseManifest(tag, notes, {
     arm64: read(join(out, 'Flowx.app.tar.gz.sig')), x64: read(join(out, 'Flowx-x64.app.tar.gz.sig')),
   }, releases))
@@ -88,16 +104,16 @@ function packageApps(stage: string, notes: string, releases: Release[]) {
   writeFileSync(join(out, 'SHA256SUMS'), execFileSync('shasum', ['-a', '256', ...names], { cwd: out }))
 }
 
-function verify(config: string, out: string) {
+export function verify(config: string, out: string) {
   execFileSync('shasum', ['-a', '256', '-c', 'SHA256SUMS'], { cwd: out, stdio: 'inherit' })
   run('cargo', 'run', '--locked', '--manifest-path', 'src-tauri/Cargo.toml', '--example', 'verify-release', '--', config, out)
   run('bash', 'scripts/verify-macos.sh', out)
 }
 
-async function verifyPublic(hashes: Record<string, string>) {
+export async function verifyPublic(hashes: Record<string, string>, out = directory) {
   for (const name of ['latest.json', 'SHA256SUMS']) {
     const bytes = execFileSync('curl', ['-fsSL', '--retry', '3', 'https://github.com/' + repo + '/releases/latest/download/' + name])
-    if (!bytes.equals(readFileSync(join(directory, name)))) throw new Error('Public download mismatch: ' + name)
+    if (!bytes.equals(readFileSync(join(out, name)))) throw new Error('Public download mismatch: ' + name)
   }
   console.log('Verified ' + Object.keys(hashes).length + ' assets at https://github.com/' + repo + '/releases/tag/' + tag)
 }

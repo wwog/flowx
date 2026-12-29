@@ -46,6 +46,21 @@ pub enum Action {
     Close,
 }
 
+impl Action {
+    fn allowed(&self, blocked: bool) -> bool {
+        !blocked || matches!(self, Self::Hide | Self::Close)
+    }
+}
+
+// Native child views are drawn above the workbench, including its update dialog.
+pub fn hide_all() {
+    PAGES.with_borrow(|pages| {
+        for page in pages.values() {
+            page.setHidden(true);
+        }
+    });
+}
+
 pub fn clear(label: &str) {
     PAGES.with_borrow_mut(|pages| {
         pages.retain(|(owner, _), page| {
@@ -155,16 +170,19 @@ pub async fn resource_page(
     id: String,
     action: Action,
 ) -> Result<Value, &'static str> {
-    if !super::valid_id(window.label(), false)
-        || !super::valid_id(&id, false)
-        || super::update::blocked(window.app_handle())
-    {
+    if !super::valid_id(window.label(), false) || !super::valid_id(&id, false) {
         return Err("无法访问此窗口");
     }
+    let app = window.app_handle().clone();
     let key = (window.label().to_owned(), id);
     let (tx, mut rx) = tauri::async_runtime::channel(1);
     window
         .with_webview(move |platform| {
+            // A layout queued before a mandatory update must not show the page again.
+            if !action.allowed(super::update::blocked(&app)) {
+                let _ = tx.try_send(Err("无法访问此窗口"));
+                return;
+            }
             // SAFETY: Tauri provides a live WKWebView on the UI thread.
             let parent = unsafe { &*platform.inner().cast::<WKWebView>() };
             // Do not keep a borrow of the page registry across native callbacks or the print dialog.
@@ -243,4 +261,26 @@ pub async fn resource_page(
         })
         .map_err(|_| "无法创建网页")?;
     rx.recv().await.ok_or("窗口已关闭")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_lock_allows_hiding_and_closing_but_never_reshowing_a_page() {
+        let layout = Action::Layout {
+            x: 0.,
+            y: 0.,
+            width: 800.,
+            height: 600.,
+            zoom: 1.,
+        };
+        assert!(layout.allowed(false));
+        assert!(!layout.allowed(true));
+        assert!(!Action::Reload.allowed(true));
+        assert!(!Action::Screenshot.allowed(true));
+        assert!(Action::Hide.allowed(true));
+        assert!(Action::Close.allowed(true));
+    }
 }

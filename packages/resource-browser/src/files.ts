@@ -1,8 +1,8 @@
-import { constants } from 'node:fs'
-import { open, opendir, realpath } from 'node:fs/promises'
-import { hash } from 'node:crypto'
+import { constants, type BigIntStats } from 'node:fs'
+import { lstat, open, opendir, realpath, rename, unlink } from 'node:fs/promises'
+import { hash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { extname, isAbsolute, join, matchesGlob, relative } from 'node:path'
+import { dirname, extname, isAbsolute, join, matchesGlob, relative } from 'node:path'
 import { HttpError } from '@flowx/server'
 
 export function pathOf(value: unknown = homedir()) {
@@ -27,11 +27,38 @@ const media: Record<string, string> = {
 }
 const textLimit = 2 * 1024 * 1024
 const saving = new Set<string>()
+const conflict = () => new HttpError(409, 'FILE_CHANGED', '文件已更改。请先复制你的修改，再重新加载文件。')
+
+async function replaceText(path: string, info: BigIntStats, updated: Buffer) {
+  // Stage beside the resolved file so a symlink stays a symlink and failed writes leave the old bytes intact.
+  if (info.nlink !== 1n) throw new HttpError(409, 'FILE_LINKED', '文件有多个硬链接，请另存为副本')
+  const target = await realpath(path)
+  const temp = join(dirname(target), '.flowx-' + randomUUID())
+  const copy = await open(temp, 'wx', 0o600)
+  try {
+    try {
+      await copy.writeFile(updated)
+      const created = await copy.stat({ bigint: true })
+      if (created.uid !== info.uid || created.gid !== info.gid) await copy.chown(Number(info.uid), Number(info.gid))
+      await copy.chmod(Number(info.mode & 0o777n))
+      await copy.sync()
+    } finally {
+      await copy.close()
+    }
+    if (await realpath(path).catch(() => null) !== target) throw conflict()
+    const current = await lstat(target, { bigint: true }).catch(() => null)
+    if (!current || current.dev !== info.dev || current.ino !== info.ino || current.ctimeNs !== info.ctimeNs ||
+        current.mtimeNs !== info.mtimeNs || current.size !== info.size) throw conflict()
+    await rename(temp, target)
+  } catch (error) {
+    await unlink(temp).catch(() => {})
+    throw error
+  }
+}
 
 export async function file(body: Record<string, unknown>, save: boolean) {
   if (typeof body.path !== 'string') throw new HttpError(400, 'RESOURCE_PATH', '请选择文件')
   const path = pathOf(body.path)
-  const conflict = () => new HttpError(409, 'FILE_CHANGED', '文件已更改。请先复制你的修改，再重新加载文件。')
   const ext = extname(path).toLowerCase()
   const image = images[ext]
   const imageOnly = !save && body.imageOnly === true
@@ -48,7 +75,7 @@ export async function file(body: Record<string, unknown>, save: boolean) {
     .catch(() => { throw new HttpError(404, 'FILE_MISSING', '无法打开文件，请检查路径和权限') })
   let lock: string | undefined
   try {
-    const info = await handle.stat()
+    const info = await handle.stat({ bigint: true })
     if (!save && info.isDirectory()) return { directory: true }
     if (!info.isFile()) throw new HttpError(400, 'FILE_TYPE', '请选择普通文件')
     if (info.size > limit) throw tooBig()
@@ -58,7 +85,7 @@ export async function file(body: Record<string, unknown>, save: boolean) {
       saving.add(key)
       lock = key
     }
-    const buffer = Buffer.alloc(info.size)
+    const buffer = Buffer.alloc(Number(info.size))
     let offset = 0
     while (offset < buffer.length) {
       const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset)
@@ -73,10 +100,9 @@ export async function file(body: Record<string, unknown>, save: boolean) {
       throw new HttpError(415, 'FILE_ENCODING', '无法预览二进制文件或非 UTF-8 文本')
     }
     if (save) {
-      if (version !== body.version || (await handle.stat()).size !== buffer.length) throw conflict()
+      if (version !== body.version) throw conflict()
       const updated = Buffer.from(body.content as string)
-      await handle.writeFile(updated)
-      await handle.truncate(updated.length)
+      await replaceText(path, info, updated)
       return { version: hash('sha256', updated) }
     }
     return { content, version }

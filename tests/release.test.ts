@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { makeTempDir } from './helpers.ts'
 import { assets, checksums, digest, history, publish } from '../scripts/github-release.ts'
@@ -9,7 +9,6 @@ import { marker, releaseManifest, releaseTitle, repo, updaterConfig, validateRel
 const script = (path: string) => readFileSync(new URL('../' + path, import.meta.url), 'utf8')
 
 test('local releases never push tags or dispatch a GitHub runner', () => {
-  assert.ok(!existsSync(new URL('../.github/workflows/release.yml', import.meta.url)))
   assert.match(script('.github/workflows/ci.yml'), /push:\s+branches: \[main\]/)
   const local = script('scripts/release-local.ts')
   assert.doesNotMatch(local + script('scripts/github-release.ts'), /git (tag|push)|'git', '(tag|push)'|actions\/workflows/)
@@ -22,6 +21,23 @@ test('local releases never push tags or dispatch a GitHub runner', () => {
   assert.doesNotMatch(sign, /list-keychains/)
   assert.match(sign, /sign --entitlements "\$plist" "\$binary"[\s\S]+?process.arch[\s\S]+?sign "\$app"/)
   assert.ok(sign.includes('if [[ "$arch" == x64 ]]; then plist=scripts/node-x64.entitlements.plist; fi'))
+})
+
+test('CI releases require an explicit dispatch on a tag and verify the stapled packages before publication', () => {
+  const workflow = script('.github/workflows/release.yml')
+  assert.match(workflow, /on:\s+workflow_dispatch:\s+permissions:/)
+  assert.match(workflow, /github.ref_type == 'tag'/)
+  assert.match(workflow, /environment: release/)
+  assert.doesNotMatch(workflow, /continue-on-error|adhoc|push:|pull_request:/)
+  const steps = ['release-ci.ts check', 'pnpm test', 'cargo test', 'scripts/build-macos.sh',
+    'secrets.APPLE_CERTIFICATE', 'scripts/sign-macos-cli.sh', 'release-ci.ts notarize', 'release-ci.ts bundle',
+    'secrets.TAURI_SIGNING_PRIVATE_KEY', 'release-ci.ts sign', 'release-ci.ts verify', 'release-ci.ts publish']
+  let last = -1
+  for (const step of steps) {
+    const index = workflow.indexOf(step)
+    assert.ok(index > last, step)
+    last = index
+  }
 })
 
 test('only Intel Node gets executable memory for V8', () => {
@@ -119,21 +135,22 @@ test('release history paginates through older mandatory releases', async () => {
   assert.equal(releaseManifest('v1.1.0', 'notes', signatures, all).minimumVersion, '1.0.0')
 })
 
-function fakeGitHub() {
-  const candidate = { tag: 'v1.2.3', sha: 'a'.repeat(40), notes: '## Flowx 1.2.3 RC' }
+function fakeGitHub(tagged = false) {
+  const candidate = { tag: 'v1.2.3', sha: 'a'.repeat(40), notes: '## Flowx 1.2.3 RC', tagged }
   const dir = makeTempDir()
   for (const name of assets) writeFileSync(join(dir, name), name)
   writeFileSync(join(dir, 'private.p12'), 'must never be uploaded')
   writeFileSync(join(dir, 'latest.json'), JSON.stringify(releaseManifest(candidate.tag, candidate.notes, signatures, [])))
   const remote = {
-    head: candidate.sha, tagExists: false, failures: 0, creates: 0, published: false,
+    head: candidate.sha, tagExists: false, tagSha: candidate.sha, failures: 0, creates: 0, published: false,
     uploaded: [] as { name: string; digest: string; state: string }[],
   }
   let draft: Record<string, unknown> | undefined
   async function request(path: string, method = 'GET', body?: object) {
     if (method === 'GET') {
       if (path === '/commits/main') return Response.json({ sha: remote.head })
-      if (path === '/git/ref/tags/v1.2.3') return new Response(null, { status: remote.tagExists ? 200 : 404 })
+      if (path === '/git/ref/tags/v1.2.3') return remote.tagExists
+        ? Response.json({ object: { type: 'commit', sha: remote.tagSha } }) : new Response(null, { status: 404 })
       if (path.startsWith('/releases?')) return Response.json(draft ? [draft] : [])
       if (path === '/releases/latest') return Response.json(draft)
       if (path === '/commits/v1.2.3') return Response.json({ sha: candidate.sha })
@@ -168,6 +185,20 @@ function fakeGitHub() {
   const hashes = checksums(dir)
   return { remote, dir, run: () => publish(request, candidate, dir, hashes) }
 }
+
+test('CI requires the tag and main to resolve to the tested commit and never republishes a release', async () => {
+  const { remote, run } = fakeGitHub(true)
+  await assert.rejects(run(), /tag must point/)
+  remote.tagExists = true
+  remote.tagSha = 'b'.repeat(40)
+  await assert.rejects(run(), /tag must point/)
+  assert.equal(remote.creates, 0)
+  remote.tagSha = remote.head
+  await run()
+  assert.equal(remote.published, true)
+  await assert.rejects(run(), /newer/)
+  assert.equal(remote.creates, 1)
+})
 
 test('publication stops when local bytes change after verification', async () => {
   const { remote, dir, run } = fakeGitHub()
