@@ -1,1 +1,1 @@
-{"name":"my-upper","version":"0.1.0","entry":"./index.mjs","hotReload":true}
+{"name":"my-upper","version":"0.1.0","entry":"./index.mjs","hotReload":true,"client":"./client.js"}

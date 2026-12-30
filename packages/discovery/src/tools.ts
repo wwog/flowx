@@ -109,6 +109,7 @@ export function session(ctx: Context, directory: ReturnType<typeof catalog>, opt
     summaryIds.length && 'Summaries: flowx_read id=' + summaryIds.join(' or id=') + ' directly.',
     'Read app:<id> directly. Search unknown IDs only. Help: skill:app-usage. Sends/pairing: flowx_search kind=capability.',
     'Build: skill:workflow-development (name,nodes[]) or skill:plugin-development (name,type,node).',
+    'Use zh/en for plugin UI and metadata. See reference:i18n.',
   ].filter(Boolean)
   if (scope === 'read') guide.push('Read-only. Do not create files or bypass via shell, HTTP or UI.')
   else guide.push('Save via flowx_call, never a JSON file.')

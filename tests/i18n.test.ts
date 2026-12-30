@@ -176,6 +176,57 @@ test('host and editor validation share the translated label without duplicating 
   assert.equal(issues[0]!.message, '请填写「命令」')
 })
 
+test('discovery templates switch languages in place and preserve user text and host metadata', async t => {
+  const { host: { ctx } } = await hostFor(t)
+  const session = ctx.discovery!.session({ scope: 'read', signal: new AbortController().signal,
+    async approve() { assert.fail('reading a template does not need approval') } })
+  const plugins = []
+  for (const type of ['page', 'mixed', 'node']) {
+    const result = await session.tools[1].execute({ id: 'skill:plugin-development', args: { type } })
+    assert.ok(result.success, result.text)
+    const { files } = JSON.parse(result.text)
+    const { name, client } = JSON.parse(files['plugin.json'])
+    assert.equal(client, './client.js')
+    // Resolve the workbench import map for Node's data URL loader.
+    const specifier = '@flowx/client-modules/i18n'
+    plugins.push({ name, url: moduleUrl(files['client.js'].replace(specifier, import.meta.resolve(specifier))) })
+  }
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    requests++
+    if (url === '/api/my-greeting') return Response.json({ message: '用户写的问候' })
+    assert.equal(url, '/flowx/storage/my-note?key=note')
+    return Response.json({ value: '原文' })
+  })
+  const kernel = await setupClient(t)(['ui-shell', ...plugins], { lastPage: 'my-note' })
+  const set = (locale: string) => kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale } })
+  const note = document.querySelector('textarea')!
+  await waitFor(() => note.value === '原文')
+  const translate = kernel.get('locale').translator('my-upper')
+  assert.equal(translate('Uppercase'), '转为大写')
+  assert.equal(translate('Source text'), '原始文本')
+  assert.equal(translate('my.upper'), 'my.upper')
+  note.value = '未保存'
+  note.focus()
+  set('en')
+  assert.equal(document.activeElement, note)
+  assert.equal(note.getAttribute('aria-label'), 'Note text')
+  assert.equal(note.nextElementSibling?.textContent, 'Save')
+  assert.equal(translate('Uppercase'), 'Uppercase')
+  const greeting = document.querySelector<HTMLElement>('[data-nav=my-greeting]')!
+  assert.equal(greeting.querySelector('.fx-nav-item-label')!.textContent, 'Greeting')
+  greeting.click()
+  await waitFor(() => document.body.textContent?.includes('用户写的问候'))
+  set('zh')
+  assert.equal(greeting.querySelector('.fx-nav-item-label')!.textContent, '问候')
+  assert.ok(document.body.textContent?.includes('用户写的问候'))
+  document.querySelector<HTMLElement>('[data-nav=my-note]')!.click()
+  assert.equal(document.querySelector('textarea'), note)
+  assert.equal(note.value, '未保存')
+  assert.equal(note.nextElementSibling?.textContent, '保存')
+  assert.equal(requests, 2)
+})
+
 test('first-party source messages and translations agree on named placeholders', () => {
   const keys = (value: string) => Array.from(value.matchAll(/(?<!\{)\{([a-zA-Z_]\w*)\}(?!\})/g), m => m[1]).sort()
   for (const plugin of readdirSync('plugins')) {

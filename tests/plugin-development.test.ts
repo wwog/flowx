@@ -541,6 +541,10 @@ test('manual Agent turns check, test, install and reload external plugins with s
           assert.equal((await read('plugin:flowx-agent')).source, 'system')
           assert.equal((await invoke('check', { name: 'flowx-agent' })).isError, true)
           if (turns === 1) {
+            const guide = await read('skill:plugin-development')
+            assert.equal(guide.navigationLabels.apps.zh, '应用')
+            assert.equal(guide.navigationLabels.agent.zh, '智能体')
+            assert.match((await read('reference:i18n')).content, /@flowx\/client-modules\/i18n/)
             assert.equal(await read('plugin:' + name), undefined)
             assert.equal((await invoke('check')).isError, false)
             return

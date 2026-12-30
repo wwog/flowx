@@ -102,6 +102,8 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   assert.equal(checked.status, 2, checked.stderr?.toString())
   assert.match(readFileSync(join(skills, 'workflow-development/SKILL.md'), 'utf8'), /workflow\.validate/)
   assert.ok(existsSync(join(skills, 'plugin-development/templates/page-plugin/client.js')))
+  assert.match(readFileSync(join(skills, 'plugin-development/references/i18n.md'), 'utf8'), /locale\/change/)
+  assert.match(readFileSync(join(skills, 'plugin-development/templates/node-plugin/client.js'), 'utf8'), /export const translate/)
   assert.ok(!existsSync(join(bundle, 'data')))
   assert.ok(!existsSync(join(bundle, 'index.jsonl')))
   const plugin = join(dir, 'probe')

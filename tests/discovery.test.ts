@@ -36,6 +36,7 @@ test('discovery is independent of Agent and initialization never enumerates the 
     const { session } = open(ctx)
     assert.ok(Buffer.byteLength(session.instructions) <= 650)
     assert.match(session.instructions, /flowx_read id=workflows or id=runs directly/)
+    assert.match(session.instructions, /zh\/en.*reference:i18n/)
     assert.doesNotMatch(session.instructions, /skill:app-usage first/)
     await withRuntimeMcp(session, async server => {
       const rpc = async (method: string) => {
@@ -179,14 +180,21 @@ test('release guides and templates load on demand and pass isolated plugin check
     for (const entry of (await d.search({ kind })).items) {
       const resource = await d.read(entry.id)
       if (kind === 'reference') assert.ok(resource.content.length)
-      assert.doesNotMatch(JSON.stringify(resource), /\p{Script=Han}/u)
+      const { navigationLabels, ...instructions } = resource
+      if (entry.id !== 'reference:i18n') assert.equal(navigationLabels, undefined)
+      assert.doesNotMatch(JSON.stringify(instructions), /\p{Script=Han}/u)
     }
   }
   for (const template of ['node-plugin', 'page-plugin', 'mixed-plugin']) {
     const dir = makeTempDir()
     const { files } = await d.read('template:' + template)
-    assert.doesNotMatch(JSON.stringify(files), /\p{Script=Han}/u)
-    for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), String(text))
+    for (const [file, text] of Object.entries(files)) {
+      const source = String(text)
+      // Only the Chinese dictionary contains translated literals.
+      const code = file === 'client.js' ? source.replace(/^  zh: \{.*\},$/m, '') : source
+      assert.doesNotMatch(code, /\p{Script=Han}/u)
+      writeFileSync(join(dir, file), source)
+    }
     assert.ok((await probePlugin(dir, 'check')).ok)
     const result = await probePlugin(dir, 'test', template === 'node-plugin' ? { node: 'my.upper', input: { text: 'hi' } } : {})
     assert.ok(result.ok, result.error)
@@ -227,6 +235,16 @@ test('plugin development reads exactly the requested live plugin and template wi
   const basic = await d.read(key)
   assert.match(basic.hostPlatform, /^[a-z0-9]+-[a-z0-9]+$/)
   assert.match(basic.content, /platforms.*macos-arm64/)
+  assert.match(basic.content, /reference:i18n.*defineMessages.*locale\/change.*translate\(source\)/)
+  assert.deepEqual(basic.navigationLabels.apps, { zh: '应用', en: 'Apps' })
+  assert.deepEqual(basic.navigationLabels.agent, { zh: '智能体', en: 'Agent' })
+  const matches = await d.search({ kind: 'reference', query: 'i18n' })
+  assert.equal(matches.items[0].id, 'reference:i18n')
+  const i18n = await d.read('reference:i18n')
+  assert.deepEqual(i18n.navigationLabels, basic.navigationLabels)
+  for (const term of ['@flowx/client-modules/i18n', 'ctx.locale.current', 'locale/change', 't.label', 'translate(source)', 'enum values']) {
+    assert.ok(i18n.content.includes(term), term)
+  }
   const lifecycle = (await d.read('reference:lifecycle')).content
   assert.match(lifecycle, /4000 files and 32 MiB/)
   assert.match(lifecycle, /CI generates listings\/ and index\.jsonl/)
@@ -754,5 +772,6 @@ test('a non-MCP provider consumes the same tools in process, with no access afte
   assert.equal(response.status, 200)
   for (let i = 0; i < 100 && !session?.signal.aborted; i++) await sleep(5)
   assert.match(result!, /ctx.storage/)
+  assert.match(result!, /reference:i18n/)
   assert.equal((await session!.tools[1].execute({ id: 'node:delay' })).success, false)
 })

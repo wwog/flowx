@@ -1,5 +1,7 @@
 Export a standalone ES module. Inject slots and shell. Register a top-level page with ctx.shell.registerPage(meta, view). client.js may import plain JS files under ./client.modules/ or shared react and react-dom/client. Use an independent scroll container and preserve drafts, focus and scroll position across refreshes. Share business data via host HTTP APIs.
 
+Read reference:i18n for the zh/en dictionary, navigation labels and live updates. Use t.label(key) for page and settings labels. Update text and accessible names on locale/change, including cached views. Release view subscriptions in dispose().
+
 Set meta.cache to 'default' (also used when omitted), 'disposable' or 'pinned'. Each window budgets 8 page instances, counting the active page and all pinned pages. Leaving a disposable page destroys it. Only inactive default pages enter the LRU queue. Internal tabs are managed by the plugin.
 
 At most 7 pages can stay permanently pinned. Workflow, Apps, Agent and Plugins have 4 reserved slots. Other views share 3 slots in request order, including page.setCache('pinned'). Each page needs its own slot. Registration reserves a slot without mounting the view. Excess requests use default LRU until a slot opens, then advance in order. Check page.cache or filter by effective policy in the Plugins panel. Temporary page.pin() locks do not take permanent slots and can allow temporary overflow. Plugin unload and hot replacement release even pinned views.
