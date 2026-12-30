@@ -850,7 +850,9 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const completed = { ...turn, changes, status: 'completed', items: [...updates, { ...answer, text }] }
   const refreshFiles = () => stream().emit('turn', { turn: completed, requests: [] })
   refreshFiles()
-  assert.equal((await wait('.ag-changes-head')).textContent, '已编辑 5 个文件+10-5')
+  assert.equal((await wait('.ag-change-label > span')).textContent, '已编辑 5 个文件')
+  assert.equal(find('.ag-changes-head .ag-change-stats')!.textContent, '+10-5')
+  assert.ok(find('.ag-change-undo:disabled'))
   assert.equal(document.querySelectorAll('.ag-change-row').length, 3)
   assert.equal(find('.ag-change-more')!.textContent, '再显示 2 个文件')
   assert.deepEqual(previews, [])
@@ -891,6 +893,12 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await click('.ag-change-more')
   await wait('.ag-change-more[aria-expanded=false]')
   assert.equal(find('.ag-change-row'), first)
+  assert.equal(thread.scrollTop, 72)
+  await click('.ag-change-view')
+  await wait('dialog.ag-review-dialog[open] .ag-diff-line')
+  assert.equal(document.querySelectorAll('.ag-review-file').length, 5)
+  await click('[aria-label="关闭更改预览"]')
+  await waitFor(() => !find('.ag-review-dialog'))
   assert.equal(thread.scrollTop, 72)
   const arrow = steps.querySelector('svg')!
   const path = arrow.querySelector('path')!.getAttribute('d')

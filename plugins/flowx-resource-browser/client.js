@@ -211,6 +211,7 @@ export function apply(ctx) {
     open(target, cwd) {
       if (panel.hidden) showPanel()
       if (target.url) create('page', target.url)
+      else if (target.review && !target.path) create('review', target, cwd)
       else create('folder', target, cwd)
     },
     async image(path, signal) {
@@ -384,7 +385,9 @@ export function apply(ctx) {
     function open(type, value, path = directory()) {
       tab.view?.dispose?.()
       const options = { tab, cwd: path, target: value, create, desktop, reader, web, ctx }
+      if (type === 'review') tab.title('diff', value.title)
       tab.view = type === 'add' ? launcher(tab, directory, open, web)
+        : type === 'review' ? value.review(file => create('folder', { path: file }, path, tab))
         : type === 'folder' ? files(options) : type === 'terminal' ? terminal(options) : page(options)
       pane.replaceChildren(tab.view.node)
       if (tab.view.number) numberTerminals()

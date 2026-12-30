@@ -19,6 +19,7 @@ import { requests, turnQueue, type TurnOptions, waitingFor } from './turns.ts'
 import { promptSuggestions } from './suggestions.ts'
 import { checkBinding, type Task } from './tasks.ts'
 import { prepare, review } from './worktree.ts'
+import { applyFilePatch } from './file-patch.ts'
 import { registerNodes } from './nodes.ts'
 export type * from './provider.ts'
 export { normalizeAgentUsage } from './provider.ts'
@@ -156,6 +157,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (linked) return { canSync: true, canRelease: linked.sessions.held(linked.session) }
   }
   const syncing = new Map<string, Promise<unknown>>()
+  const patching = new Set<string>()
   async function sessionOperation<T>(id: string, action: () => Promise<T>) {
     // Two windows may open, release or attempt to send to the same chat.
     // Always read the current native position after the previous operation.
@@ -639,6 +641,25 @@ export function apply(ctx: Context, raw: unknown) {
     if (!preview) throw new HttpError(404, 'UNKNOWN_FILE_CHANGE', '找不到这次文件变更')
     return preview
   })
+  post('/chats/:id/file-patch', (data, id) => sessionOperation(id, async () => {
+    const { action } = data
+    if (action !== 'undo' && action !== 'reapply') invalid('请选择撤销或重新应用')
+    const entry = chat(id)
+    const turn = string(data.turn)
+    idle(id)
+    const diff = store.patch(id, turn, action)
+    const cwd = checkedDirectory(entry.project ? project(entry.project).cwd : workspace(id))
+    if (patching.has(cwd) || entry.project && Array.from(active.values()).some(job => job.entry.project === entry.project)) {
+      throw new HttpError(409, 'BUSY', '项目正在使用中，请稍后重试')
+    }
+    patching.add(cwd)
+    try {
+      await applyFilePatch(cwd, diff, action === 'undo')
+      const filePatch = { chat: id, turn, patchAction: store.patched(turn, action) }
+      send('refresh', { filePatch })
+      return filePatch
+    } finally { patching.delete(cwd) }
+  }))
   post('/chats/:id/tool-details', (data, id) => {
     const details = toolDetails(chat(id).id, string(data.turn), string(data.item, 1024))
     if (!details) throw new HttpError(404, 'UNKNOWN_TOOL_CALL', '找不到这次工具调用的详情')
@@ -1040,6 +1061,7 @@ export function apply(ctx: Context, raw: unknown) {
       serviceTier: keepSpeed ? existing?.serviceTier : data.serviceTier === null ? null : string(data.serviceTier),
     }
     const cwd = value?.cwd ?? workspace(entry.id)
+    if (patching.has(cwd)) throw new HttpError(409, 'BUSY', '正在更新项目文件，请稍后重试')
     if (!value) mkdirSync(cwd, { recursive: true })
     checkedDirectory(cwd)
     if (options.edit || existing?.mode !== mode) grants.delete(entry.id)

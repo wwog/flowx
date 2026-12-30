@@ -128,16 +128,44 @@ function append(file: FileChange, patch: string, kind?: string) {
   }
 }
 
+// Only a complete text edit can be reversed. Never rebuild it from the
+// redacted, line-limited preview, or forward provider-supplied file headers.
+function textPatch(source: string, kind: string, raw = false): FileChange['patch'] {
+  if (!source || source.length > 512 * 1024 || source.includes(hidden) || safeText(source) !== source) return
+  if (kind !== 'add' && kind !== 'delete' && kind !== 'update') return
+  if (!raw || kind === 'update') {
+    const start = source.search(/^@@ /m)
+    if (start < 0) return
+    const header = source.slice(0, start)
+    if (/^(?:old mode |new mode |rename |copy )|^(?:index [^ ]+|(?:new|deleted) file mode) (?:120000|160000)$/m.test(header)) return
+    const hunks = source.slice(start)
+    return { kind, hunks: hunks.endsWith('\n') ? hunks : hunks + '\n', executable: /file mode 100755/m.test(header) }
+  }
+  const lines = source.split('\n')
+  const newline = lines.at(-1) === ''
+  if (newline) lines.pop()
+  const add = kind === 'add'
+  const range = add ? '-0,0 +1,' + lines.length : '-1,' + lines.length + ' +0,0'
+  const body = lines.map(line => (add ? '+' : '-') + line + '\n').join('')
+  return { kind, hunks: '@@ ' + range + ' @@\n' + body + (newline ? '' : '\\ No newline at end of file\n') }
+}
+
 export function fileChanges(cwd: string, diff: string | undefined, edits: Iterable<Payload[]>): FileChange[] {
   const files = new Map<string, FileChange>()
-  function file(path: string) {
+  let complete = true
+  function file(path: string, patch?: FileChange['patch']) {
     const name = isAbsolute(path) ? relative(cwd, path) : path.replace(/^\.\//, '')
     let entry = files.get(name)
     if (!entry) {
-      entry = { path: name, added: 0, removed: 0, preview: { lines: [] } }
+      entry = { path: name, added: 0, removed: 0, preview: { lines: [] }, patch }
       files.set(name, entry)
-    }
+    } else complete = false // Multiple edits without a combined patch are preview-only.
+    if (!patch) complete = false
     return entry
+  }
+  function result() {
+    if (!complete) for (const entry of files.values()) delete entry.patch
+    return [...files.values()]
   }
   // The latest turn diff already accounts for repeated edits and reversions.
   // An explicitly empty diff means the turn left no changes.
@@ -149,17 +177,24 @@ export function fileChanges(cwd: string, diff: string | undefined, edits: Iterab
       const names = /^--- (.+)\r?\n\+\+\+ (.+)/m.exec(header)
       const path = names ? (names[2] === '/dev/null' ? names[1] : names[2])
         : /^diff --git .+ ("?b\/.+)$/m.exec(header)?.[1]
-      if (path) append(file(gitPath(path)), section)
+      if (!path) { complete = false; continue }
+      let patch: FileChange['patch']
+      if (names && complete) {
+        const kind = names[1] === '/dev/null' ? 'add' : names[2] === '/dev/null' ? 'delete' : 'update'
+        if (kind !== 'update' || gitPath(names[1]) === gitPath(names[2])) patch = textPatch(section, kind)
+      }
+      append(file(gitPath(path), patch), section)
     }
-    if (files.size) return [...files.values()]
+    if (files.size) return result()
   }
   // Some sessions report only fileChange items. Adds/deletes contain raw text.
   for (const changes of edits) {
     for (const { path, kind, diff } of changes) {
-      if (typeof path !== 'string' || typeof diff !== 'string') continue
+      if (typeof path !== 'string' || typeof diff !== 'string') { complete = false; continue }
       const moved = kind?.move_path
-      append(file(typeof moved === 'string' && moved || path), diff, kind?.type)
+      const patch = complete && !moved ? textPatch(diff, kind?.type, true) : undefined
+      append(file(typeof moved === 'string' && moved || path, patch), diff, kind?.type)
     }
   }
-  return [...files.values()]
+  return result()
 }

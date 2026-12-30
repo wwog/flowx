@@ -181,6 +181,76 @@ test('Edited file rows open the saved turn diff in a resource tab and offer the 
   assert.equal(feed.scrollTop, 64)
 })
 
+test('Turn review shortens checkout labels without changing file targets and syncs undo in place', async t => {
+  const mount = setupClient(t, { visual: true, unmountMs: 20 })
+  const stream = windowStream(t)
+  const project = { id: 'p', name: 'demo', cwd: '/Users/me/projects/demo', bindings: {} }
+  const provider = { id: 'test', name: 'Test', modes: [{ id: 'ask', name: '由我批准' }] }
+  const chat = { id: 'c', project: project.id, provider: provider.id, mode: 'ask', title: '文件改动' }
+  const prefix = '../../../../private/tmp/flowx-review-fix.TzktOb/flowx-marketplace/'
+  const paths = ['.github/check-marketplace.ts', '.github/workflows/marketplace.yml']
+  const changes = paths.map((path, i) => ({ path: prefix + path, added: i ? 3 : 10, removed: i ? 7 : 3 }))
+  const turn = { id: 'two', chat: 'c', status: 'completed', input: { text: '编辑' }, changes,
+    items: [{ id: 'answer', type: 'message', text: '完成' }] }
+  const single = { ...turn, id: 'one', patchAction: 'undo', changes: [{ path: 'src/name.ts', added: 1, removed: 0 }] }
+  const opened: string[] = []
+  const requests: object[] = []
+  const undo = Promise.withResolvers<Response>()
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], providers: [provider], channels: [] })
+    if (url === '/api/agent/models/test') return Response.json([])
+    if (url === '/api/agent/chats/c') return Response.json({ turns: [single, turn], requests: [] })
+    if (url.startsWith('/flowx/storage/')) return Response.json({})
+    const body = JSON.parse(String(init.body))
+    if (url.endsWith('/file-preview')) return Response.json({ lines: [['+', 1, body.turn + '-' + body.index]] })
+    if (url.endsWith('/file-patch')) {
+      requests.push(body)
+      return body.action === 'undo' ? undo.promise : Response.json({ chat: 'c', turn: 'one', patchAction: 'undo' })
+    }
+    if (url === '/api/resources/file') {
+      opened.push(body.path)
+      return Response.json({ image: 'data:image/png;base64,AAAA' })
+    }
+    if (url === '/api/file-picker/list') return Response.json({ cwd: body.path, entries: [], total: 0 })
+    throw Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell', 'flowx-resource-browser'])
+  kernel.get('shell').navigate('agent', { chat: 'c', project: 'p' })
+  const get = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
+  const first = await get('.ag-single-change')
+  const feed = await get('.ag-messages')
+  feed.scrollTop = 66
+  assert.equal(first.querySelector('.ag-change-label > span')!.textContent, '已编辑 name.ts')
+  const [, card] = feed.querySelectorAll<HTMLElement>('.ag-changes')
+  assert.deepEqual(Array.from(card.querySelectorAll('.ag-change-path'), el => el.textContent), paths)
+  assert.equal(card.querySelector('.ag-change-stats')!.textContent, '+13-10')
+  assert.ok(card.querySelector('.ag-change-undo:disabled'))
+  card.querySelector<HTMLElement>('.ag-change-view')!.click()
+  await get('.rb-content .ag-review-list code')
+  await waitFor(() => document.querySelectorAll('.ag-review-list code').length === 2)
+  assert.deepEqual(Array.from(document.querySelectorAll('.ag-review-list code'), el => el.textContent), ['two-0', 'two-1'])
+  ;(await get('.ag-review-bar button:last-child')).click()
+  await waitFor(() => opened.length === 1)
+  card.querySelectorAll('button.ag-change-row')[1].dispatchEvent(new window.MouseEvent('click', { ctrlKey: true, bubbles: true }))
+  await waitFor(() => opened.length === 2)
+  assert.deepEqual(opened, paths.map(path => '/private/tmp/flowx-review-fix.TzktOb/flowx-marketplace/' + path))
+  const action = await get('.ag-change-undo:enabled')
+  action.click()
+  action.click()
+  await get('.ag-change-undo[aria-busy=true]')
+  assert.deepEqual(requests, [{ turn: 'one', action: 'undo' }])
+  const filePatch = { chat: 'c', turn: 'one', patchAction: 'reapply' }
+  undo.resolve(Response.json(filePatch))
+  await waitFor(() => action.textContent === '重新应用' && !action.matches(':disabled'))
+  action.click()
+  await waitFor(() => action.textContent === '撤销')
+  assert.deepEqual(requests[1], { turn: 'one', action: 'reapply' })
+  stream().emit('refresh', { filePatch })
+  await waitFor(() => action.textContent === '重新应用')
+  assert.equal(feed.scrollTop, 66)
+  assert.equal(first, document.querySelector('.ag-single-change'))
+})
+
 test('Agent previews Markdown images and opens file and web links in resource tabs without remounting the chat', async t => {
   const mount = setupClient(t, { visual: true, unmountMs: 20 })
   const stream = windowStream(t)

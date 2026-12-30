@@ -13,6 +13,7 @@ import type { StoredDetails } from './tool-images.ts'
 import type { Attachment } from './attachments.ts'
 import { taskStore, type TaskOrigin } from './tasks.ts'
 import { channelHistory } from './channel-history.ts'
+import { filePatch } from './file-patch.ts'
 
 export interface Project {
   id: string
@@ -57,7 +58,8 @@ export interface Turn {
   durationMs?: number
   activityTitle?: string | null
   usage?: AgentUsage
-  changes?: Omit<FileChange, 'preview'>[]
+  changes?: Pick<FileChange, 'path' | 'added' | 'removed'>[]
+  patchAction?: 'undo' | 'reapply'
   steerable?: boolean
   steerImages?: boolean
   error?: string
@@ -139,6 +141,10 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     CREATE TABLE IF NOT EXISTS agent_file_changes (
       turn TEXT NOT NULL REFERENCES agent_turns(id), idx INTEGER NOT NULL, path TEXT NOT NULL,
       added INTEGER NOT NULL, removed INTEGER NOT NULL, preview TEXT NOT NULL, PRIMARY KEY(turn,idx)
+    );
+    CREATE TABLE IF NOT EXISTS agent_turn_patches (
+      turn TEXT PRIMARY KEY REFERENCES agent_turns(id) ON DELETE CASCADE,
+      diff TEXT NOT NULL, action TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS agent_tool_details (
       turn TEXT NOT NULL REFERENCES agent_turns(id), item TEXT NOT NULL,
@@ -526,6 +532,18 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         WHERE t.chat=? AND t.id=? AND f.idx=?`).get(chat, turn, index)
       if (row) return JSON.parse(String(row.preview))
     },
+    // Copied branch turns share previews, never the original's write action.
+    patch(chat: string, turn: string, action: string) {
+      const row = db.prepare(`SELECT p.diff FROM agent_turn_patches p JOIN agent_current_turns t ON t.id=p.turn
+        WHERE t.chat=? AND t.id=? AND p.action=?`).get(chat, turn, action)
+      if (!row) throw new HttpError(409, 'PATCH_UNAVAILABLE', '本轮更改不可用或已在其他窗口操作')
+      return String(row.diff)
+    },
+    patched(turn: string, action: 'undo' | 'reapply') {
+      const next = action === 'undo' ? 'reapply' : 'undo'
+      db.prepare('UPDATE agent_turn_patches SET action=? WHERE turn=? AND action=?').run(next, turn, action)
+      return next
+    },
     save(turn: Turn, messageAt?: number, details?: ReadonlyMap<string, StoredDetails>, changes?: FileChange[],
       { clearSession = false, direct, origin }: { clearSession?: boolean; direct?: boolean; origin?: TaskOrigin } = {}) {
       withTransaction(db, () => {
@@ -554,6 +572,11 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
             const insert = db.prepare('INSERT INTO agent_file_changes(turn,idx,path,added,removed,preview) VALUES (?,?,?,?,?,?)')
             changes.forEach(({ path, added, removed, preview }, index) =>
               insert.run(turn.id, index, path, added, removed, JSON.stringify(preview)))
+            const diff = turn.status === 'completed' && !origin?.worktree && filePatch(changes)
+            if (diff) {
+              db.prepare("INSERT INTO agent_turn_patches(turn,diff,action) VALUES (?,?,'undo')").run(turn.id, diff)
+              turn.patchAction = 'undo'
+            }
           }
           // A completed workflow advanced the local transcript outside the interactive thread.
           db.prepare('UPDATE agent_chats SET updated=?, session=CASE WHEN ? THEN NULL ELSE session END WHERE id=?')
@@ -582,11 +605,12 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     },
     history(id: string, format?: MessageText) {
       return db.prepare(`SELECT t.id,t.chat,t.input,t.items,t.status,t.error, d.duration_ms AS durationMs, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey,
-        m.started_at AS startedAt, m.usage,
+        m.started_at AS startedAt, m.usage, p.action AS patchAction,
         (SELECT json_group_array(json_object('path',path,'added',added,'removed',removed) ORDER BY idx)
          FROM agent_file_changes WHERE turn=t.source_turn) AS changes
         FROM agent_current_turns t LEFT JOIN agent_workflow_turns w ON w.turn=t.id
         LEFT JOIN agent_turn_metrics m ON m.turn=t.id
+        LEFT JOIN agent_turn_patches p ON p.turn=t.id
         LEFT JOIN agent_turn_times d ON d.turn=t.source_turn WHERE t.chat=? ORDER BY t.position`).all(id)
         .map(row => ({ ...row, id: String(row.id), input: JSON.parse(String(row.input)),
           usage: row.usage ? JSON.parse(String(row.usage)) : undefined,

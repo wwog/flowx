@@ -28,9 +28,15 @@ function mergeWorkflow(history, message) {
 
 function useChatStream(id, refresh, visit) {
   const { data, retry, error, update, loading } = useAgentRead(id && '/chats/' + encodeURIComponent(id), { visit })
+  function patchState({ chat, turn, patchAction }) {
+    if (chat === id) update('patch:' + turn, history => ({ ...history,
+      turns: history.turns.map(row => row.id === turn ? { ...row, patchAction } : row) }))
+  }
   const offline = useAgentEvents(event => {
+    const change = event?.type === 'refresh' && JSON.parse(event.data)
+    if (change?.filePatch) return patchState(change.filePatch)
     refresh()
-    if (!event ? !loading : event.type === 'hello' || JSON.parse(event.data).started === id) retry()
+    if (!event ? !loading : event.type === 'hello' || change.started === id) retry()
   }, event => {
     const change = JSON.parse(event.data)
     if (event.type === 'turn') {
@@ -39,7 +45,7 @@ function useChatStream(id, refresh, visit) {
       update(change.id, history => mergeWorkflow(history, change))
     }
   }, visit)
-  return { history: data, offline, reload: retry, error }
+  return { history: data, offline, reload: retry, error, patchState }
 }
 
 export function Agent({ sidebar, shell, state, css, festivals, resources, desktop, FilePicker, cardView, visit }) {
@@ -82,7 +88,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   // A provider may withdraw a mode. Never replace an existing choice with broader permissions.
   const mode = provider && (provider.modes.find(m => m.id === selectedMode)
     ?? (selectedMode ? { name: '选择权限' } : provider.modes[0]))
-  const { history, offline, reload, error: historyError } = useChatStream(chat?.id, refresh, visit)
+  const { history, offline, reload, error: historyError, patchState } = useChatStream(chat?.id, refresh, visit)
   const readError = listError || historyError
   useEffect(() => { if (readError) fail(readError) }, [readError])
   const turns = history?.turns ?? []
@@ -191,6 +197,14 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const cwd = chat?.project ? project?.cwd : history?.workspace
   const actions = useMemo(() => ({
     visit, browser, cwd, fail, pending: branching, branchDisabled,
+    applyPatch: !branchDisabled && !locked && (async (turn, action) => {
+      fail('')
+      try { patchState(await api('/chats/' + encodeURIComponent(chat.id) + '/file-patch', { turn, action })) }
+      catch (e) {
+        if (state.selection?.chat === chat.id && !visit.aborted) fail(e.message)
+        reload()
+      }
+    }),
     branch: canBranch ? async turn => {
       if (branchDisabled) return
       const initial = state.selection
@@ -206,7 +220,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
         if (!visit.aborted && state.selection === initial) fail(e.message)
       } finally { setBranching(null) }
     } : undefined,
-  }), [visit, chat?.id, canBranch, branching, branchDisabled, browser, cwd])
+  }), [visit, chat?.id, canBranch, branching, branchDisabled, browser, cwd, locked])
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   return h('div', { className: 'ag-main', ref: main },
     h('style', null, css),

@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { agentStore } from '../packages/agent/src/store.ts'
+import { applyFilePatch, filePatch } from '../packages/agent/src/file-patch.ts'
+import { fileChanges } from '../packages/agent-codex/src/changes.ts'
 import { channelDialog } from '../packages/agent/src/channel-dialog.ts'
 import { commandAction, transcript, reverse } from '../packages/agent-codex/src/events.ts'
 import { storeDetails } from '../packages/agent/src/tool-images.ts'
@@ -1749,6 +1751,80 @@ test('Codex keeps the final turn diff out of message text and scopes previews to
   await json(host, '/turns', { ...prompt, project, chat, text: 'show-history' })
   const next = await until(host, chat, s => s.turns[1]?.status === 'completed')
   assert.doesNotMatch(JSON.stringify(next.turns[1]), /src\/main|const x/)
+})
+
+test('Undo and reapply use only the saved whole turn, protect concurrent edits and persist across restart', async t => {
+  const cwd = makeTempDir()
+  const config = options()
+  let host = await startExampleHost(config)
+  t.after(() => host.host.stop())
+  const { id: project } = await json(host, '/projects', { cwd })
+  const { chat, turn } = await json(host, '/turns', { ...prompt, project, text: 'file changes' })
+  const { turns } = await until(host, chat, s => s.turns[0].status === 'completed')
+  assert.equal(turns[0].patchAction, 'undo')
+  assert.doesNotMatch(JSON.stringify(turns), /@@ -134|const x|diff --git/)
+  const path = '/chats/' + chat + '/file-patch'
+  const patch = (action: string) => api(host, path, { turn, action })
+  const first = join(cwd, 'src/main.ts')
+  const second = join(cwd, 'old file.txt')
+  mkdirSync(join(cwd, 'src'))
+  const prefix = 'other\n'.repeat(133) + 'one\ntwo\nthree\n'
+  const rest = 'four\nfive\n' + 'other\n'.repeat(9) + 'start\n'
+  const current = prefix + 'const x = 42\n' + rest + 'last\n'
+  writeFileSync(first, current)
+  writeFileSync(second, 'local edit')
+  assert.equal((await patch('unknown')).status, 400)
+  assert.equal((await patch('reapply')).status, 409)
+  assert.equal((await patch('undo')).status, 409)
+  assert.equal(readFileSync(first, 'utf8'), current)
+  assert.equal(readFileSync(second, 'utf8'), 'local edit')
+  unlinkSync(second)
+  const events = await openSse(host.base + '/api/agent/events')
+  const undo = await Promise.all([patch('undo'), patch('undo')])
+  assert.deepEqual(undo.map(r => r.status).sort(), [200, 409])
+  const change = await events.waitForEvent(e => !!e.data.filePatch, 'file patch')
+  assert.deepEqual(change.data.filePatch, { chat, turn, patchAction: 'reapply' })
+  await events.close()
+  assert.equal(readFileSync(first, 'utf8'), prefix + rest + 'first\nsecond\n')
+  assert.equal(readFileSync(second, 'utf8'), 'removed')
+  await host.host.stop()
+  host = await startExampleHost({ ...config, dataDir: host.dataDir })
+  assert.equal((await json(host, '/chats/' + chat)).turns[0].patchAction, 'reapply')
+  assert.deepEqual(await json(host, path, { turn, action: 'reapply' }), { chat, turn, patchAction: 'undo' })
+  assert.equal(readFileSync(first, 'utf8'), current)
+  assert.equal(existsSync(second), false)
+  assert.deepEqual((await json(host, '/chats/' + chat)).turns[0].changes, turns[0].changes)
+  const other = await json(host, '/turns', { ...prompt, project, text: 'reverted' })
+  await until(host, other.chat, s => s.turns[0].status === 'completed')
+  assert.equal((await api(host, '/chats/' + other.chat + '/file-patch', { turn, action: 'undo' })).status, 409)
+})
+
+test('Turn patches exclude partial, sensitive and external edits and never follow symlinks', async () => {
+  const cwd = makeTempDir()
+  const other = makeTempDir()
+  const add = { path: '图 1.txt', kind: { type: 'add' }, diff: 'hello\n+world' }
+  const changes = (edits: object[]) => fileChanges(cwd, undefined, [edits])
+  const patch = filePatch(changes([add]))!
+  await applyFilePatch(cwd, patch, false)
+  assert.equal(readFileSync(join(cwd, add.path), 'utf8'), add.diff)
+  await applyFilePatch(cwd, patch, true)
+  assert.equal(existsSync(join(cwd, add.path)), false)
+  for (const path of ['../outside', '/other/file', '.git/config', 'a/../b']) {
+    assert.equal(filePatch(changes([add, { ...add, path }])), undefined)
+  }
+  assert.equal(filePatch(changes([add, add])), undefined)
+  assert.equal(filePatch(changes([{ ...add, diff: 'token=private' }])), undefined)
+  assert.equal(filePatch(changes([add, { path: 'missing', kind: { type: 'delete' } }])), undefined)
+  const link = 'diff --git a/a b/a\nnew file mode 120000\n--- /dev/null\n+++ b/a\n@@ -0,0 +1 @@\n+link\n'
+  assert.equal(filePatch(fileChanges(cwd, link, [])), undefined)
+  const injected = '@@ -1 +1 @@\n-old\n+new\n--- a/extra\n+++ b/extra\n@@ -1 +1 @@\n-more\n+changed'
+  assert.equal(filePatch(changes([{ ...add, kind: { type: 'update' }, diff: injected }])), undefined)
+  assert.equal(filePatch(changes([{ ...add, kind: { type: 'update' }, diff: '@@ -1,3 +1 @@\n-old\n+new' }])), undefined)
+  symlinkSync(other, join(cwd, 'link'), 'dir')
+  const target = join(other, 'one.txt')
+  writeFileSync(target, 'hello\n+world')
+  await assert.rejects(applyFilePatch(cwd, filePatch(changes([{ ...add, path: 'link/one.txt' }]))!, true))
+  assert.equal(readFileSync(target, 'utf8'), add.diff)
 })
 
 test('Codex scrubs commands, split output and replayed shell steps before delivery', () => {

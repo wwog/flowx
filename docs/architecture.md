@@ -396,7 +396,13 @@ Codex 的 `sleep` 可被用户输入提前唤醒。`wait` 活动的 `durationMs`
 
 会话快照和 SSE 的 `turn.changes` 只包含路径及增删行数。[消息卡片](../plugins/flowx-agent/client.modules/changes.js)按会话、轮次和文件序号读取预览，复用 Markdown 的语法高亮。预览不接受磁盘路径，不进入续聊上下文，也不转发到通讯渠道。编辑详情和差异预览在截断前遮盖常见凭据。按新旧文件分别跟踪多行私钥区段，预览保留原行号和增删统计。
 
+单文件卡片将文件名放在标题里。多文件列表按工作目录缩短路径。对于项目外的临时检出目录，保留最后一级共同目录和各文件的相对路径。缩短后重名时保留原路径。标题和「查看更改」打开本轮差异。多文件使用一个独立的[资源标签](../plugins/flowx-resource-browser/client.js)，默认展开前 3 个文件，按展开状态读取预览。未启用资源浏览器时复用同一视图显示弹窗。
+
 指针在同一文件行停留满 1 秒才加载差异预览，换行后重新计时。键盘聚焦和点击无需等待。点击文件行时，Agent 通过 `resourceBrowser.open` 在[文件标签](../plugins/flowx-resource-browser/client.modules/files.js)中挂载该文件的只读差异。标签复用已加载的悬停预览，缺少预览时独立读取同一轮的记录。切换文件或关闭标签会卸载视图并取消在途请求。「打开文件」和 ⌘ / Ctrl 点击按本轮工作目录解析原始文件名，读取磁盘上的当前版本。
+
+提供者可另交完整的 `FileChange.patch`。主机在[组装补丁](../packages/agent/src/file-patch.ts)时逐个核对相对路径、差异块行数和增删计数，按文件清单生成文件头。整轮通过检查且补丁不超过 512 KiB 时，主机将补丁和可执行方向写入 `agent_turn_patches`。需要脱敏、补丁不完整、独立 worktree 和未成功的轮次只保留预览。分支复制的轮次不继承原轮次的撤销权限。
+
+`POST /api/agent/chats/:id/file-patch` 按当前会话、有效轮次与方向查找已保存的补丁。主机从会话确定工作目录，串行执行同一会话的操作，项目忙时拒绝写入。一次 `git apply` 处理整轮，撤销时使用 `--reverse`。成功后切换 `patchAction`，通过 SSE 通知其他窗口。补丁正文不随快照或事件下发，操作不改写轮次终态和预览。
 
 [工具详情](../packages/agent-codex/src/tool-details.ts)从 MCP、动态工具和协作调用中提取参数和返回内容，遮盖文本中的常见凭据，略去私有元数据，将返回图片与文字分开。提供者通过 `sink.item(item, details)` 分开提交摘要和详情。主机按轮次和调用 ID 合并分批到达的参数与结果，在同一事务中更新 `agent_turns`、`agent_tool_details` 和 `agent_tool_images`。详情正文和图片不随会话快照、SSE 或续聊历史发送。[活动列表](../plugins/flowx-agent/client.modules/activity.js)仅在展开时按会话、轮次和调用 ID 读取详情，`detailsVersion` 变化时刷新。参数与返回文字可分别滚动和复制。
 

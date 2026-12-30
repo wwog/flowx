@@ -93,6 +93,8 @@ export interface FileChange {
   path: string
   added: number
   removed: number
+  /** Complete, credential-free unified hunks, without file headers. Host only. */
+  patch?: { kind: 'add' | 'delete' | 'update'; hunks: string; executable?: boolean }
   preview: {
     lines: (['+' | '-' | ' ', number, string] | ['gap', number])[]
     truncated?: boolean
@@ -237,7 +239,7 @@ export interface TurnSink {
   usage?(snapshot: AgentUsage): void
   /** Switch the reviewer for subsequent steps of this turn, leaving open requests intact. */
   setAutoReview?(enable: () => Promise<void>): void
-  /** Display-only changes for this turn. A new snapshot replaces the previous one. */
+  /** A new snapshot replaces the previous one. Undo needs a patch for every file. */
   changes?(files: FileChange[]): void
   session(id: string): void
   /** Confirm the native revert before submitting the new user input. */

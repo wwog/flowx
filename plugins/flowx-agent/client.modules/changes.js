@@ -1,6 +1,6 @@
-import { createElement as h, memo, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, memo, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { icon, Reveal, useAgentRead } from './ui.js'
+import { icon, Reveal, useAction, useAgentRead } from './ui.js'
 import { codeTokens } from './markdown.js'
 import { absolutePath, ResourceContext } from './resources.js'
 import { diffCss } from './style.js'
@@ -74,13 +74,89 @@ function Review({ file, chat, turn, index, preview, openFile }) {
     diffBody(file, preview || data, error))
 }
 
-// The tab can outlive the chat. Keep only this file and its saved preview.
+// Only shorten labels. The original path and index still identify the file
+// when opening the working copy or requesting a saved preview.
+function changePaths(changes, cwd) {
+  const base = cwd && cwd.replace(/\/+$/, '') + '/'
+  const paths = changes.map(({ path }) => {
+    if (!path.startsWith('/') && !path.startsWith('../')) {
+      // Some repository-relative paths repeat the working directory's suffix.
+      const name = path.replace(/^\.\//, '')
+      if (base) {
+        for (let end = name.lastIndexOf('/', base.length); end > 0; end = name.lastIndexOf('/', end - 1)) {
+          if (base.endsWith('/' + name.slice(0, end + 1))) return name.slice(end + 1)
+        }
+      }
+      return name
+    }
+    const absolute = absolutePath(path, cwd)
+    if (base && absolute?.startsWith(base)) return absolute.slice(base.length)
+    return absolute || path
+  })
+  // A temporary checkout can be gone already. For external files keep the
+  // last shared directory plus the distinct subpaths within that checkout.
+  const outside = paths.filter(path => path.startsWith('/') || path.startsWith('../'))
+  if (!outside.length) return new Set(paths).size === paths.length ? paths : changes.map(file => file.path)
+  const common = outside[0].split('/').slice(0, -1)
+  for (const path of outside.slice(1)) {
+    const parts = path.split('/')
+    let n = 0
+    while (n < common.length && n < parts.length - 1 && common[n] === parts[n]) n++
+    common.length = n
+  }
+  const labels = paths.map(path => {
+    if (!path.startsWith('/') && !path.startsWith('../')) return path
+    return path.split('/').slice(Math.max(0, common.length - 1)).join('/')
+  })
+  return new Set(labels).size === labels.length ? labels : changes.map(file => file.path)
+}
+
+function ReviewFile({ chat, turn, index, file, label, openFile }) {
+  const [expanded, expand] = useState(index < 3)
+  const { data, error } = usePreview(expanded ? chat : null, turn, index)
+  return h('div', { className: 'ag-review-file' },
+    h('div', { className: 'ag-review-bar' },
+      h('button', { type: 'button', 'aria-expanded': expanded, onClick: () => expand(!expanded) },
+        icon('right', 14), h('span', null, label), stats(file)),
+      openFile && h('button', { type: 'button', onClick: openFile, 'aria-label': '打开文件 ' + file.path }, '打开文件')),
+    expanded && diffBody(file, data, error))
+}
+
+function ReviewList({ changes, paths, chat, turn, total, openFile, cwd, close }) {
+  return h('div', { className: 'ag-review', role: 'region', 'aria-label': '本轮改动' },
+    h('style', null, diffCss),
+    h('header', null, '本轮改动 · ' + changes.length + ' 个文件', stats(total),
+      close && h('button', { type: 'button', onClick: close, 'aria-label': '关闭更改预览' }, icon('close'))),
+    h('div', { className: 'ag-review-list' }, changes.map((file, index) => {
+      const path = absolutePath(file.path, cwd)
+      return h(ReviewFile, { key: index, file, index, chat, turn, label: paths[index],
+        openFile: openFile && path && (() => openFile(path)) })
+    })))
+}
+
+function ReviewDialog({ close, visit, ...props }) {
+  const ref = useRef(null)
+  useLayoutEffect(() => {
+    const dialog = ref.current
+    dialog.showModal()
+    visit?.addEventListener('abort', close, { once: true })
+    return () => {
+      visit?.removeEventListener('abort', close)
+      if (dialog.open) dialog.close()
+    }
+  }, [])
+  return h('dialog', { ref, className: 'ag-table-preview ag-review-dialog', 'aria-label': '查看更改',
+    onCancel: e => { e.preventDefault(); close() }, onClick: e => { if (e.target === e.currentTarget) close() } },
+    h(ReviewList, { ...props, close }))
+}
+
+// Tabs can outlive the chat. Keep only the saved review's inputs.
 function reviewTab(props) {
   return openFile => {
     const node = document.createElement('div')
     node.style.display = 'contents'
     const root = createRoot(node)
-    root.render(h(Review, { ...props, openFile }))
+    root.render(h(props.changes ? ReviewList : Review, { ...props, openFile }))
     return { node, dispose: () => root.unmount() }
   }
 }
@@ -122,8 +198,12 @@ function Preview({ id, file, chat, turn, index, close, snapshot }) {
   return h(DiffCard, { id, ref, popover: 'manual', className: 'ag-diff', file, preview, error })
 }
 
-export function FileChanges({ turn: { id: turn, chat, changes } }) {
-  const { browser, cwd } = useContext(ResourceContext) || {}
+export function FileChanges({ turn: { id: turn, chat, changes, patchAction } }) {
+  const { browser, cwd, visit, applyPatch } = useContext(ResourceContext) || {}
+  const { busy, run } = useAction()
+  const [review, setReview] = useState(false)
+  const paths = useMemo(() => changePaths(changes, cwd), [changes, cwd])
+  const single = changes.length === 1
   const snapshot = useRef(null)
   const [expanded, expand] = useState(false)
   const [active, show] = useState(null)
@@ -141,10 +221,34 @@ export function FileChanges({ turn: { id: turn, chat, changes } }) {
     total.added += file.added
     total.removed += file.removed
   }
+  const overview = { chat, turn, changes, paths, cwd, total }
+  function view() {
+    open(null)
+    if (!browser) return setReview(true)
+    if (single) return openFile(0)
+    browser.open({ title: '本轮改动', review: reviewTab(overview) }, cwd)
+  }
+  function openFile(index, event) {
+    const file = changes[index]
+    const path = absolutePath(file.path, cwd)
+    if (!browser || !path) return open(index)
+    const target = { path }
+    if (!event?.metaKey && !event?.ctrlKey) {
+      target.review = reviewTab({ file, chat, turn, index, preview: active === index && snapshot.current })
+    }
+    open(null)
+    browser.open(target, cwd)
+  }
+  function heading(title) {
+    return h(Fragment, null, icon('changes', 22), h('span', { className: 'ag-change-label' },
+      h('span', null, title), stats(total),
+      h('span', { className: 'ag-change-hint', 'aria-hidden': true }, '查看更改', icon('expand', 12))))
+  }
   function row(file, index) {
-    const split = file.path.lastIndexOf('/') + 1
+    const path = paths[index]
+    const split = path.lastIndexOf('/') + 1
     const selected = active === index
-    return h('div', { key: index,
+    return h('div', { key: index, className: single ? 'ag-single-change' : undefined,
       onPointerEnter: e => {
         if (e.pointerType === 'touch' || e.buttons) return
         if (selected) return cancel()
@@ -154,29 +258,32 @@ export function FileChanges({ turn: { id: turn, chat, changes } }) {
       onPointerLeave: e => { if (e.pointerType !== 'touch') open(null, 120) },
       onBlur: e => { if (!e.currentTarget.contains(e.relatedTarget)) open(null) },
     },
-      h('button', { className: 'ag-change-row', type: 'button', 'aria-expanded': selected,
-        'aria-controls': selected ? id : undefined,
+      h('button', { className: single ? 'ag-change-row ag-change-summary' : 'ag-change-row',
+        type: 'button', 'aria-expanded': selected, 'aria-controls': selected ? id : undefined,
+        'aria-label': (single ? '已编辑 ' : '') + file.path + ' +' + file.added + ' -' + file.removed,
         onFocus: e => { if (e.target.matches(':focus-visible')) open(index) },
-        onClick: e => {
-          const path = absolutePath(file.path, cwd)
-          if (!browser || !path) return open(index)
-          const target = { path }
-          if (!e.metaKey && !e.ctrlKey) {
-            target.review = reviewTab({ file, chat, turn, index, preview: selected && snapshot.current })
-          }
-          open(null)
-          browser.open(target, cwd)
-        },
-      }, h('span', { className: 'ag-change-path' },
-        h('span', null, file.path.slice(0, split)), h('span', null, file.path.slice(split))), stats(file)),
+        onClick: e => openFile(index, e),
+      }, single ? heading('已编辑 ' + path.slice(split)) : h(Fragment, null,
+        h('span', { className: 'ag-change-path' },
+          h('span', null, path.slice(0, split)), h('span', null, path.slice(split))), stats(file))),
       selected && h(Preview, { id, file, chat, turn, index, snapshot, close: () => open(null) }))
   }
+  const reapply = patchAction === 'reapply'
   return h('div', { className: 'ag-changes' },
-    h('div', { className: 'ag-changes-head' }, icon('changes', 22),
-      h('div', null, '已编辑 ' + changes.length + ' 个文件', stats(total))),
-    changes.slice(0, 3).map(row),
+    h('div', { className: 'ag-changes-head' },
+      single ? row(changes[0], 0) : h('button', { className: 'ag-change-summary', type: 'button',
+        'aria-label': '查看更改，已编辑 ' + changes.length + ' 个文件', onClick: view },
+        heading('已编辑 ' + changes.length + ' 个文件')),
+      h('div', { className: 'ag-change-actions' },
+        h('button', { className: 'ag-change-undo', type: 'button', disabled: busy || !patchAction || !applyPatch,
+          'aria-busy': busy, 'data-tooltip': !patchAction ? '本轮没有可安全撤销的完整补丁' : undefined,
+          onClick: () => run(() => applyPatch(turn, patchAction)) },
+        reapply ? '重新应用' : '撤销', icon(reapply ? 'redo' : 'undo', 13)),
+        h('button', { className: 'ag-change-view', type: 'button', onClick: view }, '查看更改'))),
+    !single && changes.slice(0, 3).map(row),
     changes.length > 3 && h(Reveal, { open: expanded }, () => changes.slice(3).map((file, i) => row(file, i + 3))),
     changes.length > 3 && h('button', { type: 'button', className: 'ag-change-more',
       'aria-expanded': expanded, onClick: () => expand(!expanded) },
-      expanded ? '收起' : '再显示 ' + (changes.length - 3) + ' 个文件', icon('right', 14)))
+      expanded ? '收起' : '再显示 ' + (changes.length - 3) + ' 个文件', icon('right', 14)),
+    review && h(ReviewDialog, { ...overview, visit, close: () => setReview(false) }))
 }
