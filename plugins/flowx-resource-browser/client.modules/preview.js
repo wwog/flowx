@@ -1,6 +1,6 @@
 import { t } from './locale.js'
 import { office } from './office.js'
-import { basename, h, icon, tool } from './ui.js'
+import { basename, fileNote, h, icon, tool } from './ui.js'
 
 export function formatOf(path, data) {
   if (data.action) return
@@ -44,23 +44,22 @@ function picture(src, path) {
     fit.textContent = scale ? Math.round(scale * 100) + '%' : t('适应')
   }
   image.ondblclick = () => zoom(scale ? undefined : image.naturalWidth / image.width)
-  image.onerror = () => area.replaceChildren(message(t('此图像格式无法预览')))
+  image.onerror = () => area.replaceChildren(fileNote('此图像格式无法预览'))
   return h('div', { class: 'rb-image' }, area, h('div', { class: 'rb-zoom' },
     tool('minus', t('缩小'), () => zoom(.8)), fit, tool('add', t('放大'), () => zoom(1.25))))
 }
 
-const message = text => h('div', { class: 'rb-note', role: 'status' }, text)
 
 function table(vendor, text, delimiter) {
   const { data } = vendor.csv.parse(text, { delimiter, preview: 1002, skipEmptyLines: true })
-  if (!data.length) return message(t('此文件为空'))
+  if (!data.length) return fileNote('此文件为空')
   const columns = Math.min(100, Math.max(...data.map(row => row.length)))
   const count = Math.min(data.length, 1001, Math.floor(20000 / columns))
   const rows = data.slice(0, count).map((row, index) =>
     h('tr', {}, h('th', {}, index || ''), Array.from({ length: columns }, (_, col) =>
       h(index ? 'td' : 'th', {}, row[col] ?? ''))))
   return h('div', {}, h('table', {}, h('thead', {}, rows[0]), h('tbody', {}, rows.slice(1))),
-    (count < data.length || data.some(row => row.length > columns)) && message(t('表格已截断，切换到源码查看全部内容')))
+    (count < data.length || data.some(row => row.length > columns)) && fileNote('表格已截断，切换到源码查看全部内容'))
 }
 
 function archive(vendor, bytes) {
@@ -71,12 +70,29 @@ function archive(vendor, bytes) {
       if (entries.length <= 1000) entries.push(item)
       return false
     } })
-  } catch { return message(t('无法读取 ZIP 目录')) }
-  if (!entries.length) return message(t('压缩包为空'))
+  } catch { return fileNote('无法读取 ZIP 目录') }
+  if (!entries.length) return fileNote('压缩包为空')
   return h('div', { class: 'rb-archive' }, entries.slice(0, 1000).map(item =>
     h('div', { class: 'rb-row' }, icon(item.name.endsWith('/') ? 'directory' : 'file'),
-      h('span', {}, item.name), h('small', {}, item.originalSize.toLocaleString() + ' B'))),
-    entries.length > 1000 && message(t('仅显示前 1,000 项')))
+      h('span', {}, item.name), h('small', { dataset: { size: item.originalSize } }, item.originalSize.toLocaleString(t.tag) + ' B'))),
+    entries.length > 1000 && fileNote('仅显示前 1,000 项'))
+}
+
+// Never reload an iframe, reset image zoom or discard the selected worksheet.
+export function translatePreview(preview, format) {
+  const frame = preview.querySelector('iframe')
+  if (frame) frame.title = format === 'markdown' ? t('Markdown 预览') : format === 'pdf' ? t('PDF 预览') : t('HTML 预览')
+  const fit = preview.querySelector('.rb-scale')
+  if (fit) {
+    fit.setAttribute('aria-label', t('适应窗口'))
+    if (!fit.textContent.endsWith('%')) fit.textContent = t('适应')
+    fit.previousElementSibling.setAttribute('aria-label', t('缩小'))
+    fit.nextElementSibling.setAttribute('aria-label', t('放大'))
+  }
+  preview.querySelector('.rb-office select')?.setAttribute('aria-label', t('工作表'))
+  for (const size of preview.querySelectorAll('.rb-archive [data-size]')) {
+    size.textContent = Number(size.dataset.size).toLocaleString(t.tag) + ' B'
+  }
 }
 
 export function render(format, path, data, content, vendor) {
@@ -91,7 +107,7 @@ export function render(format, path, data, content, vendor) {
     case 'pdf': return h('iframe', { title: t('PDF 预览'), src: data.url })
     case 'audio': case 'video': {
       const media = h(format, { controls: true, src: data.url, preload: 'metadata', 'aria-label': basename(path) })
-      media.onerror = () => media.replaceWith(message(t('当前系统无法播放此媒体格式')))
+      media.onerror = () => media.replaceWith(fileNote('当前系统无法播放此媒体格式'))
       return media
     }
   }

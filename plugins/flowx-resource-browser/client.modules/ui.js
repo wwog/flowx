@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { h, apiRequest, sidebarIcon } from '@flowx/client-modules/ui'
 
 export { h }
@@ -50,6 +51,10 @@ export function label(button, name, title) {
 }
 export function tool(name, title, onClick) {
   return label(h('button', { type: 'button', class: 'rb-tool', 'data-tooltip': '', onClick }), name, title)
+}
+// Mark only Flowx-owned labels. File names, preview data and server errors stay verbatim.
+export function fileNote(key) {
+  return h('div', { class: 'rb-note', role: 'status', dataset: { rbText: key } }, t(key))
 }
 export const focus = element => element?.focus({ preventScroll: true })
 export const basename = path => path.split(/[\\/]/).pop() || path

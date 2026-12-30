@@ -1,5 +1,5 @@
 import { t } from './client.modules/locale.js'
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 
@@ -47,6 +47,7 @@ function icon(name) {
 }
 
 function FilePicker({ mode, initial, onClose, caption, note, onDownload, browse }) {
+  const language = useSyncExternalStore(t.subscribe, t.snapshot)
   const dialog = useRef(null)
   const address = useRef(null)
   const [query, request] = useState({ path: initial, hidden: false, offset: 0 })
@@ -56,7 +57,7 @@ function FilePicker({ mode, initial, onClose, caption, note, onDownload, browse 
   const [error, fail] = useState('')
   const [loading, wait] = useState(true)
   const folder = mode === 'directory'
-  const title = caption || (folder ? t('选择文件夹') : t('选择文件'))
+  const title = caption?.[language] || caption || (folder ? t('选择文件夹') : t('选择文件'))
   const cancel = () => onClose(null)
   const result = list?.cwd === path && !loading && !error && (folder ? path : selected)
   function navigate(path, hidden = query.hidden) {
@@ -103,7 +104,8 @@ function FilePicker({ mode, initial, onClose, caption, note, onDownload, browse 
     h('style', null, css),
     h('header', null, h('strong', null, title),
       h('button', { 'aria-label': t('关闭选择器'), 'data-tooltip': '', onClick: cancel }, icon('close'))),
-    note && h('div', { className: 'fx-scroll', style: { color: 'var(--fx-muted)', overflowWrap: 'anywhere', maxHeight: '16vh' } }, note),
+    note && h('div', { className: 'fx-scroll', style: { color: 'var(--fx-muted)', overflowWrap: 'anywhere', maxHeight: '16vh' } },
+      typeof note === 'function' ? note() : note),
     h('form', { onSubmit: e => { e.preventDefault(); e.stopPropagation(); navigate(path) } },
       h('button', { type: 'button', 'data-tooltip': '', 'aria-label': t('主目录'), onClick: () => navigate() }, icon('home')),
       h('button', { type: 'button', 'data-tooltip': '', 'aria-label': t('上一级'), disabled: !list?.parent,
@@ -156,11 +158,11 @@ export function apply(ctx) {
     })
   }
   ctx.provide('pickDirectory', (initial, signal) =>
-    openPicker({ mode: 'directory', initial, caption: t('选择文件树根目录') }, signal))
+    openPicker({ mode: 'directory', initial, caption: t.label('选择文件树根目录') }, signal))
   ctx.provide('pickExportDirectory', async ({ caption, note }) => {
     const result = await openPicker({ mode: 'directory', caption, note, allowDownload: true })
     return typeof result === 'string' ? { directory: result } : result
   })
   ctx.provide('browseDirectory', (initial, signal) =>
-    openPicker({ mode: 'file', initial, caption: t('浏览主机目录'), browse: true }, signal))
+    openPicker({ mode: 'file', initial, caption: t.label('浏览主机目录'), browse: true }, signal))
 }

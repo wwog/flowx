@@ -80,6 +80,13 @@ test('desktop split button opens the primary target, handles the keyboard and ke
   const file = get('.rb-view').firstChild
   const tree = get('.rb-tree')
   tree.scrollTop = 42
+  const before = calls.length
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'en' } })
+  assert.equal(button('Open with VS Code'), primary())
+  assert.equal(button('Open options').dataset.hint, 'Open options')
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'zh' } })
+  assert.equal(calls.length, before)
+  assert.equal(tree.scrollTop, 42)
   primary().click()
   assert.deepEqual(calls.at(-1), { path: '/project/start.ts', action: { type: 'open', target: 'vscode' } })
   const key = (target: HTMLElement, key: string) =>
@@ -91,6 +98,10 @@ test('desktop split button opens the primary target, handles the keyboard and ke
   assert.equal(document.activeElement, button('VS Code'))
   key(menu(), 'End')
   assert.equal(document.activeElement, button('另存为…'))
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'en' } })
+  assert.equal(document.activeElement, button('Save as…'))
+  assert.equal(button('Show in Finder').textContent, 'Show in Finder')
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'zh' } })
   key(menu(), 'Escape')
   assert.equal(menu(), null)
   assert.equal(document.activeElement, options())

@@ -372,9 +372,9 @@ export function exportWorkflow(app, id) {
     const filename = (spec.title || id).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 64) + '.flowx.json'
     const pick = app.get('pickExportDirectory')
     if (pick) {
-      const note = filename + (spec.plugins?.length
-        ? t(' · 包含插件源码与资源：') + spec.plugins.map(p => p.name + ' v' + p.version).join('、') + t('。分享前请检查敏感信息。') : '')
-      const choice = await pick({ caption: t('导出工作流'), note })
+      const note = () => filename + (spec.plugins?.length
+        ? t(' · 包含插件源码与资源：') + spec.plugins.map(p => p.name + ' v' + p.version).join(t.language === 'en' ? ', ' : '、') + t('。分享前请检查敏感信息。') : '')
+      const choice = await pick({ caption: t.label('导出工作流'), note })
       if (!choice || !app.rootEl) return
       if (choice.directory) {
         const { path: saved } = await workflowRequest(source, '/export', {

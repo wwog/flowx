@@ -31,8 +31,9 @@ export function files({ tab, cwd, target, create, ctx }) {
   const flip = tool('code', t('显示源码'), () => setMode(loaded.mode === 'preview' ? 'source' : 'preview'))
   const menu = h('div', { class: 'rb-menu fx-scroll', hidden: true })
   const more = tool('more', t('文件预览选项'), options)
+  const openMenu = popup(tab, t('使用应用打开'))
   const opener = ctx.get('fileOpener')?.({
-    h, icon, command, popup: popup(tab, t('使用应用打开')), storage: ctx.storage, signal,
+    h, icon, command, popup: openMenu, storage: ctx.storage, signal,
     onError(message) { error.textContent = message },
     draft() {
       if (!dirty()) return
@@ -135,18 +136,19 @@ export function files({ tab, cwd, target, create, ctx }) {
   function options() {
     if (!menu.hidden) return closeMenu()
     const { path, editor, action, format, wrapped } = loaded
-    const item = (symbol, text, run) => h('button', { class: 'rb-row', onClick() { closeMenu(); run() } }, icon(symbol), text)
+    const item = (symbol, key, run) => h('button', { class: 'rb-row', dataset: { rbText: key },
+      onClick() { closeMenu(); run() } }, icon(symbol), t(key))
     menu.replaceChildren(...[
-      editor && format && item('split', t('并排查看'), () => setMode('both')),
-      editor && item(wrapped ? 'check' : 'wrap', t('自动换行'), () => loaded.setWrap(!wrapped)),
-      editor && item('copy', t('复制文件内容'), () => copy(editor.state.doc.toString())),
-      item('copy', t('复制路径'), () => copy(path)),
-      path.startsWith(root + '/') && item('copy', t('复制相对路径'), () => copy(path.slice(root.length + 1))),
-      action && item('file', t('显示文件'), () => open({ path }, true)),
-      editor && !action && item('diff', t('显示更改'), () => open({ path, action: 'patch' })),
-      editor && !action && item('code', t('Git 逐行追溯'), () => open({ path, action: 'blame' })),
-      action !== 'review' && item('reload', t('刷新'), () => { tree.refresh(); open({ path, action }, true) }),
-      item('terminal', t('在当前目录打开终端'), () => create('terminal', undefined, root)),
+      editor && format && item('split', '并排查看', () => setMode('both')),
+      editor && item(wrapped ? 'check' : 'wrap', '自动换行', () => loaded.setWrap(!wrapped)),
+      editor && item('copy', '复制文件内容', () => copy(editor.state.doc.toString())),
+      item('copy', '复制路径', () => copy(path)),
+      path.startsWith(root + '/') && item('copy', '复制相对路径', () => copy(path.slice(root.length + 1))),
+      action && item('file', '显示文件', () => open({ path }, true)),
+      editor && !action && item('diff', '显示更改', () => open({ path, action: 'patch' })),
+      editor && !action && item('code', 'Git 逐行追溯', () => open({ path, action: 'blame' })),
+      action !== 'review' && item('reload', '刷新', () => { tree.refresh(); open({ path, action }, true) }),
+      item('terminal', '在当前目录打开终端', () => create('terminal', undefined, root)),
     ].filter(Boolean))
     menu.hidden = false
     more.setAttribute('aria-expanded', 'true')
@@ -222,16 +224,21 @@ export function files({ tab, cwd, target, create, ctx }) {
         }
         if (abort.aborted) return
         if (data.directory) return changeRoot(path)
-        if (action) {
-          data.action = action
-          if (!data.content) data.unavailable = t('此文件没有更改')
-        }
-        const next = data.unavailable ? { path, action, node: placeholder(basename(path), data.unavailable), dispose() {} } :
-          await viewer(path, data, docChanged, () => open({ path }, true))
+        if (action) data.action = action
+        const noChanges = action && !data.content && !data.unavailable
+        const language = t.language
+        let next
+        if (noChanges || data.unavailable) {
+          const message = noChanges ? t('此文件没有更改') : data.unavailable
+          const node = placeholder(basename(path), message)
+          if (noChanges) node.querySelector('span').dataset.rbText = '此文件没有更改'
+          next = { path, action, node, dispose() {} }
+        } else next = await viewer(path, data, docChanged, () => open({ path }, true))
         if (abort.aborted || !await canClose() || abort.aborted || saving) { next.dispose(); return }
         clearTimeout(previewTimer)
         const old = loaded
         loaded = next
+        if (language !== t.language) next.translate?.()
         if (same && old.editor && next.editor) {
           next.setWrap(old.wrapped)
           next.setMode(old.mode)
@@ -269,6 +276,22 @@ export function files({ tab, cwd, target, create, ctx }) {
   layout()
   if (target && !target.directory && !target.review) void open(target)
   return { node, layout, canClose, dirty, focus() { if (mode && !loaded) tree.focus() },
+    translate() {
+      empty.querySelector('strong').textContent = t('打开文件')
+      empty.querySelector('span').textContent = t('从工作区目录树中选择文件')
+      divider.setAttribute('aria-label', t('目录树宽度'))
+      search.setAttribute('aria-label', t('在文件中搜索'))
+      save.setAttribute('aria-label', t('保存文件'))
+      find.setAttribute('aria-label', t('在文件中查找'))
+      more.setAttribute('aria-label', t('文件预览选项'))
+      openMenu.menu.setAttribute('aria-label', t('使用应用打开'))
+      for (const label of node.querySelectorAll('[data-rb-text]')) label.lastChild.data = t(label.dataset.rbText)
+      opener?.translate?.()
+      tree.translate()
+      loaded?.translate?.()
+      update()
+      layout()
+    },
     visible(value) {
       if (!value) {
         closeMenu()

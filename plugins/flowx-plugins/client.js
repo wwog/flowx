@@ -325,7 +325,7 @@ function exportPlugin(name) {
     const path = '/plugins/' + encodeURIComponent(name) + '/export'
     const { signal } = current.request
     const choice = pick ? await pick({
-      caption: t('导出插件'), note: filename + t(' · 包含插件源码与资源，分享前请检查敏感信息。'),
+      caption: t.label('导出插件'), note: () => filename + t(' · 包含插件源码与资源，分享前请检查敏感信息。'),
     }) : { download: true }
     if (signal.aborted || !choice) return
     if (choice.download) {

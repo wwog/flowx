@@ -1,7 +1,7 @@
 const english = {
   '打开选项': 'Open options',
   '使用 ': 'Open with ',
-  ' 打开': ' ',
+  ' 打开': '',
   '打开文件': 'Open file',
   '打开': 'Open',
   '打开所在文件夹': 'Show in Finder',
@@ -116,18 +116,30 @@ function fileOpener({ h, icon, command, popup, storage, signal, draft, onError }
   function launch(app, explicit = false) {
     return run({ type: 'open', target: app.id }, explicit && app.editor && app)
   }
+  const actions = [
+    ['打开所在文件夹', () => run({ type: 'reveal' })],
+    ['另存为…', () => run({ type: 'saveAs', content: draft() })],
+  ].map(([key, action]) => ({ key, button: command(null, t(key), action) }))
   function show() {
     popup.show(options, [
       ...current.apps.map(app => command(image(app), app.label, () => launch(app, true))),
       h('hr', { 'aria-hidden': 'true' }),
-      command(null, t('打开所在文件夹'), () => run({ type: 'reveal' })),
-      command(null, t('另存为…'), () => run({ type: 'saveAs', content: draft() })),
+      ...actions.map(({ button }) => button),
     ])
   }
   options.onkeydown = event => {
     if (event.key === 'ArrowDown') { event.preventDefault(); show() }
   }
-  return { node, update, close }
+  function translate() {
+    options.setAttribute('aria-label', t('打开选项'))
+    options.dataset.hint = t('打开选项')
+    for (const { key, button } of actions) {
+      button.setAttribute('aria-label', t(key))
+      button.querySelector('span').textContent = t(key)
+    }
+    if (current) select(current.primary)
+  }
+  return { node, update, close, translate }
 }
 
 export function apply(ctx) {
