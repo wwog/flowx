@@ -83,7 +83,7 @@ function isCloud(grant: Connection, site: string) {
 export function jiraService(ctx: Context) {
   async function active() {
     const grant = await ctx.apps.connection('jira')
-    if (!grant || grant.method === 'qr') throw new Error('请先在 Apps 连接 Jira')
+    if (!grant || grant.method === 'qr') throw new Error('请先在「应用」连接 Jira')
     return grant
   }
 
@@ -114,7 +114,7 @@ export function jiraService(ctx: Context) {
       const grant = await active()
       const site = selectSite(grant, target.site)
       if (grant.method !== 'token' && !grant.writableResourceIds?.includes(site)) {
-        throw new Error('Jira 当前仅可读取，请在 Apps 重新授权后再写入')
+        throw new Error('Jira 当前仅可读取，请在「应用」重新授权后再写入')
       }
       // A moved issue can resolve under its old key. Verify the canonical key before any mutation.
       const issue = await checkedIssue(grant, site, target)

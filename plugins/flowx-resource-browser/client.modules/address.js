@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { focus, h, icon, tool, urlFor } from './ui.js'
 import { visitRow } from './history.js'
 
@@ -11,13 +12,13 @@ function destination(value) {
 }
 
 export function addressBar(tab, session, submit, siteInfo, layout) {
-  const input = h('input', { type: 'text', 'aria-label': '地址栏', autocomplete: 'off', autocapitalize: 'off',
-    spellcheck: 'false', placeholder: '搜索或输入网址', role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false' })
-  const list = h('div', { class: 'rb-suggestions rb-scroll fx-scroll', role: 'listbox', 'aria-label': '地址建议',
+  const input = h('input', { type: 'text', 'aria-label': t('地址栏'), autocomplete: 'off', autocapitalize: 'off',
+    spellcheck: 'false', placeholder: t('搜索或输入网址'), role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false' })
+  const list = h('div', { class: 'rb-suggestions rb-scroll fx-scroll', role: 'listbox', 'aria-label': t('地址建议'),
     id: tab.id + '-suggestions', hidden: true })
   input.setAttribute('aria-controls', list.id)
-  const site = tool('site', '查看网站信息', siteInfo)
-  const external = h('a', { class: 'rb-tool', 'data-tooltip': '', 'aria-label': '在外部浏览器中打开',
+  const site = tool('site', t('查看网站信息'), siteInfo)
+  const external = h('a', { class: 'rb-tool', 'data-tooltip': '', 'aria-label': t('在外部浏览器中打开'),
     target: '_blank', rel: 'noopener noreferrer' }, icon('diagonal', 16))
   const field = h('div', { class: 'rb-field rb-address' }, site, input, external)
   let url, active = -1, editing = false, typing = false
@@ -62,7 +63,7 @@ export function addressBar(tab, session, submit, siteInfo, layout) {
     const dest = destination(text)
     if (dest) list.append(h('div', { class: 'rb-row', role: 'option', dataset: { url: dest.url },
       onClick: () => go(dest.url) }, icon(dest.search ? 'search' : 'globe'),
-      h('span', {}, dest.search ? '在网上搜索“' + text + '”' : dest.url)))
+      h('span', {}, dest.search ? t('在网上搜索“') + text + '”' : dest.url)))
     for (const item of session.recent(text, url)) {
       if (item.url !== dest?.url) list.append(visitRow(item, go, href => session.remove(href).catch(console.error)))
     }
@@ -112,6 +113,13 @@ export function addressBar(tab, session, submit, siteInfo, layout) {
   }
   state()
   return { input, field, list, site, external, state, finish,
+    translate() {
+      input.setAttribute('aria-label', t('地址栏'))
+      input.placeholder = t('搜索或输入网址')
+      list.setAttribute('aria-label', t('地址建议'))
+      site.setAttribute('aria-label', t('查看网站信息'))
+      external.setAttribute('aria-label', t('在外部浏览器中打开'))
+    },
     refresh() { if (!list.hidden) suggestions() },
     focus() { focus(input); editing = true; input.value = display(); input.select(); suggestions() } }
 }

@@ -2242,7 +2242,7 @@ test('Codex reads node parameters and waits for a single Flowx approval before s
     const lookup = pending.turns.at(-1).items.find((i: { id: string }) => i.id === 'lookup')
     assert.equal(lookup.status, 'completed')
     assert.equal(lookup.tool.input, 'node:agent.call')
-    assert.match(lookup.tool.result, /Agent/)
+    assert.match(lookup.tool.result, /智能体/)
     assert.equal(lookup.detail, undefined)
     const path = '/chats/' + chat + '/tool-details'
     const turnId = pending.turns.at(-1).id

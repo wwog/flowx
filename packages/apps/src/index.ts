@@ -320,7 +320,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   function origin() {
     const url = new URL(publicOrigin ?? ctx.server.address()!.url)
     if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname.replace(/^\[|\]$/g, '')))) {
-      throw new HttpError(400, 'INVALID_ORIGIN', '请为 Apps 配置 HTTPS publicOrigin')
+      throw new HttpError(400, 'INVALID_ORIGIN', '请为应用配置 HTTPS publicOrigin')
     }
     return url.origin
   }
@@ -334,7 +334,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   function checkRequest(req: FlowxRequest) {
     if (req.headers['x-flowx-apps'] !== '1' || (req.headers.origin && req.headers.origin !== origin())) {
-      throw new HttpError(403, 'INVALID_ORIGIN', '请从 flowx 的 Apps 页面发起操作，并检查 publicOrigin')
+      throw new HttpError(403, 'INVALID_ORIGIN', '请从 flowx 的应用页面发起操作，并检查 publicOrigin')
     }
   }
 
@@ -422,7 +422,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     const app = apps.get(connector.id)
     if (!connector.local || app?.connector !== connector) throw new HttpError(409, 'NO_LOCAL_APP', '未找到本机应用')
     if (!reconnect && store.local(app.owner) === false) {
-      throw new HttpError(409, 'LOCAL_DISCONNECTED', connector.name + ' 已断开，请在 Apps 中重新连接')
+      throw new HttpError(409, 'LOCAL_DISCONNECTED', connector.name + ' 已断开，请在「应用」重新连接')
     }
     if (reconnect) {
       resetSubscription(app)
@@ -471,14 +471,14 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       if (!app) return `找不到应用「${id}」，请启用对应插件`
       const { connector } = app
       if (connector.local) {
-        if (!service.hasBinding(id)) return `${connector.name} 已断开，请在 Apps 中重新连接`
-        if (app.probeFailed) return `${connector.name} 连接不可用，请在 Apps 中重新检测`
+        if (!service.hasBinding(id)) return `${connector.name} 已断开，请在「应用」重新连接`
+        if (app.probeFailed) return `${connector.name} 连接不可用，请在「应用」重新检测`
         return
       }
       const grant = store.read(app.owner)
-      if (!grant) return `${connector.name} 未绑定，请在 Apps 中连接`
+      if (!grant) return `${connector.name} 未绑定，请在「应用」连接`
       if (app.probeFailed || !binding(app, grant)) {
-        return `${connector.name} 连接不可用，请在 Apps 中重新连接`
+        return `${connector.name} 连接不可用，请在「应用」重新连接`
       }
       return connector.checkConfig?.(grant, config, dynamic)
     },
@@ -557,7 +557,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       const { id, name, description, category, view } = app.connector
       const token = app.tokenMethod
       const meta = {
-        id, name, description, category, view, icon: `/api/apps/${id}/icon`, oauth: !!app.credentials || !!app.connector.device,
+        id, plugin: app.plugin, name, description, category, view, icon: `/api/apps/${id}/icon`, oauth: !!app.credentials || !!app.connector.device,
         device: app.connector.device && true,
         nativeHint: app.connector.device?.nativeHint,
         qr: app.connector.qr && true,
@@ -868,7 +868,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       }
     }
     const { id, oauth } = app.connector
-    if (!app.credentials || !oauth) throw new HttpError(409, 'NOT_CONFIGURED', '当前 Apps 插件未提供此应用的授权，请联系发布方')
+    if (!app.credentials || !oauth) throw new HttpError(409, 'NOT_CONFIGURED', '当前应用插件未提供此应用的授权，请联系发布方')
     const uri = callbackUri(app)
     const pending = begin<OAuthAttempt>(app, {
       method: 'oauth', ticket: random(), state: random(), nonce: random(),

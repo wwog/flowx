@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { h } from '@flowx/client-modules/ui'
 import { icon } from '../ui/icons.js'
 import { isLoopNodeType, nodeById, nodeDisplayTitle, selectedNode } from '../model/graph.js'
@@ -24,7 +25,7 @@ export function renderWorld(state, graph) {
 function renderInsertButton(state, edge) {
   const from = nodeDisplayTitle(state, nodeById(state, edge.from))
   const to = nodeDisplayTitle(state, nodeById(state, edge.to))
-  const title = `在「${from}」和「${to}」之间插入一步`
+  const title = t('在「{from}」和「{to}」之间插入一步', { from, to })
   return h('button', {
     class: 'fx-next-step connected', type: 'button', 'data-action': 'insert-step',
     'data-insert-edge': edge.id, 'aria-label': title, 'data-tooltip': '', text: '＋',
@@ -34,9 +35,9 @@ function renderInsertButton(state, edge) {
 export function renderZoomBar(state) {
   return h(
     'div',
-    { class: 'fx-zoom-bar', role: 'group', 'aria-label': '画布工具' },
+    { class: 'fx-zoom-bar', role: 'group', 'aria-label': t('画布工具') },
     h('button', {
-      type: 'button', class: 'fx-icon-btn', 'data-action': 'fit', 'data-tooltip': '', 'aria-label': '适应画布',
+      type: 'button', class: 'fx-icon-btn', 'data-action': 'fit', 'data-tooltip': '', 'aria-label': t('适应画布'),
     }, icon('fit', 17)),
     !state.history.open && [
       h('span', { class: 'fx-zoom-sep' }),
@@ -58,16 +59,16 @@ function renderNodeActions(node) {
   const ghost = 'fx-btn fx-btn-ghost fx-btn-sm'
   const add = h('button', {
     type: 'button', 'data-action': 'add-node-focus',
-    ...(node ? { role: 'menuitem' } : { class: ghost, 'data-tooltip': '', 'aria-label': '添加节点' }),
-  }, icon('plus'), h('span', {}, '添加节点'))
+    ...(node ? { role: 'menuitem' } : { class: ghost, 'data-tooltip': '', 'aria-label': t('添加节点') }),
+  }, icon('plus'), h('span', {}, t('添加节点')))
   if (!node) return add
   const toggle = h('button', {
-    type: 'button', class: ghost, 'data-action': 'more-menu', 'data-tooltip': '', 'aria-label': '更多',
-  }, icon('more'), h('span', {}, '更多'))
-  const menu = h('div', { class: 'fx-more-menu', role: 'menu', 'aria-label': '节点操作', hidden: true },
+    type: 'button', class: ghost, 'data-action': 'more-menu', 'data-tooltip': '', 'aria-label': t('更多'),
+  }, icon('more'), h('span', {}, t('更多')))
+  const menu = h('div', { class: 'fx-more-menu', role: 'menu', 'aria-label': t('节点操作'), hidden: true },
     add, h('button', {
       type: 'button', role: 'menuitem', 'data-action': 'delete-node', 'data-node': node.id,
-    }, icon('trash'), '删除节点'))
+    }, icon('trash'), t('删除节点')))
   return toolbarMenu(toggle, menu)
 }
 
@@ -84,28 +85,28 @@ function upstreamSource(state, node) {
 function renderRunMenu(state, node) {
   const toggle = h('button', {
     type: 'button', class: 'fx-btn fx-btn-sm fx-btn-ghost', 'data-action': 'run-menu',
-    'data-tooltip': '', 'aria-label': '节点运行', disabled: !!state.busy || !!state.pendingRun,
-  }, icon('graph', 15), h('span', {}, '节点运行'), icon('up', 13))
+    'data-tooltip': '', 'aria-label': t('节点运行'), disabled: !!state.busy || !!state.pendingRun,
+  }, icon('graph', 15), h('span', {}, t('节点运行')), icon('up', 13))
   const item = (mode, label, hint, disabled = false) => h('button', {
     type: 'button', role: 'menuitem', 'data-action': 'run-node', 'data-mode': mode, 'data-node': node.id,
     disabled, 'aria-label': label,
   }, icon(mode === 'through' ? 'graph' : 'play', 15),
   h('span', {}, label, h('small', { text: hint })))
   const loop = isLoopNodeType(node.type)
-  const only = item('only', '运行此节点', loop ? '循环控制需要执行循环体' : '跳过上下游，仅执行当前节点', loop)
+  const only = item('only', t('运行此节点'), loop ? t('循环控制需要执行循环体') : t('跳过上下游，仅执行当前节点'), loop)
   const sourceLabel = h('small')
   const reuse = h('button', {
-    type: 'button', role: 'menuitemcheckbox', 'aria-checked': 'false', 'aria-label': '复用上次运行的上游数据',
+    type: 'button', role: 'menuitemcheckbox', 'aria-checked': 'false', 'aria-label': t('复用上次运行的上游数据'),
     class: 'fx-reuse-upstream',
-  }, icon('check', 15), h('span', {}, '复用上次运行的上游数据', sourceLabel))
+  }, icon('check', 15), h('span', {}, t('复用上次运行的上游数据'), sourceLabel))
   reuse.onclick = () => {
     const checked = reuse.getAttribute('aria-checked') !== 'true'
     reuse.setAttribute('aria-checked', String(checked))
     if (checked) only.dataset.reuseRunId = reuse.dataset.source
     else delete only.dataset.reuseRunId
   }
-  const menu = h('div', { class: 'fx-run-menu', role: 'menu', 'aria-label': '节点运行方式', hidden: true },
-    item('through', '运行到此节点', loop ? '从入口执行，完成循环后停止' : '从入口执行，包含当前节点'),
+  const menu = h('div', { class: 'fx-run-menu', role: 'menu', 'aria-label': t('节点运行方式'), hidden: true },
+    item('through', t('运行到此节点'), loop ? t('从入口执行，完成循环后停止') : t('从入口执行，包含当前节点')),
     only, !loop && reuse)
   return toolbarMenu(toggle, menu, () => {
     // Pin the visible source while the menu is open, even if polling discovers another run.
@@ -116,7 +117,7 @@ function renderRunMenu(state, node) {
     reuse.dataset.source = source?.runId || ''
     sourceLabel.textContent = source
       ? `${formatDateTime(source.updatedAt)} · ${shortRev(source.runId)}`
-      : '暂无可复用的运行记录'
+      : t('暂无可复用的运行记录')
   })
 }
 

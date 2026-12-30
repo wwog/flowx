@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createElement as h, Fragment, memo, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { icon, Reveal, useAction, useAgentRead } from './ui.js'
@@ -38,22 +39,22 @@ function sourceLine(text, language, other) {
 const Diff = memo(function Diff({ preview, path }) {
   const language = path.split('.').at(-1)
   const { lines, truncated } = preview
-  if (!lines.length) return h('div', { className: 'ag-diff-note' }, truncated ? '差异过长，未保留完整内容' : '没有可预览的文本差异')
-  return h('div', { className: 'ag-diff-body', tabIndex: 0, 'aria-label': '文件差异' },
+  if (!lines.length) return h('div', { className: 'ag-diff-note' }, truncated ? t('差异过长，未保留完整内容') : t('没有可预览的文本差异'))
+  return h('div', { className: 'ag-diff-body', tabIndex: 0, 'aria-label': t('文件差异') },
     lines.map(([sign, number, text], key) => {
-      if (sign === 'gap') return h('div', { key, className: 'ag-diff-gap' }, number + ' 行未更改')
+      if (sign === 'gap') return h('div', { key, className: 'ag-diff-gap' }, number + t(' 行未更改'))
       const other = sign === '-' && lines[key + 1]?.[0] === '+' ? lines[key + 1][2]
         : sign === '+' && lines[key - 1]?.[0] === '-' ? lines[key - 1][2] : null
       return h('div', { key, className: 'ag-diff-line', 'data-sign': sign },
         h('span', { className: 'ag-diff-num', 'aria-hidden': true }, number),
         h('code', null, sourceLine(text, language, other)))
     }),
-    truncated && h('div', { className: 'ag-diff-note' }, '仅显示部分差异'))
+    truncated && h('div', { className: 'ag-diff-note' }, t('仅显示部分差异')))
 })
 
 function diffBody(file, preview, error) {
   return preview ? h(Diff, { preview, path: file.path })
-    : h('div', { className: 'ag-diff-note' }, error ? '无法加载文件差异' : '正在加载…')
+    : h('div', { className: 'ag-diff-note' }, error ? t('无法加载文件差异') : t('正在加载…'))
 }
 
 export function DiffCard({ file, preview = file.preview, error, ...props }) {
@@ -70,7 +71,7 @@ function Review({ file, chat, turn, index, preview, openFile }) {
   const { data, error } = usePreview(preview ? null : chat, turn, index)
   return h('section', { className: 'ag-review', 'aria-label': file.path },
     h('style', null, diffCss),
-    h('header', null, '本轮改动', stats(file), h('button', { type: 'button', onClick: openFile }, '打开文件')),
+    h('header', null, t('本轮改动'), stats(file), h('button', { type: 'button', onClick: openFile }, t('打开文件'))),
     diffBody(file, preview || data, error))
 }
 
@@ -118,15 +119,15 @@ function ReviewFile({ chat, turn, index, file, label, openFile }) {
     h('div', { className: 'ag-review-bar' },
       h('button', { type: 'button', 'aria-expanded': expanded, onClick: () => expand(!expanded) },
         icon('right', 14), h('span', null, label), stats(file)),
-      openFile && h('button', { type: 'button', onClick: openFile, 'aria-label': '打开文件 ' + file.path }, '打开文件')),
+      openFile && h('button', { type: 'button', onClick: openFile, 'aria-label': t('打开文件 ') + file.path }, t('打开文件'))),
     expanded && diffBody(file, data, error))
 }
 
 function ReviewList({ changes, paths, chat, turn, total, openFile, cwd, close }) {
-  return h('div', { className: 'ag-review', role: 'region', 'aria-label': '本轮改动' },
+  return h('div', { className: 'ag-review', role: 'region', 'aria-label': t('本轮改动') },
     h('style', null, diffCss),
-    h('header', null, '本轮改动 · ' + changes.length + ' 个文件', stats(total),
-      close && h('button', { type: 'button', onClick: close, 'aria-label': '关闭更改预览' }, icon('close'))),
+    h('header', null, t('本轮改动 · ') + changes.length + t(' 个文件'), stats(total),
+      close && h('button', { type: 'button', onClick: close, 'aria-label': t('关闭更改预览') }, icon('close'))),
     h('div', { className: 'ag-review-list' }, changes.map((file, index) => {
       const path = absolutePath(file.path, cwd)
       return h(ReviewFile, { key: index, file, index, chat, turn, label: paths[index],
@@ -145,7 +146,7 @@ function ReviewDialog({ close, visit, ...props }) {
       if (dialog.open) dialog.close()
     }
   }, [])
-  return h('dialog', { ref, className: 'ag-table-preview ag-review-dialog', 'aria-label': '查看更改',
+  return h('dialog', { ref, className: 'ag-table-preview ag-review-dialog', 'aria-label': t('查看更改'),
     onCancel: e => { e.preventDefault(); close() }, onClick: e => { if (e.target === e.currentTarget) close() } },
     h(ReviewList, { ...props, close }))
 }
@@ -226,7 +227,7 @@ export function FileChanges({ turn: { id: turn, chat, changes, patchAction } }) 
     open(null)
     if (!browser) return setReview(true)
     if (single) return openFile(0)
-    browser.open({ title: '本轮改动', review: reviewTab(overview) }, cwd)
+    browser.open({ title: t('本轮改动'), review: reviewTab(overview) }, cwd)
   }
   function openFile(index, event) {
     const file = changes[index]
@@ -242,7 +243,7 @@ export function FileChanges({ turn: { id: turn, chat, changes, patchAction } }) 
   function heading(title) {
     return h(Fragment, null, icon('changes', 22), h('span', { className: 'ag-change-label' },
       h('span', null, title), stats(total),
-      h('span', { className: 'ag-change-hint', 'aria-hidden': true }, '查看更改', icon('expand', 12))))
+      h('span', { className: 'ag-change-hint', 'aria-hidden': true }, t('查看更改'), icon('expand', 12))))
   }
   function row(file, index) {
     const path = paths[index]
@@ -260,10 +261,10 @@ export function FileChanges({ turn: { id: turn, chat, changes, patchAction } }) 
     },
       h('button', { className: single ? 'ag-change-row ag-change-summary' : 'ag-change-row',
         type: 'button', 'aria-expanded': selected, 'aria-controls': selected ? id : undefined,
-        'aria-label': (single ? '已编辑 ' : '') + file.path + ' +' + file.added + ' -' + file.removed,
+        'aria-label': (single ? t('已编辑 ') : '') + file.path + ' +' + file.added + ' -' + file.removed,
         onFocus: e => { if (e.target.matches(':focus-visible')) open(index) },
         onClick: e => openFile(index, e),
-      }, single ? heading('已编辑 ' + path.slice(split)) : h(Fragment, null,
+      }, single ? heading(t('已编辑 ') + path.slice(split)) : h(Fragment, null,
         h('span', { className: 'ag-change-path' },
           h('span', null, path.slice(0, split)), h('span', null, path.slice(split))), stats(file))),
       selected && h(Preview, { id, file, chat, turn, index, snapshot, close: () => open(null) }))
@@ -272,18 +273,18 @@ export function FileChanges({ turn: { id: turn, chat, changes, patchAction } }) 
   return h('div', { className: 'ag-changes' },
     h('div', { className: 'ag-changes-head' },
       single ? row(changes[0], 0) : h('button', { className: 'ag-change-summary', type: 'button',
-        'aria-label': '查看更改，已编辑 ' + changes.length + ' 个文件', onClick: view },
-        heading('已编辑 ' + changes.length + ' 个文件')),
+        'aria-label': t('查看更改，已编辑 ') + changes.length + t(' 个文件'), onClick: view },
+        heading(t('已编辑 ') + changes.length + t(' 个文件'))),
       h('div', { className: 'ag-change-actions' },
         h('button', { className: 'ag-change-undo', type: 'button', disabled: busy || !patchAction || !applyPatch,
-          'aria-busy': busy, 'data-tooltip': !patchAction ? '本轮没有可安全撤销的完整补丁' : undefined,
+          'aria-busy': busy, 'data-tooltip': !patchAction ? t('本轮没有可安全撤销的完整补丁') : undefined,
           onClick: () => run(() => applyPatch(turn, patchAction)) },
-        reapply ? '重新应用' : '撤销', icon(reapply ? 'redo' : 'undo', 13)),
-        h('button', { className: 'ag-change-view', type: 'button', onClick: view }, '查看更改'))),
+        reapply ? t('重新应用') : t('撤销'), icon(reapply ? 'redo' : 'undo', 13)),
+        h('button', { className: 'ag-change-view', type: 'button', onClick: view }, t('查看更改')))),
     !single && changes.slice(0, 3).map(row),
     changes.length > 3 && h(Reveal, { open: expanded }, () => changes.slice(3).map((file, i) => row(file, i + 3))),
     changes.length > 3 && h('button', { type: 'button', className: 'ag-change-more',
       'aria-expanded': expanded, onClick: () => expand(!expanded) },
-      expanded ? '收起' : '再显示 ' + (changes.length - 3) + ' 个文件', icon('right', 14)),
+      expanded ? t('收起') : t('再显示 ') + (changes.length - 3) + t(' 个文件'), icon('right', 14)),
     review && h(ReviewDialog, { ...overview, visit, close: () => setReview(false) }))
 }

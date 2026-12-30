@@ -13,7 +13,7 @@ import { defaultConfigFromSchema } from './values.js'
 export function createNode(state, type) {
   const trigger = triggerMetaFor(state, type)
   const nodeMeta = nodeMetaFor(state, type)
-  const info = trigger || nodeMeta
+  const info = trigger?.original || trigger || nodeMeta?.original || nodeMeta
   if (!info || info.unavailable) return null
   const schema = trigger ? trigger.configSchema : nodeMeta.inputSchema
   const config = defaultConfigFromSchema(schema)

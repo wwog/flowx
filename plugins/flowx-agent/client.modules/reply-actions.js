@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { ActionMenu, button, Copy, icon, sentTime } from './ui.js'
 
@@ -34,9 +35,9 @@ function preferredVoice(speech, language) {
 
 // Speech synthesis has a single queue per window, shared by all providers.
 let playback
-const readError = '未能朗读此回复'
 
 function ReadAloud({ visit, fail }) {
+  const readError = t('未能朗读此回复')
   const [status, setStatus] = useState('idle')
   const control = useRef(null)
   const loading = status === 'loading'
@@ -112,10 +113,10 @@ function ReadAloud({ visit, fail }) {
     setStatus('loading')
     next()
   }
-  return button(loading ? '正在加载音频…' : active ? '停止朗读' : '朗读', toggle,
+  return button(loading ? t('正在加载音频…') : active ? t('停止朗读') : t('朗读'), toggle,
     loading ? h('span', { className: 'ag-speech-loading', 'aria-hidden': true }) : icon(active ? 'stop' : 'speaker', 16),
     { 'aria-pressed': active, 'aria-busy': loading,
-      ...(!active && { 'data-tooltip': '朗读（优先使用本地语音，浏览器可能使用在线语音）' }) })
+      ...(!active && { 'data-tooltip': t('朗读（优先使用本地语音，浏览器可能使用在线语音）') }) })
 }
 
 function More({ turn, actions }) {
@@ -133,12 +134,12 @@ function More({ turn, actions }) {
     const rect = trigger.getBoundingClientRect()
     open({ trigger, x: rect.left, y: rect.bottom + 4, above: rect.top - 4 })
   }
-  const label = '在新聊天中创建分支'
+  const label = t('在新聊天中创建分支')
   return h('div', { className: 'ag-menu' },
-    button('更多操作', show, icon('more', 16), {
+    button(t('更多操作'), show, icon('more', 16), {
       'aria-haspopup': 'menu', 'aria-expanded': !!target, 'aria-busy': pending === turn,
     }),
-    target && h(ActionMenu, { label: '更多操作', target, dismiss: open },
+    target && h(ActionMenu, { label: t('更多操作'), target, dismiss: open },
       button(label, () => {
         open(null)
         target.trigger.focus({ preventScroll: true })

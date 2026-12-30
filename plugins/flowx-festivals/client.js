@@ -1,3 +1,4 @@
+import { t } from './client.modules/locale.js'
 import { apiRequest, h } from '@flowx/client-modules/ui'
 import { festivals, themeStyles } from './client.modules/themes.js'
 import { mountMotion } from './client.modules/motion.js'
@@ -13,7 +14,7 @@ function mountScene(ctx, festival, intro, dismiss) {
   document.body.append(layer)
   const removeOrnaments = mountOrnaments(layer, festival.id)
   document.querySelector('.fx-fest-pin')?.append(
-    h('button', { type: 'button', class: 'fx-fest-dismiss', 'aria-label': '关闭本次' + festival.name + '氛围', onclick: dismiss },
+    h('button', { type: 'button', class: 'fx-fest-dismiss', 'aria-label': t('关闭本次') + festival.name + t('氛围'), onclick: dismiss },
       h('svg', { width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': 'true' },
         h('path', { d: 'M2 2l8 8m0-8-8 8', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round' }))))
   const motion = mountMotion(layer, festival.id)
@@ -30,7 +31,7 @@ function mountScene(ctx, festival, intro, dismiss) {
       const { play } = await apiRequest('/festivals/intro', { method: 'POST', body: intro })
       if (play && !disposed) motion.intro()
     } catch (error) {
-      console.warn('[flowx-festivals] 节日开场动画不可用', error)
+      console.warn(t('[flowx-festivals] 节日开场动画不可用'), error)
     }
   }
   if (intro) {
@@ -84,14 +85,16 @@ export function apply(ctx) {
       nativeView = view
       desktop.setDecoration(view).catch(error => {
         if (nativeView === view) nativeView = undefined
-        console.warn('[flowx-festivals] 窗饰不可用', error)
+        console.warn(t('[flowx-festivals] 窗饰不可用'), error)
       })
     }
     const key = id && id + '/' + (intro?.date ?? 'preview')
     if (key === activeKey) return
     scene?.dispose()
     activeKey = key
-    state.current = item ? Object.freeze({ id, name: item.name, date: item.date, greeting: item.greeting }) : undefined
+    state.current = item ? Object.freeze({
+      id, get name() { return item.name }, get date() { return item.date }, get greeting() { return item.greeting },
+    }) : undefined
     scene = id ? mountScene(ctx, state.current, intro, dismiss) : undefined
     ctx.emit('festivals/change', state.current)
   }
@@ -124,8 +127,8 @@ export function apply(ctx) {
       delay = calendar.refreshAfterMs
     } catch (error) {
       if (disposed || request !== revision) return
-      console.warn('[flowx-festivals] 读取节日设置失败', error)
-      state.message = '无法读取节日设置，将在一分钟后重试。'
+      console.warn(t('[flowx-festivals] 读取节日设置失败'), error)
+      state.message = t('无法读取节日设置，将在一分钟后重试。')
       pendingPreview = undefined
     }
     window.clearTimeout(timer)
@@ -148,7 +151,7 @@ export function apply(ctx) {
       await refresh()
       return true
     } catch {
-      state.message = '保存失败，请检查主机连接后重试。'
+      state.message = t('保存失败，请检查主机连接后重试。')
     } finally {
       saving.delete(key)
       state.busy = saving.size > 0
@@ -158,7 +161,7 @@ export function apply(ctx) {
 
   const replay = () => scene?.replay()
   ctx.provide('festivals', { current: () => state.current, replay })
-  ctx.shell.registerSettings('festivals', '节日氛围', 'M4 9h16v12H4zM2 6h20v4H2zM12 6v15M12 6C4 6 5 1 8 2q2 0 4 4c8 0 7-5 4-4q-2 0-4 4', () =>
+  ctx.shell.registerSettings('festivals', t.label('节日氛围'), 'M4 9h16v12H4zM2 6h20v4H2zM12 6v15M12 6C4 6 5 1 8 2q2 0 4 4c8 0 7-5 4-4q-2 0-4 4', () =>
     settings({
       subscribe(listener) {
         listeners.add(listener)
@@ -172,6 +175,7 @@ export function apply(ctx) {
         if (state.hiddenDecoration) save('hiddenDecoration.' + state.hiddenDecoration)
       },
     }))
+  ctx.on('locale/change', update)
   ctx.on('invalidate', key => {
     if (key === 'festivals') refresh()
   })

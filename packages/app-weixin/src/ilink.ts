@@ -76,7 +76,7 @@ async function request<T extends Result>(base: string, endpoint: string, signal:
     (key === 'message_id' || key === 'seq') && typeof value === 'number' ? context?.source : value)
   const code = data.ret || data.errcode
   if (endpoint === 'sendmessage' && code && Number.isSafeInteger(code)) {
-    const hint = code === -14 ? '请在 Apps 中重新检测微信连接。'
+    const hint = code === -14 ? '请在「应用」重新检测微信连接。'
       : '请从微信给 ClawBot 发一条文字，确认收件情况后再试。'
     throw new HttpError(502, 'WEIXIN_SEND_FAILED', '微信拒绝发送（错误码 ' + code + '）。' + hint)
   }

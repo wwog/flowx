@@ -1,9 +1,40 @@
+import { defineMessages } from '@flowx/client-modules/i18n'
+
+export const t = defineMessages({ en: {
+  '取消': 'Cancel',
+  '关闭': 'Close',
+  '需手动开启的工作流': 'Workflows to enable manually',
+  '请手动开启工作流': 'Enable workflows manually',
+  '以下 ': 'These ',
+  ' 个工作流已通过检查，自动触发仍处于关闭状态。点击名称可查看画布。要恢复自动触发，请打开工作流列表中对应行右侧的开关。': ' workflows passed validation. Automatic triggers are still off. Click a name to view its canvas. Use the switch in the workflow list to enable it.',
+  '复制内容': 'Copy content',
+  '无法写入剪贴板，请手动复制下方内容。': 'Cannot write to clipboard. Copy the text below.',
+  '正在获取一次性代码…': 'Getting one-time code…',
+  '复制代码': 'Copy code',
+  '连接 ': 'Connect ',
+  '取消授权': 'Cancel authorization',
+  '请在 ': 'At ',
+  ' 输入一次性代码': ' enter the one-time code',
+  '已复制': 'Copied',
+  '请手动复制': 'Copy manually',
+  '单个插件限 4000 个文件、32 MiB': 'Limit per plugin: 4,000 files, 32 MiB',
+  ' 个': ' ',
+  '将自动停用': ' will be disabled',
+  '将停用的': 'To disable: ',
+  '官方插件 ': 'Official plugin ',
+  '，在 GitHub 查看市场仓库目录': ', view marketplace folder on GitHub',
+  '官方': 'Official',
+  ' 的 GitHub 主页': ' on GitHub',
+  '所有者 · GitHub': 'Owner · GitHub',
+  '请求失败（HTTP {status}）': 'Request failed (HTTP {status})',
+} })
+
 export function openEvents(url, fallback = globalThis.EventSource) {
   const Source = window.__FLOWX_CLIENT__?.EventSource ?? fallback
   return Source && new Source(url)
 }
 
-export const pluginUploadLimit = { bytes: 32 * 1024 * 1024, files: 4000, label: '单个插件限 4000 个文件、32 MiB' }
+export const pluginUploadLimit = { bytes: 32 * 1024 * 1024, files: 4000, get label() { return t('单个插件限 4000 个文件、32 MiB') } }
 
 export async function fileBase64(file) {
   const bytes = new Uint8Array(await file.arrayBuffer())
@@ -83,8 +114,8 @@ export function workflowList(workflows, label, onSelect) {
 export function workflowImpact(workflows, label, reminder) {
   if (!workflows?.length) return null
   return h('div', { class: 'fx-workflow-impact' },
-    h('strong', {}, '以下 ' + workflows.length + ' 个' + label + '将自动停用'),
-    workflowList(workflows, '将停用的' + label),
+    h('strong', {}, t('以下 ') + workflows.length + t(' 个') + label + t('将自动停用')),
+    workflowList(workflows, t('将停用的') + label),
     reminder)
 }
 
@@ -119,16 +150,16 @@ export function renderPluginOwner(row, login, name) {
     const link = h('a', {
       ...external, class: 'fx-plugin-official',
       href: 'https://github.com/wwog/flowx-marketplace/tree/main/' + encodeURIComponent(name),
-      'aria-label': '官方插件 ' + name + '，在 GitHub 查看市场仓库目录',
-    }, icon, '官方', h('span', { 'aria-hidden': true, text: '↗' }))
+      'aria-label': t('官方插件 ') + name + t('，在 GitHub 查看市场仓库目录'),
+    }, icon, t('官方'), h('span', { 'aria-hidden': true, text: '↗' }))
     row.replaceChildren(link)
     return link
   }
   const link = h('a', {
     ...external, href: 'https://github.com/' + login,
-    text: '@' + login + ' ↗', 'aria-label': '@' + login + ' 的 GitHub 主页',
+    text: '@' + login + ' ↗', 'aria-label': '@' + login + t(' 的 GitHub 主页'),
   })
-  row.replaceChildren('所有者 · GitHub', link)
+  row.replaceChildren(t('所有者 · GitHub'), link)
   return link
 }
 
@@ -184,7 +215,7 @@ export async function apiRequest(path, init = {}) {
     data = text
   }
   if (!response.ok) {
-    const error = new Error(data?.error?.message || `请求失败（HTTP ${response.status}）`)
+    const error = new Error(data?.error?.message || t('请求失败（HTTP {status}）', { status: response.status }))
     throw Object.assign(error, { code: data?.error?.code, status: response.status })
   }
   return data

@@ -38,7 +38,7 @@ async function repository(cwd: string) {
 
 async function target(cwd: string) {
   const root = await git(cwd, 'rev-parse', '--show-toplevel')
-  if (await realpath(root) !== cwd) throw new Error('请将 Git 仓库根目录添加为 Agent 项目')
+  if (await realpath(root) !== cwd) throw new Error('请将 Git 仓库根目录添加为智能体项目')
   const repo = await repository(cwd)
   const branch = await git(cwd, 'symbolic-ref', '--quiet', 'HEAD')
   if (!branch.startsWith('refs/heads/')) throw new Error('请先切换到本地分支')
@@ -74,14 +74,14 @@ export async function review(cwd: string, ws: Workspace, sink: TurnSink, record:
   signal.throwIfAborted()
   if (await realpath(path) !== path || await git(path, 'rev-parse', '--show-toplevel') !== path || await repository(path) !== ws.repo ||
       await git(path, 'rev-parse', 'HEAD') !== base || await git(path, 'rev-parse', '--abbrev-ref', 'HEAD') !== 'HEAD') {
-    throw new Error('Agent 改变了工作区或提交，需人工核对')
+    throw new Error('智能体改变了工作区或提交，需人工核对')
   }
   await git(path, 'add', '--all')
   const tree = await git(path, 'write-tree')
   if (tree === await git(path, 'rev-parse', 'HEAD^{tree}')) {
     if (undo) throw new Error('没有可撤回的改动')
   } else {
-    const message = undo ? 'Flowx Agent 撤回' : 'Flowx Agent 修复'
+    const message = undo ? 'Flowx 智能体撤回' : 'Flowx 智能体修复'
     await git(path, 'diff', '--cached', '--check', base)
     // Keep the candidate reachable in the linked worktree even on refusal or crash.
     await git(path, 'commit', '-m', message)

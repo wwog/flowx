@@ -1,4 +1,4 @@
-import { apiRequest, h, workflowList } from './ui.js'
+import { t, apiRequest, h, workflowList } from '@flowx/client-modules/ui'
 
 let nextId = 0
 
@@ -36,7 +36,7 @@ export function confirmModal(owner, { title, message, action, danger, input, val
   const cancel = doc.createElement('button')
   cancel.type = 'button'
   cancel.className = 'fx-btn'
-  cancel.textContent = action ? '取消' : '关闭'
+  cancel.textContent = action ? t('取消') : t('关闭')
   footer.append(cancel)
   dialog.append(footer)
   return new Promise(resolve => {
@@ -95,24 +95,24 @@ export function remindToEnableWorkflows(owner, shell, result, message) {
   const workflows = result.workflowsToEnable
   if (!workflows?.length || !owner?.isConnected) return
   const content = h('div', { class: 'fx-workflow-impact fx-workflow-recovery' },
-    workflowList(workflows, '需手动开启的工作流', definitionId => {
+    workflowList(workflows, t('需手动开启的工作流'), definitionId => {
       content.closest('dialog')?.close?.()
       shell.navigate('main', { definitionId })
     }))
   void confirmModal(owner, {
-    title: '请手动开启工作流',
-    message: message + '以下 ' + workflows.length + ' 个工作流已通过检查，自动触发仍处于关闭状态。点击名称可查看画布。要恢复自动触发，请打开工作流列表中对应行右侧的开关。',
+    title: t('请手动开启工作流'),
+    message: message + t('以下 ') + workflows.length + t(' 个工作流已通过检查，自动触发仍处于关闭状态。点击名称可查看画布。要恢复自动触发，请打开工作流列表中对应行右侧的开关。'),
     content,
   })
 }
 
-export function copyModal(owner, text, title = '复制内容') {
+export function copyModal(owner, text, title = t('复制内容')) {
   const input = document.createElement('textarea')
   input.setAttribute('aria-label', title)
   input.value = text
   input.readOnly = true
   input.rows = text.includes('\n') ? 8 : 2
-  return confirmModal(owner, { title, message: '无法写入剪贴板，请手动复制下方内容。', input })
+  return confirmModal(owner, { title, message: t('无法写入剪贴板，请手动复制下方内容。'), input })
 }
 
 function appRequest({ id }, action, body, signal) {
@@ -165,13 +165,13 @@ export async function deviceCodeModal(app, desktop, signal) {
     dialog.close()
   }
   const title = 'fx-device-' + ++nextId
-  const hint = h('p', { id: title + '-hint', role: 'status', text: nativeHint || '正在获取一次性代码…' })
+  const hint = h('p', { id: title + '-hint', role: 'status', text: nativeHint || t('正在获取一次性代码…') })
   const code = !nativeHint && h('code', { text: '····-····' })
-  const copy = !nativeHint && h('button', { type: 'button', class: 'fx-btn', disabled: true, text: '复制代码' })
+  const copy = !nativeHint && h('button', { type: 'button', class: 'fx-btn', disabled: true, text: t('复制代码') })
   const dialog = h('dialog', { class: nativeHint ? 'fx-modal' : 'fx-modal fx-device', 'aria-labelledby': title, 'aria-describedby': hint.id,
     onCancel: event => { event.preventDefault(); cancel() } },
-    h('h2', { id: title, text: '连接 ' + name }), hint, code,
-    h('footer', {}, h('button', { type: 'button', class: 'fx-btn', text: '取消授权', onClick: cancel }), copy))
+    h('h2', { id: title, text: t('连接 ') + name }), hint, code,
+    h('footer', {}, h('button', { type: 'button', class: 'fx-btn', text: t('取消授权'), onClick: cancel }), copy))
   document.body.append(dialog)
   dialog.showModal()
   signal.addEventListener('abort', cancel, { once: true })
@@ -183,9 +183,9 @@ export async function deviceCodeModal(app, desktop, signal) {
         tab.location.replace(login.url)
         navigated = true
       }
-      hint.textContent = '请在 ' + name + ' 输入一次性代码'
+      hint.textContent = t('请在 ') + name + t(' 输入一次性代码')
       if (!desktop && !navigated) {
-        hint.replaceChildren('请在 ', h('a', { text: name, href: login.url, target: '_blank', rel: 'noopener noreferrer' }), ' 输入一次性代码')
+        hint.replaceChildren(t('请在 '), h('a', { text: name, href: login.url, target: '_blank', rel: 'noopener noreferrer' }), t(' 输入一次性代码'))
       }
       code.textContent = login.userCode
       copy.disabled = false
@@ -194,11 +194,11 @@ export async function deviceCodeModal(app, desktop, signal) {
       code.onclick = copy.onclick = async () => {
         try {
           await window.navigator.clipboard.writeText(login.userCode)
-          copy.textContent = '已复制'
+          copy.textContent = t('已复制')
         } catch {
           if (!dialog.open) return
           window.getSelection()?.selectAllChildren(code)
-          copy.textContent = '请手动复制'
+          copy.textContent = t('请手动复制')
         }
       }
     }

@@ -757,7 +757,7 @@ test('more connection methods explains plugins and goes to the marketplace even 
   more.focus()
   more.click()
   const dialog = find('dialog')
-  for (const text of ['插件市场', 'Flowx Agent', '花生壳', 'frps', 'frpc']) assert.ok(dialog.textContent!.includes(text))
+  for (const text of ['插件市场', 'Flowx 智能体', '花生壳', 'frps', 'frpc']) assert.ok(dialog.textContent!.includes(text))
   const rows = Array.from(dialog.querySelectorAll<HTMLElement>('.fx-link-prompt'))
   const prompts = rows.map(row => row.querySelector('p')!.textContent)
   assert.equal(rows.length, 3)
@@ -765,7 +765,7 @@ test('more connection methods explains plugins and goes to the marketplace even 
   assert.match(prompts[1], /互联插件.*frpc.*frps/)
   assert.match(prompts[2], /云端部署 Flowx CLI.*认证.*HTTPS/)
   for (const row of rows) {
-    assert.doesNotMatch(row.textContent, /用 Flowx Agent 构建/)
+    assert.doesNotMatch(row.textContent, /用 Flowx 智能体构建/)
     row.querySelector<HTMLElement>('[aria-label=复制提示词]')!.click()
   }
   await Promise.resolve()

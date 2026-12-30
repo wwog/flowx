@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createElement as h, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Lexer, Tokenizer, common, createLowlight, decodeHTMLStrict as decode } from './markdown-vendor.js'
 import { button, Copy, Reveal, icon, useDisclosure } from './ui.js'
@@ -105,16 +106,16 @@ function TableBlock({ source, children }) {
     for (const link of table.querySelectorAll('[data-resource-hint]')) link.removeAttribute('data-resource-hint')
     return table.outerHTML
   }
-  const copy = h(Copy, { text: source, label: '复制表格', getHtml })
-  const region = { tabIndex: 0, role: 'region', 'aria-label': '可滚动表格' }
+  const copy = h(Copy, { text: source, label: t('复制表格'), getHtml })
+  const region = { tabIndex: 0, role: 'region', 'aria-label': t('可滚动表格') }
   return h('div', { className: 'ag-table-block' },
     h('div', { className: 'ag-table-actions' }, copy,
-      button('放大表格', () => expand(true), icon('expand'), { ref: trigger, 'aria-haspopup': 'dialog' })),
+      button(t('放大表格'), () => expand(true), icon('expand'), { ref: trigger, 'aria-haspopup': 'dialog' })),
     h('div', { className: 'ag-table', ref: scroller, ...wide && region }, children),
-    expanded && h('dialog', { ref: dialog, className: 'ag-table-preview', 'aria-label': '表格预览',
+    expanded && h('dialog', { ref: dialog, className: 'ag-table-preview', 'aria-label': t('表格预览'),
       onCancel: e => { e.preventDefault(); close() }, onClick: e => { if (e.target === e.currentTarget) close() } },
       h('div', { className: 'ag-table-bar' }, copy,
-        button('关闭表格预览', close, icon('close', 18))),
+        button(t('关闭表格预览'), close, icon('close', 18))),
       h('div', { className: 'ag-table fx-scroll', ...region }, children)))
 }
 
@@ -223,12 +224,12 @@ const CodeBlock = memo(function CodeBlock({ text, lang }) {
   const language = useMemo(() => lang || detectLanguage(sample), [lang, sample])
   const { count, cutoff, end } = codePreview(text)
   const long = count > previewLines
-  const action = expanded ? '收起' : '展开'
+  const action = expanded ? t('收起') : t('展开')
   return h('section', null,
     h('header', null,
-      h('span', null, language || '代码'),
-      long && h('span', { className: 'ag-code-count' }, count + ' 行'),
-      long && h('button', { type: 'button', className: 'ag-code-toggle', 'aria-label': action + '代码',
+      h('span', null, language || t('代码')),
+      long && h('span', { className: 'ag-code-count' }, count + t(' 行')),
+      long && h('button', { type: 'button', className: 'ag-code-toggle', 'aria-label': action + t('代码'),
         'aria-expanded': expanded, 'aria-controls': id, onClick: () => setExpanded(!expanded) },
         action, icon('down', 14)),
       h(Copy, { text })),
@@ -286,7 +287,7 @@ function renderToken(token, key, stream, inLink) {
     case 'list_item': return h('li', { key, className: token.task ? 'ag-md-task' : undefined }, children())
     case 'checkbox':
       return h('input', { key, type: 'checkbox', disabled: true, checked: token.checked,
-        'aria-label': token.checked ? '已完成' : '待处理' })
+        'aria-label': token.checked ? t('已完成') : t('待处理') })
     case 'codespan': return h('code', { key }, write(token.text))
     case 'file': return h(ResourceLink, { key, target: token.target, label: token.text }, write(token.text))
     case 'code': return h(CodeBlock, { key, text: token.text, lang: token.lang })

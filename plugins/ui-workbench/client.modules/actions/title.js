@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { apiRequest, h } from '@flowx/client-modules/ui'
 import { showToast } from '../ui/toast.js'
 
@@ -11,7 +12,7 @@ export function editTitle(app, id) {
   if (!row || !item || app.state.busy) return
   app.openSidebar?.()
   const input = h('input', {
-    'data-workflow-title': id, 'aria-label': '工作流名称', autocomplete: 'off', value: item.title,
+    'data-workflow-title': id, 'aria-label': t('工作流名称'), autocomplete: 'off', value: item.title,
     onkeydown(event) {
       if (event.isComposing || !['Escape', 'Enter'].includes(event.key)) return
       event.preventDefault()
@@ -59,7 +60,7 @@ async function saveTitle(app, item, saved) {
       if (item.title !== title) continue
       if (!app.tree) break
       displayTitle(app, item, saved)
-      showToast(app, '改名失败：' + error.message, 'error')
+      showToast(app, t('改名失败：') + error.message, 'error')
     }
   }
   item.titleSave = null

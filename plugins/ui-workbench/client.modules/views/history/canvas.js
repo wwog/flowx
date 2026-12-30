@@ -1,3 +1,4 @@
+import { t } from '../../locale.js'
 import { h } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { renderCancelRun } from '../run-panel.js'
@@ -22,20 +23,20 @@ export function renderHistoryTopbar(state) {
     h('button', {
       class: 'fx-btn fx-btn-ghost fx-btn-sm',
       'data-action': 'close-history',
-      'data-tooltip': '返回编辑画布',
-    }, icon('back'), '返回编辑'),
+      'data-tooltip': t('返回编辑画布'),
+    }, icon('back'), t('返回编辑')),
     h('div', { class: 'fx-top-divider' }),
     h(
       'h1',
       { class: 'fx-history-title' },
-      h('span', { text: hist.closeTimer != null ? '运行结果' : isLiveRun(run) ? '实时运行' : '执行历史' }),
+      h('span', { text: hist.closeTimer != null ? t('运行结果') : isLiveRun(run) ? t('实时运行') : t('执行历史') }),
       hist.workflow?.title ? h('span', { class: 'fx-wf-meta', text: hist.workflow.title }) : null,
     ),
     h('button', {
       class: 'fx-btn fx-btn-sm fx-history-browse', 'data-action': 'browse-runs',
       'data-run-id': hist.runId, 'aria-haspopup': 'dialog',
-      'data-tooltip': run ? `${triggerLabel(run)} · ${run.runId}` : '查询执行历史',
-    }, icon('history'), '切换运行',
+      'data-tooltip': run ? `${triggerLabel(run)} · ${run.runId}` : t('查询执行历史'),
+    }, icon('history'), t('切换运行'),
     run && h('span', { text: `${formatDateTime(run.createdAt)} · ${shortRev(run.runId)}` })),
     h('span', {
       class: 'fx-wf-meta',
@@ -50,7 +51,7 @@ export function renderHistoryTopbar(state) {
         class: 'fx-btn fx-btn-ghost fx-btn-sm',
         'data-action': 'refresh-history',
         disabled: hist.loading,
-        text: '刷新',
+        text: t('刷新'),
       }),
       renderCancelRun(run),
     ),
@@ -64,7 +65,7 @@ export function renderHistoryCanvasArea(state) {
   if (graph) canvasChildren.push(renderWorld(state, graph))
   if (hist.loading && !hist.run) {
     canvasChildren.push(
-      h('div', { class: 'fx-empty-canvas' }, h('div', { class: 'fx-empty-title', text: '加载运行详情…' })),
+      h('div', { class: 'fx-empty-canvas' }, h('div', { class: 'fx-empty-title', text: t('加载运行详情…') })),
     )
   }
   if (hist.error) {
@@ -76,14 +77,14 @@ export function renderHistoryCanvasArea(state) {
         h(
           'div',
           { style: { marginTop: '8px' } },
-          h('button', { class: 'fx-btn fx-btn-sm', 'data-action': 'refresh-history', text: '重试' }),
+          h('button', { class: 'fx-btn fx-btn-sm', 'data-action': 'refresh-history', text: t('重试') }),
         ),
       ),
     )
   }
   if (!graph && !hist.loading && !hist.error) {
-    const title = '没有可显示的工作流画布'
-    const text = '找不到这次运行对应的画布版本，仍可在时间线查看步骤记录。'
+    const title = t('没有可显示的工作流画布')
+    const text = t('找不到这次运行对应的画布版本，仍可在时间线查看步骤记录。')
     canvasChildren.push(
       h(
         'div',
@@ -112,10 +113,10 @@ function renderHistoryPlaybar(state) {
   const current = hist.currentStepIndex !== null ? hist.steps[hist.currentStepIndex] : null
   const fullOverview = hist.currentStepIndex === null && revealed >= total
   const countText = fullOverview
-    ? `全览 · 共 ${total} 步`
+    ? t('全览 · 共 {total} 步', { total })
     : revealed >= total
-      ? `全览 · 第 ${(hist.currentStepIndex ?? 0) + 1} / ${total} 步`
-      : `第 ${revealed} / ${total} 步`
+      ? t('全览 · 第 {index} / {total} 步', { index: (hist.currentStepIndex ?? 0) + 1, total })
+      : t('第 {revealed} / {total} 步', { revealed, total })
   const info = current
     ? truncate(
         [
@@ -128,15 +129,15 @@ function renderHistoryPlaybar(state) {
         130,
       )
     : revealed > 0 && revealed < total
-      ? `已显示前 ${revealed} 步`
-      : '点播放或下一步，按执行顺序逐步查看'
+      ? t('已显示前 {revealed} 步', { revealed })
+      : t('点播放或下一步，按执行顺序逐步查看')
   const playLabel = hist.playing
-    ? '暂停'
+    ? t('暂停')
     : revealed > 0 && revealed < total
-      ? '继续'
-      : '播放'
+      ? t('继续')
+      : t('播放')
   const speed = dropdown({
-    label: '播放速度', className: 'fx-play-speed', value: hist.speed,
+    label: t('播放速度'), className: 'fx-play-speed', value: hist.speed,
     options: [0.5, 1, 2, 4].map(value => [value, value + '×']),
   })
   speed.dataset.historySpeed = ''
@@ -149,15 +150,15 @@ function renderHistoryPlaybar(state) {
       h('button', {
         class: 'fx-btn fx-btn-ghost fx-btn-sm',
         'data-action': 'history-overview',
-        'data-tooltip': '回到全览，显示所有步骤',
-        text: '全览',
+        'data-tooltip': t('回到全览，显示所有步骤'),
+        text: t('全览'),
       }),
-      h('button', { class: 'fx-icon-btn', 'data-action': 'history-prev', 'data-tooltip': '', 'aria-label': '上一步' }, icon('prev')),
+      h('button', { class: 'fx-icon-btn', 'data-action': 'history-prev', 'data-tooltip': '', 'aria-label': t('上一步') }, icon('prev')),
       h('button', {
         class: 'fx-btn fx-btn-primary fx-btn-sm fx-play-btn',
         'data-action': 'history-play',
       }, icon(hist.playing ? 'pause' : 'play', 14), playLabel),
-      h('button', { class: 'fx-icon-btn', 'data-action': 'history-next', 'data-tooltip': '', 'aria-label': '下一步' }, icon('next')),
+      h('button', { class: 'fx-icon-btn', 'data-action': 'history-next', 'data-tooltip': '', 'aria-label': t('下一步') }, icon('next')),
       h('span', { class: 'fx-playbar-count', text: countText }),
       h('span', { class: 'fx-playbar-info', text: info }),
       speed,

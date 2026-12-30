@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { h, setChildren } from '@flowx/client-modules/ui'
 import { renderWorkflowTree } from './workflow-tree.js'
 import { clearConnection, drawEdges } from '../canvas/edges.js'
@@ -13,7 +14,7 @@ import { toastAnnouncements } from '../ui/toast.js'
 
 function renderWorkflowPage(state) {
   return [
-    h('h1', { class: 'fx-sr-only', text: '工作流编辑器' }),
+    h('h1', { class: 'fx-sr-only', text: t('工作流编辑器') }),
     h('div', { class: 'fx-workflow-title', 'data-scroll-title': '' },
       h('bdi', { text: state.workflow?.title || '' })),
     h('div', { class: 'fx-main' }, renderCanvasArea(state), renderEditorPanel(state)),
@@ -21,7 +22,7 @@ function renderWorkflowPage(state) {
 }
 
 // Both pages share the viewport. Measure ports only after the new cards are mounted.
-export function renderEditor(app) {
+export function renderEditor(app, { preserveViewport = false } = {}) {
   const { rootEl, state } = app
   if (!rootEl) return
   if (app.connectState) clearConnection(app)
@@ -50,6 +51,10 @@ export function renderEditor(app) {
   requestAnimationFrame(() => {
     // A newer render or plugin disposal may have replaced this page.
     if (rootEl.firstChild !== page[0]) return
+    if (preserveViewport) {
+      if (rootEl.isConnected) drawEdges(app)
+      return
+    }
     if (state.fitPending) {
       fitView(app, state.history.open && isLiveRun(state.history.run) ? 1 : undefined)
       state.fitPending = false

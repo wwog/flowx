@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { h } from '@flowx/client-modules/ui'
 import { selectedNode } from '../model/graph.js'
 import { historyLoopLabel, historyStepOutcomeText, stepNodeTitle } from '../model/history.js'
@@ -23,29 +24,29 @@ function stepContext(state, step) {
   return [
     h('div', { class: 'fx-node-run-context-meta' }, badge(step.status),
       h('span', { class: 'fx-small fx-muted', text: meta.filter(Boolean).join(' · ') })),
-    step.input !== undefined && field('input', '输入', step.input),
-    step.status === 'completed' && field('output', '输出', step.output),
-    step.status === 'failed' && field('error', '错误', step.error || {}),
-    live && field('live', '实时输出'),
+    step.input !== undefined && field('input', t('输入'), step.input),
+    step.status === 'completed' && field('output', t('输出'), step.output),
+    step.status === 'failed' && field('error', t('错误'), step.error || {}),
+    live && field('live', t('实时输出')),
     previous && h('div', { class: 'fx-node-run-context-block' },
-      h('div', { class: 'fx-node-run-context-label', text: '上一步' }),
+      h('div', { class: 'fx-node-run-context-label', text: t('上一步') }),
       h('div', { class: 'fx-node-run-context-prev' },
         h('span', { class: 'fx-node-run-context-prev-title', text: `${stepNodeTitle(state, previous, nodes)} · call #${previous.callIndex}` }),
-        h('span', { class: 'fx-node-run-context-prev-text', text: historyStepOutcomeText(previous) || '（无输出）' })),
-      h('div', { class: 'fx-history-note', text: '节点输入里的模板变量已按上一步 / 前置节点的实际输出解析。' })),
+        h('span', { class: 'fx-node-run-context-prev-text', text: historyStepOutcomeText(previous) || t('（无输出）') })),
+      h('div', { class: 'fx-history-note', text: t('节点输入里的模板变量已按上一步 / 前置节点的实际输出解析。') })),
   ]
 }
 
 // Template evaluation or a loop controller can finish without a step event.
 function withoutStep(run, targeted) {
-  if (targeted && run.status === 'completed') return field('output', '输出', run.output)
-  if (!targeted || !run.error) return h('div', { class: 'fx-node-run-context-empty', text: '最近这次运行尚未执行到此节点。' })
+  if (targeted && run.status === 'completed') return field('output', t('输出'), run.output)
+  if (!targeted || !run.error) return h('div', { class: 'fx-node-run-context-empty', text: t('最近这次运行尚未执行到此节点。') })
   return [
     h('div', { class: 'fx-danger-text', text: run.error.message }),
     run.error.code === 'GRAPH_TEMPLATE_ERROR' && run.target.mode === 'only' &&
       h('div', { class: 'fx-history-note', text: run.target.reuseRunId
-        ? '上次运行缺少所需变量，请检查模板或选择「运行到此节点」。'
-        : '需要上游变量时，可勾选「复用上次运行的上游数据」或选择「运行到此节点」。' }),
+        ? t('上次运行缺少所需变量，请检查模板或选择「运行到此节点」。')
+        : t('需要上游变量时，可勾选「复用上次运行的上游数据」或选择「运行到此节点」。') }),
   ]
 }
 
@@ -64,15 +65,15 @@ export function renderLatestRunContext(state, node) {
     'data-step-key': step && JSON.stringify([run.runId, node.id, step.callIndex, step.attempt]),
   },
   h('div', { class: 'fx-node-run-context-head' },
-    h('span', { class: 'fx-node-run-context-title', text: targeted ? triggerLabel(run) : '最近运行 · 节点上下文' }),
+    h('span', { class: 'fx-node-run-context-title', text: targeted ? triggerLabel(run) : t('最近运行 · 节点上下文') }),
     badge(run.status), h('div', { class: 'fx-run-head-spacer' }),
     h('button', {
       class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'open-history', 'data-run-id': run.runId,
-      'data-tooltip': '在画布中查看这次运行', text: state.pendingRun?.runId === run.runId ? '查看运行' : '查看回放',
+      'data-tooltip': t('在画布中查看这次运行'), text: state.pendingRun?.runId === run.runId ? t('查看运行') : t('查看回放'),
     })),
   source && h('button', {
     class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'open-history', 'data-run-id': source,
-    text: '已复用上游数据 · ' + shortRev(source), 'data-tooltip': '查看来源运行',
+    text: t('已复用上游数据 · ') + shortRev(source), 'data-tooltip': t('查看来源运行'),
   }),
   step ? stepContext(state, step) : withoutStep(run, targeted))
 }

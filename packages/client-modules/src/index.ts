@@ -181,6 +181,7 @@ const openingStyle = `
 `
 
 function shellHtml(manifest: BootManifest, preferences: Record<string, unknown>, value: unknown): string {
+  const english = preferences.locale === 'en'
   const theme = preferences.theme
   const scheme = theme === 'light' || theme === 'dark' ? ` data-fx-theme="${theme}" style="color-scheme: ${theme}"` : ''
   const darkColors = 'background: #0e0f12; color: #edeff3'
@@ -192,7 +193,7 @@ function shellHtml(manifest: BootManifest, preferences: Record<string, unknown>,
     .replaceAll('\u2028', '\\u2028')
     .replaceAll('\u2029', '\\u2029')
   return `<!doctype html>
-<html lang="zh-CN"${scheme}${splash ? ' data-flowx-opening' : ''}>
+<html lang="${english ? 'en-US' : 'zh-CN'}"${scheme}${splash ? ' data-flowx-opening' : ''}>
   <head>
     <meta charset="utf-8" />
     <meta name="color-scheme" content="${splash ? 'dark' : 'light dark'}" />
@@ -212,7 +213,7 @@ function shellHtml(manifest: BootManifest, preferences: Record<string, unknown>,
     <title>${escapeHtml(manifest.title)}</title>
   </head>
   <body>
-    ${splash ? '<div id="flowx-splash" role="button" tabindex="0" aria-label="跳过开屏动画"></div>' : ''}
+    ${splash ? `<div id="flowx-splash" role="button" tabindex="0" aria-label="${english ? 'Skip intro' : '跳过开屏动画'}"></div>` : ''}
     <div id="flowx-root"${splash ? ' inert' : ''}></div>
     <script>window.__FLOWX_BOOT__ = ${json};</script>
     <script type="module">
@@ -221,7 +222,7 @@ function shellHtml(manifest: BootManifest, preferences: Record<string, unknown>,
         document.getElementById('flowx-splash')?.remove()
         const root = document.getElementById('flowx-root')
         root.removeAttribute('inert')
-        if (!root.querySelector('.flowx-error')) root.textContent = 'flowx 启动失败：' + error.message
+        if (!root.querySelector('.flowx-error')) root.textContent = (document.documentElement.lang === 'en-US' ? 'Flowx failed to start: ' : 'flowx 启动失败：') + error.message
         console.error(error)
       })
     </script>
@@ -265,6 +266,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   ctx.provide('clientModules', modules as ClientModulesService)
   // Client data belongs to this service, never to the plugin's private host namespace.
   const preferences = () => {
+    const locale = ctx.storage.get('ui-shell:locale')
     const theme = ctx.storage.get('ui-shell:theme')
     const uiFont = ctx.storage.get('ui-shell:uiFont')
     const codeFont = ctx.storage.get('ui-shell:codeFont')
@@ -273,6 +275,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     const hiddenViews = ctx.storage.get('ui-shell:hiddenViews')
     const lastPage = ctx.storage.get('ui-shell:lastPage')
     return {
+      locale: locale === 'zh' || locale === 'en' || locale === 'system' ? locale : undefined,
       theme: theme === 'dark' || theme === 'light' || theme === 'system' ? theme : undefined,
       uiFont: typeof uiFont === 'string' && uiFont.length <= 80 ? uiFont : undefined,
       codeFont: typeof codeFont === 'string' && codeFont.length <= 80 ? codeFont : undefined,

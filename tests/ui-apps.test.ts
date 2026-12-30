@@ -281,9 +281,10 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
     assert.equal(init.body, undefined)
     return Response.json({ url: 'https://example.org/consent', ticket: 'receipt' })
   })
-  await start(['ui-projects', 'flowx-apps', 'ui-shell'], { lastPage: 'apps' })
+  const kernel = await start(['ui-projects', 'flowx-apps', 'ui-shell'], { lastPage: 'apps' })
   await flush()
   assert.ok(find('[data-nav="apps"].active'))
+  assert.equal(find('[data-nav=apps] .fx-nav-item-label').textContent, '应用')
   assert.match(find('.fx-apps-row').textContent, /Team/)
   assert.equal(document.querySelectorAll('.fx-apps-group').length, 2)
   assert.equal(find('.fx-page-sidebar [data-filter="connected"] .fx-side-count').textContent, '1')
@@ -313,6 +314,20 @@ test('Apps filters, validates tokens, probes, disconnects and offers OAuth in a 
   assert.equal(types.textContent, 'Bug')
   const pane = find('.fx-apps')
   pane.scrollTop = 143
+  const query = find('.fx-explorer input') as HTMLInputElement
+  query.value = 'APP'
+  query.focus()
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'en' } })
+  assert.equal(find('[data-nav=apps] .fx-nav-item-label').textContent, 'Apps')
+  assert.equal(query.placeholder, 'Search issue ID, title, status or assignee')
+  assert.equal(document.activeElement, query)
+  assert.equal(query.value, 'APP')
+  assert.equal(types.textContent, 'Bug')
+  assert.equal(pane.scrollTop, 143)
+  assert.match(find('.fx-explorer-sync').textContent, /Local: 31 issues.*Last sync/)
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'zh' } })
+  assert.equal(query.placeholder, '搜索事项编号、标题、状态或处理人')
+  query.value = ''
   find('.fx-apps-account[aria-current]').click()
   find('[data-nav=plugins]').click()
   find('[data-nav=apps]').click()

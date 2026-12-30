@@ -1,6 +1,8 @@
+import { t } from './locale.js'
 import { h, officialPluginIcon, renderPluginOwner } from '@flowx/client-modules/ui'
 
 export const typesOf = item => item.types?.length ? item.types : ['其他']
+export const typeLabel = value => value === 'Apps 连接' ? t('应用连接') : t(value)
 const versionLabel = version => version.startsWith('v') ? version : 'v' + version
 
 export function marketGrid(icon, scrollContainer, signal) {
@@ -106,22 +108,22 @@ export function marketGrid(icon, scrollContainer, signal) {
     if (!activate) trigger.setAttribute('aria-disabled', 'true')
     else trigger.removeAttribute('aria-disabled')
     if (disabled && tile === open) close()
-    const inputs = [image, phase, message, source, current, action, owner,
-      item.title, item.version, item.description, item.updateFrom, item.platformError, item.platforms?.join(), ...typesOf(item)]
+    const inputs = [t.language, image, phase, message, source, current, action, owner,
+      t.language, item.title, item.version, item.description, item.updateFrom, item.platformError, item.platforms?.join(), ...typesOf(item)]
     if (tile.inputs?.length === inputs.length && inputs.every((value, i) => value === tile.inputs[i])) return article
     tile.inputs = inputs
     const title = item.title || item.name
     const version = item.version && versionLabel(item.version)
-    const change = item.updateFrom && '可更新 · ' + versionLabel(item.updateFrom) + ' → ' + version
-    const status = phase || (item.platformError ? '不支持当前主机' : '') || (message?.error ? '操作失败' : message?.text) || version
+    const change = item.updateFrom && t('可更新 · ') + versionLabel(item.updateFrom) + ' → ' + version
+    const status = phase || (item.platformError ? t('不支持当前主机') : '') || (message?.error ? t('操作失败') : message?.text) || version
     if (!tile.logo || tile.image !== image) {
       tile.image = image
       tile.logo = logo({ image })
     }
-    const installed = current === 'system' ? '系统内置' : current === 'external' ? '外部目录'
-      : current || item.updateFrom ? '已安装' : ''
+    const installed = current === 'system' ? t('系统内置') : current === 'external' ? t('外部目录')
+      : current || item.updateFrom ? t('已安装') : ''
     const official = officialPluginIcon(owner)
-    trigger.setAttribute('aria-label', [title, official && '官方插件', installed, change || version, message?.text, phase || action].filter(Boolean).join('，'))
+    trigger.setAttribute('aria-label', [title, official && t('官方插件'), installed, change || version, message?.text, phase || action].filter(Boolean).join('，'))
     trigger.setAttribute('aria-busy', String(!!phase))
     const badge = installed && h('span', { class: 'fx-market-installed', 'aria-hidden': 'true' },
       h('svg', { width: 13, height: 13, viewBox: '0 0 16 16' },
@@ -138,7 +140,7 @@ export function marketGrid(icon, scrollContainer, signal) {
     tile.heading.replaceChildren(...[
       h('h2', { text: title }),
       installed && h('span', { class: 'fx-market-installed-label', text: installed }),
-      h('div', { class: 'fx-plugin-hint', text: [item.title && item.name, ...typesOf(item)].filter(Boolean).join(' · ') }),
+      h('div', { class: 'fx-plugin-hint', text: [item.title && item.name, ...typesOf(item).map(typeLabel)].filter(Boolean).join(' · ') }),
     ].filter(Boolean))
     panel.setAttribute('role', owner ? 'group' : 'tooltip')
     if (tile.owner !== owner) {
@@ -150,9 +152,9 @@ export function marketGrid(icon, scrollContainer, signal) {
     }
     tile.details.replaceChildren(...[
       item.description && h('p', { text: item.description }),
-      item.platforms && h('div', { class: 'fx-plugin-hint', text: item.platformError || '支持平台 · ' + item.platforms.join('、') }),
+      item.platforms && h('div', { class: 'fx-plugin-hint', text: item.platformError || t('支持平台 · ') + item.platforms.join('、') }),
       change && h('div', { class: 'fx-market-new', text: change }),
-      source && h('div', { class: 'fx-plugin-hint', text: '来源 · ' + source }),
+      source && h('div', { class: 'fx-plugin-hint', text: t('来源 · ') + source }),
       message && h('div', { class: 'fx-market-message', role: message.error ? 'alert' : 'status', text: message.text }),
     ].filter(Boolean))
     return article

@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { h } from '@flowx/client-modules/ui'
 import { renderToast } from '../ui/toast.js'
 import { icon } from '../ui/icons.js'
@@ -9,7 +10,7 @@ export function renderCanvasArea(state) {
   const canvasChildren = [h('div', { class: 'fx-grid' })]
   if (state.loading) {
     canvasChildren.push(
-      h('div', { class: 'fx-empty-canvas' }, h('div', { class: 'fx-empty-title', text: '加载工作流…' })),
+      h('div', { class: 'fx-empty-canvas' }, h('div', { class: 'fx-empty-title', text: t('加载工作流…') })),
     )
   } else if (state.error) {
     canvasChildren.push(
@@ -20,7 +21,7 @@ export function renderCanvasArea(state) {
         h('div', { style: { marginTop: '8px' } }, h('button', {
           class: 'fx-btn fx-btn-sm',
           'data-action': 'reload',
-          text: '重新加载',
+          text: t('重新加载'),
         })),
       ),
     )
@@ -30,8 +31,8 @@ export function renderCanvasArea(state) {
         'div',
         { class: 'fx-empty-canvas' },
         h('div', { class: 'fx-empty-icon' }, icon('graph', 30)),
-        h('div', { class: 'fx-empty-title', text: '还没有工作流' }),
-        h('div', { class: 'fx-empty-text', text: '点击左侧「添加工作流」新建画布，或点「导入」打开工作流文件。' }),
+        h('div', { class: 'fx-empty-title', text: t('还没有工作流') }),
+        h('div', { class: 'fx-empty-text', text: t('点击左侧「添加工作流」新建画布，或点「导入」打开工作流文件。') }),
       ),
     )
   } else {

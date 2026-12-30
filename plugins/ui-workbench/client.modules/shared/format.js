@@ -1,13 +1,14 @@
-export const EFFECT_LABELS = { pure: '纯函数', idempotent: '幂等', external: '外部 / 人工' }
-export const TRIGGER_LABELS = { manual: '手动运行', schedule: '定时触发', workflow: '工作流调用', webhook: 'Webhook' }
+import { t } from '../locale.js'
+export const EFFECT_LABELS = { get pure() { return t('纯函数') }, get idempotent() { return t('幂等') }, get external() { return t('外部 / 人工') } }
+export const TRIGGER_LABELS = { get manual() { return t('手动运行') }, get schedule() { return t('定时触发') }, get workflow() { return t('工作流调用') }, webhook: 'Webhook' }
 export const STATUS_LABELS = {
-  running: '运行中',
-  waiting: '等待中',
-  retry_wait: '等待重试',
-  completed: '已完成',
-  failed: '失败',
-  cancelled: '已取消',
-  interrupted: '已中断',
+  get running() { return t('运行中') },
+  get waiting() { return t('等待中') },
+  get retry_wait() { return t('等待重试') },
+  get completed() { return t('已完成') },
+  get failed() { return t('失败') },
+  get cancelled() { return t('已取消') },
+  get interrupted() { return t('已中断') },
 }
 
 export function shortRev(value) {
@@ -19,7 +20,7 @@ export function formatTime(value) {
   if (!value) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return String(value)
-  return date.toLocaleTimeString('zh-CN', { hour12: false })
+  return date.toLocaleTimeString(t.tag, { hour12: false })
 }
 
 export function pretty(value) {
@@ -33,15 +34,15 @@ export function truncate(text, max = 80) {
 }
 
 export function triggerLabel(run) {
-  if (run?.target) return `${run.target.mode === 'only' ? '运行此节点' : '运行到此节点'} · ${run.target.nodeId}`
+  if (run?.target) return `${run.target.mode === 'only' ? t('运行此节点') : t('运行到此节点')} · ${run.target.nodeId}`
   const trigger = run?.trigger
-  if (!trigger || typeof trigger !== 'object') return '手动运行'
+  if (!trigger || typeof trigger !== 'object') return t('手动运行')
   if (trigger.type === 'manual') return TRIGGER_LABELS.manual
   if (trigger.type === 'schedule') return `${TRIGGER_LABELS.schedule}${trigger.triggerId ? ` · ${trigger.triggerId}` : ''}`
-  if (trigger.type === 'workflow') return `${TRIGGER_LABELS.workflow}${trigger.parentRunId ? ` · 父 run ${shortRev(trigger.parentRunId)}` : ''}`
+  if (trigger.type === 'workflow') return `${TRIGGER_LABELS.workflow}${trigger.parentRunId ? t(' · 父 run {run}', { run: shortRev(trigger.parentRunId) }) : ''}`
   if (trigger.plugin === 'trigger-webhook') return `Webhook · ${trigger.hook || ''}`
   if (trigger.type) return String(trigger.type)
-  return '触发器'
+  return t('触发器')
 }
 
 export function summarizeEvent(event) {
@@ -52,7 +53,7 @@ export function summarizeEvent(event) {
     return node ? `${node}: ${error.code || 'ERROR'} ${error.message || ''}` : `${error.code || 'ERROR'} ${error.message || ''}`
   }
   if (event.type === 'run/retry-scheduled') {
-    return `${node} · ${data.error?.code || '临时错误'} · ${formatTime(data.retryAt)} 重试`
+    return t('{node} · {code} · {time} 重试', { node, code: data.error?.code || t('临时错误'), time: formatTime(data.retryAt) })
   }
   if (event.type === 'run/failed' || event.type === 'run/interrupted') {
     const error = data.error || {}
@@ -62,7 +63,7 @@ export function summarizeEvent(event) {
     return node ? `${node} → ${truncate(JSON.stringify(data.output), 90)}` : truncate(JSON.stringify(data.output), 90)
   }
   if (event.type === 'step/waiting') {
-    return node ? `${node} 等待应答` : '等待应答'
+    return node ? t('{node} 等待应答', { node }) : t('等待应答')
   }
   if (event.type === 'step/started' || event.type === 'step/completed') return node
   return ''
@@ -72,7 +73,7 @@ export function formatDateTime(value, withYear = false) {
   if (!value) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return String(value)
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(t.tag, {
     year: withYear ? 'numeric' : undefined,
     month: '2-digit',
     day: '2-digit',
@@ -93,16 +94,16 @@ export function formatDuration(ms) {
 }
 
 export function historyStateLabel(info) {
-  if (info.isTrigger) return info.state === 'entry' ? '触发入口' : '未经过'
+  if (info.isTrigger) return info.state === 'entry' ? t('触发入口') : t('未经过')
   if (info.isLoop) {
-    const kind = info.loop?.kind === 'foreach' ? '迭代' : '循环'
+    const kind = info.loop?.kind === 'foreach' ? t('迭代') : t('循环')
     if (info.loop && info.state !== 'unexecuted' && info.state !== 'future') {
-      const status = info.state === 'running' ? '中' : STATUS_LABELS[info.state]
-      return `${kind}${status} · ${info.loop.iterations}/${info.loop.total} 轮`
+      const status = info.state === 'running' ? t('中') : STATUS_LABELS[info.state]
+      return t('{kind}{status} · {index}/{total} 轮', { kind, status, index: info.loop.iterations, total: info.loop.total })
     }
   }
-  if (info.state === 'future') return '待播放'
-  if (info.state === 'unexecuted') return '未执行'
-  if (info.state === 'completed' && info.count > 1) return `已完成 ×${info.count}`
+  if (info.state === 'future') return t('待播放')
+  if (info.state === 'unexecuted') return t('未执行')
+  if (info.state === 'completed' && info.count > 1) return t('已完成 ×{count}', { count: info.count })
   return STATUS_LABELS[info.state] || info.state
 }

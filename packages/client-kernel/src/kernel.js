@@ -6,6 +6,10 @@
  * all product UI lives in client plugins.
  */
 
+function kernelText(zh, en) {
+  return globalThis.document?.documentElement.lang === 'en-US' ? en : zh
+}
+
 function disposeViews(disposers) {
   for (const dispose of [...disposers]) {
     try {
@@ -402,7 +406,7 @@ class SlotRegistry {
         console.error(`[flowx client] slot "${name}" view failed:`, error)
         const message = document.createElement('pre')
         message.className = 'flowx-error'
-        message.textContent = `视图渲染失败：${error instanceof Error ? error.message : String(error)}`
+        message.textContent = kernelText('视图渲染失败：', 'Could not render the view: ') + (error instanceof Error ? error.message : String(error))
         container.appendChild(message)
       }
     }
@@ -426,7 +430,7 @@ function clientStorage(plugin, on) {
         keepalive: method !== 'GET' && (!body || new Blob([body]).size < 65536),
       })
       const data = await response.json()
-      if (!response.ok) throw new Error(data.error?.message || '保存或读取插件数据失败')
+      if (!response.ok) throw new Error(data.error?.message || kernelText('保存或读取插件数据失败', 'Unable to read or save plugin data'))
       return data
     }
     // Take a snapshot before waiting for previous requests, including on pagehide.
@@ -501,6 +505,75 @@ class PollEvents extends EventTarget {
     clearTimeout(this.timeout)
     clearTimeout(this.timer)
   }
+}
+
+// Resolve before importing any views, including plugins that do not use the shell.
+function installLocale(kernel) {
+  const preferences = kernel.manifest.preferences ??= {}
+  let preference, current
+  const valid = value => value === 'zh' || value === 'en' || value === 'system'
+  function apply(value) {
+    const next = valid(value) ? value : 'zh'
+    const languages = window.navigator.languages?.length ? window.navigator.languages : [window.navigator.language]
+    const language = next === 'system'
+      ? languages.map(tag => tag?.toLowerCase().split(/[-_]/)[0]).find(id => id === 'zh' || id === 'en') ?? 'en'
+      : next
+    if (preference === next && current === language) return
+    const previous = current
+    preference = next
+    current = language
+    document.documentElement.lang = language === 'en' ? 'en-US' : 'zh-CN'
+    document.getElementById('flowx-splash')?.setAttribute('aria-label', kernelText('跳过开屏动画', 'Skip intro'))
+    if (previous) kernel.emit('locale/change', language, previous)
+  }
+  apply(preferences.locale)
+  const storage = clientStorage('ui-shell', kernel.on.bind(kernel))
+  const writes = new Set()
+  const follow = () => apply(preference)
+  window.addEventListener('languagechange', follow)
+  kernel.disposeLocale = () => window.removeEventListener('languagechange', follow)
+  kernel.on('storage', change => {
+    if (!change.preferences) return
+    if (change.plugin === 'ui-shell' && change.key === 'locale') {
+      // A local change can be echoed before its PUT returns. A later window's
+      // change must remain authoritative when that older request completes.
+      for (const write of writes) {
+        if (write.value === change.preferences.locale) {
+          write.echoed = true
+          break
+        }
+      }
+    }
+    apply(change.preferences.locale)
+  })
+  const locale = {
+    get current() { return current },
+    get preference() { return preference },
+    get tag() { return document.documentElement.lang },
+    translator(plugin) {
+      const translate = kernel.plugins.get(plugin)?.module.translate
+      return typeof translate === 'function' ? translate : undefined
+    },
+    resolveText(value) {
+      if (typeof value === 'string') return value
+      return [value?.[current], value?.zh, value?.en].find(text => typeof text === 'string') ?? ''
+    },
+    async set(value) {
+      if (!valid(value)) throw new RangeError('Unknown language preference')
+      const write = { value, echoed: false }
+      writes.add(write)
+      try {
+        await storage.set('locale', value)
+        if (!write.echoed) {
+          kernel.manifest.preferences.locale = value
+          apply(value)
+        }
+      } finally {
+        writes.delete(write)
+      }
+    },
+  }
+  kernel.services.set('locale', { value: Object.freeze(locale) })
 }
 
 class ClientKernel {
@@ -651,6 +724,7 @@ class ClientKernel {
   }
 
   disposePlugins(names) {
+    if (!names) this.disposeLocale()
     for (const [name, record] of [...this.plugins].reverse()) {
       if (names && !names.has(name)) continue
       this.plugins.delete(name)
@@ -703,7 +777,7 @@ class ClientKernel {
       if (failures.length) {
         // Explicit removals remain in effect even if a different plugin failed.
         const rollback = await this.activateModules(previous.filter(item => !removed.has(item.entry.name)))
-        failures.push(...rollback.map(error => '恢复旧版失败，' + error))
+        failures.push(...rollback.map(error => kernelText('恢复旧版失败，', 'Could not restore the previous version, ') + error))
       }
     }
 
@@ -733,7 +807,7 @@ class ClientKernel {
         } catch (error) {
           context.dispose()
           if (startup) throw error
-          failures.push(`客户端插件 ${entry.name} 启动失败: ${error?.message ?? error}`)
+          failures.push(kernelText(`客户端插件 ${entry.name} 启动失败: `, `Could not start client plugin ${entry.name}: `) + (error?.message ?? error))
         } finally {
           this.currentContext = undefined
         }
@@ -741,7 +815,7 @@ class ClientKernel {
       if (waiting.length === pending.length) {
         const missing = new Set(waiting.flatMap(item => item.inject).filter(name => !this.services.has(name)))
         const names = waiting.map(item => item.entry.name).join(', ')
-        failures.push(`客户端插件未能启动（缺少服务 ${[...missing].join(', ')}）：${names}`)
+        failures.push(kernelText(`客户端插件未能启动（缺少服务 ${[...missing].join(', ')}）：`, `Missing services ${[...missing].join(', ')} for client plugins: `) + names)
         break
       }
       pending = waiting
@@ -777,7 +851,7 @@ class ClientKernel {
       details.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap'
       const title = document.createElement('div')
       title.style.cssText = 'margin-bottom:5px;font:600 13px var(--fx-sans,system-ui)'
-      title.textContent = 'Flowx 插件热重载失败'
+      title.textContent = kernelText('Flowx 插件热重载失败', 'Flowx could not reload plugins')
       // The shell stylesheet may itself be unavailable during a failed reload.
       const scroll = 'overflow:auto var(--fx-overflow-y, auto);scrollbar-gutter:stable;overscroll-behavior:contain'
       const message = document.createElement('div')
@@ -787,9 +861,9 @@ class ClientKernel {
       details.append(title, message, status)
       const restart = document.createElement('button')
       restart.type = 'button'
-      restart.textContent = '重启'
+      restart.textContent = kernelText('重启', 'Restart')
       const desktop = this.get('desktop')
-      restart.dataset.tooltip = desktop ? '重启 Flowx 应用' : '重新加载当前工作台'
+      restart.dataset.tooltip = desktop ? kernelText('重启 Flowx 应用', 'Restart Flowx') : kernelText('重新加载当前工作台', 'Reload this workbench')
       restart.style.cssText = [
         'flex:none', 'width:76px', 'height:30px', 'border:1px solid currentColor',
         'border-radius:7px', 'background:transparent', 'color:inherit',
@@ -797,15 +871,15 @@ class ClientKernel {
       ].join(';')
       restart.addEventListener('click', async () => {
         restart.disabled = true
-        restart.textContent = '重启中…'
+        restart.textContent = kernelText('重启中…', 'Restarting…')
         status.textContent = ''
         try {
           if (desktop) await desktop.restart()
           else window.location.reload()
         } catch (reason) {
           restart.disabled = false
-          restart.textContent = '重启'
-          status.textContent = `重启失败：${reason?.message ?? reason}`
+          restart.textContent = kernelText('重启', 'Restart')
+          status.textContent = kernelText('重启失败：', 'Restart failed: ') + (reason?.message ?? reason)
         }
       })
       element.append(details, restart)
@@ -839,7 +913,7 @@ async function importModule(entry, generation) {
     if (typeof module.apply !== 'function') throw new Error(`client plugin "${entry.name}" does not export apply(ctx)`)
     return { entry, module, inject: Array.isArray(module.inject) ? module.inject : [] }
   } catch (error) {
-    throw new Error(`客户端插件 ${entry.name} 加载失败: ${error?.message ?? error}`, { cause: error })
+    throw new Error(kernelText(`客户端插件 ${entry.name} 加载失败: `, `Could not load client plugin ${entry.name}: `) + (error?.message ?? error), { cause: error })
   }
 }
 
@@ -855,7 +929,7 @@ function showFatal(root, error) {
   const pre = document.createElement('pre')
   pre.className = 'flowx-error'
   pre.style.whiteSpace = 'pre-wrap'
-  pre.textContent = `flowx 启动失败：\n${error instanceof Error ? error.stack || error.message : String(error)}`
+  pre.textContent = kernelText('flowx 启动失败：', 'Flowx failed to start: ') + `\n${error instanceof Error ? error.stack || error.message : String(error)}`
   root.replaceChildren(pre)
 }
 
@@ -924,6 +998,7 @@ export async function boot(manifest) {
 async function loadPlugins(manifest, root) {
   const kernel = new ClientKernel(manifest, root)
   window.__FLOWX_CLIENT__ = kernel
+  installLocale(kernel)
   const slots = new SlotRegistry(kernel)
   kernel.slots = slots
   kernel.services.set('slots', { value: slots })

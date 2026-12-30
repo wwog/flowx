@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { h } from '@flowx/client-modules/ui'
 import { festivals } from './themes.js'
 
@@ -71,7 +72,7 @@ const css = `
 `
 
 export function settings({ subscribe, save, replay, restore, canDecorate, restoreDecoration }) {
-  const toggle = h('button', { class: 'fx-fest-switch', role: 'switch', 'aria-label': '开启节日氛围',
+  const toggle = h('button', { class: 'fx-fest-switch', role: 'switch', 'aria-label': t('开启节日氛围'),
     onclick: () => save('enabled', toggle.getAttribute('aria-checked') !== 'true') })
   const mascot = () => h('span', { class: 'fx-fest-mascot', 'aria-hidden': 'true' })
   const art = mascot()
@@ -82,9 +83,9 @@ export function settings({ subscribe, save, replay, restore, canDecorate, restor
   const visual = h('div', { class: 'fx-fest-visual' }, art, error)
   const banner = h('div', { class: 'fx-fest-banner', role: 'status' }, visual, name, date, placeholder)
   const inner = h('div', { class: 'fx-settings-inner' },
-    h('header', { class: 'fx-fest-heading' }, h('h1', {}, '节日氛围'), toggle),
-    h('p', {}, '从节前两天显示到节日当天，重叠时优先显示较晚的节日。将鼠标移到 Flowx 角标上可关闭本次氛围。',
-      canDecorate && '单独关闭窗饰会保留主题和动效。'),
+    h('header', { class: 'fx-fest-heading' }, h('h1', {}, t('节日氛围')), toggle),
+    h('p', {}, t('从节前两天显示到节日当天，重叠时优先显示较晚的节日。将鼠标移到 Flowx 角标上可关闭本次氛围。'),
+      canDecorate && t('单独关闭窗饰会保留主题和动效。')),
     banner)
   const notice = h('div', { class: 'fx-fest-notice', role: 'status' })
   const node = h('div', { class: 'fx-settings' }, h('style', {}, css), inner, notice)
@@ -92,30 +93,47 @@ export function settings({ subscribe, save, replay, restore, canDecorate, restor
   inner.addEventListener('click', event => {
     if (event.target.closest('[aria-disabled=true]')) event.stopPropagation()
   }, true)
-  const reopen = h('button', { class: 'fx-fest-restore', onclick: restore }, '恢复本次氛围')
-  const showDecoration = h('button', { class: 'fx-fest-restore-decoration', onclick: restoreDecoration }, '恢复本次窗饰')
+  const reopen = h('button', { class: 'fx-fest-restore', onclick: restore }, t('恢复本次氛围'))
+  const showDecoration = h('button', { class: 'fx-fest-restore-decoration', onclick: restoreDecoration }, t('恢复本次窗饰'))
   async function select(id) {
     if (!await save('preview', id)) return
     notice.replaceChildren()
     if (id === 'auto') return
     const toast = h('div', { class: 'fx-toast', dataset: { choice: id }, onanimationend: () => toast.remove() },
-      '已选择' + festivals[id].name + '。满 1 天后，下次启动时恢复跟随日期。')
+      t('已选择') + festivals[id].name + t('。满 1 天后，下次启动时恢复跟随日期。'))
     notice.append(toast)
   }
   const grid = h('div', { class: 'fx-fest-grid' }, Object.entries(festivals).map(([id, item]) =>
     h('button', { class: 'fx-fest-choice', value: id, onclick: () => select(id) },
       mascot(), h('strong', {}, item.name), h('small', {}, item.date))))
   const preview = h('div', { class: 'fx-fest-preview' },
-    h('div', { class: 'fx-fest-toolbar' }, h('h2', {}, '节日预览'),
-      h('button', { value: 'auto', onclick: () => select('auto') }, '跟随日期'),
-      h('button', { class: 'fx-fest-replay', onclick: replay }, '重播动画')),
+    h('div', { class: 'fx-fest-toolbar' }, h('h2', {}, t('节日预览')),
+      h('button', { value: 'auto', onclick: () => select('auto') }, t('跟随日期')),
+      h('button', { class: 'fx-fest-replay', onclick: replay }, t('重播动画'))),
     grid,
-    h('p', {}, '默认跟随日期。手动预览会同步到所有窗口，满 1 天后在下次启动时结束。'))
+    h('p', {}, t('默认跟随日期。手动预览会同步到所有窗口，满 1 天后在下次启动时结束。')))
   inner.append(preview)
   function updateText(element, text) {
     if (element.textContent !== text) element.textContent = text
   }
   const dispose = subscribe(({ calendar, enabled, selected, current, dismissed, hiddenDecoration, busy, message }) => {
+    if (inner.lang !== t.tag) {
+      inner.lang = t.tag
+      toggle.setAttribute('aria-label', t('开启节日氛围'))
+      inner.querySelector('h1').textContent = t('节日氛围')
+      inner.querySelector('p').textContent = t('从节前两天显示到节日当天，重叠时优先显示较晚的节日。将鼠标移到 Flowx 角标上可关闭本次氛围。') +
+        (canDecorate ? t('单独关闭窗饰会保留主题和动效。') : '')
+      reopen.textContent = t('恢复本次氛围')
+      showDecoration.textContent = t('恢复本次窗饰')
+      preview.querySelector('h2').textContent = t('节日预览')
+      preview.querySelector('[value=auto]').textContent = t('跟随日期')
+      preview.querySelector('.fx-fest-replay').textContent = t('重播动画')
+      preview.querySelector('p').textContent = t('默认跟随日期。手动预览会同步到所有窗口，满 1 天后在下次启动时结束。')
+      for (const option of grid.children) {
+        option.querySelector('strong').textContent = festivals[option.value].name
+        option.querySelector('small').textContent = festivals[option.value].date
+      }
+    }
     const toast = notice.firstElementChild
     if (toast && (!enabled || toast.dataset.choice !== selected)) toast.remove()
     toggle.disabled = !calendar
@@ -132,13 +150,13 @@ export function settings({ subscribe, save, replay, restore, canDecorate, restor
     }
     art.hidden = !current || !!message
     name.hidden = date.hidden = !current && !dismissed
-    updateText(name, dismissed ? '已关闭本次' + festivals[dismissed].name + '氛围' : current?.name ?? '')
-    updateText(date, dismissed ? '其他节日仍会自动显示' : current
-      ? current.date + (selected === 'auto' ? ' · 自动显示' : ' · 预览中') : '')
+    updateText(name, dismissed ? t('已关闭本次') + festivals[dismissed].name + t('氛围') : current?.name ?? '')
+    updateText(date, dismissed ? t('其他节日仍会自动显示') : current
+      ? current.date + (selected === 'auto' ? t(' · 自动显示') : t(' · 预览中')) : '')
     placeholder.hidden = !!(current || dismissed || message)
     visual.hidden = !placeholder.hidden
-    updateText(placeholder, placeholder.hidden ? '' : !calendar ? '正在读取节日日历…'
-      : enabled ? '已开启，等待下一个节日' : '节日氛围已关闭')
+    updateText(placeholder, placeholder.hidden ? '' : !calendar ? t('正在读取节日日历…')
+      : enabled ? t('已开启，等待下一个节日') : t('节日氛围已关闭'))
     for (const button of preview.querySelectorAll('.fx-fest-toolbar button, .fx-fest-choice')) {
       if (button.value) button.setAttribute('aria-pressed', String(button.value === selected))
       button.disabled = !calendar || !enabled || (!button.value && !current)

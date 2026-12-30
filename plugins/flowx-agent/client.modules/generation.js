@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createElement as h, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { button, icon, PreviewContext, previewImage } from './ui.js'
 import { describeActivity } from './activity-summary.js'
@@ -131,9 +132,9 @@ function GenerationProgress({ startedAt }) {
       reduced?.removeEventListener('change', sync)
     }
   }, [start])
-  const estimate = '预计进度 ' + percent + '%'
+  const estimate = t('预计进度 ') + percent + '%'
   return h('div', { className: 'ag-generation ag-generating' },
-    h('progress', { max: 100, value: percent, 'aria-label': '正在生成图像', 'aria-valuetext': estimate }),
+    h('progress', { max: 100, value: percent, 'aria-label': t('正在生成图像'), 'aria-valuetext': estimate }),
     h('canvas', { className: 'ag-generation-dots', ref: canvas, 'aria-hidden': true }),
     h('span', { className: 'ag-generation-percent', 'aria-hidden': true }, percent + '%'))
 }
@@ -147,9 +148,9 @@ function Results({ turn, items, followTail }) {
   useLayoutEffect(() => {
     if (ratio) followTail?.()
   }, [ratio, followTail])
-  if (!Preview) return h('small', null, '启用「媒体预览」插件可查看生成的图像')
+  if (!Preview) return h('small', null, t('启用「媒体预览」插件可查看生成的图像'))
   const images = items.map(({ id }, index) => ({
-    ...previewImage(turn.chat, 'tool-image', { turn: turn.id, item: id }, '生成的图像' + (items.length > 1 ? ' ' + (index + 1) : '')),
+    ...previewImage(turn.chat, 'tool-image', { turn: turn.id, item: id }, t('生成的图像') + (items.length > 1 ? ' ' + (index + 1) : '')),
     key: JSON.stringify([turn.chat, turn.id, id]),
   }))
   // Measure decoded images once and reuse the preview service's URL for the
@@ -167,7 +168,7 @@ function Results({ turn, items, followTail }) {
     h(Preview, { images, renderThumbnail }),
     items.length > 1 && h('div', { className: 'ag-generation-strip fx-scroll' }, items.map(({ id }, index) => {
       const src = loaded.get(id)?.src
-      return button('查看第 ' + (index + 1) + ' 张生成的图像', () => select(id),
+      return button(t('查看第 ') + (index + 1) + t(' 张生成的图像'), () => select(id),
         src ? h('img', { src, alt: '' }) : icon('image', 16), { key: id, 'aria-pressed': current.id === id })
     })))
 }

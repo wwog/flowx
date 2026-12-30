@@ -1,52 +1,53 @@
+import { t } from './locale.js'
 import { themePalette } from '@flowx/client-modules/ui'
 
 export const festivals = {
   'new-year': {
-    name: '元旦', date: '1 月 1 日', greeting: '新年快乐！', art: ['mascots', 1],
+    get name() { return t('元旦') }, get date() { return t('1 月 1 日') }, get greeting() { return t('新年快乐！') }, art: ['mascots', 1],
     accent: ['#4c55a2', '#b3c1ff'], sky: ['#e4eaff', '#17224a'], ornament: 4,
   },
   eve: {
-    name: '除夕', date: '春节前一日', greeting: '除夕团圆！', art: ['holidays', 0],
+    get name() { return t('除夕') }, get date() { return t('春节前一日') }, get greeting() { return t('除夕团圆！') }, art: ['holidays', 0],
     accent: ['#a52a31', '#ffad86'], sky: ['#ffd9cf', '#501928'],
   },
   spring: {
-    name: '春节', date: '正月初一', greeting: '新春大吉！', art: ['mascots', 2],
+    get name() { return t('春节') }, get date() { return t('正月初一') }, get greeting() { return t('新春大吉！') }, art: ['mascots', 2],
     accent: ['#ae311e', '#ffad86'], sky: ['#ffe5c6', '#52221b'], ornament: 1,
   },
   lantern: {
-    name: '元宵节', date: '正月十五', greeting: '元宵快乐！', art: ['holidays', 1],
+    get name() { return t('元宵节') }, get date() { return t('正月十五') }, get greeting() { return t('元宵快乐！') }, art: ['holidays', 1],
     accent: ['#9c3052', '#ffb98f'], sky: ['#ffdae1', '#422046'],
   },
   qingming: {
-    name: '清明节', date: '清明节气', greeting: '清明寄思。', art: ['holidays', 2],
+    get name() { return t('清明节') }, get date() { return t('清明节气') }, get greeting() { return t('清明寄思。') }, art: ['holidays', 2],
     accent: ['#3c695e', '#acd2c1'], sky: ['#d9ebe4', '#223c3c'],
   },
   labour: {
-    name: '劳动节', date: '5 月 1 日', greeting: '劳动节快乐！', art: ['holidays', 3],
+    get name() { return t('劳动节') }, get date() { return t('5 月 1 日') }, get greeting() { return t('劳动节快乐！') }, art: ['holidays', 3],
     accent: ['#98521a', '#ffcb6f'], sky: ['#ffedbf', '#45321c'], ornament: 3,
   },
   'dragon-boat': {
-    name: '端午节', date: '五月初五', greeting: '端午安康！', art: ['mascots', 3],
+    get name() { return t('端午节') }, get date() { return t('五月初五') }, get greeting() { return t('端午安康！') }, art: ['mascots', 3],
     accent: ['#15674d', '#79d9b9'], sky: ['#d6f4e9', '#0b3b38'],
   },
   qixi: {
-    name: '七夕节', date: '七月初七', greeting: '七夕，愿长相伴。', art: ['holidays', 4],
+    get name() { return t('七夕节') }, get date() { return t('七月初七') }, get greeting() { return t('七夕，愿长相伴。') }, art: ['holidays', 4],
     accent: ['#6743a6', '#d4baff'], sky: ['#e6deff', '#2a234e'],
   },
   'mid-autumn': {
-    name: '中秋节', date: '八月十五', greeting: '中秋快乐！', art: ['mascots', 4],
+    get name() { return t('中秋节') }, get date() { return t('八月十五') }, get greeting() { return t('中秋快乐！') }, art: ['mascots', 4],
     accent: ['#84511c', '#ffcf79'], sky: ['#ffe8ba', '#203450'],
   },
   national: {
-    name: '国庆节', date: '10 月 1 日', greeting: '国庆快乐！', art: ['mascots', 5],
+    get name() { return t('国庆节') }, get date() { return t('10 月 1 日') }, get greeting() { return t('国庆快乐！') }, art: ['mascots', 5],
     accent: ['#aa233b', '#ff9ea6'], sky: ['#ffdfd9', '#4a1623'], ornament: 2,
   },
   chongyang: {
-    name: '重阳节', date: '九月初九', greeting: '重阳安康！', art: ['holidays', 5],
+    get name() { return t('重阳节') }, get date() { return t('九月初九') }, get greeting() { return t('重阳安康！') }, art: ['holidays', 5],
     accent: ['#8b5119', '#ffcc7c'], sky: ['#ffe9b8', '#44301b'],
   },
   christmas: {
-    name: '圣诞节', date: '12 月 25 日', greeting: '圣诞快乐！', art: ['mascots', 0],
+    get name() { return t('圣诞节') }, get date() { return t('12 月 25 日') }, get greeting() { return t('圣诞快乐！') }, art: ['mascots', 0],
     accent: ['#116450', '#86dec1'], sky: ['#d4efef', '#123844'], ornament: 0,
   },
 }

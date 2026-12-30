@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { apiRequest, h } from '@flowx/client-modules/ui'
 import { nodeView } from '../model/graph.js'
 import { variableOptions, variableText } from '../model/variables.js'
@@ -34,8 +35,8 @@ export function picker(field, button, placeholder, load, choose, remote = false,
       button.focus()
     }
   } }, h('div', { class: 'fx-field-row' }, search,
-    refreshable && h('button', { type: 'button', class: 'fx-mini', text: '刷新列表', onclick: () => refresh() }),
-    h('button', { type: 'button', class: 'fx-mini', 'data-close-picker': '', 'aria-label': '关闭选项', text: '关闭', onclick: close })), list)
+    refreshable && h('button', { type: 'button', class: 'fx-mini', text: t('刷新列表'), onclick: () => refresh() }),
+    h('button', { type: 'button', class: 'fx-mini', 'data-close-picker': '', 'aria-label': t('关闭选项'), text: t('关闭'), onclick: close })), list)
   field.append(panel)
   button.setAttribute('aria-expanded', 'true')
   search.focus()
@@ -48,13 +49,13 @@ export function picker(field, button, placeholder, load, choose, remote = false,
       type: 'button', class: 'fx-option', 'data-option': item.value,
       onclick() { close(); choose(item) },
     }, h('span', { text: item.label }), h('small', { text: [item.group, item.description].filter(Boolean).join(' · ') }))))
-    if (!matches.length) list.append(note(query ? '没有匹配项' : '暂无可选项'))
+    if (!matches.length) list.append(note(query ? t('没有匹配项') : t('暂无可选项')))
     if (warning) list.append(note(warning))
-    if (next) list.append(h('button', { type: 'button', class: 'fx-mini', text: '加载更多', onclick: () => refresh(next) }))
+    if (next) list.append(h('button', { type: 'button', class: 'fx-mini', text: t('加载更多'), onclick: () => refresh(next) }))
   }
   async function refresh(cursor) {
     const request = ++revision
-    list.replaceChildren(note('正在加载…'))
+    list.replaceChildren(note(t('正在加载…')))
     try {
       const page = await load(search.value.trim(), cursor)
       if (request !== revision) return
@@ -64,13 +65,13 @@ export function picker(field, button, placeholder, load, choose, remote = false,
       render()
     } catch (error) {
       if (request === revision) list.replaceChildren(note(error.message),
-        h('button', { type: 'button', class: 'fx-mini', text: '重试', onclick: () => refresh() }))
+        h('button', { type: 'button', class: 'fx-mini', text: t('重试'), onclick: () => refresh() }))
     }
   }
   search.addEventListener('input', () => {
     if (!remote) return render()
     revision++
-    list.replaceChildren(note('正在搜索…'))
+    list.replaceChildren(note(t('正在搜索…')))
     clearTimeout(timer)
     timer = setTimeout(() => refresh(), 300)
   })
@@ -78,9 +79,9 @@ export function picker(field, button, placeholder, load, choose, remote = false,
 }
 
 export function variableButton(state, node, field, javascript, insert) {
-  const button = h('button', { type: 'button', class: 'fx-mini fx-add-variable', text: '＋ 添加变量',
+  const button = h('button', { type: 'button', class: 'fx-mini fx-add-variable', text: t('＋ 添加变量'),
     'aria-expanded': 'false', onclick() {
-      picker(field, button, '搜索变量或说明', () => ({
+      picker(field, button, t('搜索变量或说明'), () => ({
         items: variableOptions(state, node).map(({ path, description, group }) => ({
           value: path, label: variableText(path, javascript), description, group,
         })),
@@ -102,10 +103,10 @@ async function agentOptions(key, values) {
     const items = channels.filter(c => c.connected).map(c => ({
       value: c.id, label: c.channel + ' · ' + c.projectName, description: c.sendBlocked || c.title,
     }))
-    return { items, warning: items.length ? undefined : '可在「Apps」绑定微信或 Telegram 本人私聊。' }
+    return { items, warning: items.length ? undefined : t('可在「应用」绑定微信或 Telegram 本人私聊。') }
   }
   if (key === 'project') return { items: [
-    { value: '', label: '不绑定项目' },
+    { value: '', label: t('不绑定项目') },
     ...projects.map(p => ({ value: p.id, label: p.name, description: p.cwd })),
   ] }
   if (key === 'provider') return { items: providers.map(p => ({ value: p.id, label: p.name })) }
@@ -123,13 +124,13 @@ export function choiceField(node, key, property, input, field, state, upstream) 
   const { app, depends, remoteSearch, catalog, selectOnly } = property.appOptions || property.agentOptions
   const saved = node.fieldLabels?.[key]
   const open = h('button', { type: 'button', class: selectOnly ? 'fx-input fx-choice' : 'fx-btn fx-btn-sm', 'aria-expanded': 'false',
-    'aria-label': '选择' + property.title, onclick() {
-      picker(field, open, '搜索' + property.title, (search, cursor) => {
+    'aria-label': t('选择') + property.title, onclick() {
+      picker(field, open, t('搜索') + property.title, (search, cursor) => {
         const values = Object.fromEntries(depends.map(name => [name, node.config?.[name] || '']))
         const extra = nodeView(state, node.type)?.optionValues?.({ node, key, upstream })
         if (extra) Object.assign(values, extra)
         if (Object.values(values).some(value => String(value).includes('{{'))) {
-          throw new Error('上游字段使用了变量。请在此添加变量或直接输入运行时的值。')
+          throw new Error(t('上游字段使用了变量。请在此添加变量或直接输入运行时的值。'))
         }
         if (property.agentOptions) return agentOptions(key, values)
         return apiRequest('/apps/' + encodeURIComponent(app) + '/options', {
@@ -154,7 +155,7 @@ export function choiceField(node, key, property, input, field, state, upstream) 
       }, remoteSearch, selectOnly)
     } })
   const selected = selectOnly ? open : h('button', { type: 'button', class: 'fx-input fx-choice', onclick: () => open.click() })
-  const clear = h('button', { type: 'button', class: 'fx-mini', text: '清除', onclick() {
+  const clear = h('button', { type: 'button', class: 'fx-mini', text: t('清除'), onclick() {
     field.querySelector('[data-close-picker]')?.click()
     input.value = ''
     delete input.dataset.accessGrant
@@ -167,10 +168,10 @@ export function choiceField(node, key, property, input, field, state, upstream) 
     selected.hidden = !selectOnly && !item
     clear.hidden = !item && !(selectOnly && input.value)
     input.hidden = !!selectOnly || !!item
-    selected.textContent = selected.dataset.tooltip = item?.label || (selectOnly && input.value ? '已选择，点击重新选择' : '请选择' + property.title)
+    selected.textContent = selected.dataset.tooltip = item?.label || (selectOnly && input.value ? t('已选择，点击重新选择') : t('请选择') + property.title)
     input.dataset.optionLabel = item?.label || ''
     input.dataset.selectedValue = item?.value || ''
-    if (!selectOnly) open.textContent = item ? '更换' : '选择'
+    if (!selectOnly) open.textContent = item ? t('更换') : t('选择')
   }
   if (property.agentOptions && (key === 'project' || key === 'mode')) input.dataset.configKind = 'optional-string'
   if (selectOnly) {
@@ -190,7 +191,7 @@ export function choiceField(node, key, property, input, field, state, upstream) 
   if (property.agentOptions && key === 'approvalChat') {
     function syncPermission() {
       open.disabled = !!node.config?.accessGrant
-      if (open.disabled) open.textContent = open.dataset.tooltip = '完全访问无需审批'
+      if (open.disabled) open.textContent = open.dataset.tooltip = t('完全访问无需审批')
       else if (!input.value) display(null)
     }
     field.addEventListener('permission-change', syncPermission)

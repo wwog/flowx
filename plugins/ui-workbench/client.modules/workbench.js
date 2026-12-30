@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { h } from '@flowx/client-modules/ui'
 import { flushDrafts, retryAutosaves } from './actions/autosave.js'
 import { discoverWorkflows } from './actions/sync.js'
@@ -7,7 +8,7 @@ import { moveNode } from './actions/graph.js'
 import { revealCanvasControl } from './canvas/viewport.js'
 import { nodeMoves } from './canvas/layout.js'
 import { openHistory } from './actions/history.js'
-import { acceptImports, browseRuns, loadAll, refreshNodes, selectWorkflow } from './actions/workflows.js'
+import { displayCatalog, acceptImports, browseRuns, loadAll, refreshNodes, selectWorkflow } from './actions/workflows.js'
 import { droppedFiles } from './transfer/files.js'
 import { reviewImports } from './transfer/dialog.js'
 import { onClick } from './events/click.js'
@@ -24,7 +25,7 @@ import {
 import { createState } from './model/state.js'
 import { clearPendingRun } from './model/history.js'
 import { showToast } from './ui/toast.js'
-import { replaceRunPanel } from './views/editor.js'
+import { renderEditor, replaceRunPanel } from './views/editor.js'
 import { refreshNodeSummaries } from './views/node-card.js'
 import { closeNodeMenu, openNodeMenu } from './views/node-menu.js'
 import { closeToolbarMenu } from './views/world.js'
@@ -64,19 +65,43 @@ export function createWorkbench(ctx) {
     refreshRunsInFlight: false,
     refreshRunsQueued: null,
   }
+  let languagePending = false
+  function refreshLanguage() {
+    if (!languagePending || !app.rootEl?.isConnected || app.connectState || app.dragState) return
+    const focused = document.activeElement
+    // Keep unfinished edits mounted until the user leaves the field.
+    if ((app.rootEl.contains(focused) || app.tree.contains(focused)) &&
+        focused.matches('input, textarea, [contenteditable=true]')) {
+      focused.addEventListener('blur', () => queueMicrotask(refreshLanguage), { once: true, signal: listeners.signal })
+      return
+    }
+    languagePending = false
+    app.tree.setAttribute('aria-label', t('所有工作流'))
+    const action = app.rootEl.contains(focused) && focused.dataset.action
+    // Repeated actions (one per node or edge) have stable order for a translation.
+    const matches = () => [...app.rootEl.querySelectorAll('[data-action]')].filter(el => el.dataset.action === action)
+    const position = action && matches().indexOf(focused)
+    renderEditor(app, { preserveViewport: true })
+    if (action && !focused.isConnected) matches()[position]?.focus({ preventScroll: true })
+  }
+  ctx.on?.('locale/change', () => {
+    if (app.catalog) displayCatalog(app.state, app.catalog)
+    languagePending = !!app.rootEl
+    refreshLanguage()
+  })
   app.state.nodeView = plugin => app.get('workbench.nodes.' + plugin)
   ctx.on?.('client-ready', () => refreshNodeSummaries(app))
   ctx.on?.('modules-changed', () => refreshNodeSummaries(app))
   app.state.confirmWorkflowAccess = async (...args) => {
     try {
       const confirm = app.get('agent.confirmWorkflowAccess')
-      if (!confirm) throw new Error('请启用 Agent 插件')
+      if (!confirm) throw new Error(t('请启用智能体插件'))
       return await confirm(...args)
     } catch (error) { showToast(app, error.message, 'error') }
   }
   app.state.openAgent = (runId, callIndex, attempt) => {
     const open = app.get('agent.openStep')
-    if (!open) return showToast(app, '请启用 Agent 插件', 'error')
+    if (!open) return showToast(app, t('请启用智能体插件'), 'error')
     open({ runId, callIndex, attempt }).catch(error => showToast(app, error.message, 'error'))
   }
   const listeners = new window.AbortController()
@@ -145,10 +170,11 @@ export function createWorkbench(ctx) {
     }
     if (runId) {
       if (runId !== app.state.history.runId) await openHistory(app, runId)
-    } else if (app.state.workflow?.id !== definitionId) showToast(app, '无法打开该工作流，请刷新后重试', 'error')
+    } else if (app.state.workflow?.id !== definitionId) showToast(app, t('无法打开该工作流，请刷新后重试'), 'error')
   }
 
   function resume(target) {
+    refreshLanguage()
     app.target = target
     if (target?.imports) queueMicrotask(() => acceptImports(app, target.imports))
     // A plugin change may have updated card heights while the canvas was detached.
@@ -162,7 +188,7 @@ export function createWorkbench(ctx) {
   function mount({ navigation, target, openSidebar } = {}) {
     app.openSidebar = openSidebar
     if (!app.tree) {
-      app.tree = h('div', { class: 'fx-workflow-tree', role: 'group', 'aria-label': '所有工作流' })
+      app.tree = h('div', { class: 'fx-workflow-tree', role: 'group', 'aria-label': t('所有工作流') })
       listen(app.tree, 'click', onClick)
       listen(app.tree, 'contextmenu', openWorkflowMenu)
       listen(app.tree, 'keydown', onWorkflowMenuKey)
@@ -233,12 +259,16 @@ export function createWorkbench(ctx) {
     listen(window, 'pagehide', flushDrafts)
     listen(window, 'online', retryAutosaves)
     listen(window, 'pointermove', onPointerMove)
-    listen(window, 'pointerup', onPointerUp)
-    listen(window, 'pointercancel', onPointerUp)
+    function finishPointer(app, event) {
+      onPointerUp(app, event)
+      if (languagePending) queueMicrotask(refreshLanguage)
+    }
+    listen(window, 'pointerup', finishPointer)
+    listen(window, 'pointercancel', finishPointer)
     listen(root, 'lostpointercapture', (app, event) => {
-      if (event.target === root) onPointerUp(app, event)
+      if (event.target === root) finishPointer(app, event)
     })
-    listen(window, 'blur', cancelGesture)
+    listen(window, 'blur', app => { cancelGesture(app); refreshLanguage() })
     app.ready = loadAll(app)
     if (target?.runId || target?.definitionId || target?.interrupted) void visitWorkflow(target)
     connectEvents(app, reloadNodes)

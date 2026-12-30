@@ -88,7 +88,7 @@ export function apply(ctx: Context, config: unknown) {
       async send(content, run, source) {
         const combined = AbortSignal.any([signal, run])
         combined.throwIfAborted()
-        if (warning || !ctx.apps.isCurrent('weixin', grant)) throw new Error('请在 Apps 检查微信连接')
+        if (warning || !ctx.apps.isCurrent('weixin', grant)) throw new Error('请在「应用」检查微信连接')
         const blocked = api.sendBlocked()
         if (blocked) throw new Error(blocked)
         const messageId = randomUUID()
@@ -172,7 +172,7 @@ export function apply(ctx: Context, config: unknown) {
         }
       } catch {
         // Retry unaccepted messages on the next poll. Accepted IDs are idempotent.
-        if (!signal.aborted && session) warning = '微信消息等待处理，请检查 Agent 和项目权限。'
+        if (!signal.aborted && session) warning = '微信消息等待处理，请检查智能体和项目权限。'
       } finally { draining = false }
     }
     async function monitor() {
@@ -242,7 +242,7 @@ export function apply(ctx: Context, config: unknown) {
   const connector: Connector = {
     id: 'weixin', name: '微信', category: '即时通讯',
     view: 'weixin',
-    description: '扫码绑定微信 ClawBot，在「微信 · OpenClaw」会话与 Flowx Agent 对话。长任务进度和最终回复都会发到微信。',
+    description: '扫码绑定微信 ClawBot，在「微信 · OpenClaw」会话与 Flowx 智能体对话。长任务进度和最终回复都会发到微信。',
     icon: new URL('./icon.png', import.meta.url),
     agentChat: grant => session && grant.method === 'qr'
       ? { project: grant.fields.project, chat: grant.fields.chat } : undefined,
@@ -255,7 +255,7 @@ export function apply(ctx: Context, config: unknown) {
       async start({ project, signal }) {
         const projects = ctx.agents.channelProjects()
         const selected = project === undefined ? projects[0] : projects.find(item => item.id === project)
-        if (!selected) throw new HttpError(400, 'NO_PROJECT', '请先在 Agent 中添加并选择项目')
+        if (!selected) throw new HttpError(400, 'NO_PROJECT', '请先在智能体中添加并选择项目')
         const create = ctx.agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw',
           provider: 'codex', project: selected.id })
         return login(signal, grant => {

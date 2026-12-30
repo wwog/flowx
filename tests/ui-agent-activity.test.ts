@@ -298,6 +298,12 @@ test('Agent renders the same integration, read and command groups live and in co
   headers[0].click()
   await get('.ag-count')
   assert.equal(headers[1].getAttribute('aria-expanded'), 'false')
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'en' } })
+  await waitFor(() => headers[1].textContent === 'Read 2 files · Ran one command')
+  assert.equal(headers[0].textContent, 'Used Flowx Runtime integration · Read one file · Ran 5 commands')
+  assert.equal(headers[0].getAttribute('aria-expanded'), 'true')
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'zh' } })
+  await waitFor(() => headers[0].textContent === description)
   const calls = checkList(history)[3]
   assert.equal(calls.getAttribute('aria-expanded'), 'false')
   calls.click()

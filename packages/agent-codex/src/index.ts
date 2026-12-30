@@ -25,10 +25,10 @@ const appId = 'codex'
 async function checkAccount(rpc: Connection) {
   await rpc.ready
   const account = await rpc.call('account/read').catch(() => {
-    throw new Error('无法检查本机 Codex 登录状态，请在 Apps 中重新检测 ChatGPT-Codex')
+    throw new Error('无法检查本机 Codex 登录状态，请在「应用」重新检测 ChatGPT-Codex')
   })
   if (account.requiresOpenaiAuth && !account.account) {
-    throw new Error('本机 Codex 尚未登录，请在 Codex 中登录后到 Apps 重新连接 ChatGPT-Codex')
+    throw new Error('本机 Codex 尚未登录，请在 Codex 中登录后到应用重新连接 ChatGPT-Codex')
   }
   return account
 }

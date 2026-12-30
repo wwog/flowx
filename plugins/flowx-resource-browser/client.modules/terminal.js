@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { command, finder, mac, notice, popup, shortcut } from './controls.js'
 import { basename, h, focus, request, tool, urlFor } from './ui.js'
 
@@ -28,7 +29,7 @@ export function terminalReader() {
           }
           if (sessions.has(id) && (missing || exit !== undefined)) {
             sessions.delete(id)
-            session.finish(missing ? '终端连接已关闭' : 'Shell 已退出 · ' + exit)
+            session.finish(missing ? t('终端连接已关闭') : t('Shell 已退出 · ') + exit)
             end(id)
           }
         }))
@@ -79,13 +80,13 @@ function theme(node) {
 export function terminal({ tab, cwd, reader, create }) {
   const container = h('div', { class: 'rb-terminal' })
   const status = h('span', { role: 'status' })
-  const again = h('button', { class: 'rb-text', onClick: () => start() }, '重新打开')
+  const again = h('button', { class: 'rb-text', onClick: () => start() }, t('重新打开'))
   const footer = h('div', { class: 'rb-terminal-status' }, status, again)
-  const menu = popup(tab, '终端选项')
+  const menu = popup(tab, t('终端选项'))
   const toast = notice()
-  const more = tool('more', '终端选项', () => options())
+  const more = tool('more', t('终端选项'), () => options())
   more.setAttribute('aria-haspopup', 'menu')
-  const find = finder('查找终端输出', (value, direction) => {
+  const find = finder(t('查找终端输出'), (value, direction) => {
     if (!value) return search?.clearDecorations()
     search?.[direction === -1 ? 'findPrevious' : 'findNext'](value, {
       incremental: !direction, decorations: { matchBorder: '#c28a2a', activeMatchBorder: '#f08a24',
@@ -97,7 +98,7 @@ export function terminal({ tab, cwd, reader, create }) {
   function number(position, count) {
     index = position
     total = count
-    const name = cwd ? basename(cwd) : '终端'
+    const name = cwd ? basename(cwd) : t('终端')
     tab.title('terminal', count > 1 ? name + ' ' + position : name, cwd || name)
   }
   function follow(event, href) {
@@ -115,21 +116,21 @@ export function terminal({ tab, cwd, reader, create }) {
     try {
       const text = await navigator.clipboard.readText()
       if (session && id === session && !disposed && ready) { term.paste(text); term.focus() }
-    } catch { toast.show('无法读取剪贴板，请使用粘贴快捷键') }
+    } catch { toast.show(t('无法读取剪贴板，请使用粘贴快捷键')) }
   }
   function options(event, fromTab = false) {
     event?.preventDefault()
     menu.show(fromTab ? tab.select : more, [
-      command('add', '打开新终端', newTerminal, shortcut('T')),
-      command('rename', '重命名标签页', tab.rename),
+      command('add', t('打开新终端'), newTerminal, shortcut('T')),
+      command('rename', t('重命名标签页'), tab.rename),
       h('hr'),
-      command('copy', '复制', copy, shortcut('C'), !term?.hasSelection()),
-      command('paste', '粘贴', paste, shortcut('V'), !id),
-      command('terminal', '全选', () => { term?.focus(); term?.selectAll() }, mac() ? '⌘A' : ''),
-      command('search', '查找终端输出', find.show, mac() ? '⌘F' : 'Ctrl+Shift+F'),
-      command('clear', '清空终端', clear, mac() ? '⌘K' : ''),
-      cwd && command('folder', '复制工作目录路径', () => toast.copy(cwd)),
-      h('hr'), command('close', '关闭标签页', tab.close, shortcut('W')),
+      command('copy', t('复制'), copy, shortcut('C'), !term?.hasSelection()),
+      command('paste', t('粘贴'), paste, shortcut('V'), !id),
+      command('terminal', t('全选'), () => { term?.focus(); term?.selectAll() }, mac() ? '⌘A' : ''),
+      command('search', t('查找终端输出'), find.show, mac() ? '⌘F' : 'Ctrl+Shift+F'),
+      command('clear', t('清空终端'), clear, mac() ? '⌘K' : ''),
+      cwd && command('folder', t('复制工作目录路径'), () => toast.copy(cwd)),
+      h('hr'), command('close', t('关闭标签页'), tab.close, shortcut('W')),
     ], event)
   }
   container.oncontextmenu = e => options(e)
@@ -200,7 +201,7 @@ export function terminal({ tab, cwd, reader, create }) {
   async function start() {
     again.hidden = true
     footer.hidden = false
-    status.textContent = '正在打开终端…'
+    status.textContent = t('正在打开终端…')
     try {
       const { Terminal, FitAddon, SearchAddon, WebLinksAddon, css } = await import('./terminal-vendor.js')
       if (disposed) return
@@ -213,7 +214,7 @@ export function terminal({ tab, cwd, reader, create }) {
       term.loadAddon(search = new SearchAddon())
       term.loadAddon(new WebLinksAddon(follow))
       search.onDidChangeResults(({ resultIndex, resultCount }) =>
-        find.result(resultCount ? (resultIndex < 0 ? resultCount + '+' : (resultIndex + 1) + ' / ' + resultCount) : '0 个结果'))
+        find.result(resultCount ? (resultIndex < 0 ? resultCount + '+' : (resultIndex + 1) + ' / ' + resultCount) : t('0 个结果')))
       term.attachCustomKeyEventHandler(keys)
       term.open(container)
       layout()
@@ -246,6 +247,13 @@ export function terminal({ tab, cwd, reader, create }) {
   }
   void start()
   return { node, layout, number, context: e => options(e, true),
+    translate() {
+      number(index, total)
+      again.textContent = t('重新打开')
+      more.setAttribute('aria-label', t('终端选项'))
+      menu.menu.setAttribute('aria-label', t('终端选项'))
+      find.translate(t('查找终端输出'))
+    },
     focus() { if (find.node.hidden) term?.focus(); else focus(find.input) },
     visible(value) { ready = value; if (value) layout(); else menu.close(false) },
     dispose() {

@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { h, icon, request, tool, urlFor } from './ui.js'
 
 const key = 'history'
@@ -71,7 +72,7 @@ export function webSession(ctx) {
     }
   }
   async function visit(url, title, { hint, readNative, updateOnly }) {
-    if (!await load()) throw new Error('无法读取访问记录')
+    if (!await load()) throw new Error(t('无法读取访问记录'))
     const old = visits.get(url)
     if (updateOnly && !old) return
     const origin = new URL(url).origin
@@ -103,7 +104,7 @@ export function webSession(ctx) {
       return () => listeners.delete(render)
     },
     async remove(url) {
-      if (!await load()) throw new Error('无法读取访问记录')
+      if (!await load()) throw new Error(t('无法读取访问记录'))
       if (url) visits.delete(url)
       else visits.clear()
       await save()
@@ -122,7 +123,7 @@ export function siteIcon(image) {
 
 export function visitRow(item, open, remove) {
   const address = item.url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '')
-  const close = tool('close', '移除这条访问记录', event => {
+  const close = tool('close', t('移除这条访问记录'), event => {
     event.stopPropagation()
     remove(item.url)
   })

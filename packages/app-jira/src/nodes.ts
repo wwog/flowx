@@ -20,7 +20,7 @@ const summary = {
 }
 const siteId = z.string().describe('授权站点 ID')
 const result = z.object({ site: siteId, id: summary.id, action: z.string().describe('已执行的操作') })
-const writeHelp = '使用 Apps 当前连接，多站点时需指定站点。操作会写入 Jira。运行中断时先在 Jira 核实结果，再决定是否重试。'
+const writeHelp = '使用应用当前连接，多站点时需指定站点。操作会写入 Jira。运行中断时先在 Jira 核实结果，再决定是否重试。'
 
 export function registerNodes(ctx: Context) {
   const read = { requiresApp: 'jira', builtin: true, effect: 'idempotent' } as const

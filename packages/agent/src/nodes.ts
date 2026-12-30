@@ -19,15 +19,15 @@ const session = z.object({
 
 export function registerNodes(ctx: Context) {
   ctx.nodes.register(defineNode({
-    name: 'agent.call', title: 'Agent · 调用', builtin: true, effect: 'external',
-    description: '发送消息并等待 Agent 回复。',
+    name: 'agent.call', title: '智能体 · 调用', builtin: true, effect: 'external',
+    description: '发送消息并等待智能体回复。',
     requiresApp({ provider }, dynamic) {
       if (dynamic.has('provider')) return
       const id = typeof provider === 'string' ? provider.trim() : ''
       return ctx.agents.requiredApp(id || 'codex')
     },
     checkConfig: (config, dynamic, location) => ctx.agents.checkWorkflow(config, dynamic, location),
-    help: '本地项目留空时使用会话独立目录。关联事项和独立 worktree 需要选择项目。new 总是新建。resume 仅续聊指定的 Flowx 会话。reuse 按任务键复用最近关联的会话，未命中则新建。三种方式都可记录任务键。关联事项可传入已绑定项目的 tapd.get 或 jira.get 完整输出。启用独立 worktree 后从当前分支创建工作区，完全访问会自动合并通过检查的变更。由我批准时，在运行详情点「Agent 会话」或到 Agent 队列处理。可选已绑定的本人私聊同步审批。完全访问只在选择时确认，后续运行免审批，仍拦截极高风险命令。中断后请核对执行结果再重试。',
+    help: '本地项目留空时使用会话独立目录。关联事项和独立 worktree 需要选择项目。new 总是新建。resume 仅续聊指定的 Flowx 会话。reuse 按任务键复用最近关联的会话，未命中则新建。三种方式都可记录任务键。关联事项可传入已绑定项目的 tapd.get 或 jira.get 完整输出。启用独立 worktree 后从当前分支创建工作区，完全访问会自动合并通过检查的变更。由我批准时，在运行详情点「智能体会话」或到智能体队列处理。可选已绑定的本人私聊同步审批。完全访问只在选择时确认，后续运行免审批，仍拦截极高风险命令。中断后请核对执行结果再重试。',
     input: z.object({
       ...scope,
       strategy: z.enum(['new', 'resume', 'reuse']).optional().meta({ title: '会话策略', default: 'new',
@@ -41,7 +41,7 @@ export function registerNodes(ctx: Context) {
       chat: z.string().trim().optional().meta({ ...choice('会话', 'project', 'provider'), description: '仅指定会话续聊时填写' }),
       text: z.string().trim().min(1).max(200000).meta({ title: '消息', editor: 'multiline' }),
       mode: z.string().trim().optional().meta({ ...choice('权限模式', 'provider'),
-        description: 'Codex 默认帮我批准。在运行详情的「Agent 会话」中处理请求。' }),
+        description: 'Codex 默认帮我批准。在运行详情的「智能体会话」中处理请求。' }),
       accessGrant: z.string().optional().meta({ editor: 'hidden' }),
       approvalChat: z.string().trim().optional().meta({ title: '同步审批到私聊', literal: true,
         description: '留空仅在 Flowx 审批。私聊不可用时仍可在本机处理。',
@@ -50,7 +50,7 @@ export function registerNodes(ctx: Context) {
       effort: z.string().trim().optional().meta(choice('推理强度', 'provider', 'model')),
     }),
     output: z.object({
-      chat, turn: z.string().describe('Flowx 轮次 ID'), text: z.string().describe('最后一条 Agent 回复'),
+      chat, turn: z.string().describe('Flowx 轮次 ID'), text: z.string().describe('最后一条智能体回复'),
       reused: z.boolean().describe('是否复用了已有会话'),
     }),
     execute(input, exec) {
@@ -60,8 +60,8 @@ export function registerNodes(ctx: Context) {
   }))
 
   ctx.nodes.register(defineNode({
-    name: 'agent.sessions', title: 'Agent · 查询任务会话', builtin: true, effect: 'idempotent',
-    description: '按项目、Agent 和任务键查找关联会话。',
+    name: 'agent.sessions', title: '智能体 · 查询任务会话', builtin: true, effect: 'idempotent',
+    description: '按项目、智能体和任务键查找关联会话。',
     checkConfig: ({ project, provider }, dynamic) => ctx.agents.checkWorkflow({ project, provider }, dynamic),
     help: '本地项目留空时只查询未绑定项目的会话。任务键由工作流定义，建议包含来源、站点、项目、事项类型、编号和用途。最多返回最近关联的 50 条未归档会话。可将 found 交给条件判断，将 chat 交给指定会话续聊。',
     input: z.object({ ...scope, taskKey: task.min(1).meta(taskLabel) }),

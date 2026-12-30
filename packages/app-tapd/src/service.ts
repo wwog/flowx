@@ -59,7 +59,7 @@ export async function options(grant: Connection, input: ProjectOptions, web?: We
 export function tapdService(ctx: Context, directory: ProjectService, web?: WebProjects) {
   async function active() {
     const grant = await ctx.apps.connection('tapd')
-    if (!grant || !ctx.apps.isCurrent('tapd', grant)) throw new Error('请先在 Apps 验证 TAPD 连接')
+    if (!grant || !ctx.apps.isCurrent('tapd', grant)) throw new Error('请先在「应用」验证 TAPD 连接')
     return grant
   }
   function current(grant: Connection, signal: AbortSignal) {

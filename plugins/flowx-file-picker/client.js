@@ -1,3 +1,4 @@
+import { t } from './client.modules/locale.js'
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -55,7 +56,7 @@ function FilePicker({ mode, initial, onClose, caption, note, onDownload, browse 
   const [error, fail] = useState('')
   const [loading, wait] = useState(true)
   const folder = mode === 'directory'
-  const title = caption || (folder ? '选择文件夹' : '选择文件')
+  const title = caption || (folder ? t('选择文件夹') : t('选择文件'))
   const cancel = () => onClose(null)
   const result = list?.cwd === path && !loading && !error && (folder ? path : selected)
   function navigate(path, hidden = query.hidden) {
@@ -85,7 +86,7 @@ function FilePicker({ mode, initial, onClose, caption, note, onDownload, browse 
         })
         const data = await res.json()
         if (signal.aborted) return
-        if (!res.ok) throw new Error(data.error?.message || '无法打开这个文件夹')
+        if (!res.ok) throw new Error(data.error?.message || t('无法打开这个文件夹'))
         edit(data.cwd)
         setList(previous => query.offset ? { ...data, entries: previous.entries.concat(data.entries) } : data)
       } catch (e) {
@@ -101,15 +102,15 @@ function FilePicker({ mode, initial, onClose, caption, note, onDownload, browse 
     onCancel: e => { e.stopPropagation(); cancel() } },
     h('style', null, css),
     h('header', null, h('strong', null, title),
-      h('button', { 'aria-label': '关闭选择器', 'data-tooltip': '', onClick: cancel }, icon('close'))),
+      h('button', { 'aria-label': t('关闭选择器'), 'data-tooltip': '', onClick: cancel }, icon('close'))),
     note && h('div', { className: 'fx-scroll', style: { color: 'var(--fx-muted)', overflowWrap: 'anywhere', maxHeight: '16vh' } }, note),
     h('form', { onSubmit: e => { e.preventDefault(); e.stopPropagation(); navigate(path) } },
-      h('button', { type: 'button', 'data-tooltip': '', 'aria-label': '主目录', onClick: () => navigate() }, icon('home')),
-      h('button', { type: 'button', 'data-tooltip': '', 'aria-label': '上一级', disabled: !list?.parent,
+      h('button', { type: 'button', 'data-tooltip': '', 'aria-label': t('主目录'), onClick: () => navigate() }, icon('home')),
+      h('button', { type: 'button', 'data-tooltip': '', 'aria-label': t('上一级'), disabled: !list?.parent,
         onClick: () => navigate(list.parent) }, icon('up')),
-      h('input', { ref: address, type: 'text', value: path, 'aria-label': '主机目录', required: true, disabled: loading,
+      h('input', { ref: address, type: 'text', value: path, 'aria-label': t('主机目录'), required: true, disabled: loading,
         onChange: e => edit(e.target.value) }),
-      h('button', { disabled: loading || !path }, '前往')),
+      h('button', { disabled: loading || !path }, t('前往'))),
     h('div', { className: 'fx-picker-list fx-scroll', 'aria-busy': loading, key: list?.cwd },
       list?.entries.map(entry => browse && !entry.directory
         ? h('div', { key: entry.path, className: 'fx-picker-file' }, icon('file'), h('span', null, entry.name))
@@ -118,18 +119,18 @@ function FilePicker({ mode, initial, onClose, caption, note, onDownload, browse 
         onClick: () => entry.directory ? navigate(entry.path) : select(entry.path),
         onDoubleClick: entry.directory ? undefined : () => onClose(entry.path) },
         icon(entry.directory ? 'folder' : 'file'), h('span', null, entry.name), entry.directory && icon('next'))),
-      error ? h('p', { role: 'alert' }, error) : loading ? h('p', { role: 'status' }, '正在读取目录…')
-        : list?.total === 0 && h('p', null, folder ? '没有子文件夹' : '文件夹为空'),
+      error ? h('p', { role: 'alert' }, error) : loading ? h('p', { role: 'status' }, t('正在读取目录…'))
+        : list?.total === 0 && h('p', null, folder ? t('没有子文件夹') : t('文件夹为空')),
       !loading && list && list.entries.length < list.total && h('button', {
         onClick: () => request({ ...query, path: list.cwd, offset: list.entries.length }),
-      }, '加载更多（' + list.entries.length + ' / ' + list.total + '）')),
+      }, t('加载更多（') + list.entries.length + ' / ' + list.total + '）')),
     h('footer', null,
       h('label', null, h('input', { type: 'checkbox', checked: query.hidden,
-        onChange: e => navigate(list?.cwd ?? query.path, e.target.checked) }), '显示隐藏项'),
-      onDownload && h('button', { onClick: onDownload }, '浏览器下载'),
-      h('button', { onClick: cancel }, browse ? '关闭' : '取消'),
+        onChange: e => navigate(list?.cwd ?? query.path, e.target.checked) }), t('显示隐藏项')),
+      onDownload && h('button', { onClick: onDownload }, t('浏览器下载')),
+      h('button', { onClick: cancel }, browse ? t('关闭') : t('取消')),
       !browse && h('button', { className: 'fx-picker-confirm', disabled: !result, onClick: () => onClose(result) },
-        onDownload ? '保存到当前文件夹' : folder ? '选择当前文件夹' : '选择文件'))), document.body)
+        onDownload ? t('保存到当前文件夹') : folder ? t('选择当前文件夹') : t('选择文件')))), document.body)
 }
 
 export function apply(ctx) {
@@ -155,11 +156,11 @@ export function apply(ctx) {
     })
   }
   ctx.provide('pickDirectory', (initial, signal) =>
-    openPicker({ mode: 'directory', initial, caption: '选择文件树根目录' }, signal))
+    openPicker({ mode: 'directory', initial, caption: t('选择文件树根目录') }, signal))
   ctx.provide('pickExportDirectory', async ({ caption, note }) => {
     const result = await openPicker({ mode: 'directory', caption, note, allowDownload: true })
     return typeof result === 'string' ? { directory: result } : result
   })
   ctx.provide('browseDirectory', (initial, signal) =>
-    openPicker({ mode: 'file', initial, caption: '浏览主机目录', browse: true }, signal))
+    openPicker({ mode: 'file', initial, caption: t('浏览主机目录'), browse: true }, signal))
 }

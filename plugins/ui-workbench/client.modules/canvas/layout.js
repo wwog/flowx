@@ -1,11 +1,12 @@
+import { t } from '../locale.js'
 import { canvasEl, worldEl } from './viewport.js'
 import { nodeById, nodeCardWidth } from '../model/graph.js'
 
 export const nodeMoves = {
-  ArrowLeft: { name: '左', symbol: '←', dx: -16, dy: 0 },
-  ArrowUp: { name: '上', symbol: '↑', dx: 0, dy: -16 },
-  ArrowDown: { name: '下', symbol: '↓', dx: 0, dy: 16 },
-  ArrowRight: { name: '右', symbol: '→', dx: 16, dy: 0 },
+  ArrowLeft: { get name() { return t('左') }, symbol: '←', dx: -16, dy: 0 },
+  ArrowUp: { get name() { return t('上') }, symbol: '↑', dx: 0, dy: -16 },
+  ArrowDown: { get name() { return t('下') }, symbol: '↓', dx: 0, dy: 16 },
+  ArrowRight: { get name() { return t('右') }, symbol: '→', dx: 16, dy: 0 },
 }
 
 // Align the new input with its anchor, but leave room below for Bash output.

@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createElement as h, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { api, button, icon, Menu, useDictation } from './ui.js'
 
@@ -125,12 +126,12 @@ function Questions({ request, busy, reply, hidden, visit, fail }) {
 
   return h('form', { className: 'ag-request ag-questions', hidden, ref: panel, tabIndex: -1, 'aria-label': title,
     onKeyDown: keys, onSubmit: e => { e.preventDefault(); if (!recording) advance() } },
-    h('header', null, icon('question', 16), '问题', h('div', { className: 'ag-spacer' }),
+    h('header', null, icon('question', 16), t('问题'), h('div', { className: 'ag-spacer' }),
       !collapsed && pages.length > 1 && h('div', { className: 'ag-question-nav' },
-        button('上一题', () => navigate(page - 1), icon('left', 13), { disabled: busy || page === 0 }),
-        h('span', null, '第 ' + (page + 1) + ' 题，共 ' + pages.length + ' 题'),
-        button('下一题', () => navigate(page + 1), icon('right', 13), { disabled: busy || last })),
-      button(collapsed ? '展开问题' : '收起问题', toggle, icon(collapsed ? 'down' : 'close', 15), { 'aria-expanded': !collapsed })),
+        button(t('上一题'), () => navigate(page - 1), icon('left', 13), { disabled: busy || page === 0 }),
+        h('span', null, t('第 ') + (page + 1) + t(' 题，共 ') + pages.length + t(' 题')),
+        button(t('下一题'), () => navigate(page + 1), icon('right', 13), { disabled: busy || last })),
+      button(collapsed ? t('展开问题') : t('收起问题'), toggle, icon(collapsed ? 'down' : 'close', 15), { 'aria-expanded': !collapsed })),
     !collapsed && h('div', { className: 'ag-question-body fx-scroll', key: question.id },
       h('div', { className: 'ag-question-text', 'aria-live': 'polite' },
         pages.length > 1 && !/^\s*\d+[.、．]/.test(question.text) && h('b', null, (page + 1) + '. '), question.text),
@@ -146,20 +147,20 @@ function Questions({ request, busy, reply, hidden, visit, fail }) {
       h('label', { className: 'ag-question-reply' }, icon('rename', 16),
         h(question.secret ? 'input' : 'textarea', { key: question.id, ref: input, 'aria-label': question.text,
           ...(question.secret ? { type: 'password' } : { rows: 1 }), autoComplete: 'off', maxLength: 8192, disabled: busy,
-          placeholder: options.length ? '或自行撰写回复' : '回复…', value: field?.text || '',
+          placeholder: options.length ? t('或自行撰写回复') : t('回复…'), value: field?.text || '',
           onFocus: () => { if (field?.choice) edit('') }, onChange: e => edit(e.target.value) })),
-      !question.secret && button(recording ? '停止听写回答' : '听写回答', dictate, icon('mic', 17),
+      !question.secret && button(recording ? t('停止听写回答') : t('听写回答'), dictate, icon('mic', 17),
         { className: recording ? 'ag-question-mic ag-danger' : 'ag-question-mic', disabled: busy || advancing }),
-      button('跳过', () => advance(true), undefined, { className: 'ag-skip', disabled: busy || recording }),
+      button(t('跳过'), () => advance(true), undefined, { className: 'ag-skip', disabled: busy || recording }),
       h('button', { type: 'submit', className: 'ag-primary', disabled: busy || recording || !answer(field) },
-        last ? '发送' : '下一步')))
+        last ? t('发送') : t('下一步'))))
 }
 
 export function Request({ request, chat, fail, answer, sending, hidden, visit }) {
   const [busy, wait] = useState(false)
   const { questions, sessionHint, once, title, reason, summary, detail } = request
   const [details, show] = useState(false)
-  const detailLabel = details ? '收起详情' : request.kind === 'merge' ? '查看差异' : '查看详情'
+  const detailLabel = details ? t('收起详情') : request.kind === 'merge' ? t('查看差异') : t('查看详情')
   const kind = kinds[request.kind]
   async function reply(accept, scope, answers = {}) {
     if (busy) return
@@ -174,17 +175,17 @@ export function Request({ request, chat, fail, answer, sending, hidden, visit })
   const session = () => reply(true, 'session')
   function actions() {
     const primary = { disabled: busy, className: 'ag-primary' }
-    if (once === false) return sessionHint && button('允许这次对话', session, undefined, { ...primary, 'data-tooltip': sessionHint })
-    const allow = button(request.kind === 'merge' ? '确认合并' : '允许这次', approve, undefined, primary)
+    if (once === false) return sessionHint && button(t('允许这次对话'), session, undefined, { ...primary, 'data-tooltip': sessionHint })
+    const allow = button(request.kind === 'merge' ? t('确认合并') : t('允许这次'), approve, undefined, primary)
     if (!sessionHint) return allow
     return h('div', { className: 'ag-split' }, allow,
-      h(Menu, { title: '审批选项', trigger: icon('down', 14), disabled: busy },
-        button('允许这次', approve, undefined, { disabled: busy }),
-        button('允许这次对话', session, h('div', null, '允许这次对话', h('small', null, sessionHint)), { disabled: busy })))
+      h(Menu, { title: t('审批选项'), trigger: icon('down', 14), disabled: busy },
+        button(t('允许这次'), approve, undefined, { disabled: busy }),
+        button(t('允许这次对话'), session, h('div', null, t('允许这次对话'), h('small', null, sessionHint)), { disabled: busy })))
   }
   return h('section', { className: 'ag-request', 'aria-label': title },
     h('div', { className: 'ag-request-body' },
-      kind && h('header', null, icon(kind[0], 16), kind[1]),
+      kind && h('header', null, icon(kind[0], 16), t(kind[1])),
       h('strong', null, title),
       reason && h('div', { className: 'ag-reason' }, reason),
       summary && h('div', { className: 'ag-permissions' },
@@ -192,5 +193,5 @@ export function Request({ request, chat, fail, answer, sending, hidden, visit })
         button(detailLabel, () => show(!details),
           [detailLabel, icon(details ? 'down' : 'right', 13)], { 'aria-expanded': details })),
       detail && (!summary || details) && h('pre', null, detail)),
-    h('footer', null, button('拒绝', () => reply(false), undefined, { disabled: busy, className: 'ag-deny' }), actions()))
+    h('footer', null, button(t('拒绝'), () => reply(false), undefined, { disabled: busy, className: 'ag-deny' }), actions()))
 }

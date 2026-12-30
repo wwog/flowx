@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { h, titleDetails } from '@flowx/client-modules/ui'
 
 // Move the glyphs on a composited layer, never the row or its scroll container.
@@ -101,7 +102,7 @@ export function installTitleScroll(shell) {
         const entries = await details(signal)
         if (!signal.aborted) hide = showDetails(shell, area, entries)
       } catch (error) {
-        if (!signal.aborted) console.error('无法读取列表详情', error)
+        if (!signal.aborted) console.error(t('无法读取列表详情'), error)
       }
     }, 400)
     const observer = window.ResizeObserver && new window.ResizeObserver(() => {

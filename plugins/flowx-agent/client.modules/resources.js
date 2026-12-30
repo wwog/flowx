@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createContext, createElement as h, useContext, useEffect, useId, useRef, useState } from 'react'
 import { icon, PreviewContext, Reveal, useDisclosure } from './ui.js'
 
@@ -196,8 +197,8 @@ function LocalImage({ browser, visit, path, alt, nested }) {
   }, [path, browser, visit, attempt])
   return h('span', { className: 'ag-md-image', ref: slot, 'data-resource-hint': nested ? undefined : path },
     src ? h(Picture, { src, alt, nested, target: { path }, fail: () => set(null) })
-      : h('span', { className: 'ag-md-picture' }, src === undefined ? '正在加载图片…' : nested ? alt :
-        h('button', { type: 'button', onClick: () => retry(attempt + 1) }, alt + ' · 加载失败，点击重试')))
+      : h('span', { className: 'ag-md-picture' }, src === undefined ? t('正在加载图片…') : nested ? alt :
+        h('button', { type: 'button', onClick: () => retry(attempt + 1) }, alt + t(' · 加载失败，点击重试'))))
 }
 
 function RemoteImage({ target, alt }) {
@@ -205,19 +206,19 @@ function RemoteImage({ target, alt }) {
   const [failed, fail] = useState(false)
   return h('span', { className: 'ag-md-image' },
     h('button', { type: 'button', 'data-resource-hint': target.url, 'aria-expanded': open, onClick: () => toggle(!open) },
-      open ? '收起图片' : '加载图片', ' · ', alt || new URL(target.url).hostname),
-    h(Reveal, { open, inline: true }, failed ? h(ResourceLink, { target }, '图片加载失败，打开原链接')
-      : h(Picture, { src: target.url, alt: alt || '图片', target, fail: () => fail(true) })))
+      open ? t('收起图片') : t('加载图片'), ' · ', alt || new URL(target.url).hostname),
+    h(Reveal, { open, inline: true }, failed ? h(ResourceLink, { target }, t('图片加载失败，打开原链接'))
+      : h(Picture, { src: target.url, alt: alt || t('图片'), target, fail: () => fail(true) })))
 }
 
 export function MarkdownImage({ target, alt, nested }) {
   const { browser, cwd, visit } = useContext(ResourceContext) || {}
   const [failed, fail] = useState(false)
-  if (target.url) return nested ? alt || '图片' : h(RemoteImage, { target, alt })
-  if (target.src) return failed ? alt || '图片加载失败' :
-    h(Picture, { src: target.src, alt: alt || '图片', nested, target, fail: () => fail(true) })
+  if (target.url) return nested ? alt || t('图片') : h(RemoteImage, { target, alt })
+  if (target.src) return failed ? alt || t('图片加载失败') :
+    h(Picture, { src: target.src, alt: alt || t('图片'), nested, target, fail: () => fail(true) })
   const path = absolutePath(target.path, cwd)
-  const label = alt || target.path.split('/').pop() || '图片'
+  const label = alt || target.path.split('/').pop() || t('图片')
   if (!path || !browser || !imageFile.test(path)) {
     return nested ? label : h(ResourceLink, { target }, label)
   }

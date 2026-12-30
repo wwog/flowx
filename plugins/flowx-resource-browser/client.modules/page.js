@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { focus, h, icon, label, request, tool, urlFor } from './ui.js'
 import { command, finder, notice, popup, shortcut } from './controls.js'
 import { addressBar } from './address.js'
@@ -13,24 +14,24 @@ export function page({ tab, target, desktop, create, web }) {
   let visible, url, loading, controller, disposed, frame, timer, lastRect, busy, proxy = true, key, title
   const history = []
   let index = -1, zoom = 100, findSequence = 0
-  const menu = popup(tab, '浏览器操作')
+  const menu = popup(tab, t('浏览器操作'))
   const toast = notice()
-  const back = tool('back', '后退', () => navigate(null, 'back'))
-  const forward = tool('forward', '前进', () => navigate(null, 'forward'))
-  const reload = tool('reload', '重新加载页面', () => navigate(null, loading ? 'stop' : 'reload'))
-  const options = tool('more', '浏览器选项', () => showOptions())
+  const back = tool('back', t('后退'), () => navigate(null, 'back'))
+  const forward = tool('forward', t('前进'), () => navigate(null, 'forward'))
+  const reload = tool('reload', t('重新加载页面'), () => navigate(null, loading ? 'stop' : 'reload'))
+  const options = tool('more', t('浏览器选项'), () => showOptions())
   options.setAttribute('aria-haspopup', 'menu')
   const device = devices(layout, !!native)
   const { surface } = device
   const error = h('div', { class: 'rb-page-error', role: 'alert', hidden: true })
   const address = addressBar(tab, web, destination => {
-    if (!destination) return toast.show('请输入有效网址或搜索内容')
+    if (!destination) return toast.show(t('请输入有效网址或搜索内容'))
     focus(node)
     void navigate(destination)
   }, siteInfo, layout)
-  const navigation = h('div', { class: 'rb-navigation', role: 'group', 'aria-label': '导航' }, back, forward, h('i'), reload)
+  const navigation = h('div', { class: 'rb-navigation', role: 'group', 'aria-label': t('导航') }, back, forward, h('i'), reload)
   const bar = h('div', { class: 'rb-tools rb-navigation-bar' }, navigation, address.field, options)
-  const find = finder('在页面中查找', search, () => { layout(); focus(node) })
+  const find = finder(t('在页面中查找'), search, () => { layout(); focus(node) })
   const node = h('div', { class: 'rb-pane rb-page', tabindex: -1 },
     bar, device.bar, find.node, device.stage, error, address.list, toast.node)
   let iconHint, image
@@ -56,16 +57,16 @@ export function page({ tab, target, desktop, create, web }) {
     proxy = !proxy
     if (url) navigate(null, 'reload')
   }
-  const proxyCommand = () => !native && command(proxy ? 'check' : 'proxy', '使用服务代理', toggleMode, proxy ? '已开启' : '直连')
-  const openExternal = () => command('external', '在外部浏览器中打开', () => address.external.click(), '', !url)
+  const proxyCommand = () => !native && command(proxy ? 'check' : 'proxy', t('使用服务代理'), toggleMode, proxy ? t('已开启') : t('直连'))
+  const openExternal = () => command('external', t('在外部浏览器中打开'), () => address.external.click(), '', !url)
   const copy = () => toast.copy(url)
   function siteInfo() {
     if (!url) return
     const site = new URL(url)
     menu.show(address.site, [
       h('div', { class: 'rb-site' }, h('strong', {}, site.host), h('small', {},
-        site.protocol === 'https:' ? 'HTTPS' : 'HTTP · 不安全', native ? '' : proxy ? ' · 服务代理' : ' · 直连')),
-      command('copy', '复制网址', copy), openExternal(), proxyCommand(),
+        site.protocol === 'https:' ? 'HTTPS' : t('HTTP · 不安全'), native ? '' : proxy ? t(' · 服务代理') : t(' · 直连'))),
+      command('copy', t('复制网址'), copy), openExternal(), proxyCommand(),
     ])
   }
   function changeZoom(direction) {
@@ -73,9 +74,9 @@ export function page({ tab, target, desktop, create, web }) {
     layout()
   }
   function zoomRow() {
-    const reset = h('button', { class: 'rb-percentage', 'aria-label': '重置缩放比例', onClick: () => update(0) }, zoom + '%')
-    const minus = tool('minus', '缩小', () => update(-1))
-    const plus = tool('add', '放大', () => update(1))
+    const reset = h('button', { class: 'rb-percentage', 'aria-label': t('重置缩放比例'), onClick: () => update(0) }, zoom + '%')
+    const minus = tool('minus', t('缩小'), () => update(-1))
+    const plus = tool('add', t('放大'), () => update(1))
     function update(direction) {
       changeZoom(direction)
       reset.textContent = zoom + '%'
@@ -84,7 +85,7 @@ export function page({ tab, target, desktop, create, web }) {
     }
     minus.disabled = zoom === levels[0]
     plus.disabled = zoom === levels.at(-1)
-    return h('div', { class: 'rb-zoom-row', 'data-stay': true }, h('span', {}, '缩放'), minus, reset, plus)
+    return h('div', { class: 'rb-zoom-row', 'data-stay': true }, h('span', {}, t('缩放')), minus, reset, plus)
   }
   function collection() {
     const rows = [...web.visits.values()].reverse().map(({ url: href, title: name, image }) => {
@@ -92,11 +93,11 @@ export function page({ tab, target, desktop, create, web }) {
       row.dataset.tooltip = href
       return row
     })
-    menu.show(options, [command('back', '返回浏览器选项', showOptions), h('hr'),
-      ...rows, !rows.length && h('div', { class: 'rb-note' }, '暂无历史记录')])
+    menu.show(options, [command('back', t('返回浏览器选项'), showOptions), h('hr'),
+      ...rows, !rows.length && h('div', { class: 'rb-note' }, t('暂无历史记录'))])
   }
   function startFind() {
-    if (!url || !native && !proxy) return toast.show('请切换到服务代理后查找')
+    if (!url || !native && !proxy) return toast.show(t('请切换到服务代理后查找'))
     find.show()
     layout()
   }
@@ -105,34 +106,34 @@ export function page({ tab, target, desktop, create, web }) {
       // Restore the native page immediately after the menu closes, before capturing it.
       layout()
       await native(id, { type })
-      if (type === 'screenshot') toast.show('截图已保存到剪贴板')
+      if (type === 'screenshot') toast.show(t('截图已保存到剪贴板'))
     } catch (e) { toast.show(String(e.message || e)) }
   }
   function showOptions() {
     menu.show(options, [
-      url && command('search', '在页面中查找', startFind, shortcut('F'), !native && !proxy),
-      native && url && command('camera', '截取屏幕截图', () => nativeAction('screenshot')),
-      native && url && command('print', '打印', () => nativeAction('print'), shortcut('P')),
+      url && command('search', t('在页面中查找'), startFind, shortcut('F'), !native && !proxy),
+      native && url && command('camera', t('截取屏幕截图'), () => nativeAction('screenshot')),
+      native && url && command('print', t('打印'), () => nativeAction('print'), shortcut('P')),
       url && zoomRow(),
-      url && command('device', device.bar.hidden ? '显示设备工具栏' : '隐藏设备工具栏',
+      url && command('device', device.bar.hidden ? t('显示设备工具栏') : t('隐藏设备工具栏'),
         () => device.enable(device.bar.hidden)),
       url && h('hr'),
-      command('history', '历史记录', collection, '›'),
-      web.visits.size > 0 && command('clear', '清除历史记录', async () => {
-        try { await web.remove(); toast.show('已清除历史记录') }
-        catch { toast.show('无法清除历史记录') }
+      command('history', t('历史记录'), collection, '›'),
+      web.visits.size > 0 && command('clear', t('清除历史记录'), async () => {
+        try { await web.remove(); toast.show(t('已清除历史记录')) }
+        catch { toast.show(t('无法清除历史记录')) }
       }),
-      url && h('hr'), url && command('copy', '复制网址', copy), url && openExternal(), proxyCommand(),
+      url && h('hr'), url && command('copy', t('复制网址'), copy), url && openExternal(), proxyCommand(),
     ])
   }
   function context(e) {
     menu.show(tab.select, [
-      command('add', '在右侧新建标签页', () => tab.toRight('add')),
-      command('split', '创建副本', () => tab.toRight('page', url)),
-      command('rename', '重命名标签页', tab.rename),
-      command('reload', '重新加载', () => navigate(null, 'reload'), shortcut('R'), !url),
-      url && command('copy', '复制网址', copy), url && openExternal(),
-      h('hr'), command('close', '关闭标签页', tab.close, shortcut('W')),
+      command('add', t('在右侧新建标签页'), () => tab.toRight('add')),
+      command('split', t('创建副本'), () => tab.toRight('page', url)),
+      command('rename', t('重命名标签页'), tab.rename),
+      command('reload', t('重新加载'), () => navigate(null, 'reload'), shortcut('R'), !url),
+      url && command('copy', t('复制网址'), copy), url && openExternal(),
+      h('hr'), command('close', t('关闭标签页'), tab.close, shortcut('W')),
     ], e)
   }
   function search(text, direction) {
@@ -141,8 +142,8 @@ export function page({ tab, target, desktop, create, web }) {
       if (proxy && key) frame?.contentWindow?.postMessage({ key, text, direction }, '*')
     } else if (url) {
       native(id, { type: 'find', query: text, backwards: direction < 0 }).then(result => {
-        if (sequence === findSequence) find.result(result?.found ? '' : '0 个结果')
-      }).catch(() => find.result('无法查找'))
+        if (sequence === findSequence) find.result(result?.found ? '' : t('0 个结果'))
+      }).catch(() => find.result(t('无法查找')))
     }
   }
   function handleKey(key) {
@@ -182,11 +183,11 @@ export function page({ tab, target, desktop, create, web }) {
     if (next.loading !== undefined && next.loading !== loading) {
       loading = next.loading
       bar.classList.toggle('rb-busy', loading)
-      label(reload, loading ? 'close' : 'reload', loading ? '停止加载' : '重新加载页面')
+      label(reload, loading ? 'close' : 'reload', loading ? t('停止加载') : t('重新加载页面'))
     }
     if (url && !loading && (changed || wasLoading || newTitle) && error.hidden && !next.stopped) {
       web.visit(url, title, { hint: iconHint, readNative, updateOnly: !changed && !wasLoading })
-        .catch(() => toast.show('无法保存访问记录'))
+        .catch(() => toast.show(t('无法保存访问记录')))
     }
     reload.disabled = !url
     if (native) {
@@ -204,7 +205,7 @@ export function page({ tab, target, desktop, create, web }) {
     if (typeof data.title === 'string' && data.title) state({ title: data.title })
     if (!visible) return
     if (data.text === find.input.value && typeof data.total === 'number') {
-      find.result(data.total ? (data.index + 1) + ' / ' + data.total : '0 个结果')
+      find.result(data.total ? (data.index + 1) + ' / ' + data.total : t('0 个结果'))
     }
     if (['l', 'f', 'r'].includes(data.shortcut)) handleKey(data.shortcut)
     if (typeof data.href === 'string' && /^https?:\/\//i.test(data.href) && urlFor(data.href)) {
@@ -213,9 +214,9 @@ export function page({ tab, target, desktop, create, web }) {
     }
   }
   function failed(reason) {
-    error.replaceChildren(icon('globe', 32), h('strong', {}, '无法打开此页面'), h('span', {}, reason),
-      h('div', {}, command('reload', '重试', () => navigate(null, 'reload')),
-        url && command('external', '在外部浏览器中打开', () => address.external.click())))
+    error.replaceChildren(icon('globe', 32), h('strong', {}, t('无法打开此页面')), h('span', {}, reason),
+      h('div', {}, command('reload', t('重试'), () => navigate(null, 'reload')),
+        url && command('external', t('在外部浏览器中打开'), () => address.external.click())))
     error.hidden = false
     state({ loading: false })
     layout()
@@ -247,7 +248,7 @@ export function page({ tab, target, desktop, create, web }) {
       if (type === 'back') index--
       if (type === 'forward') index++
       state({ url: history[index], loading: true })
-      const current = h('iframe', { title: '网页内容', sandbox: proxy ? 'allow-scripts' : 'allow-scripts allow-forms',
+      const current = h('iframe', { title: t('网页内容'), sandbox: proxy ? 'allow-scripts' : 'allow-scripts allow-forms',
         referrerpolicy: 'no-referrer', allow: "camera 'none'; microphone 'none'; geolocation 'none'" })
       frame = null
       surface.replaceChildren()
@@ -297,6 +298,17 @@ export function page({ tab, target, desktop, create, web }) {
   void navigate(target)
   return {
     node, layout, context, focus() { focus(node) },
+    translate() {
+      menu.menu.setAttribute('aria-label', t('浏览器操作'))
+      navigation.setAttribute('aria-label', t('导航'))
+      back.setAttribute('aria-label', t('后退'))
+      forward.setAttribute('aria-label', t('前进'))
+      reload.setAttribute('aria-label', loading ? t('停止加载') : t('重新加载页面'))
+      options.setAttribute('aria-label', t('浏览器选项'))
+      address.translate()
+      device.translate()
+      find.translate(t('在页面中查找'))
+    },
     visible(value) {
       visible = value
       if (!visible) {

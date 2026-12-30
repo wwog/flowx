@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { apiRequest } from '@flowx/client-modules/ui'
 import { fileIcon, focus, h, icon, request, tool } from './ui.js'
 
@@ -14,15 +15,15 @@ export function fileTree({ directory, onRoot, onError, open, create, signal }) {
   }
   const changes = h('div', { class: 'rb-branch' })
   const all = h('div', { class: 'rb-branch' })
-  const changedTitle = title('已更改的文件', false, changes)
-  const allTitle = title('所有文件', true, all)
-  const reload = tool('reload', '刷新', () => refresh())
-  const tree = h('div', { class: 'rb-tree rb-scroll fx-scroll', 'aria-label': '文件树' },
+  const changedTitle = title(t('已更改的文件'), false, changes)
+  const allTitle = title(t('所有文件'), true, all)
+  const reload = tool('reload', t('刷新'), () => refresh())
+  const tree = h('div', { class: 'rb-tree rb-scroll fx-scroll', 'aria-label': t('文件树') },
     changedTitle, changes, h('div', { class: 'rb-group' }, allTitle, reload), all)
   const results = h('div', { class: 'rb-tree rb-results-list rb-scroll fx-scroll', hidden: true })
   const input = h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', onInput: search })
-  const clear = tool('close', '清除筛选', () => { input.value = ''; search(); focus(input) })
-  const mask = h('input', { type: 'text', placeholder: '文件类型，如 *.ts', 'aria-label': '文件类型', onInput: search })
+  const clear = tool('close', t('清除筛选'), () => { input.value = ''; search(); focus(input) })
+  const mask = h('input', { type: 'text', placeholder: t('文件类型，如 *.ts'), 'aria-label': t('文件类型'), onInput: search })
   const panel = h('div', { class: 'rb-browser' },
     h('div', { class: 'rb-field' }, icon('search', 16), input, clear), mask, tree, results)
   const note = message => h('div', { class: 'rb-note', role: 'status' }, message)
@@ -51,13 +52,13 @@ export function fileTree({ directory, onRoot, onError, open, create, signal }) {
   async function refreshChanges() {
     gitRequest?.abort()
     const { signal } = gitRequest = new AbortController()
-    if (!changes.childNodes.length) changes.append(note('正在加载…'))
+    if (!changes.childNodes.length) changes.append(note(t('正在加载…')))
     try {
       const data = await request('changes', { cwd: directory() }, signal)
       if (signal.aborted) return
       const nodes = data.entries.map(row)
-      if (!nodes.length) nodes.push(note(data.repository === false ? '未检测到 Git 仓库' : '没有更改'))
-      if (data.truncated) nodes.push(note('仅显示前 1,000 个文件'))
+      if (!nodes.length) nodes.push(note(data.repository === false ? t('未检测到 Git 仓库') : t('没有更改')))
+      if (data.truncated) nodes.push(note(t('仅显示前 1,000 个文件')))
       changes.replaceChildren(...nodes)
     } catch (error) {
       if (!signal.aborted) changes.replaceChildren(note(error.message))
@@ -72,19 +73,19 @@ export function fileTree({ directory, onRoot, onError, open, create, signal }) {
     results.hidden = !tree.hidden
     clear.hidden = !query
     if (!query.trim()) {
-      results.replaceChildren(note('键入以搜索文件'))
+      results.replaceChildren(note(t('键入以搜索文件')))
       return
     }
     const { signal } = pending = new AbortController()
-    results.replaceChildren(note('正在搜索…'))
+    results.replaceChildren(note(t('正在搜索…')))
     filterTimer = setTimeout(async () => {
       try {
         const data = await request('search', { cwd: directory(), query, contents, hidden: true,
           mask: contents ? mask.value.trim() : undefined }, signal)
         if (signal.aborted) return
         const nodes = data.entries.map(row)
-        if (!nodes.length) nodes.push(note('没有匹配项'))
-        if (data.truncated) nodes.push(note('已达搜索上限，请缩小范围'))
+        if (!nodes.length) nodes.push(note(t('没有匹配项')))
+        if (data.truncated) nodes.push(note(t('已达搜索上限，请缩小范围')))
         results.replaceChildren(...nodes)
       } catch (error) {
         if (!signal.aborted) results.replaceChildren(note(error.message))
@@ -96,7 +97,7 @@ export function fileTree({ directory, onRoot, onError, open, create, signal }) {
     queries[mode] = input.value
     mode = value
     input.value = queries[mode]
-    input.placeholder = mode === 'tree' ? '筛选文件…' : '在文件中搜索…'
+    input.placeholder = mode === 'tree' ? t('筛选文件…') : t('在文件中搜索…')
     input.setAttribute('aria-label', input.placeholder.slice(0, -1))
     mask.hidden = mode !== 'search'
     search()
@@ -152,17 +153,17 @@ export function fileTree({ directory, onRoot, onError, open, create, signal }) {
           branch.hidden = !branch.hidden
           button.setAttribute('aria-expanded', String(!branch.hidden))
           if (!branch.hidden && !branch.childNodes.length) {
-            branch.append(h('div', { class: 'rb-note' }, '正在加载…'))
+            branch.append(h('div', { class: 'rb-note' }, t('正在加载…')))
             void list(path, branch, loadingTree.signal)
           }
         }
       }
       const next = offset + entries.length
       if (next < total) {
-        const button = h('button', { class: 'rb-row', onClick: () => list(path, container, abort, next, button) }, '加载更多')
+        const button = h('button', { class: 'rb-row', onClick: () => list(path, container, abort, next, button) }, t('加载更多'))
         rows.push(button)
       }
-      if (!total) rows.push(h('div', { class: 'rb-note' }, '此文件夹为空'))
+      if (!total) rows.push(h('div', { class: 'rb-note' }, t('此文件夹为空')))
       if (more) more.replaceWith(...rows)
       else {
         let cursor = container.firstChild

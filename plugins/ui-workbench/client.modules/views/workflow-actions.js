@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { h } from '@flowx/client-modules/ui'
 import { icon } from '../ui/icons.js'
 import { activeRun } from '../model/history.js'
@@ -7,16 +8,16 @@ import { interruptionButton } from './interrupted.js'
 function setSaveStatus(status, edit) {
   const error = edit?.error
   status.classList.toggle('error', Boolean(error))
-  const label = error ? '自动保存失败' : edit ? '正在保存…' : ''
+  const label = error ? t('自动保存失败') : edit ? t('正在保存…') : ''
   const state = error?.conflict ? 'conflict' : label
   if (status.dataset.state === state) return
   status.dataset.state = state
   status.setAttribute('aria-live', error ? 'polite' : 'off')
   if (error?.conflict) {
-    status.replaceChildren(h('span', { class: 'fx-conflict-label', text: '版本冲突，' }), h('button', {
+    status.replaceChildren(h('span', { class: 'fx-conflict-label', text: t('版本冲突，') }), h('button', {
       class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'save-draft-copy',
-      'data-tooltip': '版本冲突，另存为副本', 'aria-label': '另存为副本',
-    }, icon('copy'), h('span', { text: '另存为副本' })))
+      'data-tooltip': t('版本冲突，另存为副本'), 'aria-label': t('另存为副本'),
+    }, icon('copy'), h('span', { text: t('另存为副本') })))
     return
   }
   if (label) status.replaceChildren(icon(error ? 'warning' : 'save'), h('span', { text: label }))
@@ -33,8 +34,8 @@ function renderActiveRun(state) {
   return h('div', { class: 'fx-active-run', 'data-active-run': '' }, run && [
     h('button', {
       class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'open-history',
-      'data-run-id': run.runId, 'data-tooltip': '', 'aria-label': '查看运行',
-    }, icon('view'), h('span', { text: '查看运行' })),
+      'data-run-id': run.runId, 'data-tooltip': '', 'aria-label': t('查看运行'),
+    }, icon('view'), h('span', { text: t('查看运行') })),
     renderCancelRun(run),
   ])
 }
@@ -49,10 +50,10 @@ export function updateActiveRun(app) {
 
 function setRunButton(button, state) {
   const running = state.busy === 'run' || !!state.pendingRun
-  const label = running ? '运行中…' : '触发'
+  const label = running ? t('运行中…') : t('触发')
   button.disabled = !state.workflow || state.busy !== null || running
   button.setAttribute('aria-label', label)
-  button.dataset.tooltip = running ? label : '触发工作流（跳过触发器）'
+  button.dataset.tooltip = running ? label : t('触发工作流（跳过触发器）')
   button.lastElementChild.textContent = label
 }
 
@@ -76,8 +77,8 @@ export function renderWorkflowActions(state) {
   return [
     h('button', {
       type: 'button', class: 'fx-btn fx-btn-ghost fx-btn-sm', 'data-action': 'toggle-runpanel',
-      'aria-expanded': String(state.runPanelOpen), 'aria-label': '历史', 'data-tooltip': '',
-    }, icon('history'), h('span', { text: '历史' })),
+      'aria-expanded': String(state.runPanelOpen), 'aria-label': t('历史'), 'data-tooltip': '',
+    }, icon('history'), h('span', { text: t('历史') })),
     run,
     h('div', { class: 'fx-workflow-feedback' }, status,
       state.workflow && interruptionButton(state, state.workflow), renderActiveRun(state)),

@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { h, icon, focus, tool } from './ui.js'
 
 export const mac = () => /Mac|iPhone|iPad/.test(window.navigator.platform)
@@ -75,10 +76,18 @@ export function popup(tab, name) {
 export function finder(name, search, onClose) {
   const input = h('input', { type: 'text', placeholder: name + '…', 'aria-label': name, spellcheck: 'false' })
   const counter = h('span', { role: 'status' })
-  const previous = tool('up', '上一个结果', () => run(-1))
-  const next = tool('down', '下一个结果', () => run(1))
+  const previous = tool('up', t('上一个结果'), () => run(-1))
+  const next = tool('down', t('下一个结果'), () => run(1))
+  const dismiss = tool('close', t('关闭查找'), close)
   const node = h('div', { class: 'rb-find', role: 'search', hidden: true }, icon('search'), input, counter,
-    previous, next, tool('close', '关闭查找', close))
+    previous, next, dismiss)
+  function translate(title) {
+    input.placeholder = title + '…'
+    input.setAttribute('aria-label', title)
+    previous.setAttribute('aria-label', t('上一个结果'))
+    next.setAttribute('aria-label', t('下一个结果'))
+    dismiss.setAttribute('aria-label', t('关闭查找'))
+  }
   function run(direction = 0) {
     previous.disabled = next.disabled = !input.value
     counter.textContent = ''
@@ -101,7 +110,7 @@ export function finder(name, search, onClose) {
     if (e.key === 'Escape') { e.preventDefault(); close() }
     if (e.key === 'Enter' && e.target === input) { e.preventDefault(); run(e.shiftKey ? -1 : 1) }
   }
-  return { node, input, show, close, result(value) { counter.textContent = input.value ? value : '' } }
+  return { node, input, show, close, translate, result(value) { counter.textContent = input.value ? value : '' } }
 }
 
 export function notice() {
@@ -114,8 +123,8 @@ export function notice() {
     timer = setTimeout(() => { node.hidden = true }, 2300)
   }
   async function copy(value) {
-    try { await navigator.clipboard.writeText(value); show('已复制到剪贴板') }
-    catch { show('无法访问剪贴板') }
+    try { await navigator.clipboard.writeText(value); show(t('已复制到剪贴板')) }
+    catch { show(t('无法访问剪贴板')) }
   }
   return { node, show, copy, dispose() { clearTimeout(timer) } }
 }

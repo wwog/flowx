@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { confirmModal } from '@flowx/client-modules/modal'
 import { basename, fileIcon, focus, h, icon, label, request, tool } from './ui.js'
 import { command, popup } from './controls.js'
@@ -13,25 +14,25 @@ export function files({ tab, cwd, target, create, ctx }) {
     root = target.path.slice(0, target.path.lastIndexOf('/')) || '/'
   }
   let loaded, reading, saving = false, mode = 'tree', treeWidth = 216, drag, previewTimer
-  const empty = placeholder('打开文件', '从工作区目录树中选择文件', 'folder')
+  const empty = placeholder(t('打开文件'), t('从工作区目录树中选择文件'), 'folder')
   const view = h('div', { class: 'rb-view' }, empty)
   const error = h('div', { class: 'rb-error', role: 'alert' })
   const title = h('button', { class: 'rb-crumb', onClick: choose }, '/')
   const tree = fileTree({ directory: () => root, onRoot(path) { root = path; update() },
     onError(message) { error.textContent = message }, open, create, signal })
   const divider = h('div', { class: 'rb-divider fx-nav-resizer', role: 'separator', tabindex: 0,
-    'aria-label': '目录树宽度', 'aria-orientation': 'vertical', 'aria-valuemin': 156 })
+    'aria-label': t('目录树宽度'), 'aria-orientation': 'vertical', 'aria-valuemin': 156 })
   tree.panel.prepend(divider)
   const split = h('div', { class: 'rb-split' }, view, tree.panel)
-  const search = tool('searchFile', '在文件中搜索', () => show('search'))
-  const toggle = tool('folder', '显示文件树', () => show('tree'))
-  const save = tool('save', '保存文件', write)
-  const find = tool('search', '在文件中查找', () => { setMode('source'); loaded.find() })
-  const flip = tool('code', '显示源码', () => setMode(loaded.mode === 'preview' ? 'source' : 'preview'))
+  const search = tool('searchFile', t('在文件中搜索'), () => show('search'))
+  const toggle = tool('folder', t('显示文件树'), () => show('tree'))
+  const save = tool('save', t('保存文件'), write)
+  const find = tool('search', t('在文件中查找'), () => { setMode('source'); loaded.find() })
+  const flip = tool('code', t('显示源码'), () => setMode(loaded.mode === 'preview' ? 'source' : 'preview'))
   const menu = h('div', { class: 'rb-menu fx-scroll', hidden: true })
-  const more = tool('more', '文件预览选项', options)
+  const more = tool('more', t('文件预览选项'), options)
   const opener = ctx.get('fileOpener')?.({
-    h, icon, command, popup: popup(tab, '使用应用打开'), storage: ctx.storage, signal,
+    h, icon, command, popup: popup(tab, t('使用应用打开')), storage: ctx.storage, signal,
     onError(message) { error.textContent = message },
     draft() {
       if (!dirty()) return
@@ -46,28 +47,28 @@ export function files({ tab, cwd, target, create, ctx }) {
   function dirty() { return !!loaded?.editor && !loaded.editor.state.doc.eq(loaded.original) }
   function canClose() {
     if (saving) return false
-    return !dirty() || confirmModal(node, { title: '放弃文件更改？', message: '“' + basename(loaded.path) + '”中未保存的修改会丢失。',
-      action: '放弃更改', danger: true })
+    return !dirty() || confirmModal(node, { title: t('放弃文件更改？'), message: '“' + basename(loaded.path) + t('”中未保存的修改会丢失。'),
+      action: t('放弃更改'), danger: true })
   }
   function update() {
     const changed = dirty()
     const path = loaded?.path
     const source = !!loaded?.editor
     title.textContent = path ? '/' + (path.startsWith(root + '/') ? path.slice(root.length + 1) : basename(path)) : '/'
-    title.dataset.tooltip = path || root || '选择文件树根目录'
-    title.setAttribute('aria-label', '选择文件树根目录')
+    title.dataset.tooltip = path || root || t('选择文件树根目录')
+    title.setAttribute('aria-label', t('选择文件树根目录'))
     title.disabled = !pick
     save.hidden = !source || !changed
     save.disabled = saving
     flip.hidden = !source || !loaded.format
     if (!flip.hidden) {
       const preview = loaded.mode === 'preview'
-      label(flip, preview ? 'code' : 'hidden', preview ? '显示源码' : '显示预览')
+      label(flip, preview ? 'code' : 'hidden', preview ? t('显示源码') : t('显示预览'))
     }
     find.hidden = !source || loaded.mode === 'preview'
     more.hidden = !path
     opener?.update(loaded, root)
-    tab.title(path ? fileIcon(path) : 'folder', path ? (changed ? '• ' : '') + basename(path) : '打开文件', path || '打开文件')
+    tab.title(path ? fileIcon(path) : 'folder', path ? (changed ? '• ' : '') + basename(path) : t('打开文件'), path || t('打开文件'))
   }
   function docChanged() {
     update()
@@ -92,7 +93,7 @@ export function files({ tab, cwd, target, create, ctx }) {
     divider.hidden = view.hidden
     toggle.setAttribute('aria-pressed', String(mode === 'tree'))
     search.setAttribute('aria-pressed', String(mode === 'search'))
-    toggle.setAttribute('aria-label', mode === 'tree' ? '隐藏文件树' : '显示文件树')
+    toggle.setAttribute('aria-label', mode === 'tree' ? t('隐藏文件树') : t('显示文件树'))
     loaded?.editor?.requestMeasure()
   }
   function show(value) {
@@ -129,23 +130,23 @@ export function files({ tab, cwd, target, create, ctx }) {
       await navigator.clipboard.writeText(value)
       more.replaceChildren(icon('check'))
       setTimeout(() => more.replaceChildren(icon('more')), 1000)
-    } catch { error.textContent = '无法复制' }
+    } catch { error.textContent = t('无法复制') }
   }
   function options() {
     if (!menu.hidden) return closeMenu()
     const { path, editor, action, format, wrapped } = loaded
     const item = (symbol, text, run) => h('button', { class: 'rb-row', onClick() { closeMenu(); run() } }, icon(symbol), text)
     menu.replaceChildren(...[
-      editor && format && item('split', '并排查看', () => setMode('both')),
-      editor && item(wrapped ? 'check' : 'wrap', '自动换行', () => loaded.setWrap(!wrapped)),
-      editor && item('copy', '复制文件内容', () => copy(editor.state.doc.toString())),
-      item('copy', '复制路径', () => copy(path)),
-      path.startsWith(root + '/') && item('copy', '复制相对路径', () => copy(path.slice(root.length + 1))),
-      action && item('file', '显示文件', () => open({ path }, true)),
-      editor && !action && item('diff', '显示更改', () => open({ path, action: 'patch' })),
-      editor && !action && item('code', 'Git 逐行追溯', () => open({ path, action: 'blame' })),
-      action !== 'review' && item('reload', '刷新', () => { tree.refresh(); open({ path, action }, true) }),
-      item('terminal', '在当前目录打开终端', () => create('terminal', undefined, root)),
+      editor && format && item('split', t('并排查看'), () => setMode('both')),
+      editor && item(wrapped ? 'check' : 'wrap', t('自动换行'), () => loaded.setWrap(!wrapped)),
+      editor && item('copy', t('复制文件内容'), () => copy(editor.state.doc.toString())),
+      item('copy', t('复制路径'), () => copy(path)),
+      path.startsWith(root + '/') && item('copy', t('复制相对路径'), () => copy(path.slice(root.length + 1))),
+      action && item('file', t('显示文件'), () => open({ path }, true)),
+      editor && !action && item('diff', t('显示更改'), () => open({ path, action: 'patch' })),
+      editor && !action && item('code', t('Git 逐行追溯'), () => open({ path, action: 'blame' })),
+      action !== 'review' && item('reload', t('刷新'), () => { tree.refresh(); open({ path, action }, true) }),
+      item('terminal', t('在当前目录打开终端'), () => create('terminal', undefined, root)),
     ].filter(Boolean))
     menu.hidden = false
     more.setAttribute('aria-expanded', 'true')
@@ -223,7 +224,7 @@ export function files({ tab, cwd, target, create, ctx }) {
         if (data.directory) return changeRoot(path)
         if (action) {
           data.action = action
-          if (!data.content) data.unavailable = '此文件没有更改'
+          if (!data.content) data.unavailable = t('此文件没有更改')
         }
         const next = data.unavailable ? { path, action, node: placeholder(basename(path), data.unavailable), dispose() {} } :
           await viewer(path, data, docChanged, () => open({ path }, true))

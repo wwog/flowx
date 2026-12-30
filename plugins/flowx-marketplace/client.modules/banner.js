@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { h, officialPluginIcon } from '@flowx/client-modules/ui'
 
 export function recommendations(logo, select, signal) {
@@ -18,12 +19,12 @@ export function recommendations(logo, select, signal) {
   })
   const dots = h('div', { class: 'fx-market-dots' })
   const root = h('div', {
-    class: 'fx-market-banner', role: 'region', 'aria-roledescription': '轮播', 'aria-label': '推荐插件', hidden: true,
+    class: 'fx-market-banner', role: 'region', 'aria-roledescription': t('轮播'), 'aria-label': t('推荐插件'), hidden: true,
   }, rotation, slide, dots, status)
 
   function updateRotation() {
     rotation.hidden = items.length < 2 || !!motion?.matches
-    rotation.setAttribute('aria-label', paused ? '继续自动轮播' : '暂停自动轮播')
+    rotation.setAttribute('aria-label', paused ? t('继续自动轮播') : t('暂停自动轮播'))
     rotation.classList.toggle('paused', paused)
   }
 
@@ -48,9 +49,9 @@ export function recommendations(logo, select, signal) {
     const official = officialPluginIcon(item.owner)
     return h('span', { class: 'fx-market-page', 'data-page': i },
       h('span', { class: 'fx-market-copy' },
-        h('span', { class: 'fx-market-kicker', text: '精选推荐' }),
+        h('span', { class: 'fx-market-kicker', text: t('精选推荐') }),
         h('strong', {}, h('span', { class: 'fx-market-title', text: item.title || item.name }), official,
-          official && h('span', { class: 'fx-sr-only', text: '官方插件' }),
+          official && h('span', { class: 'fx-sr-only', text: t('官方插件') }),
           h('span', { 'aria-hidden': 'true', text: ' ›' })),
         h('span', { class: 'fx-market-blurb', text: item.banner })),
       h('span', { class: 'fx-market-art', 'aria-hidden': 'true' }, logo(item)))
@@ -74,7 +75,7 @@ export function recommendations(logo, select, signal) {
     index = next
     root.dataset.slide = index
     const item = items[index]
-    const position = '第 ' + (index + 1) + ' 项，共 ' + items.length + ' 项'
+    const position = t('第 ') + (index + 1) + t(' 项，共 ') + items.length + t(' 项')
     slide.setAttribute('aria-description', position)
     function settled() {
       if (announce) status.textContent = (item.title || item.name) + '，' + position
@@ -112,7 +113,7 @@ export function recommendations(logo, select, signal) {
     slide.replaceChildren()
     dots.hidden = items.length < 2
     dots.replaceChildren(...items.map((item, i) => h('button', {
-      'aria-label': '推荐 ' + (item.title || item.name), onClick: () => {
+      'aria-label': t('推荐 ') + (item.title || item.name), onClick: () => {
         if (slide.querySelector('.fx-market-track')) queued = i
         else show(i)
       },

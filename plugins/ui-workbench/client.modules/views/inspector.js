@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { h } from '@flowx/client-modules/ui'
 import { fieldMode } from '../model/values.js'
 import { nodeWarnings } from '../model/diagnostics.js'
@@ -26,14 +27,12 @@ import { nodeControls } from './node-controls.js'
 function nodeHelp(state, node) {
   const trigger = triggerMetaFor(state, node.type)
   const meta = nodeMetaFor(state, node.type)
-  const helpDescription = trigger
-    ? node.description || trigger.description || ''
-    : nodeDisplayDescription(state, node) || meta?.description || ''
+  const helpDescription = nodeDisplayDescription(state, node)
   const helpText = trigger?.help || meta?.help || ''
   return h('div', { class: 'fx-help-popover', role: 'note', 'data-help-popover': '' },
-    h('div', { class: 'fx-help-desc', text: helpDescription || '该节点暂无说明。' }),
+    h('div', { class: 'fx-help-desc', text: helpDescription || t('该节点暂无说明。') }),
     helpText && h('div', { class: 'fx-help-text', text: helpText }),
-    h('div', { class: 'fx-help-text', text: '聚焦画板上的节点标题后，按方向键移动，按回车编辑。也可展开「连线与位置」移动或改接节点。' }))
+    h('div', { class: 'fx-help-text', text: t('聚焦画板上的节点标题后，按方向键移动，按回车编辑。也可展开「连线与位置」移动或改接节点。') }))
 }
 
 export function toggleNodeHelp(state, button) {
@@ -100,7 +99,7 @@ function renderNodeInspector(state, node) {
               type: 'button',
               'data-action': 'toggle-help',
               'data-tooltip': '',
-              'aria-label': '查看节点说明',
+              'aria-label': t('查看节点说明'),
               'aria-expanded': helpOpen ? 'true' : 'false',
               text: '?',
             }),
@@ -108,7 +107,7 @@ function renderNodeInspector(state, node) {
           h('div', { class: 'fx-inspector-type', text: `${node.type} · ${node.id}` }),
           originBadge(state, node.type, 'fx-inspector-origin'),
         ),
-        h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-panel-close', 'data-action': 'back', text: '关闭' }),
+        h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-panel-close', 'data-action': 'back', text: t('关闭') }),
       ),
       h('div', { 'data-node-warnings': '' }, warnings.length ? renderWarnings(warnings) : null),
       helpOpen && nodeHelp(state, node),
@@ -119,14 +118,14 @@ function renderNodeInspector(state, node) {
         h(
           'label',
           { class: 'fx-field' },
-          h('span', { class: 'fx-field-label' }, '节点标题', h('span', { class: 'fx-field-req', 'aria-hidden': 'true', text: '*' })),
+          h('span', { class: 'fx-field-label' }, t('节点标题'), h('span', { class: 'fx-field-req', 'aria-hidden': 'true', text: '*' })),
           h('input', {
             class: 'fx-input',
             type: 'text',
-            value: node.title || nodeDisplayTitle(state, node),
+            value: nodeDisplayTitle(state, node),
             'data-node-title': '',
             required: true,
-            'aria-label': '节点标题',
+            'aria-label': t('节点标题'),
             placeholder: nodeDisplayTitle(state, node),
           }),
         ),
@@ -149,7 +148,7 @@ function renderEdgeInspector(state, edge) {
     h(
       'div',
       { class: 'fx-inspector' },
-      h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-back-btn', 'data-action': 'back', text: '关闭' }),
+      h('button', { class: 'fx-btn fx-btn-ghost fx-btn-sm fx-back-btn', 'data-action': 'back', text: t('关闭') }),
       h(
         'div',
         { class: 'fx-inspector-head' },
@@ -157,7 +156,7 @@ function renderEdgeInspector(state, edge) {
         h(
           'div',
           {},
-          h('div', { class: 'fx-inspector-title', text: '连线' }),
+          h('div', { class: 'fx-inspector-title', text: t('连线') }),
           h('div', { class: 'fx-inspector-type', text: edge.id }),
         ),
       ),
@@ -166,17 +165,17 @@ function renderEdgeInspector(state, edge) {
         { class: 'fx-kv' },
         h('dt', { text: 'from' }),
         h('dd', { text: `${nodeDisplayTitle(state, from || { type: edge.from, title: edge.from })} (${edge.from})` }),
-        edge.fromPort ? h('dt', { text: '端口' }) : null,
+        edge.fromPort ? h('dt', { text: t('端口') }) : null,
         edge.fromPort ? h('dd', { text: edge.fromPort }) : null,
         h('dt', { text: 'to' }),
         h('dd', { text: `${nodeDisplayTitle(state, to || { type: edge.to, title: edge.to })} (${edge.to})` }),
       ),
-      h('div', { class: 'fx-inspector-note', text: '双击线段可删除。悬停连线后点击中点的「＋」可插入一步，拖到其他入口可改接。' }),
+      h('div', { class: 'fx-inspector-note', text: t('双击线段可删除。悬停连线后点击中点的「＋」可插入一步，拖到其他入口可改接。') }),
       h(
         'div',
         { class: 'fx-inspector-actions' },
-        h('button', { class: 'fx-btn fx-btn-danger', 'data-action': 'delete-edge', text: '删除连线' }),
-        h('button', { class: 'fx-btn', 'data-action': 'back', text: '完成' }),
+        h('button', { class: 'fx-btn fx-btn-danger', 'data-action': 'delete-edge', text: t('删除连线') }),
+        h('button', { class: 'fx-btn', 'data-action': 'back', text: t('完成') }),
       ),
     ),
   )

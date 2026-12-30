@@ -62,7 +62,7 @@ function messageInput(data: Record<string, unknown>, files?: Attachment[]) {
 }
 
 function checkHeader(req: FlowxRequest) {
-  if (req.headers['x-flowx-agent'] !== '1') throw new HttpError(403, 'AGENT_HEADER', '请从 Agent 页面操作')
+  if (req.headers['x-flowx-agent'] !== '1') throw new HttpError(403, 'AGENT_HEADER', '请从智能体页面操作')
 }
 
 function insightOptions({ query }: FlowxRequest) {
@@ -117,7 +117,7 @@ export function apply(ctx: Context, raw: unknown) {
   const verifying = new Map<string, symbol>()
   function source(id: string) {
     const service = ctx.get<ProjectService>('projects:' + id)
-    if (!service) throw new HttpError(409, 'NO_APPS', '请启用 Apps 插件')
+    if (!service) throw new HttpError(409, 'NO_APPS', '请启用应用插件')
     return service
   }
   function project(id: string) {
@@ -132,7 +132,7 @@ export function apply(ctx: Context, raw: unknown) {
   }
   function provider(id: string) {
     const entry = providers.get(id)
-    if (!entry) throw new HttpError(409, 'NO_AGENT', '请启用对应的 Agent 插件')
+    if (!entry) throw new HttpError(409, 'NO_AGENT', '请启用对应的智能体插件')
     return entry
   }
   // A replacement provider with the same ID cannot inherit another plugin's chat.
@@ -239,11 +239,11 @@ export function apply(ctx: Context, raw: unknown) {
         }
       }
       const agent = dynamic.has('provider') ? undefined : providers.get(field('provider') || 'codex')
-      if (!agent && !dynamic.has('provider')) return '本机找不到指定的 Agent，请启用对应插件或重新选择'
+      if (!agent && !dynamic.has('provider')) return '本机找不到指定的智能体，请启用对应插件或重新选择'
       if (agent && !dynamic.has('mode')) {
         const mode = field('mode') || defaultChatMode(agent.provider)
         const permission = agent.provider.modes.find(m => m.id === mode)
-        if (!permission || (permission.confirmation && permission.policy !== 'full-access')) return '该 Agent 不支持此工作流权限模式，请重新选择'
+        if (!permission || (permission.confirmation && permission.policy !== 'full-access')) return '该智能体不支持此工作流权限模式，请重新选择'
         if (permission.policy === 'full-access' && (dynamic.has('project') ||
             !authorized(location, agent.owner, agent.provider.id, projectId, mode, config.accessGrant))) return needsApproval
       }
@@ -260,7 +260,7 @@ export function apply(ctx: Context, raw: unknown) {
       const entry = store.chat(id)
       if (!entry || !canResume(entry)) return '本机找不到可续聊的会话，请重新选择或新建会话'
       if ((!dynamic.has('project') && entry.project !== projectId) || (agent && entry.provider !== agent.provider.id)) {
-        return '指定会话与项目或 Agent 不匹配，请重新选择'
+        return '指定会话与项目或智能体不匹配，请重新选择'
       }
     },
     channelProjects: () => store.projects().map(({ id, name, cwd, self }) => ({ id, name, cwd, self })),
@@ -272,10 +272,10 @@ export function apply(ctx: Context, raw: unknown) {
       const { owner, provider: current } = provider(agent)
       // Connectors identify the chat. Only the provider and the owner choose permissions.
       const mode = defaultChatMode(current)
-      if (!current.modes.some(m => m.id === mode && !m.confirmation)) invalid('此 Agent 不支持指定的会话权限')
+      if (!current.modes.some(m => m.id === mode && !m.confirmation)) invalid('此智能体不支持指定的会话权限')
       const check = () => {
         const value = project(id)
-        if (directory(value.cwd) !== value.cwd || provider(agent).provider !== current) invalid('项目或 Agent 已变化，请重新连接')
+        if (directory(value.cwd) !== value.cwd || provider(agent).provider !== current) invalid('项目或智能体已变化，请重新连接')
       }
       check()
       return () => {
@@ -379,7 +379,7 @@ export function apply(ctx: Context, raw: unknown) {
       await job.done
       signal.throwIfAborted()
       const { turn } = job
-      if (turn.status !== 'completed') throw new Error(turn.error || 'Agent 轮次已中断')
+      if (turn.status !== 'completed') throw new Error(turn.error || '智能体轮次已中断')
       const text = turn.items.findLast(item => item.type === 'message')?.text ?? ''
       return { ...turnRef(job), text, reused: !!id }
     },
@@ -470,7 +470,7 @@ export function apply(ctx: Context, raw: unknown) {
   }
   function taskById(id: string) {
     const task = store.tasks.get(id)
-    if (!task) throw new HttpError(404, 'UNKNOWN_TASK', '找不到 Agent 任务')
+    if (!task) throw new HttpError(404, 'UNKNOWN_TASK', '找不到智能体任务')
     return task
   }
   post('/tasks/issue', data => {
@@ -489,7 +489,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (typeof callIndex !== 'number' || typeof attempt !== 'number' ||
         !Number.isSafeInteger(callIndex) || !Number.isSafeInteger(attempt)) invalid('无效的步骤或尝试次数')
     const task = store.tasks.step(string(runId, 1024), callIndex, attempt)
-    if (!task) throw new HttpError(404, 'UNKNOWN_TASK', '本次调用没有可打开的 Agent 会话')
+    if (!task) throw new HttpError(404, 'UNKNOWN_TASK', '本次调用没有可打开的智能体会话')
     return openTask(task)
   })
   post('/tasks/:id/undo', (_, id) => {
@@ -499,7 +499,7 @@ export function apply(ctx: Context, raw: unknown) {
       throw new HttpError(409, 'CANNOT_UNDO', '仅可撤回尚未撤回的已合并修复')
     }
     const original = store.chat(task.chat, true)!
-    if (!chatAgent(original, true)) invalid('Agent 插件已变化')
+    if (!chatAgent(original, true)) invalid('智能体插件已变化')
     const text = [
       '撤回修复 ' + (task.issue?.id || task.title),
       '只撤销这次修复的代码语义，保留之后的提交和其他功能。请检查原始差异和当前实现，运行相关测试并报告结果。',
@@ -564,7 +564,7 @@ export function apply(ctx: Context, raw: unknown) {
   })
   post('/projects/:id/hide', async (_, id) => {
     const value = project(id)
-    for (const { binding } of channels.values()) if (binding.project === value.id) invalid('请先在 Apps 断开项目中的通讯应用')
+    for (const { binding } of channels.values()) if (binding.project === value.id) invalid('请先在「应用」断开项目中的通讯应用')
     for (const { entry } of active.values()) if (entry.project === value.id) idle(entry.id)
     for (const key of verifying.keys()) if (key.startsWith(value.id + ':')) verifying.delete(key)
     const sessions = store.hide(value.id)
@@ -810,7 +810,7 @@ export function apply(ctx: Context, raw: unknown) {
     const mode = chatAgent(entry, true)?.modes.find(m => m.id === data.mode)
     if (!mode) invalid('无效的权限模式')
     if (entry.mode !== data.previous) throw new HttpError(409, 'MODE_CHANGED', '权限已变化，请核对后重试')
-    if (mode.confirmation && data.confirmed !== true) invalid('请在 Agent 页面确认权限范围')
+    if (mode.confirmation && data.confirmed !== true) invalid('请在智能体页面确认权限范围')
     if (entry.mode !== mode.id) {
       store.channelMode(id, mode.id)
       grants.delete(id)
@@ -977,8 +977,8 @@ export function apply(ctx: Context, raw: unknown) {
         try { await invoke(prompt, sink).finally(progress?.stop) }
         catch (error) {
           if (message && deliver && !signal.aborted) {
-            const hint = input.images.length ? 'Agent 未能处理图片，请在 Flowx 检查所选模型是否支持图片。'
-              : 'Agent 未能完成回复，请在 Flowx 检查连接和会话。'
+            const hint = input.images.length ? '智能体未能处理图片，请在 Flowx 检查所选模型是否支持图片。'
+              : '智能体未能完成回复，请在 Flowx 检查连接和会话。'
             await deliver(hint, signal).catch(() => {})
           }
           throw error
@@ -989,7 +989,7 @@ export function apply(ctx: Context, raw: unknown) {
         const answer = items.findLast(i => i.type === 'message' && i.phase === 'final_answer')
           ?? items.findLast(i => i.type === 'message' && !i.phase)
         if (answer?.questions?.length) return // Sent as an interactive question by the channel.
-        return deliverText(answer?.text?.trim() || 'Agent 本轮没有文字回复。')
+        return deliverText(answer?.text?.trim() || '智能体本轮没有文字回复。')
       }
 
       const original = origin.undoOf ? taskById(origin.undoOf).workspace : undefined
@@ -1015,7 +1015,7 @@ export function apply(ctx: Context, raw: unknown) {
       idle(existing.id)
       if (syncing.has(existing.id)) throw new HttpError(409, 'SYNCING', '正在同步会话，请稍后重试')
     }
-    if (existing?.channel && !channels.has(existing.id)) invalid('此会话已断开，请在 Apps 重新连接')
+    if (existing?.channel && !channels.has(existing.id)) invalid('此会话已断开，请在「应用」重新连接')
     const value = data.project === undefined || data.project === '' ? undefined : project(string(data.project))
     const projectId = value?.id ?? ''
     if (!value && (origin?.issue || origin?.worktree)) invalid('关联事项或使用独立 worktree 需要选择本地项目')
@@ -1024,7 +1024,7 @@ export function apply(ctx: Context, raw: unknown) {
       invalid('不能跨项目或插件续聊')
     }
     if (origin && existing && !canResume(existing)) {
-      invalid('此会话没有可复用的独立 Agent 上下文，请新建会话')
+      invalid('此会话没有可复用的独立智能体上下文，请新建会话')
     }
     if (existing?.worktreeTurn) {
       // A manual follow-up must never silently switch writes to the original checkout.
@@ -1040,13 +1040,13 @@ export function apply(ctx: Context, raw: unknown) {
     const mode = data.mode === undefined ? defaultMode : string(data.mode)
     if (existing?.channel && mode !== existing.mode) invalid('请先在通讯会话的权限菜单中切换模式')
     const permission = agent.modes.find(m => m.id === mode)
-    if (!permission) invalid('无效的权限模式，请在 Flowx 的 Agent 会话中重新选择权限')
+    if (!permission) invalid('无效的权限模式，请在 Flowx 的智能体会话中重新选择权限')
     if (origin && permission.confirmation) {
       if (permission.policy !== 'full-access' || !authorized(origin, owner, agent.id, projectId, mode, data.accessGrant)) {
         invalid(needsApproval)
       }
     } else if (permission.confirmation && mode !== existing?.mode && data.confirmed !== true) {
-      invalid('此权限模式需要在 Agent 页面手动确认')
+      invalid('此权限模式需要在智能体页面手动确认')
     }
     const projectChat = !!(agent.projectSessions && value && !origin && !existing?.channel)
     const resume = (!options.edit || options.edit.session) && (projectChat || agent.history !== 'messages')

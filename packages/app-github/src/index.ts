@@ -7,7 +7,7 @@ export const inject = ['apps']
 const clientId = 'Ov23liCKEzXE92pfntnQ'
 const scope = 'public_repo'
 const verification = 'https://github.com/login/device'
-const loginRequired = () => new HttpError(401, 'GITHUB_AUTH', '请在 Apps 中重新连接 GitHub 并授权 public_repo')
+const loginRequired = () => new HttpError(401, 'GITHUB_AUTH', '请在「应用」重新连接 GitHub 并授权 public_repo')
 
 async function json(url: string, init: RequestInit, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(30000)

@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { h } from '@flowx/client-modules/ui'
 
 // Keep unfinished text with the open workflow, outside the serializable graph.
@@ -41,9 +42,9 @@ export function restoreJsonErrors(workflow, nodeId, panel) {
     if (!input) {
       input = h('textarea', { class: 'fx-textarea', readonly: true, 'aria-label': key || 'config' })
       const recovery = h('div', { class: 'fx-field' },
-        h('div', { class: 'fx-field-label', text: (key || 'config') + ' 的编辑方式已变更，请复制未完成的内容。' }),
+        h('div', { class: 'fx-field-label', text: (key || 'config') + t(' 的编辑方式已变更，请复制未完成的内容。') }),
         input, h('div', { class: 'fx-field-error', 'data-field-error': '' }),
-        h('button', { type: 'button', class: 'fx-btn fx-btn-sm', text: '放弃此处未完成的输入', onclick() {
+        h('button', { type: 'button', class: 'fx-btn fx-btn-sm', text: t('放弃此处未完成的输入'), onclick() {
           clearFieldError(workflow, nodeId, key)
           recovery.remove()
           panel.querySelector('[data-node-title]').focus({ preventScroll: true })

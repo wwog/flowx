@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
 import { button, Copy, icon, sentTime } from './ui.js'
 import { FileCard, ImageAttachments } from './files.js'
@@ -27,17 +28,17 @@ function Editor({ message, editor }) {
     catch (e) { fail(e.message); wait(false) }
   }
   return h('div', { className: 'ag-box ag-edit-message' },
-    h('textarea', { ref: input, rows: 2, value: text, 'aria-label': '编辑消息', readOnly: sending,
+    h('textarea', { ref: input, rows: 2, value: text, 'aria-label': t('编辑消息'), readOnly: sending,
       onChange: e => change(e.target.value), onKeyDown: e => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return
         if (e.key === 'Escape' && !sending) { e.preventDefault(); editor.cancel() }
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!editor.newer && !e.repeat) submit() }
       } }),
-    editor.newer && h('small', { role: 'status' }, '编辑期间有新消息，请检查后再发送。'),
-    h('small', null, '发送后将替换原回复并移除后续消息。文件改动和已执行的命令不会撤销。'),
+    editor.newer && h('small', { role: 'status' }, t('编辑期间有新消息，请检查后再发送。')),
+    h('small', null, t('发送后将替换原回复并移除后续消息。文件改动和已执行的命令不会撤销。')),
     error && h('div', { className: 'ag-error', role: 'alert' }, error),
-    h('footer', null, button('取消', editor.cancel, undefined, { disabled: sending }),
-      button(editor.newer ? '发送并移除后续消息' : '发送', submit, undefined, { disabled, className: 'ag-primary' })))
+    h('footer', null, button(t('取消'), editor.cancel, undefined, { disabled: sending }),
+      button(editor.newer ? t('发送并移除后续消息') : t('发送'), submit, undefined, { disabled, className: 'ag-primary' })))
 }
 
 export function UserMessage({ message, images, edit, editor, sentAt = message.sentAt }) {
@@ -66,6 +67,6 @@ export function UserMessage({ message, images, edit, editor, sentAt = message.se
       files?.map((attachment, i) => h(FileCard, { attachment, key: i })), body),
     editing ? h(Editor, { message, editor }) : h('div', { className: 'ag-user-actions' },
       sentTime(sentAt),
-      !!text && h(Copy, { text, label: '复制消息' }),
-      edit && button('编辑消息', begin, icon('rename', 15), { ref: pencil })))
+      !!text && h(Copy, { text, label: t('复制消息') }),
+      edit && button(t('编辑消息'), begin, icon('rename', 15), { ref: pencil })))
 }

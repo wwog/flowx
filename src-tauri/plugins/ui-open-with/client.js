@@ -1,3 +1,15 @@
+const english = {
+  '打开选项': 'Open options',
+  '使用 ': 'Open with ',
+  ' 打开': ' ',
+  '打开文件': 'Open file',
+  '打开': 'Open',
+  '打开所在文件夹': 'Show in Finder',
+  '另存为…': 'Save as…',
+}
+const t = key => window.__FLOWX_CLIENT__.get('locale').current === 'en' ? english[key] ?? key : key
+t.label = key => ({ zh: key, en: english[key] })
+
 export const inject = ['desktop']
 
 const css = `
@@ -34,8 +46,8 @@ const globalKey = 'preferredEditor'
 // have no host entry, so keep the preference with the file view that owns it.
 function fileOpener({ h, icon, command, popup, storage, signal, draft, onError }) {
   const primary = h('button', { type: 'button', onClick: () => launch(current.primary) })
-  const options = h('button', { type: 'button', 'aria-label': '打开选项', 'aria-haspopup': 'menu',
-    'aria-expanded': 'false', dataset: { hint: '打开选项' }, onClick: show }, icon('down', 14))
+  const options = h('button', { type: 'button', 'aria-label': t('打开选项'), 'aria-haspopup': 'menu',
+    'aria-expanded': 'false', dataset: { hint: t('打开选项') }, onClick: show }, icon('down', 14))
   const node = h('div', { class: 'rb-open', hidden: true }, primary, options)
   popup.menu.classList.add('rb-apps')
   let current
@@ -45,10 +57,10 @@ function fileOpener({ h, icon, command, popup, storage, signal, draft, onError }
   }
   function select(app) {
     current.primary = app
-    const hint = app ? '使用 ' + app.label + ' 打开' : '打开文件'
+    const hint = app ? t('使用 ') + app.label + t(' 打开') : t('打开文件')
     primary.dataset.hint = hint
     primary.setAttribute('aria-label', hint)
-    primary.replaceChildren(image(app), h('span', {}, '打开'))
+    primary.replaceChildren(image(app), h('span', {}, t('打开')))
     primary.disabled = options.disabled = !app
   }
   async function preferred(state) {
@@ -108,8 +120,8 @@ function fileOpener({ h, icon, command, popup, storage, signal, draft, onError }
     popup.show(options, [
       ...current.apps.map(app => command(image(app), app.label, () => launch(app, true))),
       h('hr', { 'aria-hidden': 'true' }),
-      command(null, '打开所在文件夹', () => run({ type: 'reveal' })),
-      command(null, '另存为…', () => run({ type: 'saveAs', content: draft() })),
+      command(null, t('打开所在文件夹'), () => run({ type: 'reveal' })),
+      command(null, t('另存为…'), () => run({ type: 'saveAs', content: draft() })),
     ])
   }
   options.onkeydown = event => {

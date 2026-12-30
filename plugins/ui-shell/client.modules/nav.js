@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { h } from '@flowx/client-modules/ui'
 import { navIcon } from './icons.js'
 import { installRunning } from './running.js'
@@ -10,9 +11,9 @@ export function installNavTabs(list, size, gap, { select, onReorder, onMenuOpen,
     type: 'button', class: 'fx-nav-item fx-nav-more', 'aria-expanded': 'false', 'aria-controls': 'fx-nav-overflow',
   },
     h('span', { class: 'fx-nav-item-icon' }, navIcon('M5 12h.5m6.25 0h.5m6.25 0h.5')),
-    h('span', { class: 'fx-nav-item-label' }, '更多'),
+    h('span', { class: 'fx-nav-item-label' }, t('更多')),
   )
-  const panel = h('div', { id: 'fx-nav-overflow', class: 'fx-nav-overflow', role: 'group', 'aria-label': '更多页面', hidden: true })
+  const panel = h('div', { id: 'fx-nav-overflow', class: 'fx-nav-overflow', role: 'group', 'aria-label': t('更多页面'), hidden: true })
   let items = [], columns = Infinity, visibleCount = 0
   let cancel, suppressClick, hideTimer, menu
 
@@ -39,10 +40,10 @@ export function installNavTabs(list, size, gap, { select, onReorder, onMenuOpen,
         close()
         onHide(button.dataset.nav)
       },
-    }, navIcon(hiddenIcon), '隐藏视图')
+    }, navIcon(hiddenIcon), t('隐藏视图'))
     const popup = h('div', {
       class: 'fx-nav-menu', role: 'menu',
-      'aria-label': button.querySelector('.fx-nav-item-label').textContent + '视图操作',
+      'aria-label': button.querySelector('.fx-nav-item-label').textContent + t('视图操作'),
     }, hide)
     menu = { popup, button }
     popup.onkeydown = e => {
@@ -339,6 +340,10 @@ export function installNavTabs(list, size, gap, { select, onReorder, onMenuOpen,
   }
   return {
     setItems, highlight, watchRunning: running.watch,
+    translate() {
+      more.querySelector('.fx-nav-item-label').textContent = t('更多')
+      panel.setAttribute('aria-label', t('更多页面'))
+    },
     close() { running.close(); close() },
     reset() { cancel?.(); running.close(); close() },
     dispose() {

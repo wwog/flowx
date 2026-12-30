@@ -48,7 +48,7 @@ export function attachmentStore(dataDir: string) {
       if (dir) rmdirSync(dir)
     } catch {
       // Never recursively delete other files or stop the host on a cleanup error.
-      console.warn('[flowx] Agent 附件清理失败，请检查附件目录权限')
+      console.warn('[flowx] 智能体附件清理失败，请检查附件目录权限')
     }
   }
   function ensureDirectory() {
@@ -63,7 +63,7 @@ export function attachmentStore(dataDir: string) {
         if (/^\.pending-[a-f0-9-]{36}$/.test(name)) discard(join(root, name))
       }
     } catch {
-      console.warn('[flowx] 无法检查 Agent 暂存附件')
+      console.warn('[flowx] 无法检查智能体暂存附件')
     }
   }
   function sweep() {

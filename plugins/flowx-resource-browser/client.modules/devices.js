@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { h, tool } from './ui.js'
 
 const presets = [
@@ -8,12 +9,12 @@ const presets = [
 ]
 
 export function devices(layout, native) {
-  const select = h('select', { 'aria-label': '设备尺寸' }, presets.map(([name], index) => h('option', { value: index }, name)))
+  const select = h('select', {}, presets.map((_, index) => h('option', { value: index })))
   const dimension = name => h('input', { 'aria-label': name, type: 'number', min: 100, max: 4096, inputmode: 'numeric' })
-  const width = dimension('视口宽度')
-  const height = dimension('视口高度')
-  const rotate = tool('rotate', '旋转视口', () => resize(y, x))
-  const close = tool('close', '退出设备工具栏模式', () => enable(false))
+  const width = dimension(t('视口宽度'))
+  const height = dimension(t('视口高度'))
+  const rotate = tool('rotate', t('旋转视口'), () => resize(y, x))
+  const close = tool('close', t('退出设备工具栏模式'), () => enable(false))
   const scale = h('span', { class: 'rb-ratio' })
   const bar = h('div', { class: 'rb-devices rb-tools', hidden: true }, select, width, '×', height, scale, rotate, close)
   const surface = h('div', { class: 'rb-web' })
@@ -48,8 +49,10 @@ export function devices(layout, native) {
     ['left', -1, 0, '左侧'], ['right', 1, 0, '右侧'], ['bottom', 0, 1, '底部'],
     ['sw', -1, 1, '左下角'], ['se', 1, 1, '右下角'],
   ]
+  const grips = new Map()
   for (const [side, horizontal, vertical, label] of edges) {
-    const grip = h('div', { class: 'rb-grip fx-nav-resizer ' + side, dataset: { tooltip: '从' + label + '调整视口大小' } })
+    const grip = h('div', { class: 'rb-grip fx-nav-resizer ' + side })
+    grips.set(grip, label)
     grip.onpointerdown = e => {
       if (e.button) return
       e.preventDefault()
@@ -86,5 +89,15 @@ export function devices(layout, native) {
     }
     return ratio
   }
-  return { stage, surface, bar, fit, enable }
+  function translate() {
+    select.setAttribute('aria-label', t('设备尺寸'))
+    presets.forEach(([name], i) => { select.options[i].textContent = t(name) })
+    width.setAttribute('aria-label', t('视口宽度'))
+    height.setAttribute('aria-label', t('视口高度'))
+    rotate.setAttribute('aria-label', t('旋转视口'))
+    close.setAttribute('aria-label', t('退出设备工具栏模式'))
+    for (const [grip, edge] of grips) grip.dataset.tooltip = t('从') + t(edge) + t('调整视口大小')
+  }
+  translate()
+  return { stage, surface, bar, fit, enable, translate }
 }

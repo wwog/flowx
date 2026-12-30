@@ -1,7 +1,8 @@
+import { t } from './locale.js'
 import { createElement as h, memo, useLayoutEffect, useRef } from 'react'
 
-const monthDay = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' })
-const full = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' })
+const monthDay = t.formatter(Intl.DateTimeFormat, { month: 'short', day: 'numeric' })
+const full = t.formatter(Intl.DateTimeFormat, { year: 'numeric', month: 'short', day: 'numeric' })
 
 // Search live row bounds. Images, disclosures and streaming can all change
 // heights without changing the list of turns.
@@ -27,7 +28,7 @@ function dateAt(row, top) {
   const date = new Date(Number(stamp))
   if (!Number.isFinite(date.getTime())) return ''
   const today = new Date()
-  if (today.toDateString() === date.toDateString()) return '今天'
+  if (today.toDateString() === date.toDateString()) return t('今天')
   return (today.getFullYear() === date.getFullYear() ? monthDay : full).format(date)
 }
 

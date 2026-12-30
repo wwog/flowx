@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { editFiles } from './activity-edits.js'
 
 // Project the stored activity once for both the group header and its rows.
@@ -29,7 +30,7 @@ function elapsed(ms) {
   return units.map((n, i) => n + ['d', 'h', 'm', 's'][i]).slice(units.findIndex(Boolean)).join(' ')
 }
 
-const integrations = new Intl.ListFormat('zh-CN')
+const integrations = t.formatter(Intl.ListFormat)
 const runtime = {
   flowx_read: 'Flowx read',
   flowx_call: 'Flowx call',
@@ -66,8 +67,8 @@ function dynamicSummary(item, active, status) {
   const { target } = item.action
   if (Object.hasOwn(codexActions, target)) {
     const [glyph, verb] = codexActions[target]
-    const prefix = active ? '正在' : status === '已停止' ? '已停止' : status === '失败' ? '未能' : '已'
-    return { glyph, label: prefix + verb }
+    const prefix = active ? t('正在') : status === t('已停止') ? t('已停止') : status === t('失败') ? t('未能') : t('已')
+    return { glyph, label: prefix + t(verb) }
   }
   return { glyph: 'tool', label: humanize(item.tool.name.split(' · ').at(-1)) }
 }
@@ -82,8 +83,8 @@ function toolSummary({ tool, text }) {
   const { surface, integration } = tool ?? {}
   if (surface || ['cua_repl', 'computer-use', 'node_repl'].includes(server)) {
     const glyph = surface === 'browser' ? 'browser' : surface || server !== 'node_repl' ? 'desktop' : 'terminal'
-    const fallback = glyph === 'terminal' ? '运行 JavaScript' : glyph === 'browser' ? '操作浏览器'
-      : method === 'js_reset' ? '重置电脑操作环境' : '操作电脑'
+    const fallback = glyph === 'terminal' ? t('运行 JavaScript') : glyph === 'browser' ? t('操作浏览器')
+      : method === 'js_reset' ? t('重置电脑操作环境') : t('操作电脑')
     return { glyph, label: text === name ? fallback : text, source: integration, category: tool ? 'command' : 'tool' }
   }
   if (server === 'flowx_runtime' && Object.hasOwn(runtime, method)) {
@@ -143,13 +144,13 @@ const agentVerbs = {
 
 function agentSummary({ action, tool, text }, active, status) {
   if (!tool) {
-    const result = { started: '已启动', interacted: '已交互', interrupted: '已中断', completed: '已完成' }
-    return { glyph: 'agents', label: text + ' ' + (result[action.target] || '活动') }
+    const result = { started: t('已启动'), interacted: t('已交互'), interrupted: t('已中断'), completed: t('已完成') }
+    return { glyph: 'agents', label: text + ' ' + (result[action.target] || t('活动')) }
   }
-  const verb = agentVerbs[action.target] || '调用'
-  const agents = (action.count ? ' ' + action.count + ' 个' : '') + '子智能体'
-  const label = status === '已停止' ? '已中断' : status === '失败' ? verb + agents + '失败'
-    : active ? '正在' + verb + agents : action.target === 'wait' ? '已结束等待' + agents : '已' + verb + agents
+  const verb = t(agentVerbs[action.target] || '调用')
+  const agents = (action.count ? ' ' + action.count + t(' 个') : '') + t('子智能体')
+  const label = status === t('已停止') ? t('已中断') : status === t('失败') ? verb + agents + t('失败')
+    : active ? t('正在') + verb + agents : action.target === 'wait' ? t('已结束等待') + agents : t('已') + verb + agents
   return { glyph: 'agents', label }
 }
 
@@ -157,53 +158,53 @@ function summary(item, type, active, status, command, paths) {
   const { text, action } = item
   const { path, target, change } = action ?? {}
   const folder = path && path !== '.' ? path.replace(/\/+$/, '').split('/').at(-1) : ''
-  const stopped = status === '已停止'
+  const stopped = status === t('已停止')
   switch (type) {
     case 'read': {
       const skill = paths.length === 1 && skillName(paths[0])
       if (skill) {
         const internal = /\/\.system\/internal-knowledge\/SKILL\.md$/i.test(paths[0])
-        return { glyph: internal ? 'knowledge' : 'tool', category: 'skill', label: active ? '正在读取' : '已读取',
-          target: internal ? '内部知识' : skill + ' 技能', imageSkill: skill === 'Imagegen' }
+        return { glyph: internal ? 'knowledge' : 'tool', category: 'skill', label: active ? t('正在读取') : t('已读取'),
+          target: internal ? t('内部知识') : skill + t(' 技能'), imageSkill: skill === 'Imagegen' }
       }
-      return { glyph: 'book', label: active ? '正在读取 ' : '已读取 ', target: (target || path)?.split('/').at(-1), file: true }
+      return { glyph: 'book', label: active ? t('正在读取 ') : t('已读取 '), target: (target || path)?.split('/').at(-1), file: true }
     }
-    case 'list': return { glyph: 'folder', heading: folder ? '正在列出 ' + folder + ' 文件夹中的文件' : '正在列出文件',
-      label: (active ? '正在列出' : '已列出') + (folder ? ' ' + path + ' 中的文件' : '文件') }
+    case 'list': return { glyph: 'folder', heading: folder ? t('正在列出 ') + folder + t(' 文件夹中的文件') : t('正在列出文件'),
+      label: (active ? t('正在列出') : t('已列出')) + (folder ? ' ' + path + t(' 中的文件') : t('文件')) }
     case 'search': {
-      const heading = folder ? '正在搜索 ' + folder + ' 文件夹中的文件' : target ? '正在搜索 ' + target : '正在搜索文件'
-      const query = target ? '“' + target + '”' : '文件'
-      const label = folder ? (active ? '正在' : '已在') + ' ' + path + ' 中搜索' + query
-        : active ? '正在搜索' + query : target ? '已对' + query + '进行搜索' : '已搜索文件'
+      const heading = folder ? t('正在搜索 ') + folder + t(' 文件夹中的文件') : target ? t('正在搜索 ') + target : t('正在搜索文件')
+      const query = target ? '“' + target + '”' : t('文件')
+      const label = folder ? (active ? t('正在') : t('已在')) + ' ' + path + t(' 中搜索') + query
+        : active ? t('正在搜索') + query : target ? t('已对') + query + t('进行搜索') : t('已搜索文件')
       return { glyph: 'search', label, heading }
     }
     case 'command': {
-      if (stopped) return { glyph: 'stop', label: '已停止 ' + text, inlineStatus: true }
-      if (item.status === 'declined') return { glyph: 'terminal', label: '已拒绝执行 ' + text, inlineStatus: true }
+      if (stopped) return { glyph: 'stop', label: t('已停止 ') + text, inlineStatus: true }
+      if (item.status === 'declined') return { glyph: 'terminal', label: t('已拒绝执行 ') + text, inlineStatus: true }
       if (item.status === 'failed' || item.exitCode) {
-        return { glyph: 'terminal', label: '命令执行失败（' + text + '）', inlineStatus: true }
+        return { glyph: 'terminal', label: t('命令执行失败（') + text + '）', inlineStatus: true }
       }
       const web = (active || item.exitCode === 0) && webCommand(command)
       const time = elapsed(action?.durationMs)
       return { glyph: web ? 'web' : 'terminal', category: web ? 'web' : 'command',
-        heading: web ? '正在搜索网页' : '正在运行命令',
-        label: status === '等待批准' ? '' : active ? '正在运行 ' : time ? '已在 ' + time + ' 内运行 ' : '已运行 ', target: command }
+        heading: web ? t('正在搜索网页') : t('正在运行命令'),
+        label: status === t('等待批准') ? '' : active ? t('正在运行 ') : time ? t('已在 ') + time + t(' 内运行 ') : t('已运行 '), target: command }
     }
-    case 'web': return { glyph: 'search', label: active ? '正在搜索网页' : '已搜索网页',
+    case 'web': return { glyph: 'search', label: active ? t('正在搜索网页') : t('已搜索网页'),
       target: text && '：' + webQuery(text) + (item.detail?.includes('\n') ? ' ...' : '') }
     case 'edit': {
-      const verb = change === 'add' ? '创建' : change === 'delete' ? '删除' : '编辑'
+      const verb = change === 'add' ? t('创建') : change === 'delete' ? t('删除') : t('编辑')
       const cancelled = stopped || item.status === 'declined'
-      const prefix = cancelled ? '已停止' : active ? '正在' : status === '成功' ? '已' : ''
-      return { glyph: 'rename', heading: '正在编辑文件', label: prefix + verb + ' ', file: true,
+      const prefix = cancelled ? t('已停止') : active ? t('正在') : status === t('成功') ? t('已') : ''
+      return { glyph: 'rename', heading: t('正在编辑文件'), label: prefix + verb + ' ', file: true,
         category: cancelled && change === 'add' ? 'stoppedCreate' : 'edit',
-        target: paths.length === 1 && folder ? folder : text || '文件' }
+        target: paths.length === 1 && folder ? folder : text || t('文件') }
     }
-    case 'image': return { glyph: 'image', label: active ? '正在查看图片 ' : '已查看图片 ', target: text }
-    case 'generate': return { glyph: 'image', label: active ? '正在生成图像' : stopped ? '图像生成已中断'
-      : item.status === 'completed' ? '已生成图像' : '图像生成失败' }
-    case 'compact': return { glyph: 'compact', label: active ? '正在压缩上下文' : stopped ? '压缩已中断'
-      : status === '失败' ? '上下文压缩失败' : '上下文已压缩' }
+    case 'image': return { glyph: 'image', label: active ? t('正在查看图片 ') : t('已查看图片 '), target: text }
+    case 'generate': return { glyph: 'image', label: active ? t('正在生成图像') : stopped ? t('图像生成已中断')
+      : item.status === 'completed' ? t('已生成图像') : t('图像生成失败') }
+    case 'compact': return { glyph: 'compact', label: active ? t('正在压缩上下文') : stopped ? t('压缩已中断')
+      : status === t('失败') ? t('上下文压缩失败') : t('上下文已压缩') }
     case 'retry': return { glyph: 'signal', label: text }
     case 'agent': return agentSummary(item, active, status)
     case 'dynamic': return dynamicSummary(item, active, status)
@@ -213,10 +214,10 @@ function summary(item, type, active, status, command, paths) {
 
 export function describeActivity(item, running, waiting, step) {
   const active = running && !waiting && item.status === 'inProgress'
-  const status = waiting ? '等待批准' : active ? '正在运行' : item.status === 'declined' ? '已拒绝'
-    : ['stopped', 'interrupted', 'inProgress'].includes(item.status) ? '已停止'
-    : item.exitCode ? '退出代码 ' + item.exitCode : item.status === 'failed' ? '失败' : '成功'
-  const failed = !active && !waiting && status !== '成功'
+  const status = waiting ? t('等待批准') : active ? t('正在运行') : item.status === 'declined' ? t('已拒绝')
+    : ['stopped', 'interrupted', 'inProgress'].includes(item.status) ? t('已停止')
+    : item.exitCode ? t('退出代码 ') + item.exitCode : item.status === 'failed' ? t('失败') : t('成功')
+  const failed = !active && !waiting && status !== t('成功')
   const action = step ?? item.action
   let type = action?.type ?? (!item.tool && shell.test(item.text) ? 'command' : 'tool')
   let command
@@ -257,16 +258,16 @@ export function activityRows(item, running, waiting) {
 // The header uses the first segment's icon, independent of arrival order.
 // For example a later integration takes priority over an earlier file read.
 const counts = {
-  skill: n => '已加载' + (n === 1 ? '一个' : n + ' 个') + '工具',
-  tool: n => n === 1 ? '已调用一个工具' : '已进行 ' + n + ' 次工具调用',
-  edit: n => '已编辑' + (n === 1 ? '一个' : n + ' 个') + '文件',
-  stoppedCreate: n => '已停止创建' + (n === 1 ? '一个' : n + ' 个') + '文件',
-  read: n => '已读取' + (n === 1 ? '一个' : n + ' 个') + '文件',
-  search: n => '已搜索文件 ' + n + ' 次',
-  list: n => '已列出文件 ' + n + ' 次',
-  command: n => '已运行' + (n === 1 ? '一条' : n + ' 条') + '命令',
-  web: n => n === 1 ? '已搜索网页' : '已搜索网页 ' + n + ' 次',
-  image: n => '已查看 ' + n + ' 张图片',
+  skill: count => count === 1 ? t('已加载一个工具') : t('已加载{count} 个工具', { count }),
+  tool: count => count === 1 ? t('已调用一个工具') : t('已进行 {count} 次工具调用', { count }),
+  edit: count => count === 1 ? t('已编辑一个文件') : t('已编辑{count} 个文件', { count }),
+  stoppedCreate: count => count === 1 ? t('已停止创建一个文件') : t('已停止创建{count} 个文件', { count }),
+  read: count => count === 1 ? t('已读取一个文件') : t('已读取{count} 个文件', { count }),
+  search: count => count === 1 ? t('已搜索文件 1 次') : t('已搜索文件 {count} 次', { count }),
+  list: count => count === 1 ? t('已列出文件 1 次') : t('已列出文件 {count} 次', { count }),
+  command: count => count === 1 ? t('已运行一条命令') : t('已运行{count} 条命令', { count }),
+  web: count => count === 1 ? t('已搜索网页') : t('已搜索网页 {count} 次', { count }),
+  image: count => count === 1 ? t('已查看 1 张图片') : t('已查看 {count} 张图片', { count }),
 }
 
 export function groupSummary(rows) {
@@ -290,7 +291,9 @@ export function groupSummary(rows) {
   let glyph
   if (sources.size) {
     glyph = sources.values().next().value
-    parts.push('已使用 ' + integrations.format(sources.keys()) + (sources.get('浏览器') === 'browser' ? '' : ' 集成'))
+    const browser = sources.get('浏览器') === 'browser'
+    const names = Array.from(sources.keys(), name => browser && name === '浏览器' ? t('浏览器') : name)
+    parts.push(t('已使用 ') + integrations.format(names) + (browser ? '' : t(' 集成')))
   }
   for (const [type, format] of Object.entries(counts)) {
     const total = totals.get(type)
@@ -302,7 +305,7 @@ export function groupSummary(rows) {
     glyph ??= row.glyph
     parts.push(row.label)
   }
-  return { glyph, text: parts.join(''), failed: failed.size }
+  return { glyph, text: parts.join(t.language === 'en' ? ' · ' : ''), failed: failed.size }
 }
 
 // A call being inspected must keep its panel mounted. Compare original

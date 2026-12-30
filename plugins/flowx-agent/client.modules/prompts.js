@@ -1,7 +1,11 @@
+import { t } from './locale.js'
 import { themePalette } from '@flowx/client-modules/ui'
 import { createElement as h } from 'react'
 
-export const promptLabels = { approval: '待审批', input: '需要用户输入' }
+export const promptLabels = {
+  get approval() { return t('待审批') },
+  get input() { return t('需要用户输入') },
+}
 export const promptKind = waiting => waiting === 'asyncInput' ? 'input' : waiting
 
 export function promptBadge(kind) {

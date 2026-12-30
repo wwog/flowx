@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { apiRequest } from '@flowx/client-modules/ui'
 import { createHistory } from '../model/state.js'
 import { runSnapshot } from '../model/trace.js'
@@ -12,7 +13,7 @@ export async function openHistory(app, runId, { live = false, detail } = {}) {
   const { state } = app
   const targetRunId = runId || state.latest?.run.runId || state.runs[0]?.runId
   if (!targetRunId) {
-    showToast(app, '还没有可查看的执行历史', 'error')
+    showToast(app, t('还没有可查看的执行历史'), 'error')
     return
   }
   stopHistoryPlayback(app)
@@ -34,14 +35,14 @@ export async function openHistory(app, runId, { live = false, detail } = {}) {
 
 export function showRunResult(app, { run, steps, workflow }) {
   const failed = run.status === 'failed' || run.status === 'interrupted'
-  const status = `运行${STATUS_LABELS[run.status]}`
+  const status = t('运行{status}', { status: STATUS_LABELS[run.status] })
   if (!failed) return showToast(app, status)
   const step = steps.findLast(s => run.failedCallIndex != null ? s.callIndex === run.failedCallIndex
     : !s.handled && (s.status === 'failed' || s.status === 'interrupted'))
   const node = step && workflow?.graph.nodes.find(n => n.id === step.graphNodeId)
   const label = node?.title || step?.graphNodeId
   const error = step?.error || step?.interruptedError
-  const reason = error?.message || run.error?.message || error?.code || run.error?.code || '请查看执行历史中的错误详情'
+  const reason = error?.message || run.error?.message || error?.code || run.error?.code || t('请查看执行历史中的错误详情')
   showToast(app, `${status}：${label ? '「' + truncate(label, 48) + '」' : ''}${truncate(reason, 240)}`, 'error')
 }
 

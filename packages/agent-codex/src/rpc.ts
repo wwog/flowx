@@ -83,7 +83,7 @@ export function connect(binary?: string, isolated?: PrivateServer, onRateLimitsC
     }
   }
 
-  function close(error = new Error('Codex 已断开，请在 Apps 中重新检测 ChatGPT-Codex')) {
+  function close(error = new Error('Codex 已断开，请在「应用」重新检测 ChatGPT-Codex')) {
     if (failure) return
     clearTimeout(idle)
     failure = error
@@ -99,7 +99,7 @@ export function connect(binary?: string, isolated?: PrivateServer, onRateLimitsC
       child.once('exit', () => clearTimeout(timer))
     }
   }
-  child.once('error', () => close(new Error('无法启动本机 Codex，请检查安装后在 Apps 中重新连接 ChatGPT-Codex')))
+  child.once('error', () => close(new Error('无法启动本机 Codex，请检查安装后在「应用」重新连接 ChatGPT-Codex')))
   child.once('close', () => close())
   child.stdin.on('error', () => close())
   child.stdout.on('error', () => close())
@@ -116,7 +116,7 @@ export function connect(binary?: string, isolated?: PrivateServer, onRateLimitsC
       if (isolated && data.method === 'account/chatgptAuthTokens/refresh' && data.id != null) {
         const release = hold()
         void isolated.refresh(data.params).then(result => write({ id: data.id, result }))
-          .catch(() => close(new Error('无法刷新通讯会话的 Codex 登录，请在 Apps 中重新检测')))
+          .catch(() => close(new Error('无法刷新通讯会话的 Codex 登录，请在「应用」重新检测')))
           .finally(release)
         return
       }

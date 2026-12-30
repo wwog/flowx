@@ -143,7 +143,7 @@ export function registerReviews(ctx: Context, session: (signal: AbortSignal) => 
   for (const action of ['summary', 'list', 'detail', 'ai', 'submit', 'merge']) {
     ctx.server.route(action === 'summary' ? 'GET' : 'POST', '/api/marketplace/reviews/' + action, async req => {
       if (action === 'summary' && (!ctx.apps || !ctx.get('github'))) return { canReview: false }
-      if (!ctx.apps) invalid('请启用 Apps')
+      if (!ctx.apps) invalid('请启用应用')
       ctx.apps.checkRequest(req)
       const signal = AbortSignal.any([lifetime, req.signal])
       const gh = await session(signal).catch(error => {

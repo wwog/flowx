@@ -995,7 +995,7 @@ test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with 
   f.statuses.push({ status: 'need_verifycode' }, f.confirmed)
   find('[aria-label="＋ 连接 微信"]').click()
   await until(() => !!find('dialog img[src]'))
-  assert.ok(find('dialog select[aria-label="Agent 项目"]'))
+  assert.ok(find('dialog select[aria-label="智能体项目"]'))
   assert.doesNotMatch(find('dialog').textContent, /开发环境/)
   await until(() => !!find('dialog input[type="password"]:not([hidden])'))
   const pin = find('dialog input[type="password"]') as HTMLInputElement

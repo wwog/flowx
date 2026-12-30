@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { h } from '@flowx/client-modules/ui'
 import { nodeWarnings } from '../model/diagnostics.js'
 import { drawEdges, edgeColor } from '../canvas/edges.js'
@@ -61,7 +62,7 @@ function refreshInspectorWarnings(app, node, checked = false) {
 
 function nodeHeading(state, node, history) {
   const isTrigger = node.type.startsWith('trigger.')
-  const effect = isTrigger ? '触发器' : EFFECT_LABELS[nodeMetaFor(state, node.type)?.effect]
+  const effect = isTrigger ? t('触发器') : EFFECT_LABELS[nodeMetaFor(state, node.type)?.effect]
   const description = !history && nodeDisplayDescription(state, node)
   return [
     h('div', { class: 'fx-node-head' },
@@ -71,7 +72,7 @@ function nodeHeading(state, node, history) {
           class: 'fx-node-title', text: nodeDisplayTitle(state, node),
           ...(!history && {
             type: 'button', 'data-action': 'select-node',
-            'aria-description': node.id + '，按回车编辑，方向键移动节点',
+            'aria-description': node.id + t('，按回车编辑，方向键移动节点'),
           }),
         }),
         h('div', { class: 'fx-node-type', text: node.type })),
@@ -137,7 +138,7 @@ export function renderNodeCard(state, node, options = {}) {
       card.appendChild(renderTerminal(current?.graphNodeId === node.id ? current : historyInfo.latest, state.history.run))
     } else if (!historyInfo.isTrigger && !historyInfo.isLoop && historyInfo.latest) {
       const step = historyInfo.latest
-      const outcomeLabel = { failed: '错误', interrupted: '中断', waiting: '等待', retry_wait: '重试' }[step.status] || '输出'
+      const outcomeLabel = { failed: t('错误'), interrupted: t('中断'), waiting: t('等待'), retry_wait: t('重试') }[step.status] || t('输出')
       const outcomeText = historyStepOutcomeText(step) || '—'
       card.appendChild(
         h(
@@ -146,7 +147,7 @@ export function renderNodeCard(state, node, options = {}) {
           h(
             'div',
             { class: 'fx-history-io-row' },
-            h('span', { class: 'fx-history-io-key', text: '输入' }),
+            h('span', { class: 'fx-history-io-key', text: t('输入') }),
             h('span', {
               class: 'fx-history-io-val',
               text: summarizeValue(step.input, 76) || '—',
@@ -172,7 +173,7 @@ export function renderNodeCard(state, node, options = {}) {
     const colors = new Set(incoming.map((edge) => edgeColor(edge.fromPort)))
     card.appendChild(h('div', {
       class: `fx-port in${incoming.length ? ' connected' : ''}`,
-      'data-port': 'in', 'data-tooltip': historyMode ? undefined : '输入端口',
+      'data-port': 'in', 'data-tooltip': historyMode ? undefined : t('输入端口'),
       style: { color: colors.size === 1 ? [...colors][0] : edgeColor() },
     }))
   }
@@ -189,7 +190,7 @@ export function renderNodeCard(state, node, options = {}) {
       }),
     )
     if (!historyMode && !connected) {
-      const title = `${nodeDisplayTitle(state, node)} · ${output.label || '出口'} · 添加下一步`
+      const title = t('{title} · {label} · 添加下一步', { title: nodeDisplayTitle(state, node), label: output.label || t('出口') })
       card.appendChild(h('button', {
         class: 'fx-next-step', type: 'button',
         'data-action': 'next-step', 'data-from-port': output.edgePort,

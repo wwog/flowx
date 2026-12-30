@@ -106,6 +106,8 @@ pnpm flowx plugin test "$dir" --node my.upper --input '{"text":"hello"}'
 
 ## 添加一个浏览器页面
 
+需要同时支持中文和英文时，按[插件国际化规范](i18n.md)使用 `@flowx/client-modules/i18n`。导航和设置标签支持语言对象。客户端入口可导出 `translate` 提供节点、触发器和应用的展示词条。
+
 纯前端插件只需要下面两个文件。把它们放在同一文件夹中即可安装。
 
 **plugin.json**

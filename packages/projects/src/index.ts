@@ -90,8 +90,8 @@ export function registerProjects(ctx: Context, dataDir: string, connector: Conne
   async function query<T>(read: (grant: Connection) => Promise<T>) {
     try {
       const grant = await ctx.apps.connection(id)
-      if (!grant) throw new HttpError(409, 'NOT_BOUND', '请先在 Apps 连接 ' + name)
-      if (!ctx.apps.isCurrent(id, grant)) throw new HttpError(409, 'NOT_BOUND', '请在 Apps 重新验证连接')
+      if (!grant) throw new HttpError(409, 'NOT_BOUND', '请先在「应用」连接 ' + name)
+      if (!ctx.apps.isCurrent(id, grant)) throw new HttpError(409, 'NOT_BOUND', '请在「应用」重新验证连接')
       const result = await read(grant)
       if (!ctx.apps.isCurrent(id, grant)) throw new HttpError(409, 'SUPERSEDED', '连接已变更，请重试')
       return result

@@ -116,7 +116,7 @@ export class NodesRegistry implements NodesService {
   }
 
   checkBinding(id: string, config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>) {
-    if (!this.ctx.apps) return '请先启用 Apps 插件'
+    if (!this.ctx.apps) return '请先启用应用插件'
     return this.ctx.apps.checkBinding(id, config, dynamic)
   }
 

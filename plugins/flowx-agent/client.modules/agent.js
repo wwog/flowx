@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createElement as h, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { api, button, icon, Menu, useAction, useAgentEvents, useAgentRead } from './ui.js'
@@ -10,7 +11,7 @@ import { Occupied, useProjectSession } from './session.js'
 import { uploadFiles } from './files.js'
 
 const empty = { projects: [], providers: [], chats: [], channels: [], sources: [] }
-const unbound = { id: '', name: '未绑定项目', bindings: {} }
+const unbound = { id: '', get name() { return t('未绑定项目') }, bindings: {} }
 
 function mergeTurn(history, change, live) {
   const index = history.turns.findLastIndex(turn => turn.id === change.turn.id)
@@ -49,6 +50,7 @@ function useChatStream(id, refresh, visit) {
 }
 
 export function Agent({ sidebar, shell, state, css, festivals, resources, desktop, FilePicker, cardView, visit }) {
+  const language = useSyncExternalStore(t.subscribe, t.snapshot)
   const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
   const browser = useSyncExternalStore(resources.subscribe, resources.snapshot)
   const { data = empty, error: listError, retry: refresh } = useAgentRead('', { visit })
@@ -87,7 +89,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const selectedMode = chat?.channel ? chat.mode : draft.mode ?? chat?.mode ?? provider?.defaultChatMode
   // A provider may withdraw a mode. Never replace an existing choice with broader permissions.
   const mode = provider && (provider.modes.find(m => m.id === selectedMode)
-    ?? (selectedMode ? { name: '选择权限' } : provider.modes[0]))
+    ?? (selectedMode ? { name: t('选择权限') } : provider.modes[0]))
   const { history, offline, reload, error: historyError, patchState } = useChatStream(chat?.id, refresh, visit)
   const readError = listError || historyError
   useEffect(() => { if (readError) fail(readError) }, [readError])
@@ -103,7 +105,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const last = latest?.status === 'completed' && !latest.task &&
     latest.items.findLast(i => i.type === 'message' || i.type === 'user')
   const question = running ? history.requests.find(r => r.async) : !locked && last?.questions?.length
-    ? { async: true, title: '需要你的回答', itemId: last.id, questions: last.questions } : null
+    ? { async: true, title: t('需要你的回答'), itemId: last.id, questions: last.questions } : null
   const pending = running ? history.requests[0] : question
 
   function change(fields) {
@@ -139,15 +141,15 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
     : modelProject ? '?project=' + encodeURIComponent(modelProject) : ''
   const modelsPath = provider && !queue && !disconnected && '/models/' + provider.id + query
   const { data: models = [], loading, error: loadError, retry } = useAgentRead(modelsPath, { visit })
-  const modelError = loadError || (modelsPath && !loading && !models.length && '没有可用模型')
+  const modelError = loadError || (modelsPath && !loading && !models.length && t('没有可用模型'))
 
   const submit = (payload, question) => run(async () => {
-    if (!steerable && !mode?.id) return fail('请在输入框下方重新选择权限模式')
+    if (!steerable && !mode?.id) return fail(t('请在输入框下方重新选择权限模式'))
     const initial = state.selection
     if (syncId) {
       const check = await session.sync()
       if (!check || check.occupied || visit.aborted || state.selection !== initial) return
-      if (check.added) return fail('已同步新消息，请检查对话后再发送')
+      if (check.added) return fail(t('已同步新消息，请检查对话后再发送'))
     }
     const controller = payload.files?.some(ref => !ref.path) ? new AbortController() : null
     let files
@@ -185,7 +187,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const editMessage = fields => execute(async () => {
     if (syncId) {
       const check = await session.sync()
-      if (!check || check.occupied || check.added) throw Error('会话状态已变化，请检查对话后再编辑')
+      if (!check || check.occupied || check.added) throw Error(t('会话状态已变化，请检查对话后再编辑'))
     }
     await api('/chats/' + chat.id + '/edit-message', fields)
     reload()
@@ -230,8 +232,8 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
     h('header', { className: 'ag-head fx-titlebar' },
       chat && scrollTitle(chat.title),
       h('div', { className: 'ag-spacer' }),
-      offline && h('small', null, '正在重新连接…')),
-    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, turns, pending, questionId: question?.itemId,
+      offline && h('small', null, t('正在重新连接…'))),
+    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, language, turns, pending, questionId: question?.itemId,
       shell, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
       unreadTurn: chat.unreadTurn, setReadTurn, locked,
       editMessage: provider?.canEditMessages && !locked && !chat.channel && !chat.running && !busy ? editMessage : undefined,
@@ -242,32 +244,32 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
       } : undefined }) :
       h('div', { className: 'ag-empty' },
         h('span', { className: 'ag-avatar' },
-          h('span', { className: 'ag-mascot', role: 'img', 'aria-label': (festival?.name ?? 'Flowx') + ' Agent' }),
-          festival && h('button', { type: 'button', 'aria-label': '重播' + festival.name + '动画', onClick: festivals.replay })),
-        project === unbound && h('h1', null, '今天想聊点什么？'),
-        project === unbound && h('p', null, '这次聊天会使用独立的工作目录。'),
-        project?.id && h('h1', null, project.self ? '想怎样改进 ' : '想在 ',
-          h(Menu, { title: '切换项目', trigger: project.name, className: 'ag-title' },
+          h('span', { className: 'ag-mascot', role: 'img', 'aria-label': (festival?.name ?? 'Flowx') + (festival && t.language === 'zh' ? '' : ' ') + t('智能体') }),
+          festival && h('button', { type: 'button', 'aria-label': t('重播') + festival.name + t('动画'), onClick: festivals.replay })),
+        project === unbound && h('h1', null, t('今天想聊点什么？')),
+        project === unbound && h('p', null, t('这次聊天会使用独立的工作目录。')),
+        project?.id && h('h1', null, project.self ? t('想怎样改进 ') : t('想在 '),
+          h(Menu, { title: t('切换项目'), trigger: project.name, className: 'ag-title' },
             choices.map(p => button(p.name, () => switchProject(p.id), undefined, { key: p.id })),
-            button('添加项目', () => open({ type: 'add' }))), project.self ? '？' : ' 中做什么？'),
-        project?.id && (project.self ? h('p', null, '你可以',
-          button('创建工作流', () => suggest('帮我创建一个工作流，')), '、',
-          button('创建插件', () => suggest('帮我创建一个插件，')), '，或排查并修复 flowx 自身的问题。')
-          : h('p', null, '可以了解项目代码、实现新功能、修复问题或运行测试。'))),
+            button(t('添加项目'), () => open({ type: 'add' }))), project.self ? t('？') : t(' 中做什么？')),
+        project?.id && (project.self ? h('p', null, t('你可以'),
+          button(t('创建工作流'), () => suggest(t('帮我创建一个工作流，'))), t('、'),
+          button(t('创建插件'), () => suggest(t('帮我创建一个插件，'))), t('，或排查并修复 flowx 自身的问题。'))
+          : h('p', null, t('可以了解项目代码、实现新功能、修复问题或运行测试。')))),
     (error || modelError) && h('div', { className: 'ag-error', role: 'alert' }, error || modelError,
-      !error && shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps')),
-      error ? button('关闭提示', () => fail(''), icon('close')) : button('重试', retry)),
+      !error && shell.pages().includes('apps') && button(t('前往应用'), () => shell.navigate('apps')),
+      error ? button(t('关闭提示'), () => fail(''), icon('close')) : button(t('重试'), retry)),
     session.error && !error && !modelError && h('div', { className: 'ag-error', role: 'alert' }, session.error,
-      !locked && button('重试', session.sync)),
-    data !== empty && !provider && !disconnected && h('div', { className: 'ag-error' }, '未找到可用的 Agent，请启用对应插件并重启 host。'),
+      !locked && button(t('重试'), session.sync)),
+    data !== empty && !provider && !disconnected && h('div', { className: 'ag-error' }, t('未找到可用的智能体，请启用对应插件并重启 host。')),
     pending && !pending.async && h(Request, { key: pending.id, request: pending, visit, chat: chat.id, fail }),
     question && h(Request, { key: latest.id + '/' + question.itemId, request: question, visit, fail, hidden: question !== pending,
       sending: busy || (running ? !steerable : !provider || disconnected),
       answer: answers => submit({ answers, model: chat.model, effort: chat.effort,
         serviceTier: draft.serviceTier, after: latest.id }, question) }),
     !queue && disconnected && h('div', { className: 'ag-hint ag-channel ag-disconnected' }, icon('chat', 15),
-      h('span', null, chat.channel + '已断开，仅可查看历史。'),
-      shell.pages().includes('apps') && button('前往 Apps', () => shell.navigate('apps'))),
+      h('span', null, chat.channel + t('已断开，仅可查看历史。')),
+      shell.pages().includes('apps') && button(t('前往应用'), () => shell.navigate('apps'))),
     locked && h(Occupied, { retry: session.sync, busy: session.busy || branchDisabled, inProgress: session.inProgress,
       branch: branchPoint && (() => actions.branch(branchPoint.id)) }),
     !queue && project && !disconnected && !locked && h(Composer, { key, visit, project, projects: choices, desktop, FilePicker,

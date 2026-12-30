@@ -1,8 +1,9 @@
+import { t } from './locale.js'
 import { createElement as h, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { button, icon, Menu } from './ui.js'
 
-const levels = { none: '无', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高', ultra: '超高', persistent: '持续' }
+const levels = { get none() { return t('无') }, get minimal() { return t('最小') }, get low() { return t('低') }, get medium() { return t('中') }, get high() { return t('高') }, get xhigh() { return t('极高') }, get max() { return t('最高') }, get ultra() { return t('超高') }, get persistent() { return t('持续') } }
 const label = value => levels[value] || value
 const name = model => model.name.replace(/^GPT-([0-9.]+)-/, 'GPT-$1 ')
 const advanced = value => ['max', 'ultra', 'persistent'].includes(value)
@@ -41,7 +42,7 @@ function EffortSlider({ steps, effort, speed, change }) {
     h('span', { className: 'ag-effort-fill', 'aria-hidden': true, 'data-speed': speed }),
     h('div', { 'aria-hidden': true }, steps.map((v, i) => h('i', { key: v, className: i < position ? 'lit' : '' }))),
     h('input', { type: 'range', min: 0, max: last, step: 'any', value: position,
-      'aria-label': '推理强度', 'aria-valuetext': label(steps[index]), onKeyDown: keydown,
+      'aria-label': t('推理强度'), 'aria-valuetext': label(steps[index]), onKeyDown: keydown,
       onPointerDown: e => {
         if (e.button !== 0 || pointer.current) return
         const input = e.currentTarget
@@ -64,8 +65,8 @@ function EffortSlider({ steps, effort, speed, change }) {
     }))
 }
 
-const speedTitle = '1.5 倍速度'
-const speedUsage = '用量更多'
+const speedTitle = () => t('1.5 倍速度')
+const speedUsage = () => t('用量更多')
 
 function SpeedButton({ tiers, selected, change, show }) {
   const toggle = tiers.length === 1 && tiers[0].kind === 'fast'
@@ -90,11 +91,11 @@ function SpeedButton({ tiers, selected, change, show }) {
     }
   }, [hint, toggle])
   const props = { ref: trigger, className: 'ag-speed', 'data-active': !!selected }
-  if (!toggle) return button('选择速度', () => show('speed'), icon('bolt', 16), props)
-  return button('快速模式', () => change({ serviceTier: selected ? 'default' : tiers[0].id }), [
+  if (!toggle) return button(t('选择速度'), () => show('speed'), icon('bolt', 16), props)
+  return button(t('快速模式'), () => change({ serviceTier: selected ? 'default' : tiers[0].id }), [
     icon('bolt', 16),
     hint && createPortal(h('div', { ref: tip, role: 'tooltip', id, className: 'ag-resource-tip ag-speed-tip' },
-      speedTitle, h('div', null, speedUsage)), document.body),
+      speedTitle(), h('div', null, speedUsage())), document.body),
   ], { ...props, 'data-tooltip': undefined, 'aria-pressed': !!selected, 'aria-describedby': hint ? id : undefined,
     onPointerEnter: e => { if (e.pointerType !== 'touch') display(true) },
     onPointerLeave: () => display(false),
@@ -121,34 +122,34 @@ function ModelPanel({ models, model, effort, serviceTier, tiers, selected, chang
     show(null)
   }
   if (list === 'speed') return h('div', { className: 'ag-model-list ag-speed-list' },
-    button('返回推理强度', () => show(null), [icon('left', 13), '速度']),
-    [{ id: 'default', name: '标准', description: '默认速度' }, ...tiers].map(t => {
-      const active = t.id === (selected?.id ?? 'default')
-      const title = t.kind === 'fast' ? '快速' : t.kind === 'ultrafast' ? '极速' : t.name
-      const detail = t.kind === 'fast' ? speedTitle + '，' + speedUsage : t.description
-      return button(title, () => { change({ serviceTier: t.id }); show(null) },
+    button(t('返回推理强度'), () => show(null), [icon('left', 13), t('速度')]),
+    [{ id: 'default', name: t('标准'), description: t('默认速度') }, ...tiers].map(tier => {
+      const active = tier.id === (selected?.id ?? 'default')
+      const title = tier.kind === 'fast' ? t('快速') : tier.kind === 'ultrafast' ? t('极速') : tier.name
+      const detail = tier.kind === 'fast' ? speedTitle() + t('，') + speedUsage() : tier.description
+      return button(title, () => { change({ serviceTier: tier.id }); show(null) },
         [h('span', null, title, detail && h('small', null, detail)), active && icon('check', 15)],
-        { key: t.id, 'aria-pressed': active, 'data-tooltip': undefined })
+        { key: tier.id, 'aria-pressed': active, 'data-tooltip': undefined })
     }))
   if (list) return h('div', { className: 'ag-model-list' },
-    button('返回推理强度', () => show(null), [icon('left', 13), '模型']),
+    button(t('返回推理强度'), () => show(null), [icon('left', 13), t('模型')]),
     models.map(m => button(name(m), () => choose(m), [name(m), m.id === model.id && icon('check', 15)],
       { key: m.id, 'aria-pressed': model.id === m.id })),
-    !!extended.length && h('small', null, '更多推理强度'),
+    !!extended.length && h('small', null, t('更多推理强度')),
     extended.map(v => button(label(v), () => { expand(true); change({ effort: v }); show(null) },
       [label(v), v === effort && icon('check', 15)], { key: v })))
   return h('div', { className: 'ag-tuning' },
     h('div', { className: 'ag-tuning-head' },
       tiers.length > 0 && h(SpeedButton, { tiers, selected, change, show }),
-      h('strong', { 'aria-live': 'polite' }, label(effort) || '模型'),
-      button('恢复默认设置', () => {
+      h('strong', { 'aria-live': 'polite' }, label(effort) || t('模型')),
+      button(t('恢复默认设置'), () => {
         if (automatic) {
           change({ model: null, effort: null, serviceTier: null })
           expand(advanced(models.find(m => m.default)?.defaultEffort))
         }
         else choose(models.find(m => m.default) || models[0], true)
       }, icon('reset', 15))),
-    button('选择模型', () => show('model'), [h('span', null, name(model)), icon('right', 10)], { className: 'ag-model-name' }),
+    button(t('选择模型'), () => show('model'), [h('span', null, name(model)), icon('right', 10)], { className: 'ag-model-name' }),
     steps.length > 1 && h(EffortSlider, { steps, effort, speed: selected?.kind, change }))
 }
 
@@ -159,17 +160,17 @@ export function ModelPicker(props) {
   const selected = tiers.find(t => t.id === speedId) ??
     (['fast', 'priority'].includes(speedId) ? tiers.find(t => t.kind === 'fast') : undefined)
   const speed = selected?.kind
-  const title = (speed === 'ultrafast' ? '极速模式，' : speed ? '快速模式，' : '') + '模型与推理强度'
+  const title = (speed === 'ultrafast' ? t('极速模式，') : speed ? t('快速模式，') : '') + t('模型与推理强度')
   return h(Menu, { title, className: 'ag-model', closeOnSelect: false, trigger: [
     tiers.some(t => t.kind) && h('span', { className: 'ag-model-speed', 'aria-hidden': true }, speed && icon('bolt', 14)),
     h('span', null, name(model)), effort && h('small', null, label(effort)), icon('tune', 16)] },
     h(ModelPanel, { ...props, tiers, selected }))
 }
 
-const accessScopes = [
-  ['folder', '文件和文件夹', '读取、创建、修改或删除工作区内外的文件'],
-  ['terminal', '终端命令', '运行命令和工作流、安装软件或插件'],
-  ['web', '网络和应用', '访问网络、发送数据、调用应用和插件'],
+const accessScopes = () => [
+  ['folder', t('文件和文件夹'), t('读取、创建、修改或删除工作区内外的文件')],
+  ['terminal', t('终端命令'), t('运行命令和工作流、安装软件或插件')],
+  ['web', t('网络和应用'), t('访问网络、发送数据、调用应用和插件')],
 ]
 
 export function ModeConfirmation({ option, channel, workflow, running, trigger, close, change }) {
@@ -189,27 +190,27 @@ export function ModeConfirmation({ option, channel, workflow, running, trigger, 
     if (full && !accepted) return
     change({ mode: option.id, confirmed: true })
   }
-  const scope = channel && h('p', null, '授权也适用于从' + channel + '私聊发来的任务。请确认只有你能使用该账号。')
+  const scope = channel && h('p', null, t('授权也适用于从') + channel + t('私聊发来的任务。请确认只有你能使用该账号。'))
   const props = { ref, className: 'ag-dialog', 'aria-labelledby': id, onCancel: close }
   if (!full) return h('dialog', props,
-    h('header', { id }, '允许' + option.name + '？'), scope, h('p', null, option.confirmation),
-    h('footer', null, button('取消', close), button('允许' + option.name, enable, undefined, { className: 'ag-primary' })))
+    h('header', { id }, t('允许') + t(option.name) + t('？')), scope, h('p', null, option.confirmation),
+    h('footer', null, button(t('取消'), close), button(t('允许') + t(option.name), enable, undefined, { className: 'ag-primary' })))
 
   return h('dialog', { ...props, className: 'ag-dialog ag-access', 'aria-describedby': id + '-intro' },
-    h('header', { id }, icon('warning', 20), '要启用' + option.name + '吗？'),
+    h('header', { id }, icon('warning', 20), t('要启用') + t(option.name) + t('吗？')),
     h('div', { className: 'ag-access-body' },
-      h('p', { id: id + '-intro' }, '启用后，Flowx 可以在这台电脑上直接执行以下操作，无需逐次确认。'),
-      running && h('p', { className: 'ag-access-next' }, '当前任务的权限保持不变，完全访问从下一轮生效。'),
+      h('p', { id: id + '-intro' }, t('启用后，Flowx 可以在这台电脑上直接执行以下操作，无需逐次确认。')),
+      running && h('p', { className: 'ag-access-next' }, t('当前任务的权限保持不变，完全访问从下一轮生效。')),
       scope,
       workflow && h('p', { className: 'ag-access-next' },
-        '「' + workflow.title + '」中的「' + workflow.node + '」以后每次运行都将免审批，包括自动触发。仍会拦截已知的极高风险命令。'),
-      h('ul', null, accessScopes.map(([symbol, title, description]) =>
+        '「' + workflow.title + t('」中的「') + workflow.node + t('」以后每次运行都将免审批，包括自动触发。仍会拦截已知的极高风险命令。')),
+      h('ul', null, accessScopes().map(([symbol, title, description]) =>
         h('li', { key: symbol }, icon(symbol, 22), h('div', null, h('strong', null, title), h('span', null, description))))),
-      h('p', { className: 'ag-access-risk' }, '这些操作可能导致数据丢失或泄露。请仅在信任任务内容时启用。'),
+      h('p', { className: 'ag-access-risk' }, t('这些操作可能导致数据丢失或泄露。请仅在信任任务内容时启用。')),
       h('label', null, h('input', { type: 'checkbox', checked: accepted, onChange: e => accept(e.target.checked) }),
-        '我已了解并接受上述风险')),
-    h('footer', null, button('取消', close),
-      button('确认启用' + option.name, enable, [icon('warning', 15), '确认启用'], { disabled: !accepted })))
+        t('我已了解并接受上述风险'))),
+    h('footer', null, button(t('取消'), close),
+      button(t('确认启用') + t(option.name), enable, [icon('warning', 15), t('确认启用')], { disabled: !accepted })))
 }
 
 export function ModePicker({ mode, provider, change, channel, running, runningMode }) {
@@ -222,12 +223,12 @@ export function ModePicker({ mode, provider, change, channel, running, runningMo
     else change({ mode: option.id, confirmed: undefined })
   }
   return h('div', { className: mode.confirmation ? 'ag-mode ag-unrestricted' : 'ag-mode' },
-    h(Menu, { title: '权限模式', triggerRef: trigger, trigger: [mode.confirmation && icon('shield', 14),
-      current && current.id !== mode.id && '下轮 · ', mode.name, channel && icon('down', 12)] },
+    h(Menu, { title: t('权限模式'), triggerRef: trigger, trigger: [mode.confirmation && icon('shield', 14),
+      current && current.id !== mode.id && t('下轮 · '), t(mode.name), channel && icon('down', 12)] },
       (current || channel) && h('small', { className: 'ag-mode-info' }, current
-        ? '本轮保持「' + current.name + '」，权限变更从下轮生效。' : '同时应用于此会话和' + channel + '私聊。'),
-      provider.modes.map(m => button(m.name, () => select(m), [
-        h('span', null, m.name, m.hint && h('small', null, m.hint)), m.id === mode.id && icon('check', 15)],
+        ? t('本轮保持「') + t(current.name) + t('」，权限变更从下轮生效。') : t('同时应用于此会话和') + channel + t('私聊。')),
+      provider.modes.map(m => button(t(m.name), () => select(m), [
+        h('span', null, t(m.name), m.hint && h('small', null, t(m.hint))), m.id === mode.id && icon('check', 15)],
       { key: m.id, 'aria-pressed': m.id === mode.id }))),
     pending && h(ModeConfirmation, { option: pending, channel, running: running || !!current,
       trigger, change: value => { change(value); confirm(null) }, close: () => confirm(null) }))

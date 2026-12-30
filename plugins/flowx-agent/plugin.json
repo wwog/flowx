@@ -1,7 +1,7 @@
 {
   "name": "flowx-agent",
   "version": "0.1.0",
-  "description": "Agent 项目、对话、服务注册和工作流节点",
+  "description": "智能体项目、对话、服务注册和工作流节点",
   "entry": "./src/index.ts",
   "client": "./client.js"
 }

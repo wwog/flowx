@@ -7,6 +7,8 @@
     ".": "./src/index.ts",
     "./check": "./src/check.ts",
     "./dropdown": "./src/dropdown.js",
+    "./catalog": "./src/catalog.js",
+    "./i18n": "./src/i18n.js",
     "./ui": "./src/ui.js",
     "./modal": "./src/modal.js"
   },

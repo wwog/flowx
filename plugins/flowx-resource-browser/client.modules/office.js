@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { h } from './ui.js'
 
 // Read only document text and cached cell values. No macros, formulas, links or embedded objects.
@@ -28,15 +29,15 @@ function sheet(doc, strings) {
     for (const cell of elements(row, 'c')) {
       const letters = cell.getAttribute('r')?.match(/^[A-Z]+/)?.[0]
       const index = letters ? [...letters].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1 : cells.length
-      if (index >= 100) return h('div', {}, table, notice('工作表过宽，仅显示前面的行'))
+      if (index >= 100) return h('div', {}, table, notice(t('工作表过宽，仅显示前面的行')))
       const raw = first(cell, 'v')?.textContent ?? ''
       const kind = cell.getAttribute('t')
       const value = kind === 's' ? strings[Number(raw)] : kind === 'inlineStr' ? text(cell) : raw
-      if ((characters += value?.length ?? 0) > 2_000_000) return h('div', {}, table, notice('工作表内容已截断'))
+      if ((characters += value?.length ?? 0) > 2_000_000) return h('div', {}, table, notice(t('工作表内容已截断')))
       cells[index] = value
     }
     if (!cells.length) continue
-    if ((columns += cells.length) > 20000) return h('div', {}, table, notice('工作表内容已截断'))
+    if ((columns += cells.length) > 20000) return h('div', {}, table, notice(t('工作表内容已截断')))
     table.append(h('tr', {}, h('th', {}, row.getAttribute('r')),
       Array.from(cells, value => h('td', {}, value))))
   }
@@ -59,13 +60,13 @@ export function office(vendor, bytes, path) {
       const strings = files['xl/sharedStrings.xml'] ? elements(xml(files['xl/sharedStrings.xml']), 'si').map(text) : []
       const titles = elements(xml(files['xl/workbook.xml']), 'sheet')
       const sheets = names.filter(name => name.startsWith('xl/worksheets/'))
-      if (!sheets.length) return notice('没有工作表')
-      const select = h('select', { 'aria-label': '工作表' }, sheets.map((_, i) =>
+      if (!sheets.length) return notice(t('没有工作表'))
+      const select = h('select', { 'aria-label': t('工作表') }, sheets.map((_, i) =>
         h('option', { value: i }, titles[i]?.getAttribute('name') || 'Sheet ' + (i + 1))))
       const body = h('div')
       select.onchange = () => {
         try { body.replaceChildren(sheet(xml(files[sheets[select.selectedIndex]]), strings)) }
-        catch { body.replaceChildren(notice('无法读取工作表')) }
+        catch { body.replaceChildren(notice(t('无法读取工作表'))) }
       }
       select.onchange()
       node.append(select, body)
@@ -81,8 +82,8 @@ export function office(vendor, bytes, path) {
         node.append(section)
       }
     }
-    return node.childNodes.length ? node : notice('没有可预览的内容')
+    return node.childNodes.length ? node : notice(t('没有可预览的内容'))
   } catch {
-    return notice('无法预览此文档，请检查文件格式或大小')
+    return notice(t('无法预览此文档，请检查文件格式或大小'))
   }
 }

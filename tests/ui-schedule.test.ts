@@ -11,7 +11,7 @@ import { fieldElement } from '../plugins/ui-workbench/client.modules/views/field
 import { onChange } from '../plugins/ui-workbench/client.modules/events/forms.js'
 
 test('panel schedules round-trip through Croner, including Sunday and the end of February', () => {
-  for (const expression of [...intervals.keys(), '5 7 * * *', '0 9 * * 1-5', '30 18 * * 2,4,7', '0 0 31 * *', '0 9 L * *']) {
+  for (const expression of [...intervals().keys(), '5 7 * * *', '0 9 * * 1-5', '30 18 * * 2,4,7', '0 0 31 * *', '0 9 L * *']) {
     const result = scheduleCron(parseSchedule(expression))
     assert.equal(result, expression)
     assert.ok(new Cron(result, { timezone: 'UTC' }).nextRun())
@@ -69,7 +69,7 @@ test('schedule tabs share the cron field, preserve custom rules and autosave onl
   open()
   assert.equal(find('[role=tab][aria-selected=true]').textContent, '面板选择')
   assert.equal(find('[aria-label="执行间隔"]').value, '0 * * * *')
-  change('执行间隔', intervals.get('*/15 * * * *'))
+  change('执行间隔', intervals().get('*/15 * * * *'))
   assert.equal(config.cron, '*/15 * * * *')
   change('触发频率', '每周')
   change('执行时间', '08:05')

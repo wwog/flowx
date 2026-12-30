@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { isLoopNodeType, nodeDisplayTitle } from './graph.js'
 import { truncate } from '../shared/format.js'
 
@@ -35,7 +36,7 @@ export function historyNodeById(state, id) {
 export function stepNodeTitle(state, step, nodes) {
   const node = nodes.find((item) => item.id === step.graphNodeId)
   if (node) return nodeDisplayTitle(state, node)
-  return step.nodeType || `步骤 #${step.callIndex}`
+  return step.nodeType || t('步骤 #{index}', { index: step.callIndex })
 }
 
 export function summarizeValue(value, max = 96) {
@@ -59,19 +60,19 @@ export function summarizeValue(value, max = 96) {
 export function historyStepOutcomeText(step) {
   if (!step) return ''
   if (step.status === 'failed') {
-    const action = step.handled === 'collect' ? '已收集失败项 · ' : step.handled === 'skip' ? '已跳过 · ' : ''
+    const action = step.handled === 'collect' ? t('已收集失败项 · ') : step.handled === 'skip' ? t('已跳过 · ') : ''
     return `${action}${step.error?.code || 'ERROR'} · ${step.error?.message || ''}`
   }
   if (step.status === 'waiting') {
     return step.waiting?.payload !== undefined
-      ? `等待应答：${summarizeValue(step.waiting.payload, 110)}`
-      : '等待应答'
+      ? t('等待应答：{payload}', { payload: summarizeValue(step.waiting.payload, 110) })
+      : t('等待应答')
   }
-  if (step.status === 'completed') return summarizeValue(step.output, 110) || '（无输出）'
-  if (step.status === 'running') return '执行中…'
-  if (step.status === 'retry_wait') return '等待自动重试 · ' + new Date(step.retryAt).toLocaleString()
-  if (step.status === 'interrupted') return '执行中断，等待人工处理'
-  if (step.status === 'cancelled') return '已取消'
+  if (step.status === 'completed') return summarizeValue(step.output, 110) || t('（无输出）')
+  if (step.status === 'running') return t('执行中…')
+  if (step.status === 'retry_wait') return t('等待自动重试 · ') + new Date(step.retryAt).toLocaleString()
+  if (step.status === 'interrupted') return t('执行中断，等待人工处理')
+  if (step.status === 'cancelled') return t('已取消')
   return ''
 }
 
@@ -82,9 +83,9 @@ export function historyLoopLabel(state, step, nodes, short = false) {
       const node = nodes.find((item) => item.id === frame.nodeId)
       const title = node ? nodeDisplayTitle(state, node) : frame.nodeId
       if (short) return `${title} ${frame.index + 1}/${frame.total}`
-      const kind = frame.kind === 'foreach' ? '迭代' : '循环'
+      const kind = frame.kind === 'foreach' ? t('迭代') : t('循环')
       const prefix = title.startsWith(kind) ? '' : `${kind} `
-      return `${prefix}${title} · 第 ${frame.index + 1}/${frame.total} 轮`
+      return t('{prefix}{title} · 第 {index}/{total} 轮', { prefix, title, index: frame.index + 1, total: frame.total })
     })
     .join(' · ')
 }

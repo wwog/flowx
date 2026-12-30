@@ -1,3 +1,66 @@
+const english = {
+  '下载完成后将自动重启 Flowx。': 'Flowx will restart automatically after download.',
+  '请从 GitHub 下载发行版。': 'Download the release from GitHub.',
+  '更新 Flowx': 'Update Flowx',
+  '更新': 'Updated',
+  '必须更新才能继续使用 Flowx': 'Update required to continue',
+  '已忽略此版本': 'Version ignored',
+  '发现新版本': 'Update available',
+  '请更新至 ': 'Update to ',
+  ' 已可下载。': ' available.',
+  '下载更新': 'Download update',
+  '正在下载': 'Downloading',
+  '正在下载 ': 'Downloading ',
+  ' 已下载': ' downloaded',
+  '重启以更新': 'Restart to update',
+  '重启': 'Restart',
+  '更新已下载': 'Update downloaded',
+  ' 将在重启后生效。': ' takes effect after restart.',
+  '正在重启…': 'Restarting…',
+  '也可以继续工作，退出时会自动安装。': 'Keep working and the update will install on exit.',
+  '立即重启': 'Restart now',
+  '正在安装': 'Installing',
+  '安装中': 'Installing',
+  '正在安装 ': 'Installing ',
+  '请勿关闭 Flowx。': 'Keep Flowx open.',
+  '下载失败': 'Download failed',
+  '重试': 'Retry',
+  '下载更新失败': 'Update download failed',
+  '请检查网络连接后重试。': 'Check the network and try again.',
+  '安装失败': 'Installation failed',
+  '安装更新失败': 'Update installation failed',
+  '请检查应用安装权限。重试成功后会自动重启。': 'Check installation permissions. Flowx will restart after a successful retry.',
+  '正在检查更新…': 'Checking for updates…',
+  '当前版本需要更新才能继续使用。': 'Update required to continue.',
+  '检查更新失败': 'Update check failed',
+  '已是最新版本': 'Up to date',
+  '下载进度': 'Download progress',
+  '稍后': 'Later',
+  '忽略此版本': 'Ignore version',
+  '软件更新': 'Software update',
+  '检查更新': 'Check for updates',
+  '下载发行版': 'Download release',
+  '更新日志': 'Release notes',
+  '全部版本': 'All releases',
+  '项目仓库': 'Repository',
+  '此版本未启用应用内安装。请从 GitHub 下载发行版，拖入「应用程序」后从那里打开。': 'In-app installation unavailable. Download from GitHub, drag to Applications and open from there.',
+  'Flowx 会在后台检查更新。点击「下载更新」后，重启或正常退出即可安装。': 'Flowx checks in the background. Download the update, then restart or quit normally to install.',
+  '当前版本 ': 'Current version ',
+  '最新版本 ': 'Latest version ',
+  '暂时无法获取': 'Unavailable',
+  '检查更新失败。': 'Update check failed.',
+  '下方显示上次检查结果。': 'Showing the last result.',
+  '需手动安装': 'Manual install required',
+  '检查中…': 'Checking…',
+  '已忽略': 'Ignored',
+  '后台下载': 'Download in background',
+  '稍后重启': 'Restart later',
+  '关闭': 'Close',
+  '无法连接更新服务，请重试。': 'Cannot reach update service. Try again.',
+}
+const t = key => window.__FLOWX_CLIENT__.get('locale').current === 'en' ? english[key] ?? key : key
+t.label = key => ({ zh: key, en: english[key] })
+
 export const inject = ['desktop', 'shell', 'slots']
 
 const repo = 'https://github.com/wwog/flowx'
@@ -105,35 +168,35 @@ function canIgnore(state) {
 function describe(state) {
   const { phase, version, forced, downloaded, total, checking } = state
   const release = 'Flowx ' + version
-  const automatic = '下载完成后将自动重启 Flowx。'
+  const automatic = t('下载完成后将自动重启 Flowx。')
   switch (phase) {
     case 'manual':
-      return { title: '请从 GitHub 下载发行版。' }
+      return { title: t('请从 GitHub 下载发行版。') }
     case 'available':
-      return { label: '更新 Flowx', compact: '更新', title: forced ? '必须更新才能继续使用 Flowx' : ignored(state) ? '已忽略此版本' : '发现新版本',
-        message: forced ? '请更新至 ' + release + '。' + automatic : release + ' 已可下载。', action: '下载更新', command: 'download' }
+      return { label: t('更新 Flowx'), compact: t('更新'), title: forced ? t('必须更新才能继续使用 Flowx') : ignored(state) ? t('已忽略此版本') : t('发现新版本'),
+        message: forced ? t('请更新至 ') + release + '。' + automatic : release + t(' 已可下载。'), action: t('下载更新'), command: 'download' }
     case 'downloading': {
       const percent = total ? Math.min(100, Math.floor(downloaded * 100 / total)) : null
       const progress = total ? percent + '%' : size(downloaded)
-      return { label: '正在下载', compact: progress, detail: progress, percent, title: '正在下载 ' + release,
-        message: size(downloaded) + (total ? ' / ' + size(total) + ' · ' + progress : ' 已下载') + (forced ? '。' + automatic : '') }
+      return { label: t('正在下载'), compact: progress, detail: progress, percent, title: t('正在下载 ') + release,
+        message: size(downloaded) + (total ? ' / ' + size(total) + ' · ' + progress : t(' 已下载')) + (forced ? '。' + automatic : '') }
     }
     case 'ready':
-      return { label: '重启以更新', compact: '重启', title: '更新已下载',
-        message: release + ' 将在重启后生效。' + (forced ? '正在重启…' : '也可以继续工作，退出时会自动安装。'),
-        ...(!forced && { action: '立即重启', command: 'restart' }) }
+      return { label: t('重启以更新'), compact: t('重启'), title: t('更新已下载'),
+        message: release + t(' 将在重启后生效。') + (forced ? t('正在重启…') : t('也可以继续工作，退出时会自动安装。')),
+        ...(!forced && { action: t('立即重启'), command: 'restart' }) }
     case 'installing':
-      return { label: '正在安装', compact: '安装中', title: '正在安装 ' + release, message: '请勿关闭 Flowx。' }
+      return { label: t('正在安装'), compact: t('安装中'), title: t('正在安装 ') + release, message: t('请勿关闭 Flowx。') }
     case 'downloadFailed':
-      return { label: '下载失败', compact: '重试', title: '下载更新失败',
-        message: '请检查网络连接后重试。' + (forced ? automatic : ''), action: '重试', command: 'download' }
+      return { label: t('下载失败'), compact: t('重试'), title: t('下载更新失败'),
+        message: t('请检查网络连接后重试。') + (forced ? automatic : ''), action: t('重试'), command: 'download' }
     case 'installFailed':
-      return { label: '安装失败', compact: '重试', title: '安装更新失败',
-        message: '请检查应用安装权限。重试成功后会自动重启。', action: '重试', command: 'restart' }
+      return { label: t('安装失败'), compact: t('重试'), title: t('安装更新失败'),
+        message: t('请检查应用安装权限。重试成功后会自动重启。'), action: t('重试'), command: 'restart' }
     default:
-      if (checking || phase === 'idle') return { title: '正在检查更新…', message: forced ? '当前版本需要更新才能继续使用。' : '' }
-      if (phase === 'checkFailed') return { title: '检查更新失败', message: '请检查网络连接后重试。', action: '重试', command: 'check' }
-      return { title: '已是最新版本' }
+      if (checking || phase === 'idle') return { title: t('正在检查更新…'), message: forced ? t('当前版本需要更新才能继续使用。') : '' }
+      if (phase === 'checkFailed') return { title: t('检查更新失败'), message: t('请检查网络连接后重试。'), action: t('重试'), command: 'check' }
+      return { title: t('已是最新版本') }
   }
 }
 
@@ -142,7 +205,7 @@ function details() {
   const message = el('p')
   const progress = el('progress')
   progress.max = 100
-  progress.setAttribute('aria-label', '下载进度')
+  progress.setAttribute('aria-label', t('下载进度'))
   const notes = el('p', 'fx-update-notes fx-scroll')
   return {
     title, message, progress, notes,
@@ -186,8 +249,8 @@ export function apply(ctx) {
   const error = el('p', 'fx-update-issue')
   error.setAttribute('role', 'alert')
   const footer = el('footer')
-  const dismiss = button('稍后', close)
-  const skip = button('忽略此版本', () => send('ignore'))
+  const dismiss = button(t('稍后'), close)
+  const skip = button(t('忽略此版本'), () => send('ignore'))
   const primary = button('', () => send(describe(state).command), true)
   skip.classList.add('fx-ignore')
   footer.append(dismiss, skip, primary)
@@ -223,7 +286,7 @@ export function apply(ctx) {
   }
   dialog.onclose = () => { if (locked()) show() }
 
-  ctx.shell.registerSettings('updates', '软件更新', iconPath, () => {
+  ctx.shell.registerSettings('updates', t.label('软件更新'), iconPath, () => {
     const node = el('div', 'fx-settings fx-update')
     const inner = el('div', 'fx-settings-inner')
     const introduction = el('p')
@@ -233,7 +296,7 @@ export function apply(ctx) {
     const version = el('strong')
     const status = el('p')
     status.setAttribute('role', 'status')
-    const check = button('检查更新', () => send('check'))
+    const check = button(t('检查更新'), () => send('check'))
     about.append(version, status)
     row.append(about, check)
     const latestRow = el('div', 'fx-pref-row')
@@ -241,41 +304,41 @@ export function apply(ctx) {
     const offer = el('div')
     const info = details()
     const actions = el('div', 'fx-update-actions')
-    const ignore = button('忽略此版本', () => send('ignore'))
+    const ignore = button(t('忽略此版本'), () => send('ignore'))
     ignore.classList.add('fx-ignore')
     const action = button('', () => send(describe(state).command), true)
-    const download = link('下载发行版', '/releases/latest')
+    const download = link(t('下载发行版'), '/releases/latest')
     offer.append(latest, info.message, info.progress)
     actions.append(ignore, action, download)
     latestRow.append(offer, actions)
     group.append(row, latestRow)
     const history = el('div', 'fx-pref-group')
     const logRow = el('div', 'fx-pref-row')
-    const logTitle = el('strong', '', '更新日志')
-    logRow.append(logTitle, link('全部版本', '/releases'))
+    const logTitle = el('strong', '', t('更新日志'))
+    logRow.append(logTitle, link(t('全部版本'), '/releases'))
     const log = el('div', 'fx-update-log')
     log.hidden = true
     history.append(logRow, log)
     const project = el('div', 'fx-pref-group')
     const repoRow = el('div', 'fx-pref-row')
-    repoRow.append(el('strong', '', '项目仓库'), link('wwog/flowx', ''))
+    repoRow.append(el('strong', '', t('项目仓库')), link('wwog/flowx', ''))
     project.append(repoRow)
-    inner.append(el('h1', '', '软件更新'), introduction, group, history, project)
+    inner.append(el('h1', '', t('软件更新')), introduction, group, history, project)
     node.append(inner)
     let shownNotes
     settings = data => {
       introduction.textContent = state.manual
-        ? '此版本未启用应用内安装。请从 GitHub 下载发行版，拖入「应用程序」后从那里打开。'
-        : 'Flowx 会在后台检查更新。点击「下载更新」后，重启或正常退出即可安装。'
-      version.textContent = '当前版本 ' + (state.current || '—')
+        ? t('此版本未启用应用内安装。请从 GitHub 下载发行版，拖入「应用程序」后从那里打开。')
+        : t('Flowx 会在后台检查更新。点击「下载更新」后，重启或正常退出即可安装。')
+      version.textContent = t('当前版本 ') + (state.current || '—')
       const failed = state.checkFailed || state.phase === 'checkFailed'
       const published = state.latest?.version
-      latest.textContent = '最新版本 ' + (published || (failed ? '暂时无法获取' : '—'))
-      status.textContent = issue || (state.checking ? '正在检查更新…' : failed
-        ? '检查更新失败。' + (published ? '下方显示上次检查结果。' : '请检查网络连接后重试。')
-        : state.manual ? '需手动安装' : data.title)
+      latest.textContent = t('最新版本 ') + (published || (failed ? t('暂时无法获取') : '—'))
+      status.textContent = issue || (state.checking ? t('正在检查更新…') : failed
+        ? t('检查更新失败。') + (published ? t('下方显示上次检查结果。') : t('请检查网络连接后重试。'))
+        : state.manual ? t('需手动安装') : data.title)
       status.classList.toggle('fx-update-issue', !!issue || (failed && !state.checking))
-      check.textContent = state.checking ? '检查中…' : failed || issue ? '重试' : '检查更新'
+      check.textContent = state.checking ? t('检查中…') : failed || issue ? t('重试') : t('检查更新')
       check.disabled = busy || state.checking || ['downloading', 'installing'].includes(state.phase)
       info.update(state, data)
       if (!state.version) info.message.hidden = true
@@ -284,10 +347,10 @@ export function apply(ctx) {
       action.disabled = busy
       ignore.hidden = !canIgnore(state)
       ignore.disabled = busy || ignored(state)
-      ignore.textContent = ignored(state) ? '已忽略' : '忽略此版本'
+      ignore.textContent = ignored(state) ? t('已忽略') : t('忽略此版本')
       download.hidden = !state.manual && !failed && !issue
       actions.hidden = action.hidden && ignore.hidden && download.hidden
-      logTitle.textContent = '更新日志' + (published ? ' · ' + published : '')
+      logTitle.textContent = t('更新日志') + (published ? ' · ' + published : '')
       const notes = state.latest?.notes || ''
       if (shownNotes !== notes) {
         shownNotes = notes
@@ -323,7 +386,7 @@ export function apply(ctx) {
     dismiss.hidden = locked()
     skip.hidden = !canIgnore(state) || ignored(state)
     skip.disabled = busy
-    dismiss.textContent = state.phase === 'downloading' ? '后台下载' : state.phase === 'ready' ? '稍后重启' : '关闭'
+    dismiss.textContent = state.phase === 'downloading' ? t('后台下载') : state.phase === 'ready' ? t('稍后重启') : t('关闭')
     primary.hidden = !data.action
     primary.textContent = data.action || ''
     primary.disabled = busy
@@ -349,7 +412,7 @@ export function apply(ctx) {
       else if (!state.version || ignored(state)) close()
     } catch {
       if (disposed) return
-      issue = '无法连接更新服务，请重试。'
+      issue = t('无法连接更新服务，请重试。')
       render()
       if (interactive && action !== 'check') show()
     } finally {

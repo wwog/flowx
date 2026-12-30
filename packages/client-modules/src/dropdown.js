@@ -33,7 +33,7 @@ export function dropdown({ label, options = [], value, className = 'fx-input', o
   function display(item) {
     button.value = item?.value ?? ''
     text.textContent = formatValue?.(button.value) ?? item?.label ?? ''
-    button.dataset.tooltip = formatValue ? [label, item?.label].filter(Boolean).join(' · ') : text.textContent
+    button.dataset.tooltip = formatValue ? [button.getAttribute('aria-label'), item?.label].filter(Boolean).join(' · ') : text.textContent
   }
 
   button.setOptions = (options, value) => {
@@ -87,7 +87,7 @@ export function dropdown({ label, options = [], value, className = 'fx-input', o
     list.className = 'fx-dropdown-list'
     list.id = 'fx-dropdown-' + ++nextId
     list.setAttribute('role', 'listbox')
-    list.setAttribute('aria-label', label)
+    list.setAttribute('aria-label', button.getAttribute('aria-label'))
     items.forEach((item, i) => {
       const row = doc.createElement('div')
       row.id = list.id + '-' + i

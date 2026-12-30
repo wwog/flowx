@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { h } from '@flowx/client-modules/ui'
 import { nodeById } from '../model/graph.js'
 import { icon } from '../ui/icons.js'
@@ -20,8 +21,8 @@ export function openNodeMenu(app, event) {
   closeNodeMenu(app)
   const button = h('button', {
     type: 'button', role: 'menuitem', 'data-action': 'delete-node', 'data-node': node.id,
-  }, icon('trash'), '删除节点')
-  const menu = h('div', { class: 'fx-node-menu', role: 'menu', 'aria-label': '节点操作' }, button)
+  }, icon('trash'), t('删除节点'))
+  const menu = h('div', { class: 'fx-node-menu', role: 'menu', 'aria-label': t('节点操作') }, button)
   app.rootEl.append(menu)
   menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - menu.offsetWidth - 8))}px`
   menu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - menu.offsetHeight - 8))}px`

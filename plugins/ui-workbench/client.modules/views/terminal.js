@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { h, openEvents } from '@flowx/client-modules/ui'
 
 function terminalText(text) {
@@ -44,7 +45,7 @@ export function renderTerminal(step, run) {
     h('div', { class: 'fx-terminal-line' },
       h('span', { class: 'fx-terminal-prompt', text: prompt }), ' ',
       h('span', { class: 'fx-terminal-command', text: command })),
-    h('pre', { class: 'fx-terminal-log', 'aria-label': 'Bash 终端输出' }))
+    h('pre', { class: 'fx-terminal-log', 'aria-label': t('Bash 终端输出') }))
   if (!running) showResult(terminal, step)
   return terminal
 }
@@ -107,7 +108,7 @@ function syncLiveTerminal(app, runId, step) {
     source = openEvents('/api/runs/' + encodeURIComponent(runId) + '/terminal')
     if (!source) throw new Error('Event stream unavailable')
   } catch {
-    for (const log of logs) paintOutput(log, [{ stream: 'stderr', chunk: '实时输出不可用，命令完成后可查看结果。' }])
+    for (const log of logs) paintOutput(log, [{ stream: 'stderr', chunk: t('实时输出不可用，命令完成后可查看结果。') }])
     return
   }
   const live = app.terminal = { key, source, logs, chunks: [] }

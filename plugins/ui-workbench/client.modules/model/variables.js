@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { isLoopNodeType, nodeDisplayTitle, nodeMetaFor } from './graph.js'
 
 // Stop at the edited node on the forward pass so back edges cannot introduce
@@ -54,31 +55,31 @@ export function variableOptions(state, current) {
       if (!key || /[.{}]/.test(key) || options.size > 1500) continue
       const child = array ? schema?.items : schema?.properties?.[key]
       const field = path + '.' + key
-      add(field, child?.description || child?.title || (array ? '数组第一项' : child?.type || '最近运行的字段'), group)
+      add(field, child?.description || child?.title || (array ? t('数组第一项') : child?.type || t('最近运行的字段')), group)
       visit(field, child, sample?.[key], group, depth + 1)
     }
   }
 
   let input
   try { input = JSON.parse(state.runInputText || '{}') } catch { /* Incomplete manual input. */ }
-  add('input', '工作流启动时的输入', '上下文')
-  visit('input', null, input, '工作流输入')
-  visit('input', null, state.latest?.run?.input, '工作流输入')
-  add('prev', '上一执行步骤的完整输出，首步为 null', '上下文')
+  add('input', t('工作流启动时的输入'), t('上下文'))
+  visit('input', null, input, t('工作流输入'))
+  visit('input', null, state.latest?.run?.input, t('工作流输入'))
+  add('prev', t('上一执行步骤的完整输出，首步为 null'), t('上下文'))
   const previous = state.draft.edges.filter(edge => edge.to === current.id)
   const direct = previous.length === 1 && upstream.find(({ node }) => node.id === previous[0].from)
   if (direct && direct.port !== 'body') {
     const { node } = direct
-    visit('prev', outputSchema(node), samples.get(node.id), '上一步')
+    visit('prev', outputSchema(node), samples.get(node.id), t('上一步'))
   }
   const active = upstream.find(({ node, port }) => isLoopNodeType(node.type) && port === 'body')
   if (active) {
-    add('loop.index', '当前轮次，从 0 开始', '循环')
-    add('loop.results', '本次循环已成功各轮的结果', '循环')
-    if (['skip', 'collect'].includes(active.node.config?.onError)) add('loop.failedCount', '此前失败的轮数', '循环')
-    if (active.node.config?.onError === 'collect') add('loop.errors', '此前收集的失败项', '循环')
+    add('loop.index', t('当前轮次，从 0 开始'), t('循环'))
+    add('loop.results', t('本次循环已成功各轮的结果'), t('循环'))
+    if (['skip', 'collect'].includes(active.node.config?.onError)) add('loop.failedCount', t('此前失败的轮数'), t('循环'))
+    if (active.node.config?.onError === 'collect') add('loop.errors', t('此前收集的失败项'), t('循环'))
     if (active.node.type === 'flow.foreach') {
-      add('loop.item', '当前迭代的元素', '循环')
+      add('loop.item', t('当前迭代的元素'), t('循环'))
       const source = /^\{\{\s*([^{}\s]+)\s*\}\}$/.exec(active.node.config?.items)?.[1]
       const [id, ...keys] = source?.split('.') || []
       const from = upstream.find(item => item.node.id === id)?.node
@@ -90,18 +91,18 @@ export function variableOptions(state, current) {
         value = value?.[key]
         recent = recent?.[key]
       }
-      visit('loop.item', schema?.items, (source ? value ?? recent : active.node.config?.items)?.[0], '循环')
+      visit('loop.item', schema?.items, (source ? value ?? recent : active.node.config?.items)?.[0], t('循环'))
     }
   }
   for (const { node, port } of upstream) {
     if (isLoopNodeType(node.type) && port === 'body') continue
     const meta = nodeMetaFor(state, node.type)
     const group = nodeDisplayTitle(state, node)
-    add(node.id, meta?.outputSchema?.description || meta?.description || '完整输出', group)
+    add(node.id, meta?.outputSchema?.description || meta?.description || t('完整输出'), group)
     for (const [key, property] of Object.entries(meta?.inputSchema?.properties || {})) {
       if (property.editor !== 'outputs') continue
       for (const [name, description] of Object.entries(node.config?.[key] || {})) {
-        add(node.id + '.' + name, description || '脚本输出变量', group)
+        add(node.id + '.' + name, description || t('脚本输出变量'), group)
       }
     }
     visit(node.id, outputSchema(node), samples.get(node.id), group)

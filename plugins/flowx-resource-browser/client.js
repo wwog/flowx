@@ -1,3 +1,4 @@
+import { t } from './client.modules/locale.js'
 import { h, focus, icon, label, request, tool, urlFor, fileIcon } from './client.modules/ui.js'
 import { css } from './client.modules/style.js'
 import { files } from './client.modules/files.js'
@@ -10,18 +11,18 @@ const minMain = 320
 const minPanel = 304
 
 function launcher(tab, directory, open, web) {
-  const input = h('input', { type: 'text', placeholder: '搜索文件或输入 URL', 'aria-label': '搜索文件或输入 URL',
+  const input = h('input', { type: 'text', placeholder: t('搜索文件或输入 URL'), 'aria-label': t('搜索文件或输入 URL'),
     autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' })
-  const go = tool('enter', '打开', submit)
+  const go = tool('enter', t('打开'), submit)
   const field = h('div', { class: 'rb-field' }, icon('search', 18), input, go)
   const choices = [['terminal', '终端'], ['folder', '文件']]
-  const tiles = h('div', {}, h('h3', {}, '打开'), h('div', { class: 'rb-tiles' }, choices.map(([type, title]) =>
-    h('button', { type: 'button', onClick: () => open(type) }, icon(type, 18), title))))
+  const tiles = h('div', {}, h('h3', {}, t('打开')), h('div', { class: 'rb-tiles' }, choices.map(([type, title]) =>
+    h('button', { type: 'button', onClick: () => open(type) }, icon(type, 18), t(title)))))
   const direct = h('div')
   const recent = h('div')
   const files = h('div')
   const results = h('div', { class: 'rb-results rb-scroll fx-scroll', id: tab.id + '-results',
-    role: 'listbox', 'aria-label': '文件和访问记录' }, direct, recent, files)
+    role: 'listbox', 'aria-label': t('文件和访问记录') }, direct, recent, files)
   const note = text => h('div', { class: 'rb-note', role: 'status' }, text)
   const node = h('div', { class: 'rb-start rb-scroll fx-scroll' }, h('div', { class: 'rb-launch' }, field, tiles, results))
   input.setAttribute('role', 'combobox')
@@ -55,7 +56,7 @@ function launcher(tab, directory, open, web) {
     if (showing) {
       for (const item of web.recent(query, direct.firstElementChild ? urlFor(query) : undefined)) {
         const entry = visitRow(item, href => open('page', href), href => web.remove(href).catch(() => {
-          recent.append(note('无法删除访问记录'))
+          recent.append(note(t('无法删除访问记录')))
         }))
         append(recent, entry)
         if (item.url === previous) select(entry)
@@ -98,10 +99,10 @@ function launcher(tab, directory, open, web) {
     }
     showRecent()
     if (/^https?:\/\//i.test(query)) {
-      if (!url) files.append(note('网址无效'))
+      if (!url) files.append(note(t('网址无效')))
       return
     }
-    const status = note('正在搜索…')
+    const status = note(t('正在搜索…'))
     files.append(status)
     lookup = new AbortController()
     const { signal } = lookup
@@ -112,8 +113,8 @@ function launcher(tab, directory, open, web) {
         status.remove()
         for (const item of entries) row(item.directory ? 'directory' : fileIcon(item.name), item.name, () => open('folder', item))
         if (url && fileName) row('globe', url, () => open('page', url))
-        if (!entries.length && !url && !recent.childElementCount) files.append(note('没有找到匹配的文件'))
-        if (truncated) files.append(note('搜索范围有限，试试更具体的目录或文件名'))
+        if (!entries.length && !url && !recent.childElementCount) files.append(note(t('没有找到匹配的文件')))
+        if (truncated) files.append(note(t('搜索范围有限，试试更具体的目录或文件名')))
       } catch (error) {
         if (!signal.aborted) status.textContent = error.message
       }
@@ -143,9 +144,19 @@ function launcher(tab, directory, open, web) {
       selected.scrollIntoView?.({ block: 'nearest' })
     }
   }
-  tab.title('add', '新标签页')
+  tab.title('add', t('新标签页'))
   update()
-  return { node, focus: () => focus(input), dispose() { unsubscribe(); clearTimeout(timer); lookup?.abort() } }
+  function translate() {
+    tab.title('add', t('新标签页'))
+    input.placeholder = t('搜索文件或输入 URL')
+    input.setAttribute('aria-label', input.placeholder)
+    go.setAttribute('aria-label', t('打开'))
+    tiles.firstChild.textContent = t('打开')
+    tiles.querySelectorAll('button').forEach((button, i) => { button.lastChild.textContent = t(choices[i][1]) })
+    results.setAttribute('aria-label', t('文件和访问记录'))
+    refresh()
+  }
+  return { node, translate, focus: () => focus(input), dispose() { unsubscribe(); clearTimeout(timer); lookup?.abort() } }
 }
 
 export function apply(ctx) {
@@ -153,18 +164,29 @@ export function apply(ctx) {
   const reader = terminalReader()
   const web = webSession(ctx)
   const tabs = []
-  const toggle = tool('panel', '打开资源浏览器', show)
-  const hide = tool('panel', '收起资源浏览器', collapse)
+  const toggle = tool('panel', t('打开资源浏览器'), show)
+  const hide = tool('panel', t('收起资源浏览器'), collapse)
   hide.setAttribute('aria-expanded', 'true')
-  const add = tool('add', '新建标签页', () => create())
-  const expand = tool('full', '展开到完整视图', () => { full = !full; layout() })
-  const strip = h('div', { class: 'rb-tabs', role: 'tablist', 'aria-label': '资源标签页' })
+  const add = tool('add', t('新建标签页'), () => create())
+  const expand = tool('full', t('展开到完整视图'), () => { full = !full; layout() })
+  const strip = h('div', { class: 'rb-tabs', role: 'tablist', 'aria-label': t('资源标签页') })
   const content = h('div', { class: 'rb-content' })
-  const resize = h('div', { class: 'rb-resize fx-nav-resizer', role: 'separator', 'aria-label': '资源浏览器宽度',
-    'aria-orientation': 'vertical', tabindex: 0, 'aria-valuemin': minPanel, dataset: { tooltip: '拖动调整宽度，双击恢复默认宽度' } })
+  const resize = h('div', { class: 'rb-resize fx-nav-resizer', role: 'separator', 'aria-label': t('资源浏览器宽度'),
+    'aria-orientation': 'vertical', tabindex: 0, 'aria-valuemin': minPanel, dataset: { tooltip: t('拖动调整宽度，双击恢复默认宽度') } })
   const bar = h('div', { class: 'rb-bar fx-titlebar' }, strip, add, h('div', { class: 'rb-space' }), expand, hide)
-  const panel = h('aside', { class: 'rb-panel', 'aria-label': '资源浏览器', hidden: true },
+  const panel = h('aside', { class: 'rb-panel', 'aria-label': t('资源浏览器'), hidden: true },
     h('style', {}, css), resize, bar, content)
+  ctx.on('locale/change', () => {
+    label(toggle, 'panel', t('打开资源浏览器'))
+    label(hide, 'panel', t('收起资源浏览器'))
+    label(add, 'add', t('新建标签页'))
+    label(expand, full ? 'shrink' : 'full', full ? t('退出完整视图') : t('展开到完整视图'))
+    strip.setAttribute('aria-label', t('资源标签页'))
+    resize.setAttribute('aria-label', t('资源浏览器宽度'))
+    resize.dataset.tooltip = t('拖动调整宽度，双击恢复默认宽度')
+    panel.setAttribute('aria-label', t('资源浏览器'))
+    for (const tab of tabs) tab.translate()
+  })
   const mount = ctx.shell.mountPanel(toggle, panel)
   const directory = () => ctx.shell.activeView() === 'agent' ? ctx.get('agent.projectDirectory')?.() : undefined
   const lifetime = new window.AbortController()
@@ -192,7 +214,7 @@ export function apply(ctx) {
     resize.setAttribute('aria-valuemax', Math.max(minPanel, room()))
     resize.setAttribute('aria-valuenow', Math.max(minPanel, width()))
     expand.hidden = narrow
-    label(expand, full ? 'shrink' : 'full', full ? '退出完整视图' : '展开到完整视图')
+    label(expand, full ? 'shrink' : 'full', full ? t('退出完整视图') : t('展开到完整视图'))
     if (current) reveal(current.head)
     current?.view.layout?.()
   }
@@ -216,7 +238,7 @@ export function apply(ctx) {
     },
     async image(path, signal) {
       const data = await request('file', { path, imageOnly: true }, signal)
-      if (!data.image) throw Error('无法预览图片')
+      if (!data.image) throw Error(t('无法预览图片'))
       return data.image
     },
   })
@@ -326,7 +348,7 @@ export function apply(ctx) {
     releaseWidths()
     finishExits()
     const select = h('button', { type: 'button', role: 'tab', 'aria-selected': 'false', onClick: () => activate(tab) })
-    const remove = tool('close', '关闭标签页', event => close(tab, event.detail > 0 && event.pointerType !== 'touch'))
+    const remove = tool('close', t('关闭标签页'), event => close(tab, event.detail > 0 && event.pointerType !== 'touch'))
     remove.tabIndex = -1
     const head = h('div', { class: 'rb-tab', role: 'presentation' }, select, remove)
     const pane = h('div', { class: 'rb-pane', role: 'tabpanel', hidden: true })
@@ -338,12 +360,17 @@ export function apply(ctx) {
       select.replaceChildren(image ? siteIcon(image) : icon(iconName), caption)
       if (head.isConnected) tabSizes?.observe(caption)
       select.dataset.tooltip = hint
-      remove.setAttribute('aria-label', '关闭 ' + name)
+      remove.setAttribute('aria-label', t('关闭 ') + name)
       pane.setAttribute('aria-label', name)
     } }
+    tab.translate = () => {
+      remove.setAttribute('aria-label', t('关闭 ') + select.textContent)
+      head.querySelector('input')?.setAttribute('aria-label', t('重命名标签页'))
+      tab.view?.translate?.()
+    }
     tab.rename = () => {
       if (head.querySelector('input')) return
-      const input = h('input', { 'aria-label': '重命名标签页', maxlength: 80, value: select.textContent })
+      const input = h('input', { 'aria-label': t('重命名标签页'), maxlength: 80, value: select.textContent })
       head.append(input)
       function done(save) {
         if (!input.isConnected) return

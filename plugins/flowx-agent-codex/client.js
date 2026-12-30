@@ -1,3 +1,4 @@
+import { t } from './client.modules/locale.js'
 import { themePalette } from '@flowx/client-modules/ui'
 import { usageButton } from './client.modules/usage.js'
 
@@ -77,21 +78,21 @@ function time(date) {
 }
 
 function period(minutes, index) {
-  if (!minutes) return index ? '次要额度' : '主要额度'
-  if (minutes === 10080) return '每周额度'
-  if (minutes === 1440) return '每日额度'
-  if (minutes % 1440 === 0) return minutes / 1440 + ' 天额度'
-  if (minutes % 60 === 0) return minutes / 60 + ' 小时额度'
-  return minutes + ' 分钟额度'
+  if (!minutes) return index ? t('次要额度') : t('主要额度')
+  if (minutes === 10080) return t('每周额度')
+  if (minutes === 1440) return t('每日额度')
+  if (minutes % 1440 === 0) return minutes / 1440 + t(' 天额度')
+  if (minutes % 60 === 0) return minutes / 60 + t(' 小时额度')
+  return minutes + t(' 分钟额度')
 }
 
 function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
   const node = el('div', 'fx-codex')
   const head = el('header', 'fx-codex-head')
   const name = el('div', 'fx-apps-info')
-  name.append(el('h1', '', app.name), el('div', 'fx-apps-state connected', '已连接'))
-  const refresh = button('刷新', '', load)
-  head.append(icon(app.icon), name, refresh, button('管理', '', manage))
+  name.append(el('h1', '', app.name), el('div', 'fx-apps-state connected', t('已连接')))
+  const refresh = button(t('刷新'), '', load)
+  head.append(icon(app.icon), name, refresh, button(t('管理'), '', manage))
   const body = el('div')
   body.setAttribute('aria-live', 'polite')
   node.append(el('style', '', CSS), head, body)
@@ -102,10 +103,10 @@ function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
     const label = period(minutes, index)
     const left = Math.max(allowed ? 1 : 0, Number((100 - used).toFixed(2)))
     const top = el('div', 'fx-codex-line')
-    top.append(el('span', '', label), el('strong', '', '剩余 ' + left + '%'))
+    top.append(el('span', '', label), el('strong', '', t('剩余 ') + left + '%'))
     const meter = el('div', 'fx-codex-meter')
     meter.setAttribute('role', 'meter')
-    meter.setAttribute('aria-label', label + '剩余')
+    meter.setAttribute('aria-label', label + t('剩余'))
     meter.setAttribute('aria-valuemin', '0')
     meter.setAttribute('aria-valuemax', '100')
     meter.setAttribute('aria-valuenow', String(left))
@@ -114,10 +115,10 @@ function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
     fill.style.width = left + '%'
     meter.append(fill)
     const bottom = el('div', 'fx-codex-line fx-codex-caption')
-    bottom.append(el('span', '', '已用 ' + used + '%'))
+    bottom.append(el('span', '', t('已用 ') + used + '%'))
     if (resetAt) {
       const date = new Date(resetAt)
-      const reset = el('time', '', (date.getMonth() + 1) + '/' + date.getDate() + ' ' + time(date) + ' 重置')
+      const reset = el('time', '', (date.getMonth() + 1) + '/' + date.getDate() + ' ' + time(date) + t(' 重置'))
       reset.dateTime = date.toISOString()
       bottom.append(reset)
     }
@@ -127,13 +128,13 @@ function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
 
   function row(label, content, style = '') {
     const line = el('div')
-    line.append(el('dt', 'fx-codex-caption', label), el('dd', style, String(content ?? '未提供')))
+    line.append(el('dt', 'fx-codex-caption', label), el('dd', style, String(content ?? t('未提供'))))
     return line
   }
 
   function render({ data, updatedAt, stale }) {
     const section = el('div', 'fx-codex-section')
-    section.append(el('h2', '', '订阅与用量'), el('small', '', (stale ? '刷新失败 · 上次更新 ' : '更新于 ') + time(new Date(updatedAt))))
+    section.append(el('h2', '', t('订阅与用量')), el('small', '', (stale ? t('刷新失败 · 上次更新 ') : t('更新于 ')) + time(new Date(updatedAt))))
     const box = el('div', 'fx-codex-box')
     const account = el('div', 'fx-codex-account')
     if (data.plan) account.append(el('span', 'fx-codex-plan', data.plan.replaceAll('_', ' ')))
@@ -146,19 +147,19 @@ function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
       box.append(limits)
     } else {
       box.append(el('p', 'fx-codex-note', data.login === 'ChatGPT'
-        ? '暂时无法获取额度，可稍后刷新。' : '当前登录方式不提供 ChatGPT 订阅额度。'))
+        ? t('暂时无法获取额度，可稍后刷新。') : t('当前登录方式不提供 ChatGPT 订阅额度。')))
     }
     if (data.login === 'ChatGPT') {
       const stats = el('dl', 'fx-codex-stats')
       const day = data.daily
-      stats.append(row('可用重置次数', data.resets), row('积分余额', data.balance),
-        row(day ? day.date.slice(5).replace('-', '/') + ' Token 用量' : '每日 Token 用量', day?.tokens.toLocaleString('zh-CN')))
+      stats.append(row(t('可用重置次数'), data.resets), row(t('积分余额'), data.balance),
+        row(day ? day.date.slice(5).replace('-', '/') + t(' Token 用量') : t('每日 Token 用量'), day?.tokens.toLocaleString(t.tag)))
       box.append(stats)
     }
     const info = el('dl', 'fx-codex-box fx-codex-info')
-    info.append(row('登录方式', data.login), row('Codex CLI 版本', data.version),
-      row('应用位置', data.location, 'fx-codex-location'))
-    body.replaceChildren(section, box, el('h2', '', '基本信息'), info)
+    info.append(row(t('登录方式'), data.login), row(t('Codex CLI 版本'), data.version),
+      row(t('应用位置'), data.location, 'fx-codex-location'))
+    body.replaceChildren(section, box, el('h2', '', t('基本信息')), info)
   }
 
   let timer, active = true
@@ -177,7 +178,7 @@ function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
     refresh.disabled = true
     const loading = setTimeout(() => {
       body.setAttribute('aria-busy', 'true')
-      if (!body.childElementCount) body.append(el('p', 'fx-codex-note', '正在读取订阅与用量…'))
+      if (!body.childElementCount) body.append(el('p', 'fx-codex-note', t('正在读取订阅与用量…')))
     }, 150)
     try {
       for (const wait of [false, true]) {
@@ -189,7 +190,7 @@ function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
             return
           }
           snapshots.delete(app)
-          body.replaceChildren(el('p', 'fx-codex-error', result.error?.message || '无法读取应用详情，请重试。'))
+          body.replaceChildren(el('p', 'fx-codex-error', result.error?.message || t('无法读取应用详情，请重试。')))
           return
         }
         const refreshing = headers.get('x-flowx-refreshing') === '1'
@@ -206,7 +207,7 @@ function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
       if (disposed) return
       const previous = snapshots.get(app)
       if (previous) render({ ...previous, stale: true })
-      else body.replaceChildren(el('p', 'fx-codex-error', '无法读取应用详情，请检查连接后刷新。'))
+      else body.replaceChildren(el('p', 'fx-codex-error', t('无法读取应用详情，请检查连接后刷新。')))
     } finally {
       clearTimeout(loading)
       body.removeAttribute('aria-busy')
@@ -228,6 +229,13 @@ function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
   load()
   return {
     node,
+    translate() {
+      name.lastChild.textContent = t('已连接')
+      refresh.textContent = t('刷新')
+      head.lastChild.textContent = t('管理')
+      const cached = snapshots.get(app)
+      if (cached) render(cached)
+    },
     activate() { active = true; load() },
     deactivate() { active = false; clearTimeout(timer) },
     dispose() {

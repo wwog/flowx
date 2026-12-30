@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { apiRequest } from '@flowx/client-modules/ui'
 import { confirmModal } from '@flowx/client-modules/modal'
 import { activeRun } from '../model/history.js'
@@ -38,7 +39,7 @@ function rememberDraft(app, workflow) {
   const write = edit ? app.storage.set(key, {
     revision: workflow.revision, draft: edit.draft, error: edit.error,
   }) : app.storage.delete(key)
-  write.catch(error => console.error('工作流草稿保存失败', error))
+  write.catch(error => console.error(t('工作流草稿保存失败'), error))
 }
 
 export function restoreDraft(app, workflow, saved) {
@@ -61,12 +62,12 @@ export function discardDraft(app, workflow) {
 
 function confirmStop(app, workflow, automatic, pending = false) {
   const effect = automatic
-    ? '将关闭自动触发，并停止该工作流所有运行中、等待应答和等待重试的任务。编辑完成后，请手动重新开启自动触发。'
-    : '将停止该工作流所有运行中、等待应答和等待重试的任务。编辑完成后，可手动重新运行。'
-  const cancel = pending ? '\n取消将放弃本次未保存的修改。' : ''
+    ? t('将关闭自动触发，并停止该工作流所有运行中、等待应答和等待重试的任务。编辑完成后，请手动重新开启自动触发。')
+    : t('将停止该工作流所有运行中、等待应答和等待重试的任务。编辑完成后，可手动重新运行。')
+  const cancel = pending ? t('\n取消将放弃本次未保存的修改。') : ''
   return confirmModal(app.rootEl, {
-    title: '修改工作流节点', action: '停止并修改', danger: true,
-    message: `确定修改「${workflow.title}」的节点吗？\n\n${effect}${cancel}`,
+    title: t('修改工作流节点'), action: t('停止并修改'), danger: true,
+    message: t('确定修改「{title}」的节点吗？\n\n{effect}{cancel}', { title: workflow.title, effect, cancel }),
   })
 }
 

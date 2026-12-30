@@ -1,3 +1,5 @@
+import { dropdown } from '@flowx/client-modules/dropdown'
+import { t } from './client.modules/locale.js'
 import { el, h, scrollPane, sidebarIcon, themePalette } from '@flowx/client-modules/ui'
 import { navIcon, pageIcon, pluginsIcon, settingsIcon, workflowIcon } from './client.modules/icons.js'
 import { hiddenIcon, installNavTabs, installNavLayout } from './client.modules/nav.js'
@@ -278,6 +280,7 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
 .fx-nav-item > .fx-link-online { position:absolute }
 .fx-nav-item:has(> .fx-link-online) .fx-nav-item-icon { color:var(--fx-green) }
 .fx-nav-item-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-nav-item-label:lang(en) { font-size: 9px; letter-spacing: -.02em; }
 .fx-nav-running {
   position: absolute; top: 1px; right: 0; min-width: 15px; padding: 0 2px; border-radius: 99px;
   background: var(--fx-blue); color: var(--fx-inverse); font-size: 10px; font-weight: 600;
@@ -681,6 +684,7 @@ button.fx-node-title { display: block; width: 100%; padding: 0; border: 0; backg
 .fx-terminal .stderr { color: #ff9d99; }
 [data-live-output] .stderr { color: var(--fx-red); }
 [data-live-output]:empty::before { content: '等待输出…'; color: var(--fx-muted); }
+:lang(en) [data-live-output]:empty::before { content: 'Waiting for output…'; }
 .fx-origin { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-family: var(--fx-mono); font-size: 9.5px; line-height: 1.35; min-width: 0; }
 .fx-origin-kind { white-space: nowrap; letter-spacing: .01em; }
 .fx-origin-kind.builtin { color: var(--fx-green); }
@@ -1378,7 +1382,7 @@ function themePicker(ctx, save) {
 
   function render() {
     const [name, path] = themes[button.value]
-    button.setAttribute('aria-label', '外观主题 · ' + name + '，点击切换到' + themes[nextTheme(button.value)][0])
+    button.setAttribute('aria-label', t('外观主题 · ') + t(name) + t('，点击切换到') + t(themes[nextTheme(button.value)][0]))
     button.replaceChildren(navIcon(path))
     // Native color-scheme also follows live OS changes in system mode.
     applyTheme(root, button.value)
@@ -1444,6 +1448,7 @@ function themePicker(ctx, save) {
     render()
   }
   apply(ctx.manifest.preferences?.theme)
+  ctx.on('locale/change', render)
   button.onclick = cycle
   ctx.storage.onChange(key => {
     if (key && key !== 'theme') return
@@ -1466,9 +1471,9 @@ function themePicker(ctx, save) {
 function installNavResizer(nav, compact, ctx, save) {
   const handle = el('div', 'fx-nav-resizer')
   handle.tabIndex = 0
-  handle.dataset.tooltip = '拖动调整左栏宽度，双击恢复默认宽度'
+  handle.dataset.tooltip = t('拖动调整左栏宽度，双击恢复默认宽度')
   handle.setAttribute('role', 'separator')
-  handle.setAttribute('aria-label', '左栏宽度')
+  handle.setAttribute('aria-label', t('左栏宽度'))
   handle.setAttribute('aria-orientation', 'vertical')
   handle.setAttribute('aria-valuemin', MIN_NAV_WIDTH)
   nav.append(handle)
@@ -1587,7 +1592,7 @@ function windowDrag(desktop, event) {
   if (!canDragWindow(event.currentTarget, event)) return
   event.preventDefault()
   const action = event.detail === 2 ? desktop.toggleMaximize() : desktop.startDragging()
-  action.catch(error => console.error('窗口操作失败', error))
+  action.catch(error => console.error(t('窗口操作失败'), error))
 }
 
 function installFocusIndicators() {
@@ -1627,8 +1632,8 @@ export function apply(ctx) {
     const disposeTitleScroll = installTitleScroll(shell)
     const originalTitle = document.title
     const nav = el('aside', 'fx-shell-nav')
-    nav.setAttribute('aria-label', '工作台侧栏')
-    const skip = el('a', 'fx-skip-main', '跳到主要内容')
+    nav.setAttribute('aria-label', t('工作台侧栏'))
+    const skip = el('a', 'fx-skip-main', t('跳到主要内容'))
     skip.href = '#fx-main-content'
     nav.append(skip)
     const brand = el('div', 'fx-brand-row')
@@ -1636,7 +1641,7 @@ export function apply(ctx) {
       const prefs = ctx.manifest.preferences ??= {}
       prefs[key] = value
       const write = value === undefined ? ctx.storage.delete(key) : ctx.storage.set(key, value)
-      write.catch(error => console.error('偏好保存失败', error))
+      write.catch(error => console.error(t('偏好保存失败'), error))
     }
     const theme = themePicker(ctx, save)
     const fontSettings = installFonts(ctx, save)
@@ -1651,12 +1656,12 @@ export function apply(ctx) {
     const settings = el('button', 'fx-side-row fx-open-settings')
     settings.dataset.nav = 'settings'
     settings.dataset.tooltip = ''
-    settings.setAttribute('aria-label', '设置')
+    settings.setAttribute('aria-label', t('设置'))
     const gear = settingsIcon()
-    settings.append(gear.node, el('span', '', '设置'))
+    settings.append(gear.node, el('span', '', t('设置')))
     settings.onclick = () => navigate('settings')
     const navList = el('nav', 'fx-nav-list')
-    navList.setAttribute('aria-label', '页面导航')
+    navList.setAttribute('aria-label', t('页面导航'))
     const tabs = installNavTabs(navList, TAB_SIZE, TAB_GAP, {
       select: selectNav,
       onMenuOpen: () => pageTransition?.skipTransition(),
@@ -1785,11 +1790,12 @@ export function apply(ctx) {
     ctx.slots.define('main')
     ctx.slots.define('plugins')
 
+    const { resolveText } = ctx.locale
     const pages = new Map([
-      ['main', { id: 'main', label: '工作流', icon: workflowIcon(), cache: 'pinned', slot: 'main', order: 0 }],
-      ['plugins', { id: 'plugins', label: '插件', icon: pluginsIcon(), cache: 'pinned', slot: 'plugins', sidebar: true, order: 10 }],
+      ['main', { id: 'main', get label() { return t('工作流') }, icon: workflowIcon(), cache: 'pinned', slot: 'main', order: 0 }],
+      ['plugins', { id: 'plugins', get label() { return t('插件') }, icon: pluginsIcon(), cache: 'pinned', slot: 'plugins', sidebar: true, order: 10 }],
     ])
-    pages.set('settings', { id: 'settings', label: '设置', icon: gear, sidebar: true, cache: 'disposable' })
+    pages.set('settings', { id: 'settings', get label() { return t('设置') }, icon: gear, sidebar: true, cache: 'disposable' })
     const views = ctx.slots.createViewCache(main, 8, [
       ['main', 'ui-shell'], ['plugins', 'ui-shell'],
       ['page:apps', 'flowx-apps'], ['page:agent', 'flowx-agent'],
@@ -1831,14 +1837,14 @@ export function apply(ctx) {
       return { node, inner }
     }
     function appearance() {
-      const { node, inner } = preferences('外观设置', '选择工作台的主题、界面字体和代码字体。')
+      const { node, inner } = preferences(t('外观设置'), t('选择工作台的主题、语言、界面字体和代码字体。'))
       const choices = el('div', 'fx-theme-options')
       for (const [key, [name, path]] of Object.entries(themes)) {
         const button = el('button')
         const preview = el('div', 'fx-theme-preview')
         applyTheme(preview, key)
         const label = el('span')
-        label.append(navIcon(path), name)
+        label.append(navIcon(path), t(name))
         button.append(preview, label)
         button.value = key
         button.onclick = () => theme.choose(key)
@@ -1849,29 +1855,59 @@ export function apply(ctx) {
       }
       update()
       theme.button.addEventListener('themechange', update)
-      inner.append(el('h2', '', '主题'), choices)
+      inner.append(el('h2', '', t('主题')), choices)
+      const language = el('strong')
+      const error = h('p', { role: 'alert', hidden: true })
+      const selector = dropdown({
+        label: t('语言'),
+        onChange: async value => {
+          error.hidden = true
+          try { await ctx.locale.set(value) }
+          catch {
+            sync()
+            error.textContent = t('无法保存语言设置，请重试。')
+            error.hidden = false
+          }
+        },
+      })
+      selector.dataset.preference = 'locale'
+      inner.append(h('div', { class: 'fx-pref-group' }, h('div', { class: 'fx-pref-row' }, language, selector)), error)
       const disposeFonts = fontSettings(inner)
+      function sync() {
+        const top = node.scrollTop
+        language.textContent = t('语言')
+        selector.setAttribute('aria-label', language.textContent)
+        selector.setOptions([['system', t('跟随系统')], ['zh', '简体中文'], ['en', 'English']], ctx.locale.preference)
+        inner.querySelector('h1').textContent = t('外观设置')
+        inner.querySelector('p').textContent = t('选择工作台的主题、语言、界面字体和代码字体。')
+        choices.previousElementSibling.textContent = t('主题')
+        for (const item of choices.children) item.querySelector('span').lastChild.data = t(themes[item.value][0])
+        node.scrollTop = top
+      }
+      sync()
+      const off = ctx.on('locale/change', sync)
       return { node, dispose() {
         theme.button.removeEventListener('themechange', update)
+        off()
         disposeFonts()
       } }
     }
-    registerSettings('appearance', '外观设置', themes.light[1], appearance)
-    registerSettings('hidden-views', '隐藏视图', hiddenIcon, () => {
-      const pane = preferences('隐藏视图', '隐藏不影响插件和工作流节点。点击「访问」可临时打开视图，点击「恢复」可将它放回导航栏。')
+    registerSettings('appearance', t.label('外观设置'), themes.light[1], appearance)
+    registerSettings('hidden-views', t.label('隐藏视图'), hiddenIcon, () => {
+      const pane = preferences(t('隐藏视图'), t('隐藏不影响插件和工作流节点。点击「访问」可临时打开视图，点击「恢复」可将它放回导航栏。'))
       updateHiddenViews = hiddenViewSettings(pane, navigate, setHidden)
       updateHiddenViews(orderedPages(), hiddenViews)
       return { node: pane.node, dispose() { updateHiddenViews = undefined } }
     })
-    registerSettings('storage', '数据管理', 'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12c0 4 18 4 18 0V6M3 12c0 4 18 4 18 0',
-      () => storageSettings(preferences('数据管理', '查看 Flowx 在这台主机上的存储用量，管理工作流和插件。'), ctx, navigate, sections.has('agent')))
+    registerSettings('storage', t.label('数据管理'), 'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12c0 4 18 4 18 0V6M3 12c0 4 18 4 18 0',
+      () => storageSettings(preferences(t('数据管理'), t('查看 Flowx 在这台主机上的存储用量，管理工作流和插件。')), ctx, navigate, sections.has('agent')))
     function settingsMenu() {
       sidebar.replaceChildren()
-      sidebar.append(el('div', 'fx-side-heading', '设置'))
+      sidebar.append(el('div', 'fx-side-heading', t('设置')))
       for (const item of sections.values()) {
         const button = el('button', 'fx-side-row')
         button.dataset.section = item.id
-        button.append(navIcon(item.iconPath), item.label)
+        button.append(navIcon(item.iconPath), resolveText(item.label))
         if (section === item.id) button.setAttribute('aria-current', 'page')
         button.onclick = () => {
           if (section === item.id) return closeSidebar()
@@ -1925,7 +1961,7 @@ export function apply(ctx) {
         if (!page.button) {
           const button = h('button', {
             type: 'button', class: 'fx-nav-item', 'data-nav': id,
-            'data-tooltip': '拖动或按 Alt + ← / → 排序，右键或按 Shift + F10 隐藏视图',
+            'data-tooltip': t('拖动或按 Alt + ← / → 排序，右键或按 Shift + F10 隐藏视图'),
             'aria-keyshortcuts': 'Alt+ArrowLeft Alt+ArrowRight Shift+F10',
             onClick: () => { if (pages.get(id) === page) navigate(id) },
           }, h('span', { class: 'fx-nav-item-icon' }, page.icon.node), el('span', 'fx-nav-item-label', page.label), page.badge)
@@ -1976,7 +2012,7 @@ export function apply(ctx) {
       const settingsPage = activeView === 'settings'
       if (settingsPage && sections.has(target?.section)) section = target.section
       const slot = settingsPage ? sections.get(section).slot : page.slot
-      if (page.sidebar || activeView === 'main') toggle.setAttribute('aria-label', page.label + '侧栏')
+      if (page.sidebar || activeView === 'main') toggle.setAttribute('aria-label', page.label + t('侧栏'))
       const props = views.show(slot, {
         target,
         setup(attach) {
@@ -2004,7 +2040,7 @@ export function apply(ctx) {
           el(
             'div',
             'fx-empty',
-            `还没有视图插件（view plugin）注册到 ${page ? page.slot : activeView} slot。`,
+            t('还没有视图插件（view plugin）注册到 {slot} slot。', { slot: page ? page.slot : activeView }),
           ),
         )
       }
@@ -2081,8 +2117,7 @@ export function apply(ctx) {
       if (pages.has(id)) throw new Error(`shell page "${id}" is already registered`)
       const slot = `page:${id}`
       if (ctx.slots.names().includes(slot)) throw new Error(`slot "${slot}" is already defined`)
-      const label =
-        typeof meta.label === 'string' && meta.label.length > 0 ? meta.label : id
+      const label = meta.label
       const textIcon = typeof meta.icon === 'string' ? meta.icon : '◆'
       const order =
         typeof meta.order === 'number' && Number.isFinite(meta.order) ? meta.order : 100
@@ -2092,7 +2127,7 @@ export function apply(ctx) {
       const iconPath = typeof meta.iconPath === 'string' ? meta.iconPath : undefined
       const icon = pageIcon(caller.pluginName, id, iconPath, textIcon)
       const unregister = views.declare(slot, meta.cache)
-      pages.set(id, { id, label, icon, slot, order, sidebar: meta.sidebar === true })
+      pages.set(id, { id, get label() { return resolveText(label) || id }, icon, slot, order, sidebar: meta.sidebar === true })
       caller.effect(() => () => {
         unregister()
         if (pages.get(id)?.slot === slot) pages.delete(id)
@@ -2104,7 +2139,7 @@ export function apply(ctx) {
         activeView = id
       }
       renderNav()
-      if (caller.pluginName === 'flowx-agent' && id === 'agent') tabs.watchRunning(caller, id, 'runningChats', ' 个会话')
+      if (caller.pluginName === 'flowx-agent' && id === 'agent') tabs.watchRunning(caller, id, 'runningChats', t(' 个会话'))
       if (activeView === id) renderMain()
       return { id, slot }
     }
@@ -2144,7 +2179,7 @@ export function apply(ctx) {
     })
 
     renderNav()
-    tabs.watchRunning(ctx, 'main', 'runningWorkflows', ' 个工作流实例')
+    tabs.watchRunning(ctx, 'main', 'runningWorkflows', t(' 个工作流实例'))
     if (pages.has(activeView)) renderMain()
     function finishRegistration() {
       if (pages.has(activeView)) return
@@ -2155,6 +2190,31 @@ export function apply(ctx) {
       renderNav()
       renderMain()
     }
+    ctx.on('locale/change', () => {
+      const page = pages.get(activeView)
+      nav.setAttribute('aria-label', t('工作台侧栏'))
+      skip.textContent = t('跳到主要内容')
+      navList.setAttribute('aria-label', t('页面导航'))
+      settings.setAttribute('aria-label', t('设置'))
+      settings.querySelector('span').textContent = t('设置')
+      tabs.translate()
+      updateHiddenViews?.(orderedPages(), hiddenViews)
+      for (const item of pages.values()) {
+        if (!item.button) continue
+        item.button.querySelector('.fx-nav-item-label').textContent = item.label
+        item.button.dataset.tooltip = t('拖动或按 Alt + ← / → 排序，右键或按 Shift + F10 隐藏视图')
+      }
+      if (!page) return
+      document.title = page.label + ' · ' + (ctx.manifest.title || originalTitle || 'Flowx')
+      main.setAttribute('aria-label', page.label)
+      toggle.setAttribute('aria-label', page.label + t('侧栏'))
+      if (activeView === 'settings') {
+        sidebar.querySelector('.fx-side-heading').textContent = t('设置')
+        for (const button of sidebar.querySelectorAll('[data-section]')) {
+          button.lastChild.data = resolveText(sections.get(button.dataset.section)?.label)
+        }
+      }
+    })
     ctx.on('client-ready', finishRegistration)
     ctx.on('modules-changed', finishRegistration)
     const off = ctx.slots.onChange((name) => {

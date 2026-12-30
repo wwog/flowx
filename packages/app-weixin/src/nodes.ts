@@ -35,8 +35,8 @@ export function registerNodes(ctx: Context) {
   function unavailable() {
     if (live) return
     return ctx.apps?.hasBinding('weixin')
-      ? { message: '微信连接已断开，请在 Apps 中检查连接' }
-      : { message: '微信未绑定，请在 Apps 中绑定微信' }
+      ? { message: '微信连接已断开，请在「应用」检查连接' }
+      : { message: '微信未绑定，请在「应用」绑定微信' }
   }
   ctx.plugin({ name: 'weixin-node-session', inject: ['weixin'], apply(scope) {
     live = bind(scope, key)
@@ -78,7 +78,7 @@ export function registerNodes(ctx: Context) {
     name: 'weixin.receive', title: '微信 · 收取消息', builtin: true, effect: 'idempotent', resumeKey: key,
     requiresApp: 'weixin', unavailable,
     description: '等待本人微信发来的下一条匹配消息。',
-    help: '带图片的消息按图片筛选，包含文字匹配正文或随图文字。最早开始的匹配等待接收消息，Agent 不重复回复。图片附件 ID 在 images 中，读取失败时请检查 imageError。取消运行可结束等待。',
+    help: '带图片的消息按图片筛选，包含文字匹配正文或随图文字。最早开始的匹配等待接收消息，智能体不重复回复。图片附件 ID 在 images 中，读取失败时请检查 imageError。取消运行可结束等待。',
     input: z.strictObject({
       messageType: waiting.shape.messageType.default('any').meta({
         title: '消息类型', enumLabels: { any: '全部', ...labels }, literal: true,

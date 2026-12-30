@@ -273,7 +273,7 @@ test('device link examples open fresh editable Agent drafts and only submit on s
     await click('.fx-link-more')
     const row = await wait('dialog [role=group][aria-label="' + title + '"]')
     const prompt = row.querySelector('p')!.textContent
-    const button = Array.from(row.querySelectorAll('button')).find(b => b.textContent === '用 Flowx Agent 构建')!
+    const button = Array.from(row.querySelectorAll('button')).find(b => b.textContent === '用 Flowx 智能体构建')!
     button.click()
     await waitFor(() => input()?.value === prompt, title)
     await wait('.ag-send:enabled')
@@ -298,7 +298,7 @@ test('device link examples open fresh editable Agent drafts and only submit on s
   assert.equal(input().value, '')
   const prompt = await build('云端部署 Flowx CLI')
   type(prompt + ' 先给我方案。')
-  await click('[aria-label="One，选择 Agent"]')
+  await click('[aria-label="One，选择智能体"]')
   await click('[aria-label="Two"]')
   await wait('.ag-send:enabled')
   assert.equal(input().value, prompt + ' 先给我方案。')

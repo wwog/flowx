@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { apiRequest, pluginUpload } from '@flowx/client-modules/ui'
 
 // The DataTransfer store is readable only during the drop event.
@@ -28,7 +29,7 @@ async function readDirectory(directory, signal) {
     }
   }
   await visit(directory, '')
-  if (!files.some(file => file.path === 'plugin.json')) throw new Error('请拖入根目录包含 plugin.json 的插件文件夹')
+  if (!files.some(file => file.path === 'plugin.json')) throw new Error(t('请拖入根目录包含 plugin.json 的插件文件夹'))
   return files
 }
 
@@ -52,10 +53,10 @@ export async function inspectFiles(entries, signal) {
   async function plugin(data, source) {
     const item = { kind: 'plugin', name: source, source }
     try {
-      if (!Array.isArray(data?.files)) throw new Error('插件包缺少文件列表')
+      if (!Array.isArray(data?.files)) throw new Error(t('插件包缺少文件列表'))
       // Never forward a supplied path, URL, identity or approval token to the installer.
       const preview = await post('/plugins/preview/local', { files: data.files }, signal)
-      if (!preview.fingerprint) throw new Error('未取得插件指纹')
+      if (!preview.fingerprint) throw new Error(t('未取得插件指纹'))
       const existing = fingerprints.get(preview.fingerprint)
       if (existing) {
         existing.source += '、' + source
@@ -80,7 +81,7 @@ export async function inspectFiles(entries, signal) {
       const data = JSON.parse((await file.text()).replace(/^\uFEFF/, ''))
       if (data?.graph) {
         const { plugins = [], ...spec } = data
-        if (!Array.isArray(plugins)) throw new Error('工作流附带的插件列表无效')
+        if (!Array.isArray(plugins)) throw new Error(t('工作流附带的插件列表无效'))
         const item = { kind: 'workflow', name: spec.title || spec.id, spec, source }
         await checkCanvas(item, signal)
         items.push(item)
@@ -91,13 +92,13 @@ export async function inspectFiles(entries, signal) {
       } else if (Array.isArray(data?.files)) {
         await plugin(data, source)
       } else if (source === 'plugin.json') {
-        throw new Error('清单不含插件源码，请拖入完整插件目录或导出的插件文件')
+        throw new Error(t('清单不含插件源码，请拖入完整插件目录或导出的插件文件'))
       } else {
-        throw new Error('未识别到工作流或插件文件')
+        throw new Error(t('未识别到工作流或插件文件'))
       }
     } catch (error) {
-      const invalid = error instanceof SyntaxError ? '文件不是有效的 JSON'
-        : error.code === 'INVALID_GRAPH' ? '请检查工作流文件格式和连线（' + error.message + '）' : error.message
+      const invalid = error instanceof SyntaxError ? t('文件不是有效的 JSON')
+        : error.code === 'INVALID_GRAPH' ? t('请检查工作流文件格式和连线（') + error.message + '）' : error.message
       items.push({ kind: 'error', source, name: source, invalid })
     }
   }

@@ -188,7 +188,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         }
         progress?.start(turn)
         void Promise.resolve().then(() => execute(turn, sink))
-          .then(() => job.finish(), e => job.finish(e?.message || 'Agent 连接异常'))
+          .then(() => job.finish(), e => job.finish(e?.message || '智能体连接异常'))
       },
       finish(error) {
         if (turn.status !== 'running' && turn.status !== 'queued') return

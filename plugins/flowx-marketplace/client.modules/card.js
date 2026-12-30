@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 const css = `
@@ -25,11 +26,11 @@ const css = `
 `
 
 function sourceLabel(market) {
-  if (!market) return '市场不可用'
+  if (!market) return t('市场不可用')
   const { id, url, ref, dir } = market.repository
-  if (id === 'flowx') return 'Flowx 默认市场'
+  if (id === 'flowx') return t('Flowx 默认市场')
   const name = url.startsWith('file:')
-    ? '本机市场 · ' + url.split('/').at(-1)
+    ? t('本机市场 · ') + url.split('/').at(-1)
     : url.replace(/^https:\/\//, '').replace(/\.git$/, '')
   return [name, ref, dir].filter(Boolean).join(' · ')
 }
@@ -95,13 +96,13 @@ export function registerCards(ctx, { summary, catalogs, cachedCatalog, lifetime,
     const installed = Object.hasOwn(summary.installed ?? {}, name) || !!protectedSource
     const unavailable = lifetime.aborted || !approve || summary.unavailable || !market?.revision
     const blocked = !canInstall || unavailable || !!platformError || pending.has(name) || (installed && !updateFrom)
-    const action = updateFrom ? '更新' : '安装'
-    const label = phase || (pending.has(name) ? '处理中' : installed && !updateFrom ? '已安装'
-      : platformError ? '不兼容' : !canInstall ? '只读' : unavailable ? '不可用' : action)
+    const action = updateFrom ? t('更新') : t('安装')
+    const label = phase || (pending.has(name) ? t('处理中') : installed && !updateFrom ? t('已安装')
+      : platformError ? t('不兼容') : !canInstall ? t('只读') : unavailable ? t('不可用') : action)
     const source = sourceLabel(market)
     const info = source + ' · ' + name
     const status = error || platformError || (done && installed && !updateFrom ? done : '') ||
-      (summary.unavailable ? '无法读取市场状态' : !approve ? '安装服务不可用' : info)
+      (summary.unavailable ? t('无法读取市场状态') : !approve ? t('安装服务不可用') : info)
 
     async function install() {
       if (blocked || pending.has(name)) return
@@ -112,22 +113,22 @@ export function registerCards(ctx, { summary, catalogs, cachedCatalog, lifetime,
       lifetime.addEventListener('abort', abort, { once: true })
       pending.add(name)
       setError('')
-      setPhase('预览中')
+      setPhase(t('预览中'))
       changed()
       try {
         const preview = await post(signal, market, 'preview', { name, updateFrom })
         if (signal.aborted) return
         const reviewed = { repository: repo, revision: preview.revision, source: preview.source }
         if (preview.plugin.name !== name || !preview.revision || preview.currentVersion !== updateFrom) {
-          throw new Error('插件信息已变化，请重新搜索')
+          throw new Error(t('插件信息已变化，请重新搜索'))
         }
-        setPhase('待批准')
+        setPhase(t('待批准'))
         if (!await approve(owner.current, origin(reviewed), [preview]) || signal.aborted) return
-        setPhase(action + '中')
+        setPhase(action + t('中'))
         const result = await post(signal, reviewed, updateFrom ? 'update' : 'install',
           { name, updateFrom, fingerprint: preview.fingerprint })
         if (signal.aborted) return
-        setDone(!result.plugin.enabled ? '已安装，插件未启用' : result.restartRequired ? '重启 Flowx 后生效' : '')
+        setDone(!result.plugin.enabled ? t('已安装，插件未启用') : result.restartRequired ? t('重启 Flowx 后生效') : '')
         ctx.emit('plugins/installed')
         await refresh()
       } catch (cause) {
@@ -150,7 +151,7 @@ export function registerCards(ctx, { summary, catalogs, cachedCatalog, lifetime,
         h('small', { className: 'fx-market-meta', role: error ? 'alert' : 'status' }, status)),
       // Removing the approval owner closes its modal without remounting the card.
       h('button', { type: 'button', ref: owner, key: String(canInstall), 'aria-label': label + ' ' + card.title + ' · ' + source, 'aria-disabled': !!blocked,
-        'data-installed': label === '已安装', onClick: install }, label))
+        'data-installed': label === t('已安装'), onClick: install }, label))
   })
   return changed
 }

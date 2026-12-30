@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createElement as h, useContext, useMemo, useLayoutEffect, useRef, useState } from 'react'
 import { useAgentRead, button, Copy, Reveal, icon, PreviewContext, previewImage, previewImages, useDisclosure } from './ui.js'
 import { activityRows, activityRuns, describeActivity, groupSummary } from './activity-summary.js'
@@ -29,15 +30,15 @@ export function ActivityGroup({ items, owner, pending, turn, history, nextImage 
   const executing = active && current.active
   const { glyph, text: totals, failed } = groupSummary(rows)
   const description = imageSkill ? rows[0].label + rows[0].target
-    : [failed && heading?.summary, totals, failed && failed + ' 项未成功'].filter(Boolean).join(' · ')
+    : [failed && heading?.summary, totals, failed && failed + t(' 项未成功')].filter(Boolean).join(' · ')
   let text
   if (imageSkill) {
     const stopped = nextImage.status !== 'completed' && !(running && nextImage.status === 'inProgress')
     const goal = stopped ? heading?.summary : heading?.past
     // Keep setup wording on the indented skill row only.
-    text = goal && !/技能|imagegen/i.test(goal) ? goal : nextImage.status === 'completed' ? '已制作图像' : '制作图像'
+    text = goal && !/技能|imagegen/i.test(goal) ? goal : nextImage.status === 'completed' ? t('已制作图像') : t('制作图像')
   } else if (!current) text = !history && !failed && heading && !rows.some(row => row.edit) ? heading.past : totals
-  else if (pending) text = pending.questions ? '等待你的回答' : '等待批准'
+  else if (pending) text = pending.questions ? t('等待你的回答') : t('等待批准')
   else if (failed && !executing) text = totals
   else if (turn.activityTitle || heading) text = turn.activityTitle || heading.summary
   else if (!executing) text = totals
@@ -76,7 +77,7 @@ function Output({ text }) {
       const el = e.currentTarget
       follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8
     } }, text),
-    h(Copy, { text, label: '复制输出' }))
+    h(Copy, { text, label: t('复制输出') }))
 }
 
 function pretty(text) {
@@ -89,9 +90,9 @@ function pretty(text) {
 function ToolBlock({ label, text, children }) {
   if (text == null && !children) return null
   return h('section', { className: 'ag-tool-block' },
-    h('header', null, label, text != null && h(Copy, { text, label: '复制' + label })),
+    h('header', null, label, text != null && h(Copy, { text, label: t('复制') + label })),
     children,
-    text != null && h('pre', { tabIndex: 0, 'aria-label': label }, text || '（空字符串）'))
+    text != null && h('pre', { tabIndex: 0, 'aria-label': label }, text || t('（空字符串）')))
 }
 
 function ToolPayload({ chat, turn, item, version, error }) {
@@ -100,29 +101,29 @@ function ToolPayload({ chat, turn, item, version, error }) {
     '/chats/' + encodeURIComponent(chat) + '/tool-details', { body: { turn, item }, version })
   const loaded = useMemo(() => data && {
     args: pretty(data.arguments), result: pretty(data.result), omitted: data.omittedImages,
-    images: previewImages(chat, 'tool-image', { turn, item }, '工具截图', data.imageCount),
-  }, [data, chat, turn, item])
+    images: previewImages(chat, 'tool-image', { turn, item }, t('工具截图'), data.imageCount),
+  }, [data, chat, turn, item, t.language])
 
   // Keep the argument block (including its scroll position) while the result arrives.
   return h('div', { className: 'ag-tool-payload' },
-    h(ToolBlock, { label: '调用参数', text: loaded?.args }),
-    h(ToolBlock, { label: '返回结果', text: loaded?.result ?? (loading ? undefined : error) },
+    h(ToolBlock, { label: t('调用参数'), text: loaded?.args }),
+    h(ToolBlock, { label: t('返回结果'), text: loaded?.result ?? (loading ? undefined : error) },
       !!(loaded?.images.length || loaded?.omitted) && h('div', { className: 'ag-tool-images' },
-        !!loaded.images.length && (Preview ? h(Preview, { images: loaded.images }) : '启用「媒体预览」插件可查看图片'),
-        !!loaded.omitted && h('div', null, loaded.omitted + ' 张图片未保存'))),
-    failed ? h('div', { role: 'alert' }, '无法加载工具详情', button('重试', retry))
-      : loading && h('div', { role: 'status' }, '正在加载工具详情…'))
+        !!loaded.images.length && (Preview ? h(Preview, { images: loaded.images }) : t('启用「媒体预览」插件可查看图片')),
+        !!loaded.omitted && h('div', null, loaded.omitted + t(' 张图片未保存')))),
+    failed ? h('div', { role: 'alert' }, t('无法加载工具详情'), button(t('重试'), retry))
+      : loading && h('div', { role: 'status' }, t('正在加载工具详情…')))
 }
 
 function ToolDetails({ item }) {
   const { tool, text } = item
   const name = tool?.name ?? text
   const fields = [
-    ['工具', name],
-    ['操作', text !== name && text],
-    ['目标', tool?.input],
-    ['结果', !tool?.detailsVersion && tool?.result],
-    ['调用 ID', item.id],
+    [t('工具'), name],
+    [t('操作'), text !== name && text],
+    [t('目标'), tool?.input],
+    [t('结果'), !tool?.detailsVersion && tool?.result],
+    [t('调用 ID'), item.id],
   ]
   return h('dl', { className: 'ag-tool-details' }, fields.flatMap(([key, value]) =>
     value ? [h('dt', { key }, key), h('dd', { key: key + '-value' }, value)] : []))
@@ -136,7 +137,7 @@ export function ImageGroup({ items, turn, owner, history }) {
   const last = items.at(-1).id
   const unavailable = missing === last
   const open = expanded && !unavailable
-  const label = '已查看 ' + items.length + ' 张图像'
+  const label = t('已查看 ') + items.length + t(' 张图像')
   const paths = items.map(item => item.text).join('\n')
   function toggle() {
     follow.current = true
@@ -160,17 +161,17 @@ export function ImageGroup({ items, turn, owner, history }) {
       icon('image', 16),
       h('span', { className: 'ag-group-label' + (owner ? ' ag-shimmer' : ''), role: owner ? 'status' : undefined }, label),
       !unavailable && icon('down', 13),
-    ], { className: 'ag-group-toggle', 'aria-expanded': open, 'data-tooltip': unavailable ? '无法预览，点击重试\n' + paths : paths }),
+    ], { className: 'ag-group-toggle', 'aria-expanded': open, 'data-tooltip': unavailable ? t('无法预览，点击重试\n') + paths : paths }),
     h('div', { className: 'ag-reveal' + (open ? ' expanded' : ''), inert: !open },
       h('div', null, Preview ? h('div', { className: 'ag-viewed-strip', onLoad: loaded, onScroll: track,
         onFocus: () => { follow.current = false }, onBlur: track,
       }, open && h(Preview, {
         images: items.map(({ id, text }, index) => ({
-          ...previewImage(turn.chat, 'viewed-image', { turn: turn.id, item: id }, '已查看的图像 ' + (index + 1)),
+          ...previewImage(turn.chat, 'viewed-image', { turn: turn.id, item: id }, t('已查看的图像 ') + (index + 1)),
           key: JSON.stringify([turn.chat, turn.id, id, text]),
         })),
         onUnavailable: () => markMissing(last),
-      })) : h('small', null, '启用「媒体预览」插件可查看图片'))))
+      })) : h('small', null, t('启用「媒体预览」插件可查看图片')))))
 }
 
 function Panel({ row: { item, type, command, original, status }, turn }) {
@@ -182,16 +183,16 @@ function Panel({ row: { item, type, command, original, status }, turn }) {
     !command && !item.tool && item.action && !item.detail && h('header', null, item.text),
     command && h('header', null, 'Shell'),
     command && h('div', { className: 'ag-command' },
-      button(full ? '收起命令' : '展开命令', () => expand(!full),
+      button(full ? t('收起命令') : t('展开命令'), () => expand(!full),
         h(Reveal, { open: full, inline: true, preview: true }, shown =>
           h('span', { className: shown ? undefined : 'ag-clamped' }, h('span', { className: 'ag-prompt' }, '$ '), shell)),
         { 'aria-expanded': full }),
-      h(Copy, { text: shell, label: '复制命令' })),
+      h(Copy, { text: shell, label: t('复制命令') })),
     item.tool?.detailsVersion
       ? h(ToolPayload, { chat: turn.chat, turn: turn.id, item: item.id, version: item.tool.detailsVersion, error: item.detail })
       : item.detail && h(Output, { text: item.detail }),
     h('footer', null, ms != null && (ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s'),
-      status === '成功' && icon('check', 13), status))
+      status === t('成功') && icon('check', 13), status))
 }
 
 function Activity({ row, calls, turn, inspect, index, active }) {
@@ -208,9 +209,9 @@ function Activity({ row, calls, turn, inspect, index, active }) {
           h(ResourceLink, { activity: true, target: { path: row.paths[0] } }, row.target))))
   }
   const repeated = calls?.length > 1
-  const unit = command ? ' 次运行' : ' 次调用'
+  const unit = command ? t(' 次运行') : t(' 次调用')
   const suffix = repeated ? ' · ' + calls.length + unit : ''
-  const label = index == null ? row.label : '第 ' + (index + 1) + unit
+  const label = index == null ? row.label : t('第 ') + (index + 1) + unit
   const target = index == null ? row.target : ' · ' + (command || item.tool?.input || item.text)
   const showStatus = failed || waiting
   const name = label + (target || '') + suffix + (showStatus ? ' · ' + status : '')

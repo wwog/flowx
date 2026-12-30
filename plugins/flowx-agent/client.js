@@ -1,3 +1,4 @@
+import { t } from './client.modules/locale.js'
 import { createElement as h, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, PreviewContext } from './client.modules/ui.js'
@@ -41,7 +42,7 @@ export function apply(ctx) {
   }
   ctx.provide('agent.confirmWorkflowAccess', async (owner, workflow, option) => {
     if (!owner.isConnected) return
-    if (workflow.project.includes('{{')) throw new Error('完全访问需要固定项目。请先选择本地项目或将项目留空。')
+    if (workflow.project.includes('{{')) throw new Error(t('完全访问需要固定项目。请先选择本地项目或将项目留空。'))
     const doc = owner.ownerDocument
     const mount = doc.createElement('div')
     mount.className = 'fx-agent'
@@ -73,7 +74,7 @@ export function apply(ctx) {
     if (ctx.shell.activeView() === 'main') ctx.shell.navigate('agent', target)
   })
   ctx.provide('agent.issueTasks', (node, issue) => mountIssueTasks(node, issue, ctx.shell))
-  ctx.shell.registerSettings('agent', 'Agent 设置', 'M4 5h16v14H4zM8 9l3 3-3 3m5 0h3', () => {
+  ctx.shell.registerSettings('agent', t.label('智能体设置'), 'M4 5h16v14H4zM8 9l3 3-3 3m5 0h3', () => {
     const node = document.createElement('div')
     node.style.width = '100%'
     const root = createRoot(node)
@@ -81,7 +82,7 @@ export function apply(ctx) {
     return { node, dispose: () => root.unmount() }
   })
   ctx.shell.registerPage({
-    id: 'agent', label: 'Agent', order: -1, sidebar: true, cache: 'pinned',
+    id: 'agent', label: t.label('智能体'), order: -1, sidebar: true, cache: 'pinned',
   }, ({ sidebar }) => {
     const node = document.createElement('div')
     node.className = 'fx-agent'

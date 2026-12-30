@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { apiRequest, openEvents } from '@flowx/client-modules/ui'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { copyModal } from '@flowx/client-modules/modal'
@@ -45,12 +46,12 @@ export function useDictation(visit, append, fail, field) {
   function dictate() {
     if (speech.current) return speech.current.stop()
     const Dictation = window.SpeechRecognition || window.webkitSpeechRecognition
-    if (!Dictation) return fail('此浏览器不支持语音输入，可使用系统听写。')
+    if (!Dictation) return fail(t('此浏览器不支持语音输入，可使用系统听写。'))
     const session = new Dictation()
-    session.lang = 'zh-CN'
+    session.lang = t.tag
     session.onresult = event => append(event.results[0][0].transcript)
     session.onend = () => { speech.current = null; record(false) }
-    session.onerror = () => fail('无法使用听写，请检查浏览器麦克风权限。')
+    session.onerror = () => fail(t('无法使用听写，请检查浏览器麦克风权限。'))
     session.start()
     speech.current = session
     record(true)
@@ -170,7 +171,7 @@ export function previewImage(chat, resource, fields, alt, index = 0) {
         method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-flowx-agent': '1' },
         body: JSON.stringify({ ...fields, index }),
       })
-      if (!response.ok) throw Error('图片读取失败')
+      if (!response.ok) throw Error(t('图片读取失败'))
       return response.blob()
     },
   }
@@ -324,9 +325,9 @@ export function Menu({ title, trigger, triggerRef, children, className = '', clo
 }
 
 const clock = { hour: '2-digit', minute: '2-digit' }
-const today = new Intl.DateTimeFormat('zh-CN', clock)
-const week = new Intl.DateTimeFormat('zh-CN', { ...clock, weekday: 'long' })
-const date = new Intl.DateTimeFormat('zh-CN', { ...clock, month: 'short', day: 'numeric' })
+const today = t.formatter(Intl.DateTimeFormat, clock)
+const week = t.formatter(Intl.DateTimeFormat, { ...clock, weekday: 'long' })
+const date = t.formatter(Intl.DateTimeFormat, { ...clock, month: 'short', day: 'numeric' })
 
 export function sentTime(sentAt) {
   if (!Number.isFinite(sentAt)) return null
@@ -337,9 +338,9 @@ export function sentTime(sentAt) {
   return h('time', { dateTime: sent.toISOString() }, format.format(sent))
 }
 
-export function Copy({ text, label = '复制', getHtml }) {
+export function Copy({ text, label = t('复制'), getHtml }) {
   const [ok, set] = useState(false)
-  return button(ok ? '已复制' : label, async event => {
+  return button(ok ? t('已复制') : label, async event => {
     const owner = event.currentTarget
     const clipboard = window.navigator.clipboard
     if (getHtml && clipboard?.write && window.ClipboardItem) {

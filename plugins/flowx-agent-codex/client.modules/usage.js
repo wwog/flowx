@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { h, themePalette } from '@flowx/client-modules/ui'
 
 const styles = `
@@ -95,9 +96,9 @@ function meter(button, values) {
 
 function resetHint(resetAt) {
   const reset = resetAt && new Date(resetAt)
-  return reset ? reset.toLocaleString('zh-CN', {
+  return reset ? reset.toLocaleString(t.tag, {
     month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
-  }) + ' 重置' : undefined
+  }) + t(' 重置') : undefined
 }
 
 function row(label, value, hint) {
@@ -113,7 +114,7 @@ function planName(plan) {
 export function usageButton(ctx) {
   const panelId = 'fx-codex-usage'
   const button = h('button', {
-    type: 'button', class: 'fx-usage-button', 'aria-label': '用量', 'aria-expanded': 'false',
+    type: 'button', class: 'fx-usage-button', 'aria-label': t('用量'), 'aria-expanded': 'false',
     popovertarget: panelId, 'aria-controls': panelId,
   })
   const tip = h('div', { class: 'fx-usage-tip', role: 'tooltip', hidden: true })
@@ -123,25 +124,27 @@ export function usageButton(ctx) {
     close()
     button.focus({ preventScroll: true })
     ctx.shell.navigate('apps', { localApp: 'codex' })
-  } }, '管理用量')
+  } }, t('管理用量'))
   const panel = h('div', { class: 'fx-usage-panel', id: panelId, popover: 'auto', role: 'group',
-    'aria-label': 'Codex 用量' }, heading, rows, manage)
+    'aria-label': t('Codex 用量') }, heading, rows, manage)
   const node = h('div', { class: 'fx-usage', hidden: true }, h('style', {}, styles), button, panel, tip)
   let tipTimer, timer, request, nextRead = 0, open = false, displayed
   const lifetime = new window.AbortController()
   const { signal } = lifetime
 
+  let current
   function render(quota, stale) {
+    current = { quota, stale }
     if (!quota) {
       close()
       node.hidden = true
       displayed = undefined
       return
     }
-    const key = JSON.stringify([quota, !!stale])
+    const key = JSON.stringify([t.language, quota, !!stale])
     if (key === displayed) return
     const { windows, balance, plan, allowed, menu } = quota
-    const periods = [[300, '5 小时限额'], [10080, '每周限额']].flatMap(([minutes, label]) => {
+    const periods = [[300, t('5 小时限额')], [10080, t('每周限额')]].flatMap(([minutes, label]) => {
       const period = windows.find(w => Math.abs(w.minutes - minutes) <= 1)
       if (!period) return []
       const left = Math.min(100, Math.max(allowed ? 1 : 0, 100 - period.used))
@@ -157,16 +160,16 @@ export function usageButton(ctx) {
       button.replaceChildren(h('span', { 'aria-hidden': 'true', class: 'fx-usage-credit' + (funded ? '' : ' low') },
         !funded ? '!' : credits >= 0 && credits < 20 ? Math.ceil(credits) : '◆'))
     } else button.replaceChildren()
-    const title = menu?.heading ?? (funded ? '额度来源：积分余额' : source === 'unavailable' ? '用量已耗尽'
-      : '额度来源：你的 ' + planName(plan) + ' 套餐')
-    heading.textContent = stale ? '刷新失败，显示上次用量' : title
+    const title = menu?.heading ?? (funded ? t('额度来源：积分余额') : source === 'unavailable' ? t('用量已耗尽')
+      : t('额度来源：你的 ') + planName(plan) + t(' 套餐'))
+    heading.textContent = stale ? t('刷新失败，显示上次用量') : title
     const items = menu ? menu.rows.map(item => row(item.label, item.value, item.hover))
-      : periods.map(({ label, left, resetAt }) => row(label, '剩余 ' + Math.round(left) + '%', resetHint(resetAt)))
-    if (!menu && balance != null) items.push(row('额度', '额度：' + balance))
-    if (!items.length) items.push(row('限额', '暂时无法读取'))
+      : periods.map(({ label, left, resetAt }) => row(label, t('剩余 ') + Math.round(left) + '%', resetHint(resetAt)))
+    if (!menu && balance != null) items.push(row(t('额度'), t('额度：') + balance))
+    if (!items.length) items.push(row(t('限额'), t('暂时无法读取')))
     rows.replaceChildren(...items)
     tip.textContent = !hasRing ? title
-      : periods.map(p => p.label + ' · 剩余 ' + Math.round(p.left) + '%').join('\n')
+      : periods.map(p => p.label + t(' · 剩余 ') + Math.round(p.left) + '%').join('\n')
     button.setAttribute('aria-description', tip.textContent)
     node.hidden = false
     displayed = key
@@ -279,7 +282,7 @@ export function usageButton(ctx) {
     } catch {
       if (request !== current) return
       displayed = undefined
-      heading.textContent = '刷新失败，显示上次用量'
+      heading.textContent = t('刷新失败，显示上次用量')
       nextRead = Date.now() + 30_000
     } finally {
       if (request === current) {
@@ -306,6 +309,12 @@ export function usageButton(ctx) {
   window.addEventListener('focus', load, { signal })
   window.addEventListener('online', reload, { signal })
   const off = [
+    ctx.on('locale/change', () => {
+      manage.textContent = t('管理用量')
+      panel.setAttribute('aria-label', t('Codex 用量'))
+      button.setAttribute('aria-label', t('用量'))
+      if (current?.quota) render(current.quota, current.stale)
+    }),
     ctx.on('client-ready', load), ctx.on('modules-changed', reload),
     ctx.on('invalidate', key => {
       if (key === 'app-bindings') render(null)

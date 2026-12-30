@@ -4,6 +4,8 @@ import { join, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const sharedImports = {
+  '@flowx/client-modules/catalog': '/flowx/vendor/catalog.js',
+  '@flowx/client-modules/i18n': '/flowx/vendor/i18n.js',
   '@flowx/client-modules/ui': '/flowx/vendor/ui.js',
   '@flowx/client-modules/dropdown': '/flowx/vendor/dropdown.js',
   '@flowx/client-modules/modal': '/flowx/vendor/modal.js',
@@ -15,6 +17,8 @@ export const sharedImports = {
 }
 
 export const vendorFiles = new Map([
+  ['catalog.js', fileURLToPath(new URL('./catalog.js', import.meta.url))],
+  ['i18n.js', fileURLToPath(new URL('./i18n.js', import.meta.url))],
   ['ui.js', fileURLToPath(new URL('./ui.js', import.meta.url))],
   ['dropdown.js', fileURLToPath(new URL('./dropdown.js', import.meta.url))],
   ['modal.js', fileURLToPath(new URL('./modal.js', import.meta.url))],

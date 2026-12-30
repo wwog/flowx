@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { apiRequest, h } from '@flowx/client-modules/ui'
 import { navIcon } from './icons.js'
 
@@ -39,13 +40,13 @@ async function entries(agent, signal) {
     const { chats } = await apiRequest('/agent/running', { signal })
     return chats.map(({ id, title, project, projectName, channel, workflow }) => ({
       key: id, title, detail: [channel && !title.includes(channel) && channel,
-        channel ? '私聊' : workflow ? '工作流' : '项目', projectName].filter(Boolean).join(' · '),
+        channel ? t('私聊') : workflow ? t('工作流') : t('项目'), projectName].filter(Boolean).join(' · '),
       target: { project, chat: id },
     }))
   }
   const { runs } = await apiRequest('/status/runs', { signal })
   return runs.map(({ runId, definitionId, title, createdAt }) => {
-    const time = createdAt && new Date(createdAt).toLocaleTimeString('zh-CN', { hour12: false })
+    const time = createdAt && new Date(createdAt).toLocaleTimeString(t.tag, { hour12: false })
     return { key: runId, title, detail: [time, runId.slice(0, 8)].filter(Boolean).join(' · '),
       target: { definitionId, runId } }
   })
@@ -119,7 +120,7 @@ export function installRunning(list, signal, onOpen) {
       menu.buttons.delete(key)
     }
     note.hidden = !!entries.length
-    note.textContent = '暂无正在运行的' + (item.agent ? '会话' : '工作流')
+    note.textContent = t('暂无正在运行的') + (item.agent ? t('会话') : t('工作流'))
     rows.scrollTop = scroll
     if (menu.focus !== undefined) focusRow(menu, menu.focus)
   }
@@ -133,8 +134,8 @@ export function installRunning(list, signal, onOpen) {
     } catch {
       if (request.signal.aborted) return
       menu.note.hidden = false
-      const retry = h('button', { type: 'button', text: '重试', onClick: () => refresh(menu.item) })
-      menu.note.replaceChildren('读取失败', retry)
+      const retry = h('button', { type: 'button', text: t('重试'), onClick: () => refresh(menu.item) })
+      menu.note.replaceChildren(t('读取失败'), retry)
       if (menu.focus !== undefined) retry.focus({ preventScroll: true })
     } finally {
       menu.request = undefined
@@ -162,10 +163,10 @@ export function installRunning(list, signal, onOpen) {
     close()
     // Transition snapshots of the page and sidebar would cover this list.
     onOpen()
-    const label = item.agent ? '正在运行的会话' : '正在运行的工作流'
+    const label = item.agent ? t('正在运行的会话') : t('正在运行的工作流')
     const total = h('span', { text: item.count })
     const rows = h('div', { class: 'fx-running-list fx-scroll', role: 'menu', 'aria-label': label })
-    const note = h('div', { class: 'fx-running-note', role: 'status', text: '加载中…' })
+    const note = h('div', { class: 'fx-running-note', role: 'status', text: t('加载中…') })
     const panel = h('div', { class: 'fx-running-panel', id: 'fx-running-panel' },
       h('div', { class: 'fx-running-heading' }, label, total), rows, note)
     const menu = current = { item, panel, button, rows, note, total, buttons: new Map(), focus }
@@ -205,7 +206,7 @@ export function installRunning(list, signal, onOpen) {
         badge.parentElement.removeAttribute('aria-haspopup')
         return ctx.shell.setPageBadge(id, null)
       }
-      badge.setAttribute('aria-label', next + unit + '正在运行')
+      badge.setAttribute('aria-label', next + unit + t('正在运行'))
       badge.classList.toggle('capped', next > 99)
       badge.textContent = next > 99 ? '99+' : String(next)
       if (!visible) {

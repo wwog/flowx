@@ -1,10 +1,11 @@
+import { t } from './locale.js'
 import { createElement as h, memo, useEffect, useState } from 'react'
 
 const hour = 60 * 60 * 1000
-const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'long' })
-const monthDay = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', weekday: 'short' })
-const full = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' })
-const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' })
+const weekday = t.formatter(Intl.DateTimeFormat, { weekday: 'long' })
+const monthDay = t.formatter(Intl.DateTimeFormat, { month: 'short', day: 'numeric', weekday: 'short' })
+const full = t.formatter(Intl.DateTimeFormat, { year: 'numeric', month: 'short', day: 'numeric' })
+const clock = t.formatter(Intl.DateTimeFormat, { hour: '2-digit', minute: '2-digit' })
 
 // Compare local calendar days even when a daylight-saving transition changes their length.
 function day(date) {
@@ -34,7 +35,7 @@ export function startsGroup(sentAt, previous, first, now, outgoing = false) {
 export const TimeSeparator = memo(function TimeSeparator({ sentAt, now }) {
   const sent = new Date(sentAt)
   const age = (day(new Date(now)) - day(sent)) / 86400000
-  const date = age <= 0 ? '今天' : age === 1 ? '昨天' : (age < 7 ? weekday : age <= 365 ? monthDay : full).format(sent)
+  const date = age <= 0 ? t('今天') : age === 1 ? t('昨天') : (age < 7 ? weekday : age <= 365 ? monthDay : full).format(sent)
   const time = clock.format(sent)
   return h('div', { className: 'ag-time-separator', role: 'separator', 'aria-label': date + ' ' + time },
     h('time', { dateTime: sent.toISOString() }, h('span', null, date), ' ', time))

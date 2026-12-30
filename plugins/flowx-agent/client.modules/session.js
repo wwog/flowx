@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { api, button, icon } from './ui.js'
 
@@ -65,9 +66,9 @@ export function Occupied({ retry, branch, busy, inProgress }) {
   return h('div', { className: 'ag-compose' },
     h('div', { className: 'ag-box ag-occupied', role: 'alert' },
       icon('lock', 18),
-      h('div', null, h('strong', null, '此聊天已在其他应用中打开'),
-        h('div', null, inProgress ? '正在等待其他应用的回复，完成后会自动同步。' : '请在其他应用中关闭此聊天，然后在这里继续。')),
+      h('div', null, h('strong', null, t('此聊天已在其他应用中打开')),
+        h('div', null, inProgress ? t('正在等待其他应用的回复，完成后会自动同步。') : t('请在其他应用中关闭此聊天，然后在这里继续。'))),
       h('div', { className: 'ag-occupied-actions' },
-        button('重试', retry, undefined, { disabled: busy }),
-        branch && button('创建聊天分支', branch, undefined, { disabled: busy }))))
+        button(t('重试'), retry, undefined, { disabled: busy }),
+        branch && button(t('创建聊天分支'), branch, undefined, { disabled: busy }))))
 }

@@ -31,7 +31,7 @@ function describe({ request, autoReview, workflow }: ChannelPrompt, index: numbe
     request.once !== false && '「' + once + '」',
     '「' + reject + '」',
     sessionHint && '「' + session + '」' + safeText(sessionHint),
-    autoReview && '「' + auto + '」' + (workflow ? '仅本次节点调用的后续操作' : '') + '交由当前 Agent 审核。当前请求仍需单独允许或拒绝',
+    autoReview && '「' + auto + '」' + (workflow ? '仅本次节点调用的后续操作' : '') + '交由当前智能体审核。当前请求仍需单独允许或拒绝',
   ].filter(Boolean)
   // Unstructured tool payloads stay local. Prefer the provider's readable permission summary.
   const command = request.kind === 'command' || request.kind === 'network'

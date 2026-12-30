@@ -1,3 +1,4 @@
+import { t } from './client.modules/locale.js'
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -88,7 +89,7 @@ function Viewer({ images, position, select, trigger, close }) {
     event.stopPropagation()
   }
   return createPortal(h('dialog', {
-    className: 'fx-media-viewer', ref: dialog, 'aria-label': '图片预览', onKeyDown: key,
+    className: 'fx-media-viewer', ref: dialog, 'aria-label': t('图片预览'), onKeyDown: key,
     onCancel: e => { e.preventDefault(); close() },
     onClick: e => { if (e.target === dialog.current || e.target === stage.current) close() },
   },
@@ -99,11 +100,11 @@ function Viewer({ images, position, select, trigger, close }) {
       zoom(!actual)
     } })),
   h('div', { className: 'fx-media-controls' },
-    multiple && control('prev', '上一张', () => change(-1)),
+    multiple && control('prev', t('上一张'), () => change(-1)),
     multiple && h('span', { 'aria-live': 'polite' }, (index + 1) + ' / ' + images.length),
-    multiple && control('next', '下一张', () => change(1)),
-    control(actual ? 'fit' : 'actual', actual ? '适应窗口' : '原始尺寸', () => zoom(!actual), true),
-    control('close', '关闭预览', close))), document.body)
+    multiple && control('next', t('下一张'), () => change(1)),
+    control(actual ? 'fit' : 'actual', actual ? t('适应窗口') : t('原始尺寸'), () => zoom(!actual), true),
+    control('close', t('关闭预览'), close))), document.body)
 }
 
 // Each slot owns its request and URL. Appending to a live gallery must not
@@ -156,7 +157,7 @@ function MediaPreview({ images, renderThumbnail, onUnavailable, inline }) {
   const [loaded, update] = useState([])
   const [active, show] = useState(null)
   const sources = images.map((image, i) => ({
-    position: i, alt: image.alt || '图片 ' + (i + 1),
+    position: i, alt: image.alt || t('图片 ') + (i + 1),
     ...(image.src ? { src: image.src } : loaded[i]?.source === (image.key ?? image) && loaded[i]),
   }))
   const unavailable = sources.length > 0 && sources.every(image => image.retry)
@@ -164,12 +165,12 @@ function MediaPreview({ images, renderThumbnail, onUnavailable, inline }) {
   const ready = sources.filter(image => image.src)
   const thumbnails = sources.map(({ src, alt, retry, failed }, index) => h('button', {
       type: 'button', key: index, className: 'fx-media-thumb' + (retry ? ' failed' : ''),
-      disabled: !src && !retry, 'aria-label': (retry ? '重试加载' : '放大查看') + alt,
+      disabled: !src && !retry, 'aria-label': (retry ? t('重试加载') : t('放大查看')) + alt,
       onClick: retry || (e => show({ index, trigger: e.currentTarget })),
     }, src ? h('img', { src, alt, referrerPolicy: 'no-referrer', draggable: false, onError: () => {
       if (active?.index === index) show(null)
       failed?.()
-    } }) : retry ? '图片加载失败，点击重试' : '正在加载图片…'))
+    } }) : retry ? t('图片加载失败，点击重试') : t('正在加载图片…')))
   return h(inline ? 'span' : 'div', { className: 'fx-media-grid' },
     images.map((image, index) => image.load && h(ImageLoader, { key: index, image, index, update })),
     renderThumbnail ? thumbnails.map(renderThumbnail) : thumbnails,

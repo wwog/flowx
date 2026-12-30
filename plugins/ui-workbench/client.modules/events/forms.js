@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { renderSidebarOnly } from '../views/inspector.js'
 import { editNode, flushAutosave, scheduleAutosave } from '../actions/autosave.js'
 import { historySelectStep, scheduleHistoryTick } from '../actions/playback.js'
@@ -20,7 +21,7 @@ function editRetry(app, target, node) {
   const valid = target.validity.valid
   target.classList.toggle('invalid', !valid)
   target.setAttribute('aria-invalid', String(!valid))
-  error.textContent = valid ? '' : `请输入 ${spec.minimum} 到 ${spec.maximum} 的${spec.type === 'integer' ? '整数' : '数值'}`
+  error.textContent = valid ? '' : t('请输入 {min} 到 {max} 的{type}', { min: spec.minimum, max: spec.maximum, type: spec.type === 'integer' ? t('整数') : t('数值') })
   if (!valid) return
   const value = target.value === '' ? undefined : Number(target.value)
   if (value === node.retry?.[key]) return
@@ -44,7 +45,7 @@ function parseConfigInput(app, target, node) {
   if (kind === 'boolean') {
     value = Boolean(target.checked)
     const label = target.closest('.fx-check')?.querySelector('[data-check-label]')
-    if (label) label.textContent = target.checked ? '是' : '否'
+    if (label) label.textContent = target.checked ? t('是') : t('否')
   } else if (kind === 'number') {
     value = target.value === '' ? undefined : Number(target.value)
     if (value !== undefined && !Number.isFinite(value)) return
@@ -54,7 +55,7 @@ function parseConfigInput(app, target, node) {
     const parsed = parseSmartValue(target.value)
     if ('error' in parsed) {
       return setJsonError(app.state.workflow, node.id, target,
-        `请输入 {{node.path}} 模板或有效 JSON：${parsed.error instanceof Error ? parsed.error.message : String(parsed.error)}`)
+        t('请输入 {{node.path}} 模板或有效 JSON：{message}', { message: parsed.error instanceof Error ? parsed.error.message : String(parsed.error) }))
     }
     value = parsed.value
     setJsonError(app.state.workflow, node.id, target)
@@ -161,7 +162,7 @@ export function onInput(app, event) {
     try {
       const parsed = JSON.parse(target.value || '{}')
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('config 必须是一个 JSON 对象')
+        throw new Error(t('config 必须是一个 JSON 对象'))
       }
       setJsonError(state.workflow, node.id, target)
       if (sameValue(node.config ?? {}, parsed)) return
@@ -171,7 +172,7 @@ export function onInput(app, event) {
         scheduleAutosave(app, { defer: true })
       })
     } catch (error) {
-      setJsonError(state.workflow, node.id, target, `JSON 无效：${error instanceof Error ? error.message : String(error)}`)
+      setJsonError(state.workflow, node.id, target, t('JSON 无效：{message}', { message: error instanceof Error ? error.message : String(error) }))
     }
   }
 }

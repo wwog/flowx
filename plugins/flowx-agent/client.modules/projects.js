@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { apiRequest, titleDetails } from '@flowx/client-modules/ui'
 import { promptBadge, promptKind, promptLabels } from './prompts.js'
@@ -7,14 +8,14 @@ export function scrollTitle(text) {
   return h('span', { 'data-scroll-title': '' }, h('bdi', null, text))
 }
 
-const dateTime = new Intl.DateTimeFormat('zh-CN', {
+const dateTime = t.formatter(Intl.DateTimeFormat, {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 })
-const formatTime = time => time == null ? '未记录' : dateTime.format(time)
+const formatTime = time => time == null ? t('未记录') : dateTime.format(time)
 
 function workflowLink(shell, chat) {
   if (!chat.workflowRun) return null
-  return button('查看「' + chat.title + '」的执行记录', () => shell.navigate('main', chat.workflowRun),
+  return button(t('查看「') + chat.title + t('」的执行记录'), () => shell.navigate('main', chat.workflowRun),
     icon('workflow', 14), { className: 'ag-workflow' })
 }
 
@@ -59,13 +60,13 @@ function progressMotion(visit) {
 
 function progress(spin) {
   return h('svg', { className: 'ag-spin', width: 11, height: 11, viewBox: '0 0 11 11',
-    fill: 'none', strokeWidth: 1.5, role: 'img', 'aria-label': '进行中' },
+    fill: 'none', strokeWidth: 1.5, role: 'img', 'aria-label': t('进行中') },
     h('circle', { cx: 5.5, cy: 5.5, r: 4.75, stroke: 'var(--fx-border-strong)' }),
     h('path', { ref: spin, d: 'M10.25 5.5a4.75 4.75 0 0 1-9.5 0', stroke: 'var(--fx-muted)' }))
 }
 
 function chatStatus(chat, current, unread, spin) {
-  if (chat.queued) return { status: '排队中', indicator: h('small', { className: 'fx-side-count' }, '排队中') }
+  if (chat.queued) return { status: t('排队中'), indicator: h('small', { className: 'fx-side-count' }, t('排队中')) }
   const kind = promptKind(chat.waiting)
   const prompt = promptLabels[kind]
   // The open chat already shows its questions. Async questions can coexist with ongoing work.
@@ -73,7 +74,7 @@ function chatStatus(chat, current, unread, spin) {
     return { status: prompt, indicator: promptBadge(kind) }
   }
   return {
-    status: prompt || (chat.running ? '进行中' : unread && '未读'),
+    status: prompt || (chat.running ? t('进行中') : unread && t('未读')),
     indicator: h('span', { className: 'ag-chat-status' },
       chat.running ? chat.waiting !== 'input' && progress(spin) : unread && h('i', { className: 'ag-unread' })),
   }
@@ -82,16 +83,16 @@ function chatStatus(chat, current, unread, spin) {
 function chatLabel(chat, status) {
   return {
     className: 'ag-label', 'data-tooltip': undefined,
-    'aria-description': [chat.workflowRun && '工作流创建', chat.pinned && '已置顶', status].filter(Boolean).join('，') || undefined,
+    'aria-description': [chat.workflowRun && t('工作流创建'), chat.pinned && t('已置顶'), status].filter(Boolean).join('，') || undefined,
     ref(node) {
       if (!node) return
       titleDetails.set(node, async signal => {
         const { startedAt, messageCount, lastMessageAt } = await apiRequest(
           '/agent/chats/' + encodeURIComponent(chat.id) + '/summary', { signal, cache: 'no-store' })
         return [
-          ['会话开始', formatTime(startedAt)],
-          ['消息条数', String(messageCount)],
-          ['最后消息', messageCount ? formatTime(lastMessageAt) : '暂无消息'],
+          [t('会话开始'), formatTime(startedAt)],
+          [t('消息条数'), String(messageCount)],
+          [t('最后消息'), messageCount ? formatTime(lastMessageAt) : t('暂无消息')],
         ]
       })
     },
@@ -106,11 +107,11 @@ function ChatMenu({ target, chat, dismiss, updateChat, open }) {
     }, [icon(glyph, 15), label], { role: 'menuitem', 'data-tooltip': undefined, tabIndex: -1, disabled })
   }
   const busy = chat.running || chat.queued
-  return h(ActionMenu, { label: '会话操作', target, dismiss },
-    item(chat.pinned ? '取消置顶' : '置顶', chat.pinned ? 'unpin' : 'pin', () => updateChat(chat, 'pin', { pinned: !chat.pinned })),
-    !chat.channel && item('重命名', 'rename', () => open({ type: 'rename', chat }), busy),
-    chat.canSync && item('释放会话', 'unlock', () => updateChat(chat, 'release', {}), busy || !chat.canRelease),
-    !chat.channel && item('归档', 'archive', () => updateChat(chat, 'edit', { archive: true }), busy))
+  return h(ActionMenu, { label: t('会话操作'), target, dismiss },
+    item(chat.pinned ? t('取消置顶') : t('置顶'), chat.pinned ? 'unpin' : 'pin', () => updateChat(chat, 'pin', { pinned: !chat.pinned })),
+    !chat.channel && item(t('重命名'), 'rename', () => open({ type: 'rename', chat }), busy),
+    chat.canSync && item(t('释放会话'), 'unlock', () => updateChat(chat, 'release', {}), busy || !chat.canRelease),
+    !chat.channel && item(t('归档'), 'archive', () => updateChat(chat, 'edit', { archive: true }), busy))
 }
 
 const projectChatLimit = 5
@@ -170,28 +171,28 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
       ], chatLabel(chat, status)))
   }
   return h('aside', { className: 'ag-side' },
-    h('input', { className: 'ag-search', type: 'search', value: search, placeholder: '搜索项目或聊天',
-      'aria-label': '搜索项目或聊天', onChange: e => filter(e.target.value),
+    h('input', { className: 'ag-search', type: 'search', value: search, placeholder: t('搜索项目或聊天'),
+      'aria-label': t('搜索项目或聊天'), onChange: e => filter(e.target.value),
       onKeyDown: e => {
         if (e.key !== 'Escape' || !search || e.nativeEvent.isComposing) return
         e.stopPropagation()
         filter('')
       } }),
-    button('新聊天', () => select(''), [icon('new'), '新聊天'], {
+    button(t('新聊天'), () => select(''), [icon('new'), t('新聊天')], {
       className: 'ag-new', 'aria-current': project?.id === '' && !chatId && section !== 'queue' ? 'page' : undefined,
     }),
     h('div', { className: 'ag-row ag-queue-link' + (section === 'queue' ? ' selected' : '') },
-      button('Agent 队列', showQueue, [icon('menu'), h('span', null, h('span', { className: 'ag-queue-prefix' }, 'Agent '), '队列'),
+      button(t('智能体队列'), showQueue, [icon('menu'), h('span', null, h('span', { className: 'ag-queue-prefix' }, t('智能体') + (t.language === 'en' ? ' ' : '')), t('队列')),
         queued.length > 0 && h('span', { className: 'ag-queue-meta', 'aria-hidden': true },
           prompts.map(promptBadge), h('span', { className: 'fx-side-count' }, queued.length))], {
         className: 'ag-label',
-        'aria-description': queued.length ? [queued.length + ' 个任务', ...prompts.map(kind => promptLabels[kind])].join('，') : undefined,
+        'aria-description': queued.length ? [queued.length + t(' 个任务'), ...prompts.map(kind => promptLabels[kind])].join('，') : undefined,
       })),
     channels.filter(c => c.connected && matches(c.title)).map(row('channel')),
     h('div', { className: 'ag-tree fx-scroll', onScroll: () => setMenu(null) },
-      !!pinned.length && h('div', { className: 'ag-section' }, '置顶'),
+      !!pinned.length && h('div', { className: 'ag-section' }, t('置顶')),
       pinned.map(row('recent')),
-      h('div', { className: 'ag-section' }, '项目', button('添加项目', () => open({ type: 'add' }), icon('plus'))),
+      h('div', { className: 'ag-section' }, t('项目'), button(t('添加项目'), () => open({ type: 'add' }), icon('plus'))),
       groups.map(({ p, current, chats, expanded, showAll }) => {
         if (!matches(p.name) && !chats.length) return null
         return h('div', { key: p.id, className: 'ag-group' },
@@ -202,24 +203,24 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
             }, [icon(expanded ? 'open' : 'folder'), scrollTitle(p.name)], {
               className: 'ag-label', 'aria-expanded': !!expanded, 'data-tooltip': undefined,
               'aria-label': p.name + '，' + p.cwd,
-              ref(node) { if (node) titleDetails.set(node, () => [['项目目录', p.cwd]]) },
+              ref(node) { if (node) titleDetails.set(node, () => [[t('项目目录'), p.cwd]]) },
             }),
-            !p.self && button('项目设置', () => open({ type: 'project', project: p }), icon('more'), { className: 'ag-hover' }),
-            button('在 ' + p.name + ' 新建聊天', () => { setProjectOpen(p.id, true); select(p.id) },
+            !p.self && button(t('项目设置'), () => open({ type: 'project', project: p }), icon('more'), { className: 'ag-hover' }),
+            button(t('在 ') + p.name + t(' 新建聊天'), () => { setProjectOpen(p.id, true); select(p.id) },
               icon('new', 15), { className: 'ag-hover' })),
           chats.length > 0 && h(Reveal, { open: expanded }, () => h('div', { className: 'ag-nested' },
             chats.slice(0, projectChatLimit).map(row('project')),
             chats.length > projectChatLimit && h(Reveal, { open: showAll }, () => chats.slice(projectChatLimit).map(row('project'))),
-            !search && chats.length > projectChatLimit && button(showAll ? '收起' : '展开显示',
+            !search && chats.length > projectChatLimit && button(showAll ? t('收起') : t('展开显示'),
               () => expand({ ...more, [p.id]: !showAll }), undefined, { className: 'ag-more', 'aria-expanded': showAll }))))
       }),
       !!recent.length && h('div', { className: 'ag-recent' },
-        h('h2', { className: 'ag-section' }, search ? '最近' :
-          button('最近', () => setRecentOpen(open => !open), ['最近', icon('down', 14)], {
+        h('h2', { className: 'ag-section' }, search ? t('最近') :
+          button(t('最近'), () => setRecentOpen(open => !open), [t('最近'), icon('down', 14)], {
             className: 'ag-recent-toggle', 'aria-expanded': recentOpen, 'data-tooltip': undefined,
           })),
         h(Reveal, { open: recentExpanded }, () => recent.map(row('recent')))),
-      channels.some(c => !c.connected) && button('通讯会话历史', () => open({ type: 'channels' }))),
+      channels.some(c => !c.connected) && button(t('通讯会话历史'), () => open({ type: 'channels' }))),
     menuChat && h(ChatMenu, { target: menu, chat: menuChat, dismiss: setMenu, updateChat, open }))
 }
 
@@ -240,10 +241,10 @@ function Binding({ source, project, update, connect }) {
   return h('form', { onSubmit: e => { e.preventDefault(); save(key) } },
     h('div', { className: 'ag-line' }, h('strong', null, source.name),
       binding && h('span', null, binding.name + ' · ' + binding.key),
-      binding && button('解除绑定', () => save(null), undefined, { disabled: busy })),
+      binding && button(t('解除绑定'), () => save(null), undefined, { disabled: busy })),
     !!rows.length && h(Dropdown, {
-      label: source.name + ' 项目', value: rows.findIndex(x => x.key === key && (x.site ?? '') === site),
-      options: [[-1, '选择项目或在下方填写'], ...rows.map((r, i) => [i, r.name + ' · ' + r.key + (r.site ? ' · ' + r.site : '')])],
+      label: source.name + t(' 项目'), value: rows.findIndex(x => x.key === key && (x.site ?? '') === site),
+      options: [[-1, t('选择项目或在下方填写')], ...rows.map((r, i) => [i, r.name + ' · ' + r.key + (r.site ? ' · ' + r.site : '')])],
       onChange: value => {
         const item = rows[Number(value)]
         setKey(item?.key ?? '')
@@ -251,11 +252,11 @@ function Binding({ source, project, update, connect }) {
       },
     }),
     h('div', { className: 'ag-line' },
-      h('input', { required: true, value: key, 'aria-label': source.name + ' 项目编号',
-        placeholder: loading ? '正在加载项目…' : source.id === 'tapd' ? 'TAPD 项目 ID' : '项目键，如 FLOW',
+      h('input', { required: true, value: key, 'aria-label': source.name + t(' 项目编号'),
+        placeholder: loading ? t('正在加载项目…') : source.id === 'tapd' ? t('TAPD 项目 ID') : t('项目键，如 FLOW'),
         onChange: e => setKey(e.target.value) }),
-      h('button', { className: 'ag-primary', disabled: busy || !key.trim() }, busy ? '验证中…' : '验证并绑定')),
-    message && h('div', { className: 'ag-error' }, message, connect && button('前往 Apps', connect)))
+      h('button', { className: 'ag-primary', disabled: busy || !key.trim() }, busy ? t('验证中…') : t('验证并绑定'))),
+    message && h('div', { className: 'ag-error' }, message, connect && button(t('前往应用'), connect)))
 }
 
 export function Dialog({ dialog, close, data, update, select, shell, insert, FilePicker }) {
@@ -279,9 +280,9 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
     return () => el.close()
   }, [])
   const labels = {
-    add: ['添加项目', '项目目录绝对路径', '添加'],
-    project: ['项目设置'], rename: ['重命名会话', '会话标题', '保存'], archive: ['已归档对话'], channels: ['通讯会话历史'],
-    issue: ['引用工作项', source === 'tapd' ? '缺陷 ID' : '工作项键，如 FLOW-123', '插入输入框'],
+    add: [t('添加项目'), t('项目目录绝对路径'), t('添加')],
+    project: [t('项目设置')], rename: [t('重命名会话'), t('会话标题'), t('保存')], archive: [t('已归档对话')], channels: [t('通讯会话历史')],
+    issue: [t('引用工作项'), source === 'tapd' ? t('缺陷 ID') : t('工作项键，如 FLOW-123'), t('插入输入框')],
   }[type]
   const submit = entry => run(async () => {
     if (type === 'issue') {
@@ -300,37 +301,37 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
     close()
   })
   return h('dialog', { className: 'ag-dialog', ref, onCancel: close },
-    h('header', null, labels[0], button('关闭', close, icon('close'))),
+    h('header', null, labels[0], button(t('关闭'), close, icon('close'))),
     type === 'channels' ? h('div', null,
-      h('p', null, '已断开的会话仅供查看。重新扫码会创建独立的新会话。'),
+      h('p', null, t('已断开的会话仅供查看。重新扫码会创建独立的新会话。')),
       data.channels.filter(c => !c.connected).map(entry => h('div', { key: entry.id, className: 'ag-line' },
         scrollTitle(entry.title + ' · ' + entry.projectName), h('small', null, new Date(entry.updated).toLocaleString()),
-        button('查看', () => { select(entry.project, entry); close() }))))
+        button(t('查看'), () => { select(entry.project, entry); close() }))))
     : type === 'archive' ? h('div', null,
-      archive?.length === 0 && h('p', null, '暂无已归档对话'),
+      archive?.length === 0 && h('p', null, t('暂无已归档对话')),
       archive?.map(entry => h('div', { key: entry.id, className: 'ag-line' }, workflowLink(shell, entry), scrollTitle(entry.title),
-        button('恢复', () => submit(entry), undefined, { disabled: busy }))))
+        button(t('恢复'), () => submit(entry), undefined, { disabled: busy }))))
     : type === 'project' ? h('div', null, h('p', null, project.cwd),
       data.sources.map(s => h(Binding, { key: s.id, source: s, project,
         connect: shell.pages().includes('apps') ? () => shell.navigate('apps') : null,
         update: p => { setProject(p); update() },
       })),
-      !data.sources.length && h('p', null, '启用 Apps 和项目连接插件后即可绑定。'),
-      h('footer', null, button('从列表移除', () => submit(), undefined, { className: 'ag-danger', disabled: busy }),
-        button('完成', close, undefined, { className: 'ag-primary' })))
+      !data.sources.length && h('p', null, t('启用应用和项目连接插件后即可绑定。')),
+      h('footer', null, button(t('从列表移除'), () => submit(), undefined, { className: 'ag-danger', disabled: busy }),
+        button(t('完成'), close, undefined, { className: 'ag-primary' })))
     : h('form', { onSubmit: e => { e.preventDefault(); submit() } },
       type === 'issue' && h(Dropdown, {
-        label: '工作项来源', value: source, onChange: setSource,
+        label: t('工作项来源'), value: source, onChange: setSource,
         options: bindings.map(id => [id, id + ' · ' + project.bindings[id].key]),
       }),
       h('label', { htmlFor: 'ag-dialog-value' }, labels[1]),
       h('div', { className: 'ag-line' },
         h('input', { id: 'ag-dialog-value', autoFocus: true, required: true, value, onChange: e => set(e.target.value),
           maxLength: type === 'rename' ? 100 : undefined, placeholder: type === 'add' ? '/Users/me/projects/my-app' : labels[1] }),
-        type === 'add' && FilePicker && button('选择文件夹', () => browse(true), [icon('open'), '浏览'], { disabled: busy })),
-      type === 'add' && h('small', null, '使用运行 flowx 的计算机上的目录。Agent 将在这里工作。'),
-      h('footer', null, type === 'rename' && button('取消', close),
-        h('button', { type: 'submit', className: 'ag-primary', disabled: busy || !value.trim() }, busy ? '处理中…' : labels[2]))),
+        type === 'add' && FilePicker && button(t('选择文件夹'), () => browse(true), [icon('open'), t('浏览')], { disabled: busy })),
+      type === 'add' && h('small', null, t('使用运行 flowx 的计算机上的目录。智能体将在这里工作。')),
+      h('footer', null, type === 'rename' && button(t('取消'), close),
+        h('button', { type: 'submit', className: 'ag-primary', disabled: busy || !value.trim() }, busy ? t('处理中…') : labels[2]))),
     browsing && h(FilePicker, { mode: 'directory', initial: value.trim() || undefined,
       onClose: path => { browse(false); if (path) { set(path); fail('') } } }),
     (error || archiveError) && h('div', { className: 'ag-error' }, error || archiveError))

@@ -1,3 +1,4 @@
+import { t } from '../locale.js'
 import { editNode, scheduleAutosave } from './autosave.js'
 import { defaultPosition, insertionPosition, nodeMoves } from '../canvas/layout.js'
 import { positionCard } from '../canvas/edges.js'
@@ -19,7 +20,7 @@ export function addNode(app, type, next) {
   const { state } = app
   if (!state.draft) return
   const node = createNode(state, type)
-  if (!node) return showToast(app, `未知节点类型：${type}`, 'error')
+  if (!node) return showToast(app, t('未知节点类型：{type}', { type }), 'error')
   return editNode(app, () => insertStep(app, node, next), { addedType: type })
 }
 
@@ -40,8 +41,8 @@ function insertStep(app, node, next) {
   state.helpNodeId = null
   scheduleAutosave(app)
   renderEditor(app)
-  if (result.downstream && isLoopNodeType(node.type)) showToast(app, '已接回原下游，请连接循环体。')
-  if (!next) showToast(app, `已添加「${node.title}」，可拖右侧端口连接下一步`)
+  if (result.downstream && isLoopNodeType(node.type)) showToast(app, t('已接回原下游，请连接循环体。'))
+  if (!next) showToast(app, t('已添加「{title}」，可拖右侧端口连接下一步', { title: node.title }))
 }
 
 export function deleteNode(app, id) {
@@ -57,7 +58,7 @@ export function deleteNode(app, id) {
   if (!selectedEdge(state)) state.selectedEdgeId = null
   scheduleAutosave(app)
   renderEditor(app)
-  showToast(app, '已删除节点及相连的连线')
+  showToast(app, t('已删除节点及相连的连线'))
 }
 
 export function moveNode(app, id, key) {
@@ -72,7 +73,7 @@ export function moveNode(app, id, key) {
   node.position = { x, y }
   positionCard(app, card, node.position)
   revealCanvasControl(app, card)
-  rootEl.querySelector('.fx-move-status').textContent = `${card.querySelector('.fx-node-title').textContent} 已向${name}移动`
+  rootEl.querySelector('.fx-move-status').textContent = t('{title} 已向{direction}移动', { title: card.querySelector('.fx-node-title').textContent, direction: name })
   scheduleAutosave(app, { defer: true })
 }
 
@@ -84,7 +85,7 @@ export function deleteEdge(app, edge) {
   state.helpNodeId = null
   scheduleAutosave(app)
   renderEditor(app)
-  showToast(app, '已删除连线')
+  showToast(app, t('已删除连线'))
 }
 
 export function createEdge(app, fromId, toId, fromPort) {

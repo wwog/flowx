@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { createElement as h, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { icon } from './ui.js'
@@ -75,7 +76,7 @@ function useBookmarks(storage, chat, visit) {
           if (active) setSaved(ids)
         }
         if (active) fail('')
-      } catch { if (active) fail('读取书签失败') }
+      } catch { if (active) fail(t('读取书签失败')) }
     }
     const off = storage.onChange(read)
     read()
@@ -90,7 +91,7 @@ function useBookmarks(storage, chat, visit) {
       else await storage.delete(prefix + id)
       setSaved(current => withBookmark(current, id, marked))
       fail('')
-    } catch { fail('保存书签失败') }
+    } catch { fail(t('保存书签失败')) }
     finally { wait(false) }
   }
   return { saved, toggle, saving, error }
@@ -260,7 +261,7 @@ function Rail({ prompts, list, follow, storage, chat, visit }) {
   }
 
   const marked = saved?.has(preview) ?? false
-  return h('nav', { className: 'ag-rail', 'aria-label': '用户消息', onKeyDown: keyDown,
+  return h('nav', { className: 'ag-rail', 'aria-label': t('用户消息'), onKeyDown: keyDown,
     onPointerLeave: () => {
       if (!drag.current && !track.current.nextElementSibling?.querySelector(':focus-visible')) show(null)
     },
@@ -274,7 +275,7 @@ function Rail({ prompts, list, follow, storage, chat, visit }) {
   }, prompts.map((prompt, i) => {
     const bookmarked = saved?.has(prompt.id)
     return h('button', { key: prompt.id, type: 'button', 'data-prompt': prompt.id, 'data-index': i,
-      'aria-label': '跳到第 ' + (i + 1) + ' 条用户消息' + (bookmarked ? '，已添加书签' : ''),
+      'aria-label': t('跳到第 ') + (i + 1) + t(' 条用户消息') + (bookmarked ? t('，已添加书签') : ''),
       'aria-current': i >= first && i <= last || undefined, 'aria-keyshortcuts': 'ArrowRight',
       'aria-describedby': i === index ? id : undefined, tabIndex: i === (focusIndex < 0 ? first : focusIndex) ? 0 : -1,
       'data-distance': selected && Math.abs(index - i) <= 3 ? Math.abs(index - i) : undefined,
@@ -292,12 +293,12 @@ function Rail({ prompts, list, follow, storage, chat, visit }) {
         jump(i, false)
       },
     }, h('span', { 'data-bookmarked': bookmarked || undefined }))
-  })), selected && h('div', { className: 'ag-rail-card', role: 'dialog', 'aria-label': '消息预览' },
+  })), selected && h('div', { className: 'ag-rail-card', role: 'dialog', 'aria-label': t('消息预览') },
     h('div', { id },
-      h('span', null, selected.text?.trim() || '（无内容）'),
+      h('span', null, selected.text?.trim() || t('（无内容）')),
       selected.reply && h(ReplyPreview, { text: selected.reply }),
-      selected.image && h('div', { className: 'ag-rail-image' }, icon('image', 14), '图片')),
-    h('button', { type: 'button', 'aria-label': marked ? '移除书签' : '添加书签', 'aria-pressed': marked,
+      selected.image && h('div', { className: 'ag-rail-image' }, icon('image', 14), t('图片'))),
+    h('button', { type: 'button', 'aria-label': marked ? t('移除书签') : t('添加书签'), 'aria-pressed': marked,
       tabIndex: focusIndex === index ? 0 : -1,
       disabled: !saved, 'aria-disabled': saving, onClick: () => toggle(preview) }, icon('bookmark', 16)),
     error && h('small', { role: 'alert' }, error)))

@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { basename, h, icon, tool } from './ui.js'
 import { formatOf, render } from './preview.js'
 
@@ -39,11 +40,11 @@ function editor(cm, path, content, changed, wrap, readOnly) {
     extensions: [cm.basicSetup, wrap.of([]), cm.EditorState.readOnly.of(readOnly), cm.EditorView.editable.of(!readOnly),
       cm.syntaxHighlighting(syntax), language(cm, path),
       cm.EditorState.phrases.of({
-        Find: '查找', Replace: '替换', next: '下一个', previous: '上一个', all: '全选', close: '关闭查找',
-        'match case': '区分大小写', regexp: '正则', 'by word': '全词', replace: '替换', 'replace all': '全部替换',
-        'Go to line': '跳转到行', go: '跳转', 'current match': '当前匹配', 'on line': '行号',
+        Find: t('查找'), Replace: t('替换'), next: t('下一个'), previous: t('上一个'), all: t('全选'), close: t('关闭查找'),
+        'match case': t('区分大小写'), regexp: t('正则'), 'by word': t('全词'), replace: t('替换'), 'replace all': t('全部替换'),
+        'Go to line': t('跳转到行'), go: t('跳转'), 'current match': t('当前匹配'), 'on line': t('行号'),
       }),
-      cm.EditorView.contentAttributes.of({ 'aria-label': (readOnly ? '查看 ' : '编辑 ') + basename(path), spellcheck: 'false' }),
+      cm.EditorView.contentAttributes.of({ 'aria-label': (readOnly ? t('查看 ') : t('编辑 ')) + basename(path), spellcheck: 'false' }),
       cm.EditorView.updateListener.of(update => { if (update.docChanged) changed() })],
   })
   return view
@@ -110,8 +111,8 @@ export async function viewer(path, data, changed, backToFile) {
     delete data.base64
   }
   if (data.action) {
-    const back = tool('close', '返回文件', backToFile)
-    const count = h('span', {}, data.action === 'blame' ? 'Git 逐行追溯' : '文件更改')
+    const back = tool('close', t('返回文件'), backToFile)
+    const count = h('span', {}, data.action === 'blame' ? t('Git 逐行追溯') : t('文件更改'))
     const history = h('div', { class: 'rb-history' }, count)
     if (data.action === 'patch') {
       const starts = [...data.content.matchAll(/^@@ /gm)].map(match => match.index)
@@ -123,7 +124,7 @@ export async function viewer(path, data, changed, backToFile) {
       }
       if (starts.length) {
         count.textContent = '1/' + starts.length
-        history.append(tool('up', '上一个更改', () => move(-1)), tool('down', '下一个更改', () => move(1)))
+        history.append(tool('up', t('上一个更改'), () => move(-1)), tool('down', t('下一个更改'), () => move(1)))
       }
     }
     history.append(back)

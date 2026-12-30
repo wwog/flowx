@@ -130,7 +130,7 @@ export function submissions(ctx: Context, installer: PluginInstaller, dataDir: s
 
   for (const action of ['inspect', 'draft', 'discard', 'preview', 'file', 'submit', 'delist-preview', 'delist-submit', 'refresh']) {
     ctx.server.route('POST', base + '/' + action, async req => {
-      if (!ctx.apps) invalid('请启用 Apps')
+      if (!ctx.apps) invalid('请启用应用')
       ctx.apps.checkRequest(req)
       const signal = AbortSignal.any([lifetime, req.signal])
       const data = (req.body || {}) as Input

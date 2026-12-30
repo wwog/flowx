@@ -1,3 +1,4 @@
+import { t } from './locale.js'
 import { Component, createElement as h, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, button, Reveal, icon, PreviewContext, previewImages } from './ui.js'
 import { ReplyActions } from './reply-actions.js'
@@ -71,7 +72,7 @@ function elapsed(ms) {
   const seconds = Math.max(1, Math.round(ms / 1000))
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor(seconds / 60) % 60
-  return ['用时', hours && hours + '小时', minutes && minutes + '分钟', seconds % 60 && seconds % 60 + '秒']
+  return [t('用时'), hours && hours + t('小时'), minutes && minutes + t('分钟'), seconds % 60 && seconds % 60 + t('秒')]
     .filter(Boolean).join(' ')
 }
 
@@ -143,13 +144,13 @@ const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edi
       cancel()
     }
   }, [expanded, loadOrder, turn.chat, turn.id, visit])
-  const total = '已执行 ' + count + ' 项操作'
+  const total = t('已执行 ') + count + t(' 项操作')
   // The last tool group owns the status even between calls. Never append a
   // second row just because the next command hasn't arrived yet.
   const owner = running && (pending && tools.find(item => item.id === pending.itemId)
     || (last?.type === 'activity' && last))
-  const status = turn.input.to ? '正在发送' : pending ? (pending.questions ? '等待你的回答' : '等待批准')
-    : reply?.phase === 'final_answer' ? '正在回复' : turn.activityTitle || '正在思考'
+  const status = turn.input.to ? t('正在发送') : pending ? (pending.questions ? t('等待你的回答') : t('等待批准'))
+    : reply?.phase === 'final_answer' ? t('正在回复') : turn.activityTitle || t('正在思考')
   function message(item, outputs) {
     const live = running && turn.live && item === last && !pending && !item?.questions?.length
     return h('div', { key: outputs ? 'image-reply' : item.id, className: 'ag-message',
@@ -164,7 +165,7 @@ const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edi
     if (item.type === 'user') return h(UserMessage, { key: item.id, message: item, images: turn.input.followupImages?.[item.id] })
     if (item.type === 'card') {
       const View = cardView(item.card.kind)
-      return View ? h(View, { key: item.id, card: item.card, readOnly: connected === false }) : h('small', { key: item.id }, item.text + ' · 服务不可用')
+      return View ? h(View, { key: item.id, card: item.card, readOnly: connected === false }) : h('small', { key: item.id }, item.text + t(' · 服务不可用'))
     }
     if (!item.text) return null
     if (item.type === 'plan') return h('div', { key: item.id, className: 'ag-plan' }, item.text)
@@ -197,13 +198,13 @@ const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edi
   if (images.length) rows.push(message(reply, h(GeneratedImages, { items: images, turn, followTail })))
   return h('article', { className: images.length ? 'ag-image-turn' : undefined, 'data-sent-at': sentAt },
     task && h(Origin, { shell, task }),
-    turn.input.source && h('small', { className: 'ag-origin' }, '来自' + turn.input.source),
-    turn.input.localOnly && h('small', { className: 'ag-origin' }, '本轮回复仅在 Flowx 显示'),
-    turn.input.to && h('small', { className: 'ag-origin' }, '直发' + turn.input.to),
-    turn.status === 'queued' && h('small', { className: 'ag-origin' }, '正在排队，等待项目空闲'),
+    turn.input.source && h('small', { className: 'ag-origin' }, t('来自') + turn.input.source),
+    turn.input.localOnly && h('small', { className: 'ag-origin' }, t('本轮回复仅在 Flowx 显示')),
+    turn.input.to && h('small', { className: 'ag-origin' }, t('直发') + turn.input.to),
+    turn.status === 'queued' && h('small', { className: 'ag-origin' }, t('正在排队，等待项目空闲')),
     h(UserMessage, { message: turn.input, images: turn.input.images,
       sentAt, edit: edit && (() => edit(turn.id)), editor }),
-    grouped && button('查看工作过程', () => toggle(!expanded),
+    grouped && button(t('查看工作过程'), () => toggle(!expanded),
       [h('span', { className: expanded && loadOrder ? 'ag-shimmer' : undefined }, Number.isFinite(turn.durationMs) ? elapsed(turn.durationMs) : total), icon('down', 13)],
       { className: startedLive ? 'ag-steps ag-settle' : 'ag-steps', 'data-tooltip': total, 'aria-expanded': expanded, 'aria-busy': expanded && loadOrder }),
     h(ResourceContext.Provider, { value: resources }, rows, !final && changes),
@@ -211,34 +212,34 @@ const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edi
     h('div', { className: 'ag-working', role: 'status' },
       h('span', { className: pending ? undefined : 'ag-shimmer' }, status)),
     turn.status === 'interrupted' && (!turn.input.imported || turn.input.stoppedAt != null || turn.durationMs != null) &&
-      h('small', null, '已停止'),
+      h('small', null, t('已停止')),
     turn.error && h('div', { className: 'ag-error' }, turn.error,
-      turn.input.to && connected && button('填回输入框', () => restoreText(turn.input.text), undefined, {
-        disabled: !restoreText, 'data-tooltip': restoreText ? undefined : '请先清空草稿和附件',
+      turn.input.to && connected && button(t('填回输入框'), () => restoreText(turn.input.text), undefined, {
+        disabled: !restoreText, 'data-tooltip': restoreText ? undefined : t('请先清空草稿和附件'),
       })))
 })
 
-const timestamp = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+const timestamp = t.formatter(Intl.DateTimeFormat, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
-const WorkflowMessage = memo(function WorkflowMessage({ message, shell }) {
+const WorkflowMessage = memo(function WorkflowMessage({ language, message, shell }) {
   const { id, chat, created, runs, text, filename, imageCount, status, attachmentError } = message
   const received = message.direction === 'received'
   const Preview = useContext(PreviewContext)
-  const images = useMemo(() => previewImages(chat, 'workflow-image', { message: id }, '工作流图片', imageCount),
-    [chat, id, imageCount])
+  const images = useMemo(() => previewImages(chat, 'workflow-image', { message: id }, t('工作流图片'), imageCount),
+    [chat, id, imageCount, language])
   return h('article', { className: 'ag-workflow-message' + (received ? ' received' : ''), 'data-sent-at': created },
     h('div', { className: 'ag-origin' },
       runs.map(run => {
         const name = run.workflowTitle || run.definitionId
-        return button('查看「' + name + '」的运行记录', () => openRun(shell, run), [
-          icon('workflow', 14), h('span', null, (received ? '工作流收到 · ' : '工作流发送 · ') + name), icon('right', 12),
+        return button(t('查看「') + name + t('」的运行记录'), () => openRun(shell, run), [
+          icon('workflow', 14), h('span', null, (received ? t('工作流收到 · ') : t('工作流发送 · ')) + name), icon('right', 12),
         ], { key: run.runId })
       }),
       h('time', { dateTime: new Date(created).toISOString() }, timestamp.format(created))),
     h('div', { className: received ? 'ag-user' : 'ag-literal' },
-      images.length > 0 && (Preview ? h(Preview, { images }) : h('small', null, '[图片]')),
+      images.length > 0 && (Preview ? h(Preview, { images }) : h('small', null, t('[图片]'))),
       filename && h('div', { className: 'ag-workflow-file' }, icon('clip', 15), filename),
-      text, status && h('small', null, status === 'deleted' ? '消息已删除' : '已编辑'),
+      text, status && h('small', null, status === 'deleted' ? t('消息已删除') : t('已编辑')),
       attachmentError && h('small', null, attachmentError)))
 })
 
@@ -362,7 +363,7 @@ class MessageViewport extends Component {
   }
 }
 
-export const Messages = memo(function Messages({ turns: history, editMessage, workflowMessages, pending, questionId, shell, tasks, target,
+export const Messages = memo(function Messages({ language, turns: history, editMessage, workflowMessages, pending, questionId, shell, tasks, target,
   connected, restoreText, cardView, attachmentCount, actions, storage, unreadTurn, setReadTurn, locked, scrollDate = true }) {
   const list = useRef(null)
   useResourceHints(list, actions?.visit)
@@ -398,7 +399,7 @@ export const Messages = memo(function Messages({ turns: history, editMessage, wo
   function separate(id, sentAt, outgoing) {
     if (startsGroup(sentAt, previous, !rows.length, now, outgoing)) {
       groups.push(id)
-      rows.push(h(TimeSeparator, { key: 'time-' + id, sentAt, now }))
+      rows.push(h(TimeSeparator, { key: 'time-' + id, language, sentAt, now }))
     }
   }
   let next = 0
@@ -407,7 +408,7 @@ export const Messages = memo(function Messages({ turns: history, editMessage, wo
       const message = workflowMessages[next++]
       separate('workflow-' + message.id, message.created, message.direction === 'sent')
       previous = message.created
-      rows.push(h(WorkflowMessage, { key: 'workflow-' + message.id, message, shell }))
+      rows.push(h(WorkflowMessage, { key: 'workflow-' + message.id, language, message, shell }))
     }
   }
   appendMessages(null)
@@ -427,7 +428,7 @@ export const Messages = memo(function Messages({ turns: history, editMessage, wo
     separate(turn.id, sentAt)
     const tail = turn.items.findLast(item => item.type === 'message' || item.type === 'user')
     previous = tail ? tail.sentAt ?? lastMessageAt : sentAt
-    rows.push(h(Message, { key: turn.id, turn, latest: turn === latest,
+    rows.push(h(Message, { key: turn.id, language, turn, latest: turn === latest,
       pending: turn === latest && !pending?.async ? pending : null,
       shell, connected, restoreText, cardView, actions,
       sentAt, lastMessageAt,
@@ -441,7 +442,7 @@ export const Messages = memo(function Messages({ turns: history, editMessage, wo
     h(MessageViewport, { list, onScroll: followTail, groups: groupKeys, locked: !!locked, request: pending?.id ?? pending?.itemId }, rows),
     scrollDate && h(ScrollDate, { list, visit: actions?.visit, groups: groupKeys }),
     h(MessageRail, { list, turns, follow, storage, visit: actions?.visit }),
-    button('回到最新消息', () => {
+    button(t('回到最新消息'), () => {
       list.current.scrollTop = list.current.scrollHeight
       followTail()
     }, running

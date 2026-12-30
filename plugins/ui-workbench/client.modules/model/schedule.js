@@ -1,11 +1,12 @@
-export const weekdays = [...'一二三四五六日']
+import { t } from '../locale.js'
+export const weekdays = () => t.language === 'en' ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] : [...'一二三四五六日']
 
 // Cron steps restart at the next hour or day. Only offer evenly spaced intervals.
-export const intervals = new Map([
-  ['* * * * *', '每分钟'],
-  ...[2, 3, 4, 5, 6, 10, 12, 15, 20, 30].map(n => [`*/${n} * * * *`, `每 ${n} 分钟`]),
-  ['0 * * * *', '每小时'],
-  ...[2, 3, 4, 6, 8, 12].map(n => [`0 */${n} * * *`, `每 ${n} 小时`]),
+export const intervals = () => new Map([
+  ['* * * * *', t('每分钟')],
+  ...[2, 3, 4, 5, 6, 10, 12, 15, 20, 30].map(n => [`*/${n} * * * *`, t('每 {n} 分钟', { n })]),
+  ['0 * * * *', t('每小时')],
+  ...[2, 3, 4, 6, 8, 12].map(n => [`0 */${n} * * *`, t('每 {n} 小时', { n })]),
 ])
 
 // Recognize only schedules the panel can represent without losing constraints.
@@ -15,7 +16,7 @@ export function parseSchedule(cron) {
   if (fields.length === 6 && fields[0] === '0') fields.shift()
   if (fields.length !== 5) return null
   const interval = fields.join(' ')
-  if (intervals.has(interval)) return { kind: 'interval', interval }
+  if (intervals().has(interval)) return { kind: 'interval', interval }
 
   const [minute, hour, day, month, week] = fields
   if (month !== '*' || !/^[0-5]?\d$/.test(minute) || !/^([01]?\d|2[0-3])$/.test(hour)) return null
@@ -43,8 +44,8 @@ export function scheduleSummary(cron) {
   const schedule = parseSchedule(cron)
   if (!schedule) return `cron  ${cron}`
   const { kind, time, interval, days, day } = schedule
-  if (kind === 'interval') return intervals.get(interval)
-  if (kind === 'weekly') return `周${days.map(d => weekdays[d - 1]).join('、')} ${time}`
-  if (kind === 'monthly') return `每月${day === 'L' ? '最后一天' : ` ${day} 日`} ${time}`
-  return `${kind === 'weekdays' ? '周一至周五' : '每天'} ${time}`
+  if (kind === 'interval') return intervals().get(interval)
+  if (kind === 'weekly') return t('周{days} {time}', { days: days.map(d => weekdays()[d - 1]).join(t.language === 'en' ? ', ' : '、'), time })
+  if (kind === 'monthly') return t('每月{day} {time}', { day: day === 'L' ? t('最后一天') : t(' {day} 日', { day }), time })
+  return `${kind === 'weekdays' ? t('周一至周五') : t('每天')} ${time}`
 }
