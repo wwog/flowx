@@ -4,6 +4,8 @@
 
 <h1 align="center">Flowx · 你的私人定制 AI 应用</h1>
 
+![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/wwog/flowx-marketplace?utm_source=oss&utm_medium=github&utm_campaign=wwog%2Fflowx-marketplace&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)
+
 <p align="center">
   <strong>想要什么工具，直接告诉 Flowx。</strong><br>
   用你的 Codex 订阅创建本地应用，让重复的工作每天自动完成。
@@ -28,9 +30,6 @@ https://github.com/user-attachments/assets/306b35a4-29be-4dad-8013-2afedd9cdd4a
 
 ## 你可以直接这样说
 
-在 Agent 侧栏点「新聊天」，就能在独立的工作目录里提问。要处理已有代码，点项目名开始聊天。要创建工作流或插件，选「flowx」项目。
-
-发出第一条消息后，侧栏和顶栏先显示你发的文字，自动生成的标题就绪后会原位替换。
 
 - “工作日早上七点半，查一下杭州的天气，微信告诉我今天适不适合骑车通勤。”
 - “把 Jira 和 TAPD 里分给我的未完成事项按项目分组，列出编号、标题和当前状态。”
