@@ -86,11 +86,21 @@ export function useAgentRead(path, { body, version, visit } = {}) {
   const [result, set] = useState({})
   const active = useRef()
   const pending = useRef()
+  const snapshot = useRef()
   const key = JSON.stringify([path, body])
-  const retry = useCallback(async ({ background = false } = {}) => {
+  const retry = useCallback(async ({ background = false, cursor } = {}) => {
     if (active.current !== retry || typeof path !== 'string' || visit?.aborted) return
+    // Reconcile the first hello with the HTTP read instead of cancelling it.
+    if (cursor) {
+      if (pending.current?.key === key) {
+        pending.current.cursor = cursor
+        return
+      }
+      if (snapshot.current === cursor) return
+    }
     if (background && pending.current?.key === key) return
     pending.current?.controller.abort()
+    snapshot.current = undefined
     const controller = new AbortController()
     const request = pending.current = { key, controller, updates: new Map() }
     set(old => background && old.key === key ? { ...old, loading: true }
@@ -98,6 +108,8 @@ export function useAgentRead(path, { body, version, visit } = {}) {
     try {
       let data = await api(path, body, controller.signal)
       if (controller.signal.aborted) return
+      if (request.cursor && request.cursor !== data.cursor) return retry()
+      snapshot.current = data?.cursor
       for (const apply of request.updates.values()) data = apply(data, false)
       set({ key, version, data })
     } catch (error) {
@@ -136,7 +148,7 @@ export function useAgentEvents(refresh, onMessage, visit) {
   const update = useEffectEvent(event => onMessage?.(event))
   useEffect(() => {
     if (visit?.aborted) return
-    let timer
+    let timer, connected = false
     const events = openEvents('/api/agent/events', window.EventSource)
     function poll() {
       timer ??= setInterval(sync, 2500)
@@ -144,10 +156,12 @@ export function useAgentEvents(refresh, onMessage, visit) {
     }
     if (events) {
       events.addEventListener('hello', event => {
+        const initial = !connected && !timer
+        connected = true
         clearInterval(timer)
         timer = undefined
         disconnect(false)
-        sync(event)
+        sync(event, initial)
       })
       events.addEventListener('refresh', sync)
       events.addEventListener('turn', update)

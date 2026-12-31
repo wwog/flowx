@@ -544,6 +544,7 @@ ${themePalette({
 .ag-diff-head { justify-content:space-between; flex:none; padding:7px 16px }
 .ag-inline-diff { position:static; margin-top:10px; max-height:320px; border-radius:9px; box-shadow:none }
 .ag-inline-diff .ag-diff-head { padding-inline:12px; font-size:13px }
+.ag-inline-diff .ag-diff-body { overscroll-behavior-y:auto }
 .ag-messages article > :is(.ag-message,.ag-browser,.ag-card,.ag-working,.ag-stopped,.ag-changes) { margin-block-start:var(--ag-item-gap) }
 .ag-card,.ag-stopped { display:block }
 .ag-message section,.ag-plan { background:var(--fx-panel-2); border-radius:10px }
@@ -617,7 +618,7 @@ ${themePalette({
 }
 .ag-md-picture .ag-md-file > svg,.ag-md-file:has(.ag-md-picture) > svg { display:none }
 .ag-table-block { position:relative; min-width:0; padding-top:38px }
-.ag-table { overflow-x:auto; overscroll-behavior:contain; container-type:inline-size; font-size:13px; line-height:1.75 }
+.ag-table { overflow-x:auto; overscroll-behavior-x:contain; container-type:inline-size; font-size:13px; line-height:1.75 }
 .ag-table table { width:100%; border-spacing:0; border-collapse:separate; font-variant-numeric:tabular-nums }
 .ag-table :is(th,td) {
   min-width:clamp(8em,28cqi,13.5em); padding:10px 24px 10px 0; vertical-align:top;
@@ -651,7 +652,7 @@ ${themePalette({
 .ag-review-dialog { width:min(920px,calc(100vw - 32px)); height:min(760px,calc(100dvh - 40px)) }
 .ag-table-preview::backdrop { background:var(--fx-scrim) }
 .ag-table-bar { padding:10px 12px 6px; gap:4px }
-.ag-table-preview .ag-table { min-height:0; font-size:15px; margin:0 clamp(16px,3vw,32px) 24px }
+.ag-table-preview .ag-table { min-height:0; overscroll-behavior-y:contain; font-size:15px; margin:0 clamp(16px,3vw,32px) 24px }
 .ag-table-preview th { position:sticky; top:0; z-index:1; background:var(--fx-card) }
 .ag-plan { white-space:pre-wrap; padding:12px }
 .ag-messages small { color:var(--fx-muted); font-size:13px }
@@ -692,7 +693,7 @@ ${themePalette({
   .ag-browser-steps,.ag-browser-overlay { transition:opacity .15s ease }
 }
 .ag-browser-preview { display:block; width:calc(100% - 24px); max-height:320px; object-fit:contain; margin:2px auto 10px; border-radius:8px }
-.ag-browser .ag-activity-list { margin:var(--ag-activity-gap) 14px var(--ag-activity-gap) 22px; max-height:min(32vh,320px); overflow-y:auto; overscroll-behavior:contain }
+.ag-browser .ag-activity-list { margin:var(--ag-activity-gap) 14px var(--ag-activity-gap) 22px; max-height:min(32vh,320px); overflow-y:auto; overscroll-behavior-x:contain }
 .fx-agent .ag-browser .ag-activity-row { font-size:13px }
 .ag-working,.ag-activity-group { color:var(--ag-subtle) }
 .fx-agent pre { margin:0; max-height:280px; ${scrollPane} padding:10px; white-space:pre-wrap; font:12px/1.55 var(--fx-mono) }
@@ -913,7 +914,7 @@ ${themePalette({
 .ag-tool-block header { display:flex; align-items:center; justify-content:space-between; padding:4px 6px 2px 10px; font-weight:500 }
 .fx-agent .ag-tool-block header button { padding:4px }
 .ag-tool-images { padding:6px 10px 10px }
-.ag-tool-block pre { max-height:min(32vh,320px); padding:4px 10px 10px; color:var(--ag-ink); overflow-wrap:anywhere; user-select:text; overscroll-behavior:contain }
+.ag-tool-block pre { max-height:min(32vh,320px); padding:4px 10px 10px; color:var(--ag-ink); overflow-wrap:anywhere; user-select:text; overscroll-behavior-x:contain }
 .ag-panel footer { display:flex; align-items:center; justify-content:flex-end; gap:4px; color:var(--ag-subtle); padding:2px 10px 4px }
 .ag-command,.ag-output { position:relative; font:13px/1.5 var(--fx-mono) }
 .ag-command { padding:8px 32px 0 8px }
@@ -921,7 +922,7 @@ ${themePalette({
 .ag-command > button:first-child:not(:disabled):hover { background:none }
 .ag-command .ag-clamped { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
 .ag-command .ag-prompt { color:var(--ag-subtle) }
-.ag-output pre { white-space:pre; padding:0 8px 8px; max-height:144px; font:inherit; overscroll-behavior:contain }
+.ag-output pre { white-space:pre; padding:0 8px 8px; max-height:144px; font:inherit; overscroll-behavior-x:contain }
 .ag-output:only-child pre,.ag-panel > .ag-output:first-child pre { padding-top:8px }
 :is(.ag-output,.ag-command) > button:last-child { position:absolute; right:7px; top:2px; padding:2px; color:var(--fx-muted); opacity:0; background:var(--fx-panel-2) }
 .ag-command > button:last-child { top:8px }

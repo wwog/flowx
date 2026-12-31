@@ -210,6 +210,8 @@ function shellHtml(manifest: BootManifest, preferences: Record<string, unknown>,
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <script type="importmap">${importMap()}</script>
     ${splash ? `<link rel="modulepreload" href="${escapeHtml(splash.url)}" />` : ''}
+    <link rel="modulepreload" href="${escapeHtml(manifest.kernel)}" />
+    ${manifest.plugins.map(entry => `<link rel="modulepreload" href="${escapeHtml(entry.url)}" />`).join('\n    ')}
     <link rel="icon" href="data:image/png;base64,${favicon}" />
     <title>${escapeHtml(manifest.title)}</title>
   </head>

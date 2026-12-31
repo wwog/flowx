@@ -517,7 +517,9 @@ test('Agent routes check the write header, isolate approvals and resume the nati
   assert.equal((await json(host)).commands, undefined)
   assert.deepEqual((await json(host, '/models/codex'))[0].efforts, ['high'])
   const stream = await openSse(host.base + '/api/agent/events')
-  await stream.waitForEvent(e => e.event === 'hello', 'Agent stream ready')
+  const hello = await stream.waitForEvent(e => e.event === 'hello', 'Agent stream ready')
+  assert.ok(hello.data.cursor)
+  assert.equal((await json(host)).cursor, hello.data.cursor)
   const { chat } = await json(host, '/turns', { ...prompt, project })
   const path = '/chats/' + chat
   // The fixture writes two deltas back to back, then asks for approval.
@@ -528,6 +530,8 @@ test('Agent routes check the write header, isolate approvals and resume the nati
   assert.equal(next.data.turn.items[0].text, 'hello world')
   await stream.close()
   const one = await until(host, chat, s => s.requests.length)
+  assert.notEqual(one.cursor, hello.data.cursor)
+  assert.equal((await json(host)).cursor, one.cursor)
   assert.equal((await json(host)).chats[0].waiting, 'approval')
   assert.equal(one.turns[0].items[0].text, 'hello world')
   const summary = await json(host, path + '/summary')

@@ -103,7 +103,15 @@ export function apply(ctx: Context, raw: unknown) {
     ...store.tasks.settings(), promptSuggestions: suggestionsEnabled(), scrollDate: ctx.storage.get('scrollDate') !== false,
   })
   const suggestions = promptSuggestions(store, suggestionsEnabled, chatAgent, entry => checkedDirectory(project(entry.project).cwd))
-  const send = eventStream(ctx, '/api/agent/events', () => ({}))
+  // A snapshot and the initial SSE handshake can finish in either order.
+  const streamId = randomUUID()
+  let revision = 0
+  const cursor = () => streamId + ':' + revision
+  const broadcast = eventStream(ctx, '/api/agent/events', () => ({ cursor: cursor() }))
+  function send(event: string, data?: unknown) {
+    revision++
+    broadcast(event, data)
+  }
   const { active, enqueue, dispatchQueued, stopTurns, grants, runningChats } = turnQueue(
     store, send, () => ctx.blobs, () => ctx.emit('flowx/agent-activity-changed'), routeApproval)
   const channels = new Map<string, AgentChannel & { binding: ChannelBinding; dialog: ReturnType<typeof channelDialog> }>()
@@ -526,6 +534,7 @@ export function apply(ctx: Context, raw: unknown) {
       return { running: !!job, runningMode: job?.entry.mode, queued: job?.turn.status === 'queued', waiting }
     }
     return {
+      cursor: cursor(),
       tasks: store.tasks.queue().map(summary),
       settings: settings(),
       providers: Array.from(providers.values(), ({ provider }) => ({
@@ -730,7 +739,7 @@ export function apply(ctx: Context, raw: unknown) {
       const index = turns.findIndex(turn => turn.id === job.replacing)
       if (index >= 0) turns.splice(index, turns.length - index - 1)
     }
-    return { turns, requests: requests(job), canBranch: !!branchMode(entry),
+    return { cursor: cursor(), turns, requests: requests(job), canBranch: !!branchMode(entry),
       workspace: entry.project ? undefined : workspace(id),
       workflowMessages: channel ? store.workflowMessages.list(id) : undefined }
   })

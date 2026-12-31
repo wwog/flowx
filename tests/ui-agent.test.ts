@@ -121,7 +121,8 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   find('[data-nav="agent"]')!.click()
   assert.match((await wait('.ag-empty p')).textContent!, /创建工作流.*创建插件.*flowx/)
   assert.ok(find('.ag-empty .ag-mascot[role="img"][aria-label="Flowx 智能体"]'))
-  const initialStream = stream()
+  // The first render can now precede the effect that opens the event stream.
+  const initialStream = await waitFor(stream, 'agent event stream')
   const click = async (selector: string) => (await wait(selector)).click()
   assert.equal(find('[aria-label="项目设置"]'), null)
   assert.equal(find('[aria-label="项目设置与绑定"]'), null)
@@ -661,6 +662,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await click('.ag-group-toggle[aria-expanded=false][aria-label="已调用一个工具"][data-tooltip$="1 项未成功"]')
   ;(await wait('[aria-label="管理工作流 · 失败"]')).click()
   assert.equal((await wait('.ag-output pre')).textContent, '未找到节点')
+  assert.equal(window.getComputedStyle(find('.ag-output pre')!).overscrollBehaviorY, 'auto')
   const activity = { id: 'command', type: 'activity', text: '/bin/zsh -lc "pnpm test"', action: { type: 'command' } }
   const items = [
     { id: 'msg', type: 'message', phase: 'commentary', text: '检查配置' },
@@ -886,7 +888,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(document.querySelectorAll('.ag-change-row').length, 5)
   const fifth = document.querySelectorAll<HTMLElement>('.ag-change-row')[4]
   fifth.focus()
-  await wait('.ag-diff-body')
+  assert.equal(window.getComputedStyle(await wait('.ag-diff-body')).overscrollBehaviorY, 'contain')
   assert.deepEqual(previews, [0, 1, 4])
   thread.dispatchEvent(new window.Event('scroll'))
   await sleep(10)

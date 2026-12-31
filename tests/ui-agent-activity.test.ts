@@ -339,6 +339,7 @@ test('Agent renders the same integration, read and command groups live and in co
   inspecting.focus()
   inspecting.click()
   const args = await get('pre[aria-label="调用参数"]')
+  assert.equal(window.getComputedStyle(args).overscrollBehaviorY, 'auto')
   args.scrollTop = 32
   const done = { ...b, status: 'completed', tool: { ...b.tool!, detailsVersion: 2 } }
   update([a, done, call('c', 'node:c'), call('d', 'node:d', 'failed'), call('e', 'node:e')])
@@ -501,6 +502,7 @@ test('Agent replays a background command at completion, keeps interleaved image 
   assert.equal(find('.ag-activity:last-child .ag-summary')!.textContent, '已在 2m 18s 内运行 echo bg')
   files[2].click()
   const card = await get('.ag-inline-diff')
+  assert.equal(window.getComputedStyle(card.querySelector('.ag-diff-body')!).overscrollBehaviorY, 'auto')
   assert.equal(card.getAttribute('aria-label'), 'docs/architecture.md')
   assert.deepEqual([...card.querySelectorAll('code')].map(n => n.textContent), ['old2', 'new2'])
   assert.equal(find('.ag-output'), null)
@@ -581,6 +583,7 @@ test('only visible browser cards separate live and recorded work groups', async 
   card.querySelector<HTMLButtonElement>('.ag-browser-steps')!.click()
   await waitFor(() => card.querySelectorAll('.ag-activity-row').length === 10)
   const stepsStyle = window.getComputedStyle(card.querySelector('.ag-activity-list')!)
+  assert.equal(stepsStyle.overscrollBehaviorY, 'auto')
   assert.equal(stepsStyle.gap, '12px')
   assert.equal(stepsStyle.marginTop, '12px')
 })

@@ -46,6 +46,10 @@ test('Agent table actions copy just the table and preview it without replacing t
   const block = await wait('.ag-table-block')
   const scroller = find('.ag-table')
   const feed = find('.ag-messages')
+  const inlineStyle = window.getComputedStyle(scroller)
+  assert.equal(inlineStyle.overflowX, 'auto')
+  assert.equal(inlineStyle.overscrollBehaviorX, 'contain')
+  assert.equal(inlineStyle.overscrollBehaviorY, 'auto', 'vertical scrolling reaches the message feed')
   scroller.scrollLeft = 93
   feed.scrollTop = 182
   assert.equal(document.querySelectorAll('.ag-table-actions').length, 2)
@@ -61,6 +65,7 @@ test('Agent table actions copy just the table and preview it without replacing t
   const trigger = find('[aria-label="放大表格"]')
   trigger.click()
   const preview = await wait('dialog.ag-table-preview[open]')
+  assert.equal(window.getComputedStyle(find('dialog .ag-table')).overscrollBehaviorY, 'contain')
   assert.equal(preview.querySelectorAll('tr').length, 3)
   assert.equal(preview.querySelector<HTMLElement>('th:last-child')?.style.textAlign, 'right')
   find('dialog [aria-label="复制表格"]').click()

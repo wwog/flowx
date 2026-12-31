@@ -72,6 +72,10 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   const html = await (await host.url('/')).text()
   assert.match(html, /<link rel="icon" href="data:image\/png;base64,iVBORw0KGgo/)
   assert.match(html, /<script type="importmap">/)
+  const boot = host.host.ctx.clientModules.bootManifest()
+  const preloads = [...html.matchAll(/<link rel="modulepreload" href="([^"]+)"/g)]
+  assert.ok(preloads[0].index! > html.indexOf('</script>'))
+  assert.deepEqual(preloads.map(m => m[1]), [boot.kernel, ...boot.plugins.map(plugin => plugin.url)])
   assert.match(html, /"events":"\/flowx\/client-events"/)
   assert.match(html, /\/flowx\/client\/ui-shell\.js\?rev=/)
   for (const [module, fn] of [['dropdown', 'dropdown'], ['modal', 'confirmModal'], ['ui', 'apiRequest']]) {

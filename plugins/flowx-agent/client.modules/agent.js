@@ -35,9 +35,15 @@ function useChatStream(id, refresh, visit) {
     if (chat === id) update('patch:' + turn, history => ({ ...history,
       turns: history.turns.map(row => row.id === turn ? { ...row, patchAction } : row) }))
   }
-  const offline = useAgentEvents(event => {
+  const offline = useAgentEvents((event, initial) => {
     const change = event?.type === 'refresh' && JSON.parse(event.data)
     if (change?.filePatch) return patchState(change.filePatch)
+    if (initial) {
+      const { cursor } = JSON.parse(event.data)
+      refresh({ cursor })
+      retry({ cursor })
+      return
+    }
     refresh()
     if (!event ? !loading : event.type === 'hello' || change.started === id) retry()
   }, event => {
@@ -63,12 +69,17 @@ function useChatStream(id, refresh, visit) {
   return { history: data, offline, reload: retry, error, patchState }
 }
 
-export function Agent({ sidebar, shell, state, css, festivals, resources, desktop, FilePicker, cardView, visit }) {
+export function Agent(props) {
+  const list = useAgentRead('', { visit: props.visit })
+  return props.loadingView ? null : h(AgentView, { ...props, list })
+}
+
+function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, FilePicker, cardView, visit, list }) {
   const language = useSyncExternalStore(t.subscribe, t.snapshot)
   const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
   const browser = useSyncExternalStore(resources.subscribe, resources.snapshot)
   const browserAgent = useSyncExternalStore(resources.subscribeBrowser, resources.browserAgent)
-  const { data = empty, error: listError, retry: refresh } = useAgentRead('', { visit })
+  const { data = empty, error: listError, retry: refresh } = list
   const selection = state.selection
   const { compose } = selection
   const [dialog, open] = useState(null)
@@ -106,7 +117,11 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   // A provider may withdraw a mode. Never replace an existing choice with broader permissions.
   const mode = provider && (provider.modes.find(m => m.id === selectedMode)
     ?? (selectedMode ? { name: t('选择权限') } : provider.modes[0]))
-  const { history, offline, reload, error: historyError, patchState } = useChatStream(chat?.id, refresh, visit)
+  // Start both reads together, but only expose history for a listed chat.
+  const stream = useChatStream(data === empty ? selection.chat : chat?.id, refresh, visit)
+  const { offline, reload, patchState } = stream
+  const history = chat && stream.history
+  const historyError = chat && stream.error
   const readError = listError || historyError
   const turns = history?.turns ?? []
   const latest = turns.at(-1)

@@ -101,8 +101,16 @@ export function apply(ctx) {
     const node = document.createElement('div')
     node.className = 'fx-agent'
     const root = createRoot(node)
+    function render(signal, loadingView) {
+      root.render(h(MediaProvider, { visit: signal }, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, resources, visit: signal,
+        loadingView, desktop: ctx.get('desktop'), FilePicker: ctx.get('filePicker'), cardView: kind => ctx.get('agent.card.' + kind) })))
+    }
     async function activate({ target, signal }) {
-      if (!state.folds) await (restoring ??= restoreView())
+      if (!state.folds) {
+        // The sidebar request does not depend on the saved selection.
+        render(signal, true)
+        await (restoring ??= restoreView())
+      }
       if (signal.aborted) return
       if (typeof target?.newChatPrompt === 'string' && target.newChatPrompt.trim()) {
         // Keep this new conversation separate from the project's unfinished draft.
@@ -111,8 +119,7 @@ export function apply(ctx) {
       } else if (target?.project || target?.chat) {
         state.selection = { project: target.project, chat: target.chat, turn: target.turn, section: 'project' }
       }
-      root.render(h(MediaProvider, { visit: signal }, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, resources, visit: signal,
-        desktop: ctx.get('desktop'), FilePicker: ctx.get('filePicker'), cardView: kind => ctx.get('agent.card.' + kind) })))
+      render(signal, false)
     }
     return { node, activate, dispose: () => root.unmount() }
   })

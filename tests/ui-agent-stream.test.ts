@@ -125,6 +125,68 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
   assert.equal(window.getComputedStyle(latest).visibility, 'visible')
 })
 
+test('Agent overlaps startup reads, reconciles the first hello and waits for the list before displaying history', async t => {
+  const mount = setupClient(t, { unmountMs: 25 })
+  const stream = windowStream(t)
+  const view = Promise.withResolvers<Response>()
+  const list = Promise.withResolvers<Response>()
+  const history = Promise.withResolvers<Response>()
+  const chat = { id: 'c', project: 'p', title: '恢复会话' }
+  const reads: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/flowx/storage/flowx-agent?key=view') return view.promise
+    reads.push(url)
+    if (url === '/api/agent') return list.promise
+    if (url === '/api/agent/chats/c') return history.promise
+    throw Error(url)
+  })
+  await mount(['ui-shell', 'flowx-agent'], { lastPage: 'agent' })
+  await waitFor(() => reads.includes('/api/agent'))
+  view.resolve(Response.json({ value: { chat: chat.id, project: chat.project } }))
+  await waitFor(() => reads.includes('/api/agent/chats/c') && stream())
+  stream().emit('hello', { cursor: 'instance:1' })
+  history.resolve(Response.json({ cursor: 'instance:1', requests: [], turns: [
+    { id: 't', chat: 'c', status: 'completed', input: { text: '原来的提问', sentAt: 1 }, items: [] },
+  ] }))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(document.querySelector('.ag-user, .ag-empty'), null)
+  list.resolve(Response.json({ cursor: 'instance:1', chats: [chat], projects: [{ id: 'p', name: 'Demo', bindings: {} }],
+    channels: [], providers: [] }))
+  await waitFor(() => document.querySelector('.ag-user')?.textContent === '原来的提问')
+  assert.deepEqual(reads, ['/api/agent', '/api/agent/chats/c'])
+})
+
+test('Agent refreshes a stale history at handshake without repeating the current sidebar snapshot', async t => {
+  const mount = setupClient(t, { unmountMs: 25 })
+  const stream = windowStream(t)
+  const pending = Promise.withResolvers<Response>()
+  let lists = 0, histories = 0
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') {
+      lists++
+      return Response.json({ cursor: 'instance:2', projects: [], chats: [{ id: 'c', project: '', title: '聊天' }],
+        channels: [], providers: [] })
+    }
+    if (url === '/api/agent/chats/c') {
+      if (++histories === 1) return pending.promise
+      return Response.json({ cursor: 'instance:2', requests: [], turns: [
+        { id: 't', chat: 'c', status: 'completed', input: { text: '最新提问', sentAt: 1 }, items: [] },
+      ] })
+    }
+    throw Error(url)
+  })
+  const kernel = await mount(['ui-shell', 'flowx-agent'])
+  kernel.get('shell').navigate('agent', { chat: 'c' })
+  await waitFor(() => histories && document.querySelector('.ag-messages'))
+  stream().emit('hello', { cursor: 'instance:2' })
+  assert.equal(histories, 1)
+  pending.resolve(Response.json({ cursor: 'instance:1', requests: [], turns: [] }))
+  await waitFor(() => document.querySelector('.ag-user')?.textContent === '最新提问')
+  assert.deepEqual([lists, histories], [1, 2])
+  stream().emit('hello', { cursor: 'instance:2' })
+  await waitFor(() => lists === 2 && histories === 3)
+})
+
 test('Agent cancels superseded sidebar requests and discards their results after leaving the page', async t => {
   const mount = setupClient(t, { unmountMs: 25 })
   const stream = windowStream(t)

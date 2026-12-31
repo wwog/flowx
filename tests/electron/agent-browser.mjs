@@ -307,6 +307,28 @@ async function exercise(ctx, url) {
     !!document.querySelector('.ag-recent-toggle[aria-expanded=false]') &&
     document.querySelector('.ag-user')?.textContent === 'attach'`), 'restored project chat and folds')
   console.log('Agent sidebar layout and restored project chat OK')
+
+  ctx.open('restore', 'agent')
+  const restored = ctx.windows.get('restore')
+  try {
+    await once(restored, 'show')
+    const shown = performance.now()
+    await restored.webContents.executeJavaScript(`(async () => {
+      for (let i = 0; i < 120; i++) {
+        await new Promise(requestAnimationFrame)
+        const prompt = document.querySelector('.ag-user')
+        if (prompt?.textContent !== 'attach') continue
+        const rect = prompt.getBoundingClientRect()
+        if (!prompt.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) continue
+        await new Promise(requestAnimationFrame)
+        return
+      }
+      throw Error('No visible prompt in restored chat')
+    })()`)
+    const elapsed = Math.round(performance.now() - shown)
+    console.log('Window show to restored message:', elapsed, 'ms')
+    assert.ok(elapsed <= 500, 'restored message took ' + elapsed + ' ms')
+  } finally { restored.destroy() }
 }
 
 async function hosted(ctx, url, entry) {
