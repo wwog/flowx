@@ -11,7 +11,7 @@ function destination(value) {
   return { url: 'https://www.google.com/search?q=' + encodeURIComponent(text), search: true }
 }
 
-export function addressBar(tab, session, submit, siteInfo, layout) {
+export function addressBar(tab, session, submit, siteInfo) {
   const input = h('input', { type: 'text', 'aria-label': t('地址栏'), autocomplete: 'off', autocapitalize: 'off',
     spellcheck: 'false', placeholder: t('搜索或输入网址'), role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false' })
   const list = h('div', { class: 'rb-suggestions rb-scroll fx-scroll', role: 'listbox', 'aria-label': t('地址建议'),
@@ -37,7 +37,6 @@ export function addressBar(tab, session, submit, siteInfo, layout) {
     active = -1
     input.removeAttribute('aria-activedescendant')
     input.setAttribute('aria-expanded', 'false')
-    layout()
   }
   function finish() {
     editing = typing = false
@@ -70,7 +69,6 @@ export function addressBar(tab, session, submit, siteInfo, layout) {
     Array.from(list.children).forEach((row, i) => { row.id = list.id + '-' + i })
     list.hidden = list.childElementCount === 0
     input.setAttribute('aria-expanded', String(!list.hidden))
-    layout()
   }
   function go(target) {
     if (!target) return submit()

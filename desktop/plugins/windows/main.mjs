@@ -86,10 +86,12 @@ export function windows(ctx) {
       backgroundColor: '#04060d', webPreferences: {
         sandbox: true, nodeIntegration: false, contextIsolation: true,
         preload: join(ctx.root, 'desktop-preload.cjs'), backgroundThrottling: false,
+        webviewTag: !!ctx.attachResourcePages,
       },
     })
     ctx.windows.set(label, win)
     ctx.bind(win, 'workbench', '/', label)
+    ctx.attachResourcePages?.(win)
     installEditMenu(win)
     state.watch(win, label)
     win.on('page-title-updated', e => e.preventDefault())

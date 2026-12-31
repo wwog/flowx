@@ -11,7 +11,7 @@ const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 3
 export function page({ tab, target, desktop, create, web }) {
   const native = desktop?.resourcePage
   const id = tab.id + '-' + crypto.getRandomValues(new Uint32Array(1))[0]
-  let visible, url, loading, controller, disposed, frame, timer, lastRect, busy, proxy = true, key, title
+  let visible, url, loading, controller, disposed, frame, connection, cancelAttach, attached, lastScale, proxy = true, key, title
   const history = []
   let index = -1, zoom = 100, findSequence = 0
   const menu = popup(tab, t('浏览器操作'))
@@ -21,14 +21,14 @@ export function page({ tab, target, desktop, create, web }) {
   const reload = tool('reload', t('重新加载页面'), () => navigate(null, loading ? 'stop' : 'reload'))
   const options = tool('more', t('浏览器选项'), () => showOptions())
   options.setAttribute('aria-haspopup', 'menu')
-  const device = devices(layout, !!native)
+  const device = devices(layout)
   const { surface } = device
   const error = h('div', { class: 'rb-page-error', role: 'alert', hidden: true })
   const address = addressBar(tab, web, destination => {
     if (!destination) return toast.show(t('请输入有效网址或搜索内容'))
     focus(node)
     void navigate(destination)
-  }, siteInfo, layout)
+  }, siteInfo)
   const navigation = h('div', { class: 'rb-navigation', role: 'group', 'aria-label': t('导航') }, back, forward, h('i'), reload)
   const bar = h('div', { class: 'rb-tools rb-navigation-bar' }, navigation, address.field, options)
   const find = finder(t('在页面中查找'), search, () => { layout(); focus(node) })
@@ -103,8 +103,6 @@ export function page({ tab, target, desktop, create, web }) {
   }
   async function nativeAction(type) {
     try {
-      // Restore the native page immediately after the menu closes, before capturing it.
-      layout()
       const result = await native(id, { type })
       if (type === 'screenshot' && !disposed && visible) {
         toast.show(result ? t('截图已保存到剪贴板') : t('无法截取或复制网页截图'))
@@ -245,10 +243,20 @@ export function page({ tab, target, desktop, create, web }) {
     try {
       if (native) {
         if (next) state({ url: next, loading: true })
+        if (!attached) {
+          connection ??= attach().catch(e => {
+            connection = cancelAttach = null
+            surface.replaceChildren()
+            if (!disposed) native(id, { type: 'close' }).catch(console.error)
+            throw e
+          })
+          await connection
+          if (signal.aborted) return
+          if (type === 'reload') { type = 'navigate'; next = url }
+        }
         const result = await native(id, next ? { type, url: next } : { type })
         if (!signal.aborted) {
           state(type === 'stop' ? { ...result, stopped: true } : result)
-          lastRect = null
           layout()
         }
         return
@@ -277,55 +285,46 @@ export function page({ tab, target, desktop, create, web }) {
       if (!signal.aborted) failed(String(e.message || e))
     }
   }
+  // Keep the same guest mounted while switching tabs or opening a popover.
+  // The blank document has no access to the workbench preload.
+  async function attach() {
+    const { partition } = await native(id, { type: 'prepare' })
+    if (disposed) return
+    const guest = document.createElement('webview')
+    guest.setAttribute('partition', partition)
+    guest.setAttribute('src', 'about:blank')
+    guest.setAttribute('title', t('网页内容'))
+    guest.addEventListener('focus', () => { menu.close(false); address.finish() })
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(Error(t('无法打开此页面'))), 10000)
+      cancelAttach = () => { clearTimeout(timeout); resolve() }
+      guest.addEventListener('dom-ready', cancelAttach, { once: true })
+      surface.replaceChildren(guest)
+    })
+    cancelAttach = null
+    if (disposed) return
+    attached = true
+    for (const event of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated']) {
+      guest.addEventListener(event, syncState)
+    }
+    guest.addEventListener('did-navigate', () => { lastScale = null; layout() })
+  }
+  async function syncState() {
+    if (!visible || !attached || disposed || !error.hidden) return
+    const request = controller
+    try {
+      const data = await native(id, { type: 'state' })
+      if (request === controller && visible) state(data)
+    } catch (e) { if (!disposed && request === controller && visible) failed(String(e)) }
+  }
   function layout() {
     if (disposed || !visible) return
     const scale = device.fit(zoom / 100, frame)
-    if (!native || !url) return
-    const { x, y, width, height } = surface.getBoundingClientRect()
-    const overlay = !address.list.hidden || menu.menu.isConnected || document.querySelector('dialog[open], .rb-drag')
-    const rect = !width || !height || !error.hidden ? { type: 'hide' }
-      : overlay ? { type: 'preview', zoom: scale }
-      : { type: 'layout', x, y, width, height, zoom: scale }
-    if (JSON.stringify(rect) === JSON.stringify(lastRect)) return
-    lastRect = rect
-    if (rect.type === 'preview') {
-      void cover(rect)
-    } else {
-      native(id, rect).then(() => {
-        if (lastRect === rect) surface.replaceChildren()
-      }).catch(console.error)
-    }
-  }
-
-  // WebContentsView draws above DOM popovers. Paint the current frame in the
-  // same viewport first, then let the menu receive pointer and keyboard input.
-  async function cover(rect) {
-    const current = () => !disposed && visible && lastRect === rect
-    try {
-      const src = await native(id, rect)
-      if (!current()) return
-      if (typeof src === 'string' && src.startsWith('data:image/png;base64,')) {
-        const image = h('img', { src, alt: '', draggable: false })
-        await image.decode()
-        if (!current()) return
-        surface.replaceChildren(image)
-        await new Promise(done => window.requestAnimationFrame(() => window.requestAnimationFrame(done)))
-      }
-    } catch {
-      // A loading or discarded page may not have a frame yet. Keep controls usable.
-    }
-    if (current()) native(id, { type: 'hide' }).catch(console.error)
+    if (!attached || scale === lastScale) return
+    lastScale = scale
+    native(id, { type: 'zoom', zoom: scale }).catch(() => { lastScale = null })
   }
   const observer = window.ResizeObserver && new ResizeObserver(layout)
-  const dialogs = native && new MutationObserver(records => {
-    // Ignore ordinary streaming updates in the other panes.
-    if (records.some(record => {
-      if (record.type === 'attributes') return record.attributeName === 'open' || record.target.matches('.rb-resize,.rb-grip')
-      const overlay = element => element === menu.menu || element.nodeType === 1 &&
-        (element.matches('dialog') || element.querySelector('dialog[open]'))
-      return [...record.addedNodes, ...record.removedNodes].some(overlay)
-    })) layout()
-  })
   observer?.observe(device.stage)
   if (native) window.addEventListener('flowx-page-shortcut', nativeShortcut)
   else window.addEventListener('message', message)
@@ -351,26 +350,7 @@ export function page({ tab, target, desktop, create, web }) {
         menu.close(false)
         address.finish()
       }
-      if (!native) { layout(); return }
-      clearInterval(timer)
-      dialogs.disconnect()
-      if (!visible) {
-        if (url) native(id, { type: 'hide' }).catch(console.error)
-        lastRect = null
-        surface.replaceChildren()
-        return
-      }
-      dialogs.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'class'], childList: true })
-      timer = setInterval(async () => {
-        if (busy || !url || !error.hidden) return
-        busy = true
-        const request = controller
-        try {
-          const data = await native(id, { type: 'state' })
-          if (request === controller && visible) state(data)
-        } catch (e) { if (!disposed && request === controller && visible) failed(String(e)) }
-        finally { busy = false }
-      }, 400)
+      if (visible && attached) void syncState()
       layout()
     },
     dispose() {
@@ -379,12 +359,11 @@ export function page({ tab, target, desktop, create, web }) {
       unsubscribe()
       toast.dispose()
       controller?.abort()
-      clearInterval(timer)
+      cancelAttach?.()
       observer?.disconnect()
-      dialogs?.disconnect()
       window.removeEventListener('message', message)
       window.removeEventListener('flowx-page-shortcut', nativeShortcut)
-      if (native && url) native(id, { type: 'close' }).catch(console.error)
+      if (connection) native(id, { type: 'close' }).catch(console.error)
     },
   }
 }

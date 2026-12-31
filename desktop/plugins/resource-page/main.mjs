@@ -1,5 +1,5 @@
 import { installEditMenu } from '../windows/edit-menu.mjs'
-import { clipboard, ClipboardItem, session, WebContentsView } from 'electron'
+import { clipboard, ClipboardItem, session } from 'electron'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -26,28 +26,12 @@ function find(web, query, backwards, initial) {
   })
 }
 
-function layout(win, view, { x, y, width, height, zoom }) {
-  if (![x, y, width, height, zoom].every(Number.isFinite) || zoom <= 0) throw Error('缩放比例无效')
-  const [w, h] = win.getContentSize()
-  x = Math.max(0, Math.min(w, Math.round(x)))
-  y = Math.max(0, Math.min(h, Math.round(y)))
-  width = Math.max(0, Math.min(w - x, Math.round(width)))
-  height = Math.max(0, Math.min(h - y, Math.round(height)))
-  if (!width || !height) return view.setVisible(false)
-  view.setBounds({ x, y, width, height })
-  view.webContents.setZoomFactor(zoom)
-  view.setVisible(true)
-}
-
-function create(ctx, owner, id) {
-  const partition = session.fromPartition('flowx-page-' + randomUUID(), { cache: false })
-  partition.setPermissionRequestHandler((_web, _permission, allow) => allow(false))
-  partition.setPermissionCheckHandler(() => false)
-  const view = new WebContentsView({ webPreferences: {
-    session: partition, nodeIntegration: false, sandbox: true, contextIsolation: true,
-    navigateOnDragDrop: false,
-  } })
-  const web = view.webContents
+function configure(ctx, owner, id, web) {
+  // Exclude the bootstrap document from Back / Forward.
+  web.once('did-navigate', function first(_, url) {
+    if (url === 'about:blank') web.once('did-navigate', first)
+    else web.navigationHistory.clear()
+  })
   installEditMenu(owner, web)
   web.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown' || !input.meta || input.alt || input.control || input.isComposing) return
@@ -64,9 +48,6 @@ function create(ctx, owner, id) {
   for (const event of ['will-navigate', 'will-redirect']) web.on(event, event => {
     if (event.isMainFrame && !pageURL(event.url)) event.preventDefault()
   })
-  view.setVisible(false)
-  owner.contentView.addChildView(view)
-  return view
 }
 
 export function pages(ctx) {
@@ -74,40 +55,77 @@ export function pages(ctx) {
   const icon = readFileSync(join(ctx.root, 'src/resource-icon.js'), 'utf8')
   function close(win, id) {
     const group = tabs.get(win)
-    const view = group?.get(id)
-    if (!view) return
+    const tab = group?.get(id)
+    if (!tab) return
     group.delete(id)
     if (!group.size) tabs.delete(win)
-    if (!win.isDestroyed()) win.contentView.removeChildView(view)
-    if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false })
+    if (tab.web && !tab.web.isDestroyed()) tab.web.close({ waitForBeforeUnload: false })
   }
   function clear(win) {
     for (const id of tabs.get(win)?.keys() || []) close(win, id)
   }
   ctx.events.on('reset', clear)
   ctx.events.on('shutdown', () => { for (const win of tabs.keys()) clear(win) })
-  ctx.events.on('blocked', () => {
-    for (const group of tabs.values()) for (const view of group.values()) view.setVisible(false)
-  })
-  ctx.command('resource_page', 'workbench', async ({ win }, { id, action }) => {
-    if (!validId(id) || (ctx.blocked() && !['close', 'hide'].includes(action.type))) throw Error('无法访问此窗口')
-    if (action.type === 'close') return close(win, id)
-    let view = tabs.get(win)?.get(id)
-    if (action.type === 'navigate') {
-      if (!pageURL(action.url)) throw Error('请输入 HTTP 或 HTTPS 地址')
-      if (!view) {
-        view = create(ctx, win, id)
-        if (!tabs.has(win)) tabs.set(win, new Map())
-        tabs.get(win).set(id, view)
+  // The host DOM owns geometry and visibility. Only a workbench that reserved
+  // a fresh partition may attach a blank guest, once, before any navigation.
+  ctx.attachResourcePages = win => {
+    const host = win.webContents
+    host.on('will-attach-webview', (event, prefs, params) => {
+      const tab = Array.from(tabs.get(win)?.values() || []).find(t => t.partition === params.partition)
+      if (!tab || tab.attaching || tab.web || ctx.blocked() || params.src !== 'about:blank' ||
+          params.preload || params.webpreferences || params.allowpopups || params.nodeintegration ||
+          params.disablewebsecurity || params.plugins || params.blinkfeatures || params.disableblinkfeatures) {
+        event.preventDefault()
+        return
       }
-      view.webContents.loadURL(action.url).catch(() => {})
+      tab.attaching = true
+      delete prefs.preload
+      Object.assign(prefs, {
+        partition: tab.partition, sandbox: true, contextIsolation: true, webSecurity: true,
+        nodeIntegration: false, nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false,
+        webviewTag: false, plugins: false, allowRunningInsecureContent: false, navigateOnDragDrop: false,
+      })
+    })
+    host.on('did-attach-webview', (_, web) => {
+      const group = tabs.get(win)
+      const tab = Array.from(group?.values() || []).find(t => t.session === web.session)
+      if (!tab?.attaching || tab.web || web.hostWebContents !== host || ctx.blocked()) {
+        web.close({ waitForBeforeUnload: false })
+        return
+      }
+      tab.web = web
+      web.once('destroyed', () => {
+        if (group.get(tab.id) === tab) group.delete(tab.id)
+      })
+      configure(ctx, win, tab.id, web)
+    })
+  }
+  ctx.command('resource_page', 'workbench', async ({ win }, { id, action }) => {
+    if (!validId(id) || (ctx.blocked() && action.type !== 'close')) throw Error('无法访问此窗口')
+    if (action.type === 'close') return close(win, id)
+    if (action.type === 'prepare') {
+      if (!tabs.has(win)) tabs.set(win, new Map())
+      const group = tabs.get(win)
+      if (group.has(id)) throw Error('网页标签已存在')
+      const partition = 'flowx-page-' + randomUUID()
+      const isolated = session.fromPartition(partition, { cache: false })
+      isolated.setPermissionRequestHandler((_web, _permission, allow) => allow(false))
+      isolated.setPermissionCheckHandler(() => false)
+      group.set(id, { id, session: isolated, partition })
+      return { partition }
     }
-    if (!view) return null
-    const web = view.webContents
+    const web = tabs.get(win)?.get(id)?.web
+    if (!web || web.isDestroyed()) throw Error('网页尚未连接')
     const history = web.navigationHistory
     switch (action.type) {
-      case 'layout': layout(win, view, action); break
-      case 'hide': view.setVisible(false); break
+      case 'navigate':
+        if (!pageURL(action.url)) throw Error('请输入 HTTP 或 HTTPS 地址')
+        web.loadURL(action.url).catch(() => {})
+        break
+      case 'zoom':
+        if (!Number.isFinite(action.zoom) || action.zoom <= 0) throw Error('缩放比例无效')
+        web.setZoomFactor(action.zoom)
+        return
       case 'back': if (history.canGoBack()) history.goBack(); break
       case 'forward': if (history.canGoForward()) history.goForward(); break
       case 'reload': web.reload(); break
@@ -117,23 +135,15 @@ export function pages(ctx) {
         return result ? JSON.parse(result) : null
       }
       case 'find': return find(web, action.query, action.backwards, !!action.initial)
-      case 'preview':
       case 'screenshot': {
-        const preview = action.type === 'preview'
-        if (preview && Number.isFinite(action.zoom) && action.zoom > 0 && web.getZoomFactor() !== action.zoom) {
-          web.setZoomFactor(action.zoom)
-        }
-        // Closing a tab or hiding the native view can invalidate an in-flight capture.
-        const image = await web.capturePage(undefined, { stayHidden: preview }).catch(() => null)
+        const image = await web.capturePage().catch(() => null)
         if (web.isDestroyed() || !image || image.isEmpty()) return false
         const scaleFactor = Math.max(...image.getScaleFactors())
-        if (preview) return image.toDataURL({ scaleFactor })
         const png = new Blob([image.toPNG({ scaleFactor })], { type: 'image/png' })
-        if (!view.getVisible()) return false
         return clipboard.write([new ClipboardItem({ 'image/png': png })]).then(() => true, () => false)
       }
       case 'print': return web.print({})
-      case 'navigate': case 'state': break
+      case 'state': break
       default: throw Error('Unsupported page command')
     }
     return { url: web.getURL(), title: web.getTitle(), back: history.canGoBack(), forward: history.canGoForward(), loading: web.isLoading() }

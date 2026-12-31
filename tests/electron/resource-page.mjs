@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { clipboard, ClipboardItem, Menu, nativeImage, WebContentsView } from 'electron'
+import { clipboard, ClipboardItem, Menu, nativeImage, webContents } from 'electron'
 
 // Exercise the native context-menu event without changing the system clipboard.
 async function checkEditMenu(contents, read, selector, until) {
@@ -81,7 +81,7 @@ export async function exercisePage(win, read, until) {
   const click = selector => dom('document.querySelector(' + JSON.stringify(selector) + ').click()')
   const options = () => click('.rb-navigation-bar > .rb-tool')
   const menu = name => click('.rb-popup [aria-label="' + name + '"]')
-  const active = () => win.contentView.children.find(item => item instanceof WebContentsView && item.getVisible())
+  const active = () => webContents.getAllWebContents().find(web => web.getType() === 'webview' && web.hostWebContents === win.webContents)
   const write = clipboard.write
   let copied
   try {
@@ -95,17 +95,25 @@ export async function exercisePage(win, read, until) {
       input.dispatchEvent(new Event('input'))
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
     })()`)
-    await until(() => active()?.webContents.getTitle() === 'Flowx fixture', 'resource panel loading')
-    const view = active()
-    const contents = view.webContents
-    const guest = script => read(view, script)
+    await until(() => active()?.getTitle() === 'Flowx fixture', 'resource panel loading')
+    const contents = active()
+    const guest = script => contents.executeJavaScript(script)
+    assert.notEqual(contents.session, win.webContents.session)
+    assert.equal(contents.navigationHistory.canGoBack(), false)
+    for (const name of ['__FLOWX_NATIVE__', '__FLOWX_DESKTOP__', 'require', 'process']) {
+      assert.equal(await guest('typeof window.' + name), 'undefined')
+    }
     await guest('new Promise(done => { scrollTo(0, 140); requestAnimationFrame(() => requestAnimationFrame(() => done(true))) })')
     await until(() => guest('scrollY === 140'), 'guest scroll')
     await checkEditMenu(contents, guest, 'input', until)
     await guest('document.querySelector("input").setSelectionRange(0, 0)')
-    const frame = () => dom('document.querySelector(".rb-web > img")?.naturalWidth || 0')
-    const covered = () => until(async () => !view.getVisible() && await frame(), 'page frame behind menu')
-    const restored = () => until(async () => view.getVisible() && !(await frame()), 'native view restored')
+    const rect = () => dom(`(() => {
+      const {x,y,width,height} = document.querySelector('.rb-web > webview').getBoundingClientRect()
+      return {x:Math.round(x), y:Math.round(y), width:Math.round(width), height:Math.round(height)}
+    })()`)
+    const open = () => dom('!!document.querySelector(".rb-popup:popover-open")')
+    const covered = () => until(open, 'browser menu opened')
+    const restored = () => until(async () => !(await open()) && (await rect()).width && active() === contents, 'same guest after menu')
     const blue = image => {
       const {width, height} = image.getSize()
       assert.ok(width && height)
@@ -114,14 +122,25 @@ export async function exercisePage(win, read, until) {
     }
     await options()
     await covered()
-    const rect = view.getBounds()
-    const underlay = await win.webContents.capturePage({ ...rect, width: 18, height: 18 })
-    blue(underlay)
-    const preview = nativeImage.createFromDataURL(await dom('document.querySelector(".rb-web > img").src'))
-    blue(preview)
+    const viewport = await rect()
+    const sample = () => win.webContents.capturePage({ x: viewport.x + 4, y: viewport.y + 4, width: 18, height: 18 })
+    blue(await sample())
+    // Sample the composed window, not just the guest. A frozen cover would
+    // still show blue after the guest has repainted green.
+    await guest('requestAnimationFrame(() => document.body.style.background = "#14ba32")')
+    await until(async () => {
+      const [b, g, r] = (await sample()).toBitmap()
+      return g > 130 && g > b && g > r
+    }, 'live page repainted under the open menu')
+    assert.ok(await open())
     await menu('历史记录')
+    await guest('document.body.style.background = "#135ca7"')
+    await until(async () => (await sample()).toBitmap()[0] > 135, 'live page under history')
+    blue(await sample())
     await menu('返回浏览器选项')
-    assert.ok(!view.getVisible() && await frame())
+    assert.ok(await open())
+    assert.equal(active(), contents)
+    assert.equal(await guest('scrollY'), 140)
     let writes = 0
     clipboard.write = async items => {
       writes++
@@ -137,7 +156,7 @@ export async function exercisePage(win, read, until) {
     assert.equal(copied.subarray(1, 4).toString(), 'PNG')
     const screenshot = nativeImage.createFromBuffer(copied)
     blue(screenshot)
-    assert.deepEqual(screenshot.getSize(), preview.getSize())
+    assert.deepEqual(screenshot.getSize(), (await contents.capturePage()).getSize())
     assert.equal(await guest('scrollY'), 140)
     clipboard.write = async () => { throw Error('fixture write failed') }
     await options()
@@ -149,25 +168,25 @@ export async function exercisePage(win, read, until) {
     await options()
     await covered()
     await menu('放大')
-    await until(() => Math.abs(view.webContents.getZoomFactor() - 1.1) < .001, 'menu zoom')
+    await until(() => Math.abs(contents.getZoomFactor() - 1.1) < .001, 'menu zoom')
     await menu('重置缩放比例')
     await menu('显示设备工具栏')
     await restored()
     assert.ok(await dom('!document.querySelector(".rb-devices").hidden'))
     await click('.rb-devices button')
-    await until(() => view.getBounds().width > view.getBounds().height, 'device rotation')
+    await until(async () => (await rect()).width > (await rect()).height, 'device rotation')
     await click('.rb-devices button:last-child')
-    await until(() => view.getBounds().height > view.getBounds().width, 'device mode exit')
+    await until(async () => (await rect()).height > (await rect()).width, 'device mode exit')
     await options()
     await menu('在页面中查找')
     await restored()
     const match = () => new Promise(resolve => {
       const onResult = (_, result) => {
         if (!result.finalUpdate) return
-        view.webContents.off('found-in-page', onResult)
+        contents.off('found-in-page', onResult)
         resolve([result.activeMatchOrdinal, result.matches])
       }
-      view.webContents.on('found-in-page', onResult)
+      contents.on('found-in-page', onResult)
     })
     const first = match()
     await dom(`(() => {
@@ -182,12 +201,12 @@ export async function exercisePage(win, read, until) {
     await click('.rb-find [aria-label="关闭查找"]')
     await options()
     await click('.rb-bar > button:last-child')
-    await until(() => !view.getVisible(), 'collapse with pending menu frame')
+    await until(async () => !(await rect()).width && !(await open()), 'collapse with menu open')
     await click('.fx-panel-toggle.rb-tool')
     await restored()
     await click('.rb-tab > button:last-child')
     await until(() => contents.isDestroyed(), 'guest tab closed')
-    console.log('Browser menu, scrolled screenshot, clipboard error, zoom, devices, find and restore OK')
+    console.log('Isolated guest, live menu and history, scrolled screenshot, clipboard error, zoom, devices, find and restore OK')
   } finally {
     clipboard.write = write
     server.close()

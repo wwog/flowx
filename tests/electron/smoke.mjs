@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { join } from 'node:path'
-import { WebContentsView, screen } from 'electron'
+import { screen } from 'electron'
 import { placement } from '../../desktop/plugins/decorations/placement.ts'
 import { exercisePage } from './resource-page.mjs'
 import { ready } from '../../desktop/main.mjs'
@@ -66,21 +66,6 @@ async function exercise(ctx) {
     screen.getCursorScreenPoint = cursor
   }
 
-  const page = action => call('resource_page', { id: 'test-web', action })
-  await page({type: 'navigate', url: ctx.origin + '/flowx/status'})
-  await page({type: 'layout', x: 10, y: 30, width: 320, height: 180, zoom: 1})
-  const view = win.contentView.children.find(child => child instanceof WebContentsView)
-  assert.ok(view)
-  await until(() => !view.webContents.isLoadingMainFrame(), 'resource page')
-  assert.notEqual(view.webContents.session, win.webContents.session)
-  assert.equal(await read(view, 'typeof window.__FLOWX_NATIVE__'), 'undefined')
-  assert.equal(await read(view, 'typeof window.__FLOWX_DESKTOP__'), 'undefined')
-  await page({type:'hide'})
-  assert.ok(!view.getVisible())
-  const guest = view.webContents
-  await page({type:'close'})
-  await until(() => guest.isDestroyed(), 'resource cleanup')
-  console.log('WebContentsView session and lifetime OK')
   await exercisePage(win, read, until)
 
   await until(async () => (await read(panel, 'document.body?.innerText || ""')).includes('主机在线'), 'tray SSE')

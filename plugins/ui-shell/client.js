@@ -92,6 +92,7 @@ body {
   font: 13px/1.5 var(--fx-sans);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
+  font-synthesis-weight: none;
 }
 #flowx-root { height: 100vh; width: 100vw; }
 button, input, textarea, select { font: inherit; color: inherit; }
@@ -449,7 +450,7 @@ body:has(dialog[open], [popover]:popover-open, [role="menu"], [role="listbox"], 
 .fx-pref-group { border:1px solid var(--fx-border); border-radius:14px; background:var(--fx-card); padding:0 20px; margin-top:22px }
 .fx-pref-row { display:flex; align-items:center; justify-content:space-between; gap:22px; padding:20px 0 }
 .fx-pref-row + .fx-pref-row { border-top:1px solid var(--fx-border) }
-.fx-pref-row strong { font-size:14px; font-weight:550 }
+.fx-pref-row strong { font-size:14px; font-weight:500 }
 .fx-pref-row p { margin-top:3px; font-size:13px }
 .fx-pref-row input,.fx-pref-row .fx-dropdown {
   width:96px; flex:none; background:var(--fx-input); border:1px solid var(--fx-border-strong);
@@ -577,8 +578,8 @@ ${storageStyles}
   padding: clamp(24px, 5vw, 60px) clamp(16px, 4.5vw, 56px) 42px; font-size: 14px;
 }
 .fx-settings-inner { max-width: 740px; margin: 0 auto; container-type: inline-size; }
-.fx-settings h1 { font-size: 26px; font-weight: 620; letter-spacing: -.025em; line-height: 1.3; margin: 0; }
-.fx-settings h2 { font-size: 15px; font-weight: 600; margin: 26px 0 10px; }
+.fx-settings h1 { font-size: 26px; font-weight: 500; letter-spacing: -.025em; line-height: 1.3; margin: 0; }
+.fx-settings h2 { font-size: 15px; font-weight: 500; margin: 26px 0 10px; }
 .fx-settings p { margin: 6px 0 0; color: var(--fx-muted); line-height: 1.65; }
 .fx-settings .fx-btn { color: var(--fx-ink); border: 1px solid var(--fx-border-strong); background: var(--fx-card); font-size: 13px; font-weight: 500; padding: 7px 13px; }
 .fx-settings .fx-btn:hover { background: var(--fx-panel-2); border-color: var(--fx-border-strong); }

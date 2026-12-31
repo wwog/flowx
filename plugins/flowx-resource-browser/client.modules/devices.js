@@ -8,7 +8,7 @@ const presets = [
   ['Samsung Galaxy S24 Ultra', 384, 824], ['iPhone SE', 375, 667],
 ]
 
-export function devices(layout, native) {
+export function devices(layout) {
   const select = h('select', {}, presets.map((_, index) => h('option', { value: index })))
   const dimension = name => h('input', { 'aria-label': name, type: 'number', min: 100, max: 4096, inputmode: 'numeric' })
   const width = dimension(t('视口宽度'))
@@ -74,8 +74,7 @@ export function devices(layout, native) {
       factor = 1
     } else {
       factor = Math.max(.01, Math.min(1, (stage.clientWidth - 40) / x, (stage.clientHeight - 36) / y))
-      // Match the whole-point bounds of the Electron WebContentsView.
-      const size = value => (native ? Math.round(value * factor) : value * factor) + 'px'
+      const size = value => value * factor + 'px'
       viewport.style.width = size(x)
       viewport.style.height = size(y)
       const percent = Math.round(factor * 100) + '%'

@@ -307,7 +307,7 @@ export const css = `
 .rb-stage { flex:1; min-width:0; min-height:0; position:relative; overflow:clip; display:flex; justify-content:center }
 .rb-viewport { position:relative; flex:none; height:100%; width:100% }
 .rb-web { height:100%; background:var(--fx-bg) }
-.rb-web > img { display:block; width:100%; height:100%; pointer-events:none }
+.rb-web > webview { display:flex; width:100%; height:100%; min-width:0; min-height:0; border:0 }
 .rb-web iframe { display:block; position:absolute; inset:0 auto auto 0; transform-origin:top left; border:0; background:white }
 .rb-page .rb-devices { font-size:12px; color:var(--fx-muted) }
 .rb-devices :is(input,select) { background:var(--fx-panel-2); color:var(--fx-ink); height:28px; min-width:0;
