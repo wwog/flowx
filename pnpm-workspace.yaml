@@ -2,6 +2,7 @@ packages:
   - packages/*
   - plugins/*
 allowBuilds:
+  electron: true
   esbuild: true
   node-pty: true
 minimumReleaseAgeExclude:
@@ -27,3 +28,4 @@ minimumReleaseAgeExclude:
   - '@typescript/typescript-win32-arm64@7.1.2'
   - '@typescript/typescript-win32-x64@7.1.2'
   - typescript@7.1.2
+  - electron@45.8.3

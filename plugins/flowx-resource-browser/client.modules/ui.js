@@ -7,7 +7,8 @@ export function request(action, body, signal, keepalive = false) {
 }
 
 const paths = {
-  full: 'M13 7h4v4M11 17H7v-4', shrink: 'M19 10h-5V5M5 14h5v5',
+  full: 'M14 4h6v6M10 20H4v-6', shrink: 'M20 10h-6V4M4 14h6v6',
+  chat: 'M21 11.5c0 4.7-4 8.5-9 8.5-1.5 0-2.8-.2-4-.8L3 21l1.5-5C.3 10.5 4.5 3 12 3c5 0 9 3.8 9 8.5Z',
   add: 'M4 12h16M12 4v16', close: 'M6 6l12 12M18 6 6 18',
   terminal: 'M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm1 5 3 3-3 3m6 0h4',
   folder: 'M2.5 10a3 3 0 0 1 3-3H8c1.8 0 1.8 1.8 3.6 1.8h3.5a3 3 0 0 1 3 3v6.2a3 3 0 0 1-3 3H5.5a3 3 0 0 1-3-3Zm4-3V6a3 3 0 0 1 3-3h2.3c1.8 0 1.8 1.8 3.6 1.8h3.1a3 3 0 0 1 3 3V14a3 3 0 0 1-3 3h-.4',

@@ -83,10 +83,15 @@ test('resource tabs preserve the main view, focus, independent inputs and scroll
   assert.equal(document.activeElement, tabs[0])
   assert.equal(tabs[0].getAttribute('aria-selected'), 'true')
   button('展开到完整视图').click()
-  assert.equal(panel.dataset.panelCover, 'window')
-  assert.equal(find('.fx-shell-nav').inert, true)
-  assert.equal(main.inert, true)
+  for (const size of [1400, 880, 1160, 904, 1400]) {
+    viewport(size)
+    assert.equal(panel.dataset.panelCover, 'main')
+    assert.equal(find('.fx-shell-nav').inert, false)
+    assert.equal(main.inert, true)
+    assert.equal(button('退出完整视图').hidden, false)
+  }
   button('退出完整视图').click()
+  assert.equal(panel.style.width, '497px')
   assert.equal(find('.fx-shell-nav').inert, false)
   assert.equal(main.inert, false)
   assert.equal(main.firstChild, initial)
@@ -103,9 +108,16 @@ test('resource tabs preserve the main view, focus, independent inputs and scroll
   assert.ok(main.inert)
   assert.equal(find('.fx-shell-nav').inert, false)
   assert.equal(find('.fx-nav-list').inert, false)
-  assert.equal(button('展开到完整视图').hidden, true)
+  assert.ok(panel.classList.contains('rb-full'))
+  assert.equal(button('退出完整视图').hidden, false)
+  assert.equal(button('收起资源浏览器').hidden, true)
   assert.equal(panel.style.width, '')
+  viewport(925)
+  assert.ok(panel.classList.contains('rb-full'))
   viewport(926)
+  assert.ok(!panel.classList.contains('rb-full'))
+  assert.equal(button('展开到完整视图').hidden, false)
+  assert.equal(button('收起资源浏览器').hidden, false)
   assert.equal(panel.dataset.panelCover, undefined)
   assert.equal(panel.style.width, '304px')
   assert.equal(main.inert, false)
@@ -143,7 +155,13 @@ test('the resource panel follows the sidebar between docked and compact layouts'
     assert.equal(find('main').inert, true)
     assert.equal(find('.fx-skip-main').inert, true)
   }
-  button('收起资源浏览器').click()
+  button('退出完整视图').click()
+  assert.ok(panel.hidden)
+  assert.equal(document.activeElement, button('打开资源浏览器'))
+  button('打开资源浏览器').click()
+  assert.ok(panel.classList.contains('rb-full'))
+  panel.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
+  assert.ok(panel.hidden)
   assert.equal(panel.dataset.panelCover, undefined)
   assert.equal(find('main').inert, false)
   assert.equal(find('.fx-skip-main').inert, false)
@@ -330,21 +348,19 @@ test('terminal context menu opens an adjacent shell, keeps custom names and time
   assert.ok(find('.rb-panel').hidden)
 })
 
-test('desktop stays within the current window and shows a native page only for its active tab', async t => {
+test('desktop keeps a live webview through popovers, zoom, collapse and restore', async t => {
   const mount = setupClient(t, { visual: true })
   const actions: string[] = []
   const zoom: number[] = []
   const queries: string[] = []
+  let pageId = ''
   viewport(940)
-  Object.assign(globalThis, { ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: window.MutationObserver })
-  t.after(() => {
-    Reflect.deleteProperty(globalThis, 'ResizeObserver')
-    Reflect.deleteProperty(globalThis, 'MutationObserver')
-  })
   Object.assign(window, { __FLOWX_DESKTOP__: {
     async resourcePage(_id: string, action: { type: string; url?: string; zoom: number; query: string }) {
+      pageId = _id
       actions.push(action.type)
-      if (action.type === 'layout') zoom.push(action.zoom)
+      if (action.type === 'zoom') zoom.push(action.zoom)
+      if (action.type === 'prepare') return { partition: 'flowx-page-test' }
       if (action.type === 'find') {
         queries.push(action.query)
         return { found: false }
@@ -359,7 +375,12 @@ test('desktop stays within the current window and shows a native page only for i
   assert.equal(find('.rb-panel').style.width, '318px')
   launchUrl('localhost:3000')
   const surface = find('.rb-web')
-  surface.getBoundingClientRect = () => new window.DOMRect(623, 94, 317, 526)
+  await waitFor(() => !!surface.querySelector('webview'))
+  const guest = find('.rb-web > webview')
+  assert.equal(guest.getAttribute('partition'), 'flowx-page-test')
+  assert.equal(guest.getAttribute('src'), 'about:blank')
+  assert.deepEqual(actions, ['prepare'])
+  guest.dispatchEvent(new window.Event('dom-ready'))
   const input = find('.rb-tools input') as HTMLInputElement
   await waitFor(() => find('.rb-tab').textContent === 'Native')
   assert.equal(input.value, 'localhost:3000')
@@ -367,11 +388,12 @@ test('desktop stays within the current window and shows a native page only for i
   assert.equal(input.value, 'http://localhost:3000/')
   assert.equal(zoom.at(-1), 1)
   button('浏览器选项').click()
-  await waitFor(() => actions.at(-1) === 'hide')
+  assert.equal(surface.firstElementChild, guest)
+  assert.equal(surface.querySelector('img'), null)
   button('放大').click()
   assert.equal(button('重置缩放比例').textContent, '110%')
   button('在页面中查找').click()
-  await waitFor(() => zoom.at(-1) === 1.1)
+  await waitFor(() => zoom.at(-1) === 1.1 && surface.firstElementChild === guest)
   const field = find('.rb-find input') as HTMLInputElement
   field.value = 'missing'
   field.dispatchEvent(new window.Event('input'))
@@ -379,14 +401,27 @@ test('desktop stays within the current window and shows a native page only for i
   assert.equal(queries.at(-1), 'missing')
   button('关闭查找').click()
   assert.equal(queries.at(-1), '')
+  const nativeFind = (id: string) => window.dispatchEvent(new window.CustomEvent('flowx-page-shortcut', { detail: { id, key: 'f' } }))
+  nativeFind('another-tab')
+  assert.equal(find('.rb-find').hidden, true)
+  nativeFind(pageId)
+  assert.equal(find('.rb-find').hidden, false)
+  button('关闭查找').click()
   button('浏览器选项').click()
   button('截取屏幕截图').click()
   button('浏览器选项').click()
   button('打印').click()
   assert.ok(actions.includes('screenshot') && actions.includes('print'))
+  button('浏览器选项').click()
+  button('浏览器选项').click()
+  assert.ok(!actions.some(action => ['preview', 'layout', 'hide'].includes(action)))
+  assert.equal(actions.filter(action => action === 'screenshot').length, 1)
+  assert.equal(surface.firstElementChild, guest)
   button('收起资源浏览器').click()
   button('打开资源浏览器').click()
   assert.equal(window.innerWidth, 940)
+  assert.equal(surface.firstElementChild, guest)
+  assert.ok(guest.isConnected)
   assert.equal(actions.filter(a => a === 'navigate').length, 1)
   button('关闭 Native').click()
   assert.equal(actions.at(-1), 'close')
@@ -535,8 +570,6 @@ test('the launcher opens a URL directly and page menus preserve the document thr
 
 test('a late native site icon updates the tab, open history menu and same-site visits without moving focus', async t => {
   const mount = setupClient(t, { visual: true })
-  Object.assign(globalThis, { MutationObserver: window.MutationObserver })
-  t.after(() => { Reflect.deleteProperty(globalThis, 'MutationObserver') })
   const url = 'https://example.org/'
   const image = 'data:image/png;base64,AQID'
   const icon = Promise.withResolvers<{ url: string; image: string }>()
@@ -549,6 +582,7 @@ test('a late native site icon updates the tab, open history menu and same-site v
   })
   Object.assign(window, { __FLOWX_DESKTOP__: {
     async resourcePage(_id: string, action: { type: string }) {
+      if (action.type === 'prepare') return { partition: 'flowx-page-icon' }
       if (action.type === 'favicon') return icon.promise
       return { url, title: '网站', loading: false }
     },
@@ -556,6 +590,8 @@ test('a late native site icon updates the tab, open history menu and same-site v
   await mount(plugins)
   button('打开资源浏览器').click()
   launchUrl(url)
+  await waitFor(() => !!document.querySelector('.rb-web > webview'))
+  find('.rb-web > webview').dispatchEvent(new window.Event('dom-ready'))
   await waitFor(() => entries.length === 3)
   button('浏览器选项').click()
   button('历史记录').click()

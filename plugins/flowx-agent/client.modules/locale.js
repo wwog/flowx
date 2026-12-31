@@ -2,6 +2,11 @@ import { defineMessages } from '@flowx/client-modules/i18n'
 
 export const t = defineMessages({ en: {
   '智能体': 'Agent',
+  '聊天': 'Chat',
+  '切换聊天': 'Switch chat',
+  '聊天选项': 'Chat options',
+  '输入消息': 'Do anything',
+  '收起消息': 'Collapse messages',
   '向智能体提问': 'Ask Agent',
   '向 {provider} 提问': 'Ask {provider}',
   '完全访问需要固定项目。请先选择本地项目或将项目留空。': 'Full access requires a fixed project. Select a local project or leave it blank.',

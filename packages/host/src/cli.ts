@@ -7,6 +7,9 @@ import { loadHostConfig, startHost } from './index.ts'
 import { claimHost } from './host-lock.ts'
 import { probePlugin } from './plugin-check.ts'
 
+// Limit Electron's Node mode to the host. Editors and interactive shells must not inherit it.
+if (process.versions.electron) delete process.env.ELECTRON_RUN_AS_NODE
+
 const USAGE = `flowx — workflows, nodes and a journal in one host
 
 Usage:

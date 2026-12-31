@@ -319,7 +319,7 @@ function useMessageScroll(list, editing) {
     if (gap <= 0) last.following = true
     else if (top !== last.top) {
       // A user scroll can precede its scroll event, even mid-transition.
-      last.following = top > last.top && gap <= 24
+      last.following = gap < 1 || (top > last.top && gap <= 24)
     } else if (last.following && !editing && gap > last.gap) {
       el.scrollTop = height
     }
@@ -342,7 +342,10 @@ function useMessageScroll(list, editing) {
 class MessageViewport extends Component {
   getSnapshotBeforeUpdate(previous) {
     const regroup = previous.groups !== this.props.groups
-    if (!regroup && previous.locked === this.props.locked && previous.request === this.props.request) return null
+    // Several layout changes can occur before ResizeObserver runs. Capture
+    // whether the user was following the tail before the first resize.
+    if (!regroup && previous.locked === this.props.locked && previous.request === this.props.request &&
+      previous.attachmentCount === this.props.attachmentCount && previous.layout === this.props.layout) return null
     const el = this.props.list.current
     const { scrollTop, scrollHeight, clientHeight } = el
     if (!clientHeight) return null
@@ -364,7 +367,8 @@ class MessageViewport extends Component {
 }
 
 export const Messages = memo(function Messages({ language, turns: history, editMessage, workflowMessages, pending, questionId, shell, tasks, target,
-  connected, restoreText, cardView, attachmentCount, actions, storage, unreadTurn, setReadTurn, locked, scrollDate = true }) {
+  connected, restoreText, cardView, attachmentCount, actions, storage, unreadTurn, setReadTurn, locked, scrollDate = true,
+  floating, minimized, hasText }) {
   const list = useRef(null)
   useResourceHints(list, actions?.visit)
   const visited = useRef(null)
@@ -381,6 +385,7 @@ export const Messages = memo(function Messages({ language, turns: history, editM
   const editingIndex = editing ? turns.findIndex(turn => turn.id === editing.id) : -1
   const lastTask = turns.findLastIndex(turn => turn.task || turn.runId)
   const { follow, followTail, showLatest } = useMessageScroll(list, editingIndex >= 0)
+  const layout = !floating ? 'main' : minimized ? 'minimized' : hasText || attachmentCount ? 'expanded' : 'compact'
   useLayoutEffect(() => {
     if (target && target !== visited.current && turns.length) {
       const index = turns.findIndex(t => t.id === target.turn)
@@ -392,8 +397,8 @@ export const Messages = memo(function Messages({ language, turns: history, editM
       }
     }
     followTail()
-  }, [target, turns, workflowMessages, follow, pending, attachmentCount, locked, followTail])
-  useReadReceipt(list, turns, unreadTurn, setReadTurn, actions?.visit)
+  }, [target, turns, workflowMessages, follow, pending, attachmentCount, layout, locked, followTail])
+  useReadReceipt(list, turns, minimized ? undefined : unreadTurn, setReadTurn, actions?.visit)
   const rows = [], groups = []
   let previous
   function separate(id, sentAt, outgoing) {
@@ -438,8 +443,8 @@ export const Messages = memo(function Messages({ language, turns: history, editM
     appendMessages(turn.id)
   }
   const groupKeys = groups.join('\0')
-  return h('div', { className: 'ag-thread' },
-    h(MessageViewport, { list, onScroll: followTail, groups: groupKeys, locked: !!locked, request: pending?.id ?? pending?.itemId }, rows),
+  return h('div', { className: 'ag-thread', inert: minimized },
+    h(MessageViewport, { list, onScroll: followTail, groups: groupKeys, attachmentCount, layout, locked: !!locked, request: pending?.id ?? pending?.itemId }, rows),
     scrollDate && h(ScrollDate, { list, visit: actions?.visit, groups: groupKeys }),
     h(MessageRail, { list, turns, follow, storage, visit: actions?.visit }),
     button(t('回到最新消息'), () => {

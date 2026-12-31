@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import manifest from '../package.json' with { type: 'json' }
 import { checksums, github, preflight, publish } from './github-release.ts'
-import { bundleApps, notarize, signUpdates, verify, verifyPublic, writeManifest } from './release-local.ts'
-import { repo, updaterConfig, validateRelease } from './release.ts'
+import { bundleApps, notarize, verify, verifyPublic, writeManifest } from './release-local.ts'
+import { checkLegacySigner, signLegacyArchive } from './legacy-update.ts'
+import { repo, validateRelease } from './release.ts'
 
 function required(name: string) {
   const value = process.env[name]
@@ -25,17 +26,16 @@ validateRelease(tag, manifest.version, notes)
 const candidate = { tag, notes, sha, tagged: true }
 const stage = join(required('RUNNER_TEMP'), 'flowx-release')
 const out = join(stage, 'output')
-const config = join(stage, 'release.json')
 const history = join(stage, 'history.json')
 const receipt = join(stage, 'verified.json')
 
 // Each invocation runs in a separate Actions step. Tests and packaging never inherit signing credentials.
 switch (process.argv[2]) {
   case 'check': {
+    checkLegacySigner()
     const { releases, draft } = await preflight(github(required('GH_TOKEN')), candidate)
     if (draft) throw new Error('Existing draft for ' + tag)
     mkdirSync(stage)
-    writeFileSync(config, JSON.stringify(updaterConfig(required('TAURI_UPDATER_PUBLIC_KEY'))))
     writeFileSync(history, JSON.stringify(releases.map(({ tag_name, body, draft, prerelease }) =>
       ({ tag_name, body, draft, prerelease }))))
     break
@@ -47,12 +47,11 @@ switch (process.argv[2]) {
     bundleApps(stage)
     break
   case 'sign':
-    signUpdates(out, { TAURI_SIGNING_PRIVATE_KEY: required('TAURI_SIGNING_PRIVATE_KEY'),
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: required('TAURI_SIGNING_PRIVATE_KEY_PASSWORD') })
+    await signLegacyArchive(out, manifest.version)
     break
   case 'verify':
     writeManifest(out, notes, JSON.parse(readFileSync(history, 'utf8')))
-    verify(config, out)
+    verify(out)
     writeFileSync(receipt, JSON.stringify(checksums(out)))
     break
   case 'publish': {

@@ -22,11 +22,11 @@
 
 ## 本地发版
 
-- 用户说“发版”“本地发版”或“本地发下一个 RC”时，默认在本机完成双架构打包、桌面签名、Apple 公证和验证，直接发布到 [wwog/flowx Releases](https://github.com/wwog/flowx/releases) 的 Latest。只有明确要求仅构建时才停在本地。详见[发布手册](docs/release.md)。
+- 用户说“发版”“本地发版”或“本地发下一个 RC”时，默认在本机完成 Apple Silicon 版 Electron 打包、桌面签名、Apple 公证和验证，直接发布到 [wwog/flowx Releases](https://github.com/wwog/flowx/releases) 的 Latest。只有明确要求仅构建时才停在本地。详见[发布手册](docs/release.md)。
 - 先运行 `pnpm release:local --check`。提升根 `package.json` 的数字版本并写 `releases/v<版本>.md`，RC 首行写 `## Flowx <版本> RC`，仍发布到 Latest。默认普通更新，按需明确启用强制更新。
 - 发版提交包含 `[skip ci]`，只用 `git push --no-follow-tags origin HEAD:refs/heads/main` 同步发布提交。不要创建或推送 Git 标签，不要启动 GitHub Actions。GitHub 在发布 Release 时按目标提交自动生成必需的远端标签。
 - 工作区干净且 HEAD 与远端 main 一致后执行 `pnpm release:local`。仅构建用 `--build-only`。已验证产物续传用 `--resume`，已公开的 Latest 复核用 `--verify`。禁止覆盖已有版本。完成后报告发布链接和校验结果。
-- 签名证书仅放在已忽略的 `signing-local/Flowx.p12`，更新密钥保存在 `~/.config/flowx/`，密码和 `Flowx-Notary` 配置保存在本机钥匙串。禁止提交或输出凭据。签名或公证失败时停止发布，不降级到临时签名。
+- 签名证书仅放在已忽略的 `signing-local/Flowx.p12`，v0.1.20 兼容更新密钥保存在 `~/.config/flowx/`，密码和 `Flowx-Notary` 配置保存在本机钥匙串。禁止提交或输出凭据。签名或公证失败时停止发布，不降级到临时签名。
 
 ## 插件存储
 
@@ -36,10 +36,10 @@
 
 ## 开发方式
 
-- 桌面版的[最低系统版本](src-tauri/tauri.conf.json)是 macOS 14.0，浏览器兼容性按 [Tauri 使用的系统 WebKit](https://v2.tauri.app/reference/webview-versions/#macos--ios)（Safari 17.0）检查。使用更新的 Web API 或 CSS 时保留可用的基础行为。[Safari 17.5 才支持 `light-dark()`](https://webkit.org/blog/15383/webkit-features-in-safari-17-5/)，主题色优先复用 `--fx-*` 或用共享的 `themePalette` 生成。改动主题时检查首屏、跟随系统、指定浅色和深色、弹窗与画布连线。
+- 桌面版仅支持 Apple Silicon，[最低系统版本](scripts/desktop.mjs)为 macOS 14.0。桌面体验使用 [Electron](package.json) 内置 Chromium 验证，浏览器版继续检查 Safari 17.0 兼容性。使用更新的 Web API 或 CSS 时保留可用的基础行为。[Safari 17.5 才支持 `light-dark()`](https://webkit.org/blog/15383/webkit-features-in-safari-17-5/)，主题色优先复用 `--fx-*` 或用共享的 `themePalette` 生成。改动主题时检查首屏、跟随系统、指定浅色和深色、弹窗与画布连线。
 - Node.js ≥26、pnpm（见 `package.json` 的 `packageManager`）。源码直接由 Node 原生 TS 执行，没有编译步骤。
 - 安装依赖：`pnpm install`（`.npmrc` 把 store/cache 放在 `.cache/`）。
-- 运行：`pnpm flowx`（读取仓库根 `flowx.config.json`），打印可直接访问的 URL。画布工作流可在 UI 里编辑保存；`flowx-schedule` 会在 definition 变化后重排定时器。
+- 桌面开发使用 `pnpm dev`，原生窗口与插件回归使用 `pnpm test:desktop`，本地应用构建使用 `pnpm build:mac`。独立主机运行 `pnpm flowx`（读取仓库根 `flowx.config.json`），打印可直接访问的 URL。画布工作流可在 UI 里编辑保存；`flowx-schedule` 会在 definition 变化后重排定时器。
 - 测试：`pnpm test`；类型检查：`pnpm typecheck`。改完代码至少跑这两条。
 - 框架和首方插件用 `node:test`，测试放在 `tests/*.test.ts`。用 `tests/helpers.ts` 的 `makeTempDir()` 准备临时数据和所需工作流，不依赖本地示例工作流，不要留下固定端口占用。
 - 外部插件的专属测试只能放在该插件自己的源码目录内，独立运行。框架测试只用测试夹具验证通用插件机制。

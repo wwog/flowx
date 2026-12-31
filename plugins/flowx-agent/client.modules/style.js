@@ -991,6 +991,47 @@ ${themePalette({
 .ag-compact .ag-model > button > svg { display:block }
 .ag-compact .ag-model > button { padding-inline:6px }
 .ag-compact .ag-mode .ag-popup { left:auto; right:-60px }
+/* Float the same live conversation above the launcher. Keep the scroll viewport
+   mounted when minimized, including its last measured reading position. */
+.fx-panel-overlay .ag-floating {
+  --ag-column:100%; --ag-width:100%; visibility:visible; pointer-events:auto;
+  position:absolute; inset:auto 0 16px; margin:auto; width:min(562px,calc(100% - 32px)); height:auto;
+  max-height:calc(100% - var(--fx-title-height) - 36px); border-radius:22px;
+  background:var(--fx-card); border:1px solid var(--ag-line);
+  box-shadow:0 2px 6px #0000000a, 0 10px 25px #00000014, 0 4px 12px #00000008;
+}
+.ag-floating.ag-show-history { height:min(522px,calc(100% - var(--fx-title-height) - 36px)) }
+.ag-floating .ag-empty,.ag-floating:not(.ag-show-history) .ag-head { display:none }
+.ag-floating:not(.ag-show-history) .ag-thread {
+  position:absolute; bottom:100%; width:100%; height:min(340px,45vh); visibility:hidden; pointer-events:none;
+}
+.ag-floating .ag-head { height:42px; padding:6px 8px; color:var(--fx-muted); font-size:13px }
+.ag-floating .ag-head > .ag-menu { min-width:0; max-width:80% }
+.ag-floating .ag-head .ag-menu > button { max-width:100%; font-weight:500 }
+.ag-floating .ag-head .ag-popup { bottom:auto; top:100%; max-height:min(40vh,280px) }
+.ag-floating .ag-head .ag-popup button { justify-content:flex-start; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.ag-floating .ag-live { width:11px; height:11px; border:1.5px solid var(--fx-border); border-right-color:currentColor; border-radius:50% }
+@media (prefers-reduced-motion:no-preference) { .ag-floating .ag-live { animation:ag-busy 1s linear infinite } }
+@keyframes ag-busy { to { transform:rotate(1turn) } }
+.ag-floating .ag-compose { margin:0; filter:none }
+.ag-floating.ag-show-history .ag-compose { border-top:1px solid var(--ag-line) }
+.ag-floating .ag-box { background:none; box-shadow:none; border:0; padding:12px 8px 7px }
+.ag-floating .ag-box.ag-compact { padding:7px 8px }
+.ag-floating .ag-box textarea { max-height:17vh }
+.ag-floating .ag-box:not(.ag-compact) textarea { min-height:48px; padding-inline:4px }
+.ag-options > .ag-popup { left:auto; right:-65px; width:min(250px,70vw); max-width:calc(100vw - 64px); overflow:visible }
+.ag-options .ag-context { height:auto; padding:0; margin:0; gap:4px; background:none }
+.ag-options .ag-mode > .ag-menu > button,.ag-options .ag-model > button { width:100%; justify-content:flex-start }
+.ag-options .ag-model > button > svg { margin-left:auto }
+.ag-floating .ag-options .ag-menu .ag-popup { left:auto; right:0; bottom:calc(100% + 2px); max-height:min(300px,40vh) }
+.ag-floating .ag-options .ag-menu { position:static }
+.ag-floating .ag-options .ag-model > button > :is(span,small):not(:empty) { display:inline-block }
+.ag-floating .ag-messages > div { padding-block:6px 18px }
+.ag-floating .ag-error { max-height:12vh; overflow:auto }
+@media (max-height:480px) {
+  .ag-floating .ag-box .ag-images { --thumb:60px }
+  .ag-floating .ag-box textarea { max-height:12vh }
+}
 .ag-compact .ag-mode > .ag-menu > button { white-space:nowrap; max-width:20vw; overflow:hidden }
 @media (max-height:460px) {
   .ag-main:has(.ag-compact) .ag-latest { bottom:clamp(0px,100% - 32px,10px) }

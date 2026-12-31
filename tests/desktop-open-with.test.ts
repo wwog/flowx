@@ -6,7 +6,7 @@ import { moduleUrl, setupClient } from './dom.ts'
 import { sleep, waitFor } from './helpers.ts'
 
 const plugin = { name: 'ui-open-with', url: moduleUrl(readFileSync(
-  new URL('../src-tauri/plugins/ui-open-with/client.js', import.meta.url), 'utf8')) }
+  new URL('../desktop/plugins/ui-open-with/client.js', import.meta.url), 'utf8')) }
 const get = (selector: string) => document.querySelector<HTMLElement>(selector)!
 const button = (label: string) => get('button[aria-label="' + label + '"]')
 const primary = () => get('.rb-open button')
@@ -28,7 +28,7 @@ async function workbench(t: TestContext, desktop = true) {
   let finish!: (result: typeof editors) => void
   if (desktop) Object.assign(window, {
     __FLOWX_DESKTOP__: { label: 'main', plugins: [plugin] },
-    __TAURI_INTERNALS__: {
+    __FLOWX_NATIVE__: {
       async invoke(command: string, call: Call) {
         assert.equal(command, 'file_action')
         calls.push(call)

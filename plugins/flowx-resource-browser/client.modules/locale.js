@@ -1,7 +1,17 @@
 import { defineMessages } from '@flowx/client-modules/i18n'
 
 export const t = defineMessages({ en: {
-  '搜索文件或输入 URL': 'Search files or enter URL',
+  '搜索文件或输入 URL': 'Search files or enter a URL',
+  '聊天': 'Chat',
+  '网页': 'Page',
+  '返回聊天': 'Return to chat',
+  '快捷入口': 'Shortcuts',
+  '更多工具和快捷入口选项': 'More tools and shortcut options',
+  '自定义快捷入口': 'Customize',
+  '完成': 'Done',
+  '固定{tool}': 'Pin {tool}',
+  '取消固定{tool}': 'Unpin {tool}',
+  '恢复默认设置': 'Reset to default',
   '打开': 'Open',
   '终端': 'Terminal',
   '文件': 'Files',
@@ -110,6 +120,8 @@ export const t = defineMessages({ en: {
   '返回浏览器选项': 'Back to browser options',
   '暂无历史记录': 'No history',
   '请切换到服务代理后查找': 'Switch to service proxy to search',
+  '无法截取或复制网页截图': 'Could not capture or copy the page screenshot',
+  '无法打开打印窗口': 'Could not open the print dialog',
   '截图已保存到剪贴板': 'Screenshot copied',
   '截取屏幕截图': 'Take screenshot',
   '打印': 'Print',

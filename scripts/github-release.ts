@@ -3,13 +3,14 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync } from 'node:fs'
 import { request as httpsRequest } from 'node:https'
 import { join } from 'node:path'
-import { minimumVersion, releaseTitle, repo, type Release } from './release.ts'
+import { isDeepStrictEqual } from 'node:util'
+import { legacyArchive, legacyManifest, minimumVersion, releaseTitle, repo, type Release } from './release.ts'
+import manifest from '../package.json' with { type: 'json' }
 
+export const electronZip = 'Flowx-' + manifest.version + '-arm64.zip'
 export const assets = [
-  'Flowx-darwin-arm64.dmg', 'Flowx-darwin-x64.dmg',
-  'flowx-cli-darwin-arm64.tar.gz', 'flowx-cli-darwin-x64.tar.gz',
-  'Flowx.app.tar.gz', 'Flowx-x64.app.tar.gz', 'Flowx.app.tar.gz.sig', 'Flowx-x64.app.tar.gz.sig',
-  'latest.json', 'SHA256SUMS',
+  'Flowx-darwin-arm64.dmg', 'flowx-cli-darwin-arm64.tar.gz',
+  electronZip, 'latest-mac.yml', legacyArchive, legacyArchive + '.sig', 'latest.json', 'SHA256SUMS',
 ]
 
 export function digest(data: Uint8Array) {
@@ -138,9 +139,12 @@ export async function verifyLatest(request: Request, candidate: Candidate, hashe
 // A failed upload leaves a draft. Only reuse a draft with identical metadata and bytes.
 export async function publish(request: Request, candidate: Candidate, directory: string, hashes: Record<string, string>) {
   const { tag, sha, notes } = candidate
-  const manifest = JSON.parse(readFileSync(join(directory, 'latest.json'), 'utf8'))
+  const manifest = JSON.parse(readFileSync(join(directory, 'latest-mac.yml'), 'utf8'))
+  const legacy = JSON.parse(readFileSync(join(directory, 'latest.json'), 'utf8'))
+  const signature = readFileSync(join(directory, legacyArchive + '.sig'), 'utf8')
+  if (!isDeepStrictEqual(legacy, legacyManifest(manifest, signature))) throw Error('Update manifests disagree')
   const { minimum, draft } = await preflight(request, candidate)
-  if (manifest.minimumVersion !== minimum || manifest.version !== tag.slice(1) || manifest.notes !== notes) {
+  if (manifest.minimumVersion !== minimum || manifest.version !== tag.slice(1) || manifest.releaseNotes !== notes) {
     throw new Error('Release manifest no longer matches version, history or notes')
   }
   const target = { tag_name: tag, target_commitish: sha, prerelease: false }

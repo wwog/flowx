@@ -7,7 +7,7 @@ import { sleep } from './helpers.ts'
 import { boot } from './dom.ts'
 
 const shell = { name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }
-const asset = (path: string) => readFileSync(new URL('../src-tauri/' + path, import.meta.url), 'utf8')
+const asset = (path: string) => readFileSync(new URL('../desktop/' + path, import.meta.url), 'utf8')
 const manifest = JSON.parse(asset('plugins/ui-update/plugin.json'))
 const plugin = { name: manifest.name, source: asset('plugins/ui-update/' + manifest.client) }
 const find = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
@@ -24,7 +24,7 @@ async function desktop(t: TestContext, manual = false) {
   const media = Object.assign(new window.EventTarget(), { matches: false })
   Object.assign(window, {
     matchMedia: (query: string) => query.includes('760px') ? media : { matches: true },
-    __TAURI_INTERNALS__: {
+    __FLOWX_NATIVE__: {
       async invoke(name: string, payload: typeof actions[number]) {
         if (name === 'window_action') return
         assert.equal(name, 'update_action')

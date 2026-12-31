@@ -14,14 +14,16 @@ import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 const archive = process.env.FLOWX_CLI_ARCHIVE
 const desktop = process.env.FLOWX_DESKTOP_APP
 
-test('notarized desktop and embedded Node share a Developer ID', {
+test('notarized Electron app, frameworks and native modules share a Developer ID', {
   skip: process.env.FLOWX_VERIFY_DEVELOPER_ID !== 'true',
 }, () => {
   assert.ok(desktop)
   const cli = join(desktop, 'Contents/Resources/cli')
-  const node = join(cli, 'bin/node')
+  const frameworks = join(desktop, 'Contents/Frameworks')
+  const pty = join(cli, 'node_modules/node-pty/prebuilds/darwin-arm64')
   let team: string | undefined
-  for (const file of [desktop, node]) {
+  for (const file of [desktop, join(frameworks, 'Electron Framework.framework'), join(frameworks, 'Squirrel.framework'),
+    join(desktop, 'Contents/Resources/flowx-mac.node'), join(pty, 'pty.node'), join(pty, 'spawn-helper')]) {
     execFileSync('codesign', ['--verify', '--strict', file], { stdio: 'pipe' })
     const result = spawnSync('codesign', ['-dvvv', file], { encoding: 'utf8' })
     assert.equal(result.status, 0)
@@ -63,7 +65,7 @@ async function jiraFixture(t: TestContext, dir: string) {
 
 test('macOS distribution offers Jira binding and runs the workbench, probes and JS workers', {
   skip: !desktop && !archive && process.platform !== 'darwin',
-  timeout: process.env.FLOWX_EXPECT_ARCH === 'x64' ? 90000 : 30000,
+  timeout: 30000,
 }, async t => {
   const dir = makeTempDir('cli-build-')
   const bundle = desktop ? join(desktop, 'Contents/Resources/cli') : join(dir, 'Flowx CLI')
@@ -76,13 +78,16 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     await assembleCli(bundle)
   }
   const cli = join(bundle, 'flowx')
+  const node = desktop ? join(desktop, 'Contents/MacOS/flowx') : join(bundle, 'bin/node')
+  const runtime = desktop ? { ELECTRON_RUN_AS_NODE: '1' } : {}
+  if (desktop) assert.ok(!existsSync(join(bundle, 'bin/node')))
   const arch = process.env.FLOWX_EXPECT_ARCH
   if (arch) {
-    assert.ok(arch === 'arm64' || arch === 'x64')
-    assert.equal(execFileSync(join(bundle, 'bin/node'), ['-p', 'process.arch'], { encoding: 'utf8' }).trim(), arch)
+    assert.equal(arch, 'arm64')
+    assert.equal(execFileSync(node, ['-p', 'process.arch'], { encoding: 'utf8', env: runtime }).trim(), arch)
     if (desktop) {
       const app = join(desktop, 'Contents/MacOS/flowx')
-      assert.equal(execFileSync('lipo', ['-archs', app], { encoding: 'utf8' }).trim(), arch === 'arm64' ? 'arm64' : 'x86_64')
+      assert.equal(execFileSync('lipo', ['-archs', app], { encoding: 'utf8' }).trim(), arch)
       assert.equal(execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-',
         join(desktop, 'Contents/Info.plist')], { encoding: 'utf8' }).trim(), manifest.version)
     }
@@ -96,7 +101,7 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   const skills = join(bundle, 'node_modules/@flowx/discovery/skills')
   assert.ok(existsSync(join(bundle, 'plugins/flowx-discovery/plugin.json')))
   const guard = join(bundle, 'node_modules/@flowx/agent-codex/src/command-hook.js')
-  const checked = spawnSync(join(bundle, 'bin/node'), [guard], { ...options, input: JSON.stringify({
+  const checked = spawnSync(node, [guard], { ...options, env: { ...options.env, ...runtime }, input: JSON.stringify({
     hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf sample' },
   }) })
   assert.equal(checked.status, 2, checked.stderr?.toString())
