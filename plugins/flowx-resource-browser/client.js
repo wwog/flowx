@@ -3,6 +3,7 @@ import { h, focus, icon, label, request, tool, urlFor, fileIcon } from './client
 import { css } from './client.modules/style.js'
 import { files } from './client.modules/files.js'
 import { siteIcon, visitRow, webSession } from './client.modules/history.js'
+import { remoteBrowser } from './client.modules/remote.js'
 import { page } from './client.modules/page.js'
 import { launcherTools, shortcuts } from './client.modules/shortcuts.js'
 import { terminal, terminalReader } from './client.modules/terminal.js'
@@ -279,7 +280,7 @@ export function apply(ctx) {
       },
     }
   }
-  ctx.provide('resourceBrowser', {
+  const browser = {
     pages: () => tabs.filter(tab => tab.view?.guestId && tab.view.info().url).map(pageHandle),
     visiblePage: () => !panel.hidden && current?.view?.guestId && current.view.info().url ? pageHandle(current) : undefined,
     createPage(url) {
@@ -306,7 +307,10 @@ export function apply(ctx) {
       if (!data.image) throw Error(t('无法预览图片'))
       return data.image
     },
-  })
+  }
+  ctx.provide('resourceBrowser', browser)
+  const remote = !desktop && ctx.manifest?.hostedBrowser
+    ? remoteBrowser(ctx, browser, data => create('page', data, directory(), undefined, true), signal) : undefined
   function collapse() {
     releaseWidths()
     finishExits()
@@ -314,6 +318,7 @@ export function apply(ctx) {
     manualFull = false
     toggle.hidden = false
     panel.hidden = true
+    remote?.syncVisible()
     presentation()
     focus(toggle)
   }
@@ -329,6 +334,7 @@ export function apply(ctx) {
     presentation()
     reveal(tab.head)
     tab.view.visible?.(!panel.hidden)
+    remote?.syncVisible()
     if (moveFocus && !panel.hidden) tab.view.focus?.()
   }
   // Leave room for one 90px tab even in a very narrow desktop title bar.
@@ -478,7 +484,7 @@ export function apply(ctx) {
     head.onauxclick = event => { if (event.button === 1) close(tab, true) }
     function open(type, value, path = directory()) {
       tab.view?.dispose?.()
-      const options = { tab, cwd: path, target: value, create, desktop, reader, web, ctx }
+      const options = { tab, cwd: path, target: value, create, desktop, remote, reader, web, ctx }
       if (type === 'review') tab.title('diff', value.title)
       tab.view = type === 'add' ? launcher(tab, directory, open, web, tools)
         : type === 'review' ? value.review(file => create('folder', { path: file }, path, tab))

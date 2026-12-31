@@ -2,6 +2,15 @@ import { defineMessages } from '@flowx/client-modules/i18n'
 
 export const t = defineMessages({ en: {
   '搜索文件或输入 URL': 'Search files or enter a URL',
+  ' · 由 Mac 运行': ' · Running on Mac',
+  '已下载网页截图': 'Screenshot downloaded',
+  '上传到 ': 'Upload to ',
+  '取消': 'Cancel',
+  '选择文件': 'Choose files',
+  '下载': 'Download',
+  '下载中断': 'Download interrupted',
+  '最多 16 个文件，合计 128 MiB': 'Up to 16 files and 128 MiB total',
+  '下载 PDF': 'Download PDF',
   '聊天': 'Chat',
   '网页': 'Page',
   '返回聊天': 'Return to chat',

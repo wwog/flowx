@@ -41,6 +41,7 @@ export interface Chat {
 }
 
 export interface TurnInput {
+  browserTitles?: Record<string, string>
   text: string
   responses?: Item['responses']
   images: string[]
@@ -67,7 +68,7 @@ export interface Turn {
 
 function previewTitle(text: string) {
   // Redact before clipping so a credential crossing the limit cannot leak a prefix.
-  const line = safeText(text).replaceAll(hidden, '•••').replace(/\s+/g, ' ').trim()
+  const line = safeText(text).replaceAll(hidden, '•••').replace(/@Browser\[[a-f0-9]{12}\]/g, '@Browser').replace(/\s+/g, ' ').trim()
   return line.length <= 100 ? line : line.slice(0, 99).replace(/[\uD800-\uDBFF]$/, '') + '…'
 }
 

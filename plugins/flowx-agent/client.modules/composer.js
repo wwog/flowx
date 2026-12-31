@@ -3,6 +3,7 @@ import { createElement as h, useEffect, useEffectEvent, useRef, useState } from 
 import { createPortal } from 'react-dom'
 import { fileBase64 } from '@flowx/client-modules/ui'
 import { button, icon, Menu, useAgentRead, useDictation } from './ui.js'
+import { browserIcon, MentionInput } from './browser-mention.js'
 import { ModelPicker, ModePicker } from './pickers.js'
 import { FileCard, ImageAttachments } from './files.js'
 
@@ -68,11 +69,11 @@ export function Composer({ visit, browserAgent, project, projects, select, setti
   const options = browserAgent && mention && !composing && text === mention.text ? mention.options : null
   function suggestBrowser(value, end, force = false) {
     if (!browserAgent) return
-    const match = /(?:^|\s)(@(?:[a-z]*|浏览器?))$/i.exec(value.slice(0, end))
+    const match = /(?:^|[^\w@])(@[^\s@\[\]]{0,80})$/i.exec(value.slice(0, end))
     if (!force && !match) return choose()
     const query = force ? '' : match[1].slice(1).toLowerCase()
-    const entries = [{ title: t('应用内浏览器'), shortcut: '@Browser' }, ...browserAgent.choices(chat?.id)]
-      .filter(item => (item.title + ' ' + (item.shortcut || '')).toLowerCase().includes(query))
+    const entries = [{ title: 'Browser', shortcut: '@Browser', hint: t('控制应用内浏览器') }, ...browserAgent.choices(chat?.id)]
+      .filter(item => (item.title + ' ' + (item.hint || '')).toLowerCase().includes(query))
     highlight(0)
     choose(entries.length ? { text: value, start: force ? end : end - match[1].length, end, options: entries } : null)
   }
@@ -119,7 +120,7 @@ export function Composer({ visit, browserAgent, project, projects, select, setti
       else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         const next = (index + (e.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length
         highlight(next)
-        const list = input.current.parentElement.querySelector('.ag-mentions')
+        const list = input.current.closest('.ag-box').querySelector('.ag-mentions')
         const row = list?.children[next]
         if (row && row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop
         if (row && row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight
@@ -232,10 +233,11 @@ export function Composer({ visit, browserAgent, project, projects, select, setti
         images.length > 0 && h(ImageAttachments, { images, remove: i => remove('images', i) }),
         files.map((attachment, i) => h(FileCard, { key: i, attachment, remove: () => remove('files', i) }))),
       options && h('div', { className: 'ag-popup ag-mentions', role: 'listbox', 'aria-label': t('引用浏览器标签页') },
-        options.map((item, i) => button(item.title, () => insert(item), [icon('browser'), h('span', null, item.title),
-          item.shortcut && h('small', null, item.shortcut), item.selected && h('small', null, t('当前页'))],
-        { key: i, role: 'option', 'aria-selected': i === index, onPointerDown: e => e.preventDefault() }))),
-      h('textarea', { ref: input, rows: singleLine ? 1 : 2, value: text, 'aria-label': t('发送消息'), autoFocus: !floating,
+        options.map((item, i) => button(item.title, () => insert(item), [browserIcon(), h('span', null, item.title),
+          item.hint && h('small', null, item.hint), item.selected && h('small', null, t('当前页'))],
+        { key: i, role: 'option', 'aria-selected': i === index, onPointerDown: e => e.preventDefault(),
+          onPointerMove: e => { if (e.pointerType !== 'touch') highlight(i) } }))),
+      h(MentionInput, { input, titles: browserAgent?.titles, rows: singleLine ? 1 : 2, value: text, 'aria-label': t('发送消息'), autoFocus: !floating,
         className: suggestion ? 'ag-prediction' : undefined,
         placeholder: suggestion || (floating ? t('输入消息') : steerable ? (compact ? t('补充消息') : t('补充信息或调整当前任务')) : (greeting || '') + (provider?.name ? t('向 {provider} 提问', { provider: provider.name }) : t('向智能体提问'))),
         'aria-description': suggestion ? t('建议输入“') + suggestion + t('”。按 Tab 采纳，按 Esc 忽略。') : undefined,

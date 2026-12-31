@@ -219,11 +219,28 @@ ${themePalette({
   max-width:min(280px,70vw); max-height:min(360px,52vh); ${scrollPane} background:var(--fx-card); border-radius:15px;
   padding:5px; font-size:13px; border:1px solid var(--fx-border); box-shadow:0 4px 20px var(--fx-shadow),0 2px 5px var(--fx-shadow);
 }
-.ag-box .ag-mentions { width:310px; max-width:100%; max-height:min(280px,34vh); overflow:auto }
-.ag-box .ag-mentions button { display:flex; width:100%; gap:8px; align-items:center; padding:8px 10px; border-radius:9px }
-.ag-mentions button[aria-selected=true] { background:var(--fx-panel-2) }
-.ag-mentions span { flex:1; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
-.ag-mentions small { color:var(--fx-muted); flex:none }
+.ag-box .ag-mentions { width:100%; max-width:100%; max-height:min(280px,34vh); overflow:auto; border-radius:16px;
+  bottom:calc(100% + 4px); padding:6px; overscroll-behavior:contain }
+.ag-box .ag-mentions button { display:flex; justify-content:start; width:100%; gap:7px; align-items:center; padding:6px 9px; border-radius:11px }
+.ag-box .ag-mentions button[aria-selected=true] { background:var(--fx-panel-2) }
+.ag-mentions :is(span,small) { text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.ag-mentions small { color:var(--fx-faint); font-size:inherit }
+.ag-mentions button:first-child span { flex:none }
+.ag-browser-icon { color:var(--fx-blue); flex:none }
+.ag-browser-mention { display:inline-flex; max-width:100%; vertical-align:bottom; align-items:center; gap:3px;
+  color:var(--fx-blue); font-weight:500 }
+.ag-browser-mention span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.ag-entry { position:relative; min-width:0 }
+.ag-compact .ag-entry { flex:1 }
+.ag-entry:has(.ag-mention-mirror) textarea { color:transparent; caret-color:var(--ag-ink); -webkit-text-fill-color:transparent }
+.ag-mention-mirror { position:absolute; inset:0; overflow:hidden; white-space:pre-wrap; overflow-wrap:break-word;
+  font:inherit; font-size:14px; line-height:22px; padding:0 5px; pointer-events:none; color:var(--ag-ink) }
+.ag-compact .ag-mention-mirror { padding:0 }
+.ag-floating .ag-box:not(.ag-compact) .ag-mention-mirror { padding-inline:4px }
+.ag-mention-width { position:relative; color:transparent }
+.ag-mention-width .ag-browser-mention { position:absolute; text-indent:0; max-width:none; height:1.2em; font-size:14px; gap:2px }
+.ag-mention-width .ag-browser-icon { width:15px }
+.ag-mention-width .ag-browser-mention span { letter-spacing:-.15px }
 .ag-model .ag-popup { left:auto; right:0; bottom:calc(100% + 8px); padding:0; border-radius:16px;
   width:255px; max-width:calc(100vw - 92px); border-color:var(--fx-border-strong); box-shadow:0 8px 18px var(--fx-shadow),0 1px 3px #00000004 }
 .ag-tuning { padding:8px 11px 12px; text-align:center; color:var(--fx-muted) }

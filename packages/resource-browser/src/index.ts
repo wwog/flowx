@@ -3,11 +3,13 @@ import { HttpError, objectBody } from '@flowx/server'
 import { file, search } from './files.ts'
 import { changes, history } from './git.ts'
 import { page } from './page.ts'
+import { hostedBrowser } from './hosted.ts'
 import { terminals } from './terminal.ts'
 
 export const inject = ['server']
 
 export function apply(ctx: Context) {
+  hostedBrowser(ctx)
   const sessions = terminals()
   ctx.effect(() => sessions.dispose)
   ctx.server.route('POST', '/api/resources/:action', req => {

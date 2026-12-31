@@ -43,7 +43,9 @@ for (const file of ['icons/icon.png', 'icons/trayTemplate.png', 'src/resource-ic
 for (const name of ['ui-update', 'ui-open-with', 'ui-welcome', 'ui-browser']) {
   for (const file of ['plugin.json', 'client.js']) {
     const path = 'plugins/' + name + '/' + file
-    cpSync('desktop/' + path, join(dir, path))
+    if (name === 'ui-browser' && file === 'client.js') {
+      await build({ entryPoints: ['desktop/' + path], bundle: true, format: 'esm', outfile: join(dir, path) })
+    } else cpSync('desktop/' + path, join(dir, path))
   }
 }
 cpSync('releases/force-marker.txt', join(dir, 'force-marker.txt'))

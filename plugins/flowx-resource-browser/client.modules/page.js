@@ -8,9 +8,11 @@ import { documentFor } from './proxy.js'
 
 const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500]
 
-export function page({ tab, target, desktop, create, web }) {
-  const native = desktop?.resourcePage
-  const id = tab.id + '-' + crypto.getRandomValues(new Uint32Array(1))[0]
+export function page({ tab, target, desktop, remote, create, web }) {
+  const native = desktop?.resourcePage ?? remote?.resourcePage
+  const resume = remote && target && typeof target === 'object' ? target : null
+  let display
+  const id = resume?.id ?? tab.id + '-' + crypto.getRandomValues(new Uint32Array(1))[0]
   let visible, url, loading, controller, disposed, frame, connection, cancelAttach, attached, lastScale, proxy = true, key, title
   const history = []
   let index = -1, zoom = 100, findSequence = 0
@@ -65,7 +67,7 @@ export function page({ tab, target, desktop, create, web }) {
     const site = new URL(url)
     menu.show(address.site, [
       h('div', { class: 'rb-site' }, h('strong', {}, site.host), h('small', {},
-        site.protocol === 'https:' ? 'HTTPS' : t('HTTP · 不安全'), native ? '' : proxy ? t(' · 服务代理') : t(' · 直连'))),
+        site.protocol === 'https:' ? 'HTTPS' : t('HTTP · 不安全'), remote ? t(' · 由 Mac 运行') : native ? '' : proxy ? t(' · 服务代理') : t(' · 直连'))),
       command('copy', t('复制网址'), copy), openExternal(), proxyCommand(),
     ])
   }
@@ -105,7 +107,7 @@ export function page({ tab, target, desktop, create, web }) {
     try {
       const result = await native(id, { type })
       if (type === 'screenshot' && !disposed && visible) {
-        toast.show(result ? t('截图已保存到剪贴板') : t('无法截取或复制网页截图'))
+        toast.show(result === 'download' ? t('已下载网页截图') : result ? t('截图已保存到剪贴板') : t('无法截取或复制网页截图'))
       }
     } catch {
       if (!disposed && visible) toast.show(type === 'screenshot' ? t('无法截取或复制网页截图') : t('无法打开打印窗口'))
@@ -115,7 +117,7 @@ export function page({ tab, target, desktop, create, web }) {
     menu.show(options, [
       url && command('search', t('在页面中查找'), startFind, shortcut('F'), !native && !proxy),
       native && url && command('camera', t('截取屏幕截图'), () => nativeAction('screenshot')),
-      native && url && command('print', t('打印'), () => nativeAction('print'), shortcut('P')),
+      native && url && command('print', remote ? t('下载 PDF') : t('打印'), () => nativeAction('print'), shortcut('P')),
       url && zoomRow(),
       url && command('device', device.bar.hidden ? t('显示设备工具栏') : t('隐藏设备工具栏'),
         () => device.enable(device.bar.hidden)),
@@ -290,6 +292,19 @@ export function page({ tab, target, desktop, create, web }) {
   // Keep the same guest mounted while switching tabs or opening a popover.
   // The blank document has no access to the workbench preload.
   async function attach() {
+    if (remote) {
+      if (!resume) await native(id, { type: 'prepare' })
+      if (disposed) return
+      display = remote.bind({ id, node, surface, update(data) {
+        if (data.url && data.url !== 'about:blank') error.hidden = true
+        state(data)
+      }, failed, fail: message => toast.show(message), remove: tab.close,
+        onFocus: () => { menu.close(false); address.finish() }, signal: lifetime.signal, viewport })
+      attached = true
+      display.visible(!!visible)
+      layout()
+      return
+    }
     const { partition } = await native(id, { type: 'prepare' })
     if (disposed) return
     const guest = document.createElement('webview')
@@ -324,6 +339,7 @@ export function page({ tab, target, desktop, create, web }) {
   function layout() {
     if (disposed || (!visible && !node.querySelector('.rb-agent-live'))) return
     const scale = device.fit(overridden ? 1 : zoom / 100, frame)
+    if (display) return display.layout(scale)
     if (!attached || scale === lastScale) return
     lastScale = scale
     native(id, { type: 'zoom', zoom: scale }).catch(() => { lastScale = null })
@@ -335,16 +351,18 @@ export function page({ tab, target, desktop, create, web }) {
   state({ loading: false, back: false, forward: false })
   const lifetime = new window.AbortController()
   const observers = new Set()
-  const ready = target ? navigate(target) : Promise.resolve()
+  const ready = resume ? (connection = attach()) : target ? navigate(target) : Promise.resolve()
+  if (resume) state(resume)
+  function viewport(size) {
+    overridden = !!size
+    device.override(size)
+    layout()
+  }
   if (!target) tab.title('globe', t('网页'))
   return {
     node, layout, ready, signal: lifetime.signal, guestId: native && id,
     info: () => ({ url, title }),
-    viewport(size) {
-      overridden = !!size
-      device.override(size)
-      layout()
-    },
+    viewport,
     invoke: action => native(id, action),
     onVisibility(listener) {
       observers.add(listener)
@@ -365,6 +383,7 @@ export function page({ tab, target, desktop, create, web }) {
     },
     visible(value) {
       visible = value
+      display?.visible(value)
       for (const listener of observers) listener(value)
       if (!visible) {
         menu.close(false)

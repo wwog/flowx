@@ -1,6 +1,7 @@
 import { dialog } from 'electron'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pageURL } from '../../src/policy.ts'
+import { hostedPages } from './hosted.mjs'
 import { inspectPage } from './dom.js'
 
 const keys = new Set(['Enter', 'Escape', 'Tab', 'Space', 'Backspace', 'Delete', 'Home', 'End',
@@ -11,11 +12,17 @@ const keys = new Set(['Enter', 'Escape', 'Tab', 'Space', 'Backspace', 'Delete', 
 export function agentBrowser(ctx) {
   ctx.client('ui-browser')
   ctx.command('agent_browser', 'workbench', (owner, data) =>
-    execute(owner, data).catch(error => ({ error: error.message })))
-  async function execute({ win }, { id, action }) {
-    const tab = ctx.resourceTab(win, id)
+    execute(ctx.resourceTab(owner.win, data.id), data.action, owner.win).catch(error => ({ error: error.message })))
+  hostedPages(ctx, execute)
+  async function execute(tab, action, win) {
+    const id = tab?.id
     const web = tab?.web
     if (!web || web.isDestroyed()) throw Error('Browser tab closed')
+    const cursor = point => {
+      const position = { id, x: point.x / point.width, y: point.y / point.height }
+      if (win) ctx.notify(win, 'flowx-browser-cursor', position)
+      else tab.pointer(position)
+    }
     if (action.type === 'cancel') return tab.operation?.abort()
     if (ctx.blocked() || !pageURL(web.getURL())) throw Error('Browser page unavailable')
     if (action.type === 'privacy') {
@@ -53,7 +60,7 @@ export function agentBrowser(ctx) {
     let debugging = false
     const send = async (method, args) => {
       check()
-      if (!debugging) {
+      if (!debugging && !tab.transfers) {
         if (web.debugger.isAttached()) throw Error('Browser debugger busy')
         web.debugger.attach('1.3')
         debugging = true
@@ -102,29 +109,30 @@ export function agentBrowser(ctx) {
       } else if (['click', 'doubleClick', 'hover', 'fill', 'drag', 'upload', 'download'].includes(type)) {
         const point = await inspect(type)
         const mouse = async (event, pos, extra = {}) => {
-          const { x, y, width, height } = pos
-          if (event === 'mouseMoved') ctx.notify(win, 'flowx-browser-cursor', { id, x: x / width, y: y / height })
+          const { x, y } = pos
+          if (event === 'mouseMoved') cursor(pos)
           await send('Input.dispatchMouseEvent', { type: event, x, y, ...extra })
         }
         if (type === 'fill') {
-          ctx.notify(win, 'flowx-browser-cursor', { id, x: point.x / point.width, y: point.y / point.height })
+          cursor(point)
           return { ok: true }
         }
         if (type === 'upload') {
-          // The OS picker is the only source of paths. Pin both the document
+          // Use only files selected by the user. Pin both the document
           // and input so a redirect or layout change cannot receive the files.
           const hit = async p => (await send('DOM.getNodeForLocation', { x: Math.floor(p.x), y: Math.floor(p.y) })).backendNodeId
           const backendNodeId = await hit(point)
           const { node } = await send('DOM.describeNode', { backendNodeId })
           if (node.localName !== 'input') throw Error('File input unavailable')
           const origin = web.getURL()
-          const { canceled, filePaths } = await dialog.showOpenDialog(win, {
-            message: 'Upload to ' + new URL(origin).origin,
-            properties: node.attributes.some((name, i) => i % 2 === 0 && name === 'multiple')
-              ? ['openFile', 'multiSelections'] : ['openFile'],
-          })
+          const multiple = node.attributes.some((name, i) => i % 2 === 0 && name === 'multiple')
+          const filePaths = tab.transfers ? await tab.transfers.choose(multiple, operation.signal)
+            : (await dialog.showOpenDialog(win, {
+              message: 'Upload to ' + new URL(origin).origin,
+              properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'],
+            })).filePaths
           check()
-          if (canceled || !filePaths.length) throw Error('File selection cancelled')
+          if (!filePaths.length) throw Error('File selection cancelled')
           if (web.getURL() !== origin || await hit(await inspect('upload')) !== backendNodeId) throw Error('File input changed')
           await send('DOM.setFileInputFiles', { backendNodeId, files: filePaths })
           return { selected: filePaths.length }

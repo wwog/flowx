@@ -2,8 +2,57 @@
 // including the host, permission gate, renderer and native guest.
 import assert from 'node:assert/strict'
 
-export const inject = ['agents']
+const root = process.env.FLOWX_WORKSPACE
+const { LanAccess } = await import(root + '/packages/device-link/src/lan.ts')
+const { RemoteAccess } = await import(root + '/packages/device-link/src/remote.ts')
+export const inject = ['agents', 'server']
 export function apply(ctx) {
+  // Exercise both genuine pairing listeners without exposing a test host to the LAN or Internet.
+  const network = LanAccess.network
+  LanAccess.network = () => ({ address: '127.0.0.1', prefix: 8 })
+  const lan = new LanAccess((req, res, origin, device) => ctx.server.dispatch(req, res, { origin, device }), () => {})
+  const remote = new RemoteAccess(ctx.server, () => ({
+    installed: () => true,
+    start(port, ready) { ready('http://127.0.0.1:' + port); return () => {} },
+  }), () => {})
+  ctx.server.route('GET', '/test-invite', async req => {
+    if (req.listener) throw Error('local only')
+    if (req.query.has('lan')) { await lan.set(true); return { url: lan.status().url } }
+    return { url: await remote.invite(req.signal) }
+  })
+  ctx.effect(() => () => { LanAccess.network = network; remote.stop(); void lan.set(false) })
+  ctx.agents.register({
+    id: 'browser-mcp', name: 'Browser MCP', supportsMcp: true,
+    modes: [{ id: 'auto', name: '自动', policy: 'auto' }],
+    models: async () => [{ id: 'test', name: 'Fixture', efforts: [], images: true, default: true }],
+    async run(input, sink) {
+      const call = async (action, args = {}) => {
+        const res = await fetch(input.mcp.url, { method: 'POST', headers: { ...input.mcp.headers, 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+            params: { name: 'flowx_browser', arguments: { action, title: action, ...args } } }) })
+        const { result, error } = await res.json()
+        assert.ok(result && !result.isError, error?.message || result?.content[0].text)
+        if (action === 'screenshot') assert.equal(result.content[1].mimeType, 'image/jpeg')
+        return JSON.parse(result.content[0].text).result
+      }
+      const token = /@Browser\[([a-f0-9]{12})\]/.exec(input.text)?.[1]
+      if (token) {
+        const page = await call('attach', { tab: token })
+        assert.equal(page.title, 'Agent fixture')
+        await call('fill', { ref: page.elements.find(e => e.label === 'Search').ref, text: 'MCP' })
+        await call('screenshot')
+        await call('takeover', { reason: 'authentication' })
+      } else {
+        const url = input.text.trim().split(' ').at(-1)
+        const page = await call('open', input.text.includes('show now') ? { url } : { url, visible: false, keep: 'deliverable' })
+        assert.equal(page.title, 'Agent fixture')
+        await call('wait', { text: 'ready' })
+        await call('screenshot')
+        await call('finish')
+      }
+      sink.item({ type: 'message', id: 'verified', text: 'Verified', phase: 'final_answer' })
+    },
+  })
   ctx.agents.register({
     id: 'browser-test', name: 'Browser test', supportsTools: true,
     modes: [{ id: 'auto', name: '自动', policy: 'auto' }],

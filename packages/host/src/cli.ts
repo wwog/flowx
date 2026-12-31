@@ -72,14 +72,18 @@ async function start(args: string[]) {
     if (managed) {
       config.deviceLinkKey = process.env.FLOWX_DESKTOP_SERVER_KEY
       delete process.env.FLOWX_DESKTOP_SERVER_KEY
-      const fd = Number(process.env.FLOWX_DESKTOP_TAPD_FD)
-      delete process.env.FLOWX_DESKTOP_TAPD_FD
-      if (Number.isSafeInteger(fd) && fd >= 3) {
-        const tapd = new Socket({ fd, readable: true, writable: true })
-        tapd.on('error', () => tapd.destroy())
-        tapd.unref()
-        config.desktop = Object.freeze({ tapd })
+      const channels: Record<string, Socket> = {}
+      for (const name of ['tapd', 'browser']) {
+        const key = 'FLOWX_DESKTOP_' + name.toUpperCase() + '_FD'
+        const fd = Number(process.env[key])
+        delete process.env[key]
+        if (!Number.isSafeInteger(fd) || fd < 3) continue
+        const pipe = new Socket({ fd, readable: true, writable: true })
+        pipe.on('error', () => pipe.destroy())
+        pipe.unref()
+        channels[name] = pipe
       }
+      if (Object.keys(channels).length) config.desktop = Object.freeze(channels)
       portFile = join(config.dataDir, 'managed-port')
       const saved = existsSync(portFile) ? Number(readFileSync(portFile, 'utf8')) : 0
       config.pluginConfigs['flowx-server'] = {

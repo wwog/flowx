@@ -1,6 +1,8 @@
 import { defineMessages } from '@flowx/client-modules/i18n'
 
 export const t = defineMessages({ en: {
+  '控制应用内浏览器': 'Control the in-app browser',
+  '浏览器标签页': 'Browser tab',
   '引用浏览器标签页': 'Mention a browser tab',
   '当前页': 'Current tab',
   '批注当前网页': 'Annotate current page',

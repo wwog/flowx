@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
-import { dialog, webContents } from 'electron'
+import { BrowserWindow, dialog, webContents } from 'electron'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ready } from '../../desktop/main.mjs'
@@ -171,7 +171,12 @@ async function exercise(ctx, url) {
   for (const frame of menuFrames) assert.deepEqual(frame, menuFrames[0])
   await until(() => dom('document.querySelectorAll(".ag-mentions button").length >= 2'), 'mention choices')
   assert.ok(await dom('document.querySelector(".ag-mentions").getBoundingClientRect().top >= 0'))
+  assert.ok(await dom('Math.abs(document.querySelector(".ag-mentions").offsetWidth - document.querySelector(".ag-box").offsetWidth) < 4'))
+  assert.equal(await dom('document.querySelector(".ag-mentions button:first-child span").textContent'), 'Browser')
   await click('.ag-mentions button:first-child')
+  await until(() => dom('!!document.querySelector(".ag-entry .ag-browser-mention")'), 'styled browser reference')
+  assert.ok(await dom('(()=>{ const label=document.querySelector(".ag-entry .ag-browser-mention span"); return label.scrollWidth <= label.clientWidth })()'))
+  assert.equal(await dom('document.querySelector(".ag-entry .ag-browser-mention").textContent'), 'Browser')
   assert.equal(await dom('document.querySelector(".ag-box textarea").value'), '@Browser ')
   await enter('@')
   await click('.ag-mentions button:has(small):not(:first-child)')
@@ -200,12 +205,16 @@ async function exercise(ctx, url) {
   assert.ok(stale)
   await dom('extra.show()')
   await enter(mention + 'Test referenced tab')
+  await until(() => dom('!!document.querySelector(".ag-entry .ag-browser-mention")'), 'styled page reference')
+  assert.equal(await dom('document.querySelector(".ag-entry .ag-browser-mention").textContent'), 'Agent fixture')
   await until(() => dom('!document.querySelector(".ag-send").disabled'), 'send available')
   await click('.ag-send')
   const authorization = async () => (await history()).requests[0]
   await until(authorization, 'approval from composer mention')
   await api('/chats/' + chat + '/reply', { request: (await authorization()).id, accept: true })
   await until(async () => (await healthy()).status === 'completed', 'referenced tab file operations')
+  await until(() => dom('document.querySelector(".ag-user .ag-browser-mention")?.textContent === "Agent fixture"'), 'sent mention')
+  assert.ok(!await dom('document.querySelector(".ag-user:has(.ag-browser-mention)").textContent.includes("@Browser[")'))
   dialog.showOpenDialog = picker
   assert.equal(readFileSync(downloadPath, 'utf8'), 'Test download')
   assert.ok(!JSON.stringify((await healthy()).items).includes(uploadPath))
@@ -252,6 +261,131 @@ async function exercise(ctx, url) {
   console.log('Browser mentions, annotations, frames, viewport, captures, logs, file transfers, handoff, verification and cleanup OK')
 }
 
+async function hosted(ctx, url, entry) {
+  const win = new BrowserWindow({ width: entry === 'lan' ? 420 : 1160, height: 780, webPreferences: { partition: 'fixture-' + entry } })
+  const web = win.webContents
+  const dom = script => web.executeJavaScript(script, true)
+  web.on('console-message', event => { if (event.level === 'error') console.error(entry, event.message.slice(0, 200)) })
+  const address = entry === 'local' ? ctx.origin : (await (await fetch(ctx.origin + '/test-invite?' + entry)).json()).url
+  try {
+    await web.loadURL(address)
+    const connected = async () => until(() => dom('!!window.__FLOWX_CLIENT__?.get("agent.browser")').catch(() => false), entry + ' browser')
+    await connected()
+    assert.equal(await dom('typeof window.__FLOWX_NATIVE__'), 'undefined')
+    const browser = '__FLOWX_CLIENT__.get("resourceBrowser")'
+    const agent = '__FLOWX_CLIENT__.get("agent.browser")'
+    assert.equal(await dom(browser + '.pages().length'), 0)
+    await dom(browser + '.open({url:' + JSON.stringify(url) + '})')
+    const painted = async () => until(() => dom('document.querySelector(".rb-remote-image")?.naturalWidth > 10'), entry + ' first frame')
+    await painted().catch(async error => {
+      console.error(await dom('document.querySelector(".rb-panel").innerText.slice(-400)'))
+      throw error
+    })
+
+    await until(() => dom(browser + '.visiblePage()?.view.info().title === "Agent fixture"'), entry + ' title')
+    assert.equal(await dom(browser + '.pages().length'), 1)
+    const guest = webContents.getAllWebContents().find(w => w.isOffscreen() && w.getURL() === url)
+    assert.ok(guest)
+    assert.equal(await guest.executeJavaScript('typeof window.__FLOWX_NATIVE__'), 'undefined')
+    const click = async selector => {
+      const bounds = await dom('document.querySelector(".rb-remote").getBoundingClientRect().toJSON()')
+      const point = await guest.executeJavaScript('(() => {const r=document.querySelector(' + JSON.stringify(selector) +
+        ').getBoundingClientRect();return [(r.x+8)/innerWidth,(r.y+8)/innerHeight]})()')
+      for (const type of ['mouseDown', 'mouseUp']) web.sendInputEvent({ type, x: Math.round(bounds.left + point[0] * bounds.width),
+        y: Math.round(bounds.top + point[1] * bounds.height), button: 'left', clickCount: 1 })
+    }
+    await until(async () => {
+      const width = await dom('document.querySelector(".rb-remote").clientWidth')
+      return Math.abs(await guest.executeJavaScript('innerWidth') - width) < 2
+    }, entry + ' viewport')
+    await click('input')
+    await until(() => guest.executeJavaScript('document.activeElement.localName === "input"'), entry + ' click')
+    await dom('document.execCommand("insertText", false, "互联")')
+    const value = () => guest.executeJavaScript('document.querySelector("input").value')
+    await until(async () => await value() === '互联', entry + ' input')
+    if (entry === 'local') {
+      await click('input[type=file]')
+      await until(() => dom('!!document.querySelector(".rb-transfer:not([hidden])")'), 'remote picker')
+      await dom(`(() => {
+        const field = document.querySelector('.rb-transfer input')
+        const transfer = new DataTransfer()
+        transfer.items.add(new File(['Test upload'], 'upload.txt'))
+        field.files = transfer.files
+        field.dispatchEvent(new Event('change'))
+      })()`)
+      await until(() => guest.executeJavaScript('document.querySelector("output").textContent === "uploaded"'), 'uploaded remotely')
+      await until(() => dom('document.querySelector(".rb-transfer").hidden'), 'picker closed')
+      await click('a[download]')
+      await until(() => dom('document.querySelector(".rb-transfer span").textContent === "sample.txt"'), 'remote download')
+      const downloadPath = join(ctx.directory, 'linked-download.txt')
+      web.session.once('will-download', (_, item) => item.setSavePath(downloadPath))
+      await dom('document.querySelector(".rb-transfer button").click()')
+      await until(() => { try { return readFileSync(downloadPath, 'utf8') === 'Test download' } catch { return false } }, 'downloaded to client')
+    }
+    if (entry === 'lan') {
+      await dom(`(() => {
+        const target = document.querySelector('.rb-remote')
+        const area = target.getBoundingClientRect()
+        target.dispatchEvent(new WheelEvent('wheel', { clientX: area.left + 40, clientY: area.top + 100, deltaY: 180 }))
+      })()`)
+      await until(() => guest.executeJavaScript('scrollY > 0'), 'mobile scroll')
+    }
+    const client = await dom(agent + '.id')
+    const mention = await dom(agent + '.choices()[0].mention()')
+    assert.match(mention, /^@Browser\[[a-f0-9]{12}\]$/)
+    const api = (path, body) => dom('(async () => { const response = await fetch("/api/agent" + ' + JSON.stringify(path) +
+      ', ' + JSON.stringify(body ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-flowx-agent': '1' },
+        body: JSON.stringify(body) } : {}) + '); const data = await response.json(); if (!response.ok) throw Error(data.error.message); return data })()')
+    const turn = async text => api('/turns', { text, browserClient: client, provider: 'browser-mcp',
+      browserContext: await dom(agent + '.context(undefined, ' + JSON.stringify(text) + ')') })
+    const { chat } = await turn(mention + ' test')
+    const history = async id => {
+      const state = await api('/chats/' + id)
+      assert.notEqual(state.turns.at(-1).status, 'failed', state.turns.at(-1).error)
+      return state
+    }
+    await until(async () => (await history(chat)).requests.length, entry + ' attach approval')
+    await api('/chats/' + chat + '/reply', { request: (await history(chat)).requests[0].id, accept: true })
+    await until(async () => (await history(chat)).turns.at(-1).status === 'completed', entry + ' attached')
+    assert.equal(await value(), 'MCP')
+    await until(() => dom('!!document.querySelector(".rb-agent-paused")'), entry + ' handoff')
+    web.reload()
+    await once(web, 'did-finish-load')
+    await connected()
+    await painted()
+    assert.equal(await dom(agent + '.id'), client)
+    assert.equal(await value(), 'MCP')
+    await dom('document.querySelector(".rb-agent-paused button").click()')
+    await until(() => dom('!document.querySelector(".rb-agent-paused")'), entry + ' resume')
+    const next = await turn('@Browser ' + (entry === 'local' ? 'show now ' : '') + url)
+    if (entry === 'remote') {
+      // The native tab and MCP job must survive losing the entire workbench renderer.
+      web.reload()
+      await once(web, 'did-finish-load')
+      await connected()
+    }
+    await until(async () => (await history(next.chat)).turns[0].status === 'completed', entry + ' MCP open')
+    await until(() => dom(browser + '.pages().length === 2'), entry + ' new tab')
+    const selected = await dom(browser + '.visiblePage()?.view.guestId')
+    assert.equal(selected === await dom(browser + '.pages()[1].view.guestId'), entry === 'local', 'explicit visible vs background open')
+    const stale = await dom(agent + '.choices(' + JSON.stringify(next.chat) + ').at(-1).mention()')
+    const current = webContents.getAllWebContents().find(w => w.isOffscreen() && w.getURL() === url && w !== guest)
+    current.reload()
+    await once(current, 'did-finish-load')
+    assert.ok(await dom(agent + '.context(' + JSON.stringify(next.chat) + ', ' + JSON.stringify(stale) +
+      ').then(() => false, () => true)'), 'reload of an identical URL invalidates the reference')
+    await dom('Promise.all(' + browser + '.pages().map(page => page.close()))')
+    await until(() => guest.isDestroyed(), entry + ' closed')
+    if (entry === 'local') {
+      const full = await api('/turns', { text: url, browserClient: client, provider: 'browser-test' })
+      await until(async () => (await history(full.chat)).turns[0].status === 'completed', 'hosted automation')
+      await until(() => dom(browser + '.pages().length === 1'), 'handoff survived')
+      await dom(browser + '.pages()[0].close()')
+    }
+    console.log(entry, 'hosted Chromium, input, tab reference, MCP, handoff, refresh and close OK')
+  } finally { win.destroy() }
+}
+
 ready.then(async ctx => {
   const server = createServer((req, res) => {
     if (req.url === '/site.svg') {
@@ -292,11 +426,13 @@ ready.then(async ctx => {
         }
       </script>`)
   })
-  const timeout = setTimeout(() => ctx.exit(1), 45000)
+  const timeout = setTimeout(() => ctx.exit(1), 95000)
   try {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
-    await exercise(ctx, 'http://127.0.0.1:' + server.address().port + '/')
+    const url = 'http://127.0.0.1:' + server.address().port + '/'
+    for (const entry of ['local', 'lan', 'remote']) await hosted(ctx, url, entry)
+    await exercise(ctx, url)
     ctx.exit()
   } catch (error) {
     console.error(error)

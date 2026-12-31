@@ -24,7 +24,7 @@ export function apply(ctx: Context, raw: unknown) {
   if (!key || ctx.server.host !== '127.0.0.1') return
   let closed = false
   const changed = () => { if (!closed) ctx.emit('flowx/client-invalidate', 'device-link') }
-  const lan = new LanAccess((req, res, origin) => void ctx.server.dispatch(req, res, { origin, heartbeat }), changed)
+  const lan = new LanAccess((req, res, origin, device) => void ctx.server.dispatch(req, res, { origin, heartbeat, device }), changed)
   const remote = new RemoteAccess(ctx.server, () => ctx.get<CloudflareTunnel>('cloudflareTunnel'), changed)
   const devices = () => [...lan.devices(), ...remote.devices()].sort((a, b) => a.pairedAt - b.pairedAt)
   const status = () => ({ lan: lan.status(), remote: remote.status(), devices: devices() })

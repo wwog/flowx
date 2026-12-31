@@ -227,6 +227,8 @@ export interface RouteOptions {
 }
 
 export interface SharedListener {
+  /** Authenticated pairing lifetime, supplied by the listener, never by a request header. */
+  device?: { id: string; signal: AbortSignal }
   origin: string
   heartbeat?: string
   openEvents?: () => SseStream

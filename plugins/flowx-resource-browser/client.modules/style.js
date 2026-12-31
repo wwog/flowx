@@ -333,6 +333,14 @@ export const css = `
 .rb-stage { flex:1; min-width:0; min-height:0; position:relative; overflow:clip; display:flex; justify-content:center }
 .rb-viewport { position:relative; flex:none; height:100%; width:100% }
 .rb-web { height:100%; background:var(--fx-bg) }
+.rb-transfer { display:flex; align-items:center; gap:8px; padding:4px 10px; font-size:12px; border-bottom:1px solid var(--fx-border) }
+.rb-transfer span { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.rb-panel .rb-transfer button { padding:4px 8px; border-radius:10px; background:var(--fx-panel-2) }
+.rb-panel .rb-transfer button:first-of-type { color:var(--fx-blue) }
+.rb-remote { position:absolute; inset:0; touch-action:none; user-select:none; -webkit-user-select:none }
+.rb-remote-image { display:block; width:100%; height:100%; pointer-events:none }
+.rb-remote-keyboard { position:absolute; inset:0 auto auto 0; margin:0; padding:0; width:1px; height:1px;
+  font-size:16px; opacity:0; pointer-events:none; resize:none; border:0 }
 .rb-web > webview { display:flex; width:100%; height:100%; min-width:0; min-height:0; border:0 }
 .rb-web iframe { display:block; position:absolute; inset:0 auto auto 0; transform-origin:top left; border:0; background:white }
 .rb-page .rb-devices { font-size:12px; color:var(--fx-muted) }

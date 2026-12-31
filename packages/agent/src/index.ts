@@ -7,7 +7,7 @@ import { projectSources, type ProjectService } from '@flowx/projects'
 import { objectBody, HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
 import { agentStore, directory, type Chat, type Turn } from './store.ts'
 import { hidden, safeText } from '@flowx/discovery/privacy'
-import { desktopBrowser, browserInstructions, browserContext, frontendCheck } from './browser.ts'
+import { browserClient as resolveBrowserClient, desktopBrowser, browserInstructions, browserContext, frontendCheck } from './browser.ts'
 import { withRuntimeMcp } from './mcp.ts'
 import { agentPolicies } from './provider.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
@@ -422,8 +422,8 @@ export function apply(ctx: Context, raw: unknown) {
     }
   })
 
-  function post(path: string, handler: (data: Record<string, unknown>, id: string, signal: AbortSignal) => unknown) {
-    ctx.server.route('POST', '/api/agent' + path, req => handler(body(req), req.params.id, req.signal))
+  function post(path: string, handler: (data: Record<string, unknown>, id: string, signal: AbortSignal, req: FlowxRequest) => unknown) {
+    ctx.server.route('POST', '/api/agent' + path, req => handler(body(req), req.params.id, req.signal, req))
   }
   ctx.server.route('POST', '/api/agent/attachments', req => {
     checkHeader(req)
@@ -871,8 +871,9 @@ export function apply(ctx: Context, raw: unknown) {
     const blocked = channel?.sendBlocked?.()
     if (direct && blocked) throw new HttpError(409, 'CHANNEL_NOT_READY', blocked)
     const deliver = blocked ? undefined : channel?.send
-    const stored = { text: input.text, responses: options.responses, images: input.images, files: options.files, to: direct ? entry.channel : undefined,
-      localOnly: blocked ? true : undefined }
+    const context = browserContext(options.browserContext, input.text)
+    const stored = { text: input.text, browserTitles: context.titles, responses: options.responses,
+      images: input.images, files: options.files, to: direct ? entry.channel : undefined, localOnly: blocked ? true : undefined }
     if (direct) channel?.dialog.update()
     const dialog = deliver && !direct ? channel?.dialog : undefined
     const progress = deliver && !direct ? channelProgress(deliver) : undefined
@@ -894,7 +895,6 @@ export function apply(ctx: Context, raw: unknown) {
       if (!agent.supportsMcp && !agent.supportsTools) return agent.run(prompt, sink)
       const lifetime = new AbortController()
       const scope = AbortSignal.any([signal, lifetime.signal])
-      const context = browserContext(options.browserContext, input.text)
       const available = !origin && !channel && options.browserClient
         ? browser?.(options.browserClient, entry.id, input.policy, sink, scope, context.mentions, context.explicit) : undefined
       const check = available && frontendCheck(input.text, sink, available)
@@ -1103,7 +1103,7 @@ export function apply(ctx: Context, raw: unknown) {
     return start({ ...entry, text, images }, options, entry)
   }
 
-  post('/chats/:id/edit-message', (data, id) => {
+  post('/chats/:id/edit-message', (data, id, _signal, req) => {
     const entry = chat(id)
     idle(id)
     const agent = chatAgent(entry, true)
@@ -1116,7 +1116,7 @@ export function apply(ctx: Context, raw: unknown) {
     const edit = { turn: target, session: agent.projectEdits && entry.session ? session ?? undefined : undefined }
     return attachments.submit(original.files, files =>
       turnRef(continueChat(entry, data.text, original.images, { edit, files,
-        browserContext: data.browserContext, browserClient: typeof data.browserClient === 'string' ? data.browserClient : undefined })))
+        browserContext: data.browserContext, browserClient: resolveBrowserClient(ctx, req, data.browserClient) })))
   })
   post('/chats/:id/branch', (data, id) => {
     const entry = chat(id)
@@ -1133,8 +1133,8 @@ export function apply(ctx: Context, raw: unknown) {
     return { chat: turn.chat, turn: turn.id }
   }
 
-  post('/turns', data => {
-    const browserClient = typeof data.browserClient === 'string' ? data.browserClient : undefined
+  post('/turns', (data, _id, _signal, req) => {
+    const browserClient = resolveBrowserClient(ctx, req, data.browserClient)
     if (data.after !== undefined && store.latestTurn(string(data.chat)) !== string(data.after)) {
       throw new HttpError(409, 'EXPIRED', '对话已有新消息，请检查最新提问')
     }

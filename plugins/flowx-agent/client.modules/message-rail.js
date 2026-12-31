@@ -2,6 +2,7 @@ import { t } from './locale.js'
 import { createElement as h, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { icon } from './ui.js'
+import { displayMessage } from './browser-mention.js'
 import { ReplyPreview } from './markdown.js'
 
 // Stream updates replace only the live turn. Avoid walking all earlier tools
@@ -9,7 +10,7 @@ import { ReplyPreview } from './markdown.js'
 const previews = new WeakMap()
 function promptsFor(turn) {
   if (previews.has(turn)) return previews.get(turn)
-  let prompt = { id: turn.id, text: turn.input.text }
+  let prompt = { id: turn.id, text: displayMessage(turn.input.text, turn.input.browserTitles) }
   const prompts = [prompt]
   for (const item of turn.items) {
     if (item.type === 'user') {

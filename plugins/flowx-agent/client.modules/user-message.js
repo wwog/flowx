@@ -1,5 +1,6 @@
 import { t } from './locale.js'
 import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
+import { browserText, displayMessage, MentionInput } from './browser-mention.js'
 import { button, Copy, icon, sentTime } from './ui.js'
 import { FileCard, ImageAttachments } from './files.js'
 
@@ -28,7 +29,7 @@ function Editor({ message, editor }) {
     catch (e) { fail(e.message); wait(false) }
   }
   return h('div', { className: 'ag-box ag-edit-message' },
-    h('textarea', { ref: input, rows: 2, value: text, 'aria-label': t('编辑消息'), readOnly: sending,
+    h(MentionInput, { input, titles: message.browserTitles, rows: 2, value: text, 'aria-label': t('编辑消息'), readOnly: sending,
       onChange: e => change(e.target.value), onKeyDown: e => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return
         if (e.key === 'Escape' && !sending) { e.preventDefault(); editor.cancel() }
@@ -60,13 +61,13 @@ export function UserMessage({ message, images, edit, editor, sentAt = message.se
   }, [editing])
   const body = !editing && (responses?.length ? h('dl', { className: 'ag-responses' },
     responses.map(({ question, answer }, i) => h('div', { key: i },
-      h('dt', null, question), h('dd', null, answer)))) : text)
+      h('dt', null, question), h('dd', null, answer)))) : browserText(text, message.browserTitles))
   return h('div', { className: message.type === 'user' ? 'ag-prompt ag-steer' : 'ag-prompt', 'data-sent-at': sentAt },
     !!images?.length && h('div', { className: 'ag-sent-images' }, h(ImageAttachments, { images })),
     (!!body || !!files?.length) && h('div', { className: message.type === 'user' ? 'ag-user ag-followup' : 'ag-user' },
       files?.map((attachment, i) => h(FileCard, { attachment, key: i })), body),
     editing ? h(Editor, { message, editor }) : h('div', { className: 'ag-user-actions' },
       sentTime(sentAt),
-      !!text && h(Copy, { text, label: t('复制消息') }),
+      !!text && h(Copy, { text: displayMessage(text, message.browserTitles), label: t('复制消息') }),
       edit && button(t('编辑消息'), begin, icon('rename', 15), { ref: pencil })))
 }

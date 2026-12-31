@@ -89,15 +89,15 @@ export class RemoteAccess {
         res.writeHead(403).end()
         return
       }
-      const owner = access.authorize(req, res)
-      if (!owner) return
+      const device = access.authorize(req, res)
+      if (!device) return
       const path = req.url ?? '/'
       const id = req.headers['x-flowx-events']
       if (typeof id === 'string' && req.method === 'GET') {
-        events.resume(id, owner, path, res)
+        events.resume(id, device.id, path, res)
         return
       }
-      void this.server.dispatch(req, res, { origin, heartbeat, openEvents: () => events.open(owner, path, res) })
+      void this.server.dispatch(req, res, { origin, heartbeat, device, openEvents: () => events.open(device.id, path, res) })
     })
     const session: Session = { server, events, ready: new EventTarget(), retained: false, waiters: 0 }
     this.session = session
@@ -134,6 +134,7 @@ export class RemoteAccess {
     if (current) {
       current.ready.dispatchEvent(new Event('settled'))
       current.stop?.()
+      current.access?.close()
       current.events.close()
       current.server.close()
       current.server.closeAllConnections()

@@ -9,7 +9,7 @@ privateIps.addSubnet('10.0.0.0', 8)
 privateIps.addSubnet('172.16.0.0', 12)
 privateIps.addSubnet('192.168.0.0', 16)
 
-type Dispatch = (request: IncomingMessage, response: ServerResponse, origin: string) => void
+type Dispatch = (request: IncomingMessage, response: ServerResponse, origin: string, device: { id: string; signal: AbortSignal }) => void
 
 interface Session {
   server: Server
@@ -73,7 +73,8 @@ export class LanAccess {
         response.writeHead(403).end()
         return
       }
-      if (this.session.pairing.authorize(request, response)) this.handle(request, response, origin)
+      const device = this.session.pairing.authorize(request, response)
+      if (device) this.handle(request, response, origin, device)
     })
     try {
       server.listen(0, address)
@@ -111,6 +112,7 @@ export class LanAccess {
   private stop() {
     if (!this.session) return
     const { server, watch } = this.session
+    this.session.pairing.close()
     this.session = undefined
     clearInterval(watch)
     server.close()

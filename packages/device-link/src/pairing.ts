@@ -65,6 +65,7 @@ function deviceName(agent = '') {
 }
 
 interface Grant {
+  lifetime: AbortController
   device: { id: string; mode: 'lan' | 'remote'; name: string; pairedAt: number; lastSeenAt: number }
   active: Set<ServerResponse>
 }
@@ -85,11 +86,16 @@ export function pairing(mode: 'lan' | 'remote', origin: string, changed: () => v
       for (const [key, grant] of sessions) {
         if (grant.device.id !== id) continue
         sessions.delete(key)
+        grant.lifetime.abort()
         for (const response of grant.active) response.destroy()
         changed()
         return true
       }
       return false
+    },
+    close() {
+      for (const grant of sessions.values()) grant.lifetime.abort()
+      sessions.clear()
     },
     authorize(req: IncomingMessage, res: ServerResponse) {
       // Browser authentication also applies to the workbench after pairing.
@@ -114,7 +120,7 @@ export function pairing(mode: 'lan' | 'remote', origin: string, changed: () => v
         const authorization = 'Basic ' + Buffer.from('flowx:' + secret).toString('base64')
         const pairedAt = Date.now()
         const device = { id: randomUUID(), mode, name: deviceName(req.headers['user-agent']), pairedAt, lastSeenAt: pairedAt }
-        sessions.set(hash('sha256', authorization), { device, active: new Set() })
+        sessions.set(hash('sha256', authorization), { device, active: new Set(), lifetime: new AbortController() })
         res.writeHead(200, { 'content-type': 'text/plain' }).end(secret)
         changed()
         return false
@@ -144,7 +150,7 @@ export function pairing(mode: 'lan' | 'remote', origin: string, changed: () => v
       }
       grant.active.add(res)
       res.once('close', () => grant.active.delete(res))
-      return grant.device.id
+      return { id: grant.device.id, signal: grant.lifetime.signal }
     },
   }
 }

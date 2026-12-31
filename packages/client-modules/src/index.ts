@@ -33,6 +33,7 @@ interface BootManifest {
   title: string
   events: string
   heartbeat?: string
+  hostedBrowser?: boolean
   pollEvents?: boolean
   activity?: { runningChats: number; runningWorkflows: number }
   splash?: { name: string; url: string }
@@ -337,6 +338,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
 
   ctx.server.route('GET', '/', request => {
     const manifest = modules.bootManifest()
+    if ((!request.listener || request.listener.device) && ctx.get('hostedBrowser')) manifest.hostedBrowser = true
     if (request.listener?.openEvents) manifest.pollEvents = true
     if (request.listener?.heartbeat) manifest.heartbeat = request.listener.heartbeat
     manifest.activity = activity()
