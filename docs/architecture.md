@@ -561,7 +561,7 @@ Agent 页面在对话主区接收文件拖放。拖放提示使用覆盖层。�
 
 [标题滚动](../plugins/ui-shell/client.modules/title-scroll.js)通过事件委托处理工作流和 Agent 顶栏、侧栏的标题。Agent 顶栏只展示会话标题，宽度上限取 28em 和可用宽度的 85% 中的较小值。文字溢出时，Web Animations API 以每秒 40px 的速度平移文字层，保留行和滚动容器的位置。到达末尾后停止，移出或开始改名时复位。
 
-[工作台提示](../plugins/ui-shell/client.modules/tooltip.js)由 `ui-shell` 统一处理。交互控件用 `data-tooltip` 提供简短说明，空字符串表示沿用 `aria-label`。悬停或键盘聚焦 240ms 后按当前尺寸判断是否需要提示。弹窗内的控件在当前弹窗中显示提示。已完整显示的同名文字、纯展示内容和只读画布端口不显示操作提示。
+[工作台提示](../plugins/ui-shell/client.modules/tooltip.js)由 `ui-shell` 统一处理。交互控件用 `data-tooltip` 提供简短说明，空字符串表示沿用 `aria-label`。悬停或键盘聚焦 240ms 后按当前尺寸判断是否需要提示。弹窗内的控件在当前弹窗中显示提示。已完整显示的同名文字、纯展示内容和只读画布端口不显示操作提示。页面导航标签不弹出排序和隐藏说明，插件列表行不弹出来源和运行状态摘要。
 
 侧栏通过 `titleDetails` 按需提供详情，悬停或键盘聚焦 400ms 后，外壳在整行右边缘外 8px 显示一个不接收指针事件的提示，离开时取消请求。箭头指向该行可见部分的中心。宽屏下只在箭头仍对准该行的范围内避让主区控件和画布节点，窄屏下提示位于侧栏遮罩之上。提示无法避开草稿、审批请求等重要内容时隐藏。菜单和对话框优先显示。
 
@@ -674,6 +674,8 @@ Electron 启动时注入 [ui-browser](../desktop/plugins/ui-browser/client.js)�
 [Electron 主进程](../desktop/main.mjs) 面向 macOS 14 及以上的 Apple Silicon Mac。`app.flowx.desktop`、可执行文件 `flowx` 和 `Flowx-App` 数据目录沿用原值。开发需要 ARM Node.js 26 或更高版本、仓库指定的 pnpm 和 Xcode 命令行工具。执行 `pnpm install` 后可启动。
 
 [桌面插件](../desktop/plugins) 在主机启动前注册原生命令、私有通道和客户端模块。窗口创建时，[预加载脚本](../desktop/src/preload.cjs) 按角色向主框架注入 `ui-update`、`ui-open-with`、`ui-browser` 和按需启用的 `ui-welcome`。主进程对每次调用复核发送窗口、主框架、主机来源、路径与角色。状态面板和节日装饰分别只有自己的命令。浏览器工作台沿用原有通用插件。
+
+桌面端仅允许来源和路径匹配本机工作台的主框架申请 `clipboard-sanitized-write` 权限，用于复制本地 URL 等内容。主进程不授予剪贴板读取权限。
 
 [托管主机](../desktop/src/host.mjs) 使用同一个 Electron 可执行文件，子进程按 `ELECTRON_RUN_AS_NODE=1` 启动。工作线程和插件探测沿用内置 Node，数据库使用 `node:sqlite`。主机启动后移除该变量，只有明确运行 Node 脚本的子命令再次设置。桌面应用不携带独立 `bin/node`，单独分发的 CLI 继续携带运行时。开发工具和桌面运行时的 Node 主版本可以不同。
 

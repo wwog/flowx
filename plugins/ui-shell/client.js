@@ -1965,7 +1965,6 @@ export function apply(ctx) {
         if (!page.button) {
           const button = h('button', {
             type: 'button', class: 'fx-nav-item', 'data-nav': id,
-            'data-tooltip': t('拖动或按 Alt + ← / → 排序，右键或按 Shift + F10 隐藏视图'),
             'aria-keyshortcuts': 'Alt+ArrowLeft Alt+ArrowRight Shift+F10',
             onClick: () => { if (pages.get(id) === page) navigate(id) },
           }, h('span', { class: 'fx-nav-item-icon' }, page.icon.node), el('span', 'fx-nav-item-label', page.label), page.badge)
@@ -2208,7 +2207,6 @@ export function apply(ctx) {
       for (const item of pages.values()) {
         if (!item.button) continue
         item.button.querySelector('.fx-nav-item-label').textContent = item.label
-        item.button.dataset.tooltip = t('拖动或按 Alt + ← / → 排序，右键或按 Shift + F10 隐藏视图')
       }
       if (!page) return
       document.title = page.label + ' · ' + (ctx.manifest.title || originalTitle || 'Flowx')

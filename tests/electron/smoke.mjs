@@ -54,6 +54,16 @@ async function exercise(ctx) {
   await until(() => read(extra, '!!document.querySelector(".fx-settings .fx-pref-row strong")'), 'appearance settings')
   assert.deepEqual(await read(extra, `['.fx-settings h1', '.fx-settings h2', '.fx-pref-row strong', '.fx-settings p']
     .map(selector => getComputedStyle(document.querySelector(selector)).fontWeight)`), ['500', '500', '500', '400'])
+  // Chromium requests permission before consuming the data. Cancel at that
+  // point so the test never replaces the user's clipboard.
+  const canCopy = await extra.webContents.executeJavaScript(`(() => {
+    const cancel = new Error('cancel test copy')
+    const data = Promise.reject(cancel)
+    data.catch(() => {})
+    return navigator.clipboard.write([new ClipboardItem({ 'text/plain': data })])
+      .then(() => false, error => error === cancel)
+  })()`, true)
+  assert.equal(canCopy, true, 'workbench clipboard write permission')
   await action({ type: 'resize', label: 'extra', width: 700, height: 500 })
   assert.deepEqual(extra.getSize(), [700,500])
   await action({ type: 'close', label: 'extra' })

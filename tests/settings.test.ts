@@ -221,6 +221,8 @@ test('desktop device links copy the live origin and only show LAN details after 
   assert.equal(find('.fx-link .fx-mono').textContent, window.location.origin)
   local.click()
   assert.deepEqual(copies, [window.location.origin])
+  await waitFor(() => local.textContent === '已复制')
+  assert.equal(find('dialog[open]'), null)
   assert.equal(find(lanCopy), null)
   toggle.focus()
   toggle.click()

@@ -141,8 +141,10 @@ async function launch() {
   ctx.origin = origin
   const local = session.defaultSession
   local.setPermissionRequestHandler((web, permission, allow, details) => {
-    allow(permission === 'media' && details.isMainFrame && details.mediaTypes?.every(type => type === 'audio') &&
-      trusted(views.get(web?.id), details.requestingUrl))
+    const view = views.get(web?.id)
+    if (!details.isMainFrame || !trusted(view, details.requestingUrl)) return allow(false)
+    if (permission === 'clipboard-sanitized-write') return allow(view.role === 'workbench')
+    allow(permission === 'media' && details.mediaTypes?.every(type => type === 'audio'))
   })
   local.webRequest.onBeforeSendHeaders({ urls: [origin + '/api/device-link*', origin + '/api/agent/desktop-browser'] }, (info, done) => {
     const headers = info.requestHeaders

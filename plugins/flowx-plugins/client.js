@@ -126,12 +126,11 @@ function renderList() {
       h('div', { class: 'fx-side-heading' }, label, h('span', { class: 'fx-side-count', text: plugins.length })),
       plugins.length ? plugins.map(plugin => {
         const [kind, statusText] = status(plugin)
-        const source = plugin.source === 'installed' ? t('自行安装') : system ? t('系统内置') : t('外部目录')
         const dot = h('span', { class: 'fx-plugin-dot ' + kind, role: 'img', 'aria-label': statusText })
         const row = h('button', {
           class: 'fx-side-row fx-plugin-row', 'data-plugin-name': plugin.name, disabled: !!state.busy,
           'aria-current': plugin.name === state.selected ? 'page' : null,
-          'data-tooltip': [plugin.name, source, statusText].join(' · '), onClick: () => selectPlugin(plugin.name),
+          onClick: () => selectPlugin(plugin.name),
         }, icon(system ? 'system' : 'box'), h('span', { class: 'fx-plugin-name', text: plugin.name }), dot)
         if (plugin.source === 'installed' && plugin.owner !== null) {
           const syncOwner = rowOwnerUpdater(plugin, row, dot, statusText)

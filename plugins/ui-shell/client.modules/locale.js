@@ -25,7 +25,6 @@ export const t = defineMessages({ en: {
   '隐藏不影响插件和工作流节点。点击「访问」可临时打开视图，点击「恢复」可将它放回导航栏。': 'Hiding a view keeps its plugin and workflow nodes active. Open it temporarily or restore it to navigation.',
   '数据管理': 'Storage',
   '查看 Flowx 在这台主机上的存储用量，管理工作流和插件。': 'Review storage on this host and manage workflows and plugins.',
-  '拖动或按 Alt + ← / → 排序，右键或按 Shift + F10 隐藏视图': 'Drag or press Alt + ← / → to reorder. Right-click or press Shift + F10 to hide.',
   '侧栏': ' sidebar',
   '还没有视图插件（view plugin）注册到 {slot} slot。': 'No view plugin registered for slot {slot}.',
   ' 个会话': ' chats',

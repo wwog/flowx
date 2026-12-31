@@ -87,6 +87,7 @@ test('changing language keeps the settings pane, scroll, focus, plugin instance 
   assert.equal(document.activeElement, control)
   assert.equal(document.documentElement.lang, 'en-US')
   assert.equal(find('[data-nav=demo] .fx-nav-item-label').textContent, 'Example')
+  assert.equal(find('[data-nav=demo]').hasAttribute('data-tooltip'), false)
   assert.equal(find('.fx-settings h1').textContent, 'Appearance')
   sources[0]!.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'zh' } })
   assert.equal(locale.current, 'zh')

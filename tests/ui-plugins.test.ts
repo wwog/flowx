@@ -1364,6 +1364,7 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
   const nav = document.querySelector<HTMLElement>('.fx-nav-list')!
   assert.equal(brand.parentElement!.nextElementSibling, nav)
   assert.equal(nav.children.length, 2)
+  assert.equal(nav.querySelector('[data-nav]:is([title], [data-tooltip])'), null)
   const theme = document.querySelector<HTMLButtonElement>('button.fx-theme-picker')!
   assert.equal(theme.value, 'system')
   assert.equal(theme.textContent, '')
@@ -1416,6 +1417,8 @@ test('ui shell adds a left navigation bar and the plugins page lists and install
 
   ;(document.querySelector('[data-nav="plugins"]') as HTMLElement).click()
   await waitFor(() => find('.fx-plugin-row'), 'plugins sidebar')
+  assert.equal(find('.fx-plugin-row:is([title], [data-tooltip])'), null)
+  assert.equal(find('.fx-plugin-row .fx-plugin-dot').getAttribute('aria-label'), '运行中')
   const page = find('.fx-plugins-page')
   assert.ok(!tree.isConnected)
   assert.equal(brand.parentElement!.nextElementSibling, nav)
