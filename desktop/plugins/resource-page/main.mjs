@@ -42,7 +42,7 @@ function configure(ctx, owner, id, web) {
     ctx.notify(owner, 'flowx-page-shortcut', { id, key })
   })
   web.setWindowOpenHandler(({ url }) => {
-    if (pageURL(url)) web.loadURL(url).catch(() => {})
+    if (!ctx.blocked() && pageURL(url)) web.loadURL(url).catch(() => {})
     return { action: 'deny' }
   })
   for (const event of ['will-navigate', 'will-redirect']) web.on(event, event => {
@@ -74,14 +74,18 @@ export function pages(ctx) {
       const tab = Array.from(tabs.get(win)?.values() || []).find(t => t.partition === params.partition)
       if (!tab || tab.attaching || tab.web || ctx.blocked() || params.src !== 'about:blank' ||
           params.preload || params.webpreferences || params.allowpopups || params.nodeintegration ||
-          params.disablewebsecurity || params.plugins || params.blinkfeatures || params.disableblinkfeatures) {
+          params.nodeintegrationinsubframes || params.disablewebsecurity || params.plugins ||
+          params.blinkfeatures || params.disableblinkfeatures || params.useragent || params.httpreferrer) {
         event.preventDefault()
         return
       }
       tab.attaching = true
+      // Route target=_blank through the main-process handler above. It always
+      // denies window creation and only navigates this guest to a valid URL.
+      params.allowpopups = ''
       delete prefs.preload
       Object.assign(prefs, {
-        partition: tab.partition, sandbox: true, contextIsolation: true, webSecurity: true,
+        partition: tab.partition, disablePopups: false, sandbox: true, contextIsolation: true, webSecurity: true,
         nodeIntegration: false, nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false,
         webviewTag: false, plugins: false, allowRunningInsecureContent: false, navigateOnDragDrop: false,
       })
@@ -93,9 +97,10 @@ export function pages(ctx) {
         web.close({ waitForBeforeUnload: false })
         return
       }
+      tab.attaching = false
       tab.web = web
       web.once('destroyed', () => {
-        if (group.get(tab.id) === tab) group.delete(tab.id)
+        if (tabs.get(win)?.get(tab.id) === tab) close(win, tab.id)
       })
       configure(ctx, win, tab.id, web)
     })

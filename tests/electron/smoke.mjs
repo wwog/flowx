@@ -51,6 +51,9 @@ async function exercise(ctx) {
   await until(() => extra.isVisible() && !extra.webContents.isLoadingMainFrame(), 'second window')
   assert.equal(await read(extra, '__FLOWX_DESKTOP__.page'), 'settings')
   assert.deepEqual(await read(extra, '__FLOWX_DESKTOP__.plugins.map(p => p.name)'), ['ui-update','ui-open-with'])
+  await until(() => read(extra, '!!document.querySelector(".fx-settings .fx-pref-row strong")'), 'appearance settings')
+  assert.deepEqual(await read(extra, `['.fx-settings h1', '.fx-settings h2', '.fx-pref-row strong', '.fx-settings p']
+    .map(selector => getComputedStyle(document.querySelector(selector)).fontWeight)`), ['500', '500', '500', '400'])
   await action({ type: 'resize', label: 'extra', width: 700, height: 500 })
   assert.deepEqual(extra.getSize(), [700,500])
   await action({ type: 'close', label: 'extra' })

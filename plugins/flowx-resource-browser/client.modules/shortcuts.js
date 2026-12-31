@@ -2,7 +2,7 @@ import { t } from './locale.js'
 import { command, popup } from './controls.js'
 import { focus, h, icon, tool } from './ui.js'
 
-const names = { page: '网页', folder: '文件', chat: '聊天', terminal: '终端' }
+const names = { page: '网页', folder: '文件', terminal: '终端' }
 const defaults = Object.keys(names)
 const symbol = type => type === 'page' ? 'file' : type
 
@@ -16,9 +16,10 @@ export function shortcuts(storage) {
     subscribe(render) {
       listeners.add(render)
       loading ??= storage.get('shortcuts').then(saved => {
-        if (Array.isArray(saved) && order === defaults && saved.length &&
-            saved.every(id => defaults.includes(id)) && new Set(saved).size === saved.length) {
-          order = saved
+        if (!Array.isArray(saved) || order !== defaults) return
+        const available = [...new Set(saved.filter(id => defaults.includes(id)))]
+        if (available.length) {
+          order = available
           notify()
         }
       }).catch(console.error)
@@ -32,7 +33,7 @@ export function shortcuts(storage) {
   }
 }
 
-export function launcherTools(tab, state, open, focusChat) {
+export function launcherTools(tab, state, open) {
   const menu = popup(tab, t('快捷入口'))
   const more = tool('more', t('更多工具和快捷入口选项'), options)
   more.setAttribute('aria-haspopup', 'menu')
@@ -40,11 +41,10 @@ export function launcherTools(tab, state, open, focusChat) {
   const cards = h('div', { class: 'rb-tiles' })
   const tiles = h('div', {}, h('h3', {}, title, more), cards)
   let full, editing = false, unsubscribe, dragging
-  const activate = id => id === 'chat' ? focusChat() : open(id)
   function options() {
     if (editing) return edit(false)
     menu.show(more, [
-      ...defaults.filter(id => !state.order.includes(id)).map(id => command(symbol(id), t(names[id]), () => activate(id))),
+      ...defaults.filter(id => !state.order.includes(id)).map(id => command(symbol(id), t(names[id]), () => open(id))),
       command('site', t('自定义快捷入口'), () => edit(true)),
       command('reload', t('恢复默认设置'), () => state.save([...defaults])),
     ])
@@ -64,7 +64,7 @@ export function launcherTools(tab, state, open, focusChat) {
     const pinned = state.order.includes(id)
     const label = t(names[id])
     const button = h('button', { type: 'button', onClick: () => {
-      if (!editing) return activate(id)
+      if (!editing) return open(id)
       state.save(pinned ? state.order.filter(key => key !== id) : [...state.order, id])
       focus(cards.querySelector('[data-tool="' + id + '"]'))
     }, dataset: { tool: id } }, icon(symbol(id), 17), label)

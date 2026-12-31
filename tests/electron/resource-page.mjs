@@ -41,11 +41,11 @@ async function checkFullView(win, dom, click, until) {
   })()`)
   const width = () => dom('document.querySelector(".rb-panel").getBoundingClientRect().width')
   const split = await width()
-  await click('.rb-bar [aria-label="展开到完整视图"]')
-  await until(() => dom('!!document.querySelector(".ag-floating .ag-compact")'), 'floating input')
-  for (const w of [1140, 870, 1140]) {
+  async function checkExpanded(w) {
     win.setSize(w, 730)
     await until(() => dom('innerWidth === ' + w), 'window resize')
+    await until(() => dom('!!document.querySelector(".ag-floating .ag-compact")'), 'floating input')
+    assert.ok(await dom('!!document.querySelector(".rb-full .rb-bar [aria-label=退出完整视图]")'))
     for (let i = 0; i < 3; i++) {
       await dom('new Promise(done => requestAnimationFrame(() => done(true)))')
       const [right, x, end, inner, hit] = await layout()
@@ -53,9 +53,24 @@ async function checkFullView(win, dom, click, until) {
       assert.equal(hit, 'TEXTAREA')
     }
   }
+  await checkExpanded(870)
+  win.setSize(1140, 730)
+  await until(async () => await width() === split && await dom('!document.querySelector(".ag-floating")'), 'auto split restored')
+  await click('.rb-bar [aria-label="展开到完整视图"]')
+  for (const w of [1140, 870, 1140]) await checkExpanded(w)
+  assert.deepEqual(await dom('Array.from(document.querySelectorAll(".rb-tiles button"), b => b.dataset.tool)'), ['page', 'folder', 'terminal'])
   await dom('document.querySelector(".ag-floating textarea").focus()')
   await win.webContents.insertText(draft)
   await checkEditMenu(win.webContents, dom, editor, until)
+  await click('[data-tool="page"]')
+  const checkInset = () => dom(`(() => {
+    const input = document.querySelector('.rb-address input')
+    const start = input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingLeft)
+    return document.activeElement === input && start - input.parentElement.getBoundingClientRect().left >= 14
+  })()`)
+  assert.ok(await checkInset(), 'empty address caret inset')
+  await win.webContents.insertText('abc')
+  assert.ok(await checkInset(), 'typing does not move the starting point')
   await click('.rb-bar [aria-label="退出完整视图"]')
   await until(() => dom('!document.querySelector(".ag-floating")'), 'exit full view')
   assert.equal(await width(), split)
@@ -72,7 +87,7 @@ export async function exercisePage(win, read, until) {
       body{margin:0;background:#135ca7;color:white;height:2200px;font:16px system-ui}
       header{height:120px;background:#dd4422}</style>
       <header>Above the fold</header><p>needle one</p><p>needle two</p><p>needle three</p>
-      <input value="Guest input">`)
+      <input value="Guest input"><a href="/next" target="_blank">Next</a>`)
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -90,7 +105,8 @@ export async function exercisePage(win, read, until) {
     await click('.fx-panel-toggle.rb-tool')
     await checkFullView(win, dom, click, until)
     await dom(`(() => {
-      const input = document.querySelector('.rb-launch input')
+      const input = document.querySelector('.rb-address input')
+      input.focus()
       input.value = '${origin}/fixture'
       input.dispatchEvent(new Event('input'))
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
@@ -112,8 +128,8 @@ export async function exercisePage(win, read, until) {
       return {x:Math.round(x), y:Math.round(y), width:Math.round(width), height:Math.round(height)}
     })()`)
     const open = () => dom('!!document.querySelector(".rb-popup:popover-open")')
-    const covered = () => until(open, 'browser menu opened')
-    const restored = () => until(async () => !(await open()) && (await rect()).width && active() === contents, 'same guest after menu')
+    const waitForMenu = () => until(open, 'browser menu opened')
+    const waitForPage = () => until(async () => !(await open()) && (await rect()).width && active() === contents, 'same guest after menu')
     const blue = image => {
       const {width, height} = image.getSize()
       assert.ok(width && height)
@@ -121,7 +137,7 @@ export async function exercisePage(win, read, until) {
       assert.ok(b > g && g > r && b > 135 && a === 255, 'expected scrolled blue page, got ' + [r,g,b,a])
     }
     await options()
-    await covered()
+    await waitForMenu()
     const viewport = await rect()
     const sample = () => win.webContents.capturePage({ x: viewport.x + 4, y: viewport.y + 4, width: 18, height: 18 })
     blue(await sample())
@@ -149,7 +165,7 @@ export async function exercisePage(win, read, until) {
       copied = Buffer.from(await (await items[0].getType('image/png')).arrayBuffer())
     }
     await menu('截取屏幕截图')
-    await restored()
+    await waitForPage()
     const toast = () => dom('document.querySelector(".rb-page .rb-toast").textContent')
     await until(async () => (await toast()) === '截图已保存到剪贴板', 'screenshot success')
     assert.equal(writes, 1)
@@ -160,18 +176,18 @@ export async function exercisePage(win, read, until) {
     assert.equal(await guest('scrollY'), 140)
     clipboard.write = async () => { throw Error('fixture write failed') }
     await options()
-    await covered()
+    await waitForMenu()
     await menu('截取屏幕截图')
     await until(async () => (await toast()) === '无法截取或复制网页截图', 'clipboard failure without IPC details')
-    await restored()
+    await waitForPage()
     clipboard.write = write
     await options()
-    await covered()
+    await waitForMenu()
     await menu('放大')
     await until(() => Math.abs(contents.getZoomFactor() - 1.1) < .001, 'menu zoom')
     await menu('重置缩放比例')
     await menu('显示设备工具栏')
-    await restored()
+    await waitForPage()
     assert.ok(await dom('!document.querySelector(".rb-devices").hidden'))
     await click('.rb-devices button')
     await until(async () => (await rect()).width > (await rect()).height, 'device rotation')
@@ -179,7 +195,7 @@ export async function exercisePage(win, read, until) {
     await until(async () => (await rect()).height > (await rect()).width, 'device mode exit')
     await options()
     await menu('在页面中查找')
-    await restored()
+    await waitForPage()
     const match = () => new Promise(resolve => {
       const onResult = (_, result) => {
         if (!result.finalUpdate) return
@@ -199,14 +215,31 @@ export async function exercisePage(win, read, until) {
     await click('.rb-find [aria-label="下一个结果"]')
     assert.deepEqual(await next, [2,3])
     await click('.rb-find [aria-label="关闭查找"]')
+    await guest('document.querySelector("a").click()')
+    await until(() => contents.getURL() === origin + '/next' && !contents.isLoading(), 'new-window link stays in this tab')
+    await until(() => dom('!document.querySelector(".rb-navigation button").disabled'), 'back enabled')
+    await click('.rb-navigation button')
+    await until(() => contents.getURL() === origin + '/fixture' && !contents.isLoading(), 'back to previous page')
     await options()
     await click('.rb-bar > button:last-child')
     await until(async () => !(await rect()).width && !(await open()), 'collapse with menu open')
     await click('.fx-panel-toggle.rb-tool')
-    await restored()
+    await waitForPage()
     await click('.rb-tab > button:last-child')
     await until(() => contents.isDestroyed(), 'guest tab closed')
-    console.log('Isolated guest, live menu and history, scrolled screenshot, clipboard error, zoom, devices, find and restore OK')
+    let denied
+    win.webContents.once('will-attach-webview', event => { denied = event.defaultPrevented })
+    await dom(`(() => {
+      const element = document.createElement('webview')
+      element.setAttribute('partition', 'unregistered')
+      element.setAttribute('src', 'about:blank')
+      document.body.append(element)
+    })()`)
+    await until(() => denied !== undefined, 'attachment policy applied')
+    assert.ok(denied)
+    await dom('document.body.querySelector("webview").remove()')
+    assert.equal(active(), undefined)
+    console.log('Guest isolation, live menu, screenshot, clipboard errors, zoom, devices, find, links and restore OK')
   } finally {
     clipboard.write = write
     server.close()

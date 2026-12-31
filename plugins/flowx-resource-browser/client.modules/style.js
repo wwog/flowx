@@ -104,7 +104,7 @@ export const css = `
 .rb-with-chat .rb-tiles button { font-size:13px; font-weight:400; padding-inline:clamp(12px,2.8cqi,24px) }
 .rb-full .rb-tab:has([aria-selected=true]) { font-weight:400 }
 @container resources (width < 410px) {
-  .rb-with-chat .rb-tiles { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .rb-with-chat .rb-tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(80px,1fr)) }
   .rb-with-chat .rb-tiles button { height:58px; flex-direction:row; align-items:center }
 }
 .rb-tools { flex:none; gap:2px; height:43px; padding:6px 9px; border-bottom:1px solid var(--fx-border) }
@@ -282,6 +282,7 @@ export const css = `
 .rb-navigation-bar .rb-address { position:relative; flex:1; min-width:0; max-width:770px; padding:0 2px; gap:0; margin-inline:4px }
 .rb-navigation-bar .rb-address input { font-size:13px; text-align:center; text-overflow:ellipsis; border-radius:16px }
 .rb-navigation-bar .rb-address input:focus { text-align:left }
+.rb-navigation-bar .rb-address > .rb-tool[hidden] + input { padding-inline:12px }
 .rb-address .rb-tool svg { width:16px; height:16px }
 @media (hover:hover) {
   .rb-navigation-bar .rb-address:hover:not(:focus-within) { background:var(--fx-panel-2) }

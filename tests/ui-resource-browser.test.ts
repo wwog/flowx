@@ -108,9 +108,16 @@ test('resource tabs preserve the main view, focus, independent inputs and scroll
   assert.ok(main.inert)
   assert.equal(find('.fx-shell-nav').inert, false)
   assert.equal(find('.fx-nav-list').inert, false)
-  assert.equal(button('展开到完整视图').hidden, true)
+  assert.ok(panel.classList.contains('rb-full'))
+  assert.equal(button('退出完整视图').hidden, false)
+  assert.equal(button('收起资源浏览器').hidden, true)
   assert.equal(panel.style.width, '')
+  viewport(925)
+  assert.ok(panel.classList.contains('rb-full'))
   viewport(926)
+  assert.ok(!panel.classList.contains('rb-full'))
+  assert.equal(button('展开到完整视图').hidden, false)
+  assert.equal(button('收起资源浏览器').hidden, false)
   assert.equal(panel.dataset.panelCover, undefined)
   assert.equal(panel.style.width, '304px')
   assert.equal(main.inert, false)
@@ -148,7 +155,13 @@ test('the resource panel follows the sidebar between docked and compact layouts'
     assert.equal(find('main').inert, true)
     assert.equal(find('.fx-skip-main').inert, true)
   }
-  button('收起资源浏览器').click()
+  button('退出完整视图').click()
+  assert.ok(panel.hidden)
+  assert.equal(document.activeElement, button('打开资源浏览器'))
+  button('打开资源浏览器').click()
+  assert.ok(panel.classList.contains('rb-full'))
+  panel.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
+  assert.ok(panel.hidden)
   assert.equal(panel.dataset.panelCover, undefined)
   assert.equal(find('main').inert, false)
   assert.equal(find('.fx-skip-main').inert, false)
@@ -342,11 +355,6 @@ test('desktop keeps a live webview through popovers, zoom, collapse and restore'
   const queries: string[] = []
   let pageId = ''
   viewport(940)
-  Object.assign(globalThis, { ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: window.MutationObserver })
-  t.after(() => {
-    Reflect.deleteProperty(globalThis, 'ResizeObserver')
-    Reflect.deleteProperty(globalThis, 'MutationObserver')
-  })
   Object.assign(window, { __FLOWX_DESKTOP__: {
     async resourcePage(_id: string, action: { type: string; url?: string; zoom: number; query: string }) {
       pageId = _id
@@ -562,8 +570,6 @@ test('the launcher opens a URL directly and page menus preserve the document thr
 
 test('a late native site icon updates the tab, open history menu and same-site visits without moving focus', async t => {
   const mount = setupClient(t, { visual: true })
-  Object.assign(globalThis, { MutationObserver: window.MutationObserver })
-  t.after(() => { Reflect.deleteProperty(globalThis, 'MutationObserver') })
   const url = 'https://example.org/'
   const image = 'data:image/png;base64,AQID'
   const icon = Promise.withResolvers<{ url: string; image: string }>()

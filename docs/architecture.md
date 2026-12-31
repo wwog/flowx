@@ -620,9 +620,9 @@ Agent 页面在对话主区接收文件拖放。拖放提示使用覆盖层。�
 
 ### 资源浏览器
 
-系统插件 [flowx-resource-browser](../plugins/flowx-resource-browser/client.js) 在 `apply` 中通过 `shell.mountPanel(button, panel)` 挂载入口和右栏。外壳管理它们的生命周期、左栏宽度和被覆盖区域的键盘访问。资源标签留在窗口中，独立于一级页面缓存。新终端和文件树通过 `agent.projectDirectory` 读取当前 Agent 项目，已有标签保留各自的目录。宽度、标签和单个标签的前进后退列表只在本窗口内存中维护。新建和关闭标签时只滚动标签栏，让活动标签保持可见。关闭时立即释放对应视图，收起动画期间标签头不再响应操作。桌面端和浏览器端共用布局，不改变系统窗口大小或位置。左栏右侧放不下主区和资源栏时，外壳将两者放在同一网格区域，仅停用被覆盖的主区。手动展开完整视图时也只占主区，并保留原分栏宽度。仅在底部导航布局下覆盖窗口。
+系统插件 [flowx-resource-browser](../plugins/flowx-resource-browser/client.js) 在 `apply` 中通过 `shell.mountPanel(button, panel)` 挂载入口和右栏。外壳管理它们的生命周期、左栏宽度和被覆盖区域的键盘访问。资源标签留在窗口中，独立于一级页面缓存。新终端和文件树通过 `agent.projectDirectory` 读取当前 Agent 项目，已有标签保留各自的目录。宽度、标签和单个标签的前进后退列表只在本窗口内存中维护。新建和关闭标签时只滚动标签栏，让活动标签保持可见。关闭时立即释放对应视图，收起动画期间标签头不再响应操作。桌面端和浏览器端共用布局，不改变系统窗口大小或位置。左栏右侧放不下主区和资源栏时，资源浏览器自动进入完整视图，空间恢复后回到分栏。手动进入完整视图时，调整宽度不会退出。两种方式共用完整视图的工具栏和交互，外壳将主区与资源栏放在同一网格区域，左栏仍可操作。仅在底部导航布局下覆盖窗口。
 
-Agent 页面通过 `resourceBrowser.attachChat` 在访问期间提供会话标题、聚焦和显示控制。完整视图的固定会话入口独立于可关闭的资源标签。新标签页的快捷入口顺序由资源浏览器通过插件存储保存。浮动聊天使用原来的消息列表和编辑器，外壳仅允许浮动区域接收输入。切换资源标签、恢复分栏或离开 Agent 页面时同步撤销浮层，聊天记录、附件与草稿仍由 Agent 管理。桌面窗口和网页视图共用[编辑菜单](../desktop/plugins/windows/edit-menu.mjs)，根据原生编辑状态启用命令并交回触发菜单的视图执行。
+Agent 页面通过 `resourceBrowser.attachChat` 在访问期间提供会话标题、聚焦和显示控制。完整视图的固定会话入口独立于可关闭的资源标签。完整视图的新标签页提供网页、文件和终端快捷入口，资源浏览器通过插件存储保存顺序。浮动聊天使用原来的消息列表和编辑器，外壳仅允许浮动区域接收输入。切换资源标签、恢复分栏或离开 Agent 页面时同步撤销浮层，聊天记录、附件与草稿仍由 Agent 管理。桌面窗口和网页视图共用[编辑菜单](../desktop/plugins/windows/edit-menu.mjs)，根据原生编辑状态启用命令并交回触发菜单的视图执行。
 
 [主机入口](../packages/resource-browser/src/index.ts) 使用 `POST /api/resources/:action` 和 `x-flowx-resource: 1`，沿用主机的来源和设备访问检查。终端和文件操作拥有主机用户的权限，配对设备也可以使用。操作不进入工作流日志。
 
@@ -632,7 +632,7 @@ Agent 页面通过 `resourceBrowser.attachChat` 在访问期间提供会话标�
 - [文本编辑器](../plugins/flowx-resource-browser/client.modules/viewer.js) 在打开源码、差异和逐行追溯时加载 CodeMirror。切换语言只更新界面和编辑器文案，保留选区、查找输入、撤销历史和未保存内容。编辑器重新布局时用滚动快照恢复阅读位置。文件树和预览原位更新，不重新请求文件或重建预览。
 - [预览](../plugins/flowx-resource-browser/client.modules/preview.js) 在客户端处理。Markdown 和 HTML 放入禁用脚本的隔离 iframe，SVG 以图片加载。ZIP 只读目录，Office 只读取限定的 XML 部件，解压预算 6 MiB，不执行宏和公式。PDF 和音视频使用有明确 MIME 类型的临时对象 URL，关闭或更换文件时释放。终端、CodeMirror 和文件解析依赖按需加载，升级后运行 `pnpm build:resources` 生成浏览器模块。
 - [网页访问记录](../plugins/flowx-resource-browser/client.modules/history.js) 通过页面插件的 `ctx.storage` 保存最近 100 个不同的 HTTP(S) 地址、标题和站点图标。桌面端优先在 Chromium 的独立脚本环境中[读取图标](../desktop/src/resource-icon.js)，仅访问当前页面声明的内嵌或同源图标及同源 `/favicon.ico`，不发送凭据。浏览器端和桌面端的后备请求复用网页代理的地址检查与重定向限制。图标请求限 256 KiB，超时 5 秒。图标只按图片解码，包括 SVG，统一缩为 32×32 的 PNG 并补齐同源记录。显示或筛选历史记录时不会请求这些网站。
-- [桌面网页](../desktop/plugins/resource-page/main.mjs) 为每个网页标签创建独立的 `WebContentsView` 和内存会话，开启沙箱与上下文隔离，禁用 Node 集成。网页没有工作台预加载脚本或桌面 IPC 权限。工作台计算视口，原生层设置位置、大小和缩放比例，处理网页快捷键、查找、截图和打印。打开菜单、地址建议或对话框时，工作台先在原视口绘制当前帧，再隐藏原生视图以便操作浮层。关闭浮层后恢复原生视图并丢弃临时画面，切换标签或收起时取消待显示的画面。截图只取网页可见区域，以 PNG 写入系统剪贴板，写入成功后才提示。工作台重新加载、销毁或关闭网页时清理。
+- [桌面网页](../desktop/plugins/resource-page/main.mjs) 仅在工作台窗口启用 Electron 的 `<webview>`。主进程为每个标签分配独立内存会话，只接受本窗口已登记的分区挂载一次空白页。主进程禁止预加载脚本和 Node 集成，启用沙箱和上下文隔离，在接管网页后才允许 HTTP(S) 导航。网页没有工作台 IPC 权限。页面元素跟随工作台布局，菜单、地址建议和弹窗直接叠在实时网页上。切换标签和收起面板保留原网页，关闭标签、重新加载或销毁工作台时释放。主进程处理缩放、快捷键、查找、打印和用户主动截图。截图只取网页可见区域，以 PNG 写入系统剪贴板，写入成功后才提示。
 - [浏览器代理](../packages/resource-browser/src/page.ts) 只返回 JSON。主机对每一跳校验 HTTP(S) 地址并连接到已检查的 IP，不转发工作台的 Cookie 或授权头。仅允许公网单播地址和本地入口显式指定的回环开发端口，排除 Flowx 自身端口。限制 5 次重定向、15 秒和 4 MiB。直接指向图片的响应以受限的 MIME 类型和 Base64 数据放入 `img`。[页面插件](../plugins/flowx-resource-browser/client.modules/page.js) 在隔离的 iframe 中显示文档，仅允许带本次随机值的[链接和页内查找脚本](../plugins/flowx-resource-browser/client.modules/proxy.js)，按窗口、来源和随机值检查消息。切换直连后不向跨域页面注入脚本。
 
 ### 节日氛围

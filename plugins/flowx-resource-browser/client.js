@@ -11,12 +11,12 @@ export const inject = ['shell']
 const minMain = 320
 const minPanel = 304
 
-function launcher(tab, directory, open, web, tools, focusChat) {
+function launcher(tab, directory, open, web, tools) {
   const input = h('input', { type: 'text', placeholder: t('搜索文件或输入 URL'), 'aria-label': t('搜索文件或输入 URL'),
     autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' })
   const go = tool('enter', t('打开'), submit)
   const field = h('div', { class: 'rb-field' }, icon('search', 18), input, go)
-  const shortcuts = launcherTools(tab, tools, open, focusChat)
+  const shortcuts = launcherTools(tab, tools, open)
   const { tiles } = shortcuts
   const direct = h('div')
   const recent = h('div')
@@ -175,17 +175,13 @@ export function apply(ctx) {
   const chatName = h('span')
   const chatTab = h('button', { type: 'button', class: 'rb-chat-tab', hidden: true, onClick: returnToChat },
     icon('chat'), chatName, icon('right', 14))
-  const expand = tool('full', t('展开到完整视图'), () => {
-    if (full && room() < minPanel) return returnToChat()
-    full = !full
+  const expand = tool('full', t('展开到完整视图'), toggleFull)
+  function toggleFull() {
+    if (room() < minPanel) return returnToChat()
+    manualFull = !manualFull
     layout()
-  })
-  function labelExpand() {
-    label(expand, full ? 'shrink' : 'full', full ? t('退出完整视图') : t('展开到完整视图'))
-    if (full) expand.append(h('span', {}, t('退出完整视图')))
-    chatTab.setAttribute('aria-label', t('返回聊天'))
-    chatTab.dataset.tooltip = chat?.title || t('聊天')
   }
+  chatTab.setAttribute('aria-label', t('返回聊天'))
   const strip = h('div', { class: 'rb-tabs', role: 'tablist', 'aria-label': t('资源标签页') })
   const content = h('div', { class: 'rb-content' })
   const resize = h('div', { class: 'rb-resize fx-nav-resizer', role: 'separator', 'aria-label': t('资源浏览器宽度'),
@@ -197,7 +193,7 @@ export function apply(ctx) {
     label(toggle, 'panel', t('打开资源浏览器'))
     label(hide, 'panel', t('收起资源浏览器'))
     label(add, 'add', t('新建标签页'))
-    labelExpand()
+    chatTab.setAttribute('aria-label', t('返回聊天'))
     presentation()
     strip.setAttribute('aria-label', t('资源标签页'))
     resize.setAttribute('aria-label', t('资源浏览器宽度'))
@@ -206,11 +202,11 @@ export function apply(ctx) {
     for (const tab of tabs) tab.translate()
   })
   const mount = ctx.shell.mountPanel(toggle, panel)
-  ctx.on('shell/view-change', () => { if (full) collapse() })
+  ctx.on('shell/view-change', () => { if (fullView()) collapse() })
   const directory = () => ctx.shell.activeView() === 'agent' ? ctx.get('agent.projectDirectory')?.() : undefined
   const lifetime = new window.AbortController()
   const { signal } = lifetime
-  let current, chat, full = false, drag, preferred, serial = 0
+  let current, chat, manualFull = false, drag, preferred, serial = 0
   // Track the actual animated widths. Only the tab strip may scroll, never its ancestors.
   const tabSizes = window.ResizeObserver && new ResizeObserver(entries => {
     let resized = false
@@ -223,16 +219,23 @@ export function apply(ctx) {
   tabSizes?.observe(strip)
   strip.addEventListener('scroll', fadeEdges, { passive: true, signal })
   const room = () => Math.floor(window.innerWidth - mount.sidebarWidth() - minMain)
+  // Only an explicit expansion survives a return to split-view widths.
+  const fullView = () => !panel.hidden && (manualFull || room() < minPanel)
   const width = () => Math.min(room(), preferred ?? Math.max(minPanel, Math.min(600, Math.round(window.innerWidth * .355))))
   function returnToChat() {
     collapse()
     chat?.focus()
   }
   function presentation() {
-    const expanded = !panel.hidden && full
+    const expanded = fullView()
     const floating = !!(expanded && chat && current?.view.present)
     panel.classList.toggle('rb-full', expanded)
     panel.classList.toggle('rb-with-chat', floating)
+    const action = expanded ? t('退出完整视图') : t('展开到完整视图')
+    if (expand.getAttribute('aria-label') !== action) {
+      label(expand, expanded ? 'shrink' : 'full', action)
+      if (expanded) expand.append(h('span', {}, action))
+    }
     hide.hidden = expanded
     add.hidden = expanded && !!current?.view.present
     chatTab.hidden = !expanded || !chat
@@ -243,18 +246,15 @@ export function apply(ctx) {
     }
     current?.view.present?.(floating)
     chat?.present(floating)
-    mount.cover(!panel.hidden && (full || room() < minPanel) ? 'main' : undefined, floating)
+    mount.cover(expanded ? 'main' : undefined, floating)
   }
   function layout() {
     if (panel.hidden) return
     releaseWidths()
-    const narrow = room() < minPanel
     presentation()
-    panel.style.width = narrow || full ? '' : width() + 'px'
+    panel.style.width = fullView() ? '' : width() + 'px'
     resize.setAttribute('aria-valuemax', Math.max(minPanel, room()))
     resize.setAttribute('aria-valuenow', Math.max(minPanel, width()))
-    expand.hidden = narrow && !full
-    labelExpand()
     if (current) reveal(current.head)
     current?.view.layout?.()
   }
@@ -296,7 +296,7 @@ export function apply(ctx) {
     releaseWidths()
     finishExits()
     current?.view.visible?.(false)
-    full = false
+    manualFull = false
     toggle.hidden = false
     panel.hidden = true
     presentation()
@@ -392,7 +392,7 @@ export function apply(ctx) {
     tab.pane.remove()
     if (current !== tab) return fadeEdges()
     current = undefined
-    if (!tabs.length) { if (full && chat) returnToChat(); else collapse() }
+    if (!tabs.length) { if (fullView() && chat) returnToChat(); else collapse() }
     else activate(tabs[Math.min(index, tabs.length - 1)])
   }
   function create(kind = 'add', target, cwd = directory(), after) {
@@ -464,7 +464,7 @@ export function apply(ctx) {
       tab.view?.dispose?.()
       const options = { tab, cwd: path, target: value, create, desktop, reader, web, ctx }
       if (type === 'review') tab.title('diff', value.title)
-      tab.view = type === 'add' ? launcher(tab, directory, open, web, tools, () => chat?.focus())
+      tab.view = type === 'add' ? launcher(tab, directory, open, web, tools)
         : type === 'review' ? value.review(file => create('folder', { path: file }, path, tab))
         : type === 'folder' ? files(options) : type === 'terminal' ? terminal(options) : page(options)
       pane.replaceChildren(tab.view.node)
@@ -514,7 +514,7 @@ export function apply(ctx) {
   panel.addEventListener('keydown', event => {
     releaseWidths()
     if (event.defaultPrevented || event.isComposing) return
-    if (event.key === 'Escape' && full) { full = false; layout() }
+    if (event.key === 'Escape' && fullView()) { event.preventDefault(); toggleFull(); return }
     if (!event.metaKey && (!event.ctrlKey || event.target.closest('.rb-terminal'))) return
     if (event.key === 't') { event.preventDefault(); create() }
     if (event.key === 'w' && current) { event.preventDefault(); close(current) }
