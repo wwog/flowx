@@ -1,5 +1,5 @@
 import { t } from './locale.js'
-import { createElement as h, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { api, button, icon, Menu, useAction, useAgentEvents, useAgentRead } from './ui.js'
 import { Sidebar, Dialog, scrollTitle } from './projects.js'
@@ -101,6 +101,24 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const locked = session.occupied
   const steerable = running && latest.steerable
   const queue = selection.section === 'queue'
+  // The panel hosts the current chat. Do not mount a second stream or editor.
+  const [floating, present] = useState(false)
+  const [expanded, expand] = useState(false)
+  useLayoutEffect(() => {
+    if (queue || visit.aborted || !browser?.attachChat) return
+    const detach = browser.attachChat({
+      title: chat?.title, present,
+      focus() { input.current?.focus({ preventScroll: true }) },
+    })
+    visit.addEventListener('abort', detach, { once: true })
+    return () => { visit.removeEventListener('abort', detach); detach() }
+  }, [browser, chat?.title, queue, visit])
+  useLayoutEffect(() => {
+    if (!floating) { expand(false); return }
+    const close = e => { if (!main.current?.contains(e.target) && !e.target.closest('dialog')) expand(false) }
+    document.addEventListener('pointerdown', close, true)
+    return () => document.removeEventListener('pointerdown', close, true)
+  }, [floating])
   // An async question may outlive its turn. Keep the form (including edits) until the next message.
   const last = latest?.status === 'completed' && !latest.task &&
     latest.items.findLast(i => i.type === 'message' || i.type === 'user')
@@ -224,16 +242,30 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
     } : undefined,
   }), [visit, chat?.id, canBranch, branching, branchDisabled, browser, cwd, locked])
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
-  return h('div', { className: 'ag-main', ref: main },
+  const showHistory = floating && !!chat && (expanded || !!pending || disconnected || locked)
+  return h('div', {
+    className: 'ag-main' + (floating ? ' ag-floating' : '') + (showHistory ? ' ag-show-history' : ''), ref: main,
+    onKeyDown: floating ? e => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing && !e.target.closest('.ag-menu,dialog')) {
+        expand(false)
+      }
+    } : undefined,
+  },
     h('style', null, css),
     createPortal(h(Sidebar, { data, project, chatId: chat?.id, readTurn, section: selection.section, select, shell, updateChat, visit,
       showQueue: () => select(project?.id, null, provider?.id, 'queue'), open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
     queue ? h(Queue, { data, shell, open: t => select(t.project, { id: t.chat, turn: t.turn }) }) :
-    h('header', { className: 'ag-head fx-titlebar' },
-      chat && scrollTitle(chat.title),
+    h('header', { className: floating ? 'ag-head' : 'ag-head fx-titlebar' },
+      showHistory ? h(Menu, { title: t('切换聊天'), trigger: [h('span', null, chat.title || t('聊天')), icon('down', 12)] },
+        button(t('新聊天'), () => select(project?.id)),
+        data.chats.slice(0, 20).map(c => button(c.title || t('聊天'), () => select(c.project, c), undefined,
+          { key: c.id, 'aria-current': c.id === chat.id }))) : chat && scrollTitle(chat.title),
       h('div', { className: 'ag-spacer' }),
-      offline && h('small', null, t('正在重新连接…'))),
+      offline && h('small', null, t('正在重新连接…')),
+      showHistory && running && h('span', { className: 'ag-live', role: 'status', 'aria-label': t('正在运行') }),
+      showHistory && !pending && !locked && !disconnected && button(t('收起消息'), () => expand(false), icon('minus', 15))),
     queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, language, turns, pending, questionId: question?.itemId,
+      floating, minimized: floating && !showHistory, hasText: !!draft.text,
       shell, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
       unreadTurn: chat.unreadTurn, setReadTurn, locked,
       editMessage: provider?.canEditMessages && !locked && !chat.channel && !chat.running && !busy ? editMessage : undefined,
@@ -273,6 +305,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
     locked && h(Occupied, { retry: session.sync, busy: session.busy || branchDisabled, inProgress: session.inProgress,
       branch: branchPoint && (() => actions.branch(branchPoint.id)) }),
     !queue && project && !disconnected && !locked && h(Composer, { key, visit, project, projects: choices, desktop, FilePicker,
+      floating, reveal: () => expand(true),
       upload: upload?.key === key ? upload?.controller : null,
       settings, select: switchProject, open, draft, change, changeChannelMode, provider, models, mode,
       providers: data.providers, chooseProvider: id => {

@@ -74,7 +74,7 @@ export function apply(ctx: Context) {
     const html = decoration(params.view!)
     return html ? HttpResult.html(html, {
       headers: {
-        'content-security-policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; connect-src ipc: http://ipc.localhost; frame-ancestors 'none'",
+        'content-security-policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
       },
     }) : HttpResult.text('Unknown decoration', { status: 404 })
   })

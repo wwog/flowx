@@ -23,4 +23,3 @@ jobs:
       - uses: ./.github/actions/toolchain
       - run: pnpm typecheck
       - run: pnpm test
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check

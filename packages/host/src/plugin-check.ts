@@ -62,7 +62,7 @@ function runChild(args: string[], cwd: string, input: string, signal: AbortSigna
     const group = process.platform !== 'win32'
     const child = spawn(process.execPath, ['--max-old-space-size=192', ...args], {
       cwd, detached: group, stdio: ['pipe', 'ignore', 'pipe', 'pipe'],
-      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: cwd, TMPDIR: cwd, TEMP: cwd, TMP: cwd },
+      env: { ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }), PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: cwd, TMPDIR: cwd, TEMP: cwd, TMP: cwd },
     })
     let detail = ''
     let output = ''

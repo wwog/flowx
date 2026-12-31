@@ -105,9 +105,13 @@ export function page({ tab, target, desktop, create, web }) {
     try {
       // Restore the native page immediately after the menu closes, before capturing it.
       layout()
-      await native(id, { type })
-      if (type === 'screenshot') toast.show(t('截图已保存到剪贴板'))
-    } catch (e) { toast.show(String(e.message || e)) }
+      const result = await native(id, { type })
+      if (type === 'screenshot' && !disposed && visible) {
+        toast.show(result ? t('截图已保存到剪贴板') : t('无法截取或复制网页截图'))
+      }
+    } catch {
+      if (!disposed && visible) toast.show(type === 'screenshot' ? t('无法截取或复制网页截图') : t('无法打开打印窗口'))
+    }
   }
   function showOptions() {
     menu.show(options, [
@@ -141,7 +145,7 @@ export function page({ tab, target, desktop, create, web }) {
     if (!native) {
       if (proxy && key) frame?.contentWindow?.postMessage({ key, text, direction }, '*')
     } else if (url) {
-      native(id, { type: 'find', query: text, backwards: direction < 0 }).then(result => {
+      native(id, { type: 'find', query: text, backwards: direction < 0, initial: direction === 0 }).then(result => {
         if (sequence === findSequence) find.result(result?.found ? '' : t('0 个结果'))
       }).catch(() => find.result(t('无法查找')))
     }
@@ -156,6 +160,11 @@ export function page({ tab, target, desktop, create, web }) {
     else if (url && ['=', '+', '-', '0'].includes(key)) changeZoom(key === '0' ? 0 : key === '-' ? -1 : 1)
     else return false
     return true
+  }
+  function nativeShortcut({ detail }) {
+    if (!visible || detail?.id !== id) return
+    if (detail.key === 'w') tab.close()
+    else handleKey(detail.key)
   }
   node.onkeydown = event => {
     if (event.isComposing || event.defaultPrevented) return
@@ -273,14 +282,39 @@ export function page({ tab, target, desktop, create, web }) {
     const scale = device.fit(zoom / 100, frame)
     if (!native || !url) return
     const { x, y, width, height } = surface.getBoundingClientRect()
-    // A native page sits above the workbench. Keep it clear of DOM menus and dialogs.
-    const show = width && height && error.hidden && address.list.hidden && !menu.menu.isConnected &&
-      !document.querySelector('dialog[open], .rb-drag')
-    const rect = show ? { type: 'layout', x, y, width, height, zoom: scale } : { type: 'hide' }
-    const signature = JSON.stringify(rect)
-    if (signature === lastRect) return
-    lastRect = signature
-    native(id, rect).catch(console.error)
+    const overlay = !address.list.hidden || menu.menu.isConnected || document.querySelector('dialog[open], .rb-drag')
+    const rect = !width || !height || !error.hidden ? { type: 'hide' }
+      : overlay ? { type: 'preview', zoom: scale }
+      : { type: 'layout', x, y, width, height, zoom: scale }
+    if (JSON.stringify(rect) === JSON.stringify(lastRect)) return
+    lastRect = rect
+    if (rect.type === 'preview') {
+      void cover(rect)
+    } else {
+      native(id, rect).then(() => {
+        if (lastRect === rect) surface.replaceChildren()
+      }).catch(console.error)
+    }
+  }
+
+  // WebContentsView draws above DOM popovers. Paint the current frame in the
+  // same viewport first, then let the menu receive pointer and keyboard input.
+  async function cover(rect) {
+    const current = () => !disposed && visible && lastRect === rect
+    try {
+      const src = await native(id, rect)
+      if (!current()) return
+      if (typeof src === 'string' && src.startsWith('data:image/png;base64,')) {
+        const image = h('img', { src, alt: '', draggable: false })
+        await image.decode()
+        if (!current()) return
+        surface.replaceChildren(image)
+        await new Promise(done => window.requestAnimationFrame(() => window.requestAnimationFrame(done)))
+      }
+    } catch {
+      // A loading or discarded page may not have a frame yet. Keep controls usable.
+    }
+    if (current()) native(id, { type: 'hide' }).catch(console.error)
   }
   const observer = window.ResizeObserver && new ResizeObserver(layout)
   const dialogs = native && new MutationObserver(records => {
@@ -293,11 +327,13 @@ export function page({ tab, target, desktop, create, web }) {
     })) layout()
   })
   observer?.observe(device.stage)
-  if (!native) window.addEventListener('message', message)
+  if (native) window.addEventListener('flowx-page-shortcut', nativeShortcut)
+  else window.addEventListener('message', message)
   state({ loading: false, back: false, forward: false })
-  void navigate(target)
+  if (target) void navigate(target)
+  else tab.title('globe', t('网页'))
   return {
-    node, layout, context, focus() { focus(node) },
+    node, layout, context, focus() { if (url) focus(node); else address.focus() },
     translate() {
       menu.menu.setAttribute('aria-label', t('浏览器操作'))
       navigation.setAttribute('aria-label', t('导航'))
@@ -321,6 +357,7 @@ export function page({ tab, target, desktop, create, web }) {
       if (!visible) {
         if (url) native(id, { type: 'hide' }).catch(console.error)
         lastRect = null
+        surface.replaceChildren()
         return
       }
       dialogs.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'class'], childList: true })
@@ -346,6 +383,7 @@ export function page({ tab, target, desktop, create, web }) {
       observer?.disconnect()
       dialogs?.disconnect()
       window.removeEventListener('message', message)
+      window.removeEventListener('flowx-page-shortcut', nativeShortcut)
       if (native && url) native(id, { type: 'close' }).catch(console.error)
     },
   }

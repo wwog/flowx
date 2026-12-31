@@ -60,7 +60,7 @@ test('quota providers are isolated and a replaced binding cannot publish stale d
   ])
 })
 
-const statusScript = readFileSync(new URL('../src-tauri/src/status.js', import.meta.url), 'utf8')
+const statusScript = readFileSync(new URL('../desktop/src/status.js', import.meta.url), 'utf8')
   .replace('__FLOWX_SERVER_KEY__', 'fixture')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
@@ -83,7 +83,7 @@ test('the tray keeps workflow status and history while the online section collap
         return events
       }
     },
-    __TAURI_INTERNALS__: { async invoke(command: string, { action }: any) {
+    __FLOWX_NATIVE__: { async invoke(command: string, { action }: any) {
       assert.equal(command, 'status_action')
       actions.push(JSON.parse(JSON.stringify(action)))
     } },
@@ -161,7 +161,7 @@ test('tray shows only online peers, follows pairing and heartbeat changes and ig
   Object.assign(window, {
     innerHeight: 128,
     EventSource: class { constructor() { return events } },
-    __TAURI_INTERNALS__: { async invoke(_: string, { action }: any) {
+    __FLOWX_NATIVE__: { async invoke(_: string, { action }: any) {
       if (action.type === 'resize') heights.push(action.height)
       else navigation.push(JSON.parse(JSON.stringify(action)))
     } },

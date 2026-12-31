@@ -12,7 +12,7 @@ const root = resolve(import.meta.dirname, '..')
 const output = join(root, 'dist/cli')
 const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 
-export async function assembleCli(dest: string) {
+export async function assembleCli(dest: string, desktop = false) {
   const entries: Record<string, string> = {}
   const copy = (from: string, to = from) => {
     const path = join(dest, to)
@@ -85,7 +85,7 @@ export async function assembleCli(dest: string) {
   json('package.json', { private: true, type: 'module' })
   await build({
     entryPoints: entries, outdir: dest, bundle: true, format: 'esm',
-    platform: 'node', target: 'node26', external: ['@flowx/*', 'node-pty'],
+    platform: 'node', target: desktop ? 'node24' : 'node26', external: ['@flowx/*', 'node-pty'],
   })
   // esbuild runs natively. Only the embedded runtime belongs to the target.
   const node = process.env.FLOWX_NODE_BINARY || process.execPath
@@ -97,22 +97,22 @@ export async function assembleCli(dest: string) {
     recursive: true, filter: path => !path.endsWith('.map') && !path.endsWith('.test.js'),
   })
   if (process.platform === 'darwin') {
-    const arch = process.env.TAURI_ENV_ARCH || process.arch
-    const mach = arch === 'aarch64' || arch === 'arm64' ? 'arm64' : arch === 'x86_64' || arch === 'x64' ? 'x86_64' : ''
-    if (!mach || execFileSync('lipo', ['-archs', node], { encoding: 'utf8' }).trim() !== mach) {
-      throw new Error('Expected a matching macOS Node runtime for ' + arch + '. Set FLOWX_NODE_BINARY.')
+    if (process.arch !== 'arm64' || (!desktop && execFileSync('lipo', ['-archs', node], { encoding: 'utf8' }).trim() !== 'arm64')) {
+      throw new Error('Flowx macOS builds require Apple Silicon')
     }
-    const dir = 'prebuilds/darwin-' + (mach === 'arm64' ? 'arm64' : 'x64') + '/'
+    const dir = 'prebuilds/darwin-arm64/'
     for (const file of ['pty.node', 'spawn-helper']) copy(pty + dir + file, target + dir + file)
     chmodSync(join(dest, target, dir, 'spawn-helper'), 0o755)
   } else {
     const dir = process.platform === 'win32' ? 'prebuilds/win32-' + process.arch : 'build/Release'
     cpSync(pty + dir, join(dest, target, dir), { recursive: true })
   }
-  copy(node, 'bin/node')
-  copy(resolve(node, '../../LICENSE'), 'bin/LICENSE')
+  if (!desktop) {
+    copy(node, 'bin/node')
+    copy(resolve(node, '../../LICENSE'), 'bin/LICENSE')
+  }
   copy('flowx.config.json')
-  copy('scripts/flowx', 'flowx')
+  copy(desktop ? 'desktop/flowx' : 'scripts/flowx', 'flowx')
   chmodSync(join(dest, 'flowx'), 0o755)
 }
 

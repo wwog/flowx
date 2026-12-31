@@ -5,7 +5,7 @@ import test, { type TestContext } from 'node:test'
 import { moduleUrl, setupClient } from './dom.ts'
 import { sleep } from './helpers.ts'
 
-const source = readFileSync(new URL('../src-tauri/plugins/ui-welcome/client.js', import.meta.url), 'utf8')
+const source = readFileSync(new URL('../desktop/plugins/ui-welcome/client.js', import.meta.url), 'utf8')
 const plugin = { name: 'ui-welcome', url: moduleUrl(source) }
 const modal = () => document.querySelector<HTMLDialogElement>('dialog.fx-welcome[open]')
 
@@ -32,7 +32,7 @@ async function desktop(t: TestContext, { label = 'main', seen = false, reduced =
   Object.assign(window, {
     matchMedia: (query: string) => Object.assign(new window.EventTarget(), { matches: reduced && query.includes('reduced-motion') }),
     __FLOWX_DESKTOP__: { label, plugins: [plugin] },
-    __TAURI_INTERNALS__: {
+    __FLOWX_NATIVE__: {
       async invoke(command: string, { action }: { action: string }) {
         assert.equal(command, 'welcome_action')
         actions.push(action)

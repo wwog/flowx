@@ -153,6 +153,9 @@ button, input, textarea, select { font: inherit; color: inherit; }
   .fx-shell-main { visibility: hidden; }
   > [data-panel-cover] { position: relative; inset: auto; z-index: auto; }
 }
+/* An active page may keep a single interactive surface above the covered area. */
+.fx-shell .fx-shell-main.fx-panel-overlay { visibility: hidden; pointer-events: none; position: relative; z-index: 86; }
+.fx-compact .fx-shell-main.fx-panel-overlay { position: fixed; inset: 0; }
 .fx-skip-main {
   position: fixed; z-index: 100; inset: 8px auto auto 8px; padding: 10px 16px; border-radius: 8px;
   text-decoration: none;
@@ -1713,10 +1716,10 @@ export function apply(ctx) {
     let sidebar, hidePreview, panelCover
     function syncAccess() {
       const open = nav.dataset.sidebar === 'open'
-      nav.inert = panelCover === 'window' || (panelCover === 'main' && isCompact())
+      nav.inert = !!panelCover && isCompact()
       navList.inert = nav.inert || open
       skip.inert = !!panelCover
-      main.inert = !!panelCover || open
+      main.inert = (!!panelCover && !main.classList.contains('fx-panel-overlay')) || open
     }
     function keepPreview() {
       clearTimeout(hidePreview)
@@ -2077,6 +2080,7 @@ export function apply(ctx) {
       if (id === 'settings') settings.setAttribute('aria-current', 'page')
       else settings.removeAttribute('aria-current')
       stopPageTransition()
+      if (activeView !== id) ctx.emit('shell/view-change', id)
       activeView = id
       updateSelection(animate)
       const rootClasses = document.documentElement.classList
@@ -2149,8 +2153,9 @@ export function apply(ctx) {
         const owner = ctx.slots.caller()
         button.classList.add('fx-panel-toggle')
         shell.append(button, panel)
-        function cover(area) {
-          if (area === panelCover) return
+        function cover(area, overlay = false) {
+          if (area === panelCover && main.classList.contains('fx-panel-overlay') === overlay) return
+          main.classList.toggle('fx-panel-overlay', overlay)
           panelCover = area
           if (area) panel.dataset.panelCover = area
           else delete panel.dataset.panelCover

@@ -20,11 +20,29 @@ export const css = `
 .rb-bar,.rb-tools,.rb-tabs,.rb-tab,.rb-tab > button,.rb-field,.rb-tiles,.rb-row,.rb-find,.rb-path {
   display:flex; align-items:center; min-width:0; gap:4px }
 .rb-bar { padding:0 var(--fx-title-end) 0 7px; height:calc(var(--fx-title-height) + 1px); flex:none; gap:6px; border-bottom:1px solid var(--fx-border); user-select:none }
-.fx-desktop.fx-compact .rb-bar,.fx-desktop .rb-panel[data-panel-cover=window] .rb-bar { padding-left:var(--fx-title-start) }
+.fx-desktop.fx-compact .rb-bar { padding-left:var(--fx-title-start) }
 .rb-bar > .rb-tool,.rb-tool.fx-panel-toggle { width:28px; height:28px; border-radius:50% }
 .rb-tool.fx-panel-toggle { color:var(--fx-muted) }
 .rb-bar > .rb-tool[aria-expanded=true] { color:var(--fx-ink); background:var(--fx-panel-2) }
 .rb-tabs + .rb-tool { margin-left:-4px }
+.rb-bar > .rb-chat-tab { display:flex; align-items:center; gap:5px; height:28px; border-radius:8px;
+  flex:none; padding:0 6px 0 11px; max-width:min(200px,31%); color:var(--fx-faint); font-size:13px }
+.rb-chat-tab span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; margin-right:12px }
+.rb-bar .rb-chat-tab:hover { color:var(--fx-ink); background:var(--fx-hover) }
+.rb-full .rb-bar > .rb-tool:has(span) { display:flex; gap:5px; border-radius:16px; width:auto;
+  padding:0 10px 0 8px; font-size:13px; white-space:nowrap; color:var(--fx-ink); background:var(--fx-panel-2) }
+.rb-full .rb-bar > .rb-tool:has(span):hover { background:var(--fx-hover) }
+.rb-full:has(.rb-pane:not([hidden]) .rb-start) .rb-bar { border-bottom-color:transparent }
+@container resources (width < 520px) {
+  .rb-full .rb-bar > .rb-tool:has(span) { padding:0 6px }
+  .rb-full .rb-bar > .rb-tool span { display:none }
+  .rb-chat-tab span { margin-right:0 }
+  .rb-full .rb-bar .rb-space { min-width:0 }
+}
+@container resources (width < 405px) {
+  .rb-bar > .rb-chat-tab { padding:0 4px; gap:2px; max-width:20% }
+  .rb-chat-tab > svg:last-child { display:none }
+}
 .rb-bar .rb-space { flex:1; min-width:29px; margin-left:-6px }
 .rb-tabs { position:relative; flex:0 1 auto; gap:0; height:100%; overflow:auto hidden; scrollbar-width:none;
   overscroll-behavior:contain; scroll-padding-inline:var(--rb-edge,0px);
@@ -74,6 +92,21 @@ export const css = `
   height:88px; border-radius:16px; padding-inline:clamp(14px,4cqi,25px); gap:11px; background:var(--fx-panel-2);
   font-size:var(--fx-nav-label-size); font-weight:500 }
 .rb-tiles button:hover { background:var(--fx-tint) }
+.rb-with-chat .rb-start { padding-bottom:88px }
+.rb-with-chat .rb-launch { max-width:576px; margin-top:max(12px, calc(50dvh - 183px)) }
+.rb-with-chat .rb-launch h3 { margin:35px 0 16px; display:flex; align-items:center; justify-content:space-between; height:19px }
+.rb-with-chat .rb-launch h3 .rb-tool { min-width:28px; width:auto; padding:0 6px; font-size:12px; height:26px }
+.rb-with-chat .rb-tiles button[aria-pressed] { position:relative }
+.rb-with-chat .rb-tiles button[aria-pressed] svg:last-child { position:absolute; top:9px; right:9px }
+.rb-with-chat .rb-tiles button[aria-pressed=false] { background:var(--fx-card); color:var(--fx-muted) }
+.rb-with-chat .rb-launch .rb-field { background:var(--fx-card); box-shadow:0 3px 14px var(--fx-shadow) }
+.rb-with-chat .rb-launch input:placeholder-shown + button { display:none }
+.rb-with-chat .rb-tiles button { font-size:13px; font-weight:400; padding-inline:clamp(12px,2.8cqi,24px) }
+.rb-full .rb-tab:has([aria-selected=true]) { font-weight:400 }
+@container resources (width < 410px) {
+  .rb-with-chat .rb-tiles { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .rb-with-chat .rb-tiles button { height:58px; flex-direction:row; align-items:center }
+}
 .rb-tools { flex:none; gap:2px; height:43px; padding:6px 9px; border-bottom:1px solid var(--fx-border) }
 .rb-path { display:block; flex:1; text-align:left; font-weight:500; padding-inline:6px !important }
 
@@ -274,6 +307,7 @@ export const css = `
 .rb-stage { flex:1; min-width:0; min-height:0; position:relative; overflow:clip; display:flex; justify-content:center }
 .rb-viewport { position:relative; flex:none; height:100%; width:100% }
 .rb-web { height:100%; background:var(--fx-bg) }
+.rb-web > img { display:block; width:100%; height:100%; pointer-events:none }
 .rb-web iframe { display:block; position:absolute; inset:0 auto auto 0; transform-origin:top left; border:0; background:white }
 .rb-page .rb-devices { font-size:12px; color:var(--fx-muted) }
 .rb-devices :is(input,select) { background:var(--fx-panel-2); color:var(--fx-ink); height:28px; min-width:0;

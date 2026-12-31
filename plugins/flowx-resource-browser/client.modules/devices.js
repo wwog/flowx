@@ -74,7 +74,7 @@ export function devices(layout, native) {
       factor = 1
     } else {
       factor = Math.max(.01, Math.min(1, (stage.clientWidth - 40) / x, (stage.clientHeight - 36) / y))
-      // WKWebView truncates fractional frame sizes before applying page zoom.
+      // Match the whole-point bounds of the Electron WebContentsView.
       const size = value => (native ? Math.round(value * factor) : value * factor) + 'px'
       viewport.style.width = size(x)
       viewport.style.height = size(y)

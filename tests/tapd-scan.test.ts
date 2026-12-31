@@ -19,7 +19,7 @@ const bug = { id, project_id: '42', title: '缺陷', status: 'new', current_owne
 const signal = new AbortController().signal
 
 test('TAPD login only accepts the current WeCom frame and detects a short confirmation before the next poll', async t => {
-  const source = readFileSync('src-tauri/src/tapd/login.js', 'utf8')
+  const source = readFileSync('desktop/src/tapd/login.js', 'utf8')
   const origin = 'https://login.work.weixin.qq.com'
   const { window } = new JSDOM('<div id="ww-login-container"><iframe></iframe></div>', {
     url: 'https://www.tapd.cn/cloud_logins/login?', runScripts: 'outside-only',

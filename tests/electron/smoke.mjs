@@ -1,0 +1,188 @@
+// Runs in a real Electron main process. This entry is never bundled in Flowx.app.
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { join } from 'node:path'
+import { WebContentsView, screen } from 'electron'
+import { placement } from '../../desktop/plugins/decorations/placement.ts'
+import { exercisePage } from './resource-page.mjs'
+import { ready } from '../../desktop/main.mjs'
+
+async function until(fn, message) {
+  for (let tries = 0; tries < 120; tries++) {
+    if (await fn()) return
+    await sleep(80)
+  }
+  throw Error(message)
+}
+async function exercise(ctx) {
+  const db = new DatabaseSync(':memory:')
+  assert.equal(db.prepare('SELECT 42 AS value').get().value, 42)
+  console.log('Runtime', process.versions.electron, process.versions.node, db.prepare('SELECT sqlite_version() AS v').get().v)
+  db.close()
+  const win = ctx.windows.get('main')
+  const { icon, panel, menu } = ctx.tray
+  const read = (win, source) => win.webContents.executeJavaScript(source)
+  const call = (name, data) => read(win, 'window.__FLOWX_NATIVE__.invoke(' + JSON.stringify(name) + ',' + JSON.stringify(data) + ')')
+  await until(() => win.isVisible() && !win.webContents.isLoading(), 'First frame')
+  const names = await read(win, '__FLOWX_DESKTOP__.plugins.map(p => p.name)')
+  assert.deepEqual(names, ['ui-update', 'ui-open-with', 'ui-welcome'])
+  assert.equal(await read(win, 'typeof window.require'), 'undefined')
+  assert.equal(await read(win, 'typeof window.process'), 'undefined')
+  await assert.rejects(call('status_action', { action: { type: 'hide' } }))
+  await read(win, '__FLOWX_DESKTOP__.pairedDevices()')
+  const catalog = await (await fetch(ctx.origin + '/api/apps')).json()
+  const tapd = catalog.find(entry => entry.id === 'tapd')
+  assert.ok(tapd?.qr && tapd.token, 'Managed desktop must offer the private TAPD channel')
+  assert.equal((await call('update_action', { action: 'status' })).manual, true)
+  const targets = await call('file_action', { action: { type: 'targets' }, path: join(ctx.workspace, 'package.json') })
+  assert.ok(targets.some(item => item.id === 'systemDefault'))
+  const saved = ctx.mac.writeCookies(JSON.stringify([{name:'test', value:'fixture', domain:'.tapd.cn', path:'/', secure:true, httpOnly:true, sameSite:'lax'}]))
+  const [cookie] = JSON.parse(ctx.mac.readCookies(saved))
+  assert.ok(cookie.secure && cookie.httpOnly && cookie.name === 'test' && cookie.value === 'fixture')
+  console.log('Origin restrictions, device request, open-with, TAPD property list OK')
+
+  const action = action => call('window_action', { action })
+  // Reserve space for the ornament on smaller displays before previewing it.
+  win.setSize(760, 520)
+  win.center()
+  await action({ type: 'open', label: 'extra', page: 'settings', width: 640, height: 480 })
+  const extra = ctx.windows.get('extra')
+  await until(() => extra.isVisible() && !extra.webContents.isLoadingMainFrame(), 'second window')
+  assert.equal(await read(extra, '__FLOWX_DESKTOP__.page'), 'settings')
+  assert.deepEqual(await read(extra, '__FLOWX_DESKTOP__.plugins.map(p => p.name)'), ['ui-update','ui-open-with'])
+  await action({ type: 'resize', label: 'extra', width: 700, height: 500 })
+  assert.deepEqual(extra.getSize(), [700,500])
+  await action({ type: 'close', label: 'extra' })
+  await until(() => extra.isDestroyed(), 'close second window')
+  console.log('Independent windows and startup plugin injection OK')
+
+  // Hold the reported pointer still during the delayed hover check, even
+  // if someone is using the mouse on this Mac. Do not move the system cursor.
+  const cursor = screen.getCursorScreenPoint
+  try {
+    await exerciseDecoration(win, read, ctx)
+  } finally {
+    screen.getCursorScreenPoint = cursor
+  }
+
+  const page = action => call('resource_page', { id: 'test-web', action })
+  await page({type: 'navigate', url: ctx.origin + '/flowx/status'})
+  await page({type: 'layout', x: 10, y: 30, width: 320, height: 180, zoom: 1})
+  const view = win.contentView.children.find(child => child instanceof WebContentsView)
+  assert.ok(view)
+  await until(() => !view.webContents.isLoadingMainFrame(), 'resource page')
+  assert.notEqual(view.webContents.session, win.webContents.session)
+  assert.equal(await read(view, 'typeof window.__FLOWX_NATIVE__'), 'undefined')
+  assert.equal(await read(view, 'typeof window.__FLOWX_DESKTOP__'), 'undefined')
+  await page({type:'hide'})
+  assert.ok(!view.getVisible())
+  const guest = view.webContents
+  await page({type:'close'})
+  await until(() => guest.isDestroyed(), 'resource cleanup')
+  console.log('WebContentsView session and lifetime OK')
+  await exercisePage(win, read, until)
+
+  await until(async () => (await read(panel, 'document.body?.innerText || ""')).includes('主机在线'), 'tray SSE')
+  assert.equal(await read(panel, 'typeof window.__FLOWX_DESKTOP__'), 'undefined')
+  icon.emit('click')
+  await until(() => panel.isVisible() && read(panel, 'window.__flowxPanelOpen'), 'tray open')
+  assert.equal(await read(panel, 'getComputedStyle(document.querySelector(".glass")).borderRadius'), '18px')
+  assert.equal(await read(panel, 'getComputedStyle(document.body).backgroundColor'), 'rgba(0, 0, 0, 0)')
+  assert.equal(panel.getSize()[0], 332)
+  await until(() => read(panel, 'document.getAnimations().every(a => a.playState !== "running")'), 'tray animation')
+  const image = await panel.webContents.capturePage()
+  const pixels = image.toBitmap()
+  const { width, height } = image.getSize()
+  assert.ok(width && height)
+  assert.equal(pixels[3], 0, 'panel corner must remain transparent')
+  assert.ok(pixels[4 * (Math.floor(height / 2) * width + Math.floor(width / 2)) + 3] > 0)
+  let rightMenu
+  icon.popUpContextMenu = candidate => { rightMenu = candidate }
+  icon.emit('right-click')
+  assert.equal(rightMenu, menu)
+  assert.deepEqual(menu.items.filter(item => item.type !== 'separator').map(item => item.label), ['打开 Flowx', '检查更新…', '退出 Flowx'])
+  assert.ok(!panel.isVisible())
+  await action({ type:'close' })
+  await until(() => win.isMinimized(), 'main window close minimizes')
+  menu.items[0].click()
+  await until(() => !win.isMinimized() && win.isVisible(), 'restore via tray')
+  console.log('Status stream, glass, tray handlers, minimize and restore OK')
+}
+async function exerciseDecoration(win, read, ctx) {
+  // Move a real decoration under the stationary pointer. The main window
+  // stays key and neither entering nor leaving requires a button press.
+  win.focus()
+  await until(() => win.isFocused(), 'main window focus')
+  const preview = await fetch(ctx.origin + '/api/festivals/preview', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'new-year' }),
+  })
+  assert.ok(preview.ok)
+  await until(() => read(win, 'document.documentElement.dataset.festival === "new-year"'), 'festival preview')
+  const child = () => win.getChildWindows().find(w => w.webContents.getURL().endsWith('/decoration/new-year'))
+  await until(() => child() && !child().webContents.isLoadingMainFrame(), 'decoration document')
+  const ornament = child()
+  // During New Year the preview can reuse an already visible window whose
+  // placement is still scheduled for the next frame.
+  await until(() => {
+    const rect = win.getBounds()
+    const expected = placement('new-year', rect, screen.getDisplayMatching(rect).workArea)
+    const bounds = ornament.getBounds()
+    return ornament.isVisible() && expected && Object.keys(expected).every(k => bounds[k] === expected[k])
+  }, 'initial decoration layout')
+  const hover = () => read(ornament, 'document.documentElement.dataset.hover')
+  const buttonStyle = () => read(ornament, 'getComputedStyle(document.querySelector("button")).pointerEvents')
+  const { workArea } = screen.getDisplayMatching(win.getBounds())
+  const point = { x: workArea.x + 180, y: workArea.y + 120 }
+  screen.getCursorScreenPoint = () => point
+  const away = point.x < workArea.x + workArea.width / 2 ? workArea.x + workArea.width - 150 : workArea.x + 10
+  const y = Math.max(workArea.y, point.y - 32)
+  const position = x => ornament.setBounds({ x, y, width: 128, height: 68 })
+  position(away)
+  ornament.showInactive()
+  await until(async () => await hover() === 'false', 'idle decoration')
+  assert.equal(await buttonStyle(), 'none')
+  position(point.x - 70)
+  await until(async () => await hover() === 'true', 'hover without activation')
+  assert.equal(await buttonStyle(), 'auto')
+  assert.ok(win.isFocused() && !ornament.isFocused())
+  await sleep(240)
+  assert.equal(await hover(), 'true', JSON.stringify({ point, cursor: screen.getCursorScreenPoint(), bounds: ornament.getBounds() }))
+  assert.ok(win.isFocused() && !ornament.isFocused())
+  assert.equal(await read(ornament, 'getComputedStyle(document.querySelector("button"), "::after").opacity'), '1')
+  position(away)
+  await until(async () => await hover() === 'false', 'leave without activation')
+  assert.equal(await buttonStyle(), 'none')
+  // Exercise the actual close target in the non-key child, including the
+  // isolated preload, parent notification and persisted festival preference.
+  position(point.x - 70)
+  await until(async () => await hover() === 'true', 'second hover')
+  const center = await read(ornament, `(() => {
+    const b = document.querySelector('button').getBoundingClientRect()
+    return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }
+  })()`)
+  for (const type of ['mouseDown', 'mouseUp']) {
+    ornament.webContents.sendInputEvent({ ...center, type, button: 'left', clickCount: 1 })
+  }
+  await until(() => ornament.isDestroyed(), 'first click should dismiss decoration')
+  assert.ok(win.isFocused())
+  assert.equal(await read(win, 'document.documentElement.dataset.festival'), 'new-year')
+  const preference = ctx.origin + '/flowx/storage/flowx-festivals?key=hiddenDecoration.new-year'
+  assert.ok((await (await fetch(preference)).json()).value)
+  assert.ok((await fetch(preference, { method: 'DELETE' })).ok)
+  await until(() => child()?.isVisible(), 'restore decoration')
+  assert.ok(win.isFocused() && !child().isFocused())
+  console.log('Decoration hover, hint, leave, single click, persistence, restore and focus OK')
+}
+
+ready.then(async ctx => {
+  if (!ctx) return
+  const timeout = setTimeout(() => { console.error('Smoke timeout'); ctx.exit(1) }, 45000)
+  try {
+    await exercise(ctx)
+    ctx.exit()
+  } catch (error) {
+    console.error(error)
+    ctx.exit(1)
+  } finally { clearTimeout(timeout) }
+})

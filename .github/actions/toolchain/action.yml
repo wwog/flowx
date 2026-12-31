@@ -1,5 +1,5 @@
 name: Flowx toolchain
-description: Install Node, workspace dependencies and Rust tools
+description: Install Node and workspace dependencies
 runs:
   using: composite
   steps:
@@ -12,5 +12,3 @@ runs:
         set -euo pipefail
         npm install --global --ignore-scripts "$(node --print "require('./package.json').packageManager")"
         pnpm install --frozen-lockfile
-        rustup toolchain install stable --profile minimal --component rustfmt
-        rustup default stable

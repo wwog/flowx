@@ -12,8 +12,6 @@ node_modules/
 /plugins/flowx-apps/oauth-clients.json
 
 /dist/cli/
-/src-tauri/target/
-/src-tauri/gen/
 .pnpm-store/
 /dist/release/
 # Local macOS release credentials
@@ -24,3 +22,5 @@ node_modules/
 *.pfx
 *.p8
 *.keychain-db
+
+/dist/macos/

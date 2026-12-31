@@ -3,7 +3,7 @@ import type { Connection, Payload } from './rpc.ts'
 
 const quote = (path: string) => "'" + path.replaceAll("'", "'\\''") + "'"
 const script = fileURLToPath(import.meta.resolve('@flowx/agent-codex/command-hook'))
-const command = quote(process.execPath) + ' ' + quote(script)
+const command = (process.versions.electron ? 'ELECTRON_RUN_AS_NODE=1 ' : '') + quote(process.execPath) + ' ' + quote(script)
 const matcher = '^(Bash|mcp__.*)$'
 const config = {
   'features.hooks': true,

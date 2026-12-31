@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import manifest from '../package.json' with { type: 'json' }
 
 export const repo = 'wwog/flowx'
+export const legacyArchive = 'Flowx.app.tar.gz'
 export const marker = readFileSync(new URL('../releases/force-marker.txt', import.meta.url), 'utf8').trim()
 const stable = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
@@ -16,22 +18,6 @@ export function validateRelease(tag: string, version: string, notes: string) {
   const directives = notes.split(/\r?\n/).filter(line => /flowx:force-update/i.test(line))
   if (directives.length > 1 || (directives.length && directives[0] !== marker)) {
     throw new Error('Use the exact marker from releases/force-marker.txt once on a separate line')
-  }
-}
-
-export function updaterConfig(publicKey: string) {
-  const header = Buffer.from(publicKey, 'base64').toString().split('\n', 1)[0]
-  if (!header.startsWith('untrusted comment: minisign public key:')) {
-    throw new Error('Set TAURI_UPDATER_PUBLIC_KEY to the content of the .pub file')
-  }
-  return {
-    // The final archive must include Apple's stapled ticket before signing.
-    bundle: { createUpdaterArtifacts: false },
-    plugins: { updater: {
-      pubkey: publicKey.trim(),
-      requireSignedVersion: true,
-      endpoints: ['https://github.com/' + repo + '/releases/latest/download/latest.json'],
-    } },
   }
 }
 
@@ -59,21 +45,29 @@ export function minimumVersion(tag: string, notes: string, history: Release[]) {
   return minimum?.slice(1)
 }
 
-export function releaseManifest(tag: string, notes: string, signatures: { arm64: string; x64: string }, history: Release[]) {
+export function electronFeed(version: string, zip: Buffer, releaseDate = new Date().toISOString()) {
+  if (!stable.test('v' + version) || !zip.length || !Number.isFinite(Date.parse(releaseDate))) throw Error('Invalid Electron update')
+  const path = 'Flowx-' + version + '-arm64.zip'
+  const sha512 = createHash('sha512').update(zip).digest('base64')
+  return { version, files: [{ url: path, sha512, size: zip.length }], path, sha512, releaseDate }
+}
+
+export function releaseManifest(tag: string, notes: string, history: Release[], zip: Buffer) {
   const version = tag.slice(1)
   validateRelease(tag, version, notes)
-  const arm64 = signatures.arm64.trim(), x64 = signatures.x64.trim()
-  if (!arm64 || !x64 || arm64 === x64) throw new Error('Expected distinct updater signatures for arm64 and x64')
+  return { ...electronFeed(version, zip), releaseNotes: notes, minimumVersion: minimumVersion(tag, notes, history) }
+}
+
+// Both clients must see the same version, notes, date and mandatory floor.
+export function legacyManifest(feed: ReturnType<typeof releaseManifest>, signature: string) {
+  const { version, releaseNotes: notes, releaseDate: pub_date, minimumVersion } = feed
+  if (!signature.trim()) throw Error('Missing 0.1.20 update signature')
   return {
-    version, notes, pub_date: new Date().toISOString(), minimumVersion: minimumVersion(tag, notes, history),
+    version, notes, pub_date, ...(minimumVersion ? { minimumVersion } : {}),
     platforms: {
       'darwin-aarch64': {
-        signature: arm64,
-        url: 'https://github.com/' + repo + '/releases/download/' + tag + '/Flowx.app.tar.gz',
-      },
-      'darwin-x86_64': {
-        signature: x64,
-        url: 'https://github.com/' + repo + '/releases/download/' + tag + '/Flowx-x64.app.tar.gz',
+        signature: signature.trim(),
+        url: 'https://github.com/' + repo + '/releases/download/v' + version + '/' + legacyArchive,
       },
     },
   }

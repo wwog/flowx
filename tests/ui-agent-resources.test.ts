@@ -24,6 +24,91 @@ test('Markdown destinations distinguish file positions from URL fragments and es
   }
 })
 
+test('full view keeps the active chat, its draft, stream and resource tabs across sizes', async t => {
+  const mount = setupClient(t, { visual: true, unmountMs: 20 })
+  const project = { id: 'p', name: 'project', cwd: '/tmp/project', bindings: {} }
+  const provider = { id: 'test', name: 'Test', modes: [{ id: 'ask', name: '由我批准' }] }
+  const chat = { id: 'c', project: 'p', provider: 'test', mode: 'ask', title: '读取文件' }
+  const turns = [{ id: 'past', chat: 'c', status: 'completed', input: { text: '之前的文件' },
+    items: [{ id: 'answer', type: 'message', text: '处理完成' }] }]
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], providers: [provider], channels: [] })
+    if (url === '/api/agent/models/test') return Response.json([{ id: 'm', name: 'Test', efforts: [] }])
+    if (url === '/api/agent/chats/c') return Response.json({ turns, requests: [] })
+    if (url.startsWith('/flowx/storage/')) return Response.json({})
+    throw Error(url)
+  })
+  const resize = (size: number) => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: size })
+    window.dispatchEvent(new window.Event('resize'))
+  }
+  resize(1280)
+  const kernel = await mount(['flowx-agent', 'ui-shell', 'flowx-resource-browser'])
+  kernel.get('shell').navigate('agent', { chat: 'c', project: 'p' })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const click = (name: string) => find('button[aria-label="' + name + '"]').click()
+  await waitFor(() => find('.ag-messages')?.textContent?.includes('处理完成'))
+  const thread = find('.ag-messages')
+  const input = find('.ag-box textarea') as HTMLTextAreaElement
+  thread.scrollTop = 55
+  click('打开资源浏览器')
+  const start = find('.rb-launch input')
+  click('展开到完整视图')
+  await waitFor(() => find('.ag-floating .ag-compact'))
+  assert.equal(find('.rb-chat-tab').textContent, chat.title)
+  assert.equal(find('.rb-chat-tab').querySelector('button'), null)
+  assert.equal(find('main').inert, false)
+  assert.equal(find('.rb-tabs').children.length, 1)
+  assert.equal(document.activeElement, start)
+  const tools = () => Array.from(document.querySelectorAll<HTMLElement>('.rb-tiles button'), b => b.dataset.tool)
+  assert.deepEqual(tools(), ['page', 'folder', 'chat', 'terminal'])
+  click('更多工具和快捷入口选项')
+  click('自定义快捷入口')
+  click('取消固定网页')
+  find('[data-tool="folder"]').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight' }))
+  click('完成')
+  assert.deepEqual(tools(), ['chat', 'folder', 'terminal'])
+  click('更多工具和快捷入口选项')
+  click('恢复默认设置')
+  assert.deepEqual(tools(), ['page', 'folder', 'chat', 'terminal'])
+  assert.equal(find('.ag-thread').hasAttribute('inert'), true)
+  input.focus()
+  const set = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!
+  set.call(input, '待发送的内容')
+  input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  await waitFor(() => find('.ag-show-history .ag-head button'))
+  assert.ok(!find('.ag-thread').hasAttribute('inert'))
+  for (const size of [910, 1320, 930, 1280]) {
+    resize(size)
+    assert.equal(find('.fx-shell-nav').inert, false)
+    assert.equal(find('.rb-panel').dataset.panelCover, 'main')
+    assert.equal(input, find('.ag-floating textarea'))
+    assert.equal(document.activeElement, input)
+    assert.equal(thread, find('.ag-messages'))
+    assert.equal(thread.scrollTop, 55)
+  }
+  click('收起消息')
+  await waitFor(() => !find('.ag-show-history'))
+  click('退出完整视图')
+  await waitFor(() => !find('.ag-floating'))
+  assert.equal(input, find('.ag-box textarea'))
+  assert.equal(input.value, '待发送的内容')
+  assert.equal(thread.scrollTop, 55)
+  click('展开到完整视图')
+  click('返回聊天')
+  await waitFor(() => find('.rb-panel').hidden)
+  assert.equal(input.value, '待发送的内容')
+  click('打开资源浏览器')
+  assert.equal(find('.rb-launch input'), start)
+  click('展开到完整视图')
+  find('[data-tool="page"]').click()
+  await waitFor(() => !find('.ag-floating'))
+  assert.equal(document.activeElement, find('.rb-address input'))
+  assert.equal(find('.rb-chat-tab').hidden, false)
+  click('返回聊天')
+  assert.equal(document.activeElement, input)
+})
+
 test('Agent read activities link only the filename and resolve each live or recorded step in its working directory', async t => {
   const mount = setupClient(t, { visual: true, unmountMs: 20 })
   const project = { id: 'p', name: 'project', cwd: '/tmp/project', bindings: {} }

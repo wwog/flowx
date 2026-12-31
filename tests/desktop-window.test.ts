@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 
-const source = readFileSync(new URL('../src-tauri/src/desktop.js', import.meta.url), 'utf8')
+const source = readFileSync(new URL('../desktop/src/desktop.js', import.meta.url), 'utf8')
   .replace('__FLOWX_ORIGIN__', 'http://localhost')
   .replace('__FLOWX_SERVER_KEY__', 'fixture')
   .replace('__FLOWX_LABEL__', 'main')
@@ -13,7 +13,7 @@ test('desktop binds each native batch to a single trusted file selection, drop o
   const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/', runScripts: 'outside-only' })
   t.after(() => window.close())
   // JSDOM only dispatches synthetic events. Exercise the capture handlers
-  // with the same trusted input WebKit supplies.
+  // with the same trusted input Chromium supplies.
   const listeners = t.mock.method(window, 'addEventListener')
   window.eval(source)
   const read = window.__FLOWX_DESKTOP__.filesForEvent
@@ -63,7 +63,7 @@ test('desktop opens external anchors once and preserves local navigation and dow
   const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/', runScripts: 'outside-only' })
   t.after(() => window.close())
   const actions: unknown[] = []
-  Object.assign(window, { __TAURI_INTERNALS__: {
+  Object.assign(window, { __FLOWX_NATIVE__: {
     async invoke(name: string, { action }: { action: unknown }) {
       assert.equal(name, 'window_action')
       actions.push(action)
@@ -137,7 +137,7 @@ test('desktop restart sends a window command without requiring an update', async
   const { window } = new JSDOM('<!doctype html>', { url: 'http://localhost/', runScripts: 'outside-only' })
   t.after(() => window.close())
   const invoke = t.mock.fn()
-  Object.assign(window, { __TAURI_INTERNALS__: { invoke } })
+  Object.assign(window, { __FLOWX_NATIVE__: { invoke } })
   window.eval(source)
   await window.__FLOWX_DESKTOP__.restart()
   assert.deepEqual(JSON.parse(JSON.stringify(invoke.mock.calls[0].arguments)), [
@@ -150,7 +150,7 @@ test('rapid decoration changes are applied in order even if a previous window fa
   t.after(() => window.close())
   const views: (string | null)[] = []
   const first = Promise.withResolvers<void>()
-  Object.assign(window, { __TAURI_INTERNALS__: {
+  Object.assign(window, { __FLOWX_NATIVE__: {
     invoke(name: string, { action }: { action: { type: string; view: string | null } }) {
       assert.equal(name, 'window_action')
       assert.equal(action.type, 'setDecoration')
@@ -178,7 +178,7 @@ for (const opening of [true, false]) {
     const actions: string[] = []
     Object.assign(window, {
       requestAnimationFrame: (frame: () => void) => frames.push(frame),
-      __TAURI_INTERNALS__: {
+      __FLOWX_NATIVE__: {
         async invoke(name: string, { action }: { action: { type: string } }) {
           assert.equal(name, 'window_action')
           actions.push(action.type)

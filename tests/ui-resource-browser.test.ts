@@ -83,10 +83,15 @@ test('resource tabs preserve the main view, focus, independent inputs and scroll
   assert.equal(document.activeElement, tabs[0])
   assert.equal(tabs[0].getAttribute('aria-selected'), 'true')
   button('展开到完整视图').click()
-  assert.equal(panel.dataset.panelCover, 'window')
-  assert.equal(find('.fx-shell-nav').inert, true)
-  assert.equal(main.inert, true)
+  for (const size of [1400, 880, 1160, 904, 1400]) {
+    viewport(size)
+    assert.equal(panel.dataset.panelCover, 'main')
+    assert.equal(find('.fx-shell-nav').inert, false)
+    assert.equal(main.inert, true)
+    assert.equal(button('退出完整视图').hidden, false)
+  }
   button('退出完整视图').click()
+  assert.equal(panel.style.width, '497px')
   assert.equal(find('.fx-shell-nav').inert, false)
   assert.equal(main.inert, false)
   assert.equal(main.firstChild, initial)
@@ -335,6 +340,7 @@ test('desktop stays within the current window and shows a native page only for i
   const actions: string[] = []
   const zoom: number[] = []
   const queries: string[] = []
+  let pageId = ''
   viewport(940)
   Object.assign(globalThis, { ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: window.MutationObserver })
   t.after(() => {
@@ -343,8 +349,10 @@ test('desktop stays within the current window and shows a native page only for i
   })
   Object.assign(window, { __FLOWX_DESKTOP__: {
     async resourcePage(_id: string, action: { type: string; url?: string; zoom: number; query: string }) {
+      pageId = _id
       actions.push(action.type)
       if (action.type === 'layout') zoom.push(action.zoom)
+      if (action.type === 'preview') return 'data:image/png;base64,cGFnZQ=='
       if (action.type === 'find') {
         queries.push(action.query)
         return { found: false }
@@ -366,12 +374,18 @@ test('desktop stays within the current window and shows a native page only for i
   input.focus()
   assert.equal(input.value, 'http://localhost:3000/')
   assert.equal(zoom.at(-1), 1)
+  const decode = Promise.withResolvers<void>()
+  Object.assign(window.HTMLImageElement.prototype, { decode: () => decode.promise })
   button('浏览器选项').click()
+  await waitFor(() => actions.at(-1) === 'preview')
+  assert.equal(surface.childElementCount, 0, 'the native view stays visible until the image has decoded')
+  decode.resolve()
   await waitFor(() => actions.at(-1) === 'hide')
+  assert.equal(surface.querySelector('img')?.getAttribute('src'), 'data:image/png;base64,cGFnZQ==')
   button('放大').click()
   assert.equal(button('重置缩放比例').textContent, '110%')
   button('在页面中查找').click()
-  await waitFor(() => zoom.at(-1) === 1.1)
+  await waitFor(() => zoom.at(-1) === 1.1 && !surface.childElementCount)
   const field = find('.rb-find input') as HTMLInputElement
   field.value = 'missing'
   field.dispatchEvent(new window.Event('input'))
@@ -379,11 +393,30 @@ test('desktop stays within the current window and shows a native page only for i
   assert.equal(queries.at(-1), 'missing')
   button('关闭查找').click()
   assert.equal(queries.at(-1), '')
+  const nativeFind = (id: string) => window.dispatchEvent(new window.CustomEvent('flowx-page-shortcut', { detail: { id, key: 'f' } }))
+  nativeFind('another-tab')
+  assert.equal(find('.rb-find').hidden, true)
+  nativeFind(pageId)
+  assert.equal(find('.rb-find').hidden, false)
+  button('关闭查找').click()
   button('浏览器选项').click()
+  await waitFor(() => actions.at(-1) === 'hide')
   button('截取屏幕截图').click()
   button('浏览器选项').click()
   button('打印').click()
   assert.ok(actions.includes('screenshot') && actions.includes('print'))
+  assert.equal(actions[actions.indexOf('screenshot') - 1], 'layout')
+  const delayed = Promise.withResolvers<void>()
+  Object.assign(window.HTMLImageElement.prototype, { decode: () => delayed.promise })
+  button('浏览器选项').click()
+  await waitFor(() => actions.at(-1) === 'preview')
+  button('浏览器选项').click()
+  await waitFor(() => actions.at(-1) === 'layout')
+  const count = actions.filter(a => a === 'hide').length
+  delayed.resolve()
+  await new Promise<void>(done => window.requestAnimationFrame(() => window.requestAnimationFrame(() => done())))
+  assert.equal(actions.filter(a => a === 'hide').length, count, 'stale preview cannot hide the active native view')
+  assert.equal(surface.childElementCount, 0)
   button('收起资源浏览器').click()
   button('打开资源浏览器').click()
   assert.equal(window.innerWidth, 940)

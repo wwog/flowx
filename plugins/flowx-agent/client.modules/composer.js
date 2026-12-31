@@ -40,7 +40,7 @@ function useFileDrop(main, attach) {
   return dragging && createPortal(h('div', { className: 'ag-drop' }, h('span', null, t('松开即可添加'))), main.current)
 }
 
-export function Composer({ visit, project, projects, select, settings, open, draft, change, models, provider, providers, suggestionTurn, compact,
+export function Composer({ visit, project, projects, select, settings, open, draft, change, models, provider, providers, suggestionTurn, compact, floating, reveal,
   mode, chooseProvider, changeChannelMode, busy, upload, running, steerable, submit, stop, fail, chat, input, main, desktop, FilePicker, greeting }) {
   const picker = useRef(null)
   const { recording, dictate } = useDictation(visit, words => change({ text: input.current.value + words }), fail)
@@ -51,6 +51,7 @@ export function Composer({ visit, project, projects, select, settings, open, dra
   const images = draft.images || []
   const files = draft.files || []
   const hasAttachments = !!(images.length || files.length)
+  const singleLine = compact || (floating && !text && !hasAttachments)
   const target = suggestionTurn && dismissed !== suggestionTurn && !text && !hasAttachments && !running && !busy
   const prediction = useAgentRead(target && '/chats/' + encodeURIComponent(chat.id) + '/prompt-suggestion',
     { body: { turn: suggestionTurn }, visit, version: visit })
@@ -138,6 +139,19 @@ export function Composer({ visit, project, projects, select, settings, open, dra
     input.current.focus({ preventScroll: true })
   }
   const dropOverlay = useFileDrop(main, attachEvent)
+  const context = !chat && h('div', { className: 'ag-context' },
+    providers.length > 1 && h(Menu, { title: t('选择智能体'), trigger: [h('span', null, provider.name), icon('down', 12)] },
+      providers.map(p => button(p.name, () => chooseProvider(p.id), [p.name, p.id === provider?.id && icon('check')], { key: p.id }))),
+    h(Menu, { title: t('选择项目'), className: 'ag-project-picker', trigger: [icon('folder'), h('span', null, project.name)] },
+      projects.map(p => button(p.cwd ?? p.name, () => select(p.id), [p.name, p.id === project.id && icon('check')], { key: p.id })),
+      button(t('添加项目'), () => open({ type: 'add' }))),
+    settings && button(t('项目设置与绑定'), settings, icon('more')),
+    bound && h('span', { className: 'ag-bound' }, Object.values(project.bindings).map(b => b.key).join(' · ')))
+  const access = mode && h(ModePicker, { key: provider.id, mode, provider, channel: chat?.channel, running,
+    runningMode: chat?.runningMode ?? (running && chat?.mode),
+    change: chat?.channel ? changeChannelMode : change })
+  const tuning = model && h(ModelPicker, { model, models, effort, serviceTier: draft.serviceTier, change,
+    automatic: projectDefaults || !!chat?.channel })
   return h('div', { className: 'ag-compose' },
     dropOverlay,
     browsing && h(FilePicker, { mode: 'file', initial: project.cwd, onClose: path => {
@@ -151,24 +165,22 @@ export function Composer({ visit, project, projects, select, settings, open, dra
         'data-tooltip': chat.sendBlocked || t('直接发送文字，不调用智能体'),
         disabled: !!chat.sendBlocked || !text.trim() || busy || running || !provider || hasAttachments,
       })),
-    !chat && h('div', { className: 'ag-context' },
-      providers.length > 1 && h(Menu, { title: t('选择智能体'), trigger: [h('span', null, provider.name), icon('down', 12)] },
-        providers.map(p => button(p.name, () => chooseProvider(p.id), [p.name, p.id === provider?.id && icon('check')], { key: p.id }))),
-      h(Menu, { title: t('选择项目'), className: 'ag-project-picker', trigger: [icon('folder'), h('span', null, project.name)] },
-        projects.map(p => button(p.cwd ?? p.name, () => select(p.id), [p.name, p.id === project.id && icon('check')], { key: p.id })),
-        button(t('添加项目'), () => open({ type: 'add' }))),
-      settings && button(t('项目设置与绑定'), settings, icon('more')),
-      bound && h('span', { className: 'ag-bound' }, Object.values(project.bindings).map(b => b.key).join(' · '))),
-    h('div', { className: compact ? 'ag-box ag-compact' : 'ag-box' },
+    !floating && context,
+    h('div', { className: singleLine ? 'ag-box ag-compact' : 'ag-box' },
       hasAttachments && h('div', { className: 'ag-images' },
         images.length > 0 && h(ImageAttachments, { images, remove: i => remove('images', i) }),
         files.map((attachment, i) => h(FileCard, { key: i, attachment, remove: () => remove('files', i) }))),
-      h('textarea', { ref: input, rows: compact ? 1 : 2, value: text, 'aria-label': t('发送消息'), autoFocus: true,
+      h('textarea', { ref: input, rows: singleLine ? 1 : 2, value: text, 'aria-label': t('发送消息'), autoFocus: !floating,
         className: suggestion ? 'ag-prediction' : undefined,
-        placeholder: suggestion || (steerable ? (compact ? t('补充消息') : t('补充信息或调整当前任务')) : (greeting || '') + (provider?.name ? t('向 {provider} 提问', { provider: provider.name }) : t('向智能体提问'))),
+        placeholder: suggestion || (floating ? t('输入消息') : steerable ? (compact ? t('补充消息') : t('补充信息或调整当前任务')) : (greeting || '') + (provider?.name ? t('向 {provider} 提问', { provider: provider.name }) : t('向智能体提问'))),
         'aria-description': suggestion ? t('建议输入“') + suggestion + t('”。按 Tab 采纳，按 Esc 忽略。') : undefined,
         onCompositionStart: () => compose(true), onCompositionEnd: () => compose(false),
-        onChange: e => change({ text: e.target.value }),
+        onFocus: floating ? reveal : undefined,
+        onClick: floating ? reveal : undefined,
+        onChange: e => {
+          if (floating) reveal()
+          change({ text: e.target.value })
+        },
         onPaste: attachEvent,
         onKeyDown,
       }),
@@ -180,15 +192,13 @@ export function Composer({ visit, project, projects, select, settings, open, dra
           button(t('添加图片和文件'), () => picker.current.click(), [icon('clip'), t('添加图片和文件')]),
           bound ? button(t('引用工作项'), () => open({ type: 'issue', project }), [icon('folder'), t('引用工作项')])
             : settings && button(t('绑定项目'), settings, [icon('folder'), t('绑定项目')])),
-        mode && h(ModePicker, { key: provider.id, mode, provider, channel: chat?.channel, running,
-          runningMode: chat?.runningMode ?? (running && chat?.mode),
-          change: chat?.channel ? changeChannelMode : change }),
+        !floating && access,
         h('div', { className: 'ag-spacer' },
           suggestion && button(t('采纳建议'), accept, [h('kbd', { key: 'tab' }, 'Tab'), t('采纳')], { className: 'ag-accept' }),
           upload && h('small', { role: 'status', className: 'ag-upload' }, t('正在上传附件…'))),
-        provider && !model && h('small', null, provider.name),
-        model && h(ModelPicker, { model, models, effort, serviceTier: draft.serviceTier, change,
-          automatic: projectDefaults || !!chat?.channel }),
+        !floating && provider && !model && h('small', null, provider.name),
+        floating ? h(Menu, { title: t('聊天选项'), className: 'ag-options', closeOnSelect: false,
+          trigger: icon(mode?.confirmation ? 'shield' : 'tune', 17) }, context, access, tuning) : tuning,
         button(recording ? t('停止听写') : t('语音输入'), dictate, icon('mic', 17), { className: recording ? 'ag-danger' : 'ag-mic' }),
         upload ? button(t('取消上传'), () => upload.abort(), icon('close', 17), { className: 'ag-send' })
           : running && !hasContent ? button(t('停止'), stop, icon('stop', 17), { className: 'ag-send' })
