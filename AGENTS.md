@@ -26,7 +26,7 @@
 - 先运行 `pnpm release:local --check`。提升根 `package.json` 的数字版本并写 `releases/v<版本>.md`，RC 首行写 `## Flowx <版本> RC`，仍发布到 Latest。默认普通更新，按需明确启用强制更新。
 - 发版提交包含 `[skip ci]`，只用 `git push --no-follow-tags origin HEAD:refs/heads/main` 同步发布提交。不要创建或推送 Git 标签，不要启动 GitHub Actions。GitHub 在发布 Release 时按目标提交自动生成必需的远端标签。
 - 工作区干净且 HEAD 与远端 main 一致后执行 `pnpm release:local`。仅构建用 `--build-only`。已验证产物续传用 `--resume`，已公开的 Latest 复核用 `--verify`。禁止覆盖已有版本。完成后报告发布链接和校验结果。
-- 签名证书仅放在已忽略的 `signing-local/Flowx.p12`，v0.1.20 兼容更新密钥保存在 `~/.config/flowx/`，密码和 `Flowx-Notary` 配置保存在本机钥匙串。禁止提交或输出凭据。签名或公证失败时停止发布，不降级到临时签名。
+- 签名证书仅放在已忽略的 `signing-local/Flowx.p12`，证书密码和 `Flowx-Notary` 配置保存在本机钥匙串。禁止提交或输出凭据。签名或公证失败时停止发布，不降级到临时签名。
 
 ## 插件存储
 

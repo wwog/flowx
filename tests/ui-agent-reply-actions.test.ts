@@ -4,6 +4,64 @@ import test from 'node:test'
 import { setupClient, windowStream } from './dom.ts'
 import { waitFor } from './helpers.ts'
 
+test('desktop reads replies locally without Web Speech and ignores late results from stopped replies', async t => {
+  const mount = setupClient(t, { visual: true, unmountMs: 25 })
+  const project = { id: 'p', name: 'project', bindings: {} }
+  const provider = { id: 'other', name: 'Other', modes: [{ id: 'ask', name: '由我批准' }] }
+  const chat = { id: 'c', project: project.id, provider: provider.id, mode: 'ask', title: '朗读' }
+  const turns = ['**你好**。', '第一段。' + '字'.repeat(4096)].map((text, i) => ({
+    id: String(i), chat: chat.id, input: { text: '提问' }, status: 'completed',
+    items: [{ id: 'answer', type: 'message', phase: 'final_answer', text }],
+  }))
+  const calls: { text: string; language: string; signal: AbortSignal; start(): void; finish(done: boolean): void }[] = []
+  Object.assign(window, { __FLOWX_DESKTOP__: {
+    speak(text: string, language: string, signal: AbortSignal, start: () => void) {
+      return new Promise<boolean>(finish => calls.push({ text, language, signal, start, finish }))
+    },
+  } })
+  windowStream(t)
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], providers: [provider], channels: [], tasks: [] })
+    if (url === '/api/agent/models/other') return Response.json([{ id: 'model', name: 'Model', efforts: [] }])
+    if (url === '/api/agent/chats/c') return Response.json({ turns, requests: [] })
+    throw Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
+  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
+  const buttons = () => document.querySelectorAll<HTMLButtonElement>('.ag-reply-actions [aria-label="朗读"]')
+  await waitFor(() => buttons().length === 2)
+  const [first, second] = buttons()
+  assert.equal(first.dataset.tooltip, '朗读（使用本地语音）')
+  first.click()
+  assert.equal(calls[0].text, '你好。')
+  assert.equal(calls[0].language, 'zh-CN')
+  await waitFor(() => first.getAttribute('aria-busy') === 'true')
+  second.click()
+  assert.ok(calls[0].signal.aborted)
+  calls[0].start()
+  calls[0].finish(false)
+  assert.equal(calls[1].text, '第一段。')
+  calls[1].start()
+  await waitFor(() => second.getAttribute('aria-label') === '停止朗读')
+  assert.equal(document.querySelector('.ag-error'), null)
+  calls[1].finish(true)
+  await waitFor(() => calls[2])
+  assert.equal(calls[2].text, '字'.repeat(4096))
+  second.click()
+  assert.ok(calls[2].signal.aborted)
+  calls[2].finish(true)
+  await waitFor(() => buttons().length === 2)
+  first.click()
+  calls[3].finish(false)
+  await waitFor(() => document.querySelector('.ag-error')?.textContent?.includes('未能朗读此回复'))
+  first.click()
+  calls[4].start()
+  await waitFor(() => first.getAttribute('aria-label') === '停止朗读')
+  kernel.get('shell').navigate('main')
+  await waitFor(() => calls[4].signal.aborted)
+  calls[4].finish(false)
+})
+
 test('reply actions read only the answer, stop across chats and branch from the selected image reply', async t => {
   const mount = setupClient(t, { visual: true, unmountMs: 25 })
   const project = { id: 'p', name: 'project', bindings: {} }

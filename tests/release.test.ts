@@ -1,21 +1,22 @@
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import test from 'node:test'
+import manifest from '../package.json' with { type: 'json' }
 import { makeTempDir } from './helpers.ts'
 import { assets, checksums, digest, electronZip, history, publish } from '../scripts/github-release.ts'
-import test from 'node:test'
-import { legacyArchive, legacyManifest, marker, releaseManifest, releaseTitle, repo, validateRelease } from '../scripts/release.ts'
+import { bundleRelease } from '../scripts/release-local.ts'
+import { marker, releaseManifest, releaseTitle, repo, validateRelease } from '../scripts/release.ts'
 
 const script = (path: string) => readFileSync(new URL('../' + path, import.meta.url), 'utf8')
+const cli = 'flowx-cli-darwin-arm64.tar.gz'
 
 test('local releases never push tags or dispatch a GitHub runner', () => {
   assert.match(script('.github/workflows/ci.yml'), /push:\s+branches: \[main\]/)
   const local = script('scripts/release-local.ts')
   assert.doesNotMatch(local + script('scripts/github-release.ts'), /git (tag|push)|'git', '(tag|push)'|actions\/workflows/)
-  assert.ok(local.indexOf('notarize(stage)') < local.indexOf('bundleApps(stage)'))
-  assert.match(local, /bundleApps\(stage\)[\s\S]*await signLegacyArchive\(out, version\)[\s\S]*writeManifest\(out, notes, releases\)/)
-  assert.match(local, /verifyLegacyArchive\(out, version\)/)
-  assert.match(script('scripts/verify-macos.sh'), /compare-apps.mjs .*legacy\/Flowx.app/)
+  assert.match(local, /notarize\(stage\)\s+bundleRelease\(stage, notes, releases\)[\s\S]*verify\(out\)/)
+  assert.match(script('scripts/verify-macos.sh'), /ditto -x -k [^\n]*-arm64\.zip[\s\S]*codesign --verify[\s\S]*spctl --assess/)
   assert.match(local, /scripts\/verify-macos.sh/)
   const sign = script('scripts/macos-signing.sh') + script('scripts/sign-macos-cli.sh')
   assert.match(sign, /trap cleanup EXIT/)
@@ -34,7 +35,7 @@ test('CI releases require an explicit dispatch on a tag and verify the stapled p
   assert.doesNotMatch(workflow, /continue-on-error|adhoc|push:|pull_request:/)
   const steps = ['release-ci.ts check', 'pnpm test', 'scripts/build-macos.sh',
     'secrets.APPLE_CERTIFICATE', 'scripts/sign-macos-cli.sh', 'release-ci.ts notarize', 'release-ci.ts bundle',
-    'secrets.TAURI_SIGNING_PRIVATE_KEY', 'release-ci.ts sign', 'release-ci.ts verify', 'release-ci.ts publish']
+    'release-ci.ts verify', 'release-ci.ts publish']
   let last = -1
   for (const step of steps) {
     const index = workflow.indexOf(step)
@@ -52,11 +53,9 @@ test('Electron on Apple Silicon grants V8 JIT only', () => {
   assert.deepEqual(keys(''), [jit])
 })
 
-test('manual installs share the Electron ZIP while both update channels and the CLI retain their files', () => {
+test('manual installs and Electron updates share the only desktop archive', () => {
   const readme = script('README.md')
-  const cli = 'flowx-cli-darwin-arm64.tar.gz'
-  assert.deepEqual([...assets].sort(), [cli, electronZip, 'latest-mac.yml', 'Flowx.app.tar.gz',
-    'Flowx.app.tar.gz.sig', 'latest.json', 'SHA256SUMS'].sort())
+  assert.deepEqual([...assets].sort(), [cli, electronZip, 'latest-mac.yml', 'SHA256SUMS'].sort())
   const latest = 'https://github.com/' + repo + '/releases/latest'
   assert.ok(readme.includes('Apple Silicon · <a href="' + latest + '">'))
   assert.ok(readme.includes(latest + '/download/' + cli))
@@ -125,24 +124,23 @@ test('Electron updates require a nonempty ZIP and bind the archive digest to the
   assert.equal(feed(zip).path, 'Flowx-1.2.3-arm64.zip')
 })
 
-test('0.1.20 receives the Apple Silicon bundle on its exact signed update URL, even after skipped releases', () => {
-  for (const history of [[], [release('v0.1.20'), release('v0.1.21', marker)]]) {
-    const feed = releaseManifest('v0.1.22', '更新', history, zip)
-    const legacy = legacyManifest(feed, 'signed-version\n')
-    assert.deepEqual(legacy, {
-      version: '0.1.22', notes: '更新', pub_date: feed.releaseDate,
-      ...(history.length ? { minimumVersion: '0.1.21' } : {}),
-      platforms: {
-        'darwin-aarch64': {
-          signature: 'signed-version',
-          url: 'https://github.com/wwog/flowx/releases/download/v0.1.22/Flowx.app.tar.gz',
-        },
-      },
-    })
-    assert.equal(legacy.minimumVersion, feed.minimumVersion)
-    assert.equal(feed.path, 'Flowx-0.1.22-arm64.zip')
-    assert.throws(() => legacyManifest(feed, '  '), /signature/)
-  }
+test('macOS packaging writes one ZIP, its feed and checksums alongside the CLI', { skip: process.platform !== 'darwin' }, () => {
+  const stage = makeTempDir()
+  const app = join(stage, 'arm64', 'Flowx.app')
+  const out = join(stage, 'output')
+  mkdirSync(app, { recursive: true })
+  mkdirSync(out)
+  writeFileSync(join(app, 'flowx'), 'desktop')
+  writeFileSync(join(out, cli), 'cli')
+  bundleRelease(stage, '更新', [])
+  assert.deepEqual(readdirSync(out).sort(), [...assets].sort())
+  const feed = JSON.parse(readFileSync(join(out, 'latest-mac.yml'), 'utf8'))
+  assert.equal(feed.version, manifest.version)
+  assert.equal(feed.releaseNotes, '更新')
+  assert.deepEqual(feed.files, releaseManifest('v' + manifest.version, '更新', [], readFileSync(join(out, electronZip))).files)
+  const sums = readFileSync(join(out, 'SHA256SUMS'), 'utf8').trim().split('\n')
+  assert.deepEqual(sums.sort(), [cli, electronZip, 'latest-mac.yml'].map(name =>
+    digest(readFileSync(join(out, name))) + '  ' + name).sort())
 })
 
 test('release history paginates through older mandatory releases', async () => {
@@ -159,7 +157,6 @@ function fakeGitHub(tagged = false) {
   writeFileSync(join(dir, 'private.p12'), 'must never be uploaded')
   const feed = releaseManifest(candidate.tag, candidate.notes, [], zip)
   writeFileSync(join(dir, 'latest-mac.yml'), JSON.stringify(feed))
-  writeFileSync(join(dir, 'latest.json'), JSON.stringify(legacyManifest(feed, legacyArchive + '.sig')))
   const remote = {
     head: candidate.sha, tagExists: false, tagSha: candidate.sha, failures: 0, creates: 0, published: false,
     uploaded: [] as { name: string; digest: string; state: string }[],
@@ -219,15 +216,14 @@ test('CI requires the tag and main to resolve to the tested commit and never rep
   assert.equal(remote.creates, 1)
 })
 
-test('publication fails before creating a draft if either update protocol diverges', async () => {
-  for (const key of ['version', 'minimumVersion', 'notes', 'pub_date', 'signature', 'url']) {
+test('publication rejects stale Electron release metadata before creating a draft', async () => {
+  for (const key of ['version', 'minimumVersion', 'releaseNotes']) {
     const { remote, dir, run } = fakeGitHub()
-    const file = join(dir, 'latest.json')
-    const legacy = JSON.parse(readFileSync(file, 'utf8'))
-    const obj = ['signature', 'url'].includes(key) ? legacy.platforms['darwin-aarch64'] : legacy
-    obj[key] = 'stale'
-    writeFileSync(file, JSON.stringify(legacy))
-    await assert.rejects(run(), /manifests disagree/)
+    const file = join(dir, 'latest-mac.yml')
+    const feed = JSON.parse(readFileSync(file, 'utf8'))
+    feed[key] = 'stale'
+    writeFileSync(file, JSON.stringify(feed))
+    await assert.rejects(run(), /manifest no longer matches/)
     assert.equal(remote.creates, 0)
   }
 })
@@ -245,7 +241,7 @@ test('a failed upload stays private and resumes the exact draft before publishin
   remote.failures = 1
   await assert.rejects(run(), /interrupted/)
   assert.equal(remote.published, false)
-  assert.deepEqual(remote.uploaded.map(file => file.name), assets.slice(0, 6).filter((_, index) => index !== 2))
+  assert.deepEqual(remote.uploaded.map(file => file.name), assets.filter((_, index) => index !== 2))
   await run()
   assert.equal(remote.published, true)
   assert.equal(remote.creates, 1)
@@ -267,5 +263,5 @@ test('publication refuses existing tags, mismatched commits and conflicting draf
   remote.uploaded[0].digest = 'sha256:wrong'
   await assert.rejects(run(), /mismatched/)
   assert.equal(remote.published, false)
-  assert.equal(remote.uploaded.length, 5)
+  assert.equal(remote.uploaded.length, assets.length - 1)
 })

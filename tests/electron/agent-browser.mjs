@@ -102,6 +102,17 @@ async function exercise(ctx, url) {
   await until(() => dom('!document.querySelector(".rb-agent-paused")'), 'returned control')
   await turn('resume', chat)
   await until(async () => (await healthy()).status === 'completed', 'finish')
+  const speechButton = '.ag-reply-actions.latest [aria-pressed]'
+  const priorMute = win.webContents.audioMuted
+  win.webContents.audioMuted = true
+  try {
+    await until(() => dom(`!!document.querySelector('${speechButton}')`), 'read-aloud action')
+    await click(speechButton)
+    await until(() => dom(`document.querySelector('${speechButton}').matches('[aria-pressed=true][aria-busy=false]')`), 'native voice started')
+    await until(() => dom(`document.querySelector('${speechButton}').matches('[aria-pressed=false]')`), 'native voice finished')
+    assert.equal(await dom('!!document.querySelector(".ag-error")'), false)
+    console.log('Actual reply button, local speech start and finish OK')
+  } finally { win.webContents.audioMuted = priorMute }
   await until(() => dom('!!document.querySelector(".ag-browser[data-mode=summary] img")'), 'summary')
   assert.equal(await guest.executeJavaScript('document.querySelector("[type=password]").value'), '')
   const frames = await dom(`(async () => {
@@ -117,7 +128,8 @@ async function exercise(ctx, url) {
   assert.ok(await dom('document.querySelectorAll(".ag-browser .ag-activity-row").length > 10'))
   assert.ok(await dom('document.querySelector(".ag-browser-preview").naturalHeight > document.querySelector(".ag-browser-preview").naturalWidth'), 'uncropped portrait preview')
   assert.doesNotMatch(JSON.stringify((await healthy()).items), /user returned|trusted input|image\/jpeg/)
-  const other = await turn('attach')
+  const { id: project } = await api('/projects', { cwd: join(ctx.workspace, 'tests') })
+  const other = await api('/turns', { provider: 'browser-test', browserClient, text: 'attach', project })
   const pending = async () => (await api('/chats/' + other.chat)).requests[0]
   await until(pending, 'request current tab permission')
   await api('/chats/' + other.chat + '/reply', { request: (await pending()).id, accept: false })
@@ -266,6 +278,35 @@ async function exercise(ctx, url) {
   await until(() => dom('!document.querySelector(".rb-agent-live")'), 'cancel')
   assert.equal(guest.debugger.isAttached(), false)
   console.log('Browser mentions, annotations, frames, viewport, captures, logs, file transfers, handoff, verification and cleanup OK')
+
+  const group = '.ag-group:has(.ag-label[aria-label^="tests，"])'
+  const header = group + ' > .ag-row .ag-label'
+  const samples = await dom(`(async () => {
+    const header = document.querySelector('${header}')
+    const messages = document.querySelector('.ag-messages')
+    const tree = document.querySelector('.ag-tree')
+    const sample = () => [tree.scrollTop, header.getBoundingClientRect().top,
+      messages.isConnected, !!document.querySelector('.ag-group > .selected')]
+    const samples = [sample()]
+    header.click()
+    for (let i = 0; i < 20; i++) { await new Promise(requestAnimationFrame); samples.push(sample()) }
+    return samples
+  })()`)
+  for (const frame of samples) assert.deepEqual(frame, samples[0])
+  await click(group + ' .ag-nested .ag-label')
+  await until(() => dom(`!!document.querySelector('${group} .ag-nested .selected')`), 'project chat selected')
+  await click('.ag-recent-toggle')
+  await until(async () => {
+    const { value } = await (await fetch(ctx.origin + '/flowx/storage/flowx-agent?key=view')).json()
+    return value?.chat === other.chat && value.openProjects[project] && !value.recentOpen
+  }, 'saved Agent view')
+  const loaded = once(win.webContents, 'did-finish-load')
+  win.reload()
+  await loaded
+  await until(() => dom(`!!document.querySelector('${group} .ag-nested .selected') &&
+    !!document.querySelector('.ag-recent-toggle[aria-expanded=false]') &&
+    document.querySelector('.ag-user')?.textContent === 'attach'`), 'restored project chat and folds')
+  console.log('Agent sidebar layout and restored project chat OK')
 }
 
 async function hosted(ctx, url, entry) {

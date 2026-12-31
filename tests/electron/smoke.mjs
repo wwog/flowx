@@ -35,12 +35,27 @@ async function exercise(ctx) {
   const tapd = catalog.find(entry => entry.id === 'tapd')
   assert.ok(tapd?.qr && tapd.token, 'Managed desktop must offer the private TAPD channel')
   assert.equal((await call('update_action', { action: 'status' })).manual, true)
-  const targets = await call('file_action', { action: { type: 'targets' }, path: join(ctx.workspace, 'package.json') })
-  assert.ok(targets.some(item => item.id === 'systemDefault'))
+  // Exercise real macOS voices without playing test phrases through the speakers.
+  const muted = win.webContents.audioMuted
+  win.webContents.audioMuted = true
+  try {
+    assert.deepEqual(await read(win, `(async () => {
+      const controller = new AbortController()
+      const events = []
+      const speak = __FLOWX_DESKTOP__.speak
+      events.push(await speak('你好', 'zh-CN', controller.signal, () => events.push('start')))
+      events.push(await speak('Stop reading this response.', 'en-US', controller.signal, () => {
+        events.push('cancel')
+        controller.abort()
+      }))
+      return events
+    })()`), ['start', true, 'cancel', false])
+  } finally { win.webContents.audioMuted = muted }
+  console.log('Local speech start, completion and cancellation OK')
   const saved = ctx.mac.writeCookies(JSON.stringify([{name:'test', value:'fixture', domain:'.tapd.cn', path:'/', secure:true, httpOnly:true, sameSite:'lax'}]))
   const [cookie] = JSON.parse(ctx.mac.readCookies(saved))
   assert.ok(cookie.secure && cookie.httpOnly && cookie.name === 'test' && cookie.value === 'fixture')
-  console.log('Origin restrictions, device request, open-with, TAPD property list OK')
+  console.log('Origin restrictions, device request, TAPD property list OK')
 
   const action = action => call('window_action', { action })
   // Reserve space for the ornament on smaller displays before previewing it.
@@ -80,6 +95,28 @@ async function exercise(ctx) {
   }
 
   await exercisePage(win, read, until)
+  const path = join(ctx.workspace, 'package.json')
+  const targets = await call('file_action', { action: { type: 'targets' }, path })
+  const icons = new Map(targets.map(item => [item.id, item.icon]))
+  for (const target of targets) {
+    assert.equal(target.app, undefined)
+    assert.match(target.icon, /^data:image\/png;base64,iVBOR/)
+    assert.ok(target.icon.length < 64 * 1024)
+  }
+  const terminal = icons.get('com.apple.Terminal')
+  assert.ok(terminal && icons.get('systemDefault'))
+  assert.notEqual(terminal, icons.get('systemDefault'))
+  if (icons.has('com.microsoft.VSCode')) assert.notEqual(icons.get('com.microsoft.VSCode'), terminal)
+  await read(win, `__FLOWX_CLIENT__.get('resourceBrowser').open({path:${JSON.stringify(path)}}, ${JSON.stringify(ctx.workspace)})`)
+  await until(() => read(win, `!!document.querySelector('.rb-open img')?.naturalWidth`), 'primary icon')
+  await read(win, `document.querySelector('.rb-open button:last-child').click()`)
+  const images = await read(win, `(async () => {
+    const images = [...document.querySelectorAll('.rb-apps img')]
+    await Promise.all(images.map(image => image.decode()))
+    return images.map(image => image.src)
+  })()`)
+  assert.deepEqual(images, targets.map(target => target.icon))
+  console.log('Open-with application icons OK')
 
   await until(async () => (await read(panel, 'document.body?.innerText || ""')).includes('主机在线'), 'tray SSE')
   assert.equal(await read(panel, 'typeof window.__FLOWX_DESKTOP__'), 'undefined')

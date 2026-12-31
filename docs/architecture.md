@@ -356,7 +356,9 @@ Agent 以首轮来源确定会话的默认标题和工作流标识。「置顶�
 
 [Codex 预测](../packages/agent-codex/src/predictions.ts)通过本机 ChatGPT 登录向 `https://chatgpt.com/backend-api/wham/predictions/config` 请求配置。配置请求不带会话内容，拒绝重定向。按 `live_sample_rate` 或 `catch_up_sample_rate` 采样。已持有线程时复用本机连接并按请求 ID 取消采样，否则使用独立的只读连接。采样前复核项目、账号与最新轮次，跳过计划模式、非 OpenAI 提供者和配置排除的模型。使用 `thread/sample` 指定 `expectedTurnId` 并禁用 MCP，不创建聊天轮次。服务关闭、请求失败、来源变化或建议为空时保留普通输入提示。
 
-侧栏按项目 ID 独立记录展开状态。首次选中且尚无记录的项目默认展开，切换项目时保留其他项目的展开或收起状态。「最近」默认展开，收起后保留当前对话，若项目下有对应的可见行则高亮该行。「最近」、项目分组和项目内第 5 条之后的会话复用消息分组的 [Reveal](../plugins/flowx-agent/client.modules/ui.js)。收起时立即禁止与隐藏区域交互，过渡结束后卸载会话行。中途重新展开会复用原有行。搜索时显示全部匹配会话，清空搜索后恢复「最近」和各项目的展开状态。
+Agent 首次打开时默认进入标有 `self` 的 flowx 项目的新聊天页。页面插件通过 `ctx.storage` 的 `view` 键保存项目、会话、提供者、选中区域以及各项目、「展开显示」和「最近」的展开状态。首次激活时读取一次，显式跳转目标优先。其他已打开的窗口保持当前视图。搜索词、草稿和临时定位的轮次不写入视图记录。
+
+项目行只切换展开状态，不参与选中。首次进入尚无展开记录的项目时默认展开，项目旁的新建按钮展开该项目并打开新聊天页。「最近」默认展开，收起后保留当前对话，若项目下有对应的可见行则高亮该行。「最近」、项目分组和项目内第 5 条之后的会话复用消息分组的 [Reveal](../plugins/flowx-agent/client.modules/ui.js)。收起时立即禁止与隐藏区域交互，过渡结束后卸载会话行。中途重新展开会复用原有行。搜索时显示全部匹配会话，清空搜索后恢复「最近」和各项目的展开状态。
 
 侧栏按对话面板的首个请求显示「待审批」或「需要用户输入」。同步请求优先于异步提问。打开会话后仅收起提问提示，异步提问期间仍在运行的会话继续显示圆环。手动聊天或通讯会话完成时，若最后一条对话消息含结构化提问，主机在同一事务中把会话 ID 写入 `agent_chat_questions`。新轮次开始时清除，标为已读不清除。分支按选中的末轮独立判断。列表刷新只读取标记，无需解析消息或传输问题内容。
 
@@ -438,7 +440,9 @@ Codex 的 `imageView` 对应 `action.type=image`。在插话、卡片和最终�
 
 [回复操作](../plugins/flowx-agent/client.modules/reply-actions.js)按复制、朗读、更多操作排列。朗读从已完成回复的渲染正文提取纯文本，跳过控件、图片和工具过程，每段最多 4096 个 UTF-16 代码单元。各提供者共用当前窗口的语音队列，切换回复或离开聊天时取消播放。更多操作只在当前聊天可创建分支时显示。
 
-点击朗读时立即调用 Web Speech API 的 `speak()`。优先选用地区和语言匹配的本地语音（`localService`），其次选同语言的本地语音。列表为空、无法读取或没有匹配项时只指定语言，由浏览器选声，可能使用在线服务。若某段在开始前报告语音或语言不可用、合成失败，则去掉语音和语言限制重试该段一次，后续段落沿用默认设置。已经开始的段落不会自动重播。
+桌面版通过[朗读插件](../desktop/plugins/speech/main.mjs)调用 macOS 的 `AVSpeechSynthesizer`，按语言选择本地语音。只有工作台主框架可以请求朗读。每个窗口同时只播放一段，开始时通知页面，完成后再提交下一段。停止、刷新、关闭窗口或渲染进程退出时取消当前朗读。桌面版不向在线语音服务发送正文。
+
+浏览器版点击朗读时立即调用 Web Speech API 的 `speak()`。优先选用地区和语言匹配的本地语音（`localService`），其次选同语言的本地语音。列表为空、无法读取或没有匹配项时只指定语言，由浏览器选声，可能使用在线服务。若某段在开始前报告语音或语言不可用、合成失败，则去掉语音和语言限制重试该段一次，后续段落沿用默认设置。已经开始的段落不会自动重播。
 
 代码块优先取语言标记的首个单词。未标注时，客户端只取开头 2048 个字符匹配常见语法特征。仍有代码特征但语言不明确时，再用 Lowlight 对候选语言评分。样本不变时复用识别结果。识别把握不足、标记的语言不受支持或解析失败时显示原文。
 
@@ -634,7 +638,7 @@ Agent 页面通过 `resourceBrowser.attachChat` 在访问期间提供会话标�
 
 - [终端](../packages/resource-browser/src/terminal.ts) 为每个标签创建独立的 node-pty 会话。各标签独立管理输出查找、选区、尺寸和重命名，点击 HTTP(S) 链接会创建网页标签。同一窗口共用一个长轮询，客户端在 xterm 消费文本后确认偏移，未确认输出达到 256 K 个 UTF-16 码元时暂停读取。只重试读取，不重发输入。主机最多同时保留 24 个会话，关闭标签、插件退出或两分钟没有读取时释放。CLI 按目标架构携带原生模块和启动辅助程序，macOS 签名时一并签署。
 - [文件](../packages/resource-browser/src/files.ts) 支持按路径筛选和按文本逐行查找，列目录和选择根目录复用 `flowx-file-picker`。正文搜索用普通文件描述符限制读取量并跳过链接。保存时按设备号和 inode 防止同时写入，核对原内容摘要，在实际目标的同目录写入临时文件并同步。再次核对路径、文件身份、时间和大小后原子替换，保留符号链接和普通权限位。多个硬链接指向同一文件时拒绝替换。[Git 查询](../packages/resource-browser/src/git.ts) 只在用户展开更改列表或选择文件历史时执行，文件名通过独立参数传入，限制执行时间和输出量。
-- 仅 Electron 工作台注入 [ui-open-with](../desktop/plugins/ui-open-with/client.js)。文件工具栏通过可选的 `fileOpener` 服务挂载“打开”按钮。[原生命令](../desktop/plugins/ui-open-with/main.mjs) 按文件类型查询本机应用和图标，启动前重新解析目标标识，另存为的路径由系统保存面板提供。浏览器和配对设备没有这个入口，主机不提供打开应用的 HTTP 接口。显式选用编辑器后，资源浏览器用自己的 `ctx.storage` 记录文件树根目录首选项和全局后备，跨窗口更新时只替换主按钮图标和提示。
+- 仅 Electron 工作台注入 [ui-open-with](../desktop/plugins/ui-open-with/client.js)。文件工具栏通过可选的 `fileOpener` 服务挂载“打开”按钮。[原生命令](../desktop/plugins/ui-open-with/main.mjs) 按文件类型查询本机应用，通过 `NSWorkspace` 按应用路径读取图标，系统默认项使用通用应用图标。应用路径只留在主进程，启动前重新解析目标标识，另存为的路径由系统保存面板提供。浏览器和配对设备没有这个入口，主机不提供打开应用的 HTTP 接口。显式选用编辑器后，资源浏览器用自己的 `ctx.storage` 记录文件树根目录首选项和全局后备，跨窗口更新时只替换主按钮图标和提示。
 - [文本编辑器](../plugins/flowx-resource-browser/client.modules/viewer.js) 在打开源码、差异和逐行追溯时加载 CodeMirror。切换语言只更新界面和编辑器文案，保留选区、查找输入、撤销历史和未保存内容。编辑器重新布局时用滚动快照恢复阅读位置。文件树和预览原位更新，不重新请求文件或重建预览。
 - [预览](../plugins/flowx-resource-browser/client.modules/preview.js) 在客户端处理。Markdown 和 HTML 放入禁用脚本的隔离 iframe，SVG 以图片加载。ZIP 只读目录，Office 只读取限定的 XML 部件，解压预算 6 MiB，不执行宏和公式。PDF 和音视频使用有明确 MIME 类型的临时对象 URL，关闭或更换文件时释放。终端、CodeMirror 和文件解析依赖按需加载，升级后运行 `pnpm build:resources` 生成浏览器模块。
 - [网页访问记录](../plugins/flowx-resource-browser/client.modules/history.js) 通过页面插件的 `ctx.storage` 保存最近 100 个不同的 HTTP(S) 地址、标题和站点图标。桌面端优先在 Chromium 的独立脚本环境中[读取图标](../desktop/src/resource-icon.js)，仅访问当前页面声明的内嵌或同源图标及同源 `/favicon.ico`，不发送凭据。浏览器端和桌面端的后备请求复用网页代理的地址检查与重定向限制。图标请求限 256 KiB，超时 5 秒。图标只按图片解码，包括 SVG，统一缩为 32×32 的 PNG 并补齐同源记录。显示或筛选历史记录时不会请求这些网站。
@@ -696,7 +700,7 @@ Electron 启动时注入 [ui-browser](../desktop/plugins/ui-browser/client.js)�
 
 - **开发** 在仓库根目录执行 `pnpm dev`。内置 Node 直接运行 `packages/host/src/cli.ts`，默认与 `pnpm flowx` 共用仓库 `data/`。修改主机、原生代码或桌面插件后需重启。`pnpm test:desktop:browser` 在隔离目录使用本地测试页和测试提供者验证浏览器操作、授权、接管和消息卡片。`pnpm test:desktop` 使用临时数据目录检查真实 Electron 窗口和插件。
 - **开发打包** `pnpm build:mac` 生成 `dist/macos/Flowx.app`。开发包使用本地临时签名，未公证，应用内安装关闭。
-- **桌面签名** [签名脚本](../scripts/sign-macos-cli.sh) 用同一个 Developer ID 从内到外签署原生模块、框架、辅助程序和应用。通过 Apple 公证并附加票据后，用同一份应用生成供手动安装和 Electron 更新共用的 ZIP，以及 v0.1.20 的更新归档。
+- **桌面签名** [签名脚本](../scripts/sign-macos-cli.sh) 用同一个 Developer ID 从内到外签署原生模块、框架、辅助程序和应用。通过 Apple 公证并附加票据后，[打包脚本](../scripts/release-local.ts) 生成供手动安装和 Electron 更新共用的 ZIP，并将文件名、大小和 SHA-512 写入 `latest-mac.yml`。
 - **正式发布** 默认用 `pnpm release:local` 核对远端 main 提交，在本机完成[ARM 产物验证](release.md#验证与交付)，通过 GitHub API 上传草稿，核对全部附件的 SHA-256 后发布为 Latest。GitHub 在发布时自动创建远端标签。另有[手动 CI 发布](../.github/workflows/release.yml)，仅在明确授权的版本标签上运行，核对标签与 main 指向同一提交，复用签名、公证、验证与发布逻辑。RC 只写在标题和说明中，标签和更新清单沿用数字版本号。
 
 Electron 仅为尚未播放或跳过引导的主窗口加载 [ui-welcome](../desktop/plugins/ui-welcome)。工作台可见且可交互后，插件通过主窗口专用的 [原生命令](../desktop/plugins/ui-welcome/main.mjs) 读取内嵌的[宽屏视频](media/flowx.mp4)，在工作台上弹窗播放。它不参与开屏流程，也不增加 HTTP 路由。开始播放或主动跳过时，桌面进程在应用数据根目录写入 `welcome-seen`，后续升级、端口变化或复用独立 CLI 主机均沿用该记录。未播放就加载失败时直接进入工作台，保留下次引导机会。
@@ -704,8 +708,6 @@ Electron 仅为尚未播放或跳过引导的主窗口加载 [ui-welcome](../des
 桌面端绑定 [ui-update](../desktop/plugins/ui-update)，向 `ui-shell` 的 `desktop-actions` 插槽和「设置 → 软件更新」注册界面。客户端内核在主机推送模块清单时保留桌面插件。浏览器和独立 CLI 不提供桌面更新入口。开发版及未启用签名更新的本地构建在首次打开设置项时读取公开清单，仅提供手动检查和下载页链接，原生端拒绝应用内下载和重启安装命令。
 
 当前版本取自 Electron 应用信息。主进程分页读取 GitHub Releases，比较稳定版标签和 Latest 清单。若 Latest 落后，按最高版本标签读取清单。`electron-updater` 只接受该标签下的 `latest-mac.yml` 和同版本的单个 ARM ZIP。发现更高版本即作废旧下载。检查失败时保留上次成功的版本和日志。版本说明按文本展示，项目仓库和发布记录使用固定链接。
-
-为允许 Apple Silicon 上的 v0.1.20 直接升级到任一后续版本，[打包脚本](../scripts/release-local.ts) 同时生成 `latest-mac.yml` 和 `latest.json`。两者共享版本、发布说明、发布日期和最低版本。后者的 `darwin-aarch64` 指向同版本的 `Flowx.app.tar.gz`。[独立签名步骤](../scripts/legacy-update.ts) 使用原更新密钥，验证归档与受信注释中的版本。兼容工作只在发布机上进行。安装后的 Electron 沿用原应用标识、可执行文件路径和数据目录，后续通过 ZIP 更新。
 
 发行版工作台就绪后，[更新器](../desktop/plugins/ui-update/main.mjs)在后台检查一次，之后每 2 小时检查。所有窗口共用一个定时器。自动和手动检查共用任务，每轮失败最多重试 3 次。窗口共享原生进程中的进度与已验证的更新包。页面可请求检查、忽略或下载已公布的版本及重启，不能指定下载地址、签名或安装文件。下载时核对版本、文件名和 SHA-512，安装前由 Squirrel.Mac 校验应用签名。
 

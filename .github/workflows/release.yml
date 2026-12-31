@@ -23,12 +23,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/toolchain
-      - name: Install Minisign for 0.1.20 compatibility
-        run: brew install minisign
       - name: Check tag, main, version and release history
         env:
           GH_TOKEN: ${{ github.token }}
-          FLOWX_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
         run: node scripts/release-ci.ts check
       - run: pnpm typecheck
       - run: pnpm test
@@ -64,17 +61,9 @@ jobs:
             --apple-id "${APPLE_ID:?}" --password "${APPLE_PASSWORD:?}" --team-id "${APPLE_TEAM_ID:?}" >/dev/null 2>&1
           unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID password
           node scripts/release-ci.ts notarize
-      - name: Build both update archives from stapled app
+      - name: Package the stapled app and generate the Electron feed and checksums
         run: node scripts/release-ci.ts bundle
-      - name: Sign archive for existing 0.1.20 clients
-        env:
-          FLOWX_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
-          FLOWX_UPDATER_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          FLOWX_UPDATER_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: node scripts/release-ci.ts sign
-      - name: Verify both update feeds, signatures, checksums and distributions
-        env:
-          FLOWX_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+      - name: Verify the Electron feed, app signature, checksums and distributions
         run: node scripts/release-ci.ts verify
       - name: Publish Latest and verify public downloads
         env:

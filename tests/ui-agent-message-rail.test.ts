@@ -28,6 +28,7 @@ test('Agent rail measures the transcript gutter, previews steering messages and 
     if (url === '/api/agent/models/test') return Response.json([{ id: 'model', name: 'Model', efforts: [] }])
     if (url === '/api/agent/chats/c') return Response.json({ turns, requests: [],
       workflowMessages: [{ id: 'workflow', chat: 'c', created: 1, direction: 'received', runs: [], afterTurn: 'one', text: '工作流消息' }] })
+    if (url === '/flowx/storage/flowx-agent?key=view') return Response.json({})
     if (url === '/flowx/storage/flowx-agent') return Response.json({ entries: [...storage] })
     if (url.startsWith('/flowx/storage/flowx-agent?key=')) {
       const key = decodeURIComponent(url.split('=')[1])

@@ -1,5 +1,7 @@
-// Small AppKit operations missing from Electron. No renderer loads this module.
+// Small macOS operations missing from Electron. No renderer loads this module.
 #import <Cocoa/Cocoa.h>
+#import <AVFAudio/AVFAudio.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <node_api.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -134,6 +136,25 @@ static napi_value pasteFiles(napi_env env, napi_callback_info info) {
   }
 }
 
+// Electron's file-type icon is shared by all .app bundles. Request the
+// bundle's own artwork above thumbnail size for the Retina menu.
+static napi_value applicationIcon(napi_env env, napi_callback_info info) {
+  @autoreleasepool {
+    NSString *path = text(env, info);
+    NSWorkspace *ws = NSWorkspace.sharedWorkspace;
+    NSImage *image = path.length ? [ws iconForFile:path] : [ws iconForContentType:UTTypeApplicationBundle];
+    NSRect rect = NSMakeRect(0, 0, 64, 64);
+    CGImageRef cg = [image CGImageForProposedRect:&rect context:nil hints:@{NSImageHintCTM:NSAffineTransform.transform}];
+    if (!cg) return nullptr;
+    NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+    NSData *png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    if (!png) return nullptr;
+    napi_value result;
+    napi_create_string_utf8(env, [png base64EncodedStringWithOptions:0].UTF8String, NAPI_AUTO_LENGTH, &result);
+    return result;
+  }
+}
+
 static napi_value applications(napi_env env, napi_callback_info info) {
   @autoreleasepool {
     NSData *input = [text(env, info) dataUsingEncoding:NSUTF8StringEncoding];
@@ -160,6 +181,94 @@ static napi_value applications(napi_env env, napi_callback_info info) {
       [result addObject:@{@"id":bundle, @"app":url.path, @"label":name.stringByDeletingPathExtension}];
     }
     return json(env, result);
+  }
+}
+
+// One cancellable utterance. AVFAudio can notify its delegate outside a JS
+// call, so deliver events on Node's queue, just like decoration tracking.
+@interface FlowxSpeech : NSObject <AVSpeechSynthesizerDelegate> {
+  napi_threadsafe_function _change;
+  AVSpeechSynthesizer *_synth;
+}
+- (BOOL)start:(NSDictionary *)input env:(napi_env)env callback:(napi_value)callback;
+- (void)stop;
+@end
+
+static void speechEvent(napi_env env, napi_value callback, void *, void *event) {
+  if (!env) return;
+  napi_value receiver, value;
+  napi_get_undefined(env, &receiver);
+  napi_create_string_utf8(env, (const char *)event, NAPI_AUTO_LENGTH, &value);
+  napi_call_function(env, receiver, callback, 1, &value, nullptr);
+}
+
+@implementation FlowxSpeech
+- (BOOL)start:(NSDictionary *)input env:(napi_env)env callback:(napi_value)callback {
+  napi_value name;
+  napi_create_string_utf8(env, "flowx:speech", NAPI_AUTO_LENGTH, &name);
+  if (napi_create_threadsafe_function(env, callback, nullptr, name, 0, 1, nullptr, nullptr,
+      nullptr, speechEvent, &_change) != napi_ok) return NO;
+  napi_unref_threadsafe_function(env, _change);
+  AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:input[@"text"]];
+  utterance.voice = [AVSpeechSynthesisVoice voiceWithLanguage:input[@"language"]];
+  if ([input[@"muted"] boolValue]) utterance.volume = 0;
+  _synth = [AVSpeechSynthesizer new];
+  _synth.delegate = self;
+  [_synth speakUtterance:utterance];
+  return YES;
+}
+- (void)send:(const char *)event final:(BOOL)final {
+  @synchronized (self) {
+    if (!_change) return;
+    if (event && napi_call_threadsafe_function(_change, (void *)event, napi_tsfn_nonblocking) == napi_closing)
+      _change = nullptr;
+    if (final && _change) {
+      napi_release_threadsafe_function(_change, napi_tsfn_release);
+      _change = nullptr;
+    }
+  }
+}
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)s didStartSpeechUtterance:(AVSpeechUtterance *)u {
+  [self send:"start" final:NO];
+}
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)s didFinishSpeechUtterance:(AVSpeechUtterance *)u {
+  [self send:"end" final:YES];
+}
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)s didCancelSpeechUtterance:(AVSpeechUtterance *)u {
+  [self send:"cancel" final:YES];
+}
+- (void)stop {
+  [self send:nullptr final:YES];
+  _synth.delegate = nil;
+  [_synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+  _synth = nil;
+}
+@end
+
+static napi_value speak(napi_env env, napi_callback_info info) {
+  @autoreleasepool {
+    napi_value args[2], cancel;
+    size_t n = 2;
+    napi_get_cb_info(env, info, &n, args, nullptr, nullptr);
+    NSData *data = [text(env, info) dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *input = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    FlowxSpeech *speech = [FlowxSpeech new];
+    if (n != 2 || ![speech start:input env:env callback:args[1]]) {
+      napi_throw_error(env, nullptr, "Could not start speech");
+      return nullptr;
+    }
+    void *handle = (__bridge_retained void *)speech;
+    napi_create_function(env, "cancel", NAPI_AUTO_LENGTH, [](napi_env env, napi_callback_info info) -> napi_value {
+      void *ptr;
+      napi_get_cb_info(env, info, nullptr, nullptr, nullptr, &ptr);
+      [(__bridge FlowxSpeech *)ptr stop];
+      return nullptr;
+    }, handle, &cancel);
+    napi_add_finalizer(env, cancel, handle, [](napi_env, void *ptr, void *) {
+      FlowxSpeech *speech = CFBridgingRelease(ptr);
+      [speech stop];
+    }, nullptr, nullptr);
+    return cancel;
   }
 }
 
@@ -207,9 +316,10 @@ static napi_value writeCookies(napi_env env, napi_callback_info info) {
 NAPI_MODULE_INIT() {
   const napi_property_descriptor methods[] = {
     {"trackDecoration", 0, trackDecoration},
+    {"speak", 0, speak},
     {"lock", 0, lockDirectory}, {"drag", 0, drag}, {"roundPanel", 0, roundPanel},
     {"readCookies", 0, readCookies}, {"writeCookies", 0, writeCookies},
-    {"pasteFiles", 0, pasteFiles}, {"applications", 0, applications}
+    {"pasteFiles", 0, pasteFiles}, {"applications", 0, applications}, {"applicationIcon", 0, applicationIcon}
   };
   napi_define_properties(env, exports, sizeof(methods)/sizeof(*methods), methods);
   return exports;

@@ -1,5 +1,5 @@
 import { t } from './locale.js'
-import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { apiRequest, titleDetails } from '@flowx/client-modules/ui'
 import { promptBadge, promptKind, promptLabels } from './prompts.js'
 import { ActionMenu, api, button, Dropdown, icon, Reveal, useAction, useAgentRead } from './ui.js'
@@ -116,18 +116,29 @@ function ChatMenu({ target, chat, dismiss, updateChat, open }) {
 
 const projectChatLimit = 5
 
-export function Sidebar({ data, project, chatId, readTurn, section, select, open, showQueue, shell, updateChat, visit }) {
+export function Sidebar({ data, project, chatId, readTurn, state, select, open, showQueue, shell, updateChat, visit }) {
+  const { selection } = state
+  const { section } = selection
   const spin = useMemo(() => progressMotion(visit), [visit])
   const [search, filter] = useState('')
-  const [openProjects, setOpenProjects] = useState({})
-  const [recentOpen, setRecentOpen] = useState(true)
-  const [more, expand] = useState({})
+  const [folds, setFolds] = useState(state.folds)
+  const { openProjects, recentOpen, more } = folds
   const [menu, setMenu] = useState(null)
   function setProjectOpen(id, expanded) {
-    setOpenProjects(previous => ({ ...previous, [id]: expanded }))
+    setFolds({ ...folds, openProjects: { ...openProjects, [id]: expanded } })
   }
   // Remember the first selection just like an explicit expansion, including after async loading.
   if (project?.id && !Object.hasOwn(openProjects, project.id)) setProjectOpen(project.id, true)
+  useLayoutEffect(() => {
+    if (!project || visit.aborted) return
+    // A cached list can predate an incoming chat or project. Wait for its refresh.
+    if (selection.chat && !chatId && selection !== state.savedSelection) return
+    if (selection === state.savedSelection && folds === state.folds) return
+    state.folds = folds
+    state.savedSelection = selection
+    state.storage.set('view', { ...folds, section, project: project.id, chat: chatId, provider: selection.provider })
+      .catch(error => console.warn('[flowx-agent] Could not save view', error))
+  }, [selection, project?.id, chatId, folds, visit])
   function showMenu(e, chat) {
     e.preventDefault()
     const trigger = e.target.closest('button') || e.currentTarget.querySelector('.ag-label')
@@ -145,11 +156,10 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
   const recentExpanded = !!search || recentOpen
   const menuChat = menu && (data.chats.find(c => c.id === menu.id) || channels.find(c => c.connected && c.id === menu.id))
   const groups = data.projects.map(p => {
-    const current = project?.id === p.id
     const chats = data.chats.filter(c => c.project === p.id && (matches(p.name) || matches(c.title)))
     const expanded = !!search || openProjects[p.id] === true
     const showAll = !!search || !!more[p.id]
-    return { p, current, chats, expanded, showAll }
+    return { p, chats, expanded, showAll }
   })
   const inProject = groups.some(({ expanded, chats, showAll }) =>
     expanded && chats.some((c, i) => (showAll || i < projectChatLimit) && c.id === chatId))
@@ -193,15 +203,12 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
       !!pinned.length && h('div', { className: 'ag-section' }, t('置顶')),
       pinned.map(row('recent')),
       h('div', { className: 'ag-section' }, t('项目'), button(t('添加项目'), () => open({ type: 'add' }), icon('plus'))),
-      groups.map(({ p, current, chats, expanded, showAll }) => {
+      groups.map(({ p, chats, expanded, showAll }) => {
         if (!matches(p.name) && !chats.length) return null
         return h('div', { key: p.id, className: 'ag-group' },
-          h('div', { className: 'ag-row' + (current && !chatId && section !== 'queue' ? ' selected' : '') },
-            button(p.cwd, () => {
-              setProjectOpen(p.id, current && !chatId ? !expanded : true)
-              if (!current || chatId || section === 'queue') select(p.id)
-            }, [icon(expanded ? 'open' : 'folder'), scrollTitle(p.name)], {
-              className: 'ag-label', 'aria-expanded': !!expanded, 'data-tooltip': undefined,
+          h('div', { className: 'ag-row' },
+            button(p.cwd, () => { if (!search) setProjectOpen(p.id, !expanded) }, [icon(expanded ? 'open' : 'folder'), scrollTitle(p.name)], {
+              className: 'ag-label', 'aria-expanded': !!expanded, 'aria-disabled': !!search, 'data-tooltip': undefined,
               'aria-label': p.name + '，' + p.cwd,
               ref(node) { if (node) titleDetails.set(node, () => [[t('项目目录'), p.cwd]]) },
             }),
@@ -212,11 +219,11 @@ export function Sidebar({ data, project, chatId, readTurn, section, select, open
             chats.slice(0, projectChatLimit).map(row('project')),
             chats.length > projectChatLimit && h(Reveal, { open: showAll }, () => chats.slice(projectChatLimit).map(row('project'))),
             !search && chats.length > projectChatLimit && button(showAll ? t('收起') : t('展开显示'),
-              () => expand({ ...more, [p.id]: !showAll }), undefined, { className: 'ag-more', 'aria-expanded': showAll }))))
+              () => setFolds({ ...folds, more: { ...more, [p.id]: !showAll } }), undefined, { className: 'ag-more', 'aria-expanded': showAll }))))
       }),
       !!recent.length && h('div', { className: 'ag-recent' },
         h('h2', { className: 'ag-section' }, search ? t('最近') :
-          button(t('最近'), () => setRecentOpen(open => !open), [t('最近'), icon('down', 14)], {
+          button(t('最近'), () => setFolds({ ...folds, recentOpen: !recentOpen }), [t('最近'), icon('down', 14)], {
             className: 'ag-recent-toggle', 'aria-expanded': recentOpen, 'data-tooltip': undefined,
           })),
         h(Reveal, { open: recentExpanded }, () => recent.map(row('recent')))),

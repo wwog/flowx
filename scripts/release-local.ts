@@ -5,8 +5,7 @@ import { join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import manifest from '../package.json' with { type: 'json' }
 import { assets, checksums, electronZip, github, preflight, publish, verifyLatest } from './github-release.ts'
-import { checkLegacySigner, signLegacyArchive, verifyLegacyArchive } from './legacy-update.ts'
-import { electronFeed, legacyArchive, legacyManifest, releaseManifest, repo, validateRelease, type Release } from './release.ts'
+import { electronFeed, releaseManifest, repo, validateRelease, type Release } from './release.ts'
 
 const version = manifest.version
 const tag = 'v' + version
@@ -27,7 +26,6 @@ function clean(sha: string) {
 
 function checkMac() {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Use Apple Silicon with arm64 Node')
-  checkLegacySigner()
   accessSync('signing-local/Flowx.p12')
   output('git', 'check-ignore', 'signing-local/Flowx.p12')
   output('security', 'find-generic-password', '-s', 'Flowx-Developer-ID-P12')
@@ -48,29 +46,12 @@ export function notarize(stage: string, profile = credentials) {
   run('spctl', '--assess', '--type', 'execute', app)
 }
 
-async function packageApps(stage: string, notes: string, releases: Release[]) {
-  run('bash', 'scripts/build-macos.sh', stage)
-  run('bash', 'scripts/sign-macos-cli.sh', stage)
-  notarize(stage)
-  bundleApps(stage)
+export function bundleRelease(stage: string, notes: string, releases: Release[]) {
   const out = join(stage, 'output')
-  await signLegacyArchive(out, version)
-  writeManifest(out, notes, releases)
-}
-
-export function bundleApps(stage: string) {
-  const out = join(stage, 'output')
-  const dir = join(stage, 'arm64')
-  const app = join(dir, 'Flowx.app')
-  execFileSync('tar', ['-czf', join(out, legacyArchive), '-C', dir, 'Flowx.app'],
-    { env: { ...process.env, COPYFILE_DISABLE: '1' } })
+  const app = join(stage, 'arm64', 'Flowx.app')
   run('ditto', '-c', '-k', '--keepParent', app, join(out, electronZip))
-}
-
-export function writeManifest(out: string, notes: string, releases: Release[]) {
   const feed = releaseManifest(tag, notes, releases, readFileSync(join(out, electronZip)))
   write(join(out, 'latest-mac.yml'), feed)
-  write(join(out, 'latest.json'), legacyManifest(feed, read(join(out, legacyArchive + '.sig'))))
   const names = assets.filter(name => name !== 'SHA256SUMS')
   writeFileSync(join(out, 'SHA256SUMS'), execFileSync('shasum', ['-a', '256', ...names], { cwd: out }))
 }
@@ -84,15 +65,11 @@ export function verify(out: string) {
       !isDeepStrictEqual(archive, electronFeed(version, readFileSync(join(out, electronZip)), feed.releaseDate))) {
     throw new Error('Electron manifest and archive mismatch')
   }
-  const signature = verifyLegacyArchive(out, version)
-  if (!isDeepStrictEqual(JSON.parse(read(join(out, 'latest.json'))), legacyManifest(feed, signature))) {
-    throw Error('0.1.20 update manifest does not match the signed package and Electron feed')
-  }
   run('bash', 'scripts/verify-macos.sh', out)
 }
 
-export async function verifyPublic(hashes: Record<string, string>, out = directory) {
-  for (const name of ['latest-mac.yml', 'latest.json', 'SHA256SUMS']) {
+export function verifyPublic(hashes: Record<string, string>, out = directory) {
+  for (const name of ['latest-mac.yml', 'SHA256SUMS']) {
     const bytes = execFileSync('curl', ['-fsSL', '--retry', '3', 'https://github.com/' + repo + '/releases/latest/download/' + name])
     if (!bytes.equals(readFileSync(join(out, name)))) throw new Error('Public download mismatch: ' + name)
   }
@@ -145,7 +122,10 @@ async function main() {
       run('pnpm', 'typecheck')
       run('pnpm', 'test')
       clean(sha)
-      await packageApps(stage, notes, releases)
+      run('bash', 'scripts/build-macos.sh', stage)
+      run('bash', 'scripts/sign-macos-cli.sh', stage)
+      notarize(stage)
+      bundleRelease(stage, notes, releases)
       const out = join(stage, 'output')
       verify(out)
       clean(sha)
@@ -157,7 +137,7 @@ async function main() {
     clean(sha)
     const { hashes } = JSON.parse(read(receipt))
     await publish(request, candidate, directory, hashes)
-    await verifyPublic(hashes)
+    verifyPublic(hashes)
   } finally {
     rmSync(stage, { recursive: true, force: true })
   }

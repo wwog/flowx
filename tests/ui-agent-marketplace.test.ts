@@ -33,6 +33,7 @@ test('market cards stay visible in collapsed Agent replies and install only the 
   const remoteIcon = 'https://example.org/weather.png'
   const paths: string[] = []
   t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit = {}) => {
+    if (path === '/flowx/storage/flowx-agent?key=view') return Response.json({})
     if (path === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
       providers: [{ id: chat.provider, name: 'Fixture', modes: [{ id: 'ask', name: 'Ask', policy: 'ask' }] }] })
     if (path.startsWith('/api/agent/models/fixture')) return Response.json([])

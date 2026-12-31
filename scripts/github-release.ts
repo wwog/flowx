@@ -3,15 +3,11 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync } from 'node:fs'
 import { request as httpsRequest } from 'node:https'
 import { join } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
-import { legacyArchive, legacyManifest, minimumVersion, releaseTitle, repo, type Release } from './release.ts'
+import { minimumVersion, releaseTitle, repo, type Release } from './release.ts'
 import manifest from '../package.json' with { type: 'json' }
 
 export const electronZip = 'Flowx-' + manifest.version + '-arm64.zip'
-export const assets = [
-  'flowx-cli-darwin-arm64.tar.gz',
-  electronZip, 'latest-mac.yml', legacyArchive, legacyArchive + '.sig', 'latest.json', 'SHA256SUMS',
-]
+export const assets = ['flowx-cli-darwin-arm64.tar.gz', electronZip, 'latest-mac.yml', 'SHA256SUMS']
 
 export function digest(data: Uint8Array) {
   return createHash('sha256').update(data).digest('hex')
@@ -140,9 +136,6 @@ export async function verifyLatest(request: Request, candidate: Candidate, hashe
 export async function publish(request: Request, candidate: Candidate, directory: string, hashes: Record<string, string>) {
   const { tag, sha, notes } = candidate
   const manifest = JSON.parse(readFileSync(join(directory, 'latest-mac.yml'), 'utf8'))
-  const legacy = JSON.parse(readFileSync(join(directory, 'latest.json'), 'utf8'))
-  const signature = readFileSync(join(directory, legacyArchive + '.sig'), 'utf8')
-  if (!isDeepStrictEqual(legacy, legacyManifest(manifest, signature))) throw Error('Update manifests disagree')
   const { minimum, draft } = await preflight(request, candidate)
   if (manifest.minimumVersion !== minimum || manifest.version !== tag.slice(1) || manifest.releaseNotes !== notes) {
     throw new Error('Release manifest no longer matches version, history or notes')
@@ -152,23 +145,20 @@ export async function publish(request: Request, candidate: Candidate, directory:
     ...target, draft: true, name: releaseTitle(tag, notes), body: notes,
   })).json()
   match(pending, candidate, true)
-  const missing = [...inspect(pending.assets, hashes)]
-  while (missing.length) {
-    const batch = missing.splice(0, 6).map(name => {
-      const data = readFileSync(join(directory, name))
-      if (digest(data) !== hashes[name]) throw new Error('Changed during upload: ' + name)
-      return { name, data }
-    })
-    // Wait for all in-flight uploads before allowing a retry of this draft.
-    const results = await Promise.allSettled(batch.map(async ({ name, data }) => {
-      console.log('Uploading ' + name)
-      const file: Asset = await (await request('/releases/' + pending.id + '/assets?name=' + name, 'POST', data)).json()
-      if (file.name !== name) throw new Error('Upload mismatch: ' + name)
-      inspect([file], hashes)
-      console.log('Verified upload ' + name)
-    }))
-    for (const result of results) if (result.status === 'rejected') throw result.reason
-  }
+  const missing = [...inspect(pending.assets, hashes)].map(name => {
+    const data = readFileSync(join(directory, name))
+    if (digest(data) !== hashes[name]) throw new Error('Changed during upload: ' + name)
+    return { name, data }
+  })
+  // Wait for all in-flight uploads before allowing a retry of this draft.
+  const results = await Promise.allSettled(missing.map(async ({ name, data }) => {
+    console.log('Uploading ' + name)
+    const file: Asset = await (await request('/releases/' + pending.id + '/assets?name=' + name, 'POST', data)).json()
+    if (file.name !== name) throw new Error('Upload mismatch: ' + name)
+    inspect([file], hashes)
+    console.log('Verified upload ' + name)
+  }))
+  for (const result of results) if (result.status === 'rejected') throw result.reason
   const current = await preflight(request, candidate)
   if (current.minimum !== minimum || current.draft?.id !== pending.id || inspect(current.draft.assets, hashes).size) {
     throw new Error('Draft or release history changed during upload')

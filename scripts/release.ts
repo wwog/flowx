@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs'
 import manifest from '../package.json' with { type: 'json' }
 
 export const repo = 'wwog/flowx'
-export const legacyArchive = 'Flowx.app.tar.gz'
 export const marker = readFileSync(new URL('../releases/force-marker.txt', import.meta.url), 'utf8').trim()
 const stable = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
@@ -56,21 +55,6 @@ export function releaseManifest(tag: string, notes: string, history: Release[], 
   const version = tag.slice(1)
   validateRelease(tag, version, notes)
   return { ...electronFeed(version, zip), releaseNotes: notes, minimumVersion: minimumVersion(tag, notes, history) }
-}
-
-// Both clients must see the same version, notes, date and mandatory floor.
-export function legacyManifest(feed: ReturnType<typeof releaseManifest>, signature: string) {
-  const { version, releaseNotes: notes, releaseDate: pub_date, minimumVersion } = feed
-  if (!signature.trim()) throw Error('Missing 0.1.20 update signature')
-  return {
-    version, notes, pub_date, ...(minimumVersion ? { minimumVersion } : {}),
-    platforms: {
-      'darwin-aarch64': {
-        signature: signature.trim(),
-        url: 'https://github.com/' + repo + '/releases/download/v' + version + '/' + legacyArchive,
-      },
-    },
-  }
 }
 
 if (import.meta.main) {

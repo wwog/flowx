@@ -9,10 +9,13 @@ import { boot as bootKernel } from '../packages/client-kernel/src/kernel.js'
 // Keep incidental tab changes out of plugin API mocks. Settings tests exercise the real writes.
 export async function boot(manifest: object, persistTabs = false) {
   const kernel = await bootKernel(manifest)
-  const storage = kernel.plugins.get('ui-shell')?.context.storage
-  if (storage && !persistTabs) {
-    const set = storage.set
-    storage.set = (key: string, value: unknown) => key === 'lastPage' ? Promise.resolve() : set(key, value)
+  if (!persistTabs) {
+    for (const [plugin, preference] of [['ui-shell', 'lastPage'], ['flowx-agent', 'view']]) {
+      const storage = kernel.plugins.get(plugin)?.context.storage
+      if (!storage) continue
+      const set = storage.set
+      storage.set = (key: string, value: unknown) => key === preference ? Promise.resolve() : set(key, value)
+    }
   }
   return kernel
 }

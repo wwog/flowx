@@ -487,6 +487,7 @@ export const t = defineMessages({ en: {
   '正在加载音频…': 'Loading audio…',
   '停止朗读': 'Stop reading',
   '朗读': 'Read aloud',
+  '朗读（使用本地语音）': 'Read aloud (uses a local voice)',
   '朗读（优先使用本地语音，浏览器可能使用在线语音）': 'Read aloud (prefers local voices, browser may use online voices)',
   '在新聊天中创建分支': 'Branch into new chat',
   '更多操作': 'More actions',

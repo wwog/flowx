@@ -349,14 +349,18 @@ test('device link cards read a fresh pairing URL only on a desktop copy click', 
   assert.doesNotMatch(document.body.innerHTML, /test\.invalid\/pair/)
 })
 
-test('Agent keeps the initially open project expanded when switching projects', async t => {
+test('project headers only fold their chats, and New opens the project composer', async t => {
   const { tree, wait } = await sidebar(t, ['flowx', 'majiang'])
   const first = await wait('[aria-label="flowx，/tmp/flowx"][aria-expanded=true]')
   const second = await wait('[aria-label="majiang，/tmp/majiang"][aria-expanded=false]')
   const row = await wait('.ag-nested [aria-label="flowx 聊天 0"]')
+  row.click()
+  const messages = await wait('.ag-messages')
   tree.scrollTop = 24
   second.click()
-  await wait('.selected [aria-label="majiang，/tmp/majiang"][aria-expanded=true]')
+  await wait('[aria-label="majiang，/tmp/majiang"][aria-expanded=true]')
+  assert.equal(tree.querySelector('.selected .ag-label'), row)
+  assert.equal(document.querySelector('.ag-messages'), messages)
   assert.equal(first.getAttribute('aria-expanded'), 'true')
   assert.equal(tree.querySelector('.ag-nested [aria-label="flowx 聊天 0"]'), row)
   assert.equal(tree.scrollTop, 24)
@@ -364,11 +368,104 @@ test('Agent keeps the initially open project expanded when switching projects', 
   second.click()
   await wait('[aria-label="majiang，/tmp/majiang"][aria-expanded=false]')
   assert.equal(first.getAttribute('aria-expanded'), 'true')
-  const newChat = await wait('[aria-label="在 flowx 新建聊天"]')
+  assert.equal(document.querySelector('.ag-messages'), messages)
+  const newChat = await wait('[aria-label="在 majiang 新建聊天"]')
   newChat.click()
-  await wait('.selected [aria-label="flowx，/tmp/flowx"]')
-  assert.equal(second.getAttribute('aria-expanded'), 'false')
+  await wait('[aria-label="majiang，切换项目"]')
+  assert.equal(tree.querySelector('.selected'), null)
+  assert.equal(second.getAttribute('aria-expanded'), 'true')
   assert.equal(first.getAttribute('aria-expanded'), 'true')
+})
+
+test('Agent restores the last chat, project folds, more and Recent across client restarts', async t => {
+  const mount = setupClient(t, { persistTabs: true, unmountMs: 25 })
+  const stream = windowStream(t)
+  const projects = [
+    { id: 'esim', name: 'esim-new', cwd: '/tmp/esim-new', bindings: {} },
+    { id: 'self', name: 'flowx', self: true, cwd: '/tmp/flowx', bindings: {} },
+  ]
+  const chats = Array.from({ length: 6 }, (_, i) => ({ id: 'c' + i, project: 'esim', title: '聊天 ' + i }))
+  const views: { chat?: string; section?: string; project?: string }[] = []
+  const reads: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/flowx/storage/flowx-agent?key=view') {
+      if (init.method === 'PUT') views.push(JSON.parse(String(init.body)).value)
+      return Response.json({ value: views.at(-1) })
+    }
+    if (url === '/api/agent') return Response.json({ projects, chats, providers: [], channels: [] })
+    if (url.startsWith('/api/agent/chats/')) {
+      reads.push(url)
+      return Response.json({ turns: [], requests: [] })
+    }
+    throw Error(url)
+  })
+  const start = () => mount(['ui-shell', 'flowx-agent'], { lastPage: 'agent' })
+  let kernel = await start()
+  const restart = async () => {
+    kernel.disposePlugins()
+    kernel = await start()
+  }
+  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
+  const click = async (selector: string) => (await wait(selector)).click()
+  const flowx = '[aria-label="flowx，/tmp/flowx"]'
+  const esim = '[aria-label="esim-new，/tmp/esim-new"]'
+  await wait('[aria-label="flowx，切换项目"]')
+  assert.equal(document.querySelector('.ag-side .selected'), null)
+  await click(flowx)
+  await click(esim)
+  await click('.ag-more')
+  await click('.ag-recent-toggle')
+  await click('.ag-nested [aria-label="聊天 5"]')
+  await wait('.ag-messages')
+  await waitFor(() => views.at(-1)?.chat === 'c5')
+  const writes = views.length
+  await restart()
+  await wait('.ag-nested .selected [aria-label="聊天 5"]')
+  await waitFor(() => reads.length === 2)
+  assert.deepEqual(reads, ['/api/agent/chats/c5', '/api/agent/chats/c5'])
+  assert.ok(document.querySelector(flowx + '[aria-expanded=false]'))
+  assert.ok(document.querySelector(esim + '[aria-expanded=true]'))
+  assert.ok(document.querySelector('.ag-more[aria-expanded=true]'))
+  assert.ok(document.querySelector('.ag-recent-toggle[aria-expanded=false]'))
+  chats[5].title = '重构 eSIM'
+  stream().emit('refresh', {})
+  await wait('.ag-nested .selected [aria-label="重构 eSIM"]')
+  assert.equal(views.length, writes, 'restoring and refreshing a client must not overwrite another window')
+
+  await click('.ag-recent-toggle')
+  await click('.ag-recent [aria-label="重构 eSIM"]')
+  await waitFor(() => views.at(-1)?.section === 'recent')
+  await restart()
+  await wait('.ag-recent .selected [aria-label="重构 eSIM"]')
+  assert.equal(document.querySelectorAll('.ag-side .selected').length, 1)
+  await click('[aria-label="在 esim-new 新建聊天"]')
+  await wait('[aria-label="esim-new，切换项目"]')
+  await restart()
+  await wait('[aria-label="esim-new，切换项目"]')
+  await click('.ag-queue-link button')
+  await wait('.ag-queue')
+  await restart()
+  await wait('.ag-queue-link.selected')
+  await click(esim)
+  await wait(esim + '[aria-expanded=false]')
+  assert.ok(document.querySelector('.ag-queue'))
+  await click(esim)
+  await wait(esim + '[aria-expanded=true]')
+  kernel.get('shell').navigate('agent', { project: 'esim', chat: 'c5', turn: 'target' })
+  await wait('.ag-nested .selected [aria-label="重构 eSIM"]')
+  await waitFor(() => views.at(-1)?.chat === 'c5')
+  assert.equal(Object.hasOwn(views.at(-1)!, 'turn'), false)
+  chats.pop()
+  await restart()
+  await wait('[aria-label="esim-new，切换项目"]')
+  projects.shift()
+  await restart()
+  await wait('[aria-label="flowx，切换项目"]')
+  await click('.ag-new')
+  await waitFor(() => views.at(-1)?.project === '')
+  await restart()
+  await wait('.ag-new[aria-current=page]')
+  assert.match((await wait('.ag-empty h1')).textContent, /今天想聊点什么/)
 })
 
 test('Recent folds independently, keeps the chat open and reveals search matches temporarily', async t => {

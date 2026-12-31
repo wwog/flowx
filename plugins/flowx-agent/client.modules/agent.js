@@ -69,7 +69,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const browser = useSyncExternalStore(resources.subscribe, resources.snapshot)
   const browserAgent = useSyncExternalStore(resources.subscribeBrowser, resources.browserAgent)
   const { data = empty, error: listError, retry: refresh } = useAgentRead('', { visit })
-  const selection = state.selection || {}
+  const selection = state.selection
   const { compose } = selection
   const [dialog, open] = useState(null)
   const [readTurn, setReadTurn] = useState(null)
@@ -82,9 +82,10 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const chat = data.chats.find(c => c.id === selection.chat) ?? data.channels.find(c => c.id === selection.chat)
   const disconnected = chat?.connected === false
   const channelId = chat?.channel && chat.id
-  const projectId = compose ? data.projects.find(p => p.self)?.id ?? '' : chat?.project ?? selection.project
+  const self = data.projects.find(p => p.self)
+  const projectId = compose ? self?.id ?? '' : chat?.project ?? selection.project
   const project = data === empty ? undefined : projectId === '' ? unbound
-    : data.projects.find(p => p.id === projectId) ?? data.projects[0] ?? unbound
+    : data.projects.find(p => p.id === projectId) ?? self ?? data.projects[0] ?? unbound
   const choices = [unbound, ...data.projects]
   useEffect(() => {
     state.directory = project?.cwd
@@ -233,7 +234,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const branchPoint = locked && canBranch && turns.findLast(turn => turn.status === 'completed')
   const cwd = chat?.project ? project?.cwd : history?.workspace
   const actions = useMemo(() => ({
-    visit, browser, browserAgent, cwd, fail, pending: branching, branchDisabled,
+    visit, browser, browserAgent, cwd, fail, speak: desktop?.speak, pending: branching, branchDisabled,
     applyPatch: !branchDisabled && !locked && (async (turn, action) => {
       fail('')
       try { patchState(await api('/chats/' + encodeURIComponent(chat.id) + '/file-patch', { turn, action })) }
@@ -257,7 +258,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
         if (!visit.aborted && state.selection === initial) fail(e.message)
       } finally { setBranching(null) }
     } : undefined,
-  }), [visit, chat?.id, canBranch, branching, branchDisabled, browser, browserAgent, cwd, locked])
+  }), [visit, chat?.id, canBranch, branching, branchDisabled, browser, browserAgent, cwd, locked, desktop])
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   const showHistory = floating && !!chat && (expanded || !!pending || disconnected || locked)
   return h('div', {
@@ -269,7 +270,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
     } : undefined,
   },
     h('style', null, css),
-    createPortal(h(Sidebar, { data, project, chatId: chat?.id, readTurn, section: selection.section, select, shell, updateChat, visit,
+    createPortal(h(Sidebar, { data, project, chatId: chat?.id, readTurn, state, select, shell, updateChat, visit,
       showQueue: () => select(project?.id, null, provider?.id, 'queue'), open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
     queue ? h(Queue, { data, shell, open: t => select(t.project, { id: t.chat, turn: t.turn }) }) :
     h('header', { className: floating ? 'ag-head' : 'ag-head fx-titlebar' },
@@ -281,7 +282,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
       offline && h('small', null, t('正在重新连接…')),
       showHistory && running && h('span', { className: 'ag-live', role: 'status', 'aria-label': t('正在运行') }),
       showHistory && !pending && !locked && !disconnected && button(t('收起消息'), () => expand(false), icon('minus', 15))),
-    queue ? null : chat ? h(Messages, { key: 'history-' + chat.id, language, turns, pending, questionId: question?.itemId,
+    queue || (data === empty && selection.chat) ? null : chat ? h(Messages, { key: 'history-' + chat.id, language, turns, pending, questionId: question?.itemId,
       floating, minimized: floating && !showHistory, hasText: !!draft.text,
       shell, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
       unreadTurn: chat.unreadTurn, setReadTurn, locked,

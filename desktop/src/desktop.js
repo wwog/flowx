@@ -64,6 +64,20 @@
     label: '__FLOWX_LABEL__',
     page: new URL(location.href).searchParams.get('page'),
     filesForEvent: event => attachments.get(event),
+    async speak(text, language, signal, onStart) {
+      if (signal.aborted) return false
+      const id = crypto.randomUUID()
+      const start = event => { if (event.detail === id) onStart() }
+      const stop = () => window.__FLOWX_NATIVE__.invoke('speech_action', { id }).catch(() => {})
+      window.addEventListener('flowx-speech-start', start)
+      signal.addEventListener('abort', stop, { once: true })
+      try {
+        return await window.__FLOWX_NATIVE__.invoke('speech_action', { id, text, language })
+      } finally {
+        window.removeEventListener('flowx-speech-start', start)
+        signal.removeEventListener('abort', stop)
+      }
+    },
     deviceLink(change, signal) {
       const method = change === undefined ? 'GET' : change.id ? 'DELETE' : 'PUT'
       return desktopRequest('/api/device-link', method, change, signal)

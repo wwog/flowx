@@ -1,8 +1,8 @@
 # macOS 发布和更新
 
-桌面版和独立 CLI 支持 macOS 14 及以上的 Apple Silicon Mac。最后一个支持 Intel 的版本是 [v0.1.20](https://github.com/wwog/flowx/releases/tag/v0.1.20)。桌面版使用 [GitHub Releases](https://github.com/wwog/flowx/releases) 的 Latest 发布。RC 与后续版本共用这一更新渠道。独立 CLI 以单独的压缩包交付，需手动替换程序目录。两种程序的数据目录均在安装目录以外。
+桌面版和独立 CLI 支持 macOS 14 及以上的 Apple Silicon Mac。桌面版使用 [GitHub Releases](https://github.com/wwog/flowx/releases) 的 Latest 发布。RC 与后续版本共用这一更新渠道。独立 CLI 以单独的压缩包交付，需手动替换程序目录。两种程序的数据目录均在安装目录以外。
 
-Apple Silicon 上的 v0.1.20 正式版可从「设置 → 软件更新」直接升级到 Electron。普通更新沿用下载后重启或退出安装的流程，无需手动替换应用。保留原安装路径、应用标识和 `Flowx-App` 数据目录。后续 Electron 版本使用 ZIP 更新。
+桌面版手动安装和应用内更新共用一份 ZIP。Electron 用户可从「设置 → 软件更新」下载更新，重启或退出时安装。使用早期非 Electron 版本的用户需手动安装最新版，保留 `Flowx-App` 数据目录。
 
 ## 本地发版
 
@@ -10,9 +10,8 @@ Apple Silicon 上的 v0.1.20 正式版可从「设置 → 软件更新」直接�
 
 ### 发布机准备
 
-- 安装 Xcode 工具、arm64 Node.js ≥26、仓库指定的 pnpm、OpenSSL 和 [Minisign](https://jedisct1.github.io/minisign/)（`brew install minisign`）。运行 `pnpm install --frozen-lockfile`。
+- 安装 Xcode 工具、arm64 Node.js ≥26、仓库指定的 pnpm 和 OpenSSL。运行 `pnpm install --frozen-lockfile`。
 - 将包含 Developer ID Application 证书与私钥的 P12 保存在 `signing-local/Flowx.p12`，文件权限设为 `600`。目录已被 Git 忽略。使用「钥匙串访问」将 P12 密码保存为通用密码，服务名为 `Flowx-Developer-ID-P12`。
-- 保留 v0.1.20 的更新密钥 `~/.config/flowx/updater.key` 和 `updater.key.pub`，密码保存在钥匙串服务 `app.flowx.desktop.updater`。签名脚本会核对公钥指纹。密钥缺失或不匹配时停止发版，不能重新生成密钥顶替。
 - Apple 公证使用登录钥匙串中的 `Flowx-Notary`。新机器用下方命令交互配置。GitHub API 从 Git 的 HTTPS 凭据助手获取对 `wwog/flowx` 有 Contents 写权限的凭据。不要把任何密码、私钥或令牌写入仓库、日志或附件。
 
 ```sh
@@ -31,7 +30,7 @@ git push --no-follow-tags origin HEAD:refs/heads/main
 pnpm release:local
 ```
 
-脚本每批最多同时上传 6 个附件，每个附件有独立的 40 分钟超时。若一项失败，脚本等待同批上传结束，保留草稿供 `--resume` 复核并续传。全部 7 项通过文件名和摘要校验后才公开发布。
+脚本同时上传 4 个附件，每个附件有独立的 40 分钟超时。若一项失败，脚本等待其余上传结束，保留草稿供 `--resume` 复核并续传。全部附件通过文件名和摘要校验后才公开发布。
 
 脚本不执行 Git 提交、推送或打标签操作。[GitHub Releases API](https://docs.github.com/en/rest/releases/releases#create-a-release) 要求提供 `tag_name`，发布时由 GitHub 针对已验证的提交 SHA 自动生成远端 `v<版本>` 标签。仓库没有标签触发的发布工作流。[普通 CI](../.github/workflows/ci.yml) 仍用于日常主分支、PR 和手动检查。
 
@@ -49,21 +48,20 @@ pnpm release:local
 
 默认仍在本机发版。明确获准通过 CI 发布并推送对应版本标签时，先按上文准备版本、说明和发布提交，完成测试并同步 main。确认远端没有同名标签或发布记录后，为该提交推送对应的轻量标签。推送本身不会发版。在 GitHub Actions 手动触发 [Flowx Desktop and CLI Release](../.github/workflows/release.yml)，用该标签作为 `workflow_dispatch` 的 `ref`。
 
-[CI 脚本](../scripts/release-ci.ts) 要求标签、检出提交和远端 main 一致，版本与根目录 `package.json` 匹配。macOS Runner 使用 `release` 环境的 Apple 签名和公证配置，分别在签名和公证步骤加载对应凭据。旧版更新沿用原 CI 变量中的公钥及原有两项签名密钥配置，仅在兼容包签名步骤加载私钥和密码。任一环节失败即停止。两种发行方式共用产物校验、上传白名单、摘要复核和 Latest 检查。已有草稿时停止，不能用另一批构建产物覆盖。
+[CI 脚本](../scripts/release-ci.ts) 要求标签、检出提交和远端 main 一致，版本与根目录 `package.json` 匹配。macOS Runner 使用 `release` 环境的 Apple 签名和公证配置，分别在签名和公证步骤加载对应凭据。任一环节失败即停止。两种发行方式共用产物校验、上传白名单、摘要复核和 Latest 检查。已有草稿时停止，不能用另一批构建产物覆盖。
 
 ## 验证与交付
 
 1. 运行类型检查和 Node 全量测试。[构建脚本](../scripts/build-macos.sh) 生成 Apple Silicon 版 Electron 应用和单独的 CLI。桌面主机复用 Electron 的 Node 和 `node:sqlite`。
 2. [签名脚本](../scripts/sign-macos-cli.sh) 使用临时钥匙串签署原生模块、框架、辅助程序和应用。Electron 主程序与辅助程序启用 JIT。应用通过 Apple 公证、附加票据并通过 Gatekeeper 后才制作更新包。独立 CLI 压缩包不在桌面公证范围内。
-3. 从同一份附有公证票据的应用制作两套更新包。Electron 使用 ZIP 和 `latest-mac.yml`，清单包含大小和 SHA-512。v0.1.20 读取 `latest.json` 的 `darwin-aarch64` 项，只接受对应版本标签下的 `Flowx.app.tar.gz`。[兼容签名脚本](../scripts/legacy-update.ts) 用原密钥签署归档，在受信注释中绑定文件名和版本。每次发版都保留两个入口，允许跳过中间版本。两份清单的版本、说明、时间和最低要求必须相同。校验 `SHA256SUMS`、两套清单与签名后，运行[发行包测试](../tests/cli-build.test.ts)，检查独立 CLI 和两个桌面归档，逐项对比应用内容、可执行位与符号链接目标。
-4. [发布脚本](../scripts/github-release.ts) 只上传下表中的 7 个文件。所有附件的远端 SHA-256、草稿信息和目标提交一致后才公开。发布后再次核对 Latest、提交和全部附件摘要，匿名下载 `latest-mac.yml`、`latest.json` 和 `SHA256SUMS` 并与本地逐字节比较。
+3. [打包脚本](../scripts/release-local.ts) 将附有公证票据的应用打成 ZIP，生成 `latest-mac.yml` 和 `SHA256SUMS`。校验所有文件的 SHA-256 及更新清单中的 ZIP 名称、大小和 SHA-512。[验证脚本](../scripts/verify-macos.sh) 解压 ZIP，复核应用签名和 Gatekeeper 结果，并对独立 CLI 和桌面应用运行[发行包测试](../tests/cli-build.test.ts)。
+4. [发布脚本](../scripts/github-release.ts) 只上传下表中的 4 个文件。所有附件的远端 SHA-256、草稿信息和目标提交一致后才公开。发布后再次核对 Latest、提交和全部附件摘要，匿名下载 `latest-mac.yml` 和 `SHA256SUMS` 并与本地逐字节比较。
 
 首次安装或手动恢复时，从 [Latest 发布页](https://github.com/wwog/flowx/releases/latest) 下载 `Flowx-<版本>-arm64.zip`，解压后将 `Flowx.app` 移入「应用程序」。独立 CLI 使用固定文件名。下载后请对照同一版本的 `SHA256SUMS` 校验。
 
 | 产物 | 用途 |
 | --- | --- |
 | `Flowx-<版本>-arm64.zip` 和 `latest-mac.yml` | 手动安装与 Electron 全量更新共用的 ZIP，以及包含文件长度与 SHA-512 的清单 |
-| `Flowx.app.tar.gz`、`Flowx.app.tar.gz.sig` 和 `latest.json` | v0.1.20 原位更新到同一份 Apple Silicon Electron 应用 |
 | `flowx-cli-darwin-arm64.tar.gz` | 独立 CLI 和运行时 |
 | `SHA256SUMS` | 下载完整性校验，可在下载全部文件后运行 `shasum -a 256 -c SHA256SUMS` |
 

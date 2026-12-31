@@ -53,6 +53,7 @@ cpSync('docs/media/flowx.mp4', join(dir, 'flowx.mp4'))
 const addon = join(root, '.tmp/flowx-mac.node')
 execFileSync('xcrun', ['clang++', '-std=c++17', '-arch', 'arm64', '-mmacosx-version-min=14.0',
   '-bundle', '-fobjc-arc', '-undefined', 'dynamic_lookup', '-framework', 'Cocoa',
+  '-framework', 'UniformTypeIdentifiers', '-framework', 'AVFAudio',
   '-I', resolve(dirname(process.execPath), '../include/node'), 'desktop/mac.mm', '-o', addon], { stdio: 'inherit' })
 if (dev) {
   const env = { ...process.env, FLOWX_WORKSPACE: root }

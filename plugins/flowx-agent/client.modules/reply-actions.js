@@ -36,7 +36,7 @@ function preferredVoice(speech, language) {
 // Speech synthesis has a single queue per window, shared by all providers.
 let playback
 
-function ReadAloud({ visit, fail }) {
+function ReadAloud({ visit, fail, nativeSpeak }) {
   const readError = t('未能朗读此回复')
   const [status, setStatus] = useState('idle')
   const control = useRef(null)
@@ -55,13 +55,14 @@ function ReadAloud({ visit, fail }) {
   function toggle(e) {
     if (control.current) return control.current()
     playback?.()
-    const speech = window.speechSynthesis
+    const controller = nativeSpeak && new AbortController()
+    const speech = !nativeSpeak && window.speechSynthesis
     const text = spokenText(e.currentTarget)
     if (!text) return fail(readError)
     fail(previous => previous === readError ? '' : previous)
     const parts = chunks(text)
     const language = /\p{Script=Han}/u.test(text) ? 'zh-CN' : document.documentElement.lang || window.navigator.language
-    const local = preferredVoice(speech, language)
+    const local = speech && preferredVoice(speech, language)
     let useDefault = false
     let current
     function finish() {
@@ -70,7 +71,8 @@ function ReadAloud({ visit, fail }) {
     }
     function stop() {
       finish()
-      speech.cancel()
+      if (controller) controller.abort()
+      else speech.cancel()
     }
     function error() {
       if (playback !== stop) return
@@ -81,6 +83,11 @@ function ReadAloud({ visit, fail }) {
       if (playback !== stop) return
       const part = parts.next()
       if (part.done) return finish()
+      if (nativeSpeak) {
+        return nativeSpeak(part.value, language, controller.signal, () => {
+          if (playback === stop) setStatus('playing')
+        }).then(completed => completed ? next() : error(), error)
+      }
       speak(part.value)
     }
     function speak(value) {
@@ -116,7 +123,7 @@ function ReadAloud({ visit, fail }) {
   return button(loading ? t('正在加载音频…') : active ? t('停止朗读') : t('朗读'), toggle,
     loading ? h('span', { className: 'ag-speech-loading', 'aria-hidden': true }) : icon(active ? 'stop' : 'speaker', 16),
     { 'aria-pressed': active, 'aria-busy': loading,
-      ...(!active && { 'data-tooltip': t('朗读（优先使用本地语音，浏览器可能使用在线语音）') }) })
+      ...(!active && { 'data-tooltip': nativeSpeak ? t('朗读（使用本地语音）') : t('朗读（优先使用本地语音，浏览器可能使用在线语音）') }) })
 }
 
 function More({ turn, actions }) {
@@ -148,13 +155,13 @@ function More({ turn, actions }) {
 }
 
 export function ReplyActions({ turn, latest, text, time, actions }) {
-  const { visit, fail, branch } = actions ?? {}
+  const { visit, fail, branch, speak } = actions ?? {}
   const hasText = !!text?.trim()
   if (!hasText && !branch) return null
   return h('div', { className: latest ? 'ag-reply-actions latest' : 'ag-reply-actions' },
     hasText && h(Copy, { text }),
-    hasText && typeof window !== 'undefined' && window.speechSynthesis?.speak && window.SpeechSynthesisUtterance &&
-      h(ReadAloud, { visit, fail }),
+    hasText && (speak || (typeof window !== 'undefined' && window.speechSynthesis?.speak && window.SpeechSynthesisUtterance)) &&
+      h(ReadAloud, { visit, fail, nativeSpeak: speak }),
     branch && h(More, { turn, actions }),
     sentTime(time))
 }

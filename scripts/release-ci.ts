@@ -4,8 +4,7 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import manifest from '../package.json' with { type: 'json' }
 import { checksums, github, preflight, publish } from './github-release.ts'
-import { bundleApps, notarize, verify, verifyPublic, writeManifest } from './release-local.ts'
-import { checkLegacySigner, signLegacyArchive } from './legacy-update.ts'
+import { bundleRelease, notarize, verify, verifyPublic } from './release-local.ts'
 import { repo, validateRelease } from './release.ts'
 
 function required(name: string) {
@@ -32,7 +31,6 @@ const receipt = join(stage, 'verified.json')
 // Each invocation runs in a separate Actions step. Tests and packaging never inherit signing credentials.
 switch (process.argv[2]) {
   case 'check': {
-    checkLegacySigner()
     const { releases, draft } = await preflight(github(required('GH_TOKEN')), candidate)
     if (draft) throw new Error('Existing draft for ' + tag)
     mkdirSync(stage)
@@ -44,13 +42,9 @@ switch (process.argv[2]) {
     notarize(stage, ['-p', 'Flowx-Notary', '--keychain', join(stage, 'notary.keychain-db')])
     break
   case 'bundle':
-    bundleApps(stage)
-    break
-  case 'sign':
-    await signLegacyArchive(out, manifest.version)
+    bundleRelease(stage, notes, JSON.parse(readFileSync(history, 'utf8')))
     break
   case 'verify':
-    writeManifest(out, notes, JSON.parse(readFileSync(history, 'utf8')))
     verify(out)
     writeFileSync(receipt, JSON.stringify(checksums(out)))
     break
@@ -58,7 +52,7 @@ switch (process.argv[2]) {
     const hashes = checksums(out)
     if (!isDeepStrictEqual(hashes, JSON.parse(readFileSync(receipt, 'utf8')))) throw new Error('Verified artifacts changed')
     await publish(github(required('GH_TOKEN')), candidate, out, hashes)
-    await verifyPublic(hashes, out)
+    verifyPublic(hashes, out)
     break
   }
   default: throw new Error('Unknown release step')

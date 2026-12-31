@@ -12,6 +12,14 @@ export const inject = ['slots', 'shell']
 
 export function apply(ctx) {
   const state = { drafts: new Map(), storage: ctx.storage }
+  let restoring
+  async function restoreView() {
+    const view = await ctx.storage.get('view').catch(() => null)
+    // Only navigation IDs survive a restart. Prompts and turn jumps belong to one visit.
+    const { section, project, chat, provider } = view ?? {}
+    state.selection = state.savedSelection = { section, project, chat, provider }
+    state.folds = { openProjects: view?.openProjects ?? {}, more: view?.more ?? {}, recentOpen: view?.recentOpen !== false }
+  }
   ctx.provide('agent.projectDirectory', () => state.directory)
   let nextDraft = 0
   // Keep the grid tracks for scroll restoration, without retaining a source,
@@ -93,7 +101,9 @@ export function apply(ctx) {
     const node = document.createElement('div')
     node.className = 'fx-agent'
     const root = createRoot(node)
-    function activate({ target, signal }) {
+    async function activate({ target, signal }) {
+      if (!state.folds) await (restoring ??= restoreView())
+      if (signal.aborted) return
       if (typeof target?.newChatPrompt === 'string' && target.newChatPrompt.trim()) {
         // Keep this new conversation separate from the project's unfinished draft.
         const compose = { key: 'prompt:' + ++nextDraft, draft: { text: target.newChatPrompt } }

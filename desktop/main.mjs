@@ -12,6 +12,7 @@ import { agentBrowser } from './plugins/ui-browser/main.mjs'
 import { updates } from './plugins/ui-update/main.mjs'
 import { welcome } from './plugins/ui-welcome/main.mjs'
 import { openWith } from './plugins/ui-open-with/main.mjs'
+import { speech } from './plugins/speech/main.mjs'
 
 const dev = !app.isPackaged
 const workspace = dev ? process.env.FLOWX_WORKSPACE : undefined
@@ -136,7 +137,7 @@ async function launch() {
   await app.whenReady()
   if (dev) app.dock.setIcon(join(root, 'icons/icon.png'))
   // Native plugins register first. Only the managed host receives their private pipes.
-  for (const plugin of [windows, tapd, pages, decorations, updates, openWith, welcome, agentBrowser, tray]) plugin(ctx)
+  for (const plugin of [windows, tapd, pages, decorations, updates, openWith, speech, welcome, agentBrowser, tray]) plugin(ctx)
   const { origin, key } = await startHost(ctx)
   ctx.origin = origin
   const local = session.defaultSession

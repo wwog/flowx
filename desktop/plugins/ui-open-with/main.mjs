@@ -1,4 +1,4 @@
-import { app, dialog, shell } from 'electron'
+import { dialog, shell } from 'electron'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -102,11 +102,10 @@ export function openWith(ctx) {
   ctx.command('file_action', 'workbench', async ({ win }, { path, action }) => {
     if (ctx.blocked() || !isAbsolute(path) || !(await stat(path)).isFile()) throw Error('找不到文件或不是普通文件')
     if (action.type === 'targets') {
-      return Promise.all(targets(ctx.mac, path).map(async target => {
-        const via = target.app || '/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericApplicationIcon.icns'
-        const icon = await app.getFileIcon(via).then(image => image.toDataURL(), () => null)
-        return { id: target.id, label: target.label, editor: !!target.editor, icon }
-      }))
+      return targets(ctx.mac, path).map(({ id, label, editor, app }) => {
+        const png = ctx.mac.applicationIcon(app ?? '')
+        return { id, label, editor: !!editor, icon: png ? 'data:image/png;base64,' + png : null }
+      })
     }
     if (action.type === 'open') {
       const target = targets(ctx.mac, path).find(item => item.id === action.target)
