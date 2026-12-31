@@ -387,12 +387,13 @@ test('Agent renders the same integration, read and command groups live and in co
   assert.equal(document.querySelectorAll('.ag-group-toggle').length, 2)
   assert.ok(find('.ag-live-work')!.textContent!.includes('上下文已压缩'))
   update([one, two])
-  await get('.ag-group-toggle[aria-label="已运行2 条命令"]')
+  await get('.ag-group-toggle[aria-label="处理中"][data-tooltip="已运行2 条命令"]')
   assert.ok(!find('[data-motion]'))
   find('.ag-group-toggle')!.click()
   ;(await get('[aria-label="已运行 pwd · 2 次运行"]')).click()
   ;(await get('[aria-label="第 2 次运行 · pwd"]')).click()
   assert.equal((await get('.ag-command')).textContent, '$ pwd')
+  assert.equal(find('.ag-activity-list [aria-expanded][data-tooltip]'), null)
   update([one, two, final], 'completed')
   await get('.ag-steps')
   assert.ok(!find('[data-motion]'))
@@ -507,6 +508,83 @@ test('Agent replays a background command at completion, keeps interleaved image 
   assert.equal(files[1].getAttribute('aria-expanded'), 'false')
 })
 
+test('only visible browser cards separate live and recorded work groups', async t => {
+  const mount = setupClient(t, { visual: true, unmountMs: 20 })
+  const stream = windowStream(t)
+  const project = { id: 'p', name: 'project', bindings: {} }
+  const chat = { id: 'c', project: 'p', title: '网页', mode: 'auto', provider: 'direct' }
+  const browser = (id: string, action: string) => ({ id, type: 'activity', status: 'completed', text: id,
+    tool: { name: 'flowx_browser', browser: { session: 'one', action } } })
+  const first = { ...command('first', 'npm view vite version'), activityLabel: { summary: '适配组件', past: '已适配组件' } }
+  const start = [command('before', 'pwd'), browser('open', 'open'), command('after', 'ls'),
+    browser('shot', 'screenshot'), command('check', 'npm test'),
+    { id: 'intro', type: 'message', phase: 'commentary', text: '现在检查组件。' }, browser('nav', 'navigate'), first]
+  const more = Array.from({ length: 6 }, (_, i) => [browser('shot' + i, 'screenshot'), command('c' + i, 'echo ' + i)]).flat()
+  const items = [...start, ...more, browser('end', 'finish')]
+  const turn = { id: 't', chat: chat.id, input: { text: '检查网页' }, status: 'running', items: start }
+  const update = (items: object[], status = 'running') => stream().emit('turn', { turn: { ...turn, items, status }, requests: [] })
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
+      providers: [{ id: 'direct', name: 'Direct', modes: [{ id: 'auto', name: '自动' }] }] })
+    if (url === '/api/agent/models/direct') return Response.json([])
+    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+    if (url === '/api/agent/chats/c/activity-order') return Response.json([{ id: 'c1' }, { id: 'c0' }])
+    throw Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
+  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
+  const get = (s: string) => waitFor(() => document.querySelector<HTMLElement>(s), s)
+  const labels = () => [...document.querySelectorAll('.ag-group-label')].map(el => el.textContent)
+  const header = await get('.ag-group-toggle[aria-label="适配组件"]')
+  const card = await get('.ag-browser')
+  assert.deepEqual(labels(), ['已运行一条命令', '已运行2 条命令', '适配组件'])
+  const { gap, paddingBlockStart } = window.getComputedStyle(header.closest('.ag-live-work')!)
+  assert.equal(gap, '16px')
+  assert.equal(paddingBlockStart, gap)
+  assert.equal(window.getComputedStyle(card).marginBlockStart, gap)
+  header.click()
+  const row = await get('.ag-activity-row[aria-label="已运行 npm view vite version"]')
+  assert.equal(row.hasAttribute('data-tooltip'), false)
+  row.focus()
+  row.click()
+  const panel = await get('.ag-panel')
+  const list = window.getComputedStyle(row.closest('.ag-activity-list')!)
+  assert.equal(list.gap, '12px')
+  assert.equal(list.marginTop, '12px')
+  update(items)
+  await waitFor(() => card.textContent!.includes('end'))
+  assert.equal(document.activeElement, row)
+  assert.equal(document.querySelector('.ag-panel'), panel)
+  assert.equal(document.querySelectorAll('.ag-activity-row').length, 7)
+  assert.deepEqual(labels(), ['已运行一条命令', '已运行2 条命令', '已适配组件'])
+  assert.equal(document.querySelectorAll('.ag-live-work').length, 2)
+  assert.equal(header.dataset.tooltip, '已运行7 条命令')
+  update(items, 'interrupted')
+  const stopped = await get('.ag-stopped')
+  assert.equal(window.getComputedStyle(stopped).display, 'block')
+  assert.equal(window.getComputedStyle(stopped).marginBlockStart, gap)
+  assert.equal(stopped.textContent, '已停止')
+  update([...items, { id: 'final', type: 'message', phase: 'final_answer', text: '完成' }], 'completed')
+  const steps = await get('.ag-steps')
+  assert.equal(steps.dataset.tooltip, '已执行 10 项操作')
+  steps.click()
+  const history = await get('.ag-group-toggle[aria-label="已运行7 条命令"]')
+  assert.equal(window.getComputedStyle(history.closest('.ag-process')!).gap, gap)
+  assert.equal(document.querySelector('.ag-browser'), card)
+  assert.equal(document.querySelectorAll('.ag-history-group').length, 3)
+  assert.equal(history.hasAttribute('data-tooltip'), false)
+  history.click()
+  await get('.ag-history-group .ag-activity-list')
+  assert.deepEqual([...document.querySelectorAll('.ag-activity-list .ag-summary')].map(el => el.textContent),
+    ['已运行 npm view vite version', '已运行 echo 1', '已运行 echo 0', '已运行 echo 2', '已运行 echo 3', '已运行 echo 4', '已运行 echo 5'])
+  assert.equal(document.querySelector('.ag-activity-row[data-tooltip]'), null)
+  card.querySelector<HTMLButtonElement>('.ag-browser-steps')!.click()
+  await waitFor(() => card.querySelectorAll('.ag-activity-row').length === 10)
+  const stepsStyle = window.getComputedStyle(card.querySelector('.ag-activity-list')!)
+  assert.equal(stepsStyle.gap, '12px')
+  assert.equal(stepsStyle.marginTop, '12px')
+})
+
 test('browser activity stays in place through takeover, history and tab closure', async t => {
   const mount = setupClient(t, { visual: true, unmountMs: 20 })
   const project = { id: 'p', name: 'project', bindings: {} }
@@ -541,10 +619,17 @@ test('browser activity stays in place through takeover, history and tab closure'
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
   const get = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
   const card = await get('.ag-browser')
-  const control = await get('.ag-browser-control')
   assert.match(card.textContent!, /检查按钮/)
   assert.equal(card.dataset.mode, 'live')
   assert.match(card.textContent!, /浏览器已在侧边面板中打开/)
+  assert.equal(document.querySelector('.ag-working'), null)
+  state = { ...state, running: false }
+  change()
+  assert.equal((await get('.ag-working')).textContent, '正在思考')
+  state = { ...state, running: true }
+  change()
+  await waitFor(() => card.dataset.mode === 'live' && !document.querySelector('.ag-working'))
+  const control = await get('.ag-browser-control')
   assert.equal(card.querySelector('img'), null)
   state = { ...state, visible: false }
   change()
@@ -587,12 +672,28 @@ test('browser activity stays in place through takeover, history and tab closure'
     assert.equal(state.paused, true)
     focused = ''
   }
+  // Steering does not create a second browser session or a second handoff.
+  state = { ...state, paused: true, handoff: { pending: true, title: '登录', reason: 'authentication' } }
+  const steered = [...items, { type: 'user', id: 'follow', text: '继续' }, step('takeover', '等待登录')]
+  stream().emit('turn', { turn: { ...turn, items: steered }, requests: [] })
+  await get('.ag-steer')
+  assert.equal(document.querySelectorAll('.ag-browser').length, 1)
+  assert.equal(document.querySelectorAll('.ag-browser-control').length, 1)
+  assert.equal(document.querySelector('.ag-browser-control'), control)
+  assert.equal(control.textContent, '完成登录')
+  assert.equal(document.querySelectorAll('article [role=status]').length, 1)
+  const handoff = [...steered, { type: 'message', id: 'handoff', phase: 'final_answer', text: '请先完成登录' }]
+  stream().emit('turn', { turn: { ...turn, items: handoff, status: 'completed' }, requests: [] })
+  await get('.ag-reply-actions')
+  assert.equal(card.dataset.mode, 'handoff')
+  assert.equal(control.textContent, '完成登录')
   // Commentary may separate two batches in the same browser session.
   state = { ...state, paused: true, visible: true, preview: undefined, handoff: undefined }
   const resumed = [...items, { type: 'message', id: 'progress', phase: 'commentary', text: '继续检查' },
     { ...step('takeover', '等待勾选'), status: 'inProgress' }]
   stream().emit('turn', { turn: { ...turn, items: resumed }, requests: [] })
-  await waitFor(() => card.textContent!.includes('需要你操作'), 'one card through commentary')
+  await waitFor(() => card.textContent!.includes('需要你操作') && document.querySelector('article')!.textContent!.includes('继续检查'),
+    'one card through commentary')
   assert.match(document.querySelector('article')!.textContent!, /继续检查/)
   assert.equal(document.querySelectorAll('.ag-browser').length, 1)
   assert.equal(document.querySelectorAll('.ag-browser-control').length, 1)

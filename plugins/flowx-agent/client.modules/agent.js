@@ -15,7 +15,9 @@ const unbound = { id: '', get name() { return t('未绑定项目') }, bindings: 
 
 function mergeTurn(history, change, live) {
   const index = history.turns.findLastIndex(turn => turn.id === change.turn.id)
-  if (index < 0) return history
+  // SSE omits the prompt and attachments. Request a fresh snapshot if a
+  // turn is still unknown after replaying the events received during a read.
+  if (index < 0) return history.missingTurn ? history : { ...history, missingTurn: true }
   const turns = history.turns.slice()
   turns[index] = { ...turns[index], ...change.turn, live }
   return { ...history, turns, requests: change.requests }
@@ -28,7 +30,7 @@ function mergeWorkflow(history, message) {
 }
 
 function useChatStream(id, refresh, visit) {
-  const { data, retry, error, update, loading } = useAgentRead(id && '/chats/' + encodeURIComponent(id), { visit })
+  const { data, retry, error, update, loading, failures } = useAgentRead(id && '/chats/' + encodeURIComponent(id), { visit })
   function patchState({ chat, turn, patchAction }) {
     if (chat === id) update('patch:' + turn, history => ({ ...history,
       turns: history.turns.map(row => row.id === turn ? { ...row, patchAction } : row) }))
@@ -46,6 +48,18 @@ function useChatStream(id, refresh, visit) {
       update(change.id, history => mergeWorkflow(history, change))
     }
   }, visit)
+  // The stream can stay healthy while the initial snapshot fails. Retry
+  // even when the last event arrived before the failed response.
+  useEffect(() => {
+    if (loading || offline) return
+    if (!failures) {
+      if (data?.missingTurn) retry({ background: true })
+      return
+    }
+    const delay = Math.min(500 * 2 ** (failures - 1), 15000)
+    const timer = setTimeout(() => retry({ background: true }), delay)
+    return () => clearTimeout(timer)
+  }, [failures, loading, offline, retry, data?.missingTurn])
   return { history: data, offline, reload: retry, error, patchState }
 }
 
@@ -93,7 +107,6 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
     ?? (selectedMode ? { name: t('选择权限') } : provider.modes[0]))
   const { history, offline, reload, error: historyError, patchState } = useChatStream(chat?.id, refresh, visit)
   const readError = listError || historyError
-  useEffect(() => { if (readError) fail(readError) }, [readError])
   const turns = history?.turns ?? []
   const latest = turns.at(-1)
   const running = ['queued', 'running'].includes(latest?.status)
@@ -292,10 +305,10 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
           button(t('创建工作流'), () => suggest(t('帮我创建一个工作流，'))), t('、'),
           button(t('创建插件'), () => suggest(t('帮我创建一个插件，'))), t('，或排查并修复 flowx 自身的问题。'))
           : h('p', null, t('可以了解项目代码、实现新功能、修复问题或运行测试。')))),
-    (error || modelError) && h('div', { className: 'ag-error', role: 'alert' }, error || modelError,
-      !error && shell.pages().includes('apps') && button(t('前往应用'), () => shell.navigate('apps')),
-      error ? button(t('关闭提示'), () => fail(''), icon('close')) : button(t('重试'), retry)),
-    session.error && !error && !modelError && h('div', { className: 'ag-error', role: 'alert' }, session.error,
+    (error || readError || modelError) && h('div', { className: 'ag-error', role: 'alert' }, error || readError || modelError,
+      !error && !readError && shell.pages().includes('apps') && button(t('前往应用'), () => shell.navigate('apps')),
+      error ? button(t('关闭提示'), () => fail(''), icon('close')) : button(t('重试'), listError ? refresh : historyError ? reload : retry)),
+    session.error && !error && !readError && !modelError && h('div', { className: 'ag-error', role: 'alert' }, session.error,
       !locked && button(t('重试'), session.sync)),
     data !== empty && !provider && !disconnected && h('div', { className: 'ag-error' }, t('未找到可用的智能体，请启用对应插件并重启 host。')),
     pending && !pending.async && h(Request, { key: pending.id, request: pending, visit, chat: chat.id, fail }),

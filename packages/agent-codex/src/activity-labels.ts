@@ -6,6 +6,10 @@ import type { Event } from './rpc.ts'
 export type GenerateLabel = (text: string, signal: AbortSignal) => Promise<unknown>
 type Label = NonNullable<Item['activityLabel']>
 
+function emptySearch(item: Item) {
+  return item.action?.type === 'web' && !item.text.trim()
+}
+
 function heading(value: unknown) {
   if (typeof value !== 'string') return
   const text = value.trim()
@@ -97,18 +101,20 @@ export function activityLabels(generate: GenerateLabel, parent: AbortSignal, app
   }
   return {
     observe(item: Item, previous?: Item) {
+      if (item.action?.type === 'retry' || emptySearch(item)) return
+      if ((item.type === 'plan' || item.type === 'message') && !item.questions?.length && !item.text.trim()) return
       if (item.action?.type === 'image' || item.action?.type === 'wait' ||
           (item.action?.type === 'compact' && item.status === 'inProgress')) return
       // Flush a fast skill read before the image starts a separate block.
       if (item.action?.type === 'generate' && timer && group?.tools.has('imageGeneration')) void request()
-      if (item.type !== 'activity' || ['agent', 'compact', 'generate', 'retry'].includes(item.action?.type ?? '')) {
+      if (item.type !== 'activity' || ['agent', 'compact', 'generate'].includes(item.action?.type ?? '')) {
         reset()
         if (item.phase === 'commentary' && item.status === 'completed' && !item.questions?.length) {
           context = toUSVString(safeText(item.text).trim().slice(-320))
         }
         return
       }
-      if (previous || !context) return
+      if (!context || (previous && !emptySearch(previous))) return
       // Use only the action category. No command lines, file paths, tool arguments or output.
       group ??= { id: item.id, tools: new Set(), requested: false }
       if (group.tools.size >= 3 || (!item.action && item.tool?.name !== item.text)) return

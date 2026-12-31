@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { makeTempDir } from './helpers.ts'
-import { assets, checksums, digest, history, publish } from '../scripts/github-release.ts'
+import { assets, checksums, digest, electronZip, history, publish } from '../scripts/github-release.ts'
 import test from 'node:test'
 import { legacyArchive, legacyManifest, marker, releaseManifest, releaseTitle, repo, validateRelease } from '../scripts/release.ts'
 
@@ -52,13 +52,17 @@ test('Electron on Apple Silicon grants V8 JIT only', () => {
   assert.deepEqual(keys(''), [jit])
 })
 
-test('README download links match the local release allowlist', () => {
+test('manual installs share the Electron ZIP while both update channels and the CLI retain their files', () => {
   const readme = script('README.md')
-  assert.equal(new Set(assets).size, 8)
-  for (const name of ['latest.json', 'Flowx.app.tar.gz', 'Flowx.app.tar.gz.sig']) assert.ok(assets.includes(name))
-  const downloads = assets.filter(file => file.startsWith('flowx-cli') || file.endsWith('.dmg'))
-  assert.equal(downloads.length, 2)
-  for (const file of downloads) assert.ok(readme.includes('https://github.com/' + repo + '/releases/latest/download/' + file))
+  const cli = 'flowx-cli-darwin-arm64.tar.gz'
+  assert.deepEqual([...assets].sort(), [cli, electronZip, 'latest-mac.yml', 'Flowx.app.tar.gz',
+    'Flowx.app.tar.gz.sig', 'latest.json', 'SHA256SUMS'].sort())
+  const latest = 'https://github.com/' + repo + '/releases/latest'
+  assert.ok(readme.includes('Apple Silicon · <a href="' + latest + '">'))
+  assert.ok(readme.includes(latest + '/download/' + cli))
+  for (const path of ['scripts/release-local.ts', 'scripts/verify-macos.sh', '.github/workflows/release.yml']) {
+    assert.doesNotMatch(script(path), /\.dmg|scripts\/dmg|hdiutil/)
+  }
 })
 
 const zip = Buffer.from('Electron fixture')

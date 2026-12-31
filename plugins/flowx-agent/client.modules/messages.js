@@ -3,7 +3,7 @@ import { Component, createElement as h, memo, useCallback, useContext, useEffect
 import { api, button, Reveal, icon, PreviewContext, previewImages } from './ui.js'
 import { ReplyActions } from './reply-actions.js'
 import { openRun, Origin } from './tasks.js'
-import { BrowserActivity, browserGroups } from './browser-activity.js'
+import { BrowserActivity, browserGroups, useBrowserLive } from './browser-activity.js'
 import { ActivityGroup, ImageGroup, StandaloneActivity } from './activity.js'
 import { describeActivity } from './activity-summary.js'
 import { GeneratedImages } from './generation.js'
@@ -19,11 +19,42 @@ function generation(item) {
   return item?.type === 'activity' && item.action?.type === 'generate'
 }
 
+// Browser cards and generated outputs have their own slots. An explicit
+// answer also survives trailing work, but never crosses a new user prompt,
+// question or plan. Unphased text before a command can still be progress.
+function replyFor(turn) {
+  if (!turn) return null
+  let trailingWork = false
+  for (let i = turn.items.length - 1; i >= 0; i--) {
+    const item = turn.items[i]
+    if (item.tool?.browser || generation(item)) continue
+    if (item.type === 'activity' || (turn.status === 'completed' && item.phase === 'commentary' && !item.questions?.length)) {
+      trailingWork = true
+      continue
+    }
+    if (item.type !== 'message' || item.questions?.length || item.phase === 'commentary') return null
+    return !trailingWork || item.phase === 'final_answer' ? item : null
+  }
+  return null
+}
+
 function activityGroup(item) {
   if (item?.type !== 'activity' || generation(item)) return null
   if (['agent', 'compact', 'retry'].includes(item.action?.type)) return StandaloneActivity
   return !item.tool && item.action?.type === 'image' && item.status === 'completed' && !item.exitCode
     ? ImageGroup : ActivityGroup
+}
+
+// Only a row that can display this status should suppress the fallback.
+// Ordinary tool groups keep their heading between calls and during approval.
+function statusOwner(item, pending) {
+  if (item?.tool?.browser) return null
+  const group = activityGroup(item)
+  if (group === ActivityGroup) return item
+  if (pending) return null
+  if (group === ImageGroup) return item
+  if (group === StandaloneActivity && (item.status === 'inProgress' || item.action.type === 'retry')) return item
+  return null
 }
 
 // Sort only matched slots within one user message. Keep Flowx-only items
@@ -91,6 +122,9 @@ function transcriptTurn(turn, questionId, answeredNext) {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
     if (item.action?.type === 'wait') continue
+    if (item.action?.type === 'web' && !item.text?.trim()) continue
+    if (item.action?.type === 'retry' && (turn.status !== 'running' || visible.length)) continue
+    if ((item.type === 'plan' || item.type === 'message') && !item.questions?.length && !item.text?.trim()) continue
     if (item.type === 'user') paired = item.responses?.length
     else if (item.questions?.length) {
       const handled = paired || item.id === questionId
@@ -109,16 +143,16 @@ const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edi
   const [expanded, toggle] = useState(false)
   const running = turn.status === 'running'
   const [startedLive] = useState(running || turn.status === 'queued')
-  const { items } = turn
-  const last = items.at(-1)
+  // Only the first step of each browser card occupies a transcript slot.
+  // Later steps update that card without splitting the surrounding work.
+  const browser = turn.items.some(item => item.tool?.browser) && browserGroups(turn.items)
+  const items = browser ? turn.items.filter(item => !item.tool?.browser || browser.groups.has(item)) : turn.items
+  const last = turn.items.at(-1)
   const images = items.filter(generation)
-  const tail = images.length ? items.findLast(item => !generation(item)) : last
-  const reply = tail?.type === 'message' && !tail.questions?.length && tail.phase !== 'commentary' ? tail : null
+  const reply = replyFor(turn)
   const final = turn.status === 'completed' && reply?.text
   const changes = !running && turn.changes?.length ? h(FileChanges, { turn }) : null
   const tools = items.filter(item => item.type === 'activity' && !generation(item) && !item.tool?.browser)
-  const lastBrowser = items.findLast(item => item.tool?.browser)
-  const browserCards = lastBrowser && browserGroups(items)
   const count = tools.length
   // Keep the standalone skill read and commentary visible on image replies.
   const grouped = final && count > 0 && !(images.length && count === 1 && describeActivity(tools[0]).imageSkill)
@@ -148,12 +182,11 @@ const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edi
     }
   }, [expanded, loadOrder, turn.chat, turn.id, visit])
   const total = t('已执行 ') + count + t(' 项操作')
-  // The last tool group owns the status even between calls. Never append a
-  // second row just because the next command hasn't arrived yet.
-  const owner = running && (pending && tools.find(item => item.id === pending.itemId)
-    || (last?.type === 'activity' && last))
+  const reportBrowser = running && !pending && !!last?.tool?.browser
+  const browserLive = useBrowserLive(resources?.browserAgent, reportBrowser && browser.current)
+  const owner = running && statusOwner(pending && tools.find(item => item.id === pending.itemId) || last, pending)
   const status = turn.input.to ? t('正在发送') : pending ? (pending.questions ? t('等待你的回答') : t('等待批准'))
-    : reply?.phase === 'final_answer' ? t('正在回复') : turn.activityTitle || t('正在思考')
+    : reply === last && reply?.phase === 'final_answer' ? t('正在回复') : turn.activityTitle || t('正在思考')
   function message(item, outputs) {
     const live = running && turn.live && item === last && !pending && !item?.questions?.length
     return h('div', { key: outputs ? 'image-reply' : item.id, className: 'ag-message',
@@ -168,7 +201,8 @@ const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edi
     if (item.type === 'user') return h(UserMessage, { key: item.id, message: item, images: turn.input.followupImages?.[item.id] })
     if (item.type === 'card') {
       const View = cardView(item.card.kind)
-      return View ? h(View, { key: item.id, card: item.card, readOnly: connected === false }) : h('small', { key: item.id }, item.text + t(' · 服务不可用'))
+      return View ? h(View, { key: item.id, card: item.card, readOnly: connected === false })
+        : h('small', { className: 'ag-card', key: item.id }, item.text + t(' · 服务不可用'))
     }
     if (!item.text) return null
     if (item.type === 'plan') return h('div', { key: item.id, className: 'ag-plan' }, item.text)
@@ -194,8 +228,9 @@ const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edi
           { owner, pending }))))
     }
     if (item?.tool?.browser) {
-      const activity = browserCards.get(item)
-      if (activity) rows.push(h(BrowserActivity, { key: item.id, items: activity, active: running && lastBrowser === activity.at(-1) }))
+      const group = browser.groups.get(item)
+      const active = running && browser.current === group
+      rows.push(h(BrowserActivity, { key: item.id, group, active, report: active && reportBrowser }))
     } else if (item && !(images.length && item === reply)) rows.push(render(item))
     start = i + 1
   }
@@ -214,11 +249,11 @@ const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edi
       [h('span', { className: expanded && loadOrder ? 'ag-shimmer' : undefined }, Number.isFinite(turn.durationMs) ? elapsed(turn.durationMs) : total), icon('down', 13)],
       { className: startedLive ? 'ag-steps ag-settle' : 'ag-steps', 'data-tooltip': total, 'aria-expanded': expanded, 'aria-busy': expanded && loadOrder }),
     h(ResourceContext.Provider, { value: resources }, rows, !final && changes),
-    running && !owner && (pending || !images.some(item => item.status === 'inProgress')) &&
+    running && !owner && !browserLive && (pending || !images.some(item => item.status === 'inProgress')) &&
     h('div', { className: 'ag-working', role: 'status' },
       h('span', { className: pending ? undefined : 'ag-shimmer' }, status)),
     turn.status === 'interrupted' && (!turn.input.imported || turn.input.stoppedAt != null || turn.durationMs != null) &&
-      h('small', null, t('已停止')),
+      h('small', { className: 'ag-stopped' }, t('已停止')),
     turn.error && h('div', { className: 'ag-error' }, turn.error,
       turn.input.to && connected && button(t('填回输入框'), () => restoreText(turn.input.text), undefined, {
         disabled: !restoreText, 'data-tooltip': restoreText ? undefined : t('请先清空草稿和附件'),
@@ -255,7 +290,7 @@ function useChatTimes(first, latest, connected) {
   const [times, setTimes] = useState(() => new Map())
   const chat = first?.chat
   const opening = first && first.input.sentAt == null && !first.task && !times.has('input-' + first.id) ? first.id : null
-  const reply = latest?.items.at(-1)
+  const reply = replyFor(latest)
   const closing = latest?.status === 'completed' && reply?.type === 'message' && !reply.questions?.length && reply.sentAt == null &&
     !times.has('reply-' + latest.id) ? latest.id : null
   useEffect(() => {

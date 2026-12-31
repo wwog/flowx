@@ -116,11 +116,18 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     const done = Promise.withResolvers<void>()
     // Provider deltas replace an item by id without disturbing transcript order.
     const items = new Map<string, Item>()
+    // Reconnection is a transient status, not an operation. Keep it outside
+    // the ordered map so retries never change a steering message's position.
+    let reconnecting: Item | undefined
     let changes: FileChange[] | undefined
     const pendingDetails = new Map<string, StoredDetails>()
     const turn: Turn = {
       id: randomUUID(), chat: entry.id, status: origin ? 'queued' : 'running',
-      get items() { return Array.from(items.values()) },
+      get items() {
+        const result = Array.from(items.values())
+        if (reconnecting && turn.status === 'running') result.push(reconnecting)
+        return result
+      },
     }
     const controller = new AbortController()
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
@@ -290,7 +297,8 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         store.reverted(entry.id)
       },
       activityTitle(title) {
-        if (!running() || turn.activityTitle === title) return
+        if (!running() || (!reconnecting && turn.activityTitle === title)) return
+        reconnecting = undefined
         turn.activityTitle = title
         timer ??= setTimeout(flush, 80)
       },
@@ -299,6 +307,13 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         const previous = items.get(item.id)
         // An interrupted provider may still report how an existing tool stopped.
         if (signal.aborted && (item.type !== 'activity' || previous?.status !== 'inProgress')) return
+        if (item.action?.type === 'retry') {
+          reconnecting = item
+          timer ??= setTimeout(flush, 80)
+          return
+        }
+        // A heading generated asynchronously for an earlier tool isn't provider progress.
+        if (!previous || !item.activityLabel || previous.activityLabel) reconnecting = undefined
         // SSE clients merge turn fields. Clear the live heading explicitly at a message boundary.
         if (turn.activityTitle && item.type !== 'activity') turn.activityTitle = null
         if (item.type === 'message' && item.text || item.type === 'user') {
@@ -332,6 +347,10 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       async ask({ session, command, toolInput, manual, ...value }, requestSignal) {
         const cancelled = AbortSignal.any([signal, requestSignal])
         if (cancelled.aborted || !running()) return { accept: false, answers: {} }
+        if (reconnecting) {
+          reconnecting = undefined
+          timer ??= setTimeout(flush, 80)
+        }
         // Answer only the single operation. Never synthesize input, a reusable
         // grant or an approval that the provider does not support.
         if (options.policy === 'full-access' && !manual && !value.questions) {

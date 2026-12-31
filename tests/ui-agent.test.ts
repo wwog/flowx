@@ -564,7 +564,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await click('.ag-group-toggle[aria-label="检查插件市场"]')
   await wait('.ag-activity-row.active')
   assert.equal(toolRequests.length, 0)
-  await click('.ag-activity-row[aria-label="Flowx search"][data-tooltip="搜索 Flowx 能力 · 城市天气"]')
+  await click('.ag-activity-row[aria-label="Flowx search"]:not([data-tooltip])')
   assert.match((await wait('.ag-tool-details')).textContent!, /flowx_search.*城市天气/)
   await click('.ag-tool-payload [aria-label="重试"]')
   const args = await wait('pre[aria-label="调用参数"]')
@@ -597,7 +597,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   assert.equal(find('.ag-activity:last-child pre[aria-label="返回结果"]'), null)
   const done = { ...cua, status: 'completed', tool: { ...cua.tool, durationMs: 1234, detailsVersion: 2 } }
   stream().emit('turn', { turn: { ...turn, items: [searchTool, done] }, requests: [] })
-  await wait('.ag-group-toggle[aria-label="已使用 Flowx Runtime 集成已运行一条命令"]')
+  await wait('.ag-group-toggle[aria-label="处理中"][data-tooltip="已使用 Flowx Runtime 集成已运行一条命令"]')
   await wait('.ag-activity:last-child .ag-tool-payload [role=status]')
   const toolOutput = '插件市场\n<img src="test"> <script>unsafe()</script>'
   toolResult.resolve(Response.json({ arguments: computerArgs, result: toolOutput, imageCount: 2 }))
@@ -670,13 +670,13 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   const updates = [...items.slice(0, -1), { ...activity, detail: 'first\nsecond', status: 'completed', exitCode: 0 }]
   const split = [...updates, { id: 'msg2', type: 'message', text: '继续验证' }, { ...activity, id: 'second', status: 'completed' }]
   stream().emit('turn', { turn: { ...turn, items: split }, requests: [] })
-  await wait('[aria-label="已运行一条命令"]')
+  await wait('[aria-label="处理中"][data-tooltip="已运行一条命令"]')
   assert.deepEqual(Array.from(document.querySelectorAll('.ag-group-label'), el => el.textContent),
-    ['已读取一个文件已搜索文件 1 次已运行一条命令', '已运行一条命令'])
+    ['已读取一个文件已搜索文件 1 次已运行一条命令', '处理中'])
   assert.equal(find('.ag-activity'), null)
   assert.equal(document.querySelectorAll('.ag-message').length, 2)
   assert.equal(find('.ag-working'), null)
-  assert.equal(find('.ag-group-label[role=status]')!.textContent, '已运行一条命令')
+  assert.equal(find('.ag-group-label[role=status]')!.textContent, '处理中')
   assert.equal(document.querySelectorAll('.ag-messages .ag-shimmer').length, 1)
   const tail = find('.ag-group-label[role=status]')!
   const activityLabel = { summary: '检查会话配置', past: '已检查会话配置' }

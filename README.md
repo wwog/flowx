@@ -14,7 +14,7 @@
 <p align="center">
   <a href="https://github.com/wwog/flowx/releases/latest"><strong>最新版本</strong></a> ·
   <a href="https://github.com/wwog/flowx-marketplace">官方插件市场</a><br>
-  Apple Silicon · <a href="https://github.com/wwog/flowx/releases/latest/download/Flowx-darwin-arm64.dmg">桌面版 ↓</a> ·
+  Apple Silicon · <a href="https://github.com/wwog/flowx/releases/latest">桌面版 ZIP ↓</a> ·
   <a href="https://github.com/wwog/flowx/releases/latest/download/flowx-cli-darwin-arm64.tar.gz">CLI ↓</a><br>
   Intel · <a href="https://github.com/wwog/flowx/releases/latest/download/Flowx-darwin-x64.dmg">桌面版 ↓</a> ·
   <a href="https://github.com/wwog/flowx/releases/latest/download/flowx-cli-darwin-x64.tar.gz">CLI ↓</a><br>

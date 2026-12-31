@@ -3,37 +3,50 @@ import { ResourceContext } from './resources.js'
 import { icon, Reveal, useDisclosure } from './ui.js'
 import { t } from './locale.js'
 
-// Keep the card at the first browser action. A progress message or a tab
-// switch is not a second browser session. A finish closes that group.
+// The card belongs to the session, even across a follow-up prompt. Keep its
+// original slot and controls until finish or a new session.
 export function browserGroups(items) {
   const groups = new Map()
   let current
   for (const item of items) {
-    if (item.type === 'user') current = undefined
     const browser = item.tool?.browser
     if (!browser) continue
-    if (!current || current[0].tool.browser.session !== browser.session) {
-      current = []
+    if (!current || current.session !== browser.session || current.latest.tool.browser.action === 'finish') {
+      current = { session: browser.session, items: [] }
       groups.set(item, current)
     }
-    current.push(item)
-    if (browser.action === 'finish') current = undefined
+    current.items.push(item)
+    current.latest = item
+    if (browser.tab) current.tab = browser.tab
   }
-  return groups
+  return { groups, current }
 }
 
 const empty = () => () => {}
-export function BrowserActivity({ items, active }) {
+function isLive(group, active, display) {
+  const current = display?.session === group.session ? display : undefined
+  return !!(current?.paused || active && group.latest.tool.browser.action !== 'finish' &&
+    (group.latest.status === 'inProgress' || current?.running))
+}
+
+// Subscribe to the status only. A preview frame must not rerender the transcript.
+export function useBrowserLive(controller, group) {
+  return useSyncExternalStore(group && controller?.subscribe || empty,
+    () => !!group && isLive(group, true, controller?.snapshot(group.tab, group.session)),
+    () => !!group && isLive(group, true))
+}
+
+export function BrowserActivity({ group, active, report }) {
   const controller = useContext(ResourceContext)?.browserAgent
   const [expanded, toggle] = useDisclosure()
-  const latest = items.at(-1)
-  const { session, action } = latest.tool.browser
-  const previous = items.findLast(item => item.tool.browser.tab)?.tool.browser.tab
-  const display = useSyncExternalStore(controller?.subscribe ?? empty, () => controller?.snapshot(previous, active ? session : undefined))
+  const { items, latest, tab, session } = group
+  const { action } = latest.tool.browser
+  const display = useSyncExternalStore(controller?.subscribe ?? empty,
+    () => controller?.snapshot(tab, active ? session : undefined), () => undefined)
   const available = !!display
   const current = display?.session === session ? display : undefined
   const failed = latest.status === 'failed'
-  const live = current?.paused || active && action !== 'finish' && (latest.status === 'inProgress' || current?.running)
+  const live = isLive(group, active, display)
   const paused = live && (current?.paused ?? (action === 'takeover'))
   const preview = current?.preview
   const thumbnail = !live && preview
@@ -56,7 +69,7 @@ export function BrowserActivity({ items, active }) {
       h('button', { type: 'button', className: 'ag-browser-open', disabled: !available, 'aria-label': label + ' · ' + subtitle, 'data-tooltip': title, onClick: focus },
         thumbnail ? h('img', { alt: '', width: 60, height: 40, src: thumbnail }) : icon('browser', 24),
         h('span', { className: 'ag-browser-copy' },
-          h('span', { className: live && !paused ? 'ag-shimmer' : undefined, role: live ? 'status' : undefined }, label),
+          h('span', { className: live && report && !paused ? 'ag-shimmer' : undefined, role: live && (report || paused) ? 'status' : undefined }, label),
           h('small', null, thumbnail && icon('browser', 13), subtitle))),
       h('button', { type: 'button', className: 'ag-browser-steps', 'aria-expanded': !!expanded,
         'aria-label': t('浏览器操作记录'), 'data-tooltip': t('浏览器操作记录'),

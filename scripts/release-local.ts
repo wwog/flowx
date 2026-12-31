@@ -31,7 +31,6 @@ function checkMac() {
   accessSync('signing-local/Flowx.p12')
   output('git', 'check-ignore', 'signing-local/Flowx.p12')
   output('security', 'find-generic-password', '-s', 'Flowx-Developer-ID-P12')
-  output('uv', '--version')
   output('xcrun', 'notarytool', 'history', ...credentials, '-f', 'json')
 }
 
@@ -50,9 +49,6 @@ export function notarize(stage: string, profile = credentials) {
 }
 
 async function packageApps(stage: string, notes: string, releases: Release[]) {
-  const python = join(stage, 'venv/bin/python')
-  run('uv', 'venv', '--no-project', join(stage, 'venv'))
-  run('uv', 'pip', 'install', '--python', python, '--only-binary', ':all:', '--require-hashes', '-r', 'scripts/dmg/requirements.txt')
   run('bash', 'scripts/build-macos.sh', stage)
   run('bash', 'scripts/sign-macos-cli.sh', stage)
   notarize(stage)
@@ -64,13 +60,11 @@ async function packageApps(stage: string, notes: string, releases: Release[]) {
 
 export function bundleApps(stage: string) {
   const out = join(stage, 'output')
-  const python = join(stage, 'venv/bin/python')
   const dir = join(stage, 'arm64')
   const app = join(dir, 'Flowx.app')
   execFileSync('tar', ['-czf', join(out, legacyArchive), '-C', dir, 'Flowx.app'],
     { env: { ...process.env, COPYFILE_DISABLE: '1' } })
   run('ditto', '-c', '-k', '--keepParent', app, join(out, electronZip))
-  run(python, 'scripts/dmg/build.py', app, join(out, 'Flowx-darwin-arm64.dmg'))
 }
 
 export function writeManifest(out: string, notes: string, releases: Release[]) {

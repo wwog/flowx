@@ -9,9 +9,9 @@ import { ResourceLink } from './resources.js'
 export function StandaloneActivity({ items: [item], turn, owner, history }) {
   const row = describeActivity(item, turn.status === 'running', false)
   const active = !!owner && (row.active || row.type === 'retry')
-  return h('div', { className: history ? 'ag-history-group' : 'ag-activity-group' },
+  return h('div', { className: history ? 'ag-history-group' : 'ag-activity-group', role: active ? 'status' : undefined },
     item.tool || item.detail ? h(Activity, { row, turn, active })
-      : h('div', { className: 'ag-activity-row', role: active ? 'status' : undefined },
+      : h('div', { className: 'ag-activity-row' },
           icon(row.glyph, 16), h('span', { className: active ? 'ag-shimmer' : undefined }, row.label)))
 }
 
@@ -41,7 +41,7 @@ export function ActivityGroup({ items, owner, pending, turn, history, nextImage 
   else if (pending) text = pending.questions ? t('等待你的回答') : t('等待批准')
   else if (failed && !executing) text = totals
   else if (turn.activityTitle || heading) text = turn.activityTitle || heading.summary
-  else if (!executing) text = totals
+  else if (!executing) text = t('处理中')
   else text = current.heading || current.label + (current.target || '')
   return h('div', { className: history ? 'ag-history-group' : 'ag-activity-group' },
     button(text, () => toggle(!open), [
@@ -51,7 +51,8 @@ export function ActivityGroup({ items, owner, pending, turn, history, nextImage 
       h('span', { className: 'ag-group-label' + (active && (!open || !executing) ? ' ag-shimmer' : ''),
         role: owner ? 'status' : undefined }, text),
       icon('down', 13),
-    ], { className: 'ag-group-toggle', 'aria-expanded': open, 'data-tooltip': executing || pending ? text : description }),
+    ], { className: 'ag-group-toggle', 'aria-expanded': open,
+      'data-tooltip': executing || pending || text === description ? undefined : description }),
     h(Reveal, { open }, () => h(ActivityList, { rows, turn, current: executing && current })))
 }
 
@@ -186,7 +187,7 @@ function Panel({ row: { item, type, command, original, status }, turn }) {
       button(full ? t('收起命令') : t('展开命令'), () => expand(!full),
         h(Reveal, { open: full, inline: true, preview: true }, shown =>
           h('span', { className: shown ? undefined : 'ag-clamped' }, h('span', { className: 'ag-prompt' }, '$ '), shell)),
-        { 'aria-expanded': full }),
+        { 'aria-expanded': full, 'data-tooltip': undefined }),
       h(Copy, { text: shell, label: t('复制命令') })),
     item.tool?.detailsVersion
       ? h(ToolPayload, { chat: turn.chat, turn: turn.id, item: item.id, version: item.tool.detailsVersion, error: item.detail })
@@ -215,7 +216,6 @@ function Activity({ row, calls, turn, inspect, index, active }) {
   const target = index == null ? row.target : ' · ' + (command || item.tool?.input || item.text)
   const showStatus = failed || waiting
   const name = label + (target || '') + suffix + (showStatus ? ' · ' + status : '')
-  const hint = source && !repeated ? [item.text, item.tool.input].filter(Boolean).join(' · ') : row.paths[0] || item.action?.path || command || name
   const content = [
     icon(glyph, 16),
     h('span', { className: summary }, label,
@@ -230,7 +230,7 @@ function Activity({ row, calls, turn, inspect, index, active }) {
     toggle(!open)
   }
   return h('div', { className: 'ag-activity' },
-    button(name, click, content, { className, 'aria-expanded': open, 'data-tooltip': hint }),
+    button(name, click, content, { className, 'aria-expanded': open, 'data-tooltip': undefined }),
     h(Reveal, { open }, () => edit ? h(DiffCard, { file: edit }) : repeated
       ? h('div', { className: 'ag-activity-list' }, calls.map((entry, index) =>
           h(Activity, { key: entry.item.id, row: entry, turn, index })))

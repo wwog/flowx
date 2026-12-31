@@ -9,7 +9,7 @@ import manifest from '../package.json' with { type: 'json' }
 
 export const electronZip = 'Flowx-' + manifest.version + '-arm64.zip'
 export const assets = [
-  'Flowx-darwin-arm64.dmg', 'flowx-cli-darwin-arm64.tar.gz',
+  'flowx-cli-darwin-arm64.tar.gz',
   electronZip, 'latest-mac.yml', legacyArchive, legacyArchive + '.sig', 'latest.json', 'SHA256SUMS',
 ]
 

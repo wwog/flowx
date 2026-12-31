@@ -36,8 +36,6 @@ jobs:
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/flowx-release"
-          python3 -m venv "$stage/venv"
-          "$stage/venv/bin/python" -m pip install --only-binary=:all: --require-hashes -r scripts/dmg/requirements.txt
           bash scripts/build-macos.sh "$stage"
           git diff --exit-code HEAD
       - name: Sign Electron, helpers and native modules with Developer ID
@@ -66,7 +64,7 @@ jobs:
             --apple-id "${APPLE_ID:?}" --password "${APPLE_PASSWORD:?}" --team-id "${APPLE_TEAM_ID:?}" >/dev/null 2>&1
           unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID password
           node scripts/release-ci.ts notarize
-      - name: Build DMG and archives from stapled app
+      - name: Build both update archives from stapled app
         run: node scripts/release-ci.ts bundle
       - name: Sign archive for existing 0.1.20 clients
         env:

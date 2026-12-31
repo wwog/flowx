@@ -87,19 +87,21 @@ export function useAgentRead(path, { body, version, visit } = {}) {
   const active = useRef()
   const pending = useRef()
   const key = JSON.stringify([path, body])
-  const retry = useCallback(async () => {
+  const retry = useCallback(async ({ background = false } = {}) => {
     if (active.current !== retry || typeof path !== 'string' || visit?.aborted) return
+    if (background && pending.current?.key === key) return
     pending.current?.controller.abort()
     const controller = new AbortController()
     const request = pending.current = { key, controller, updates: new Map() }
-    set(old => ({ key, version, loading: true, data: old.key === key ? old.data : undefined }))
+    set(old => background && old.key === key ? { ...old, loading: true }
+      : { key, version, loading: true, data: old.key === key ? old.data : undefined })
     try {
       let data = await api(path, body, controller.signal)
       if (controller.signal.aborted) return
       for (const apply of request.updates.values()) data = apply(data, false)
       set({ key, version, data })
     } catch (error) {
-      if (!controller.signal.aborted) set(old => ({ ...old, loading: false, error: error.message }))
+      if (!controller.signal.aborted) set(old => ({ ...old, loading: false, error: error.message, failures: (old.failures ?? 0) + 1 }))
     } finally {
       if (request === pending.current) pending.current = null
     }
@@ -123,7 +125,7 @@ export function useAgentRead(path, { body, version, visit } = {}) {
   const current = result.key === key && result.version === version
   return {
     data: result.key === key ? result.data : undefined, error: current && result.error, retry, update,
-    loading: typeof path === 'string' && (!current || result.loading),
+    loading: typeof path === 'string' && (!current || result.loading), failures: current ? result.failures ?? 0 : 0,
   }
 }
 

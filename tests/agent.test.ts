@@ -718,6 +718,9 @@ test('Codex keeps only explicit public headings and ignores invalid, repeated or
   assert.deepEqual(titles, ['核对项目配置', '检查配置文件'])
   const cmd = { type: 'commandExecution', id: 'cmd', command: 'echo' }
   complete({ type: 'agentMessage', phase: 'commentary', id: 'm', text: '检查工作区' })
+  complete({ type: 'webSearch', id: 'search', query: ' ' })
+  record({ method: 'turn/plan/updated', params: { plan: [] } })
+  record({ method: 'error', params: { willRetry: true } })
   complete(cmd)
   t.mock.timers.tick(300)
   await sleep(0)
@@ -1174,6 +1177,7 @@ test('a workflow receipt does not answer a private question or reorder a synchro
           sink.item({ id: 'answer', type: 'message', text: '收到' })
         })
         sink.item({ id: 'q', type: 'message', text: '城市？', questions: [{ id: 'city', text: '城市？' }] })
+        sink.item({ id: 'retry', type: 'activity', text: '正在重新连接', action: { type: 'retry' } })
         await done.promise
       },
     })
@@ -1185,6 +1189,7 @@ test('a workflow receipt does not answer a private question or reorder a synchro
   const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
   const turn = channel.receive({ id: '1', text: '天气' })
   await waitFor(() => sent[0])
+  await until(host, chat, s => s.turns[0].items.at(-1)?.action?.type === 'retry')
   channel.recordWorkflowMessage({ id: '2', action: 'received', text: '广州', definitionId: 'task', runId: 'a' })
   assert.equal((await json(host, '/chats/' + chat)).requests.length, 1)
   await channel.receive({ id: '3', text: '成都' })
