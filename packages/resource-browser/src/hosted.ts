@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { createInterface } from 'node:readline'
+import { receiveReplies } from './browser-wire.ts'
 import type { Duplex } from 'node:stream'
 import type { Context } from '@flowx/kernel'
 import { HttpError, HttpResult, objectBody, type FlowxRequest } from '@flowx/server'
@@ -23,7 +23,6 @@ export function hostedBrowser(ctx: Context) {
   const pipe = stream
   const clients = new Map<string, Workspace>()
   const pending = new Map<string, { workspace: Workspace; done(error?: Error, result?: Data): void }>()
-  const lines = createInterface({ input: pipe })
   let stopped = false
   function send(message: Data) {
     if (pipe.writable) pipe.write(JSON.stringify(message) + '\n')
@@ -45,15 +44,11 @@ export function hostedBrowser(ctx: Context) {
     clearInterval(timer)
     for (const [key, client] of clients) drop(key, client)
     pipe.off('close', stop)
-    lines.close()
+    detach()
   }
-  lines.on('line', line => {
-    try {
-      const { id, result, error } = JSON.parse(line)
-      pending.get(id)?.done(error ? new HttpError(409, 'BROWSER_ACTION', String(error).slice(0, 500)) : undefined, result)
-    } catch { stop() }
-  })
-  lines.on('error', stop)
+  const detach = receiveReplies(pipe, ({ id, result, error }) => {
+    pending.get(id)?.done(error ? new HttpError(409, 'BROWSER_ACTION', error.slice(0, 500)) : undefined, result)
+  }, stop)
   pipe.once('close', stop)
   ctx.effect(() => stop)
 
@@ -128,20 +123,22 @@ export function hostedBrowser(ctx: Context) {
       client = workspace
     }
     if (!client || client.owner !== identity) throw unavailable()
-    // Public tunnels only use the paired origin. Never exchange ICE
-    // candidates with an Internet client or require a third-party relay.
+    // The authenticated listener selects discovery. Never accept a STUN
+    // server or relay credentials from a browser request.
     const tunnel = !!req.listener?.openEvents
-    if (tunnel && data.op === 'video' && data.offer !== undefined) throw invalid()
+    const stun = tunnel && req.listener!.origin.startsWith('https:') ? 'stun:stun.cloudflare.com:3478' : null
+    if (data.op === 'video' && data.action === 'start') data.stun = stun
+    if (data.op === 'ping') return {}
     const result = await request(client, 'user', data, req.signal)
-    if (data.op === 'connect') return { ...result, tunnel }
+    if (data.op === 'connect') return { ...result, tunnel, stun }
     if (data.op === 'video' && data.action === 'read') {
-      if (typeof result.video !== 'string') throw unavailable()
-      return new HttpResult(Buffer.from(result.video, 'base64'), { headers: {
+      if (!Buffer.isBuffer(result.video)) throw unavailable()
+      return new HttpResult(result.video, { headers: {
         'cache-control': 'private, no-store, no-transform', 'content-type': 'application/octet-stream',
       } })
     }
     if (data.op === 'frame') {
-      const jpeg = typeof result.jpeg === 'string' ? Buffer.from(result.jpeg, 'base64') : undefined
+      const jpeg = Buffer.isBuffer(result.jpeg) ? result.jpeg : undefined
       return new HttpResult(jpeg, { status: jpeg ? 200 : 204, headers: {
         'cache-control': 'private, no-store', 'content-type': 'image/jpeg', 'x-flowx-frame': String(result.frame ?? 0),
       } })

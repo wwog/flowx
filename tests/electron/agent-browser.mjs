@@ -47,6 +47,11 @@ async function exercise(ctx, url) {
   }, 'inline preview')
   assert.equal(await dom('document.querySelector(".rb-panel").hidden'), true)
   assert.equal(await dom('document.querySelector(".ag-browser-viewport img").naturalWidth > 0'), true)
+  // In an inactive workbench, Chromium can move DOM focus to a guest
+  // without a focusout event on the composer.
+  const otherWindow = new BrowserWindow({ width: 420, height: 340 })
+  otherWindow.focus()
+  await until(() => !win.isFocused(), 'switch to the other window')
   await dom(`(() => {
     const input = document.querySelector('.ag-box textarea')
     input.focus()
@@ -66,6 +71,8 @@ async function exercise(ctx, url) {
   assert.equal(await dom('document.activeElement.matches(".ag-box textarea")'), true, 'background actions retain composer focus')
   assert.deepEqual(await dom('[document.activeElement.value,document.activeElement.selectionStart,document.activeElement.selectionEnd]'),
     ['work in progress', 2, 5])
+  otherWindow.destroy()
+  win.focus()
   await click('.ag-browser-control')
   await until(() => dom('!!document.querySelector(".rb-panel:not([hidden]) .rb-agent-paused")'), 'takeover')
   assert.equal(await dom('document.querySelector(".ag-browser-viewport img")'), null)
@@ -300,7 +307,7 @@ async function hosted(ctx, url, entry) {
       return Math.abs(await guest.executeJavaScript('innerWidth') - width) < 2
     }, entry + ' viewport')
     const mode = () => dom('document.querySelector(".rb-remote")?.dataset.transport')
-    const video = () => until(async () => (await mode()) === (entry === 'remote' ? 'avc1.42E02A' : 'webrtc') &&
+    const video = (target = 'webrtc') => until(async () => (await mode()) === target &&
       !guest.isPainting(), entry + ' video')
     await video()
     const bounds = await dom(`(() => {
@@ -311,17 +318,35 @@ async function hosted(ctx, url, entry) {
     assert.ok(Math.abs(bounds[0] / bounds[1] - bounds[2] / bounds[3]) < .01)
     const sender = () => webContents.getAllWebContents().find(w => w.getURL().endsWith('/ui-browser/media.html'))
     assert.ok(sender())
-    if (entry === 'remote') {
-      const status = await dom(`fetch('/api/resources/browser', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-flowx-resource': '1' },
-        body: JSON.stringify({ client: ${agent}.id, op: 'video', action: 'start',
-          id: ${browser}.pages()[0].view.guestId, offer: 'm=video ', token: '0'.repeat(32) })
-      }).then(r => r.status)`)
-      assert.equal(status, 400, 'tunnels do not exchange private ICE candidates')
+    const footer = 'document.querySelector(".rb-stream-status")'
+    await until(() => dom(footer + '.querySelector(".rb-latency").textContent.endsWith(" ms")'), entry + ' measured latency')
+    assert.equal(await dom(footer + '.querySelector(".rb-route").textContent'), '直连')
+    const setting = key => footer + '.querySelector("[data-setting=' + key + ']")'
+    const choose = async (key, value) => {
+      await dom(setting(key) + '.click()')
+      await dom(`document.querySelector('.rb-popup [data-value="${value}"]').click()`)
+    }
+    if (entry === 'local') {
+      const first = sender()
+      const height = await guest.executeJavaScript('innerHeight')
+      assert.equal(await dom(setting('quality') + '.textContent'), '智能')
+      assert.equal(await dom(setting('fps') + '.textContent'), '60 FPS')
+      await choose('fps', 24)
+      await until(() => guest.getFrameRate() === 24, 'lower frame target applied live')
+      await choose('quality', 'sd')
+      assert.equal(await dom(setting('fps') + '.textContent'), '24 FPS')
+      assert.equal(await dom(setting('quality') + '.textContent'), '标清')
+      await until(() => dom('document.querySelector(".rb-remote-video").width < ' + bounds[0]), 'SD output shrinks')
+      await choose('fps', 60)
+      assert.equal(await dom(setting('quality') + '.textContent'), '标清')
+      await choose('quality', 'auto')
+      await until(() => guest.getFrameRate() === 60, 'restore frame target')
+      assert.equal(sender(), first)
+      assert.equal(await guest.executeJavaScript('innerHeight'), height)
     }
     // Validate changing pixels in the actual decoder surface, not only
     // the guest DOM or a static image from before the transport switch.
-    for (const color of ['red', 'blue']) {
+    for (const color of ['red', 'blue', 'red', 'blue']) {
       await guest.executeJavaScript(`(() => {
         const marker = document.getElementById("marker") || document.body.appendChild(document.createElement("div"))
         marker.id = 'marker'
@@ -340,9 +365,33 @@ async function hosted(ctx, url, entry) {
     if (entry === 'remote') {
       const first = sender()
       first.close()
-      await until(async () => guest.isPainting() && await mode() === 'jpeg', 'lost encoder restores images')
-      await video()
-      assert.notEqual(sender(), first, 'reconnected on the same guest')
+      await video('avc1.42E02A')
+      assert.notEqual(sender(), first, 'lost direct connection falls back to the paired tunnel')
+      assert.equal(await dom(footer + '.querySelector(".rb-route").textContent'), '隧道')
+      await until(() => dom(footer + '.querySelector(".rb-latency").textContent.endsWith(" ms")'), 'tunnel RTT')
+      await choose('quality', 'hd')
+      await choose('fps', 30)
+      await until(() => guest.getFrameRate() === 30, 'tunnel config')
+      await choose('quality', 'auto')
+      await choose('fps', 60)
+      await until(() => guest.getFrameRate() === 60, 'tunnel target 60')
+      // No viable ICE candidates on a new network. Only the transport
+      // should change, without losing the open document or pairing.
+      const previous = sender()
+      await dom(`(() => {
+        const Peer = window.RTCPeerConnection
+        window.RTCPeerConnection = class extends Peer {
+          constructor() {
+            super({ iceTransportPolicy: 'relay', iceServers: [] })
+            window.RTCPeerConnection = Peer
+          }
+        }
+        window.dispatchEvent(new Event('online'))
+      })()`)
+      await until(() => previous.isDestroyed(), 'retry direct after network change')
+      await video('avc1.42E02A')
+      assert.equal(await dom(footer + '.querySelector(".rb-route").textContent'), '隧道')
+      assert.equal(await guest.executeJavaScript('!!document.getElementById("marker")'), true)
     }
     if (entry === 'local') {
       const first = sender()
@@ -361,8 +410,38 @@ async function hosted(ctx, url, entry) {
     const value = () => guest.executeJavaScript('document.querySelector("input").value')
     await until(async () => await value() === '互联', entry + ' input')
     if (entry === 'local') {
+      // A subframe can have a different origin from the page in the address bar.
+      const form = createServer((_, res) => {
+        res.writeHead(200, { 'content-type': 'text/html' })
+        res.end('<body style="margin:0"><input type="file" multiple>')
+      })
+      form.listen(0, '127.0.0.1')
+      await once(form, 'listening')
+      try {
+        const origin = 'http://127.0.0.1:' + form.address().port
+        await guest.executeJavaScript(`new Promise(resolve => {
+          const frame = document.querySelector('iframe')
+          frame.onload = () => resolve(true)
+          frame.removeAttribute('srcdoc')
+          frame.src = '${origin}/'
+        })`)
+        await click('iframe')
+        await until(() => dom('!!document.querySelector(".rb-transfer input[multiple]")'), 'embedded file request')
+        assert.ok(await dom('document.querySelector(".rb-transfer span").textContent.endsWith("' + origin + '")'))
+        await dom('window.previousPicker = document.querySelector(".rb-transfer input"); true')
+        await guest.executeJavaScript('document.querySelector("iframe").remove()')
+        await until(() => dom('document.querySelector(".rb-transfer").hidden'), 'frame removal cancels upload')
+      } finally { form.close() }
       await click('input[type=file]')
       await until(() => dom('!!document.querySelector(".rb-transfer:not([hidden])")'), 'remote picker')
+      assert.equal(await dom('previousPicker === document.querySelector(".rb-transfer input")'), false)
+      await dom(`(() => {
+        const transfer = new DataTransfer()
+        transfer.items.add(new File(['Expired selection'], 'old.txt'))
+        previousPicker.files = transfer.files
+        previousPicker.dispatchEvent(new Event('change'))
+        delete window.previousPicker
+      })()`)
       await dom(`(() => {
         const field = document.querySelector('.rb-transfer input')
         const transfer = new DataTransfer()

@@ -295,7 +295,7 @@ export function page({ tab, target, desktop, remote, create, web }) {
     if (remote) {
       if (!resume) await native(id, { type: 'prepare' })
       if (disposed) return
-      display = remote.bind({ id, node, surface, update(data) {
+      display = remote.bind({ id, tab, node, surface, update(data) {
         if (data.url && data.url !== 'about:blank') error.hidden = true
         state(data)
       }, failed, fail: message => toast.show(message), remove: tab.close,
@@ -379,6 +379,7 @@ export function page({ tab, target, desktop, remote, create, web }) {
       options.setAttribute('aria-label', t('浏览器选项'))
       address.translate()
       device.translate()
+      display?.translate()
       find.translate(t('在页面中查找'))
     },
     visible(value) {

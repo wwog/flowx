@@ -337,6 +337,33 @@ export const css = `
 .rb-transfer span { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .rb-panel .rb-transfer button { padding:4px 8px; border-radius:10px; background:var(--fx-panel-2) }
 .rb-panel .rb-transfer button:first-of-type { color:var(--fx-blue) }
+.rb-stream-status { position:relative; display:flex; flex:none; align-items:center; gap:5px;
+  height:30px; padding:0 6px 0 11px; border-top:1px solid var(--fx-border); background:var(--fx-bg);
+  color:var(--fx-muted); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap; user-select:none }
+.rb-stream-status .rb-space { flex:1; min-width:0 }
+.rb-panel .rb-stream-menu { width:min(158px,calc(100vw - 12px)) }
+.rb-stream-status .rb-route { min-width:0; overflow:hidden; text-overflow:ellipsis }
+.rb-signal { display:flex; gap:1.5px; align-items:flex-end; color:var(--fx-green) }
+.rb-signal i { width:2.5px; border-radius:1px; background:currentColor; height:4px }
+.rb-signal i:nth-child(2) { height:6px }
+.rb-signal i:nth-child(3) { height:9px }
+.rb-signal i:nth-child(4) { height:12px }
+.rb-signal[data-strength="0"] { color:var(--fx-muted) }
+.rb-signal[data-strength="1"],.rb-signal[data-strength="2"] { color:var(--fx-orange,var(--fx-muted)) }
+.rb-signal[data-strength="0"] i,.rb-signal[data-strength="1"] i:nth-child(n+2),
+.rb-signal[data-strength="2"] i:nth-child(n+3),.rb-signal[data-strength="3"] i:last-child { opacity:.24 }
+.rb-panel .rb-stream-status button { display:flex; flex:none; align-items:center; gap:4px; height:24px;
+  padding:0 6px; border-radius:7px; color:var(--fx-ink) }
+.rb-stream-status button svg { color:var(--fx-muted) }
+.rb-panel .rb-stream-status button:is(:hover,[aria-expanded=true]) { background:var(--fx-hover) }
+@media (pointer:coarse) {
+  .rb-stream-status { height:38px }
+  .rb-panel .rb-stream-status button { height:34px; padding:0 9px }
+}
+@container resources (width < 300px) {
+  .rb-stream-status .rb-route { display:none }
+  .rb-panel .rb-stream-status button { padding:0 3px }
+}
 .rb-remote { position:absolute; inset:0; touch-action:none; user-select:none; -webkit-user-select:none }
 .rb-remote-video { position:absolute; inset:0; object-fit:fill }
 .rb-remote-image, .rb-remote-video { display:block; width:100%; height:100%; pointer-events:none }

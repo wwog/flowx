@@ -2,6 +2,7 @@ import { dialog } from 'electron'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pageURL } from '../../src/policy.ts'
 import { hostedPages } from './hosted.mjs'
+import { uploadTarget } from './transfers.mjs'
 import { inspectPage } from './dom.js'
 
 const keys = new Set(['Enter', 'Escape', 'Tab', 'Space', 'Backspace', 'Delete', 'Home', 'End',
@@ -120,21 +121,22 @@ export function agentBrowser(ctx) {
         if (type === 'upload') {
           // Use only files selected by the user. Pin both the document
           // and input so a redirect or layout change cannot receive the files.
-          const hit = async p => (await send('DOM.getNodeForLocation', { x: Math.floor(p.x), y: Math.floor(p.y) })).backendNodeId
-          const backendNodeId = await hit(point)
-          const { node } = await send('DOM.describeNode', { backendNodeId })
-          if (node.localName !== 'input') throw Error('File input unavailable')
-          const origin = web.getURL()
-          const multiple = node.attributes.some((name, i) => i % 2 === 0 && name === 'multiple')
-          const filePaths = tab.transfers ? await tab.transfers.choose(multiple, operation.signal)
+          const hit = p => send('DOM.getNodeForLocation', { x: Math.floor(p.x), y: Math.floor(p.y) })
+          const url = web.getURL()
+          const initial = await hit(point)
+          const target = await uploadTarget(send, initial)
+          const filePaths = tab.transfers ? await tab.transfers.choose(target, operation.signal)
             : (await dialog.showOpenDialog(win, {
-              message: 'Upload to ' + new URL(origin).origin,
-              properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'],
+              message: 'Upload to ' + target.origin,
+              properties: target.multiple ? ['openFile', 'multiSelections'] : ['openFile'],
             })).filePaths
           check()
           if (!filePaths.length) throw Error('File selection cancelled')
-          if (web.getURL() !== origin || await hit(await inspect('upload')) !== backendNodeId) throw Error('File input changed')
-          await send('DOM.setFileInputFiles', { backendNodeId, files: filePaths })
+          const current = await hit(await inspect('upload'))
+          if (web.getURL() !== url || current.frameId !== initial.frameId || current.backendNodeId !== initial.backendNodeId) {
+            throw Error('File input changed')
+          }
+          await target.commit(filePaths)
           return { selected: filePaths.length }
         }
         const lastDownload = tab.downloads.at(-1)

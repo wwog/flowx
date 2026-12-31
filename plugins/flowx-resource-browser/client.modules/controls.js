@@ -32,13 +32,14 @@ export function popup(tab, name) {
     menu.replaceChildren(...rows.filter(Boolean))
     for (const item of menu.querySelectorAll('button,a')) {
       item.tabIndex = -1
-      item.setAttribute('role', 'menuitem')
+      item.setAttribute('role', item.hasAttribute('aria-checked') ? 'menuitemradio' : 'menuitem')
     }
     tab.head.closest('.rb-panel').append(menu)
     menu.showPopover?.()
     const anchor = button.getBoundingClientRect()
     const x = point?.clientX || anchor.right - menu.offsetWidth
-    const y = point?.clientY || anchor.bottom + 6
+    const y = point?.clientY || (menu.classList.contains('rb-stream-menu')
+      ? anchor.top - menu.offsetHeight - 6 : anchor.bottom + 6)
     menu.style.left = Math.max(6, Math.min(x, window.innerWidth - menu.offsetWidth - 6)) + 'px'
     menu.style.top = Math.max(6, Math.min(y, window.innerHeight - menu.offsetHeight - 6)) + 'px'
     focus(items()[0])

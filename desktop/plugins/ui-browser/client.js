@@ -32,9 +32,10 @@ export function apply(ctx) {
   // A Chromium guest can take focus even when its host element is inert.
   // Return it only if a background agent tab displaced the current editor.
   let editor
-  window.addEventListener('focusout', ({ target }) => {
-    editor = target.matches?.('input,textarea,[contenteditable=true]') ? new WeakRef(target) : undefined
-  }, { capture: true, signal })
+  function remember(target) {
+    editor = target?.matches?.('input,textarea,[contenteditable=true]') ? new WeakRef(target) : undefined
+  }
+  window.addEventListener('focusout', ({ target }) => remember(target), { capture: true, signal })
   window.addEventListener('focus', ({ target }) => {
     if (target === window) return
     const previous = editor?.deref()
@@ -45,6 +46,9 @@ export function apply(ctx) {
   }, { capture: true, signal })
   window.addEventListener('flowx-browser-cursor', ({ detail }) => controller.pointer(detail), { signal })
   async function execute(job) {
+    // Chromium can change activeElement without sending focusout when
+    // another native window is active. Snapshot the editor before each job.
+    remember(document.activeElement)
     const reply = await controller.execute(job)
     if (reply) await send({ op: 'reply', request: job.id, reply })
   }

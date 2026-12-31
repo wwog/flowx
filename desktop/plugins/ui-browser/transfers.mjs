@@ -5,6 +5,38 @@ import { tmpdir } from 'node:os'
 
 const limit = 128 * 1024 * 1024
 
+// Use the input's own frame, including for embedded forms. The isolated
+// context expires on navigation, even if the frame loads the same URL.
+export async function uploadTarget(send, { frameId, backendNodeId }) {
+  if (!frameId || !backendNodeId) throw Error('File input unavailable')
+  const { executionContextId } = await send('Page.createIsolatedWorld', { frameId, worldName: 'flowx-upload' })
+  async function inspect() {
+    const { object } = await send('DOM.resolveNode', { backendNodeId, executionContextId })
+    const { objectId } = object
+    if (!objectId) throw Error('File input unavailable')
+    try {
+      const { result } = await send('Runtime.callFunctionOn', {
+        objectId, returnByValue: true,
+        functionDeclaration: `function () {
+          if (this.ownerDocument === document && this.isConnected && this.matches('input[type=file]:enabled')) {
+            return { origin: window.origin, multiple: this.multiple }
+          }
+        }`,
+      })
+      if (!/^https?:\/\//.test(result.value?.origin)) throw Error('File input unavailable')
+      return result.value
+    } finally { await send('Runtime.releaseObject', { objectId }).catch(() => {}) }
+  }
+  const { origin, multiple } = await inspect()
+  return { frameId, origin, multiple, async commit(files) {
+    const current = await inspect()
+    if (current.origin !== origin || current.multiple !== multiple || (!multiple && files.length > 1)) {
+      throw Error('File input changed')
+    }
+    await send('DOM.setFileInputFiles', { backendNodeId, files })
+  } }
+}
+
 // No client, page or model supplies a Mac path. Keep the staged files in
 // a private temporary directory until the tab closes (File objects are lazy).
 export function transfers(tab, notify, signal) {
@@ -22,11 +54,11 @@ export function transfers(tab, notify, signal) {
     if (details.isMainFrame && !details.isSameDocument) cancel()
   })
 
-  function choose(multiple, abort) {
+  function choose({ frameId, origin, multiple }, abort) {
     if (signal.aborted || picker || abort?.aborted) throw Error('File selection unavailable')
     return new Promise(resolve => {
       const timer = setTimeout(cancel, 180000)
-      picker = { id: randomUUID(), multiple, files: [], finish(paths) {
+      picker = { id: randomUUID(), frameId, origin, multiple, files: [], finish(paths) {
         clearTimeout(timer)
         abort?.removeEventListener('abort', cancel)
         picker = undefined
@@ -43,14 +75,16 @@ export function transfers(tab, notify, signal) {
   debug.attach('1.3')
   const ready = web.loadURL('about:blank').then(() => debug.sendCommand('Page.enable')).then(() => debug.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true }))
   debug.on('message', async (_, method, event) => {
+    if (picker && ((method === 'Page.frameNavigated' && event.frame.id === picker.frameId) ||
+        (method === 'Page.frameDetached' && event.frameId === picker.frameId))) cancel()
     if (method !== 'Page.fileChooserOpened' || !event.backendNodeId || picker) return
     const document = tab.document
     try {
-      const { node } = await debug.sendCommand('DOM.describeNode', { backendNodeId: event.backendNodeId })
-      if (document !== tab.document || node.localName !== 'input') return
-      const files = await choose(event.mode === 'selectMultiple')
+      const target = await uploadTarget((method, args) => debug.sendCommand(method, args), event)
+      if (document !== tab.document || target.multiple !== (event.mode === 'selectMultiple')) return
+      const files = await choose(target)
       if (!signal.aborted && document === tab.document && files.length) {
-        await debug.sendCommand('DOM.setFileInputFiles', { backendNodeId: event.backendNodeId, files })
+        await target.commit(files)
       }
     } catch { /* closed or navigated while choosing */ }
   })
@@ -124,7 +158,7 @@ export function transfers(tab, notify, signal) {
     ready: Promise.all([ready, directory().then(path => { folder = path })]),
     choose, download, upload, read,
     info: () => ({
-      picker: picker && { key: picker.id, multiple: picker.multiple, origin: new URL(web.getURL()).origin },
+      picker: picker && { key: picker.id, multiple: picker.multiple, origin: picker.origin },
       download: [...downloads.values()].find(file => file.info)?.info,
     }),
   }

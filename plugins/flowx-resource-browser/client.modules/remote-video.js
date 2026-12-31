@@ -1,15 +1,47 @@
 // Start with the immediately available still image. Keep it beneath the
 // live surface until the decoder has actually presented its first frame.
-export function liveVideo({ target, signal, jpeg, request, packets, direct, token, fail }) {
-  let channel, still, attempt, timer, retries = 0
+export function liveVideo({ target, signal, jpeg, request, packets, tunnel, stun, token, fail, preferences, status, ping }) {
+  let channel, still, attempt, timer, probe, retries = 0, path, sample = 0, rtt, sent
+  function route(next) {
+    probe?.abort()
+    path = next
+    sample++
+    rtt = undefined
+    status(next)
+    if (next !== 'connecting') measure()
+  }
+  // Measure the actual control path, never the duration of an image long poll.
+  function measure() {
+    if (signal.aborted || path === 'connecting') return
+    const current = ++sample
+    sent = performance.now()
+    if (path === 'direct') {
+      if (channel?.readyState === 'open') channel.send('ping:' + current)
+      return
+    }
+    probe?.abort()
+    const controller = probe = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 3500)
+    ping(controller.signal).then(() => {
+      if (current === sample && !signal.aborted) {
+        rtt = performance.now() - sent
+        status(path, rtt)
+      }
+    }).catch(() => { if (current === sample && !signal.aborted) status(path) })
+      .finally(() => clearTimeout(timeout))
+  }
+  const interval = setInterval(measure, 4000)
   function fallback() {
     if (still || signal.aborted) return
-    target.dataset.transport = 'jpeg'
+    target.dataset.transport = 'connecting'
+    route('connecting')
     still = new AbortController()
     void jpeg(still.signal)
   }
   function close() {
     clearTimeout(timer)
+    clearInterval(interval)
+    probe?.abort()
     attempt?.abort()
     still?.abort()
   }
@@ -21,6 +53,11 @@ export function liveVideo({ target, signal, jpeg, request, packets, direct, toke
     const cancel = controller.signal
     const id = token()
     const call = data => request({ ...data, token: id }, cancel)
+    const initial = preferences.current
+    let pending = Promise.resolve()
+    const configure = settings => {
+      pending = pending.then(() => call({ action: 'configure', ...settings })).catch(stop)
+    }
     const timeout = setTimeout(stop, 5500)
     let started = false
     function present(node, mode) {
@@ -33,6 +70,9 @@ export function liveVideo({ target, signal, jpeg, request, packets, direct, toke
       still?.abort()
       still = undefined
       target.dataset.transport = mode
+      route(mode === 'webrtc' ? 'direct' : tunnel ? 'tunnel' : 'relay')
+      preferences.subscribe(configure, cancel)
+      if (preferences.current !== initial) configure(preferences.current)
       node.className = 'rb-remote-video'
       target.append(node)
       cancel.addEventListener('abort', () => node.remove(), { once: true })
@@ -42,24 +82,39 @@ export function liveVideo({ target, signal, jpeg, request, packets, direct, toke
       channel = undefined
       void request({ token: id, action: 'stop' }).catch(() => {})
       fallback()
+      if (!signal.aborted) {
+        target.dataset.transport = 'jpeg'
+        route('jpeg')
+      }
     }, { once: true })
     try {
       if (rtc) {
-        await receivePeer({ call, cancel, stop, present, fail, input: data => { channel = data } })
+        await receivePeer({ call, cancel, stop, present, fail, stun, initial,
+          input(data) {
+            channel = data
+            if (path === 'direct') measure()
+          },
+          pong(id) {
+            if (!cancel.aborted && id === sample && path === 'direct') status(path, performance.now() - sent)
+          },
+        })
       } else {
-        await receivePackets({ call, cancel, stop, present, read: (sequence, slow) => packets(id, sequence, slow, cancel) })
+        await receivePackets({ call, cancel, stop, present, initial,
+          credits: () => Math.min(6, Math.max(2, Math.ceil((rtt ?? 30) * preferences.current.fps / 1000) + 1)),
+          read: (sequence, slow) => packets(id, sequence, slow, cancel) })
       }
     } catch { stop() }
     if (signal.aborted) return
-    if (rtc && !started && window.VideoDecoder) return connect(false)
+    if (rtc && window.VideoDecoder) return connect(false)
     // Retry a slow first navigation or temporary network loss. Unsupported
     // configurations settle on images instead of spinning up new renderers.
     if (started || retries++ < 2) timer = setTimeout(start, 1500 * (1 + retries))
   }
   function start() {
     if (signal.aborted) return
-    const rtc = direct && !!window.RTCPeerConnection
+    const rtc = !!window.RTCPeerConnection
     if (rtc || window.VideoDecoder) void connect(rtc)
+    else { target.dataset.transport = 'jpeg'; route('jpeg') }
   }
   timer = setTimeout(start, 150)
   return events => {
@@ -70,8 +125,14 @@ export function liveVideo({ target, signal, jpeg, request, packets, direct, toke
   }
 }
 
-async function receivePeer({ call, cancel, stop, present, input, fail }) {
-  const peer = new RTCPeerConnection({ iceServers: [] })
+async function receivePeer({ call, cancel, stop, present, input, fail, stun, initial, pong }) {
+  const peer = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] })
+  const candidates = []
+  let complete = false
+  peer.onicecandidate = ({ candidate }) => {
+    if (candidate?.candidate) candidates.push(candidate.toJSON())
+    else complete = true
+  }
   const video = document.createElement('video')
   video.muted = true
   video.playsInline = true
@@ -81,7 +142,7 @@ async function receivePeer({ call, cancel, stop, present, input, fail }) {
     resolve()
   }, { once: true }))
   const channel = peer.createDataChannel('input', { negotiated: true, id: 0, ordered: true })
-  channel.onmessage = event => fail(event.data)
+  channel.onmessage = event => event.data.startsWith('pong:') ? pong(+event.data.slice(5)) : fail(event.data)
   channel.onopen = () => { if (!cancel.aborted) input(channel) }
   channel.onclose = stop
   peer.onconnectionstatechange = () => {
@@ -112,59 +173,57 @@ async function receivePeer({ call, cancel, stop, present, input, fail }) {
   const videoTransceiver = peer.addTransceiver('video', { direction: 'recvonly' })
   if (videoTransceiver.setCodecPreferences && window.RTCRtpReceiver?.getCapabilities) {
     const codecs = RTCRtpReceiver.getCapabilities('video')?.codecs
-    const rank = codec => codec.mimeType === 'video/H264' ? 0 : 1
+    const rank = codec => codec.mimeType === 'video/VP9' ? 0 : codec.mimeType === 'video/H264' ? 1 : 2
     if (codecs) videoTransceiver.setCodecPreferences(codecs.sort((a, b) => rank(a) - rank(b)))
   }
-  await peer.setLocalDescription(await peer.createOffer())
-  if (peer.iceGatheringState !== 'complete') await new Promise(resolve => {
-    const timer = setTimeout(resolve, 600)
-    peer.onicegatheringstatechange = () => {
-      if (peer.iceGatheringState === 'complete') { clearTimeout(timer); resolve() }
-    }
-  })
+  // Trickle ICE over the existing authenticated listener. Host candidates
+  // can connect while the two STUN lookups are still pending.
+  const offer = await peer.createOffer()
+  await peer.setLocalDescription(offer)
   if (cancel.aborted) return
-  const { answer } = await call({ action: 'start', offer: peer.localDescription.sdp })
+  const { answer } = await call({ action: 'start', offer: offer.sdp, ...initial })
   await peer.setRemoteDescription({ type: 'answer', sdp: answer })
+  while (!cancel.aborted && peer.connectionState !== 'connected') {
+    const sentAll = complete
+    const result = await call({ action: 'ice', candidates: candidates.splice(0) })
+    for (const item of result.candidates) await peer.addIceCandidate(item).catch(() => {})
+    if (sentAll && result.complete) break
+    await new Promise(resolve => setTimeout(resolve, 90))
+  }
+  if (cancel.aborted) return
   const lease = setInterval(() => call({ action: 'keep' }).catch(stop), 6000)
   await closed
   clearInterval(lease)
 }
 
-async function receivePackets({ call, cancel, stop, present, read }) {
+async function receivePackets({ call, cancel, stop, present, initial, credits, read }) {
   const codecs = []
   for (const codec of ['avc1.42E02A', 'vp8']) {
     if ((await VideoDecoder.isConfigSupported({ codec })).supported) codecs.push(codec)
   }
   if (!codecs.length || cancel.aborted) return stop()
-  const { codec } = await call({ action: 'start', codecs })
+  const { codec } = await call({ action: 'start', codecs, ...initial })
   if (cancel.aborted || !codecs.includes(codec)) return stop()
   const decoder = new VideoDecoder({ error: stop, output: surface(present, codec) })
   cancel.addEventListener('abort', () => {
     if (decoder.state !== 'closed') decoder.close()
   }, { once: true })
   decoder.configure({ codec, optimizeForLatency: true })
-  // Keep the next credits in flight so a frame can leave the Mac
-  // immediately. Leave connection slots for input, watch and other tabs.
+  // Cover the measured round trip on multiplexed transports. HTTP/1 needs
+  // free connection slots for input, the status watch and other tabs.
   const multiplexed = ['h2', 'h3'].includes(performance.getEntriesByType('navigation')[0]?.nextHopProtocol)
   const queue = []
-  let sequence = 0, timestamp = 0, slow = false
+  let sequence = 0
   while (!cancel.aborted) {
-    while (queue.length < (multiplexed ? 3 : 2)) {
-      queue.push(read(sequence++, slow).catch(stop))
-    }
+    const limit = multiplexed ? credits() : 2
+    while (queue.length < limit) queue.push(read(sequence++, decoder.decodeQueueSize > 3).catch(stop))
     const buffer = await queue.shift()
     if (cancel.aborted) return
-    const view = new DataView(buffer)
-    let count = 0
-    for (let i = 0; i < buffer.byteLength;) {
-      const length = view.getUint32(i)
-      const type = view.getUint8(i + 4) ? 'key' : 'delta'
-      decoder.decode(new EncodedVideoChunk({ type, timestamp: timestamp += 33333, data: new Uint8Array(buffer, i + 5, length) }))
-      i += 5 + length
-      count++
-    }
-    slow = count >= 6 || decoder.decodeQueueSize > 6
-    if (decoder.decodeQueueSize > 20) return stop()
+    if (!buffer.byteLength) continue
+    if (decoder.decodeQueueSize > 10) return stop()
+    const type = new Uint8Array(buffer)[0] ? 'key' : 'delta'
+    decoder.decode(new EncodedVideoChunk({ type, timestamp: Math.round(performance.now() * 1000),
+      data: new Uint8Array(buffer, 1) }))
   }
 }
 

@@ -1,5 +1,6 @@
 import { BrowserWindow } from 'electron'
 import { createInterface } from 'node:readline'
+import { sendReply } from '../../../packages/resource-browser/src/browser-wire.ts'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { configure, isolatedTab, pageState } from '../resource-page/main.mjs'
@@ -8,6 +9,7 @@ import { browserSession } from './session.js'
 import { transfers } from './transfers.mjs'
 import { userInput } from './input.mjs'
 import { mediaSession } from './media.mjs'
+import { videoSettings } from './quality.mjs'
 
 // The pipe is inherited by the managed host. Workbench requests cannot choose
 // the workspace, protocol or operation id used on this side of the boundary.
@@ -40,7 +42,7 @@ export function hostedPages(ctx, execute) {
         rooms.set(workspace, room)
       }
       function reply(result, error) {
-        if (pipe.writable) pipe.write(JSON.stringify({ id, result, error }) + '\n')
+        if (pipe.writable) sendReply(pipe, { id, result, error })
       }
       if (!room || ctx.blocked()) return reply(null, '浏览器已断开')
       room.handle(kind, id, data).then(result => reply(result), error => reply(null, error.message))
@@ -137,7 +139,7 @@ function workspaceBrowser(ctx, execute) {
     let reduceRate, streaming = false
     const page = {
       view, native: tab, frames, target: url,
-      media: mediaSession(ctx, web, (events, cancel) => input(page, events, cancel), enabled => {
+      media: mediaSession(ctx, web, (events, cancel) => input(page, events, cancel), (enabled, fps) => {
         streaming = !enabled
         clearTimeout(reduceRate)
         reduceRate = undefined
@@ -146,14 +148,14 @@ function workspaceBrowser(ctx, execute) {
           web.invalidate()
           page.painting()
         } else {
-          web.setFrameRate(60)
+          web.setFrameRate(fps)
           web.stopPainting()
           page.image = undefined
         }
       }),
-      painting() {
+      painting(fps = 24) {
         if (streaming) return
-        if (!reduceRate) web.setFrameRate(24)
+        if (web.getFrameRate() !== fps) web.setFrameRate(fps)
         clearTimeout(reduceRate)
         reduceRate = setTimeout(() => {
           reduceRate = undefined
@@ -317,19 +319,20 @@ function workspaceBrowser(ctx, execute) {
         return { png: image.toPNG().toString('base64') }
       }
       case 'frame': {
-        page.painting()
+        const { quality, fps } = videoSettings(data)
+        page.painting(data.preview ? 4 : data.connecting ? 6 : Math.min(fps, 24))
         await page.frames.wait(page.image ? data.since : page.frames.version, signal)
         const frame = page.frames.version
         if (!page.image || frame === data.since || signal.aborted || page.view.signal.aborted) return { frame }
         if (data.preview && (!tab || tab.paused || tab.session !== data.session)) return { frame }
         let image = page.image
         const { width, height } = image.getSize()
-        const limit = data.preview ? 720 : 2048
+        const limit = data.preview ? 720 : data.connecting ? 1280 : quality === 'sd' ? 960 : quality === 'hd' ? 1440 : 2048
         const factor = Math.min(1, limit / Math.max(width, height))
         if (factor < 1 || image.getScaleFactors().some(n => n > 1)) {
           image = image.resize({ width: Math.max(1, Math.round(width * factor)), quality: 'good' })
         }
-        return { frame, jpeg: image.toJPEG(data.preview ? 68 : 86).toString('base64') }
+        return { frame, jpeg: image.toJPEG(data.preview ? 68 : data.connecting ? 76 : quality === 'ultra' ? 92 : quality === 'sd' ? 74 : 86) }
       }
     }
     throw Error('Unsupported browser command')

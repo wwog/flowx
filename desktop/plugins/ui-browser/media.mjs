@@ -1,6 +1,7 @@
 import { WebContentsView } from 'electron'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { videoProfile, videoSettings } from './quality.mjs'
 
 const unavailable = () => Error('Video unavailable')
 
@@ -11,7 +12,8 @@ export function mediaSession(ctx, web, input, painting) {
   function stop() { active?.close() }
 
   function start(data, signal) {
-    const { offer, codecs, token } = data
+    const { offer, codecs, token, stun } = data
+    let settings = videoSettings(data)
     if (typeof token !== 'string' || !/^[a-f0-9]{32}$/.test(token) || (offer !== undefined
       ? typeof offer !== 'string' || !offer || offer.length > 65536 || !offer.includes('m=video ')
       : !Array.isArray(codecs) || !codecs.some(c => c === 'avc1.42E02A' || c === 'vp8'))) throw unavailable()
@@ -27,15 +29,35 @@ export function mediaSession(ctx, web, input, painting) {
     const lifetime = new AbortController()
     const ready = Promise.withResolvers()
     const reads = new Map()
+    const candidates = []
+    let complete = false, received = 0, width, height
     let timer, index = 0, queued = 0, running = false
     let inputs = Promise.resolve()
     // Retain the view itself until teardown, including during renderer GC.
-    const session = active = { sender, token, close, keep, read, live() {
-      if (running && !session.displayed) {
-        session.displayed = true
-        painting(false)
-      }
-    } }
+    const session = active = { sender, token, close, keep, read, live, ice, configure }
+    function live() {
+      if (!running || session.displayed) return
+      session.displayed = true
+      painting(false, settings.fps)
+    }
+    function configure(next) {
+      if (!running) throw unavailable()
+      settings = videoSettings(next)
+      if (session.displayed) web.setFrameRate(settings.fps)
+      media.send('configure', videoProfile(settings, width, height))
+    }
+    function ice(list) {
+      if (!offer || !running || !Array.isArray(list) || received + list.length > 64) throw unavailable()
+      const valid = list.map(({ candidate, sdpMid, sdpMLineIndex }) => {
+        if (typeof candidate !== 'string' || candidate.length > 2048 || !candidate.startsWith('candidate:') ||
+            !(sdpMid === null || typeof sdpMid === 'string' && sdpMid.length <= 64) ||
+            !(sdpMLineIndex === null || Number.isInteger(sdpMLineIndex))) throw unavailable()
+        return { candidate, sdpMid, sdpMLineIndex }
+      })
+      received += valid.length
+      if (valid.length) media.send('ice', valid)
+      return { candidates: candidates.splice(0), complete }
+    }
     function keep() {
       clearTimeout(timer)
       timer = setTimeout(close, 18000)
@@ -52,18 +74,18 @@ export function mediaSession(ctx, web, input, painting) {
       if (!media.isDestroyed()) media.close({ waitForBeforeUnload: false })
       if (session.displayed && !web.isDestroyed()) painting(true)
     }
-    // HTTP/2 can reorder requests. Hand out batches strictly in decode
-    // order, with at most three outstanding credits and no unbounded queue.
+    // HTTP/2 can reorder requests. Hand out frames strictly in decode
+    // order, with at most six outstanding credits and no unbounded queue.
     async function read({ sequence, slow }, cancel) {
       if (offer || !running || !Number.isSafeInteger(sequence) || reads.has(sequence) ||
-          sequence < index || sequence >= index + 3) throw unavailable()
+          sequence < index || sequence >= index + 6) throw unavailable()
       const pending = { ...Promise.withResolvers(), slow: slow === true }
       reads.set(sequence, pending)
       cancel.addEventListener('abort', close, { once: true })
       try {
         if (sequence === index) media.send('read', pending.slow)
-        const packets = await pending.promise
-        return { video: Buffer.concat(packets).toString('base64') }
+        const frame = await pending.promise
+        return { video: Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength) }
       } finally {
         cancel.removeEventListener('abort', close)
       }
@@ -78,9 +100,13 @@ export function mediaSession(ctx, web, input, painting) {
       keep()
       ready.resolve(info)
     })
-    media.ipc.on('frames', (_, packets) => {
+    media.ipc.on('candidate', (_, item) => {
+      if (!item) complete = true
+      else if (candidates.length < 64) candidates.push(item)
+    })
+    media.ipc.on('frame', (_, frame) => {
       if (!reads.has(index)) return
-      reads.get(index).resolve(packets)
+      reads.get(index).resolve(frame)
       reads.delete(index++)
       if (reads.has(index)) media.send('read', reads.get(index).slow)
     })
@@ -95,9 +121,9 @@ export function mediaSession(ctx, web, input, painting) {
       if (active !== session) return
       const [w, h] = web.getOwnerBrowserWindow().getContentSize()
       // Keep Retina detail, preserve aspect ratio and respect the AVC level
-      // and the even chroma plane dimensions required by VideoToolbox.
+      // and even chroma dimensions at 100%, 75% and 50% output scales.
       const scale = Math.min(2, 2560 / Math.max(w, h), Math.sqrt(2000000 / (w * h)))
-      const pixels = n => 2 * Math.max(1, Math.round(n * scale / 2))
+      const pixels = n => 8 * Math.max(1, Math.round(n * scale / 8))
       // Electron asks the captured tab's session for display-capture. A
       // website cannot request as the packaged file origin. Consume the
       // grant once and keep denying all permissions to the actual page.
@@ -108,8 +134,10 @@ export function mediaSession(ctx, web, input, painting) {
         if (grant) web.session.setPermissionRequestHandler((_, _type, callback) => callback(false))
         reply(grant)
       })
-      media.send('capture', { source: web.getMediaSourceId(media),
-        width: pixels(w), height: pixels(h), offer, codecs })
+      width = pixels(w)
+      height = pixels(h)
+      media.send('capture', { source: web.getMediaSourceId(media), width, height, offer, codecs, stun,
+        profile: videoProfile(settings, width, height) })
     }).catch(close)
     return ready.promise.then(info => {
       running = true
@@ -127,6 +155,8 @@ export function mediaSession(ctx, web, input, painting) {
       }
       if (!active || active.token !== data.token) throw unavailable()
       active.keep()
+      if (data.action === 'ice') return active.ice(data.candidates)
+      if (data.action === 'configure') return active.configure(data)
       if (data.action === 'live') return active.live()
       if (data.action === 'read') return active.read(data, signal)
       if (data.action !== 'keep') throw unavailable()

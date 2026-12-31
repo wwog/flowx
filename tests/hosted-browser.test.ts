@@ -7,6 +7,7 @@ import { createKernel } from '../packages/kernel/src/index.ts'
 import { apply as server } from '../packages/server/src/index.ts'
 import { apply as deviceLink } from '../packages/device-link/src/index.ts'
 import { LanAccess } from '../packages/device-link/src/lan.ts'
+import { sendReply, receiveReplies } from '../packages/resource-browser/src/browser-wire.ts'
 import { hostedBrowser } from '../packages/resource-browser/src/hosted.ts'
 import { browserClient, browserContext, desktopBrowser } from '../packages/agent/src/browser.ts'
 import type { TurnSink } from '../packages/agent/src/provider.ts'
@@ -33,15 +34,15 @@ test('hosted browser binds a window to its pairing, routes only approved agent j
   const [browser, desktop] = duplexPair()
   const kernel = createKernel()
   const ctx = kernel.rootContext
-  const messages: Array<{ id: string; workspace: string; kind: string; data?: { op?: string } }> = []
+  const messages: Array<{ id: string; workspace: string; kind: string; data?: { op?: string; stun?: string | null } }> = []
   const lines = createInterface({ input: desktop })
   lines.on('line', line => {
     const message = JSON.parse(line)
     messages.push(message)
     if (message.kind === 'user') {
-      const result = message.data.op === 'frame' ? { frame: 3, jpeg: Buffer.from('pixels').toString('base64') }
-        : message.data.op === 'video' ? { video: Buffer.from([0, 255, 1, 0]).toString('base64') } : { ok: true }
-      desktop.write(JSON.stringify({ id: message.id, result }) + '\n')
+      const result = message.data.op === 'frame' ? { frame: 3, jpeg: Buffer.from('pixels') }
+        : message.data.op === 'video' ? { video: Buffer.from([0, 255, 1, 0]) } : { ok: true }
+      sendReply(desktop, { id: message.id, result })
     }
   })
   t.after(async () => { await kernel.shutdown(); lines.close(); browser.destroy(); desktop.destroy() })
@@ -91,6 +92,12 @@ test('hosted browser binds a window to its pairing, routes only approved agent j
   assert.equal(video.headers.get('content-type'), 'application/octet-stream')
   assert.match(video.headers.get('cache-control')!, /no-store/)
   assert.deepEqual([...new Uint8Array(await video.arrayBuffer())], [0, 255, 1, 0])
+  const offer = { op: 'video', action: 'start', stun: 'stun:example.invalid:3478' }
+  await first(key, offer)
+  assert.equal(messages.at(-1)?.data?.stun, null, 'LAN ignores user-provided discovery services')
+  assert.equal((await second(key, { op: 'ping' })).status, 410)
+  assert.equal((await first(key, { op: 'ping' })).status, 200)
+  assert.equal(messages.at(-1)?.data?.op, 'video', 'RTT probes never wake the guest')
   assert.equal((await first(key, { op: 'poll' }, '/api/agent/desktop-browser')).status, 403)
   assert.deepEqual(await (await first(key, {}, '/bind')).json(), { available: true })
   const running = execute!.execute({ action: 'tabs', title: 'List tabs' })
@@ -115,4 +122,20 @@ test('only mentioned page titles appear in display metadata and cannot inject br
   }, 'check @Browser[abcdef012345]')
   assert.deepEqual(context.titles, { abcdef012345: 'Sample title' })
   assert.doesNotMatch(context.prefix, /Sample title|Hidden page/)
+})
+
+test('desktop replies preserve arbitrary video bytes, large frames and coalesced replies', async t => {
+  const [reader, writer] = duplexPair()
+  const packets: unknown[] = []
+  const detach = receiveReplies(reader, message => packets.push(message), () => assert.fail('wire closed early'))
+  t.after(() => { detach(); reader.destroy(); writer.destroy() })
+  const frame = Buffer.alloc(512 * 1024, 10)
+  const replies = [
+    { id: 'image', result: { jpeg: frame } },
+    { id: 'idle', result: { video: Buffer.alloc(0) } },
+    { id: 'error', error: 'closed' },
+  ]
+  for (const reply of replies) sendReply(writer, reply)
+  await waitFor(() => packets.length === replies.length)
+  assert.deepEqual(packets, replies)
 })

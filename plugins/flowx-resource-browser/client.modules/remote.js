@@ -2,6 +2,7 @@ import { transfers, download } from './remote-files.js'
 import { request } from './ui.js'
 import { t } from './locale.js'
 import { browserControls, annotatePage } from './browser-controls.js'
+import { streamPreferences, streamStatus } from './stream-status.js'
 import { liveVideo } from './remote-video.js'
 import { remoteInput } from './remote-input.js'
 
@@ -20,11 +21,12 @@ function windowId() {
 
 export function remoteBrowser(ctx, browser, restore, signal) {
   const client = windowId()
+  const preferences = streamPreferences(ctx.storage)
   const translate = (zh, en) => ctx.get('locale').current === 'en' ? en : zh
   const views = new Map(), listeners = new Set(), closing = new Set(), creating = new Set()
   const notify = () => { for (const listener of listeners) listener() }
   const call = (data, cancel = signal) => request('browser', { client, ...data }, cancel)
-  let ready, focus, tunnel, provided = false, version, active
+  let ready, focus, tunnel, stun, provided = false, version, active
   let visible = Promise.resolve()
   const send = async data => { await ready; return call(data) }
   function syncVisible() {
@@ -91,7 +93,7 @@ export function remoteBrowser(ctx, browser, restore, signal) {
         const initial = version == null
         const snapshot = await (initial ? ready : call({ op: 'watch', version }))
         if (signal.aborted) return
-        if (initial) tunnel = snapshot.tunnel
+        if (initial) { tunnel = snapshot.tunnel; stun = snapshot.stun }
         version = snapshot.version
         if (!provided) {
           ctx.provide('agent.browser', state)
@@ -126,7 +128,9 @@ export function remoteBrowser(ctx, browser, restore, signal) {
   connect()
   void watch()
 
-  function bind({ id, surface, node, update, failed, remove, fail, viewport, onFocus, signal: lifetime }) {
+  function bind({ id, tab, surface, node, update, failed, remove, fail, viewport, onFocus, signal: lifetime }) {
+    const status = streamStatus(tab, preferences, lifetime)
+    node.append(status.node)
     let input, resize
     const { image, keyboard, target } = remoteInput(surface, events => {
       if (!input?.(events)) return send({ op: 'input', id, events })
@@ -150,7 +154,8 @@ export function remoteBrowser(ctx, browser, restore, signal) {
         stream.key = key
         if (mode === 'preview') void frames(stream.signal, true, agent.session)
         else input = liveVideo({
-          target, signal: stream.signal, token: randomId, direct: !tunnel, fail,
+          target, signal: stream.signal, token: randomId, tunnel, stun, fail, preferences,
+          status: status.update, ping: cancel => call({ op: 'ping' }, cancel),
           jpeg: cancel => frames(cancel, false),
           request: (data, cancel) => call({ id, op: 'video', ...data }, cancel),
           async packets(token, sequence, slow, cancel) {
@@ -179,7 +184,8 @@ export function remoteBrowser(ctx, browser, restore, signal) {
         try {
           const response = await fetch('/api/resources/browser', {
             method: 'POST', signal: cancel, headers: { 'content-type': 'application/json', 'x-flowx-resource': '1' },
-            body: JSON.stringify({ client, op: 'frame', id, since, preview: small, session }),
+            body: JSON.stringify({ client, op: 'frame', id, since, preview: small, session,
+              ...preferences.current, connecting: target.dataset.transport === 'connecting' }),
           })
           if (!response.ok) throw Error()
           since = +response.headers.get('x-flowx-frame')
@@ -223,6 +229,7 @@ export function remoteBrowser(ctx, browser, restore, signal) {
     creating.delete(id)
     views.set(id, view)
     document.addEventListener('visibilitychange', redraw, { signal: lifetime })
+    window.addEventListener('online', resized, { signal: lifetime })
     lifetime.addEventListener('abort', () => {
       clearTimeout(resize)
       views.delete(id)
@@ -232,7 +239,9 @@ export function remoteBrowser(ctx, browser, restore, signal) {
       notify()
     }, { once: true })
     return {
+      translate: status.translate,
       visible(value) {
+        if (!value) status.close()
         visible = value
         if (view.agent) { view.agent = { ...view.agent, visible }; notify() }
         queueMicrotask(syncVisible)
