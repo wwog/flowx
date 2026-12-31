@@ -128,7 +128,18 @@ export function hostedBrowser(ctx: Context) {
       client = workspace
     }
     if (!client || client.owner !== identity) throw unavailable()
+    // Public tunnels only use the paired origin. Never exchange ICE
+    // candidates with an Internet client or require a third-party relay.
+    const tunnel = !!req.listener?.openEvents
+    if (tunnel && data.op === 'video' && data.offer !== undefined) throw invalid()
     const result = await request(client, 'user', data, req.signal)
+    if (data.op === 'connect') return { ...result, tunnel }
+    if (data.op === 'video' && data.action === 'read') {
+      if (typeof result.video !== 'string') throw unavailable()
+      return new HttpResult(Buffer.from(result.video, 'base64'), { headers: {
+        'cache-control': 'private, no-store, no-transform', 'content-type': 'application/octet-stream',
+      } })
+    }
     if (data.op === 'frame') {
       const jpeg = typeof result.jpeg === 'string' ? Buffer.from(result.jpeg, 'base64') : undefined
       return new HttpResult(jpeg, { status: jpeg ? 200 : 204, headers: {

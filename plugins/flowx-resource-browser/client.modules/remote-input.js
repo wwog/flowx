@@ -33,7 +33,8 @@ export function remoteInput(surface, send, fail, signal) {
       queue.pop()
     }
     queue.push(event)
-    if (!scheduled && !sending) { scheduled = true; requestAnimationFrame(flush) }
+    if (event.type !== 'mouseMove' && event.type !== 'mouseWheel') queueMicrotask(flush)
+    else if (!scheduled && !sending) { scheduled = true; requestAnimationFrame(flush) }
   }
   const unit = value => Math.min(1, Math.max(0, value))
   function point(e) {

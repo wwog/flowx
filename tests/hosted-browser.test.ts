@@ -39,7 +39,8 @@ test('hosted browser binds a window to its pairing, routes only approved agent j
     const message = JSON.parse(line)
     messages.push(message)
     if (message.kind === 'user') {
-      const result = message.data.op === 'frame' ? { frame: 3, jpeg: Buffer.from('pixels').toString('base64') } : { ok: true }
+      const result = message.data.op === 'frame' ? { frame: 3, jpeg: Buffer.from('pixels').toString('base64') }
+        : message.data.op === 'video' ? { video: Buffer.from([0, 255, 1, 0]).toString('base64') } : { ok: true }
       desktop.write(JSON.stringify({ id: message.id, result }) + '\n')
     }
   })
@@ -84,6 +85,12 @@ test('hosted browser binds a window to its pairing, routes only approved agent j
   assert.equal(await picture.text(), 'pixels')
   assert.equal(messages[2].kind, 'user')
   assert.equal(messages[2].workspace, messages[0].workspace)
+  const read = { op: 'video', action: 'read', sequence: 0 }
+  assert.equal((await second(key, read)).status, 410)
+  const video = await first(key, read)
+  assert.equal(video.headers.get('content-type'), 'application/octet-stream')
+  assert.match(video.headers.get('cache-control')!, /no-store/)
+  assert.deepEqual([...new Uint8Array(await video.arrayBuffer())], [0, 255, 1, 0])
   assert.equal((await first(key, { op: 'poll' }, '/api/agent/desktop-browser')).status, 403)
   assert.deepEqual(await (await first(key, {}, '/bind')).json(), { available: true })
   const running = execute!.execute({ action: 'tabs', title: 'List tabs' })
@@ -94,6 +101,7 @@ test('hosted browser binds a window to its pairing, routes only approved agent j
   assert.equal((await execute!.execute({ action: 'tabs', title: 'List tabs' })).success, false)
   lifetime.abort()
   assert.equal((await first(key, { op: 'frame' })).status, 401)
+  assert.equal((await first(key, read)).status, 401)
   assert.equal((await second(other, { op: 'frame' })).status, 200)
   assert.ok(messages.some(m => m.kind === 'dispose' && m.workspace === messages[0].workspace))
   await manage('PUT', { mode: 'lan', enabled: false })

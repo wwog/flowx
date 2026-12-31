@@ -2,6 +2,7 @@ import { transfers, download } from './remote-files.js'
 import { request } from './ui.js'
 import { t } from './locale.js'
 import { browserControls, annotatePage } from './browser-controls.js'
+import { liveVideo } from './remote-video.js'
 import { remoteInput } from './remote-input.js'
 
 const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
@@ -23,7 +24,7 @@ export function remoteBrowser(ctx, browser, restore, signal) {
   const views = new Map(), listeners = new Set(), closing = new Set(), creating = new Set()
   const notify = () => { for (const listener of listeners) listener() }
   const call = (data, cancel = signal) => request('browser', { client, ...data }, cancel)
-  let ready, focus, provided = false, version, active
+  let ready, focus, tunnel, provided = false, version, active
   let visible = Promise.resolve()
   const send = async data => { await ready; return call(data) }
   function syncVisible() {
@@ -90,6 +91,7 @@ export function remoteBrowser(ctx, browser, restore, signal) {
         const initial = version == null
         const snapshot = await (initial ? ready : call({ op: 'watch', version }))
         if (signal.aborted) return
+        if (initial) tunnel = snapshot.tunnel
         version = snapshot.version
         if (!provided) {
           ctx.provide('agent.browser', state)
@@ -125,7 +127,10 @@ export function remoteBrowser(ctx, browser, restore, signal) {
   void watch()
 
   function bind({ id, surface, node, update, failed, remove, fail, viewport, onFocus, signal: lifetime }) {
-    const { image, keyboard, target } = remoteInput(surface, events => send({ op: 'input', id, events }), fail, lifetime)
+    let input, resize
+    const { image, keyboard, target } = remoteInput(surface, events => {
+      if (!input?.(events)) return send({ op: 'input', id, events })
+    }, fail, lifetime)
     const transfer = transfers(node, data => send({ ...data, id }), fail, lifetime)
     keyboard.onfocus = onFocus
     let visible = false, stream, controls, size, override, src, preview
@@ -136,15 +141,37 @@ export function remoteBrowser(ctx, browser, restore, signal) {
         controls.render(agent)
       }
       const mode = document.hidden ? null : visible ? 'live' : agent?.running && !agent.paused ? 'preview' : null
-      const key = mode && mode + (agent?.session || '')
+      const key = mode === 'preview' ? mode + agent.session : mode
       if (stream?.key === key) return
       stream?.abort()
-      stream = null
+      stream = input = null
       if (mode) {
         stream = new AbortController()
         stream.key = key
-        void frames(stream.signal, mode === 'preview', agent?.session)
+        if (mode === 'preview') void frames(stream.signal, true, agent.session)
+        else input = liveVideo({
+          target, signal: stream.signal, token: randomId, direct: !tunnel, fail,
+          jpeg: cancel => frames(cancel, false),
+          request: (data, cancel) => call({ id, op: 'video', ...data }, cancel),
+          async packets(token, sequence, slow, cancel) {
+            const response = await fetch('/api/resources/browser', {
+              method: 'POST', signal: cancel, headers: { 'content-type': 'application/json', 'x-flowx-resource': '1' },
+              body: JSON.stringify({ client, id, op: 'video', action: 'read', token, sequence, slow }),
+            })
+            if (!response.ok) throw Error()
+            return response.arrayBuffer()
+          },
+        })
       }
+    }
+    function resized() {
+      if (stream?.key !== 'live') return
+      clearTimeout(resize)
+      resize = setTimeout(() => {
+        if (stream?.key !== 'live') return
+        stream.key = null
+        redraw()
+      }, 180)
     }
     async function frames(cancel, small, session) {
       let since = -1
@@ -189,6 +216,7 @@ export function remoteBrowser(ctx, browser, restore, signal) {
       if (JSON.stringify(override) !== JSON.stringify(data.override)) {
         override = data.override
         viewport(override || null)
+        resized()
       }
       redraw()
     } }
@@ -196,6 +224,7 @@ export function remoteBrowser(ctx, browser, restore, signal) {
     views.set(id, view)
     document.addEventListener('visibilitychange', redraw, { signal: lifetime })
     lifetime.addEventListener('abort', () => {
+      clearTimeout(resize)
       views.delete(id)
       stream?.abort()
       if (src) URL.revokeObjectURL(src)
@@ -215,6 +244,7 @@ export function remoteBrowser(ctx, browser, restore, signal) {
         const width = Math.min(4096, surface.clientWidth), height = Math.min(4096, surface.clientHeight)
         const key = [width, height, zoom].join()
         if (key === size) return
+        if (size) resized()
         size = key
         send({ op: 'resize', id, width, height, zoom }).catch(() => { size = null })
       },

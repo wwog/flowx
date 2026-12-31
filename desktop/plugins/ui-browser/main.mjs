@@ -38,7 +38,7 @@ export function agentBrowser(ctx) {
       const viewport = action.preview ? undefined : await web.executeJavaScriptInIsolatedWorld(1235, [
         { code: '(' + inspectPage.toString() + ')({op:"viewport"})' },
       ])
-      let image = await web.capturePage(undefined, { stayHidden: true })
+      let image = await (tab.capture?.() ?? web.capturePage(undefined, { stayHidden: true }))
       if (action.region) {
         const { width, height } = image.getSize()
         const r = action.region

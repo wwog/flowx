@@ -338,7 +338,8 @@ export const css = `
 .rb-panel .rb-transfer button { padding:4px 8px; border-radius:10px; background:var(--fx-panel-2) }
 .rb-panel .rb-transfer button:first-of-type { color:var(--fx-blue) }
 .rb-remote { position:absolute; inset:0; touch-action:none; user-select:none; -webkit-user-select:none }
-.rb-remote-image { display:block; width:100%; height:100%; pointer-events:none }
+.rb-remote-video { position:absolute; inset:0; object-fit:fill }
+.rb-remote-image, .rb-remote-video { display:block; width:100%; height:100%; pointer-events:none }
 .rb-remote-keyboard { position:absolute; inset:0 auto auto 0; margin:0; padding:0; width:1px; height:1px;
   font-size:16px; opacity:0; pointer-events:none; resize:none; border:0 }
 .rb-web > webview { display:flex; width:100%; height:100%; min-width:0; min-height:0; border:0 }

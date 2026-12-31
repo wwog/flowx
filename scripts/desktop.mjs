@@ -37,7 +37,7 @@ for (const [name, args] of [['desktop', 'origin,label,clients'], ['status', 'ori
   write(name + '-preload.cjs', read('preload.cjs') + '\ninstall(function(' + args + '){\n' + script + '\n})\n')
 }
 write('decoration.cjs', read('decoration.cjs'))
-for (const file of ['icons/icon.png', 'icons/trayTemplate.png', 'src/resource-icon.js', 'src/tapd/login.js', 'src/tapd/request.js']) {
+for (const file of ['icons/icon.png', 'icons/trayTemplate.png', 'src/resource-icon.js', 'plugins/ui-browser/media.cjs', 'plugins/ui-browser/media.html', 'src/tapd/login.js', 'src/tapd/request.js']) {
   cpSync('desktop/' + file, join(dir, file))
 }
 for (const name of ['ui-update', 'ui-open-with', 'ui-welcome', 'ui-browser']) {

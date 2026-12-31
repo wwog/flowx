@@ -276,7 +276,8 @@ async function hosted(ctx, url, entry) {
     const agent = '__FLOWX_CLIENT__.get("agent.browser")'
     assert.equal(await dom(browser + '.pages().length'), 0)
     await dom(browser + '.open({url:' + JSON.stringify(url) + '})')
-    const painted = async () => until(() => dom('document.querySelector(".rb-remote-image")?.naturalWidth > 10'), entry + ' first frame')
+    const painted = async () => until(() => dom('document.querySelector(".rb-remote-image")?.naturalWidth > 10 || ' +
+      '!!document.querySelector(".rb-remote-video")'), entry + ' first frame')
     await painted().catch(async error => {
       console.error(await dom('document.querySelector(".rb-panel").innerText.slice(-400)'))
       throw error
@@ -298,6 +299,62 @@ async function hosted(ctx, url, entry) {
       const width = await dom('document.querySelector(".rb-remote").clientWidth')
       return Math.abs(await guest.executeJavaScript('innerWidth') - width) < 2
     }, entry + ' viewport')
+    const mode = () => dom('document.querySelector(".rb-remote")?.dataset.transport')
+    const video = () => until(async () => (await mode()) === (entry === 'remote' ? 'avc1.42E02A' : 'webrtc') &&
+      !guest.isPainting(), entry + ' video')
+    await video()
+    const bounds = await dom(`(() => {
+      const v = document.querySelector('.rb-remote-video')
+      return [v.videoWidth || v.width, v.videoHeight || v.height, v.clientWidth, v.clientHeight]
+    })()`)
+    assert.ok(bounds[0] >= bounds[2] && bounds[1] >= bounds[3])
+    assert.ok(Math.abs(bounds[0] / bounds[1] - bounds[2] / bounds[3]) < .01)
+    const sender = () => webContents.getAllWebContents().find(w => w.getURL().endsWith('/ui-browser/media.html'))
+    assert.ok(sender())
+    if (entry === 'remote') {
+      const status = await dom(`fetch('/api/resources/browser', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-flowx-resource': '1' },
+        body: JSON.stringify({ client: ${agent}.id, op: 'video', action: 'start',
+          id: ${browser}.pages()[0].view.guestId, offer: 'm=video ', token: '0'.repeat(32) })
+      }).then(r => r.status)`)
+      assert.equal(status, 400, 'tunnels do not exchange private ICE candidates')
+    }
+    // Validate changing pixels in the actual decoder surface, not only
+    // the guest DOM or a static image from before the transport switch.
+    for (const color of ['red', 'blue']) {
+      await guest.executeJavaScript(`(() => {
+        const marker = document.getElementById("marker") || document.body.appendChild(document.createElement("div"))
+        marker.id = 'marker'
+        marker.style.cssText = 'position:fixed;bottom:0;left:0;width:100%;height:90px;background:${color}'
+      })()`)
+      await until(() => dom(`(() => {
+        const v = document.querySelector('.rb-remote-video')
+        if (!v) return false
+        const c = new OffscreenCanvas(1,1).getContext('2d')
+        c.drawImage(v, (v.videoWidth || v.width) / 2, (v.videoHeight || v.height) - 45, 2, 2, 0, 0, 1, 1)
+        const pixel = c.getImageData(0, 0, 1, 1).data
+        return pixel[${color === 'red' ? 0 : 2}] > 220 && pixel[1] < 30
+      })()`), entry + ' video ' + color)
+    }
+    console.log(entry, await mode(), bounds[0] + 'x' + bounds[1], 'decoded frames OK')
+    if (entry === 'remote') {
+      const first = sender()
+      first.close()
+      await until(async () => guest.isPainting() && await mode() === 'jpeg', 'lost encoder restores images')
+      await video()
+      assert.notEqual(sender(), first, 'reconnected on the same guest')
+    }
+    if (entry === 'local') {
+      const first = sender()
+      win.setSize(1160, 820)
+      await until(() => first.isDestroyed(), 'old stream released on resize')
+      await video()
+      await until(() => dom(`(() => {
+        const v = document.querySelector('.rb-remote-video')
+        return !!v && Math.abs((v.videoWidth || v.width) / (v.videoHeight || v.height)
+          - v.clientWidth / v.clientHeight) < .01
+      })()`), 'new video preserves aspect ratio')
+    }
     await click('input')
     await until(() => guest.executeJavaScript('document.activeElement.localName === "input"'), entry + ' click')
     await dom('document.execCommand("insertText", false, "互联")')
@@ -353,6 +410,7 @@ async function hosted(ctx, url, entry) {
     await once(web, 'did-finish-load')
     await connected()
     await painted()
+    await video()
     assert.equal(await dom(agent + '.id'), client)
     assert.equal(await value(), 'MCP')
     await dom('document.querySelector(".rb-agent-paused button").click()')
@@ -375,7 +433,7 @@ async function hosted(ctx, url, entry) {
     assert.ok(await dom(agent + '.context(' + JSON.stringify(next.chat) + ', ' + JSON.stringify(stale) +
       ').then(() => false, () => true)'), 'reload of an identical URL invalidates the reference')
     await dom('Promise.all(' + browser + '.pages().map(page => page.close()))')
-    await until(() => guest.isDestroyed(), entry + ' closed')
+    await until(() => guest.isDestroyed() && !sender(), entry + ' closed')
     if (entry === 'local') {
       const full = await api('/turns', { text: url, browserClient: client, provider: 'browser-test' })
       await until(async () => (await history(full.chat)).turns[0].status === 'completed', 'hosted automation')

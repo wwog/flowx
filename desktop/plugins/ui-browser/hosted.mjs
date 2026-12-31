@@ -7,6 +7,7 @@ import { pageURL, validId } from '../../src/policy.ts'
 import { browserSession } from './session.js'
 import { transfers } from './transfers.mjs'
 import { userInput } from './input.mjs'
+import { mediaSession } from './media.mjs'
 
 // The pipe is inherited by the managed host. Workbench requests cannot choose
 // the workspace, protocol or operation id used on this side of the boundary.
@@ -94,6 +95,7 @@ function workspaceBrowser(ctx, execute) {
     if (current === page) return
     const previous = current
     current = page
+    previous?.media.stop()
     previous?.visibility?.(false)
     page?.visibility?.(true)
     updates.emit()
@@ -132,10 +134,25 @@ function workspaceBrowser(ctx, execute) {
       layout() {},
       viewport(value) { override = value; resize(); updates.emit() },
     }
-    let reduceRate
+    let reduceRate, streaming = false
     const page = {
       view, native: tab, frames, target: url,
+      media: mediaSession(ctx, web, (events, cancel) => input(page, events, cancel), enabled => {
+        streaming = !enabled
+        clearTimeout(reduceRate)
+        reduceRate = undefined
+        if (enabled) {
+          web.startPainting()
+          web.invalidate()
+          page.painting()
+        } else {
+          web.setFrameRate(60)
+          web.stopPainting()
+          page.image = undefined
+        }
+      }),
       painting() {
+        if (streaming) return
         if (!reduceRate) web.setFrameRate(24)
         clearTimeout(reduceRate)
         reduceRate = setTimeout(() => {
@@ -149,6 +166,7 @@ function workspaceBrowser(ctx, execute) {
       close() {
         if (signal.aborted) return
         pages.delete(id)
+        page.media.stop()
         clearTimeout(reduceRate)
         abort.abort()
         if (current === page) select()
@@ -156,6 +174,22 @@ function workspaceBrowser(ctx, execute) {
         if (!win.isDestroyed()) win.destroy()
         updates.emit()
       },
+    }
+    // Offscreen Chromium can reject capturePage while its bitmap sink is
+    // paused. Request a fresh full-resolution paint only for explicit captures.
+    tab.capture = async () => {
+      if (!streaming) page.painting()
+      const next = frames.wait(frames.version, AbortSignal.timeout(1500))
+      web.startPainting()
+      web.invalidate()
+      await next
+      const image = page.image
+      if (streaming && !signal.aborted) {
+        web.stopPainting()
+        page.image = undefined
+      }
+      if (!image) throw Error('No browser frame')
+      return image
     }
     pages.set(id, page)
     configure(ctx, null, tab)
@@ -203,6 +237,15 @@ function workspaceBrowser(ctx, execute) {
       return { ...info, ...page.native.transfers.info(), id: page.view.guestId, failure: page.failure, cursor: page.cursor, override: page.override,
         agent: tab && { ...tab.display, title: tab.title, chat: tab.chat } }
     }) }
+  }
+
+  function input(page, events, signal) {
+    const { web, document } = page.native
+    return userInput(web, events, () => {
+      const owner = controller.owner(page)
+      if (signal.aborted || ctx.blocked() || page !== current || !pageURL(web.getURL()) || page.native.document !== document ||
+          (owner?.session && !owner.paused)) throw Error('请先接管浏览器')
+    })
   }
 
   async function user(data, signal) {
@@ -255,14 +298,11 @@ function workspaceBrowser(ctx, execute) {
         page.resize({ width, height, zoom })
         return
       }
-      case 'input': {
-        const document = page.native.document
-        return userInput(web, data.events, () => {
-          const owner = controller.owner(page)
-          if (signal.aborted || page !== current || !pageURL(web.getURL()) || page.native.document !== document ||
-              (owner?.session && !owner.paused)) throw Error('请先接管浏览器')
-        })
-      }
+      case 'input': return input(page, data.events, signal)
+      case 'video':
+        if (data.action === 'stop' && current !== page) return
+        if (current !== page || !pageURL(web.getURL())) throw Error('Video unavailable')
+        return page.media.handle(data, signal)
       case 'page':
         if (!['navigate', 'back', 'forward', 'reload', 'stop', 'state', 'favicon', 'find'].includes(action?.type)) break
         if (tab?.session && !tab.paused && !['state', 'favicon', 'find'].includes(action.type)) throw Error('请先接管浏览器')
@@ -271,12 +311,14 @@ function workspaceBrowser(ctx, execute) {
       case 'download': return page.native.transfers.read(data)
       case 'print':
         return { pdf: (await web.printToPDF({ printBackground: true })).toString('base64') }
-      case 'screenshot':
-        if (!page.image) throw Error('网页尚未加载')
-        return { png: page.image.toPNG().toString('base64') }
+      case 'screenshot': {
+        const image = page.image ?? await page.native.capture()
+        if (image.isEmpty()) throw Error('网页尚未加载')
+        return { png: image.toPNG().toString('base64') }
+      }
       case 'frame': {
         page.painting()
-        await page.frames.wait(data.since, signal)
+        await page.frames.wait(page.image ? data.since : page.frames.version, signal)
         const frame = page.frames.version
         if (!page.image || frame === data.since || signal.aborted || page.view.signal.aborted) return { frame }
         if (data.preview && (!tab || tab.paused || tab.session !== data.session)) return { frame }

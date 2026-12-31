@@ -31,7 +31,7 @@ export function apply(ctx) {
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
             params: { name: 'flowx_browser', arguments: { action, title: action, ...args } } }) })
         const { result, error } = await res.json()
-        assert.ok(result && !result.isError, error?.message || result?.content[0].text)
+        assert.ok(result && !result.isError, action + ': ' + (error?.message || result?.content[0].text))
         if (action === 'screenshot') assert.equal(result.content[1].mimeType, 'image/jpeg')
         return JSON.parse(result.content[0].text).result
       }
