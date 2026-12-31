@@ -427,6 +427,49 @@ test('desktop keeps a live webview through popovers, zoom, collapse and restore'
   assert.equal(actions.at(-1), 'close')
 })
 
+test('background webviews ignore the blank document and keep updating after a redirect and a title change', async t => {
+  const mount = setupClient(t, { visual: true })
+  const image = 'data:image/png;base64,AQID'
+  const url = 'https://destination.example/page'
+  let status = { url: 'about:blank', title: 'about:blank', loading: true }
+  let visits: { url: string; title: string; image: string }[] = []
+  t.mock.method(globalThis, 'fetch', async (_path: string, init: RequestInit) => {
+    if (init.method === 'PUT') visits = JSON.parse(String(init.body)).value
+    return Response.json({ value: visits })
+  })
+  Object.assign(window, { __FLOWX_DESKTOP__: {
+    async resourcePage(_id: string, action: { type: string }) {
+      if (action.type === 'prepare') return { partition: 'flowx-page-background' }
+      if (action.type === 'favicon') return { url, image }
+      return status
+    },
+  } })
+  const kernel = await mount(plugins)
+  button('打开资源浏览器').click()
+  const active = find('.rb-tab [aria-selected=true]')
+  const page = kernel.get('resourceBrowser').createPage('https://start.example/')
+  const tab = find('.rb-tab [aria-selected=false]')
+  await waitFor(() => !!find('.rb-web > webview'))
+  const guest = find('.rb-web > webview')
+  guest.dispatchEvent(new window.Event('dom-ready'))
+  await page.view.ready
+  assert.equal(tab.textContent, 'start.example')
+  assert.deepEqual(visits, [])
+  status = { url, title: '结果', loading: false }
+  guest.dispatchEvent(new window.Event('did-stop-loading'))
+  await waitFor(() => tab.querySelector('img')?.src === image)
+  assert.equal(tab.textContent, '结果')
+  assert.equal(tab.dataset.tooltip, url)
+  assert.equal(active.getAttribute('aria-selected'), 'true')
+  button('收起资源浏览器').click()
+  status = { ...status, title: '新结果' }
+  guest.dispatchEvent(new window.Event('page-title-updated'))
+  await waitFor(() => visits[0]?.title === status.title)
+  assert.equal(find('.rb-panel').hidden, true)
+  assert.equal(tab.textContent, status.title)
+  assert.deepEqual(visits, [{ url, title: status.title, image }])
+})
+
 test('proxy navigation stores history in the tab and never grants the embedded document same-origin access', async t => {
   const mount = setupClient(t, { visual: true })
   const visits: string[] = []

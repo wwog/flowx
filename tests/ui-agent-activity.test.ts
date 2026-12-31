@@ -506,3 +506,118 @@ test('Agent replays a background command at completion, keeps interleaved image 
   assert.equal(find('.ag-viewed button')!.getAttribute('aria-expanded'), 'false')
   assert.equal(files[1].getAttribute('aria-expanded'), 'false')
 })
+
+test('browser activity stays in place through takeover, history and tab closure', async t => {
+  const mount = setupClient(t, { visual: true, unmountMs: 20 })
+  const project = { id: 'p', name: 'project', bindings: {} }
+  const chat = { id: 'c', project: 'p', title: '网页', mode: 'auto', provider: 'direct' }
+  const step = (id: string, text: string) => ({ id, type: 'activity', status: 'completed', text,
+    tool: { name: 'flowx_browser', browser: { session: 'one', tab: 'tab', action: id } } })
+  const items = [{ type: 'message', phase: 'commentary', id: 'intro', text: '我会检查页面' },
+    step('open', '打开测试页'), step('click', '检查按钮')]
+  const turn = { id: 't', chat: chat.id, input: { text: '检查网页' }, status: 'running', items }
+  const stream = windowStream(t)
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
+      providers: [{ id: 'direct', name: 'Direct', modes: [{ id: 'auto', name: '自动' }] }] })
+    if (url === '/api/agent/models/direct') return Response.json([])
+    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+    throw Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'])
+  const listeners = new Set<() => void>()
+  let focused = ''
+  const preview = 'data:image/jpeg;base64,AA=='
+  let state: { id: string, session: string, running: boolean, paused: boolean, visible: boolean, preview?: string,
+    handoff?: { pending: boolean, title: string, reason: string } } | undefined =
+    { id: 'tab', session: 'one', running: true, paused: false, visible: true, preview }
+  const change = () => listeners.forEach(listener => listener())
+  kernel.plugins.get('ui-shell').context.provide('agent.browser', {
+    subscribe(callback: () => void) { listeners.add(callback); return () => listeners.delete(callback) },
+    snapshot: () => state,
+    focus(id: string) { focused = id },
+    toggle(id: string) { assert.equal(id, state!.id); state = { ...state!, visible: true, paused: !state!.paused }; change() },
+  })
+  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
+  const get = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
+  const card = await get('.ag-browser')
+  const control = await get('.ag-browser-control')
+  assert.match(card.textContent!, /检查按钮/)
+  assert.equal(card.dataset.mode, 'live')
+  assert.match(card.textContent!, /浏览器已在侧边面板中打开/)
+  assert.equal(card.querySelector('img'), null)
+  state = { ...state, visible: false }
+  change()
+  await waitFor(() => card.querySelector('.ag-browser-viewport img')?.getAttribute('src') === preview, 'inline preview')
+  assert.equal(card.querySelector('.ag-browser-open img'), null)
+  assert.doesNotMatch(card.textContent!, /浏览器已在侧边面板中打开/)
+  assert.match(document.querySelector('article')!.textContent!, /我会检查页面/)
+  assert.equal(document.querySelector('.ag-group-toggle')?.textContent, undefined)
+  control.click()
+  await waitFor(() => control.textContent === '交还控制', 'user takeover')
+  assert.match(card.textContent!, /需要你操作/)
+  state = { ...state, visible: false, preview: undefined }
+  change()
+  await waitFor(() => control.textContent === '在侧边栏打开浏览器', 'reopen before returning control')
+  assert.match(card.textContent!, /接管期间已暂停预览/)
+  control.click()
+  assert.equal(focused, 'tab')
+  assert.equal(state.paused, true)
+  focused = ''
+  state = { ...state, visible: true }
+  change()
+  await waitFor(() => control.textContent === '交还控制', 'panel restored')
+  control.click()
+  await waitFor(() => control.textContent === '接管', 'agent resumed')
+  const failed = { ...step('wait', '等待结果'), status: 'failed', detail: 'Text did not appear' }
+  stream().emit('turn', { turn: { ...turn, items: [...items, failed] }, requests: [] })
+  await waitFor(() => card.textContent!.includes('失败'), 'recoverable browser error')
+  assert.equal(card.dataset.mode, 'live')
+  assert.equal(control, card.querySelector('.ag-browser-control'))
+  // A requested handoff opens the page, without silently returning control.
+  for (const [reason, button, title] of [['authentication', '完成登录', '需要你操作'], ['captcha', '完成验证', '需要你操作'],
+    ['other', '接管', '请确认预约']]) {
+    state = { ...state, paused: true, visible: false, preview, handoff: { pending: true, title: '请确认预约', reason } }
+    change()
+    await waitFor(() => card.dataset.mode === 'handoff' && control.textContent === button, reason)
+    assert.equal(card.querySelector('.ag-browser-copy span')?.textContent, title)
+    assert.equal(card.querySelector('img')?.getAttribute('src'), preview)
+    control.click()
+    assert.equal(focused, 'tab')
+    assert.equal(state.paused, true)
+    focused = ''
+  }
+  // Commentary may separate two batches in the same browser session.
+  state = { ...state, paused: true, visible: true, preview: undefined, handoff: undefined }
+  const resumed = [...items, { type: 'message', id: 'progress', phase: 'commentary', text: '继续检查' },
+    { ...step('takeover', '等待勾选'), status: 'inProgress' }]
+  stream().emit('turn', { turn: { ...turn, items: resumed }, requests: [] })
+  await waitFor(() => card.textContent!.includes('需要你操作'), 'one card through commentary')
+  assert.match(document.querySelector('article')!.textContent!, /继续检查/)
+  assert.equal(document.querySelectorAll('.ag-browser').length, 1)
+  assert.equal(document.querySelectorAll('.ag-browser-control').length, 1)
+  assert.equal(card.querySelector('img'), null)
+  state = { ...state, paused: false, running: false, preview }
+  change()
+  const complete = [...items, step('finish', '已检查测试页'), { type: 'message', id: 'answer', text: '完成', phase: 'final_answer' }]
+  stream().emit('turn', { turn: { ...turn, items: complete, status: 'completed' }, requests: [] })
+  await waitFor(() => card.textContent!.includes('已检查测试页'), 'browser summary')
+  assert.equal(document.querySelectorAll('.ag-browser').length, 1)
+  assert.equal(document.querySelector('.ag-steps, .ag-browser-control, .ag-group-toggle')?.className, undefined)
+  assert.equal(card.dataset.mode, 'summary')
+  assert.equal(card.querySelector('.ag-browser-frame'), null)
+  const thumb = card.querySelector<HTMLImageElement>('.ag-browser-open img')!
+  assert.deepEqual([thumb.width, thumb.height], [60, 40])
+  assert.equal(thumb.getAttribute('src'), preview)
+  const open = await get('.ag-browser-open') as HTMLButtonElement
+  open.click()
+  assert.equal(focused, 'tab')
+  const steps = await get('.ag-browser-steps')
+  steps.click()
+  await waitFor(() => card.querySelectorAll('.ag-activity-row').length === 3, 'all browser steps')
+  state = undefined
+  change()
+  await waitFor(() => open.disabled, 'closed tab')
+  assert.equal(card, document.querySelector('.ag-browser'))
+  assert.equal(card.querySelectorAll('img').length, 0)
+})

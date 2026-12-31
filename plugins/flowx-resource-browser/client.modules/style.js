@@ -2,6 +2,31 @@ export const css = `
 .rb-panel { position:relative; flex:none; min-width:0; min-height:0; color:var(--fx-ink);
   background:var(--fx-bg); border-left:1px solid var(--fx-border); container:resources / inline-size }
 .rb-panel:not([hidden]) { display:flex; flex-direction:column }
+/* A collapsed browser keeps a live, non-interactive viewport for the inline activity card. */
+.rb-panel[hidden]:has(.rb-agent-live),.rb-panel .rb-pane[hidden]:has(> .rb-page > .rb-agent-live) {
+  display:flex !important; flex-direction:column; position:fixed; inset:0 auto auto 0; width:1280px !important;
+  height:848px; border:0; opacity:0; interactivity:inert; pointer-events:none; z-index:-1 }
+/* The guest size must not depend on the height of the tab strip, find bar or status bar. */
+:is(.rb-panel[hidden],.rb-pane[hidden]) .rb-page:has(> .rb-agent-live) .rb-stage {
+  flex:0 0 720px; width:1280px }
+.rb-annotate { position:absolute; inset:0; z-index:4; touch-action:none; cursor:crosshair; background:#388bff0c }
+.rb-annotate > span { position:absolute; top:8px; left:50%; transform:translateX(-50%); pointer-events:none;
+  font-size:12px; width:max-content; max-width:90%; border-radius:12px; padding:5px 10px; color:var(--fx-ink); background:var(--fx-card) }
+.rb-annotate > div { position:absolute; pointer-events:none; background:#388bff22; outline:1px solid var(--fx-blue) }
+.rb-agent-bar { display:flex; align-items:center; flex:none; gap:8px; height:34px; padding:0 12px; font-size:12px;
+  color:var(--fx-muted); border-bottom:1px solid var(--fx-border) }
+.rb-agent-bar::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--fx-blue); flex:none }
+.rb-agent-bar.rb-agent-paused::before { background:var(--fx-muted) }
+.rb-agent-bar span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.rb-panel .rb-agent-bar button { padding:4px 9px; border-radius:12px; color:var(--fx-ink); background:var(--fx-panel-2); flex:none }
+.rb-panel .rb-agent-bar button:hover { background:var(--fx-hover) }
+.rb-agent-cursor,.ag-browser-pointer { position:absolute; z-index:1; width:19px; height:22px; pointer-events:none;
+  filter:drop-shadow(0 1px 2px #0005) }
+.rb-agent-cursor::before,.ag-browser-pointer::before { content:""; display:block; width:100%; height:100%; background:var(--fx-blue);
+  clip-path:polygon(0 0,100% 57%,55% 63%,31% 100%) }
+@media (prefers-reduced-motion:no-preference) {
+  .rb-agent-cursor,.ag-browser-pointer { transition:left .16s ease-out,top .16s ease-out }
+}
 .rb-panel[data-panel-cover] { border:0 }
 .rb-panel [hidden],.rb-tool[hidden] { display:none !important }
 .rb-panel svg,.rb-tool svg { flex:none; pointer-events:none }

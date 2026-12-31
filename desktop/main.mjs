@@ -8,6 +8,7 @@ import { tray } from './plugins/tray/main.mjs'
 import { decorations } from './plugins/decorations/main.mjs'
 import { pages } from './plugins/resource-page/main.mjs'
 import { tapd } from './plugins/tapd/main.mjs'
+import { agentBrowser } from './plugins/ui-browser/main.mjs'
 import { updates } from './plugins/ui-update/main.mjs'
 import { welcome } from './plugins/ui-welcome/main.mjs'
 import { openWith } from './plugins/ui-open-with/main.mjs'
@@ -135,7 +136,7 @@ async function launch() {
   await app.whenReady()
   if (dev) app.dock.setIcon(join(root, 'icons/icon.png'))
   // Native plugins register first. Only the managed host receives their private pipes.
-  for (const plugin of [windows, tapd, pages, decorations, updates, openWith, welcome, tray]) plugin(ctx)
+  for (const plugin of [windows, tapd, pages, decorations, updates, openWith, welcome, agentBrowser, tray]) plugin(ctx)
   const { origin, key } = await startHost(ctx)
   ctx.origin = origin
   const local = session.defaultSession
@@ -143,14 +144,15 @@ async function launch() {
     allow(permission === 'media' && details.isMainFrame && details.mediaTypes?.every(type => type === 'audio') &&
       trusted(views.get(web?.id), details.requestingUrl))
   })
-  local.webRequest.onBeforeSendHeaders({ urls: [origin + '/api/device-link*'] }, (info, done) => {
+  local.webRequest.onBeforeSendHeaders({ urls: [origin + '/api/device-link*', origin + '/api/agent/desktop-browser'] }, (info, done) => {
     const headers = info.requestHeaders
     const view = views.get(info.webContentsId)
     const header = Object.keys(headers).find(name => name.toLowerCase() === 'x-flowx-desktop')
     if (header) {
       const local = view && info.frame && info.frame === view.win.webContents.mainFrame && trusted(view, info.frame.url) && new URL(info.url).origin === origin
       const path = new URL(info.url).pathname
-      const permitted = path === '/api/device-link/devices' || (path === '/api/device-link' && view?.role === 'workbench')
+      const permitted = path === '/api/device-link/devices' || (view?.role === 'workbench' &&
+        (path === '/api/device-link' || path === '/api/agent/desktop-browser'))
       if (headers[header] === 'managed' && local && permitted) headers[header] = key
       else delete headers[header]
     }

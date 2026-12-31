@@ -44,7 +44,7 @@
     attachments.set(event, files)
   }, true)
 
-  async function deviceRequest(path, method, body, signal) {
+  async function desktopRequest(path, method, body, signal) {
     const response = await fetch(path, {
       method, signal, redirect: 'error',
       headers: { 'x-flowx-desktop': '__FLOWX_SERVER_KEY__', 'content-type': 'application/json' },
@@ -66,9 +66,10 @@
     filesForEvent: event => attachments.get(event),
     deviceLink(change, signal) {
       const method = change === undefined ? 'GET' : change.id ? 'DELETE' : 'PUT'
-      return deviceRequest('/api/device-link', method, change, signal)
+      return desktopRequest('/api/device-link', method, change, signal)
     },
-    pairedDevices: signal => deviceRequest('/api/device-link/devices', 'GET', undefined, signal),
+    browserRequest: (body, signal) => desktopRequest('/api/agent/desktop-browser', 'POST', body, signal),
+    pairedDevices: signal => desktopRequest('/api/device-link/devices', 'GET', undefined, signal),
     open({ label, page, width, height }) {
       return send({ type: 'open', label, page, width, height })
     },

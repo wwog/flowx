@@ -32,6 +32,28 @@ function configure(ctx, owner, id, web) {
     if (url === 'about:blank') web.once('did-navigate', first)
     else web.navigationHistory.clear()
   })
+  const tab = ctx.resourceTab(owner, id)
+  tab.logs = []
+  tab.downloads = []
+  web.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) tab.logs.length = 0
+  })
+  web.on('console-message', ({ level, message, lineNumber }) => {
+    if (tab.privateInput || typeof message !== 'string') return
+    tab.logs.push({ level, line: lineNumber, message: message.slice(0, 1000) })
+    if (tab.logs.length > 80) tab.logs.shift()
+  })
+  // Each guest has its own session. Keep the native save dialog and never
+  // accept a destination from a web page or the model.
+  const download = (_, item, source) => {
+    if (source !== web || tab.privateInput) return
+    const entry = { name: item.getFilename().slice(0, 200), status: 'pending' }
+    tab.downloads.push(entry)
+    if (tab.downloads.length > 20) tab.downloads.shift()
+    item.once('done', (_, status) => { entry.status = status })
+  }
+  web.session.on('will-download', download)
+  web.once('destroyed', () => tab.session.off('will-download', download))
   installEditMenu(owner, web)
   web.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown' || !input.meta || input.alt || input.control || input.isComposing) return
@@ -42,7 +64,11 @@ function configure(ctx, owner, id, web) {
     ctx.notify(owner, 'flowx-page-shortcut', { id, key })
   })
   web.setWindowOpenHandler(({ url }) => {
-    if (!ctx.blocked() && pageURL(url)) web.loadURL(url).catch(() => {})
+    if (!ctx.blocked() && pageURL(url)) {
+      const tab = ctx.resourceTab(owner, id)
+      if (tab?.onNewTab) tab.onNewTab(url)
+      else web.loadURL(url).catch(() => {})
+    }
     return { action: 'deny' }
   })
   for (const event of ['will-navigate', 'will-redirect']) web.on(event, event => {
@@ -53,6 +79,7 @@ function configure(ctx, owner, id, web) {
 export function pages(ctx) {
   const tabs = new Map()
   const icon = readFileSync(join(ctx.root, 'src/resource-icon.js'), 'utf8')
+  ctx.resourceTab = (win, id) => tabs.get(win)?.get(id)
   function close(win, id) {
     const group = tabs.get(win)
     const tab = group?.get(id)

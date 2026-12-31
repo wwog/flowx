@@ -261,3 +261,32 @@ test('project writers protect open views, release the oldest beyond ten inactive
   t.mock.timers.tick(1)
   assert.equal(new Set(released).size, 12)
 })
+
+test('imported in-app browser calls retain the completion title without reviving a remote tab or tool output', async t => {
+  const f = await fixture(t)
+  await f.release()
+  f.flag('occupied')
+  const call = (id: string, backend: string) => ({
+    id, type: 'mcpToolCall', server: 'cua_repl', tool: 'js', arguments: { title: '打开网页', code: 'private' },
+    result: { _meta: { 'codex/toolSurface': { kind: 'browserUse', backend, tab: 'private' } }, content: [] },
+  })
+  f.raw.appended = [{ id: 'next', status: 'completed', durationMs: 1200, items: [
+    { id: 'user', type: 'userMessage', content: [{ type: 'text', text: '查看页面' }] },
+    call('one', 'iab'), call('two', 'iab'),
+    { id: 'summary', type: 'agentMessage', phase: 'commentary', text: '::browser-complete{title="已检查页面"}' },
+    call('other', 'chrome'),
+    { id: 'next-browser', type: 'mcpToolCall', server: 'flowx_runtime', tool: 'flowx_browser',
+      arguments: { action: 'fill', title: '填写内容', text: 'private' } },
+    { id: 'end', type: 'agentMessage', phase: 'final_answer', text: '完成' },
+  ] }]
+  f.save()
+  assert.equal((await f.sync()).added, 1)
+  const { items } = (await f.history()).at(-1)
+  assert.equal(items[0].tool.browser.session, items[2].tool.browser.session)
+  assert.equal(items[2].tool.browser.action, 'finish')
+  assert.equal(items[2].text, '已检查页面')
+  assert.ok(!items[3].tool.browser)
+  assert.notEqual(items[4].tool.browser.session, items[0].tool.browser.session)
+  assert.equal(items[4].text, '填写内容')
+  assert.doesNotMatch(JSON.stringify(items), /private|browser-complete/)
+})

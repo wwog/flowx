@@ -40,7 +40,7 @@ function useFileDrop(main, attach) {
   return dragging && createPortal(h('div', { className: 'ag-drop' }, h('span', null, t('松开即可添加'))), main.current)
 }
 
-export function Composer({ visit, project, projects, select, settings, open, draft, change, models, provider, providers, suggestionTurn, compact, floating, reveal,
+export function Composer({ visit, browserAgent, project, projects, select, settings, open, draft, change, models, provider, providers, suggestionTurn, compact, floating, reveal,
   mode, chooseProvider, changeChannelMode, busy, upload, running, steerable, submit, stop, fail, chat, input, main, desktop, FilePicker, greeting }) {
   const picker = useRef(null)
   const { recording, dictate } = useDictation(visit, words => change({ text: input.current.value + words }), fail)
@@ -63,8 +63,69 @@ export function Composer({ visit, project, projects, select, settings, open, dra
     change({ text: suggestion })
     input.current.focus({ preventScroll: true })
   }
+  const [mention, choose] = useState()
+  const [index, highlight] = useState(0)
+  const options = browserAgent && mention && !composing && text === mention.text ? mention.options : null
+  function suggestBrowser(value, end, force = false) {
+    if (!browserAgent) return
+    const match = /(?:^|\s)(@(?:[a-z]*|浏览器?))$/i.exec(value.slice(0, end))
+    if (!force && !match) return choose()
+    const query = force ? '' : match[1].slice(1).toLowerCase()
+    const entries = [{ title: t('应用内浏览器'), shortcut: '@Browser' }, ...browserAgent.choices(chat?.id)]
+      .filter(item => (item.title + ' ' + (item.shortcut || '')).toLowerCase().includes(query))
+    highlight(0)
+    choose(entries.length ? { text: value, start: force ? end : end - match[1].length, end, options: entries } : null)
+  }
+  async function insert(item) {
+    choose()
+    const target = input.current
+    try {
+      const token = item.shortcut || await item.mention()
+      if (!target || target !== input.current || target.value !== mention.text) return
+      const before = text.slice(0, mention.start)
+      const prefix = before + (before && !/\s$/.test(before) ? ' ' : '') + token + ' '
+      change({ text: prefix + text.slice(mention.end) })
+      target.focus({ preventScroll: true })
+      requestAnimationFrame(() => {
+        if (target === input.current) target.setSelectionRange(prefix.length, prefix.length)
+      })
+    } catch (e) { fail(e.message) }
+  }
+  async function annotate() {
+    const target = input.current
+    try {
+      const result = await browserAgent.annotate(chat?.id, visit)
+      if (!result || target !== input.current) return
+      const { text: note, mention, image } = result
+      change(current => {
+        const images = image ? [...current.images || [], image] : current.images
+        if (images && (images.length > 6 || images.reduce((n, v) => n + v.length, 0) > 22000000)) throw Error(t('最多 6 张图片，总大小不超过 16 MB'))
+        return { images, text: (current.text ? current.text + '\n' : '') + mention + ' ' + note + '\n' }
+      })
+      target.focus({ preventScroll: true })
+    } catch (e) { fail(e.message) }
+  }
+  useEffect(() => {
+    if (!options) return
+    const close = event => { if (!event.target.closest('.ag-mentions')) choose() }
+    document.addEventListener('pointerdown', close)
+    return () => document.removeEventListener('pointerdown', close)
+  }, [options])
   function onKeyDown(e) {
     if (composing || e.nativeEvent.isComposing || e.keyCode === 229) return
+    if (options && !e.shiftKey && ['Tab','Enter','Escape','ArrowUp','ArrowDown'].includes(e.key)) {
+      e.preventDefault()
+      if (e.key === 'Escape') choose()
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        const next = (index + (e.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length
+        highlight(next)
+        const list = input.current.parentElement.querySelector('.ag-mentions')
+        const row = list?.children[next]
+        if (row && row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop
+        if (row && row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight
+      } else if (!e.repeat) insert(options[index])
+      return
+    }
     if (suggestion && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey &&
         ['Tab', 'ArrowRight', 'Enter', 'Escape'].includes(e.key)) {
       e.preventDefault()
@@ -170,6 +231,10 @@ export function Composer({ visit, project, projects, select, settings, open, dra
       hasAttachments && h('div', { className: 'ag-images' },
         images.length > 0 && h(ImageAttachments, { images, remove: i => remove('images', i) }),
         files.map((attachment, i) => h(FileCard, { key: i, attachment, remove: () => remove('files', i) }))),
+      options && h('div', { className: 'ag-popup ag-mentions', role: 'listbox', 'aria-label': t('引用浏览器标签页') },
+        options.map((item, i) => button(item.title, () => insert(item), [icon('browser'), h('span', null, item.title),
+          item.shortcut && h('small', null, item.shortcut), item.selected && h('small', null, t('当前页'))],
+        { key: i, role: 'option', 'aria-selected': i === index, onPointerDown: e => e.preventDefault() }))),
       h('textarea', { ref: input, rows: singleLine ? 1 : 2, value: text, 'aria-label': t('发送消息'), autoFocus: !floating,
         className: suggestion ? 'ag-prediction' : undefined,
         placeholder: suggestion || (floating ? t('输入消息') : steerable ? (compact ? t('补充消息') : t('补充信息或调整当前任务')) : (greeting || '') + (provider?.name ? t('向 {provider} 提问', { provider: provider.name }) : t('向智能体提问'))),
@@ -180,6 +245,7 @@ export function Composer({ visit, project, projects, select, settings, open, dra
         onChange: e => {
           if (floating) reveal()
           change({ text: e.target.value })
+          suggestBrowser(e.target.value, e.target.selectionStart)
         },
         onPaste: attachEvent,
         onKeyDown,
@@ -188,6 +254,11 @@ export function Composer({ visit, project, projects, select, settings, open, dra
         h('input', { ref: picker, hidden: true, multiple: true, type: 'file',
           onChange: e => { attachEvent(e); e.target.value = '' } }),
         h(Menu, { title: t('添加内容'), trigger: icon('plus', 20) },
+          browserAgent && button(t('引用浏览器标签页'), () => {
+            input.current.focus({ preventScroll: true })
+            suggestBrowser(text, input.current.selectionStart, true)
+          }, [icon('browser'), t('引用浏览器标签页')]),
+          browserAgent && button(t('批注当前网页'), annotate, [icon('rename'), t('批注当前网页')]),
           FilePicker && button(t('引用主机文件'), () => browse(true), [icon('open'), t('引用主机文件')]),
           button(t('添加图片和文件'), () => picker.current.click(), [icon('clip'), t('添加图片和文件')]),
           bound ? button(t('引用工作项'), () => open({ type: 'issue', project }), [icon('folder'), t('引用工作项')])

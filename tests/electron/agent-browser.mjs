@@ -1,0 +1,308 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
+import { dialog, webContents } from 'electron'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { ready } from '../../desktop/main.mjs'
+
+async function until(fn, label) {
+  for (let i = 0; i < 200; i++) {
+    if (await fn()) return
+    await delay(50)
+  }
+  throw Error(label)
+}
+
+async function exercise(ctx, url) {
+  const win = ctx.windows.get('main')
+  const dom = script => win.webContents.executeJavaScript(script, true)
+  const click = selector => dom('document.querySelector(' + JSON.stringify(selector) + ').click()')
+  const api = async (path, body) => {
+    const response = await fetch(ctx.origin + '/api/agent' + path, !body ? {} : {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-flowx-agent': '1' }, body: JSON.stringify(body),
+    })
+    const data = await response.json()
+    assert.ok(response.ok, data.error?.message)
+    return data
+  }
+  await until(() => win.isVisible() && !win.webContents.isLoadingMainFrame(), 'workbench')
+  await until(() => dom('!!window.__FLOWX_CLIENT__?.get("agent.browser")'), 'bridge')
+  await dom('document.querySelector(".fx-welcome[open] form button")?.click()')
+  win.setSize(1240, 780)
+  const browserClient = await dom('__FLOWX_CLIENT__.get("agent.browser").id')
+  const turn = (text, chat) => api('/turns', { provider: 'browser-test', browserClient, text, chat })
+  const { chat } = await turn(url)
+  const history = () => api('/chats/' + chat)
+  await dom('__FLOWX_CLIENT__.get("shell").navigate("agent", {chat:"' + chat + '"});true')
+  const healthy = async () => {
+    const last = (await history()).turns.at(-1)
+    assert.notEqual(last.status, 'failed', last.error)
+    return last
+  }
+  await until(async () => {
+    await healthy()
+    return dom('document.querySelector(".ag-browser-viewport img")?.naturalWidth > 0')
+  }, 'inline preview')
+  assert.equal(await dom('document.querySelector(".rb-panel").hidden'), true)
+  assert.equal(await dom('document.querySelector(".ag-browser-viewport img").naturalWidth > 0'), true)
+  await dom(`(() => {
+    const input = document.querySelector('.ag-box textarea')
+    input.focus()
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'work in progress')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.setSelectionRange(2, 5)
+  })()`)
+  await until(async () => {
+    await healthy()
+    return dom('!!document.querySelector(".ag-browser[data-mode=handoff] .ag-browser-control")')
+  }, 'takeover offered')
+  assert.equal(await dom('document.querySelector(".rb-panel").hidden'), true)
+  assert.equal(await dom('document.querySelector(".rb-tabs [role=tab]").textContent'), 'Agent fixture')
+  await until(() => dom('document.querySelector(".rb-tabs [role=tab] .rb-favicon")?.naturalWidth > 0'), 'background site icon')
+  assert.match(await dom('document.querySelector(".ag-browser-copy").textContent'), /需要你操作|Needs your input/)
+  assert.match(await dom('document.querySelector(".ag-browser-control").textContent'), /完成验证|Complete verification/)
+  assert.equal(await dom('document.activeElement.matches(".ag-box textarea")'), true, 'background actions retain composer focus')
+  assert.deepEqual(await dom('[document.activeElement.value,document.activeElement.selectionStart,document.activeElement.selectionEnd]'),
+    ['work in progress', 2, 5])
+  await click('.ag-browser-control')
+  await until(() => dom('!!document.querySelector(".rb-panel:not([hidden]) .rb-agent-paused")'), 'takeover')
+  assert.equal(await dom('document.querySelector(".ag-browser-viewport img")'), null)
+  const guest = webContents.getAllWebContents().find(web => web.getType() === 'webview' && web.hostWebContents === win.webContents)
+  assert.equal(await guest.executeJavaScript('typeof window.__FLOWX_NATIVE__'), 'undefined')
+  assert.equal(await guest.executeJavaScript('document.querySelector("input").value'), 'Flowx')
+  assert.deepEqual(await guest.executeJavaScript('window.fieldEvents'), ['input:true', 'change:true'])
+  assert.equal(await dom('document.querySelectorAll(".ag-browser").length'), 1)
+  const point = await guest.executeJavaScript(`(() => {
+    const button = document.querySelector('#confirm')
+    button.scrollIntoView()
+    const r = button.getBoundingClientRect()
+    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }
+  })()`)
+  for (const type of ['mouseDown', 'mouseUp']) guest.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 })
+  await until(() => guest.executeJavaScript('document.querySelector("output").textContent === "user returned"'), 'manual action')
+  assert.equal(await guest.executeJavaScript('document.activeElement.id'), 'confirm')
+  assert.equal(await dom('!!document.querySelector(".ag-browser-viewport img")'), false)
+  await click('.rb-bar > button:last-child')
+  await until(() => dom('!!document.querySelector(".ag-browser-placeholder") && document.querySelector(".rb-panel").hidden'), 'collapsed')
+  assert.match(await dom('document.querySelector(".ag-browser-placeholder").textContent'), /暂停预览|Preview paused/)
+  assert.equal(await dom('!!document.querySelector(".ag-browser-frame img")'), false)
+  await click('.ag-browser-control')
+  await until(() => dom('!!document.querySelector(".rb-panel:not([hidden]) .rb-agent-paused")'), 'still under user control')
+  await until(async () => (await healthy()).status === 'completed', 'handoff ended the first turn')
+  await click('.rb-agent-bar button')
+  await until(() => dom('!document.querySelector(".rb-agent-paused")'), 'returned control')
+  await turn('resume', chat)
+  await until(async () => (await healthy()).status === 'completed', 'finish')
+  await until(() => dom('!!document.querySelector(".ag-browser[data-mode=summary] img")'), 'summary')
+  assert.equal(await guest.executeJavaScript('document.querySelector("[type=password]").value'), '')
+  const frames = await dom(`(async () => {
+    const card = [...document.querySelectorAll('.ag-browser')].at(-1)
+    await Promise.allSettled(card.getAnimations().map(a => a.finished))
+    const sample = () => [card.getBoundingClientRect().width, document.querySelector('.rb-panel').getBoundingClientRect().left]
+    const frames = [sample()]
+    card.querySelector('.ag-browser-steps').click()
+    for(let i=0;i<18;i++) { await new Promise(requestAnimationFrame); frames.push(sample()) }
+    return frames
+  })()`)
+  for (const frame of frames) assert.deepEqual(frame, frames[0])
+  assert.ok(await dom('document.querySelectorAll(".ag-browser .ag-activity-row").length > 10'))
+  assert.ok(await dom('document.querySelector(".ag-browser-preview").naturalHeight > document.querySelector(".ag-browser-preview").naturalWidth'), 'uncropped portrait preview')
+  assert.doesNotMatch(JSON.stringify((await healthy()).items), /user returned|trusted input|image\/jpeg/)
+  const other = await turn('attach')
+  const pending = async () => (await api('/chats/' + other.chat)).requests[0]
+  await until(pending, 'request current tab permission')
+  await api('/chats/' + other.chat + '/reply', { request: (await pending()).id, accept: false })
+  await until(async () => (await api('/chats/' + other.chat)).turns[0].status === 'completed', 'declined')
+  // Permission is bound to the original guest, even if the visible URL is identical.
+  await dom(`window.extra = __FLOWX_CLIENT__.get('resourceBrowser').createPage('${url}'); extra.show(); extra.view.ready`)
+  await until(() => dom("extra.view.invoke({ type: 'state' }).then(s => !s.loading && s.title === 'Agent fixture')"), 'manual page')
+  const switched = await turn('attach')
+  const request = async () => (await api('/chats/' + switched.chat)).requests[0]
+  await until(request, 'second request')
+  assert.ok((await request()).detail.includes(new URL(url).origin))
+  await dom(`__FLOWX_CLIENT__.get('resourceBrowser').createPage('${url}').show()`)
+  await api('/chats/' + switched.chat + '/reply', { request: (await request()).id, accept: true })
+  await until(async () => (await api('/chats/' + switched.chat)).turns[0].status === 'completed', 'changed tab')
+  await dom('extra.show()')
+  const chosen = await turn('allowed')
+  const consent = async () => (await api('/chats/' + chosen.chat)).requests[0]
+  await until(consent, 'approval for chosen tab')
+  await api('/chats/' + chosen.chat + '/reply', { request: (await consent()).id, accept: true })
+  await until(async () => (await api('/chats/' + chosen.chat)).turns[0].status === 'completed', 'allowed tab')
+  const choosePage = await dom(`(async () => {
+    const page = __FLOWX_CLIENT__.get('resourceBrowser').createPage('${url}')
+    page.show()
+    await page.view.ready
+    window.transferTab = page
+    return page.view.guestId
+  })()`)
+  await until(() => dom('transferTab.view.invoke({type:"state"}).then(s=>!s.loading && s.title==="Agent fixture")'), 'transfer tab')
+  const transfer = ctx.resourceTab(win, choosePage).web
+  const temp = process.env.FLOWX_APP_DATA_DIR
+  assert.ok(temp)
+  const uploadPath = join(temp, 'upload.txt')
+  const downloadPath = join(temp, 'download.txt')
+  writeFileSync(uploadPath, 'Test upload')
+  const picker = dialog.showOpenDialog
+  dialog.showOpenDialog = async (_win, options) => {
+    assert.ok(options.message.includes(new URL(url).origin))
+    return { canceled: false, filePaths: [uploadPath] }
+  }
+  transfer.session.once('will-download', (_, item) => item.setSavePath(downloadPath))
+  const enter = value => dom(`(() => {
+    const input = document.querySelector('.ag-box textarea')
+    input.focus()
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(value)})
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  await enter('')
+  const menuFrames = await dom(`(async () => {
+    const input = document.querySelector('.ag-box textarea')
+    const sample = () => [input.getBoundingClientRect().top, input.getBoundingClientRect().width,
+      document.querySelector('.rb-panel').getBoundingClientRect().left]
+    const samples = [sample()]
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, '@')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    for (let i = 0; i < 16; i++) { await new Promise(requestAnimationFrame); samples.push(sample()) }
+    return samples
+  })()`)
+  for (const frame of menuFrames) assert.deepEqual(frame, menuFrames[0])
+  await until(() => dom('document.querySelectorAll(".ag-mentions button").length >= 2'), 'mention choices')
+  assert.ok(await dom('document.querySelector(".ag-mentions").getBoundingClientRect().top >= 0'))
+  await click('.ag-mentions button:first-child')
+  assert.equal(await dom('document.querySelector(".ag-box textarea").value'), '@Browser ')
+  await enter('@')
+  await click('.ag-mentions button:has(small):not(:first-child)')
+  await until(() => dom('document.querySelector(".ag-box textarea").value.startsWith("@Browser[")'), 'selected mention')
+  const mention = await dom('document.querySelector(".ag-box textarea").value')
+  const stale = await dom(`(async () => {
+    const desk = __FLOWX_CLIENT__.get('agent.browser')
+    const browser = __FLOWX_CLIENT__.get('resourceBrowser')
+    const active = browser.visiblePage().view
+    const panel = document.querySelector('.rb-panel')
+    const left = panel.getBoundingClientRect().left
+    const page = browser.createPage('${url}next')
+    const tab = document.querySelector('.rb-tab:last-child [role=tab]')
+    await page.view.ready
+    for (let i = 0; i < 180; i++) {
+      await new Promise(requestAnimationFrame)
+      if (browser.visiblePage()?.view !== active || panel.getBoundingClientRect().left !== left) throw Error('Foreground changed')
+      if (tab.textContent === 'about:blank') throw Error('Bootstrap title leaked')
+      if (tab.textContent === 'New tab' && tab.querySelector('img')?.naturalWidth && !page.view.node.querySelector('.rb-busy')) break
+    }
+    if (tab.textContent !== 'New tab' || !tab.querySelector('img')?.naturalWidth) throw Error('Stale background tab')
+    const tag = await desk.choices('${chat}').at(-1).mention()
+    await page.close()
+    try { await desk.context('${chat}', tag); return false } catch { return true }
+  })()`)
+  assert.ok(stale)
+  await dom('extra.show()')
+  await enter(mention + 'Test referenced tab')
+  await until(() => dom('!document.querySelector(".ag-send").disabled'), 'send available')
+  await click('.ag-send')
+  const authorization = async () => (await history()).requests[0]
+  await until(authorization, 'approval from composer mention')
+  await api('/chats/' + chat + '/reply', { request: (await authorization()).id, accept: true })
+  await until(async () => (await healthy()).status === 'completed', 'referenced tab file operations')
+  dialog.showOpenDialog = picker
+  assert.equal(readFileSync(downloadPath, 'utf8'), 'Test download')
+  assert.ok(!JSON.stringify((await healthy()).items).includes(uploadPath))
+  await dom('transferTab.show()')
+  await until(() => dom('!!document.querySelector(".ag-bottom .ag-menu > button")'), 'attachment menu')
+  const annotate = async (drag = false) => {
+    await click('.ag-bottom .ag-menu > button')
+    await click('.ag-bottom .ag-popup button:nth-child(2)')
+    await until(() => dom('!!document.querySelector(".rb-annotate")'), 'annotation overlay')
+    const bounds = await dom('document.querySelector(".rb-annotate").getBoundingClientRect().toJSON()')
+    const x = Math.floor(bounds.x + 22), y = Math.floor(bounds.y + 20)
+    win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 })
+    win.webContents.sendInputEvent({ type: 'mouseUp', x: drag ? x + 95 : x, y: drag ? y + 62 : y, button: 'left', clickCount: 1 })
+    await until(() => dom('!document.querySelector(".rb-annotate")'), 'annotation completed')
+  }
+  await annotate()
+  await until(() => dom('document.querySelector(".ag-box textarea").value.includes("element")'), 'element in draft')
+  await annotate(true)
+  await until(() => dom('!!document.querySelector(".ag-box .ag-images img")'), 'region in draft')
+  await transfer.executeJavaScript(`(() => {
+    const note = document.createElement('span')
+    note.style.cssText = 'position:fixed;inset:0 auto auto 0;width:120px;height:50px'
+    note.textContent = 'Selected sample'
+    document.body.append(note)
+    getSelection().selectAllChildren(note)
+  })()`)
+  await annotate()
+  await until(() => dom('document.querySelector(".ag-box textarea").value.includes("Selected sample") && document.querySelector(".ag-box textarea").value.includes(\'"kind":"text"\')'), 'selected text in draft')
+  const before = await dom('__FLOWX_CLIENT__.get("resourceBrowser").pages().length')
+  const auto = await turn('auto ' + url)
+  await until(async () => {
+    const current = (await api('/chats/' + auto.chat)).turns[0]
+    assert.notEqual(current.status, 'failed', current.error)
+    if (current.status !== 'completed') return false
+    assert.deepEqual(current.items.filter(item => item.tool?.browser).map(item => item.tool.browser.action), ['open', 'screenshot', 'finish'])
+    return true
+  }, 'frontend verification')
+  await until(() => dom('__FLOWX_CLIENT__.get("resourceBrowser").pages().length === ' + before), 'temporary tab cleaned')
+  const stop = await turn('stop', chat)
+  await until(() => dom('!!document.querySelector(".rb-agent-live")'), 'pending wait')
+  await api('/chats/' + chat + '/interrupt', { turn: stop.turn })
+  await until(() => dom('!document.querySelector(".rb-agent-live")'), 'cancel')
+  assert.equal(guest.debugger.isAttached(), false)
+  console.log('Browser mentions, annotations, frames, viewport, captures, logs, file transfers, handoff, verification and cleanup OK')
+}
+
+ready.then(async ctx => {
+  const server = createServer((req, res) => {
+    if (req.url === '/site.svg') {
+      res.writeHead(200, { 'content-type': 'image/svg+xml' })
+      return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16"/></svg>')
+    }
+    if (req.url === '/file') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="sample.txt"' })
+      return res.end('Test download')
+    }
+    res.writeHead(200, { 'content-type': 'text/html' })
+    res.end(req.url === '/next' ? '<title>New tab</title>' : `<!doctype html><title>Agent fixture</title><link rel="icon" href="/site.svg">
+      <style>body{height:2300px;background:#d5e7ff}</style>
+      <input aria-label="Search"><input type="password"><select aria-label="Color">
+      <option>red</option><option>blue</option></select>
+      <button>Test</button><a href="/next" target="_blank">Next</a><output>loading</output><button id="confirm">Confirm</button>
+      <div><iframe srcdoc="<button onclick='this.textContent=&quot;Clicked&quot;'>Child</button>"></iframe></div>
+      <button data-testid="late" disabled>Late</button>
+      <input type="file" data-testid="file" onchange="this.files[0].text().then(t=>{if(t==='Test upload') document.querySelector('output').textContent='uploaded'})">
+      <a href="/file" download>Download</a>
+      <script>
+        console.log('Fixture console')
+        setTimeout(() => document.querySelector('[data-testid=late]').disabled = false, 550)
+        const output = document.querySelector('output')
+        setTimeout(() => { if (output.textContent === 'loading') output.textContent = 'ready' }, 450)
+        window.fieldEvents = []
+        for (const name of ['click', 'input', 'change']) {
+          document.querySelector('input').addEventListener(name, e => fieldEvents.push(name + ':' + e.isTrusted))
+        }
+        document.querySelector('#confirm').onclick = e => { if (e.isTrusted) output.textContent = 'user returned' }
+        let pressed = false
+        document.onkeydown = e => pressed = e.isTrusted && e.key === 'Enter'
+        document.ondblclick = e => { if (e.isTrusted) output.textContent = 'double clicked' }
+        document.onmousemove = e => { if (e.isTrusted && e.buttons === 1) output.textContent = 'dragged' }
+        document.querySelector('button').onclick = e => {
+          if (pressed && e.isTrusted && document.querySelector('input').value === 'Flowx' &&
+              document.querySelector('select').value === 'blue') output.textContent = 'trusted input'
+        }
+      </script>`)
+  })
+  const timeout = setTimeout(() => ctx.exit(1), 45000)
+  try {
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    await exercise(ctx, 'http://127.0.0.1:' + server.address().port + '/')
+    ctx.exit()
+  } catch (error) {
+    console.error(error)
+    ctx.exit(1)
+  } finally {
+    clearTimeout(timeout)
+    server.close()
+  }
+})

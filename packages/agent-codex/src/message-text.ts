@@ -20,6 +20,13 @@ function attributes(source: string) {
   return values
 }
 
+// Only a standalone commentary marker can name an existing browser group.
+export function browserCompletion(text: string, phase?: Item['phase']) {
+  if (phase && phase !== 'commentary') return
+  const match = /^ {0,3}::browser-complete\{([^\r\n]*)\}\s*$/.exec(text)
+  return match && attributes(match[1].trim())?.title || undefined
+}
+
 // undefined preserves the source line, an empty string omits it entirely.
 function directive(line: string, browser: boolean, pending: boolean) {
   if (pending && prefixes.some(prefix => prefix.startsWith(line))) return ''

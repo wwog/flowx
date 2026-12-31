@@ -53,6 +53,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const language = useSyncExternalStore(t.subscribe, t.snapshot)
   const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
   const browser = useSyncExternalStore(resources.subscribe, resources.snapshot)
+  const browserAgent = useSyncExternalStore(resources.subscribeBrowser, resources.browserAgent)
   const { data = empty, error: listError, retry: refresh } = useAgentRead('', { visit })
   const selection = state.selection || {}
   const { compose } = selection
@@ -178,10 +179,12 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
       finally { setUpload(null) }
       if (controller?.signal.aborted) return
     }
+    const browserContext = !steerable && !chat?.channel && browserAgent?.context
+      ? await browserAgent.context(chat?.id, payload.text || '') : undefined
     const result = steerable
       ? await api('/chats/' + chat.id + '/steer', { turn: latest.id, text: payload.text, answers: payload.answers,
         images: payload.images?.length ? payload.images : undefined, files, request: question?.id })
-      : await api('/turns', { ...payload, files, project: project.id, chat: chat?.id, provider: provider.id, mode: mode.id,
+      : await api('/turns', { ...payload, browserContext, browserClient: browserAgent?.id, files, project: project.id, chat: chat?.id, provider: provider.id, mode: mode.id,
         // Pin the last turn the user saw, including across sync and file uploads.
         ...syncId && { after: latest?.id },
         ...draft.confirmed && draft.mode === mode.id && { confirmed: true } })
@@ -207,7 +210,8 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
       const check = await session.sync()
       if (!check || check.occupied || check.added) throw Error(t('会话状态已变化，请检查对话后再编辑'))
     }
-    await api('/chats/' + chat.id + '/edit-message', fields)
+    await api('/chats/' + chat.id + '/edit-message', { ...fields, browserClient: browserAgent?.id,
+      browserContext: !chat.channel && await browserAgent?.context?.(chat.id, fields.text || '') })
     reload()
     await refresh()
   })
@@ -216,7 +220,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
   const branchPoint = locked && canBranch && turns.findLast(turn => turn.status === 'completed')
   const cwd = chat?.project ? project?.cwd : history?.workspace
   const actions = useMemo(() => ({
-    visit, browser, cwd, fail, pending: branching, branchDisabled,
+    visit, browser, browserAgent, cwd, fail, pending: branching, branchDisabled,
     applyPatch: !branchDisabled && !locked && (async (turn, action) => {
       fail('')
       try { patchState(await api('/chats/' + encodeURIComponent(chat.id) + '/file-patch', { turn, action })) }
@@ -240,7 +244,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
         if (!visit.aborted && state.selection === initial) fail(e.message)
       } finally { setBranching(null) }
     } : undefined,
-  }), [visit, chat?.id, canBranch, branching, branchDisabled, browser, cwd, locked])
+  }), [visit, chat?.id, canBranch, branching, branchDisabled, browser, browserAgent, cwd, locked])
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   const showHistory = floating && !!chat && (expanded || !!pending || disconnected || locked)
   return h('div', {
@@ -305,6 +309,7 @@ export function Agent({ sidebar, shell, state, css, festivals, resources, deskto
     locked && h(Occupied, { retry: session.sync, busy: session.busy || branchDisabled, inProgress: session.inProgress,
       branch: branchPoint && (() => actions.branch(branchPoint.id)) }),
     !queue && project && !disconnected && !locked && h(Composer, { key, visit, project, projects: choices, desktop, FilePicker,
+      browserAgent: !chat?.channel && !running && browserAgent?.choices ? browserAgent : undefined,
       floating, reveal: () => expand(true),
       upload: upload?.key === key ? upload?.controller : null,
       settings, select: switchProject, open, draft, change, changeChannelMode, provider, models, mode,

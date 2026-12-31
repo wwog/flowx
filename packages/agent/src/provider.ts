@@ -124,6 +124,7 @@ export interface Item {
     integration?: string
     /** Only the public surface classification, never the MCP metadata. */
     surface?: 'browser' | 'computer'
+    browser?: { action: string; session: string; tab?: string }
     input?: string
     result?: string
     durationMs?: number
@@ -175,6 +176,8 @@ export interface Approval {
   summary?: string
   /** Text safe to use instead of local approval details in a linked private chat. */
   channelDetail?: string
+  /** Explicit consent, even under full access. */
+  manual?: boolean
   once?: boolean
   /** Only the hint is sent to clients. The provider defines the exact reusable grant. */
   session?: { key: string; hint: string }

@@ -39,6 +39,12 @@ export function apply(ctx) {
   const resources = {
     subscribe: listener => ctx.on('modules-changed', listener),
     snapshot: () => ctx.get('resourceBrowser'),
+    subscribeBrowser(listener) {
+      const off = ctx.on('agent.browser.ready', listener)
+      const modules = ctx.on('modules-changed', listener)
+      return () => { off(); modules() }
+    },
+    browserAgent: () => ctx.get('agent.browser'),
   }
   ctx.provide('agent.confirmWorkflowAccess', async (owner, workflow, option) => {
     if (!owner.isConnected) return

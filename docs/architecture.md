@@ -632,8 +632,26 @@ Agent 页面通过 `resourceBrowser.attachChat` 在访问期间提供会话标�
 - [文本编辑器](../plugins/flowx-resource-browser/client.modules/viewer.js) 在打开源码、差异和逐行追溯时加载 CodeMirror。切换语言只更新界面和编辑器文案，保留选区、查找输入、撤销历史和未保存内容。编辑器重新布局时用滚动快照恢复阅读位置。文件树和预览原位更新，不重新请求文件或重建预览。
 - [预览](../plugins/flowx-resource-browser/client.modules/preview.js) 在客户端处理。Markdown 和 HTML 放入禁用脚本的隔离 iframe，SVG 以图片加载。ZIP 只读目录，Office 只读取限定的 XML 部件，解压预算 6 MiB，不执行宏和公式。PDF 和音视频使用有明确 MIME 类型的临时对象 URL，关闭或更换文件时释放。终端、CodeMirror 和文件解析依赖按需加载，升级后运行 `pnpm build:resources` 生成浏览器模块。
 - [网页访问记录](../plugins/flowx-resource-browser/client.modules/history.js) 通过页面插件的 `ctx.storage` 保存最近 100 个不同的 HTTP(S) 地址、标题和站点图标。桌面端优先在 Chromium 的独立脚本环境中[读取图标](../desktop/src/resource-icon.js)，仅访问当前页面声明的内嵌或同源图标及同源 `/favicon.ico`，不发送凭据。浏览器端和桌面端的后备请求复用网页代理的地址检查与重定向限制。图标请求限 256 KiB，超时 5 秒。图标只按图片解码，包括 SVG，统一缩为 32×32 的 PNG 并补齐同源记录。显示或筛选历史记录时不会请求这些网站。
-- [桌面网页](../desktop/plugins/resource-page/main.mjs) 仅在工作台窗口启用 Electron 的 `<webview>`。主进程为每个标签分配独立内存会话，只接受本窗口已登记的分区挂载一次空白页。主进程禁止预加载脚本和 Node 集成，启用沙箱和上下文隔离，在接管网页后才允许 HTTP(S) 导航。网页没有工作台 IPC 权限。页面元素跟随工作台布局，菜单、地址建议和弹窗直接叠在实时网页上。切换标签和收起面板保留原网页，关闭标签、重新加载或销毁工作台时释放。主进程处理缩放、快捷键、查找、打印和用户主动截图。截图只取网页可见区域，以 PNG 写入系统剪贴板，写入成功后才提示。
+- [桌面网页](../desktop/plugins/resource-page/main.mjs) 仅在工作台窗口启用 Electron 的 `<webview>`。主进程为每个标签分配独立内存会话，只接受本窗口已登记的分区挂载一次空白页。主进程禁止预加载脚本和 Node 集成，启用沙箱和上下文隔离，在接管网页后才允许 HTTP(S) 导航。网页没有工作台 IPC 权限。页面元素跟随工作台布局，菜单、地址建议和弹窗直接叠在实时网页上。标签加载时先显示目标主机名，跳过初始空白页的标题。切换标签和收起面板后，后台网页仍随导航和标题变化更新网址、标题与站点图标，保留前台选择和焦点。关闭标签、重新加载或销毁工作台时释放网页。主进程处理缩放、快捷键、查找、打印和用户主动截图。截图只取网页可见区域，以 PNG 写入系统剪贴板，写入成功后才提示。
 - [浏览器代理](../packages/resource-browser/src/page.ts) 只返回 JSON。主机对每一跳校验 HTTP(S) 地址并连接到已检查的 IP，不转发工作台的 Cookie 或授权头。仅允许公网单播地址和本地入口显式指定的回环开发端口，排除 Flowx 自身端口。限制 5 次重定向、15 秒和 4 MiB。直接指向图片的响应以受限的 MIME 类型和 Base64 数据放入 `img`。[页面插件](../plugins/flowx-resource-browser/client.modules/page.js) 在隔离的 iframe 中显示文档，仅允许带本次随机值的[链接和页内查找脚本](../plugins/flowx-resource-browser/client.modules/proxy.js)，按窗口、来源和随机值检查消息。切换直连后不向跨域页面注入脚本。
+
+#### 智能体操作应用内浏览器
+
+Electron 启动时注入 [ui-browser](../desktop/plugins/ui-browser/client.js)。它复用资源浏览器的标签和网页，按工作台窗口在内存中登记随机标识。只有来自本地工作台主框架的指定请求才能由主进程加上桌面凭据。[主机](../packages/agent/src/browser.ts) 校验回环连接、端口、来源主机和凭据，通过 `POST /api/agent/desktop-browser` 单独派发操作和处理回复。窗口刷新、断线过期或轮次取消后，旧请求失效。
+
+桌面交互轮次按窗口和会话提供 `flowx_browser`。Codex 通过本轮 MCP 服务使用，其他提供者也可以用 `supportsTools` 接收进程内工具。普通项目无需启用运行时发现，工具范围不扩大到项目管理。工作流和通讯渠道不会得到桌面标签。接入用户网页时先记录标签和网址，审批后复核。标签只属于授权的对话。
+
+[聊天输入框](../plugins/flowx-agent/client.modules/composer.js) 支持 `@Browser` 和标签引用。标签引用使用窗口内临时标识，发送、接入和批准后核对网页实例、标题与网址。每轮只接受用户消息中明确引用的标识。当前页上下文作为非指令性数据附在本轮模型输入中，不写入 Flowx 的原始提问。查询串、片段和认证信息不进入当前页摘要。页面批注由工作台覆盖层接收用户点击或选区，先进入草稿，沿用普通消息和图片的发送路径。
+
+模型通过工具描述获得本地开发验证规则。提供者报告前端文件变更、本轮没有使用浏览器且用户输入中有唯一的本地目标时，主机可补做一次后台加载、水平溢出与截图检查。目标仅限显式的 localhost、127.0.0.1 或 [::1] HTTP(S) 网址，不从网页正文或环境上下文自动选择。用户明确跳过或点名其他浏览器时跳过补查。
+
+[原生插件](../desktop/plugins/ui-browser/main.mjs) 只访问本窗口已经挂载的网页。固定脚本在隔离上下文内生成元素引用，用目标文档的编辑命令替换选中文字，避免额外点击。主进程向指定网页发送键盘事件，通过标签自身的调试接口发送鼠标事件，用 `capturePage` 获取画面。模型只能选择预定义操作，不能提供脚本、调试命令或全局网页标识。没有远程调试端口。收起侧栏时，活动网页默认保留 1280 × 720 的视口。后台网页获得焦点时恢复被打断的工作台输入框。消息卡片定时更新本地预览。显式截图才会给模型发送 JPEG。
+
+定位和等待使用 [固定脚本](../desktop/plugins/ui-browser/dom.js)。常规快照最多返回 160 个元素，定位可查询快照之外的元素。子框架操作在当前网页的 frame tree 内解析并使用隔离上下文。内部调试命令仅用于定向输入、子框架检查、指定范围截图和把用户选定的文件交给已复核的文件输入框。下载沿用原生保存流程。每个网页最多保留最近 80 条控制台消息和 20 项下载状态，均在内存中。接管时清空上述缓存并暂停采集。视口通过现有设备工具栏设置，结束后恢复。
+
+`mark` 区分临时、交付和交接标签。轮末只自动关闭本次对话中智能体创建的临时页。交付页保留，交接页可跨到后续浏览器轮次，人工接管中的网页不参与回收。智能体调用 `takeover` 后立即收到等待用户的结果，可先结束轮次。原窗口保留暂停状态，交还后可从后续轮次继续。智能体请求接管时立即暂停自动输入和预览刷新。若网页尚未展开，卡片保留暂停前的最后一帧，根据普通操作、登录或验证显示相应按钮。打开原标签后清除预览，只有明确交还控制才能继续本次操作。取消或超时不会自动交还。
+
+[消息卡片](../plugins/flowx-agent/client.modules/browser-activity.js) 按浏览器会话归组，首个操作决定位置，完成时收起。主机记录操作标题、状态和临时标签引用，不复制原始调用、网页快照、表单参数及截图到 Flowx 的操作详情。同步外部 Codex 的应用内浏览器历史时只重建静态记录。网页访问记录沿用资源浏览器设置，提供者各自管理模型上下文和线程。
 
 ### 节日氛围
 
@@ -655,11 +673,11 @@ Agent 页面通过 `resourceBrowser.attachChat` 在访问期间提供会话标�
 
 [Electron 主进程](../desktop/main.mjs) 面向 macOS 14 及以上的 Apple Silicon Mac。`app.flowx.desktop`、可执行文件 `flowx` 和 `Flowx-App` 数据目录沿用原值。开发需要 ARM Node.js 26 或更高版本、仓库指定的 pnpm 和 Xcode 命令行工具。执行 `pnpm install` 后可启动。
 
-[桌面插件](../desktop/plugins) 在主机启动前注册原生命令、私有通道和客户端模块。窗口创建时，[预加载脚本](../desktop/src/preload.cjs) 按角色向主框架注入 `ui-update`、`ui-open-with` 和按需启用的 `ui-welcome`。主进程对每次调用复核发送窗口、主框架、主机来源、路径与角色。状态面板和节日装饰分别只有自己的命令。浏览器工作台沿用原有通用插件。
+[桌面插件](../desktop/plugins) 在主机启动前注册原生命令、私有通道和客户端模块。窗口创建时，[预加载脚本](../desktop/src/preload.cjs) 按角色向主框架注入 `ui-update`、`ui-open-with`、`ui-browser` 和按需启用的 `ui-welcome`。主进程对每次调用复核发送窗口、主框架、主机来源、路径与角色。状态面板和节日装饰分别只有自己的命令。浏览器工作台沿用原有通用插件。
 
 [托管主机](../desktop/src/host.mjs) 使用同一个 Electron 可执行文件，子进程按 `ELECTRON_RUN_AS_NODE=1` 启动。工作线程和插件探测沿用内置 Node，数据库使用 `node:sqlite`。主机启动后移除该变量，只有明确运行 Node 脚本的子命令再次设置。桌面应用不携带独立 `bin/node`，单独分发的 CLI 继续携带运行时。开发工具和桌面运行时的 Node 主版本可以不同。
 
-- **开发** 在仓库根目录执行 `pnpm dev`。内置 Node 直接运行 `packages/host/src/cli.ts`，默认与 `pnpm flowx` 共用仓库 `data/`。修改主机、原生代码或桌面插件后需重启。`pnpm test:desktop` 使用临时数据目录检查真实 Electron 窗口和插件。
+- **开发** 在仓库根目录执行 `pnpm dev`。内置 Node 直接运行 `packages/host/src/cli.ts`，默认与 `pnpm flowx` 共用仓库 `data/`。修改主机、原生代码或桌面插件后需重启。`pnpm test:desktop:browser` 在隔离目录使用本地测试页和测试提供者验证浏览器操作、授权、接管和消息卡片。`pnpm test:desktop` 使用临时数据目录检查真实 Electron 窗口和插件。
 - **开发打包** `pnpm build:mac` 生成 `dist/macos/Flowx.app`。开发包使用本地临时签名，未公证，应用内安装关闭。
 - **桌面签名** [签名脚本](../scripts/sign-macos-cli.sh) 用同一个 Developer ID 从内到外签署原生模块、框架、辅助程序和应用。通过 Apple 公证并附加票据后，用同一份应用生成 DMG、Electron 更新 ZIP 和旧版更新归档。
 - **正式发布** 默认用 `pnpm release:local` 核对远端 main 提交，在本机完成[ARM 产物验证](release.md#验证与交付)，通过 GitHub API 上传草稿，核对全部附件的 SHA-256 后发布为 Latest。GitHub 在发布时自动创建远端标签。另有[手动 CI 发布](../.github/workflows/release.yml)，仅在明确授权的版本标签上运行，核对标签与 main 指向同一提交，复用签名、公证、验证与发布逻辑。RC 只写在标题和说明中，标签和更新清单沿用数字版本号。

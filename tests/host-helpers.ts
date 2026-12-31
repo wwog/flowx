@@ -31,6 +31,7 @@ export interface ExampleHostOptions {
   enabledPlugins?: string[] | null
   /** Extra plugin folders loaded in place and reported as external plugins. */
   externalPluginDirs?: string[]
+  desktopKey?: string
   dataDir?: string
   title?: string
   workflowDir?: string
@@ -80,6 +81,7 @@ export async function startExampleHost(options: ExampleHostOptions = {}): Promis
   }
   writeFileSync(configPath, JSON.stringify(configObject))
   const config = loadHostConfig(configPath)
+  if (options.desktopKey) config.deviceLinkKey = options.desktopKey
   const host = await startHost(config)
   const server = host.server
   if (!server) throw new Error('test host was started without a server')

@@ -1,0 +1,6 @@
+{
+  "name": "ui-browser",
+  "version": "0.1.0",
+  "description": "将本窗口的浏览器标签页提供给 Agent",
+  "client": "./client.js"
+}

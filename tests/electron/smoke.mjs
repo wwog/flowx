@@ -26,7 +26,7 @@ async function exercise(ctx) {
   const call = (name, data) => read(win, 'window.__FLOWX_NATIVE__.invoke(' + JSON.stringify(name) + ',' + JSON.stringify(data) + ')')
   await until(() => win.isVisible() && !win.webContents.isLoading(), 'First frame')
   const names = await read(win, '__FLOWX_DESKTOP__.plugins.map(p => p.name)')
-  assert.deepEqual(names, ['ui-update', 'ui-open-with', 'ui-welcome'])
+  assert.deepEqual(names, ['ui-update', 'ui-open-with', 'ui-welcome', 'ui-browser'])
   assert.equal(await read(win, 'typeof window.require'), 'undefined')
   assert.equal(await read(win, 'typeof window.process'), 'undefined')
   await assert.rejects(call('status_action', { action: { type: 'hide' } }))
@@ -50,7 +50,7 @@ async function exercise(ctx) {
   const extra = ctx.windows.get('extra')
   await until(() => extra.isVisible() && !extra.webContents.isLoadingMainFrame(), 'second window')
   assert.equal(await read(extra, '__FLOWX_DESKTOP__.page'), 'settings')
-  assert.deepEqual(await read(extra, '__FLOWX_DESKTOP__.plugins.map(p => p.name)'), ['ui-update','ui-open-with'])
+  assert.deepEqual(await read(extra, '__FLOWX_DESKTOP__.plugins.map(p => p.name)'), ['ui-update','ui-open-with','ui-browser'])
   await until(() => read(extra, '!!document.querySelector(".fx-settings .fx-pref-row strong")'), 'appearance settings')
   assert.deepEqual(await read(extra, `['.fx-settings h1', '.fx-settings h2', '.fx-pref-row strong', '.fx-settings p']
     .map(selector => getComputedStyle(document.querySelector(selector)).fontWeight)`), ['500', '500', '500', '400'])

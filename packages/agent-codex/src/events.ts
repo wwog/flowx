@@ -234,6 +234,8 @@ export function transcript(sink: TurnSink, mcp?: RuntimeMcp, generate?: Generate
       const source = method === 'item/fileChange/patchUpdated'
         ? { type: 'fileChange', id: p.itemId, changes: p.changes } : p.item
       const previous = messages.get(source.id) ?? items.get(source.id)
+      // The host reports browser activity for every provider. Never persist raw page content or form fields.
+      if (mcp && source.type === 'mcpToolCall' && source.server === mcp.name && source.tool === 'flowx_browser' && mcp.labels.flowx_browser) return
       const item = activity(source, mcp, previous)
       if (!item) return
       if (item.type === 'activity') {

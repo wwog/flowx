@@ -1,4 +1,7 @@
 import type { Item, ProjectTurn } from '@flowx/agent'
+import { randomUUID } from 'node:crypto'
+import { safeText } from '@flowx/discovery/privacy'
+import { browserCompletion } from './message-text.ts'
 import { activity } from './events.ts'
 import { checkThread, position, writerConflict } from './project.ts'
 import type { Connection, Payload } from './rpc.ts'
@@ -56,9 +59,11 @@ async function userMessage(rpc: Connection, threadId: string, turnId: string, it
 
 async function projectTurn(rpc: Connection, threadId: string, turn: Payload, signal: AbortSignal): Promise<ProjectTurn> {
   const items: Item[] = []
+  let browser: string | undefined
   let input: ProjectTurn['input'] | undefined
   for (const source of turn.items) {
     if (source.type === 'userMessage') {
+      browser = undefined
       const message = await userMessage(rpc, threadId, turn.id, source, signal)
       if (!input) input = message
       else {
@@ -70,6 +75,25 @@ async function projectTurn(rpc: Connection, threadId: string, turn: Payload, sig
     }
     // Never turn another client's local path into a Flowx file-read capability.
     if (source.type === 'imageView') continue
+    // Imported activity has no live tab in this window. Keep only the public titles,
+    // never a foreign tab identifier, a script, form data or a screenshot.
+    const runtime = source.type === 'mcpToolCall' && source.server === 'flowx_runtime' && source.tool === 'flowx_browser'
+    const surface = source.type === 'mcpToolCall' && ['cua_repl', 'node_repl'].includes(source.server)
+      && source.result?._meta?.['codex/toolSurface']
+    const completion = browser && source.type === 'agentMessage' && !source.questions?.length &&
+      browserCompletion(source.text, source.phase)
+    if (runtime || completion || (surface?.kind === 'browserUse' && surface.backend === 'iab')) {
+      const title = completion || source.arguments?.title
+      const finished = completion || (runtime && source.arguments?.action === 'finish')
+      browser ??= randomUUID()
+      items.push({
+        id: source.id, type: 'activity', status: source.status === 'failed' ? 'failed' : 'completed',
+        text: typeof title === 'string' && title.trim() ? safeText(title).trim().slice(0, 100) : '浏览器操作',
+        tool: { name: 'browser', surface: 'browser', browser: { session: browser, action: finished ? 'finish' : 'history' } },
+      })
+      if (finished) browser = undefined
+      continue
+    }
     const item = activity(source)
     if (!item) continue
     if (item.type === 'activity') item.status ??= 'completed'

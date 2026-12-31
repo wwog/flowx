@@ -98,5 +98,17 @@ export function devices(layout) {
     for (const [grip, edge] of grips) grip.dataset.tooltip = t('从') + t(edge) + t('调整视口大小')
   }
   translate()
-  return { stage, surface, bar, fit, enable, translate }
+  let saved
+  function override(size) {
+    if (size) {
+      saved ??= { x, y, index: select.selectedIndex, enabled: !bar.hidden }
+      resize(size.width, size.height)
+      enable(true)
+    } else if (saved) {
+      resize(saved.x, saved.y, saved.index)
+      enable(saved.enabled)
+      saved = undefined
+    }
+  }
+  return { stage, surface, bar, fit, enable, translate, override }
 }

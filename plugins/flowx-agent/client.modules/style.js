@@ -219,6 +219,11 @@ ${themePalette({
   max-width:min(280px,70vw); max-height:min(360px,52vh); ${scrollPane} background:var(--fx-card); border-radius:15px;
   padding:5px; font-size:13px; border:1px solid var(--fx-border); box-shadow:0 4px 20px var(--fx-shadow),0 2px 5px var(--fx-shadow);
 }
+.ag-box .ag-mentions { width:310px; max-width:100%; max-height:min(280px,34vh); overflow:auto }
+.ag-box .ag-mentions button { display:flex; width:100%; gap:8px; align-items:center; padding:8px 10px; border-radius:9px }
+.ag-mentions button[aria-selected=true] { background:var(--fx-panel-2) }
+.ag-mentions span { flex:1; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.ag-mentions small { color:var(--fx-muted); flex:none }
 .ag-model .ag-popup { left:auto; right:0; bottom:calc(100% + 8px); padding:0; border-radius:16px;
   width:255px; max-width:calc(100vw - 92px); border-color:var(--fx-border-strong); box-shadow:0 8px 18px var(--fx-shadow),0 1px 3px #00000004 }
 .ag-tuning { padding:8px 11px 12px; text-align:center; color:var(--fx-muted) }
@@ -633,6 +638,45 @@ ${themePalette({
 .ag-table-preview th { position:sticky; top:0; z-index:1; background:var(--fx-card) }
 .ag-plan { white-space:pre-wrap; padding:12px; margin:9px 0 }
 .ag-messages small { color:var(--fx-muted); font-size:13px }
+.ag-browser { width:min(100%,360px); box-sizing:border-box; border:1px solid color-mix(in srgb,var(--ag-ink) 9%,transparent);
+  border-radius:16px; overflow:hidden; background:var(--fx-card); --preview-inset:12px }
+.ag-browser[data-mode=summary] { width:100%; background:color-mix(in srgb,var(--fx-panel-2) 50%,transparent); border-radius:8px }
+.ag-browser-head { position:relative }
+.fx-agent button.ag-browser-open { display:flex; width:100%; justify-content:start; text-align:start; min-width:0;
+  padding:12px 40px 12px 12px; gap:12px; color:var(--ag-ink); border-radius:inherit }
+.fx-agent .ag-browser[data-mode=summary] .ag-browser-open { gap:10px }
+.fx-agent .ag-browser button:disabled { opacity:1 }
+.fx-agent button.ag-browser-open:not(:disabled):hover { background:transparent }
+.ag-browser-open > :is(svg,img) { flex:none; color:var(--ag-label) }
+.ag-browser-open img { box-sizing:border-box; border:1px solid var(--ag-line); border-radius:8px; object-fit:cover; object-position:top }
+.ag-browser-copy { min-width:0; flex:1; font-size:14px; font-weight:500; line-height:17px }
+.ag-browser-copy > * { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.ag-browser-copy small { color:var(--ag-label); font-size:13px; font-weight:400; line-height:20px }
+.ag-browser-copy small svg { vertical-align:-2px; margin-inline-end:4px }
+.fx-agent .ag-browser-steps { position:absolute; right:8px; top:50%; transform:translateY(-50%);
+  width:26px; height:26px; padding:0; border-radius:50%; color:var(--ag-subtle) }
+.ag-browser-steps[aria-expanded=true] svg { transform:rotate(180deg) }
+.ag-browser-frame { position:relative; max-width:334px; margin:0 var(--preview-inset) var(--preview-inset); aspect-ratio:16/9;
+  overflow:hidden; border-radius:16px; border:1px solid var(--ag-line); box-sizing:border-box; background:var(--fx-panel-2) }
+.fx-agent button.ag-browser-viewport { position:absolute; inset:0; padding:0; font-size:13px; color:var(--ag-label); text-align:center }
+.ag-browser-placeholder { display:flex; flex-direction:column; align-items:center; gap:8px; padding:16px }
+.ag-browser-viewport img { display:block; width:100%; height:100%; object-fit:cover; object-position:top }
+.ag-browser-overlay { position:absolute; inset:0; padding:12px; display:flex; align-items:end; pointer-events:none; background:#0003 }
+.ag-browser-frame:has(.ag-browser-placeholder) .ag-browser-overlay { background:transparent }
+.fx-agent button.ag-browser-control { width:100%; padding:6px 10px; pointer-events:auto; font-size:13px; font-weight:500;
+  color:var(--ag-ink); border:1px solid var(--ag-line); border-radius:16px; background:var(--fx-card) }
+.fx-agent button.ag-browser-control:not(:disabled):hover { background:var(--fx-panel-2) }
+@media (hover:hover) {
+  .ag-browser:not(:hover,:focus-within) .ag-browser-steps[aria-expanded=false],
+  .ag-browser-frame[data-paused=false]:not(:hover,:focus-within) .ag-browser-overlay { opacity:0 }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .ag-browser { transition:width .15s ease-in,border-radius .15s ease }
+  .ag-browser-steps,.ag-browser-overlay { transition:opacity .15s ease }
+}
+.ag-browser-preview { display:block; width:calc(100% - 24px); max-height:320px; object-fit:contain; margin:2px auto 10px; border-radius:8px }
+.ag-browser .ag-activity-list { margin:2px 14px 12px 22px; max-height:min(32vh,320px); overflow-y:auto; overscroll-behavior:contain }
+.fx-agent .ag-browser .ag-activity-row { font-size:13px }
 .ag-working,.ag-activity-group { margin-top:14px; color:var(--ag-subtle) }
 .fx-agent pre { margin:0; max-height:280px; ${scrollPane} padding:10px; white-space:pre-wrap; font:12px/1.55 var(--fx-mono) }
 .fx-agent .ag-latest {

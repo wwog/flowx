@@ -3,6 +3,7 @@ import { Component, createElement as h, memo, useCallback, useContext, useEffect
 import { api, button, Reveal, icon, PreviewContext, previewImages } from './ui.js'
 import { ReplyActions } from './reply-actions.js'
 import { openRun, Origin } from './tasks.js'
+import { BrowserActivity, browserGroups } from './browser-activity.js'
 import { ActivityGroup, ImageGroup, StandaloneActivity } from './activity.js'
 import { describeActivity } from './activity-summary.js'
 import { GeneratedImages } from './generation.js'
@@ -115,7 +116,9 @@ const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edi
   const reply = tail?.type === 'message' && !tail.questions?.length && tail.phase !== 'commentary' ? tail : null
   const final = turn.status === 'completed' && reply?.text
   const changes = !running && turn.changes?.length ? h(FileChanges, { turn }) : null
-  const tools = items.filter(item => item.type === 'activity' && !generation(item))
+  const tools = items.filter(item => item.type === 'activity' && !generation(item) && !item.tool?.browser)
+  const lastBrowser = items.findLast(item => item.tool?.browser)
+  const browserCards = lastBrowser && browserGroups(items)
   const count = tools.length
   // Keep the standalone skill read and commentary visible on image replies.
   const grouped = final && count > 0 && !(images.length && count === 1 && describeActivity(tools[0]).imageSkill)
@@ -177,20 +180,23 @@ const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edi
   let start = 0
   for (let i = 0; i <= items.length; i++) {
     const item = items[i]
-    if (item && item.type !== 'card' && item.type !== 'user' && item !== reply) continue
+    if (item && !item.tool?.browser && item.type !== 'card' && item.type !== 'user' && item !== reply) continue
     if (start < i) {
-      const first = start
+      const first = start, end = i
       // A click during the automatic close must start a fresh track at zero.
       // Replacing a shrinking summary with hundreds of rows would multiply
       // its current height by the size of the new content in one frame.
       const id = items[first].id
       if (grouped) rows.push(h(Reveal, { key: 'history-' + id, open: expanded && !loadOrder }, () =>
-        h('div', { className: 'ag-process' }, groupActivities(turn, recordedWork(items.slice(first, i), order), render, { history: true }))))
+        h('div', { className: 'ag-process' }, groupActivities(turn, recordedWork(items.slice(first, end), order), render, { history: true }))))
       if (!grouped || startedLive) rows.push(h(Reveal, { key: 'work-' + id, live: !grouped, open: !grouped }, () =>
-        h('div', { className: 'ag-live-work' }, groupActivities(turn, items.slice(first, i), render,
+        h('div', { className: 'ag-live-work' }, groupActivities(turn, items.slice(first, end), render,
           { owner, pending }))))
     }
-    if (item && !(images.length && item === reply)) rows.push(render(item))
+    if (item?.tool?.browser) {
+      const activity = browserCards.get(item)
+      if (activity) rows.push(h(BrowserActivity, { key: item.id, items: activity, active: running && lastBrowser === activity.at(-1) }))
+    } else if (item && !(images.length && item === reply)) rows.push(render(item))
     start = i + 1
   }
   // Image events can precede more commentary and the answer. Keep their

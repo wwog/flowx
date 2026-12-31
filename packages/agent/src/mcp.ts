@@ -29,7 +29,8 @@ async function dispatch({ tools, instructions }: DiscoverySession, method: strin
       const tool = tools.find(t => t.name === params.name)
       if (!tool) return { error: { code: -32602, message: 'Unknown tool' } }
       const result = await tool.execute(params.arguments === undefined ? {} : params.arguments, signal)
-      return { result: { isError: !result.success, content: [{ type: 'text', text: result.text }] } }
+      return { result: { isError: !result.success, content: [{ type: 'text', text: result.text },
+        ...(result.image ? [{ type: 'image', ...result.image }] : [])] } }
     }
     default: return { error: { code: -32601, message: 'Method not found' } }
   }

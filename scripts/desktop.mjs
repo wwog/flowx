@@ -16,6 +16,7 @@ if (!['dev', 'test', 'build', 'release'].includes(mode) || process.arch !== 'arm
   throw Error('Expected dev, test, build or release on macOS arm64')
 }
 const dir = join(root, '.tmp/desktop-' + mode)
+const browserTest = mode === 'test' && target === 'browser'
 const dev = mode === 'dev' || mode === 'test'
 const require = createRequire(import.meta.url)
 const electronVersion = require('electron/package.json').version
@@ -24,7 +25,8 @@ const write = (name, text) => writeFileSync(join(dir, name), text)
 const read = path => readFileSync('desktop/src/' + path, 'utf8')
 write('package.json', JSON.stringify({ name: 'flowx', productName: 'Flowx', version: manifest.version, main: 'main.cjs' }))
 const options = { bundle: true, format: 'cjs', platform: 'node', target: 'node24', external: ['electron'] }
-await build({ ...options, entryPoints: [mode === 'test' ? 'tests/electron/smoke.mjs' : 'desktop/main.mjs'], outfile: join(dir, 'main.cjs') })
+const entry = browserTest ? 'tests/electron/agent-browser.mjs' : mode === 'test' ? 'tests/electron/smoke.mjs' : 'desktop/main.mjs'
+await build({ ...options, entryPoints: [entry], outfile: join(dir, 'main.cjs') })
 // Keep renderer code as functions so contextBridge can install it in the page
 // before the first client module runs. Never evaluate code supplied by a frame.
 for (const [name, args] of [['desktop', 'origin,label,clients'], ['status', 'origin,version']]) {
@@ -38,7 +40,7 @@ write('decoration.cjs', read('decoration.cjs'))
 for (const file of ['icons/icon.png', 'icons/trayTemplate.png', 'src/resource-icon.js', 'src/tapd/login.js', 'src/tapd/request.js']) {
   cpSync('desktop/' + file, join(dir, file))
 }
-for (const name of ['ui-update', 'ui-open-with', 'ui-welcome']) {
+for (const name of ['ui-update', 'ui-open-with', 'ui-welcome', 'ui-browser']) {
   for (const file of ['plugin.json', 'client.js']) {
     const path = 'plugins/' + name + '/' + file
     cpSync('desktop/' + path, join(dir, path))
@@ -55,6 +57,12 @@ if (dev) {
   if (mode === 'test') {
     const temp = mkdtempSync(join(tmpdir(), 'flowx-electron-test-'))
     env.FLOWX_APP_DATA_DIR = temp
+    if (browserTest) {
+      const folder = join(temp, 'data/plugins/test-browser')
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, 'plugin.json'), JSON.stringify({ name: 'test-browser', version: '0.1.0', entry: './index.mjs' }))
+      cpSync('tests/electron/browser-provider.mjs', join(folder, 'index.mjs'))
+    }
     process.once('exit', () => rmSync(temp, { recursive: true, force: true }))
   }
   const child = spawn(require('electron'), [dir], { cwd: root, stdio: 'inherit', env })

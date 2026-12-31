@@ -173,6 +173,8 @@ export function page({ tab, target, desktop, create, web }) {
   }
   function state(next) {
     if (disposed || !next) return
+    // loadURL can return the bootstrap document before the first navigation commits.
+    if (next.url === 'about:blank') next = { loading: next.loading, stopped: true }
     const wasLoading = loading
     let changed = false
     if (next.url && /^https?:\/\//i.test(next.url) && next.url !== url && urlFor(next.url)) {
@@ -310,16 +312,18 @@ export function page({ tab, target, desktop, create, web }) {
     guest.addEventListener('did-navigate', () => { lastScale = null; layout() })
   }
   async function syncState() {
-    if (!visible || !attached || disposed || !error.hidden) return
+    // Hidden guests still drive tab captions, site icons and browser mentions.
+    if (!attached || disposed || !error.hidden) return
     const request = controller
     try {
       const data = await native(id, { type: 'state' })
-      if (request === controller && visible) state(data)
+      if (request === controller && error.hidden) state(data)
     } catch (e) { if (!disposed && request === controller && visible) failed(String(e)) }
   }
+  let overridden = false
   function layout() {
-    if (disposed || !visible) return
-    const scale = device.fit(zoom / 100, frame)
+    if (disposed || (!visible && !node.querySelector('.rb-agent-live'))) return
+    const scale = device.fit(overridden ? 1 : zoom / 100, frame)
     if (!attached || scale === lastScale) return
     lastScale = scale
     native(id, { type: 'zoom', zoom: scale }).catch(() => { lastScale = null })
@@ -329,10 +333,25 @@ export function page({ tab, target, desktop, create, web }) {
   if (native) window.addEventListener('flowx-page-shortcut', nativeShortcut)
   else window.addEventListener('message', message)
   state({ loading: false, back: false, forward: false })
-  if (target) void navigate(target)
-  else tab.title('globe', t('网页'))
+  const lifetime = new window.AbortController()
+  const observers = new Set()
+  const ready = target ? navigate(target) : Promise.resolve()
+  if (!target) tab.title('globe', t('网页'))
   return {
-    node, layout, context, focus() { if (url) focus(node); else address.focus() },
+    node, layout, ready, signal: lifetime.signal, guestId: native && id,
+    info: () => ({ url, title }),
+    viewport(size) {
+      overridden = !!size
+      device.override(size)
+      layout()
+    },
+    invoke: action => native(id, action),
+    onVisibility(listener) {
+      observers.add(listener)
+      listener(!!visible)
+      return () => observers.delete(listener)
+    },
+    context, focus() { if (url) focus(node); else address.focus() },
     translate() {
       menu.menu.setAttribute('aria-label', t('浏览器操作'))
       navigation.setAttribute('aria-label', t('导航'))
@@ -346,6 +365,7 @@ export function page({ tab, target, desktop, create, web }) {
     },
     visible(value) {
       visible = value
+      for (const listener of observers) listener(value)
       if (!visible) {
         menu.close(false)
         address.finish()
@@ -355,6 +375,7 @@ export function page({ tab, target, desktop, create, web }) {
     },
     dispose() {
       disposed = true
+      lifetime.abort()
       menu.close(false)
       unsubscribe()
       toast.dispose()

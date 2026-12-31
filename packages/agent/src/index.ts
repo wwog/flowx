@@ -7,6 +7,7 @@ import { projectSources, type ProjectService } from '@flowx/projects'
 import { objectBody, HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
 import { agentStore, directory, type Chat, type Turn } from './store.ts'
 import { hidden, safeText } from '@flowx/discovery/privacy'
+import { desktopBrowser, browserInstructions, browserContext, frontendCheck } from './browser.ts'
 import { withRuntimeMcp } from './mcp.ts'
 import { agentPolicies } from './provider.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
@@ -91,6 +92,7 @@ function body(req: FlowxRequest) {
 
 export function apply(ctx: Context, raw: unknown) {
   const { dataDir, defaultProjectDir } = raw as { dataDir: string; defaultProjectDir?: string }
+  const browser = desktopBrowser(ctx, (raw as { desktopBrowserKey?: string }).desktopBrowserKey)
   const store = agentStore(dataDir, defaultProjectDir)
   const root = directory(dataDir)
   const attachments = attachmentStore(root)
@@ -889,12 +891,18 @@ export function apply(ctx: Context, raw: unknown) {
       const { signal } = sink
       signal.throwIfAborted()
       const discovery = ctx.discovery
-      if (ordinaryProject || !discovery || (!agent.supportsMcp && !agent.supportsTools)) return agent.run(prompt, sink)
+      if (!agent.supportsMcp && !agent.supportsTools) return agent.run(prompt, sink)
       const lifetime = new AbortController()
-      const session = discovery.session({
+      const scope = AbortSignal.any([signal, lifetime.signal])
+      const context = browserContext(options.browserContext, input.text)
+      const available = !origin && !channel && options.browserClient
+        ? browser?.(options.browserClient, entry.id, input.policy, sink, scope, context.mentions, context.explicit) : undefined
+      const check = available && frontendCheck(input.text, sink, available)
+      const tool = check?.tool ?? available
+      const runtime = ordinaryProject ? undefined : discovery?.session({
         scope: origin ? 'summary' : 'manage',
         marketplaceUI: deliver || input.policy === 'full-access' ? 'approval' : 'card',
-        signal: AbortSignal.any([signal, lifetime.signal]),
+        signal: scope,
         approval: input.policy === 'full-access' ? 'full-access'
           : agent.supportsMcp && input.policy === 'auto' ? 'provider' : 'user',
         currentChannel: channel?.binding.chat,
@@ -906,9 +914,14 @@ export function apply(ctx: Context, raw: unknown) {
         },
       })
       try {
+        const session = { signal: scope, tools: [...(runtime?.tools ?? []), ...(tool ? [tool] : [])],
+          instructions: [runtime?.instructions, tool && browserInstructions].filter(Boolean).join('\n') }
         if (!session.tools.length) return await agent.run(prompt, sink)
-        if (agent.supportsMcp) return await withRuntimeMcp(session, mcp => agent.run({ ...prompt, mcp }, sink))
-        await agent.run({ ...prompt, tools: session }, sink)
+        const request = tool && context.prefix ? { ...prompt, text: context.prefix + '\n' + prompt.text } : prompt
+        const receiver = check?.sink ?? sink
+        if (agent.supportsMcp) await withRuntimeMcp(session, mcp => agent.run({ ...request, mcp }, receiver))
+        else await agent.run({ ...request, tools: session }, receiver)
+        await check?.verify()
       } finally { lifetime.abort() }
     }
     async function execute(turn: Turn, sink: TurnSink) {
@@ -1102,7 +1115,8 @@ export function apply(ctx: Context, raw: unknown) {
     const { input: original, session } = store.editInput(id, target)
     const edit = { turn: target, session: agent.projectEdits && entry.session ? session ?? undefined : undefined }
     return attachments.submit(original.files, files =>
-      turnRef(continueChat(entry, data.text, original.images, { edit, files })))
+      turnRef(continueChat(entry, data.text, original.images, { edit, files,
+        browserContext: data.browserContext, browserClient: typeof data.browserClient === 'string' ? data.browserClient : undefined })))
   })
   post('/chats/:id/branch', (data, id) => {
     const entry = chat(id)
@@ -1120,14 +1134,15 @@ export function apply(ctx: Context, raw: unknown) {
   }
 
   post('/turns', data => {
+    const browserClient = typeof data.browserClient === 'string' ? data.browserClient : undefined
     if (data.after !== undefined && store.latestTurn(string(data.chat)) !== string(data.after)) {
       throw new HttpError(409, 'EXPIRED', '对话已有新消息，请检查最新提问')
     }
     if (data.answers !== undefined) {
       if (!data.after || data.direct || data.text !== undefined || data.images || data.files) invalid('请单独提交提问面板的回答')
       const { text, responses } = answerMessage(store.finalQuestions(string(data.after)), data.answers)
-      return turnRef(start({ ...data, text }, { responses }))
+      return turnRef(start({ ...data, text }, { responses, browserClient, browserContext: data.browserContext }))
     }
-    return attachments.submit(data.files, files => turnRef(start(data, { direct: data.direct === true, files })))
+    return attachments.submit(data.files, files => turnRef(start(data, { direct: data.direct === true, files, browserClient, browserContext: data.browserContext })))
   })
 }

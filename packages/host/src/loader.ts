@@ -191,7 +191,7 @@ export function resolvePluginConfig(
     case 'flowx-definitions':
       return { dataDir: host.dataDir, workflowDir: host.workflowsDir }
     case 'flowx-agent':
-      return { ...base, dataDir: host.dataDir, defaultProjectDir: host.appDataDir ? undefined : host.configDir }
+      return { ...base, desktopBrowserKey: host.deviceLinkKey, dataDir: host.dataDir, defaultProjectDir: host.appDataDir ? undefined : host.configDir }
     case 'flowx-marketplace':
       return { dataDir: host.dataDir, configDir: host.configDir }
     case 'flowx-api':

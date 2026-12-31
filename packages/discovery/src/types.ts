@@ -9,7 +9,7 @@ export interface DiscoveryTool {
   description: string
   readOnly: boolean
   inputSchema: Args
-  execute(input: unknown, signal?: AbortSignal): Promise<{ success: boolean; text: string }>
+  execute(input: unknown, signal?: AbortSignal): Promise<{ success: boolean; text: string; image?: { data: string; mimeType: 'image/jpeg' | 'image/png' } }>
 }
 
 export interface DiscoverySession {

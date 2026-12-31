@@ -269,7 +269,22 @@ export function apply(ctx) {
     if (!current) create()
     else activate(current)
   }
+  function pageHandle(tab) {
+    return {
+      view: tab.view, close: tab.close,
+      show() {
+        if (!tabs.includes(tab)) throw Error('Tab closed')
+        if (panel.hidden) showPanel()
+        activate(tab, false)
+      },
+    }
+  }
   ctx.provide('resourceBrowser', {
+    pages: () => tabs.filter(tab => tab.view?.guestId && tab.view.info().url).map(pageHandle),
+    visiblePage: () => !panel.hidden && current?.view?.guestId && current.view.info().url ? pageHandle(current) : undefined,
+    createPage(url) {
+      return pageHandle(create('page', url, directory(), undefined, true))
+    },
     attachChat(surface) {
       chat = surface
       presentation()
@@ -314,7 +329,7 @@ export function apply(ctx) {
     presentation()
     reveal(tab.head)
     tab.view.visible?.(!panel.hidden)
-    if (moveFocus) tab.view.focus?.()
+    if (moveFocus && !panel.hidden) tab.view.focus?.()
   }
   // Leave room for one 90px tab even in a very narrow desktop title bar.
   function edgeWidth() {
@@ -392,10 +407,11 @@ export function apply(ctx) {
     tab.pane.remove()
     if (current !== tab) return fadeEdges()
     current = undefined
+    if (!tabs.length && panel.hidden) return
     if (!tabs.length) { if (fullView() && chat) returnToChat(); else collapse() }
     else activate(tabs[Math.min(index, tabs.length - 1)])
   }
-  function create(kind = 'add', target, cwd = directory(), after) {
+  function create(kind = 'add', target, cwd = directory(), after, background = false) {
     releaseWidths()
     finishExits()
     const select = h('button', { type: 'button', role: 'tab', 'aria-selected': 'false', onClick: () => activate(tab) })
@@ -469,7 +485,8 @@ export function apply(ctx) {
         : type === 'folder' ? files(options) : type === 'terminal' ? terminal(options) : page(options)
       pane.replaceChildren(tab.view.node)
       if (tab.view.number) numberTerminals()
-      activate(tab)
+      if (background && current) tab.view.visible?.(false)
+      else activate(tab, !background)
     }
     const index = after ? tabs.indexOf(after) + 1 : tabs.length
     // Safari 17.0 has CSS animations but lacks @starting-style.
@@ -485,6 +502,7 @@ export function apply(ctx) {
       // Clear the entry state on cancellation too, so reopening the panel never replays it.
       Promise.allSettled(head.getAnimations().map(animation => animation.finished)).then(() => head.classList.remove(entry))
     }
+    return tab
   }
   function setWidth(value) {
     preferred = value == null ? undefined : Math.max(minPanel, Math.min(Math.round(value), room()))

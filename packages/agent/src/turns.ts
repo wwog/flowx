@@ -32,6 +32,8 @@ interface Active {
 }
 
 export interface TurnOptions {
+  browserClient?: string
+  browserContext?: unknown
   responses?: Item['responses']
   manualMode?: string
   edit?: { turn: string; session?: string }
@@ -327,12 +329,12 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (!sending && item.type === 'message' && item.text && !previous?.text) return flush()
         timer ??= setTimeout(flush, 80)
       },
-      async ask({ session, command, toolInput, ...value }, requestSignal) {
+      async ask({ session, command, toolInput, manual, ...value }, requestSignal) {
         const cancelled = AbortSignal.any([signal, requestSignal])
         if (cancelled.aborted || !running()) return { accept: false, answers: {} }
         // Answer only the single operation. Never synthesize input, a reusable
         // grant or an approval that the provider does not support.
-        if (options.policy === 'full-access' && !value.questions) {
+        if (options.policy === 'full-access' && !manual && !value.questions) {
           const accept = value.once !== false &&
             (value.kind !== 'command' || !!command) && (command === undefined || !blockedCommand(command)) &&
             !blockedToolCommand(toolInput)
