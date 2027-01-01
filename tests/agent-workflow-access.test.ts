@@ -151,7 +151,7 @@ test('a linked private chat serializes workflow and native prompts, rejects stal
   await assert.rejects(fourth, /abort/i)
   await next.receive({ id: 'late', text: '允许此次' })
   assert.match(sent.at(-1)!, /没有可匹配/)
-  assert.equal((await read(h, '/chats/' + id)).turns.length, 1)
+  assert.equal((await read(h, '/chats/' + channel.chat)).turns.length, 1)
 })
 
 test('the Codex reviewer can be switched for one workflow invocation without changing private chat permissions', async t => {
@@ -161,7 +161,7 @@ test('the Codex reviewer can be switched for one workflow invocation without cha
   const id = agents.prepareChannel({ provider: 'codex', name: 'Telegram', title: '手机', project })()
   const sent: string[] = []
   const channel = agents.attachChannel(id, new AbortController().signal, { async send(text) { sent.push(text) } })
-  await read(h, '/chats/' + id + '/mode', { previous: 'auto', mode: 'ask' })
+  await read(h, '/chats/' + channel.chat + '/mode', { previous: 'auto', mode: 'ask' })
   const origin = { runId: 'review', definitionId: 'review', nodeId: 'step', callIndex: 1 }
   const input = { provider: 'codex', strategy: 'reuse' as const, taskKey: 'review', text: 'reviewer', model: 'test', effort: 'high' }
   const manual = await agents.call({ ...input, mode: 'ask' }, origin, signal())

@@ -34,14 +34,14 @@ async function fixture(t: TestContext) {
     const channel = ctx.agents.attachChannel(chat, binding.signal, {
       async send(text) { sent.push(text); return [String(sent.length)] }, ...options,
     })
-    return { chat, binding, sent, channel, receive: (text: string) => channel.receive({ id: text, text }) }
+    return { chat: channel.chat, route: chat, binding, sent, channel, receive: (text: string) => channel.receive({ id: text, text }) }
   }
   const post = async (path: string, body: object) => {
     const response = await url('/api/agent' + path, { method: 'POST', headers: { 'x-flowx-agent': '1' }, body })
     assert.equal(response.status, 200)
     return response.json()
   }
-  const start = (chat: string, text: string, direct = false) => post('/turns', { project, provider, chat, text, direct })
+  const start = (chat: string, text: string, direct?: string) => post('/turns', { project, provider, chat, text, direct })
   const state = async (chat: string) => (await url('/api/agent/chats/' + chat)).json()
   return { connect, jobs, tick, start, post, state }
 }
@@ -63,13 +63,12 @@ test('silent linked turns retain a fixed fallback without counters, plan text or
     arguments: { id: 'action:workflow.validate', args: { token: 'private' } } }
   record({ method: 'item/started', params: { item } })
   sink.item({ id: 'comment', type: 'message', phase: 'commentary', text: 'private commentary' })
-  jobs.get('plugin')!.sink.item({ id: 'read', type: 'activity', status: 'completed', text: 'private command',
-    action: { type: 'read', path: '/private' }, detail: 'private output' })
+  assert.equal(jobs.has('plugin'), false)
   await tick(9999)
   assert.equal(tg.sent.length + wx.sent.length, 0)
   await tick(1)
   assert.deepEqual(tg.sent, ['正在校验工作流。'])
-  assert.deepEqual(wx.sent, ['还在处理你的请求，完成后会在这里回复你。'])
+  assert.deepEqual(wx.sent, [])
   await tick(30_000)
   assert.equal(tg.sent.length, 1)
   record({ method: 'item/completed', params: { item } })
@@ -79,6 +78,12 @@ test('silent linked turns retain a fixed fallback without counters, plan text or
   assert.equal(tg.sent.length, 1)
   await tick(1)
   assert.equal(tg.sent[1], '正在创建工作流。')
+  jobs.get('weather')!.finish()
+  await tick(0)
+  jobs.get('plugin')!.sink.item({ id: 'read', type: 'activity', status: 'completed', text: 'private command',
+    action: { type: 'read', path: '/private' }, detail: 'private output' })
+  await tick(10_000)
+  assert.deepEqual(wx.sent, ['还在处理你的请求，完成后会在这里回复你。'])
   assert.equal(wx.sent.length, 1)
   for (const job of jobs.values()) job.finish()
   await Promise.all(turns)
@@ -112,16 +117,21 @@ test('Weixin and Telegram relay completed user-facing commentary, coalesce burst
   record({ method: 'item/completed', params: { item: {
     ...source, id: 'browser-end', text: '::browser-complete{title="Checked weather settings"}',
   } } })
+  await tick(1000)
+  assert.deepEqual(tg.sent, [text])
+  record({ method: 'item/completed', params: { item: { ...source, text } } })
+  record({ method: 'item/completed', params: { item: { ...source, text, id: 'copy' } } })
+  await tick(60000)
+  assert.deepEqual(tg.sent.slice(1), ['还在处理你的请求，完成后会在这里回复你。'])
+  jobs.get('weather')!.finish()
+  await tick(0)
   const comment = (id: string, text: string) => jobs.get('plugin')!.sink.item({
     type: 'message', phase: 'commentary', id, text, status: 'completed',
   })
   comment('first', '我先看看。')
   comment('second', '正在检查插件规范。')
   await tick(1000)
-  assert.deepEqual(tg.sent, [text])
   assert.deepEqual(wx.sent, ['正在检查插件规范。'])
-  record({ method: 'item/completed', params: { item: { ...source, text } } })
-  record({ method: 'item/completed', params: { item: { ...source, text, id: 'copy' } } })
   comment('third', '正在准备测试。')
   comment('fourth', '准备好了，正在测试插件。')
   await tick(9999)
@@ -129,10 +139,9 @@ test('Weixin and Telegram relay completed user-facing commentary, coalesce burst
   await tick(1)
   assert.equal(wx.sent[1], '准备好了，正在测试插件。')
   await tick(30_000)
-  assert.deepEqual(tg.sent, [text])
   assert.equal(wx.sent.length, 2)
   await tick(30_000)
-  assert.deepEqual(tg.sent.slice(1), ['还在处理你的请求，完成后会在这里回复你。'])
+  assert.deepEqual(tg.sent.slice(1), ['还在处理你的请求，完成后会在这里回复你。', '已完成任务'])
   assert.equal(wx.sent.length, 3)
   comment('cancelled', '即将提交。')
   for (const job of jobs.values()) job.finish()
@@ -144,7 +153,7 @@ test('Weixin and Telegram relay completed user-facing commentary, coalesce burst
   await tick(1)
   // The original provider messages are preserved. No extra mobile copy is injected.
   const original = [text, text, '已完成任务']
-  assert.deepEqual(jobs.get('again')!.input.history?.map(m => m.text), ['weather', original.join('\n')])
+  assert.deepEqual(jobs.get('again')!.input.history?.slice(0, 2).map(m => m.text), ['weather', original.join('\n')])
   jobs.get('again')!.finish()
   await next
 })
@@ -236,16 +245,16 @@ test('progress delivery can fail or hang without blocking a reply, an interrupt 
   assert.equal(reports[1].aborted, true)
   const { turn } = await start(tg.chat, 'local')
   await tick(10_000)
-  assert.equal(reports.length, 3)
+  assert.equal(reports.length, 2)
   await post('/chats/' + tg.chat + '/interrupt', { turn })
-  assert.equal(reports[2].aborted, true)
+  await tick(0)
   const fourth = tg.receive('fourth')
   await tick(10_000)
   tg.binding.abort()
   await fourth
-  assert.equal(reports[3].aborted, true)
+  assert.equal(reports[2].aborted, true)
   await tick(90_000)
-  assert.equal(reports.length, 4)
+  assert.equal(reports.length, 3)
   assert.deepEqual(messages, ['已完成任务', '已完成任务'])
 })
 
@@ -254,11 +263,12 @@ test('direct delivery, local-only turns and failed requests do not send late pro
   const wx = connect('微信', { sendBlocked: () => '暂不可发' })
   const tg = connect('Telegram')
   await start(wx.chat, 'blocked')
-  await start(tg.chat, '原文', true)
+  jobs.get('blocked')!.finish()
+  await tick(0)
+  await start(tg.chat, '原文', tg.route)
   await tick(30_000)
   assert.deepEqual(wx.sent, [])
   assert.deepEqual(tg.sent, ['原文'])
-  jobs.get('blocked')!.finish()
   const failed = tg.receive('fail')
   await tick(9000)
   jobs.get('fail')!.fail()

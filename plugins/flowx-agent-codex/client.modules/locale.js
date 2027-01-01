@@ -1,6 +1,13 @@
 import { defineMessages } from '@flowx/client-modules/i18n'
 
 export const t = defineMessages({ en: {
+  '无法保存记忆设置': 'Could not save memory settings',
+  'Codex 原生记忆': 'Codex native memory',
+  '普通 Agent': 'Regular Agent',
+  '开启': 'On',
+  '关闭': 'Off',
+  '跟随 Codex': 'Use Codex defaults',
+  '下一轮生效。Personal Agent 的运行时 Wiki 始终启用，可在设置中查看。': 'Applies from the next turn. The Personal Agent runtime Wiki is always on. View it in Settings.',
   '次要额度': 'Secondary limit',
   '主要额度': 'Primary limit',
   '每周额度': 'Weekly limit',

@@ -182,6 +182,18 @@ export function renderWorkflowTree(app) {
   actions.querySelector('span').textContent = state.busy === 'create' ? t('正在添加…') : t('添加工作流')
   for (const button of actions.children) button.disabled = state.loading || state.busy !== null
 
+  const open = app.get?.('agent.workflows')
+  let builtin = tree.querySelector('[data-personal-workflows]')
+  if (open) {
+    if (!builtin) {
+      builtin = h('button', { class: 'fx-workflow-new', type: 'button', 'data-personal-workflows': '' }, icon('graph', 16), h('span'))
+      actions.after(builtin)
+    }
+    builtin.onclick = open
+    builtin.lastElementChild.textContent = t('PA 内置工作流')
+    builtin.disabled = state.busy !== null
+  } else builtin?.remove()
+
   // Insert discoveries around existing rows without detaching a focused rename field.
   const existing = new Map([...tree.querySelectorAll('[data-workflow-id]')].map(row => [row.dataset.workflowId, row.parentElement]))
   const rows = state.workflows.map(item => {
@@ -198,7 +210,7 @@ export function renderWorkflowTree(app) {
     return container
   })
   for (const container of existing.values()) container.remove()
-  let next = actions.nextElementSibling
+  let next = (open ? builtin : actions).nextElementSibling
   for (const container of rows) {
     if (container !== next) tree.insertBefore(container, next)
     else next = next.nextElementSibling

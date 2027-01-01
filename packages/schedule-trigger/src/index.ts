@@ -100,6 +100,13 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   }
 
   ctx.provide('schedule', {
+    // Dynamic deadlines (e.g. a PA's one-shot and per-home calendars) share
+    // one wake-up per caller, without registering a Cron for every record.
+    at(deadline: number, wake: () => void) {
+      const timer = setTimeout(() => { if (!disposed) wake() }, Math.min(2_147_483_647, Math.max(1, deadline - Date.now())))
+      timer.unref()
+      return () => clearTimeout(timer)
+    },
     nextRuns(): Map<string, string> {
       const times = new Map<string, string>()
       const inFlight = occupied()

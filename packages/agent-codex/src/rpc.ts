@@ -46,6 +46,7 @@ export function codexEnvironment(source: NodeJS.ProcessEnv) {
 }
 
 interface PrivateServer {
+  memory: boolean
   home: string
   refresh(params: Payload): Promise<Payload>
 }
@@ -59,7 +60,8 @@ export function connect(binary?: string, isolated?: PrivateServer, onRateLimitsC
       'CODEX_LOG_DIR', 'CODEX_SESSION_ID', 'CODEX_MCP_PARENT_BINDING', 'CODEX_MCP_PARENT_PID']) delete env[key]
     env.CODEX_HOME = isolated.home
     args.push('-c', 'cli_auth_credentials_store="ephemeral"', '-c', 'sqlite_home=' + JSON.stringify(isolated.home),
-      '--enable', 'memories', '-c', 'memories.generate_memories=true', '-c', 'memories.use_memories=true',
+      isolated.memory ? '--enable' : '--disable', 'memories', '-c', 'memories.generate_memories=' + isolated.memory,
+      '-c', 'memories.use_memories=' + isolated.memory,
       '-c', 'memories.disable_on_external_context=false')
   }
   const child = spawn(file, args, { env, cwd: isolated?.home, stdio: ['pipe', 'pipe', 'ignore'] })

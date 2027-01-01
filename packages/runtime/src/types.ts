@@ -1,4 +1,4 @@
-import type { GraphRunTarget, SerializedError, WorkflowGraph } from '@flowx/sdk'
+import type { GraphWorkflowSpec, GraphRunTarget, SerializedError, WorkflowGraph } from '@flowx/sdk'
 import type { TriggerPause } from './definitions.ts'
 
 export interface JournalEvent {
@@ -132,6 +132,11 @@ export interface WorkflowsService {
   activity(): Record<UnfinishedRun['status'], number>
   running(): Pick<RunSummary, 'runId' | 'definitionId' | 'createdAt'>[]
   start(definitionId: string, input?: unknown, options?: StartOptions): Promise<{ runId: string }>
+  /** Host-only start capability bound to this immutable, bundled graph. */
+  builtin(spec: GraphWorkflowSpec): {
+    revision: string
+    start(input?: unknown, options?: Pick<StartOptions, 'trigger' | 'runId'>): Promise<{ runId: string }>
+  }
   startTemporary(graph: WorkflowGraph, input?: unknown, restrictions?: RunRestrictions): Promise<{ runId: string }>
   resume(waitId: string, payload: unknown, key?: symbol, restrictions?: RunRestrictions): Promise<{ runId: string }>
   cancel(runId: string, reason?: string): Promise<void>

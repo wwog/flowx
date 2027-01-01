@@ -2,7 +2,21 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { makeTempDir } from './helpers.ts'
+import type { DiscoveryTool } from '../packages/discovery/src/types.ts'
 import type { TestHost } from './host-helpers.ts'
+
+export async function actionCatalog(search: DiscoveryTool) {
+  const items: { id: string }[] = []
+  for (;;) {
+    const result = await search.execute({ kind: 'action', offset: items.length })
+    assert.equal(result.success, true, result.text)
+    const page = JSON.parse(result.text)
+    items.push(...page.items)
+    if (page.nextOffset === undefined) return items
+    assert.ok(page.items.length)
+    assert.equal(page.nextOffset, items.length)
+  }
+}
 
 export function codexOptions(fixture = 'agent-server') {
   const binary = join(makeTempDir('codex-'), 'codex.mjs')

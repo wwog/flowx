@@ -6,14 +6,15 @@ import { createInterface } from 'node:readline'
 
 const settings = process.argv[1] + '.json'
 const home = process.env.CODEX_HOME
+const memory = process.argv[process.argv.indexOf('memories') - 1] === '--enable'
 const isolated = process.argv.includes('cli_auth_credentials_store="ephemeral"')
 const file = isolated ? join(home, 'fixture.json') : settings
 process.once('exit', () => writeFileSync(process.argv[1] + '.closed-' + process.pid, ''))
 if (isolated) {
   assert.equal(process.cwd(), home)
   assert.ok(process.argv.includes('sqlite_home=' + JSON.stringify(home)))
-  assert.equal(process.argv[process.argv.indexOf('memories') - 1], '--enable')
-  for (const option of ['generate_memories=true', 'use_memories=true', 'disable_on_external_context=false']) {
+  if (!memory) assert.equal(process.argv[process.argv.indexOf('memories') - 1], '--disable')
+  for (const option of ['generate_memories=' + memory, 'use_memories=' + memory, 'disable_on_external_context=false']) {
     assert.ok(process.argv.includes('memories.' + option))
   }
   assert.equal(process.env.OPENAI_API_KEY, undefined)
@@ -62,8 +63,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'config/read':
       assert.ok(isolated)
       reply({ config: { cli_auth_credentials_store: flags.fileAuth ? 'file' : 'ephemeral',
-        sqlite_home: flags.wrongSqlite ? '/other' : home, features: { memories: !flags.noMemory },
-        memories: { use_memories: !flags.noRead, generate_memories: !flags.noWrite,
+        sqlite_home: flags.wrongSqlite ? '/other' : home, features: { memories: memory && !flags.noMemory },
+        memories: { use_memories: memory && !flags.noRead, generate_memories: memory && !flags.noWrite,
           disable_on_external_context: !!flags.denyExternal } } })
       break
     case 'getAuthStatus':
@@ -100,7 +101,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         : { data: [model('gpt-6.9', true)], nextCursor: 'page2' })
       break
     case 'project/create':
-      assert.ok(['wechat_claw', 'telegram'].includes(p.name))
+      assert.equal(p.name, 'personal')
       assert.equal(p.idempotencyKey, p.metadata.flowx)
       assert.equal(state.project, undefined)
       state.project = { ...p, id: 'native-project-' + process.pid, pid: process.pid }
@@ -142,9 +143,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         assert.equal(p.permissions, ':workspace')
         assert.equal(p.config['hooks.state'], undefined)
       }
-      assert.equal(p.config['features.memories'], true)
-      assert.equal(p.config['memories.use_memories'], true)
-      assert.equal(p.config['memories.generate_memories'], true)
+      assert.equal(p.config['features.memories'], memory)
+      assert.equal(p.config['memories.use_memories'], memory)
+      assert.equal(p.config['memories.generate_memories'], memory)
       assert.equal(p.config['memories.disable_on_external_context'], false)
       let current
       if (method === 'thread/start') {
@@ -156,7 +157,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         save()
       } else {
         assert.equal(p.excludeTurns, true)
-        assert.equal(thread.memory, 'enabled')
+        assert.equal(thread.memory, memory ? 'enabled' : 'disabled')
         assert.ok(!thread.archived)
         current = thread.id
       }
@@ -178,7 +179,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     }
     case 'thread/memoryMode/set':
-      assert.equal(p.mode, 'enabled')
+      assert.equal(p.mode, memory ? 'enabled' : 'disabled')
       if (flags.rejectMode) { fail('memory mode rejected'); break }
       thread.memory = p.mode
       save()
@@ -192,7 +193,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     case 'turn/start': {
       assert.equal(p.model, loaded.get(thread.id).model)
-      assert.equal(thread.memory, 'enabled')
+      assert.equal(thread.memory, memory ? 'enabled' : 'disabled')
       const messages = p.input.filter(item => item.type === 'text')
       assert.equal(messages.length, 1)
       const text = messages[0].text

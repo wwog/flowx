@@ -100,9 +100,9 @@ async function agentOptions(key, values) {
   }
   const { projects, providers, chats, channels } = await apiRequest('/agent')
   if (key === 'approvalChat') {
-    const items = channels.filter(c => c.connected).map(c => ({
-      value: c.id, label: c.channel + ' · ' + c.projectName, description: c.sendBlocked || c.title,
-    }))
+    const items = channels.flatMap(c => c.targets.map(target => ({
+      value: target.id, label: target.name + ' · ' + c.projectName, description: target.sendBlocked || target.title,
+    })))
     return { items, warning: items.length ? undefined : t('可在「应用」绑定微信或 Telegram 本人私聊。') }
   }
   if (key === 'project') return { items: [

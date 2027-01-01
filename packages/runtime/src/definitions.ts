@@ -83,6 +83,7 @@ export interface DefinitionsService {
   registerDirectory(directory: string): Array<{ file: string; error: string }>
   saveGraph(spec: SaveGraphSpec, options?: { disableTriggers?: boolean }): DefinitionRecord
   /** Pin a run-only revision without publishing a canvas or enabling triggers. */
+  archiveBuiltin(spec: GraphWorkflowSpec): DefinitionRecord
   archiveTemporary(graph: WorkflowGraph): DefinitionRecord
   cloneGraph(id: string): DefinitionRecord
   importGraph(spec: GraphWorkflowSpec): DefinitionRecord
@@ -286,9 +287,22 @@ export class SqliteDefinitions implements DefinitionsService {
     const spec = { id: 'temporary-' + randomUUID(), title: '临时工作流', graph }
     const definition = defineGraphWorkflow(spec)
     if (definition.triggers.length) throw new FlowxError('INVALID_GRAPH', 'Temporary workflows cannot have triggers')
+    return this.archiveGraph(spec)
+  }
+
+  // Bundled definitions never enter the user file catalog or its mutable current pointers.
+  archiveBuiltin(spec: GraphWorkflowSpec): DefinitionRecord {
+    if (!/^builtin:[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$/.test(spec.id)) throw new FlowxError('INVALID_GRAPH', 'Invalid built-in workflow id')
+    defineGraphWorkflow(spec)
+    return this.archiveGraph(spec)
+  }
+
+  private archiveGraph(spec: GraphWorkflowSpec) {
     const artifact = canonicalJson(spec)
     const revision = sha256(artifact)
-    const record = { id: spec.id, title: spec.title, artifact, revision, sourcePath: '', sourceHash: revision, createdAt: nowIso() }
+    const known = spec.id.startsWith('builtin:') && this.get(spec.id, revision)
+    if (known) return known
+    const record = { id: spec.id, title: spec.title, description: spec.description, artifact, revision, sourcePath: '', sourceHash: revision, createdAt: nowIso() }
     this.archive(record)
     return record
   }
@@ -309,6 +323,7 @@ export class SqliteDefinitions implements DefinitionsService {
 
   private persist(record: DefinitionRecord, options: { clearTitle?: boolean; disableTriggers?: boolean } = {}): DefinitionRecord {
     const { id, revision } = record
+    if (id.startsWith('builtin:')) throw new FlowxError('INVALID_GRAPH', 'Reserved built-in workflow id')
     withTransaction(this.db, () => {
       this.archive(record)
       this.db

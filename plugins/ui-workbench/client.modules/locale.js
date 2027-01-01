@@ -1,6 +1,7 @@
 import { defineMessages } from '@flowx/client-modules/i18n'
 
 export const t = defineMessages({ en: {
+  'PA 内置工作流': 'PA built-in workflows',
   '工作流草稿保存失败': 'Could not save workflow draft',
   '将关闭自动触发，并停止该工作流所有运行中、等待应答和等待重试的任务。编辑完成后，请手动重新开启自动触发。': 'This will disable automatic triggers and stop all running tasks and tasks awaiting a reply or retry. Re-enable triggers manually after editing.',
   '将停止该工作流所有运行中、等待应答和等待重试的任务。编辑完成后，可手动重新运行。': 'This will stop all running tasks and tasks awaiting a reply or retry. Run the workflow again after editing.',

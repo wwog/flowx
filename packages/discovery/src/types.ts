@@ -44,6 +44,19 @@ export interface SessionOptions {
   approval?: 'user' | 'provider' | 'full-access'
   /** Host-provided origin used only to select the requesting private chat. */
   currentChannel?: string
+  /** Supplied only by a Personal Agent turn. Only report compact summaries of dispatched or watched work. */
+  personal?: {
+    memoryMode?: 'auto' | 'manual' | 'local'
+    overview: Record<string, unknown>
+    summary(scope: 'tasks' | 'sessions'): { text: string; counts: Record<string, number>; total: number }
+    organize(action: string, args: Args, approve: Approve, signal: AbortSignal): Promise<unknown>
+    reports(offset: number): unknown
+    watches(): unknown
+    watch(scope: 'chat' | 'project', target: string, enabled: boolean, approve: Approve, signal: AbortSignal): Promise<unknown>
+    control(chat: string, turn: string, action: string, text: string | undefined, approve: Approve, signal: AbortSignal): Promise<unknown>
+    list(): { chat: string; turn: string | null; title: string; project: string; status: string; dispatchable: boolean }[]
+    dispatch(chat: string, text: string, approve: Approve, signal: AbortSignal): Promise<unknown>
+  }
   present?(card: DiscoveryCard): void
   approve(title: string, detail: string, signal: AbortSignal, channelDetail?: string): Promise<boolean>
 }

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { actionCatalog } from './agent-helpers.ts'
 import { pathToFileURL } from 'node:url'
 import { defaultRepository, parseIndex, repositoryInput } from '../packages/marketplace/src/catalog.ts'
 import { catalog as readCatalog, withRepository } from '../packages/marketplace/src/repository.ts'
@@ -722,10 +723,10 @@ test('linked chats use the project catalog and approve only a searched, unchange
         assert.match(instructions, /action:marketplace.requestInstall/)
         assert.ok(Buffer.byteLength(instructions) <= 650)
         assert.doesNotMatch(instructions, /test-page/)
-        const actions = await search.execute({ kind: 'action' })
-        assert.deepEqual(actions, await denied.tools[0].execute({ kind: 'action' }))
-        assert.match(actions.text, /action:workflow.create/)
-        assert.match(actions.text, /action:plugin.install/)
+        const actions = await actionCatalog(search)
+        assert.deepEqual(actions.filter(a => !a.id.startsWith('action:agent.')), await actionCatalog(denied.tools[0]))
+        assert.ok(actions.some(a => a.id === 'action:workflow.create'))
+        assert.ok(actions.some(a => a.id === 'action:plugin.install'))
         assert.equal((await read.execute({ id: 'node:bash' })).success, true)
         assert.equal((await call.execute({ id: 'action:plugin.install', args })).success, false)
         assert.equal((await call.execute(install)).success, false)
@@ -739,9 +740,10 @@ test('linked chats use the project catalog and approve only a searched, unchange
     })
   } })
   const [project] = (await (await url('/api/agent')).json()).projects
-  const chat = ctx.agents.prepareChannel({ name: '微信', title: '微信', project: project.id, provider: name })()
+  const route = ctx.agents.prepareChannel({ name: '微信', title: '微信', project: project.id, provider: name })()
   const sent: string[] = []
-  const channel = ctx.agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const channel = ctx.agents.attachChannel(route, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const chat = channel.chat
   const state = async () => (await url('/api/agent/chats/' + chat)).json()
   for (const id of ['changed', 'approved']) {
     sent.length = 0

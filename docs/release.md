@@ -54,7 +54,7 @@ pnpm release:local
 
 1. 运行类型检查和 Node 全量测试。[构建脚本](../scripts/build-macos.sh) 生成 Apple Silicon 版 Electron 应用和单独的 CLI。桌面主机复用 Electron 的 Node 和 `node:sqlite`。
 2. [签名脚本](../scripts/sign-macos-cli.sh) 使用临时钥匙串签署原生模块、框架、辅助程序和应用。Electron 主程序与辅助程序启用 JIT。应用通过 Apple 公证、附加票据并通过 Gatekeeper 后才制作更新包。独立 CLI 压缩包不在桌面公证范围内。
-3. [打包脚本](../scripts/release-local.ts) 将附有公证票据的应用打成 ZIP，生成 `latest-mac.yml` 和 `SHA256SUMS`。校验所有文件的 SHA-256 及更新清单中的 ZIP 名称、大小和 SHA-512。[验证脚本](../scripts/verify-macos.sh) 解压 ZIP，复核应用签名和 Gatekeeper 结果，并对独立 CLI 和桌面应用运行[发行包测试](../tests/cli-build.test.ts)。
+3. [打包脚本](../scripts/release-local.ts) 将附有公证票据的应用打成 ZIP，生成 `latest-mac.yml` 和 `SHA256SUMS`。校验所有文件的 SHA-256 及更新清单中的 ZIP 名称、大小和 SHA-512。[验证脚本](../scripts/verify-macos.sh) 解压 ZIP，复核 Gatekeeper、公证票据及主应用、框架和原生模块的签名团队、时间戳和加固运行时，并对独立 CLI 和桌面应用运行[发行包测试](../tests/cli-build.test.ts)。
 4. [发布脚本](../scripts/github-release.ts) 只上传下表中的 4 个文件。所有附件的远端 SHA-256、草稿信息和目标提交一致后才公开。发布后再次核对 Latest、提交和全部附件摘要，匿名下载 `latest-mac.yml` 和 `SHA256SUMS` 并与本地逐字节比较。
 
 首次安装或手动恢复时，从 [Latest 发布页](https://github.com/wwog/flowx/releases/latest) 下载 `Flowx-<版本>-arm64.zip`，解压后将 `Flowx.app` 移入「应用程序」。独立 CLI 使用固定文件名。下载后请对照同一版本的 `SHA256SUMS` 校验。

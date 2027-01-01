@@ -14,28 +14,6 @@ import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 const archive = process.env.FLOWX_CLI_ARCHIVE
 const desktop = process.env.FLOWX_DESKTOP_APP
 
-test('notarized Electron app, frameworks and native modules share a Developer ID', {
-  skip: process.env.FLOWX_VERIFY_DEVELOPER_ID !== 'true',
-}, () => {
-  assert.ok(desktop)
-  const cli = join(desktop, 'Contents/Resources/cli')
-  const frameworks = join(desktop, 'Contents/Frameworks')
-  const pty = join(cli, 'node_modules/node-pty/prebuilds/darwin-arm64')
-  let team: string | undefined
-  for (const file of [desktop, join(frameworks, 'Electron Framework.framework'), join(frameworks, 'Squirrel.framework'),
-    join(desktop, 'Contents/Resources/flowx-mac.node'), join(pty, 'pty.node'), join(pty, 'spawn-helper')]) {
-    execFileSync('codesign', ['--verify', '--strict', file], { stdio: 'pipe' })
-    const result = spawnSync('codesign', ['-dvvv', file], { encoding: 'utf8' })
-    assert.equal(result.status, 0)
-    const id = /^TeamIdentifier=([A-Z0-9]{10})$/m.exec(result.stderr)?.[1]
-    assert.ok(id && (team === undefined || id === team), 'Unexpected signing team for ' + file)
-    team = id
-    assert.ok(/^Authority=Developer ID Application:/m.test(result.stderr), file)
-    assert.ok(/^Timestamp=/m.test(result.stderr) && result.stderr.includes('(runtime)'), file)
-  }
-  execFileSync('xcrun', ['stapler', 'validate', desktop], { stdio: 'pipe' })
-})
-
 // Exercise the unmodified release host over HTTPS without a real account or an external request.
 async function jiraFixture(t: TestContext, dir: string) {
   const cert = join(dir, 'jira.pem')

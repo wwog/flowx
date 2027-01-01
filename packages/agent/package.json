@@ -13,6 +13,7 @@
     "@flowx/discovery": "workspace:*",
     "@flowx/server": "workspace:*",
     "@flowx/sqlite": "workspace:*",
-    "@flowx/sdk": "workspace:*"
+    "@flowx/sdk": "workspace:*",
+    "croner": "^11.1.0"
   }
 }

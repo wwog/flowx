@@ -106,6 +106,8 @@ export interface NodeDefinition<Input = unknown, Output = unknown> {
   effect: NodeEffect
   /** True for nodes shipped as part of the flowx distribution. */
   builtin?: boolean
+  /** Private step of a bundled workflow. Excluded from user authoring. */
+  builtinWorkflow?: string
   /** Only the registering plugin can resolve waits with this in-process key. */
   resumeKey?: symbol
   /** Receive literal config and a separate graphContext instead of interpolated config. */

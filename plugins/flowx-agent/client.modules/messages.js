@@ -1,6 +1,7 @@
 import { t } from './locale.js'
 import { Component, createElement as h, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, button, Reveal, icon, PreviewContext, previewImages } from './ui.js'
+import { Dispatch } from './dispatches.js'
 import { ReplyActions } from './reply-actions.js'
 import { openRun, Origin } from './tasks.js'
 import { BrowserActivity, browserGroups, useBrowserLive } from './browser-activity.js'
@@ -270,6 +271,7 @@ const WorkflowMessage = memo(function WorkflowMessage({ language, message, shell
     [chat, id, imageCount, language])
   return h('article', { className: 'ag-workflow-message' + (received ? ' received' : ''), 'data-sent-at': created },
     h('div', { className: 'ag-origin' },
+      message.channel && h('span', null, message.channel),
       runs.map(run => {
         const name = run.workflowTitle || run.definitionId
         return button(t('查看「') + name + t('」的运行记录'), () => openRun(shell, run), [
@@ -407,7 +409,7 @@ class MessageViewport extends Component {
   }
 }
 
-export const Messages = memo(function Messages({ language, turns: history, editMessage, workflowMessages, pending, questionId, shell, tasks, target,
+export const Messages = memo(function Messages({ language, turns: history, editMessage, workflowMessages, dispatches, chats, pending, questionId, shell, tasks, target,
   connected, restoreText, cardView, attachmentCount, actions, storage, unreadTurn, setReadTurn, locked, scrollDate = true,
   floating, minimized, hasText }) {
   const list = useRef(null)
@@ -418,6 +420,17 @@ export const Messages = memo(function Messages({ language, turns: history, editM
   const latest = turns.at(-1)
   const times = useChatTimes(turns[0], latest, connected)
   const first = turns[0]
+  const reports = useMemo(() => {
+    const grouped = new Map()
+    for (const row of dispatches ?? []) {
+      const anchor = row.request || row.status === 'stalled' ? latest?.id ?? null : row.afterTurn
+      if (!grouped.has(anchor)) grouped.set(anchor, [])
+      grouped.get(anchor).push(row)
+    }
+    for (const rows of grouped.values()) rows.sort((a, b) => a.updated - b.updated)
+    return grouped
+  }, [dispatches, latest?.id])
+  const visible = useMemo(() => dispatches?.length && new Map(chats?.map(c => [c.id, c])), [chats, dispatches?.length])
   const now = useGroupClock(workflowMessages?.[0]?.afterTurn === null ? workflowMessages[0].created :
     first?.input.sentAt ?? first?.task?.created ?? times.get('input-' + first?.id))
   const running = ['running', 'queued'].includes(latest?.status)
@@ -438,7 +451,7 @@ export const Messages = memo(function Messages({ language, turns: history, editM
       }
     }
     followTail()
-  }, [target, turns, workflowMessages, follow, pending, attachmentCount, layout, locked, followTail])
+  }, [target, turns, workflowMessages, reports, follow, pending, attachmentCount, layout, locked, followTail])
   useReadReceipt(list, turns, minimized ? undefined : unreadTurn, setReadTurn, actions?.visit)
   const rows = [], groups = []
   let previous
@@ -455,6 +468,11 @@ export const Messages = memo(function Messages({ language, turns: history, editM
       separate('workflow-' + message.id, message.created, message.direction === 'sent')
       previous = message.created
       rows.push(h(WorkflowMessage, { key: 'workflow-' + message.id, language, message, shell }))
+    }
+    for (const report of reports.get(afterTurn) ?? []) {
+      groups.push('dispatch-' + report.turn + '-' + report.updated + '-' + report.delivery + '-' + report.request?.id)
+      rows.push(h(Dispatch, { key: report.turn, language, report, shell, visit: actions?.visit, fail: actions?.fail, visible: visible?.get(report.target) }))
+      previous = report.updated
     }
   }
   appendMessages(null)

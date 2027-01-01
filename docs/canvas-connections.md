@@ -2,6 +2,8 @@
 
 本规范适用于 flowx 画板编辑器。所有添加、拖线、改接和删除操作都必须保持下列规则。保存和运行共用 [SDK 的图校验](../packages/sdk/src/index.ts)，工作台的[端口判定与吸附](../plugins/ui-workbench/client.modules/events/connection.js)、[图约束](../plugins/ui-workbench/client.modules/model/graph.js)和[步骤插入](../plugins/ui-workbench/client.modules/model/nodes.js)分层实现。
 
+带 `builtinWorkflow` 的专属动作节点仅用于对应的内置工作流，不进入普通画板节点库。PA 的四个内置图各有一个动作节点、零条边，通过主机事件或计划触发，沿用单入口步骤规则。它们独立于可编辑画板，用户在「PA 内置工作流」中控制启停。
+
 ## 一、连接方向与数量
 
 **只允许从一个节点的出口连到另一个节点的入口。每个出口最多一条线，同一个入口可接多条线。** 约束按出口计算，不能按整张卡片计算。

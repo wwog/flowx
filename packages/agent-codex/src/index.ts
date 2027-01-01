@@ -60,6 +60,7 @@ type Generation = Pick<Prompt, 'cwd' | 'text' | 'effort'> & {
   policy: 'marketplace-review' | 'chat-title' | 'activity-label'
 }
 type CodexInput = Omit<Prompt, 'mode' | 'policy'> & {
+  nativeMemory?: boolean | null
   policy: Prompt['policy'] | Generation['policy']
   supportsImages?: boolean
 }
@@ -170,10 +171,10 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     const permissions = full ? ':danger-full-access' : reviewOnly || metadata ? ':read-only' : ':workspace'
     const policy = full ? 'never' : 'on-request'
     const mcp = input.mcp
-    const project = input.channel?.space
+    const project = input.channel
       ? await channelProject(rpc, ctx.storage, input.channel, input.cwd, options) : undefined
     const personal = input.projectChat ? await projectThread(rpc, input.cwd, input.session, input.editSession) : undefined
-    const resume = personal?.resume ?? project?.resume
+    const resume = personal?.resume
     // Never inherit the previous turn's MCP endpoint, approval policy or
     // command guard. Reopen only the selected thread with fresh settings.
     if (personal?.resume) await writers?.release(personal.resume)
@@ -184,11 +185,11 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
       'memories.generate_memories': false, 'memories.use_memories': false,
       web_search: 'disabled', mcp_servers: {},
     } : { ...guard?.config }
-    if (project) {
-      overrides['features.memories'] = true
-      overrides['memories.generate_memories'] = true
-      overrides['memories.use_memories'] = true
-      overrides['memories.disable_on_external_context'] = false
+    if ((project || personal) && input.nativeMemory != null) {
+      overrides['features.memories'] = input.nativeMemory
+      overrides['memories.generate_memories'] = input.nativeMemory
+      overrides['memories.use_memories'] = input.nativeMemory
+      if (project) overrides['memories.disable_on_external_context'] = false
     }
     if (mcp) overrides['mcp_servers.' + mcp.name] = {
       url: mcp.url, http_headers: mcp.headers, required: true, startup_timeout_sec: 10,
@@ -220,7 +221,7 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     personal?.verify(result)
     // Only reuse a checkpoint at the verified tip. Reverting changes that tip before the next turn.
     const previous = personal && input.session && !input.editSession && result.initialTurnsPage?.data?.[0]?.status === 'completed'
-      ? JSON.parse(input.session).usage : project?.usage
+      ? JSON.parse(input.session).usage : undefined
     meter = turnUsage(!!resume, previous, usage => sink.usage?.(usage))
     if (!project && !personal && (result.thread.ephemeral !== true || result.thread.path != null)) {
       throw new Error('Codex 未确认临时会话，已停止发送。请检查本机 Codex 版本')
@@ -233,7 +234,7 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     signal.throwIfAborted()
     await guard?.verify(threadId)
     signal.throwIfAborted()
-    await project?.begin(result.thread)
+    await project?.begin(result.thread, input.nativeMemory === true)
     signal.throwIfAborted()
     if (input.editSession) {
       if (!personal || !sink.reverted) throw new Error('无法确认编辑位置，已停止发送')
@@ -291,7 +292,7 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     signal.throwIfAborted()
     const checkpoint = meter.checkpoint()
     if (personal && checkpoint) sink.session(JSON.stringify({ threadId, turnId, usage: checkpoint }))
-    await project?.complete(threadId, turnId, checkpoint)
+    await project?.complete(threadId)
   } finally {
     labels?.stop()
     sink.setSteer?.()
@@ -350,37 +351,31 @@ export function apply(ctx: Context, raw: unknown) {
   const ordinary = serverPool(() => ({ rpc: connect(binary, undefined, usageChanged) }))
   const writers = projectWriters()
   const composer = predictions(binary, writers)
-  // Native memories belong to CODEX_HOME. Only bindings for that home may share a process.
-  const channels = new Map<string, { pool: ReturnType<typeof serverPool>; bindings: Map<ChannelBinding, () => void> }>()
+  // The personal server belongs to the host's single Personal Agent, including desktop-only use.
+  function nativeSettings() {
+    const personal = ctx.storage.get('memory:personal')
+    const ordinary = ctx.storage.get('memory:ordinary')
+    return { personal: personal !== false, ordinary: typeof ordinary === 'boolean' ? ordinary : null }
+  }
+  let personal: { home: string; memory: boolean; pool: ReturnType<typeof serverPool> } | undefined
   function channelServer(binding: ChannelBinding): SharedServer {
     binding.signal.throwIfAborted()
     const home = channelHome(dataDir, binding)
-    let entry = channels.get(home)
-    if (!entry) {
-      const pool = serverPool(() => privateServer(binary, home, () => ordinary.get().rpc))
-      entry = { pool, bindings: new Map() }
-      channels.set(home, entry)
+    if (personal && personal.home !== home) throw new Error('Personal Agent 记忆目录已变化，请重启主机')
+    // The personal queue admits one turn at a time. Rotate lazily between
+    // turns only when the user changed the isolated server's startup flags.
+    const memory = nativeSettings().personal
+    if (personal && personal.memory !== memory) {
+      personal.pool.close()
+      personal = undefined
     }
-    if (!entry.bindings.has(binding)) {
-      const detach = () => {
-        entry.bindings.delete(binding)
-        if (!entry.bindings.size) {
-          channels.delete(home)
-          entry.pool.close()
-        }
-      }
-      entry.bindings.set(binding, detach)
-      binding.signal.addEventListener('abort', detach, { once: true })
-    }
-    return entry.pool.get()
+    personal ??= { home, memory, pool: serverPool(() => privateServer(binary, home, memory, () => ordinary.get().rpc)) }
+    return personal.pool.get()
   }
   function reset() {
     composer.reset()
-    for (const { bindings, pool } of channels.values()) {
-      for (const [binding, detach] of bindings) binding.signal.removeEventListener('abort', detach)
-      pool.close()
-    }
-    channels.clear()
+    personal?.pool.close()
+    personal = undefined
     ordinary.close()
   }
   ctx.effect(() => reset)
@@ -389,6 +384,10 @@ export function apply(ctx: Context, raw: unknown) {
     description: '沿用本机 Codex 登录和模型设置。项目聊天使用 Codex 持久线程，工作流使用临时线程。',
     icon: new URL('./icon.png', import.meta.url),
     onReset: reset,
+    agentMemory(change) {
+      if (change) ctx.storage.set('memory:' + change.scope, change.enabled)
+      return nativeSettings()
+    },
     async local() {
       await models(ordinary.get().rpc)
     },
@@ -471,7 +470,7 @@ export function apply(ctx: Context, raw: unknown) {
     // Browsing a channel only needs the local catalog. Check its private
     // server's login and models when a turn actually uses it.
     models: (channel, cwd) => withCodex(async (rpc, list) => {
-      if (channel) return channel.space ? channelModels(list) : list
+      if (channel) return channelModels(list)
       return projectModels(rpc, list, cwd)
     }, channel?.signal),
     generatedImage: (cwd, session, item, signal) => withCodex(rpc => projectImage(rpc, cwd, session, item, signal), signal),
@@ -494,20 +493,21 @@ export function apply(ctx: Context, raw: unknown) {
       const followModel = input.projectChat && (!input.model || !input.effort)
       const followSpeed = input.serviceTier === null && available.some(m => m.serviceTiers?.length)
       let list = available
-      if (input.channel?.space) list = channelModels(available)
+      if (input.channel) list = channelModels(available)
       else if (!input.channel && (followModel || followSpeed)) {
         list = await projectModels(rpc, available, input.projectChat ? input.cwd : undefined)
       }
       const model = input.model ? list.find(m => m.id === input.model) : list.find(m => m.default)
       if (input.images.length && model && !model.images) throw new Error('当前模型不支持图片，请切换到支持图片的模型。')
-      if ((input.channel?.space || input.projectChat) && model) {
+      if ((input.channel || input.projectChat) && model) {
         input = { ...input, model: model.id,
           effort: input.effort && model.efforts.includes(input.effort) ? input.effort : model.defaultEffort }
       }
       // An explicit null clears a prior turn's speed on resume. Non-chat calls leave the field absent.
       const serviceTier = input.serviceTier === undefined ? undefined
         : tierId(model?.serviceTiers, input.serviceTier ?? model?.defaultServiceTier)
-      return run(rpc, { ...input, serviceTier, supportsImages: model?.images }, sink, ctx, options, writers).finally(usageChanged)
+      const nativeMemory = input.channel ? personal?.memory : input.projectChat ? nativeSettings().ordinary : undefined
+      return run(rpc, { ...input, nativeMemory, serviceTier, supportsImages: model?.images }, sink, ctx, options, writers).finally(usageChanged)
     }, sink.signal, input.channel),
   })
 }

@@ -82,7 +82,7 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   const task = { runId: 'run-19', definitionId: 'repair', workflowTitle: workflow.title, callIndex: 4,
     turn: 'turn', chat: 'chat', title: '修复登录', created: 1, status: 'completed', project: 'p', issue,
     archived: true, canUndo: true, workspace: { branch: 'refs/heads/main', path: 'here', merged: 'abc123' } }
-  let settings = { archiveDays: 3, concurrency: 1, promptSuggestions: true, scrollDate: true }
+  let settings = { syncReplies: false, archiveDays: 3, concurrency: 1, promptSuggestions: true, scrollDate: true }
   let undo = 0
   let pinned = false
   let personal = '手动聊天'
@@ -179,20 +179,22 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   const pane = await wait('.fx-settings')
   pane.scrollTop = 72
   toggle.click()
-  assert.equal(await wait('.fx-pref-row [role=switch][aria-checked=false]'), toggle)
+  assert.equal(await wait('[aria-labelledby=ag-promptSuggestions][aria-checked=false]'), toggle)
   assert.ok(settings.promptSuggestions)
   assert.equal(date.getAttribute('aria-checked'), 'true')
   date.click()
   await wait('[aria-labelledby=ag-scrollDate][aria-checked=false]')
   assert.ok(settings.scrollDate)
+  await click('[aria-labelledby=ag-syncReplies][aria-checked=false]')
+  await wait('[aria-labelledby=ag-syncReplies][aria-checked=true]')
   assert.equal(field.value, '3')
   Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(field, '7')
   field.dispatchEvent(new window.Event('input', { bubbles: true }))
   await click('.fx-pref-actions button')
   await wait('.fx-pref-actions [role=status]')
-  assert.deepEqual(settings, { archiveDays: 7, concurrency: 1, promptSuggestions: false, scrollDate: false })
+  assert.deepEqual(settings, { syncReplies: true, archiveDays: 7, concurrency: 1, promptSuggestions: false, scrollDate: false })
   assert.equal(pane.scrollTop, 72)
-  assert.equal(await wait('.fx-pref-row [role=switch][aria-checked=false]'), toggle)
+  assert.equal(await wait('[aria-labelledby=ag-promptSuggestions][aria-checked=false]'), toggle)
   const archive = [...pane.querySelectorAll('button')].find(b => b.textContent === '已归档对话')
   assert.ok(archive)
   archive.click()

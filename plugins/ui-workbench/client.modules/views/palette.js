@@ -15,7 +15,7 @@ export function paletteEntries(state) {
     plugin: trigger.plugin || '',
     schema: trigger.configSchema || null,
   }))
-  const nodes = state.nodeMeta.map((node) => ({
+  const nodes = state.nodeMeta.filter(node => !node.builtinWorkflow).map((node) => ({
     type: node.name,
     title: node.title || node.name,
     description: node.description || '',

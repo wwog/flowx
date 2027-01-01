@@ -4,6 +4,7 @@ import type { ChannelWorkflowMessage } from './provider.ts'
 
 type Run = Pick<ChannelWorkflowMessage, 'runId' | 'definitionId' | 'workflowTitle'>
 interface Receipt {
+  channel: string
   text: string
   runs: Run[]
   images: string[]
@@ -26,7 +27,7 @@ export function channelHistory(db: FlowxDatabase, touch: (chat: string, time: nu
     const { images, ...content }: Receipt = JSON.parse(String(data))
     return { ...row, ...content, imageCount: images.length }
   }
-  function record(chat: string, input: ChannelWorkflowMessage, blobs?: BlobStore) {
+  function record(chat: string, channel: string, input: ChannelWorkflowMessage, blobs?: BlobStore) {
     const { id, action, runId, definitionId, workflowTitle, text = '', filename } = input
     const direction = action === 'received' ? 'received' : 'sent'
     const run = { runId, definitionId, workflowTitle }
@@ -51,13 +52,16 @@ export function channelHistory(db: FlowxDatabase, touch: (chat: string, time: nu
         .get(JSON.stringify(data), previous.id)!)
     }
     if (action === 'edited' || action === 'deleted') return
-    const data: Receipt = { text, runs: [run], images: [], filename, attachmentError: input.attachmentError }
+    const data: Receipt = { channel, text, runs: [run], images: [], filename, attachmentError: input.attachmentError }
     for (const image of input.images ?? []) {
       try {
         if (!blobs) throw new Error('Missing blob store')
         data.images.push(typeof image === 'string' ? image : blobs.put(image).id)
       } catch { data.attachmentError = '图片未能保存，请在原会话中查看。' }
     }
+    return append(chat, direction, id, data)
+  }
+  function append(chat: string, direction: string, id: string, data: Receipt) {
     const now = Date.now()
     return withTransaction(db, () => {
       const row = db.prepare(`INSERT INTO ${table}(chat,direction,message,after_turn,created,data)
@@ -70,6 +74,9 @@ export function channelHistory(db: FlowxDatabase, touch: (chat: string, time: nu
   }
   return {
     record,
+    digest(chat: string, occurrence: string, text: string, channel = '定时汇总') {
+      return append(chat, 'summary', occurrence, { channel, runs: [], text, images: [] })
+    },
     list(chat: string) {
       return db.prepare(`SELECT ${columns} FROM ${table} WHERE chat=? ORDER BY id`).all(chat).map(view)
     },

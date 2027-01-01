@@ -42,7 +42,7 @@ function useFileDrop(main, attach) {
 }
 
 export function Composer({ visit, browserAgent, project, projects, select, settings, open, draft, change, models, provider, providers, suggestionTurn, compact, floating, reveal,
-  mode, chooseProvider, changeChannelMode, busy, upload, running, steerable, submit, stop, fail, chat, input, main, desktop, FilePicker, greeting }) {
+  mode, syncReplies, chooseProvider, changeChannelMode, busy, upload, running, steerable, submit, stop, fail, chat, input, main, desktop, FilePicker, greeting }) {
   const picker = useRef(null)
   const { recording, dictate } = useDictation(visit, words => change({ text: input.current.value + words }), fail)
   const [browsing, browse] = useState(false)
@@ -209,7 +209,7 @@ export function Composer({ visit, browserAgent, project, projects, select, setti
       button(t('添加项目'), () => open({ type: 'add' }))),
     settings && button(t('项目设置与绑定'), settings, icon('more')),
     bound && h('span', { className: 'ag-bound' }, Object.values(project.bindings).map(b => b.key).join(' · ')))
-  const access = mode && h(ModePicker, { key: provider.id, mode, provider, channel: chat?.channel, running,
+  const access = mode && h(ModePicker, { key: provider.id, mode, provider, channel: chat?.targets?.map(target => target.name).join('、'), running,
     runningMode: chat?.runningMode ?? (running && chat?.mode),
     change: chat?.channel ? changeChannelMode : change })
   const tuning = model && h(ModelPicker, { model, models, effort, serviceTier: draft.serviceTier, change,
@@ -221,12 +221,13 @@ export function Composer({ visit, browserAgent, project, projects, select, setti
       if (path) attach([{ name: path.split(/[/\\]/).at(-1), path }])
       else input.current?.focus({ preventScroll: true })
     } }),
-    chat?.connected && h('div', { className: 'ag-hint ag-channel' }, icon('chat', 15),
-      h('span', { role: 'status' }, chat.sendBlocked || t('进度和最终回复会同步到') + chat.channel + '。'),
-      button(t('直发') + chat.channel, () => submit({ direct: true, text: text.trim() }), undefined, {
-        'data-tooltip': chat.sendBlocked || t('直接发送文字，不调用智能体'),
-        disabled: !!chat.sendBlocked || !text.trim() || busy || running || !provider || hasAttachments,
-      })),
+    !!chat?.targets?.length && h('div', { className: 'ag-hint ag-channel' }, icon('chat', 15),
+      h('span', { role: 'status' }, [syncReplies ? t('本地回复同步到已绑定私聊') : t('本地提问仅在 Flowx 回复'),
+        ...chat.targets.map(target => target.sendBlocked)].filter(Boolean).join(' · ')),
+      chat.targets.map(target => button(t('直发') + target.name, () => submit({ direct: target.id, text: text.trim() }), undefined, {
+        key: target.id, 'data-tooltip': target.sendBlocked || t('直接发送文字，不调用智能体'),
+        disabled: !!target.sendBlocked || !text.trim() || busy || running || !provider || hasAttachments,
+      }))),
     !floating && context,
     h('div', { className: singleLine ? 'ag-box ag-compact' : 'ag-box' },
       hasAttachments && h('div', { className: 'ag-images' },
@@ -274,6 +275,6 @@ export function Composer({ visit, browserAgent, project, projects, select, setti
           trigger: icon(mode?.confirmation ? 'shield' : 'tune', 17) }, context, access, tuning) : tuning,
         button(recording ? t('停止听写') : t('语音输入'), dictate, icon('mic', 17), { className: recording ? 'ag-danger' : 'ag-mic' }),
         upload ? button(t('取消上传'), () => upload.abort(), icon('close', 17), { className: 'ag-send' })
-          : running && !hasContent ? button(t('停止'), stop, icon('stop', 17), { className: 'ag-send' })
+          : running && (!hasContent || chat?.channel) ? button(t('停止'), stop, icon('stop', 17), { className: 'ag-send' })
           : button(running ? t('发送补充消息') : t('发送'), send, icon('send', 17), { className: 'ag-send', disabled }))))
 }

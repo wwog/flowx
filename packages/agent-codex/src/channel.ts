@@ -1,4 +1,4 @@
-import type { AgentUsage, ChannelBinding, Model } from '@flowx/agent'
+import type { ChannelBinding, Model } from '@flowx/agent'
 import type { PluginStorage } from '@flowx/kernel'
 import type { Connection, Payload } from './rpc.ts'
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
@@ -6,17 +6,16 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 export interface ChannelOptions {
-  channelThreadTurns?: number
   channelThreadKeep?: number
 }
 
 export function channelHome(dataDir: string, { space, memoryScope }: Pick<ChannelBinding, 'space' | 'memoryScope'>) {
-  if ((space !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(space)) || !/^[0-9a-f]{64}$/.test(memoryScope)) {
+  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(space) || !/^[0-9a-f]{64}$/.test(memoryScope)) {
     throw new Error('无效的 Codex 通讯目录')
   }
   const local = process.env.CODEX_HOME || join(homedir(), '.codex')
   let path = realpathSync(dataDir)
-  for (const part of ['codex', 'messaging', space ?? 'ephemeral', memoryScope]) {
+  for (const part of ['codex', 'messaging', space, memoryScope]) {
     path = join(path, part)
     if (!existsSync(path)) mkdirSync(path, { mode: 0o700 })
     if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) {
@@ -49,15 +48,13 @@ interface Space {
   projectId: string
   // Newest first. Only IDs returned by this provider's thread/start are eligible.
   threads: string[]
-  active?: { chat: string; threadId: string; turnId: string; turns: number; usage?: AgentUsage }
 }
 
 export async function channelProject(rpc: Connection, storage: PluginStorage, binding: ChannelBinding,
   cwd: string, options: ChannelOptions) {
-  const { channelThreadTurns = 32, channelThreadKeep = 10 } = options
-  if (!Number.isSafeInteger(channelThreadTurns) || channelThreadTurns < 1 ||
-      !Number.isSafeInteger(channelThreadKeep) || channelThreadKeep < 1) {
-    throw new Error('请检查 Codex 通讯会话的线程轮数和保留数量')
+  const { channelThreadKeep = 10 } = options
+  if (!Number.isSafeInteger(channelThreadKeep) || channelThreadKeep < 1) {
+    throw new Error('请检查 Codex 通讯会话的线程保留数量')
   }
   if (!binding.space || !/^[a-z][a-z0-9_-]{0,63}$/.test(binding.space)) throw new Error('无效的通讯项目名称')
   const key = 'flowx:native:' + binding.space + ':' + binding.memoryScope
@@ -71,7 +68,7 @@ export async function channelProject(rpc: Connection, storage: PluginStorage, bi
     throw new Error('Codex 通讯项目或工作目录不匹配，已停止发送')
   }
   const state: Space = saved ?? { projectId: project.id, threads: [] }
-  const { projectId, active } = state
+  const { projectId } = state
   function save() {
     binding.signal.throwIfAborted()
     storage.set(key, state)
@@ -99,33 +96,17 @@ export async function channelProject(rpc: Connection, storage: PluginStorage, bi
     return statuses
   }
   const idle = (status?: string) => status === 'idle' || status === 'notLoaded'
-  let resume: string | undefined
-  if (active?.chat === binding.chat &&
-      active.turns < channelThreadTurns && state.threads[0] === active.threadId &&
-      idle((await listed([active.threadId])).get(active.threadId))) {
-    const { data } = await rpc.call('thread/turns/list', {
-      threadId: active.threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
-    })
-    if (data[0]?.id === active.turnId && data[0].status === 'completed') resume = active.threadId
-    else state.threads.shift() // Another client continued this thread. Leave it alone.
-  }
   return {
-    resume, projectId,
-    usage: resume ? active?.usage : undefined,
-    async begin(thread: Payload) {
-      if (!thread.id || !belongs(thread) || !idle(thread.status?.type) || (resume && thread.id !== resume)) {
+    projectId,
+    async begin(thread: Payload, memory: boolean) {
+      if (!thread.id || !belongs(thread) || !idle(thread.status?.type) || state.threads.includes(thread.id)) {
         throw new Error('Codex 未确认通讯项目的持久线程，已停止发送')
       }
-      // Never resume a partially recorded, cancelled or failed turn after a restart.
-      delete state.active
-      if (!resume) state.threads.unshift(thread.id)
+      state.threads.unshift(thread.id)
       save()
-      await rpc.call('thread/memoryMode/set', { threadId: thread.id, mode: 'enabled' })
+      await rpc.call('thread/memoryMode/set', { threadId: thread.id, mode: memory ? 'enabled' : 'disabled' })
     },
-    async complete(threadId: string, turnId: string, usage?: AgentUsage) {
-      state.active = { chat: binding.chat, threadId, turnId, turns: resume && active ? active.turns + 1 : 1 }
-      if (usage) state.active.usage = usage
-      save()
+    async complete(threadId: string) {
       if (state.threads.length <= channelThreadKeep) return
       // Keep failed cleanups in the registry for the next turn. Never retry the message.
       const old = await listed(state.threads.slice(1)).catch(() => undefined)

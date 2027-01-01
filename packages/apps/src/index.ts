@@ -87,6 +87,10 @@ export interface Connector {
   local?: () => Promise<void>
   /** Display-safe data read only when the connected local app's view is opened. */
   localDetails?: () => Promise<unknown>
+  /** Provider-native memory only. Never changes the runtime Wiki. */
+  agentMemory?(change?: { scope: 'personal' | 'ordinary'; enabled: boolean | null }): {
+    personal: boolean; ordinary: boolean | null
+  }
   /** One read for both the quota summary and the optional local details view. */
   aiSubscription?(signal: AbortSignal): Promise<AiSubscription>
   agentChat?(grant: Connection): { project: string; chat: string } | undefined
@@ -579,7 +583,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       try {
         if (app.connector.local) {
           const enabled = store.local(app.owner)
-          return { ...meta, method: 'local',
+          return { ...meta, method: 'local', agentMemory: app.connector.agentMemory?.(),
             status: enabled === false ? 'disconnected'
             : app.probeFailed ? 'unverified' : enabled ? 'connected' : 'disconnected' }
         }
@@ -597,9 +601,10 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
           grant = { ...grant, label, accountName }
         }
         const saved = grant ?? (localOnly ? local : store.read(app.owner))
+        const route = grant && app.connector.agentChat?.(grant)
         return {
           ...meta,
-          agentChat: grant ? app.connector.agentChat?.(grant) : undefined,
+          agentChat: route ? ctx.agents?.channelChat(route.chat) : undefined,
           status: saved?.method === 'qr' && !app.connector.qr ? 'unavailable'
             : app.probeFailed || unverified ? 'unverified' : grant ? 'connected' : saved ? 'expired' : 'disconnected',
           workspaces: grant && !app.probeFailed && !unverified
@@ -639,6 +644,20 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     if (current.some(({ state }) => state.refreshing)) req.response.setHeader('x-flowx-refreshing', '1')
     if (current.length) req.response.setHeader('x-flowx-next-read', Math.min(...current.map(({ state }) => state.nextRead)))
     return current.map(({ value }) => value)
+  })
+
+  post('agent-memory', (app, req) => {
+    const { agentMemory, id } = app.connector
+    if (!agentMemory) throw new HttpError(404, 'NOT_SUPPORTED', '该应用没有原生记忆配置')
+    if (!req.body) return agentMemory()
+    const { scope, enabled } = req.body as Record<string, unknown>
+    if ((scope !== 'personal' && scope !== 'ordinary') ||
+        typeof enabled !== 'boolean' && !(scope === 'ordinary' && enabled === null)) {
+      throw new HttpError(400, 'INVALID_INPUT', '请选择原生记忆设置')
+    }
+    const settings = agentMemory({ scope, enabled })
+    ctx.emit('flowx/client-invalidate', 'app-memory:' + id)
+    return settings
   })
 
   post('details', async (app, req) => {

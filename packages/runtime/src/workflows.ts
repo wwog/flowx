@@ -14,6 +14,7 @@ import {
 import { RunJournal, journalJson } from './journal.ts'
 import type {
   GraphCallInfo,
+  GraphWorkflowSpec,
   JsonValue,
   NodeExecutionContext,
   SerializedError,
@@ -166,6 +167,17 @@ export class RuntimeService implements WorkflowsService {
       throw new FlowxError('DEFINITION_NOT_FOUND', `workflow definition "${definitionId}" was not found`)
     }
     return this.startRevision(record, workflowInstanceId, input, options)
+  }
+
+  builtin(spec: GraphWorkflowSpec) {
+    const record = this.definitions.archiveBuiltin(spec)
+    return {
+      revision: record.revision,
+      start: async (input?: unknown, options?: Pick<StartOptions, 'trigger' | 'runId'>) => {
+        this.requireReady()
+        return this.startRevision(record, record.id, input, options)
+      },
+    }
   }
 
   async startTemporary(graph: WorkflowGraph, input?: unknown, restrictions?: RunRestrictions) {

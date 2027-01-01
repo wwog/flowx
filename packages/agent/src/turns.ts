@@ -11,9 +11,15 @@ import type { channelProgress } from './channel-progress.ts'
 import { storeDetails, type StoredDetails } from './tool-images.ts'
 import { filePrompt, type Attachment } from './attachments.ts'
 import { issueKey, type TaskOrigin } from './tasks.ts'
+import type { Delegation } from './dispatches.ts'
 import { answerMessage } from './answers.ts'
 
-interface Active {
+const quietLimit = 10 * 60_000
+export interface Active {
+  readonly delegation?: Delegation
+  readonly stalled: boolean
+  follow(value?: Delegation): void
+  checkProgress(now: number): void
   replacing?: string
   entry: Chat
   done: Promise<void>
@@ -28,7 +34,7 @@ interface Active {
   question?: Request & { async: true }
   pending: Map<string, { request: Request; reply(answer: Answer): void }>
   pendingDetails: Map<string, StoredDetails>
-  finish(error?: string): void
+  finish(error?: string, providerStopped?: boolean): void
 }
 
 export interface TurnOptions {
@@ -41,6 +47,8 @@ export interface TurnOptions {
   files?: Attachment[]
   signal?: AbortSignal
   origin?: TaskOrigin
+  delegation?: Delegation
+  route?: string
   message?: ChannelMessage
   direct?: boolean
   approvalChat?: string
@@ -79,7 +87,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     for (const job of stopped) detach(job)
     for (const job of stopped) {
       job.controller.abort()
-      job.finish()
+      job.finish(undefined, true)
     }
   }
 
@@ -135,7 +143,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     // Keep local history until the provider accepts the replacement, even after a native revert.
     const edit = options.edit
     store.start(options.manualMode ? { ...entry, mode: options.manualMode } : entry, turn, input, origin, options.message?.id,
-      options.recordPosition ? undefined : edit?.turn)
+      options.recordPosition ? undefined : edit?.turn, options.delegation?.source)
     let timer: NodeJS.Timeout | undefined
     let started: number
     let sending = false
@@ -163,21 +171,57 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       }
       dialog?.update()
     }
-    function flush(refresh = false, reloadInput = false) {
+    let reported: string | undefined
+    let lastProgress = Date.now()
+    let stalled = false
+    function report() {
+      if (!options.delegation) return
+      const first = requests(job)[0]
+      const request = first?.async && running() && !job.steer ? undefined : first
+      const waiting = waitingFor(job)
+      if (waiting || turn.status !== 'running') stalled = false
+      const status = waiting ?? (stalled ? 'stalled' : turn.status)
+      // The next approval can have the same status. A live question can also
+      // become a continuation without changing its request ID.
+      const key = [turn.status, status, request?.id].join('/')
+      if (reported === key) return
+      reported = key
+      const row = store.dispatches.get(turn.id)
+      options.delegation.change(turn.status === 'running' ? { ...row, status, request } : { ...row, request })
+    }
+    function flush(refresh = false, reloadInput = false, disrupted = false) {
       clearTimeout(timer)
       timer = undefined
-      store.save(turn, messageAt, pendingDetails, changes, options)
+      store.save(turn, messageAt, pendingDetails, changes, disrupted ? { ...options, disrupted } : options)
       pendingDetails.clear()
       messageAt = undefined
       send('turn', { turn, requests: requests(job) })
       if (refresh) {
+        if (options.delegation) lastProgress = Date.now()
         syncDialog()
+        report()
         send('refresh', reloadInput ? { started: entry.id } : undefined)
       }
     }
     const job: Active = {
       replacing: options.recordPosition ? edit?.turn : undefined,
       turn, controller, approvalChat, syncDialog, pending: new Map(), pendingDetails, entry, origin, done: done.promise,
+      get delegation() { return options.delegation },
+      get stalled() { return stalled },
+      follow(value) {
+        if (value) store.dispatches.start(value.source, turn.id, Date.now())
+        options.delegation = value
+        reported = undefined
+        lastProgress = Date.now()
+        stalled = false
+        report()
+      },
+      checkProgress(now) {
+        if (!options.delegation || stalled || !running() || waitingFor(job) || now - lastProgress < quietLimit) return
+        stalled = true
+        report()
+        send('refresh')
+      },
       revokeChannelPermissions() {
         // A switch back to the same mode must not revive an old approval.
         keys = undefined
@@ -199,7 +243,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         void Promise.resolve().then(() => execute(turn, sink))
           .then(() => job.finish(), e => job.finish(e?.message || '智能体连接异常'))
       },
-      finish(error) {
+      finish(error, providerStopped) {
         if (turn.status !== 'running' && turn.status !== 'queued') return
         progress?.stop()
         if (changes?.length) turn.changes = changes.map(({ path, added, removed }) => ({ path, added, removed }))
@@ -212,13 +256,13 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (turn.status === 'failed') turn.error = error
         job.steer = undefined
         const last = transcript.findLast(i => i.type === 'user' || i.type === 'message')
-        if (!dialog || turn.status !== 'completed' || last?.id !== job.question?.itemId) job.question = undefined
+        if ((!dialog && !options.delegation) || turn.status !== 'completed' || last?.id !== job.question?.itemId) job.question = undefined
         turn.steerable = false
         turn.steerImages = false
         for (const q of job.pending.values()) q.reply({ accept: false, answers: {} })
         detach(job)
         if (runningChats.delete(entry.id)) activityChanged()
-        flush(true, !!job.replacing)
+        flush(true, !!job.replacing, providerStopped && !origin && !entry.channel)
         done.resolve()
         if (queue?.size) dispatch(queue)
       },
@@ -282,7 +326,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           }
           flush(true, images.length > 0)
         })
-        if (send) flush()
+        if (send) flush(!entry.channel)
       },
       changes(files) {
         if (turn.status === 'running') changes = files
@@ -331,6 +375,14 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
           item = { ...item, tool: { ...item.tool, detailsVersion } }
         }
         items.set(item.id, item)
+        if (options.delegation && (!previous || previous.text !== item.text || previous.status !== item.status || details)) {
+          lastProgress = Date.now()
+          if (stalled) {
+            stalled = false
+            report()
+            send('refresh')
+          }
+        }
         if (item.type === 'message' && item.phase === 'commentary' && item.status === 'completed' &&
             previous?.status !== 'completed' && !item.questions?.length) progress?.commentary(item.text)
         // A provider may replay the same question at completion, even after a reply.
@@ -383,6 +435,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     }
 
     active.set(entry.id, job)
+    report()
     dialog?.update()
     send('refresh', { started: entry.id })
     if (queue) {

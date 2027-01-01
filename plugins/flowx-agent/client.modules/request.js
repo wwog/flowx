@@ -7,7 +7,7 @@ const kinds = {
   network: ['web', '网络访问'], permissions: ['shield', '权限请求'],
 }
 
-function Questions({ request, busy, reply, hidden, visit, fail }) {
+function Questions({ request, busy, reply, hidden, visit, fail, embedded }) {
   const { questions, title } = request
   const [index, go] = useState(0)
   const [fields, set] = useState([])
@@ -80,13 +80,13 @@ function Questions({ request, busy, reply, hidden, visit, fail }) {
     return () => { clearTimeout(timer); visit.removeEventListener('abort', cancel) }
   }, [advancing, busy, hidden, visit])
   useLayoutEffect(() => {
-    if (hidden || collapsed) return
+    if (hidden || collapsed || embedded) return
     const active = document.activeElement
     if (active === document.body || panel.current.contains(active) || active?.matches('.ag-box textarea:placeholder-shown')) {
       const target = options.length ? panel.current : input.current
       target.focus({ preventScroll: true })
     }
-  }, [index, hidden, collapsed, options.length])
+  }, [index, hidden, collapsed, options.length, embedded])
 
   function keys(e) {
     if (e.nativeEvent.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || collapsed) return
@@ -156,7 +156,7 @@ function Questions({ request, busy, reply, hidden, visit, fail }) {
         last ? t('发送') : t('下一步'))))
 }
 
-export function Request({ request, chat, fail, answer, sending, hidden, visit }) {
+export function Request({ request, chat, fail, answer, sending, hidden, visit, dispatch }) {
   const [busy, wait] = useState(false)
   const { questions, sessionHint, once, title, reason, summary, detail } = request
   const [details, show] = useState(false)
@@ -164,13 +164,17 @@ export function Request({ request, chat, fail, answer, sending, hidden, visit })
   const kind = kinds[request.kind]
   async function reply(accept, scope, answers = {}) {
     if (busy) return
-    if (request.async) return answer(answers)
+    if (request.async && !dispatch) return answer(answers)
     wait(true)
     try {
-      await api('/chats/' + chat + '/reply', { request: request.id, accept, scope, answers })
+      const data = { request: request.id, accept, scope, answers }
+      if (dispatch) {
+        const { target, turn, current } = dispatch
+        await api('/chats/' + chat + '/dispatch-reply', { target, turn, current, ...data })
+      } else await api('/chats/' + chat + '/reply', data)
     } catch (e) { fail(e.message); wait(false) }
   }
-  if (questions?.length) return h(Questions, { request, busy: busy || sending, reply, hidden, visit, fail })
+  if (questions?.length) return h(Questions, { request, busy: busy || sending, reply, hidden, visit, fail, embedded: !!dispatch })
   const approve = () => reply(true, 'once')
   const session = () => reply(true, 'session')
   function actions() {

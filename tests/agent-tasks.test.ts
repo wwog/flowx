@@ -33,7 +33,7 @@ test('navigation streams running project, private channel and workflow chats ind
   const connect = (name: string) => {
     const chat = agents.prepareChannel({ name, title: name, project, provider })()
     const channel = agents.attachChannel(chat, new AbortController().signal, { async send() {} })
-    return { chat, channel }
+    return { chat: channel.chat, route: chat, channel }
   }
   const wx = connect('微信'), tg = connect('Telegram')
   const url = h.base + '/flowx/client-events'
@@ -46,29 +46,28 @@ test('navigation streams running project, private channel and workflow chats ind
   assert.deepEqual((await stream.waitForEvent(e => e.event === 'hello', 'idle')).data.activity,
     { runningChats: 0, runningWorkflows: 0 })
   // Direct delivery must not emit even a transient increment before the local chat starts.
-  await read(h, '/turns', { project, provider, chat: wx.chat, text: 'send as-is', direct: true })
+  await read(h, '/turns', { project, provider, chat: wx.chat, text: 'send as-is', direct: wx.route })
   assert.ok((await read(h)).channels.every((c: any) => c.unreadTurn === null))
   const local = await read(h, '/turns', { project, provider, text: 'local' })
   await check(1, 0)
   assert.equal((await read(h)).chats[0].title, 'local')
   const messages = [wx, tg].map(({ channel }) => channel.receive({ id: '1', text: 'private' }))
   await check(2, 0)
-  await check(3, 0)
+  assert.equal(wx.chat, tg.chat)
   const first = await workflows.start('work', {})
+  await check(2, 1)
   await check(3, 1)
-  await check(4, 1)
   const second = await workflows.start('work', {})
-  await check(4, 2)
+  await check(3, 2)
   await until(async () => (await read(h)).tasks.some((task: any) => task.status === 'queued'))
   const { chats } = await read(h, '/running')
-  assert.equal(chats.length, 4)
-  assert.deepEqual(chats.slice(0, 3).map((c: any) => [c.id, c.channel, c.project, c.projectName, c.workflow]), [
-    [local.chat, null, project, 'flowx', false], [wx.chat, '微信', project, 'flowx', false],
-    [tg.chat, 'Telegram', project, 'flowx', false],
+  assert.equal(chats.length, 3)
+  assert.deepEqual(chats.slice(0, 2).map((c: any) => [c.id, c.channel, c.project, c.projectName, c.workflow]), [
+    [local.chat, null, project, 'flowx', false], [wx.chat, 'Personal Agent', project, 'flowx', false],
   ])
-  assert.equal(chats[3].workflow, true)
-  assert.equal(chats[3].project, '')
-  assert.match(chats[3].title, /^work · /)
+  assert.equal(chats[2].workflow, true)
+  assert.equal(chats[2].project, '')
+  assert.match(chats[2].title, /^work · /)
   assert.doesNotMatch(JSON.stringify(chats), /private task|send as-is|local|session|cwd/)
   const running = async () => (await h.url('/api/status/runs')).json()
   const { runs } = await running()
@@ -78,17 +77,18 @@ test('navigation streams running project, private channel and workflow chats ind
   const other = await openSse(url)
   t.after(() => other.close())
   assert.deepEqual((await other.waitForEvent(e => e.event === 'hello', 'reconnect')).data.activity,
-    { runningChats: 4, runningWorkflows: 2 })
-  assert.match(await (await h.url('/')).text(), /"activity":\{"runningChats":4,"runningWorkflows":2\}/)
+    { runningChats: 3, runningWorkflows: 2 })
+  assert.match(await (await h.url('/')).text(), /"activity":\{"runningChats":3,"runningWorkflows":2\}/)
   await workflows.cancel(second.runId)
-  await check(4, 1)
+  await check(3, 1)
   assert.deepEqual((await running()).runs, runs.slice(0, 1))
   taskDone.resolve()
-  await check(3, 1)
-  await check(3, 0)
+  await check(2, 1)
+  await check(2, 0)
   messagesDone.resolve()
   await Promise.all(messages)
-  await check(2, 0)
+  await check(1, 0)
+  await check(0, 0)
   await check(1, 0)
   await check(0, 0)
   assert.deepEqual(await running(), { runs: [] })
@@ -546,12 +546,12 @@ test('Automatic archive skips pinned and active chats, keeps idle time on unpin 
   const enabledPlugins = ['flowx-server', 'flowx-agent']
   let h = await startExampleHost({ enabledPlugins })
   t.after(() => h.host.stop())
-  const defaults = { archiveDays: 3, concurrency: 1, promptSuggestions: true, scrollDate: true }
+  const defaults = { syncReplies: false, archiveDays: 3, concurrency: 1, promptSuggestions: true, scrollDate: true }
   assert.deepEqual(await read(h, '/settings'), defaults)
-  for (const invalid of [{ archiveDays: -1 }, { concurrency: 1.5 }, { promptSuggestions: 'false' }, { scrollDate: 1 }]) {
+  for (const invalid of [{ archiveDays: -1 }, { concurrency: 1.5 }, { promptSuggestions: 'false' }, { scrollDate: 1 }, { syncReplies: 'true' }]) {
     assert.equal((await api(h, '/settings', { ...defaults, ...invalid })).status, 400)
   }
-  const saved = { archiveDays: 5, concurrency: 2, promptSuggestions: false, scrollDate: false }
+  const saved = { syncReplies: true, archiveDays: 5, concurrency: 2, promptSuggestions: false, scrollDate: false }
   await read(h, '/settings', saved)
   await h.host.stop()
   h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
@@ -594,7 +594,7 @@ test('Independent worktrees can share two slots but the same issue stays seriali
   try {
     await until(async () => entered.has('first'))
     assert.equal((await read(h)).tasks.find((task: any) => task.runId === 'other').status, 'queued')
-    await read(h, '/settings', { concurrency: 2, archiveDays: 3, promptSuggestions: true, scrollDate: true })
+    await read(h, '/settings', { concurrency: 2, archiveDays: 3, promptSuggestions: true, scrollDate: true, syncReplies: false })
     await until(async () => entered.has('other'))
     await other
     assert.notEqual(entered.get('first'), entered.get('other'))

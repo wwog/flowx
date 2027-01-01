@@ -746,12 +746,16 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
     if (url === '/api/apps/quotas') return Response.json([])
     if (url === '/api/apps' || url === '/api/apps?local=1') return Response.json([{
       id: 'codex', method: 'local', name: 'ChatGPT-Codex', category: 'AI 助手', description: '本机 Codex',
-      status, view: 'codex', icon: '/api/apps/codex/icon',
+      status, view: 'codex', icon: '/api/apps/codex/icon', agentMemory: { personal: true, ordinary: null },
     }])
     assert.equal(init.method, 'POST')
+    assert.equal(new Headers(init.headers).get('x-flowx-apps'), '1')
+    if (url === '/api/apps/codex/agent-memory') {
+      assert.deepEqual(JSON.parse(String(init.body)), { scope: 'personal', enabled: false })
+      return Response.json({ personal: false, ordinary: null })
+    }
     if (url.endsWith('/disconnect')) assert.deepEqual(JSON.parse(String(init.body)), { confirmation: 'empty' })
     else assert.equal(init.body, undefined)
-    assert.equal(new Headers(init.headers).get('x-flowx-apps'), '1')
     if (url === '/api/apps/codex/disconnect-preview') return Response.json({ workflows: [], fingerprint: 'empty' })
     if (url === '/api/apps/codex/details') {
       reads++
@@ -787,6 +791,15 @@ test('local ChatGPT-Codex connects directly, shows failures and rechecks without
   find(side).click()
   await flush()
   assert.equal(find(side).getAttribute('aria-current'), 'page')
+  const [personal, ordinary] = document.querySelectorAll<HTMLSelectElement>('.fx-codex-memory select')
+  assert.equal(personal.value, 'true')
+  assert.equal(ordinary.value, 'null')
+  personal.value = 'false'
+  personal.dispatchEvent(new window.Event('change', { bubbles: true }))
+  await flush()
+  assert.equal(personal.value, 'false')
+  assert.equal(ordinary.value, 'null')
+  assert.match(find('.fx-codex-memory').textContent, /Wiki 始终启用/)
   assert.equal(find('.fx-codex-plan').textContent, 'prolite')
   assert.match(find('.fx-codex').textContent, /dev@example.org/)
   assert.equal(find('[aria-label="5 小时额度剩余"]').getAttribute('aria-valuenow'), '88')

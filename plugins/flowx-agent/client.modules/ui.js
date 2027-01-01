@@ -166,6 +166,7 @@ export function useAgentEvents(refresh, onMessage, visit) {
       events.addEventListener('refresh', sync)
       events.addEventListener('turn', update)
       events.addEventListener('workflow-message', update)
+      events.addEventListener('dispatch', update)
       events.onerror = poll
     } else poll()
     function stop() {
@@ -238,6 +239,7 @@ const paths = {
   archive: 'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
   open: 'M3 17V6a2 2 0 0 1 2-2h4l3 3h6a2 2 0 0 1 2 2v1M3 18l3-7h16l-3 7a3 3 0 0 1-3 2H5a2 2 0 0 1-2-2Z',
   new: 'M11 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-5M9 15l1-4 8-8a2.1 2.1 0 0 1 3 3l-8 8-4 1Z',
+  star: 'M12 2.8l2.88 5.84 6.45.94-4.67 4.55 1.1 6.42-5.76-3.03-5.76 3.03 1.1-6.42-4.67-4.55 6.45-.94z',
   search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5 5',
   minus: 'M5 12h14', plus: 'M12 4v16M4 12h16', close: 'M6 6l12 12M6 18 18 6',
   more: 'M5 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2m7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2m7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2',

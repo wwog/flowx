@@ -868,8 +868,8 @@ test('A provider belongs to its registering plugin, including cancellation and s
   const original = register('original-provider')
   const { agents } = host.host.ctx
   const channel = agents.prepareChannel({ provider: 'another', name: '手机', title: '私聊', project })()
-  agents.attachChannel(channel, new AbortController().signal, { async send() {} })
-  const models = '/models/another?channel=' + channel
+  const link = agents.attachChannel(channel, new AbortController().signal, { async send() {} })
+  const models = '/models/another?channel=' + link.chat
   assert.equal((await api(host, models)).status, 200)
   const input = { provider: 'another', project, text: 'one' }
   const { chat } = await json(host, '/turns', input)
@@ -1105,11 +1105,12 @@ test('private replies switch the live Codex reviewer only on acknowledgement and
     const host = await hostFor(t, config)
     const project = (await json(host)).projects[0].id
     const { agents } = host.host.ctx
-    const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
+    const route = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
     const sent: string[] = []
-    const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+    const channel = agents.attachChannel(route, new AbortController().signal, { async send(text) { sent.push(text) } })
+    const chat = channel.chat
     await json(host, '/chats/' + chat + '/mode', { previous: 'auto', mode: 'ask' })
-    const turn = await json(host, '/turns', { project, chat, provider: 'codex', effort: 'high', text: 'weather-approval' })
+    const done = channel.receive({ id: 'start', text: 'weather-approval' })
     const [request] = (await until(host, chat, s => s.requests.length)).requests
     assert.match(sent[0], /curl.*允许此次.*帮我审批.*当前请求仍需单独允许/s)
     assert.equal(channel.respond({ id: 'old', text: '允许此次', createdAt: 1000 }), true)
@@ -1129,7 +1130,8 @@ test('private replies switch the live Codex reviewer only on acknowledgement and
     await channel.receive({ id: 'next', text: 'reviewer' })
     assert.equal(sent.at(-1), failed ? 'user' : 'auto_review')
     const { turns } = await json(host, '/chats/' + chat)
-    assert.equal(turns[0].id, turn.turn)
+    await done
+    assert.equal(turns[0].input.source, '手机')
     assert.equal(turns.length, 2)
   }
 })
@@ -1137,13 +1139,16 @@ test('private replies switch the live Codex reviewer only on acknowledgement and
 test('private questions collect numbered and free-form answers during a turn and after completion', async t => {
   const { host, project } = await codexProject(t)
   const { agents } = host.host.ctx
-  const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
+  const route = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
   const sent: string[] = []
-  const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
-  const start = (text: string) => json(host, '/turns', { project, chat, provider: 'codex', effort: 'high', text })
-  const { turn } = await start('questions')
+  const channel = agents.attachChannel(route, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const chat = channel.chat
+  const start = (text: string) => channel.receive({ id: text, text })
+  const pending = start('questions')
   await waitFor(() => sent[0])
   assert.match(sent[0], /城市/)
+  const { turns: [asking] } = await json(host, '/chats/' + chat)
+  assert.equal((await api(host, '/chats/' + chat + '/steer', { turn: asking.id, text: '继续' })).status, 400)
   await channel.receive({ id: '1', text: '成都' })
   assert.match(sent[1], /1\. 微信/)
   await channel.receive({ id: '2', text: '2' })
@@ -1151,7 +1156,7 @@ test('private questions collect numbered and free-form answers during a turn and
   assert.equal(updated.turns[0].items.find((i: any) => i.type === 'user').text, '城市？ 成都\n渠道？ 邮件')
   assert.equal(updated.turns[0].items.find((i: Item) => i.type === 'user').responses[1].answer, '邮件')
   assert.deepEqual(updated.requests, [])
-  await json(host, '/chats/' + chat + '/steer', { turn, text: '继续' })
+  await pending
   await until(host, chat, s => s.turns[0].status === 'completed')
   await start('finished questions')
   await until(host, chat, s => s.turns[1]?.status === 'completed')
@@ -1188,9 +1193,10 @@ test('a workflow receipt does not answer a private question or reorder a synchro
   } })
   t.after(() => done.resolve())
   const { agents } = host.host.ctx
-  const chat = agents.prepareChannel({ name: '私聊', title: '私聊', project, provider: 'instant' })()
+  const route = agents.prepareChannel({ name: '私聊', title: '私聊', project, provider: 'instant' })()
   const sent: string[] = []
-  const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const channel = agents.attachChannel(route, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const chat = channel.chat
   const turn = channel.receive({ id: '1', text: '天气' })
   await waitFor(() => sent[0])
   await until(host, chat, s => s.turns[0].items.at(-1)?.action?.type === 'retry')
@@ -1207,12 +1213,13 @@ test('a workflow receipt does not answer a private question or reorder a synchro
 test('returning to the same channel mode cannot revive an earlier prompt’s persistent permissions', async t => {
   const { host, project } = await codexProject(t)
   const { agents } = host.host.ctx
-  const chat = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
+  const route = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
   const sent: string[] = []
-  const channel = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const channel = agents.attachChannel(route, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const chat = channel.chat
   const path = '/chats/' + chat
   await json(host, '/chats/' + chat + '/mode', { previous: 'auto', mode: 'ask' })
-  await json(host, '/turns', { project, chat, provider: 'codex', effort: 'high', text: 'weather-approval' })
+  void channel.receive({ id: 'start', text: 'weather-approval' })
   const [request] = (await until(host, chat, s => s.requests.length)).requests
   assert.ok(request.sessionHint)
   await json(host, path + '/mode', { previous: 'ask', mode: 'auto' })
@@ -1228,7 +1235,7 @@ test('returning to the same channel mode cannot revive an earlier prompt’s per
   await until(host, chat, s => s.turns[0].status === 'completed')
 })
 
-test('linked chat mode persists per channel and takes effect on the next incoming message', async t => {
+test('linked chat mode is shared across channels and takes effect on the next incoming message', async t => {
   const host = await hostFor(t, { ...options(), enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
   const { agents } = host.host.ctx
   const project = (await json(host)).projects[0].id
@@ -1237,20 +1244,21 @@ test('linked chat mode persists per channel and takes effect on the next incomin
     const input = { name, title: name, project, provider: 'codex', mode }
     return agents.prepareChannel(input)()
   }
-  const chat = prepare('Telegram', 'ask')
+  const route = prepare('Telegram', 'ask')
   const other = prepare('微信', 'full-access')
   const sent: string[] = []
   const connection = new AbortController()
-  const channel = agents.attachChannel(chat, connection.signal, { async send(text) { sent.push(text) } })
+  const channel = agents.attachChannel(route, connection.signal, { async send(text) { sent.push(text) } })
+  const chat = channel.chat
   const path = '/chats/' + chat
   const update = (previous: string, mode: string, confirmed?: boolean) => api(host, path + '/mode', { previous, mode, confirmed })
-  assert.deepEqual((await json(host)).channels.map((row: any) => row.mode), ['auto', 'auto'])
+  assert.deepEqual((await json(host)).channels.map((row: any) => row.mode), ['auto'])
   assert.equal((await update('auto', 'read-only')).status, 400)
   assert.equal((await update('auto', 'ask')).status, 200)
   assert.equal((await update('ask', 'unknown')).status, 400)
   assert.equal((await update('ask', 'full-access')).status, 400)
   assert.equal((await api(host, '/turns', { ...prompt, project, chat, mode: 'full-access', confirmed: true })).status, 400)
-  await json(host, '/turns', { ...prompt, project, chat, text: 'weather-approval' })
+  void channel.receive({ id: 'start', text: 'weather-approval' })
   const [request] = (await until(host, chat, s => s.requests.length)).requests
   assert.equal((await update('ask', 'auto')).status, 200)
   assert.equal((await update('ask', 'full-access', true)).status, 409)
@@ -1258,7 +1266,7 @@ test('linked chat mode persists per channel and takes effect on the next incomin
   const current = rows.find((row: any) => row.id === chat)
   assert.equal(current.runningMode, 'ask')
   assert.equal(current.mode, 'auto')
-  assert.equal(rows.find((row: any) => row.id === other).mode, 'auto')
+  assert.equal(agents.attachChannel(other, new AbortController().signal, { async send() {} }).chat, chat)
   assert.equal((await json(host, path)).requests[0].id, request.id)
   await channel.receive({ id: 'approval', text: '允许此次' })
   await channel.receive({ id: 'review', text: 'reviewer' })
@@ -1273,91 +1281,65 @@ test('linked chat mode persists per channel and takes effect on the next incomin
     assert.deepEqual(info.tools, ['flowx_search', 'flowx_read', 'flowx_call'])
   }
   connection.abort()
-  assert.equal((await update('auto', 'ask')).status, 400)
-  const resumed = agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+  assert.equal((await update('auto', 'auto')).status, 200)
+  const resumed = agents.attachChannel(route, new AbortController().signal, { async send(text) { sent.push(text) } })
   await resumed.receive({ id: 'resumed', text: 'process info' })
   assert.equal(JSON.parse(sent.at(-1)!).permissions, ':workspace')
   const ordinary = await processInfo(host, project)
   assert.equal((await api(host, '/chats/' + ordinary.chat + '/mode', { previous: 'auto', mode: 'ask' })).status, 400)
 })
 
-test('channels use independent Codex servers and interrupts while project turns share one server', async t => {
+test('Personal Agent isolates ordinary project turns and survives a route disconnect and process crash', async t => {
   const config = options()
   const host = await hostFor(t, { ...config, workflowDir: makeTempDir(),
     enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-apps'] })
-  const project = (await json(host)).projects[0].id
   const { agents } = host.host.ctx
-  const chat = agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw', project, provider: 'codex' })()
-  const sent: string[] = []
-  function attach() {
-    const connection = new AbortController()
-    const channel = agents.attachChannel(chat, connection.signal, { async send(text) { sent.push(text) } })
-    return { connection, channel }
-  }
-  const closed = (pid: number) => waitForExit(config.plugins['flowx-agent-codex'].binary, pid)
+  const [home] = (await json(host)).channels
+  const { id: chat, project } = home
+  assert.deepEqual(home.targets, [])
   const info = async (id?: string) => (await processInfo(host, project, id)).info
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const { connection, channel } = attach()
   const first = await info(chat)
-  assert.equal(first.permissions, ':workspace')
-  assert.deepEqual(first.tools, ['flowx_search', 'flowx_read', 'flowx_call'])
   const ordinary = await info()
   assert.notEqual(ordinary.pid, first.pid)
-  assert.equal(ordinary.permissions, ':workspace')
-  assert.ok(ordinary.tools.includes('flowx_call'))
-  assert.equal((await info()).pid, ordinary.pid)
-  await channel.receive({ id: 'from-phone', text: 'process info' })
-  assert.equal(sent.length, 2)
-  assert.deepEqual(JSON.parse(sent[1]), { ...first, threads: 2, released: 1, previous: ['process info'] })
+  const attach = (name: string) => {
+    const route = agents.prepareChannel({ name, title: name, project, provider: 'codex' })()
+    const connection = new AbortController()
+    const channel = agents.attachChannel(route, connection.signal, { async send() {} })
+    assert.equal(channel.chat, chat)
+    return { connection, channel }
+  }
+  const wx = attach('微信'), tg = attach('Telegram')
   const pending = await json(host, '/turns', { ...prompt, project, text: 'approve' })
-  const request = (await until(host, pending.chat, s => s.requests.length)).requests[0]
-  const other = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project, provider: 'codex' })()
-  const telegram = new AbortController()
-  agents.attachChannel(other, telegram.signal, { async send() {} })
-  const waiting = await json(host, '/turns', { ...prompt, project, chat, text: 'weather-approval' })
-  const [approval] = (await until(host, chat, s => s.requests.length)).requests
-  t.mock.timers.tick(6 * 60_000)
-  assert.equal((await json(host, '/chats/' + chat)).requests[0].id, approval.id)
-  const [second, parallel] = await Promise.all([info(other), info()])
-  assert.notEqual(second.pid, first.pid)
-  assert.notEqual(second.pid, ordinary.pid)
-  assert.deepEqual(second.previous, [])
-  assert.equal(parallel.pid, ordinary.pid)
-  connection.abort()
-  await until(host, chat, s => s.turns.at(-1).id === waiting.turn && s.turns.at(-1).status === 'interrupted')
-  await closed(first.pid)
-  assert.equal((await info(other)).pid, second.pid)
-  telegram.abort()
-  await closed(second.pid)
+  const [request] = (await until(host, pending.chat, s => s.requests.length)).requests
+  const waiting = wx.channel.receive({ id: '1', text: 'weather-approval' })
+  await until(host, chat, s => s.requests.length)
+  tg.connection.abort()
+  assert.equal((await json(host, '/chats/' + chat)).requests.length, 1)
+  wx.connection.abort()
+  await waiting
+  assert.equal((await json(host, '/chats/' + chat)).turns.at(-1).status, 'interrupted')
   assert.equal((await json(host, '/chats/' + pending.chat)).requests[0].id, request.id)
   await json(host, '/chats/' + pending.chat + '/interrupt', { turn: pending.turn })
-  await until(host, pending.chat, s => s.turns[0].status === 'interrupted')
   assert.equal((await info()).pid, ordinary.pid)
-
-  const next = attach()
-  const resumed = await info(chat)
-  assert.notEqual(resumed.pid, first.pid)
-  assert.equal(resumed.threads, 1)
-  assert.deepEqual(resumed.previous, ['process info', 'process info'])
+  assert.equal((await info(chat)).pid, first.pid)
+  const next = attach('微信')
   await next.channel.receive({ id: 'crash', text: 'disconnect' })
-  await closed(resumed.pid)
   const recovered = await info(chat)
-  assert.notEqual(recovered.pid, resumed.pid)
-  assert.equal(recovered.previous.length, 3)
+  assert.notEqual(recovered.pid, first.pid)
+  assert.deepEqual(recovered.previous, ['process info', 'process info'])
   assert.equal((await host.url('/api/apps/codex/disconnect', { method: 'POST', headers: { 'x-flowx-apps': '1' } })).status, 200)
-  await closed(recovered.pid)
-  await closed(ordinary.pid)
-  next.connection.abort()
+  for (const pid of [recovered.pid, ordinary.pid]) await waitForExit(config.plugins['flowx-agent-codex'].binary, pid)
 })
 
-async function clawProject(t: test.TestContext, turns = 2) {
+async function clawProject(t: test.TestContext, apps = false) {
   const config = options('agent-project')
+  if (apps) config.enabledPlugins.push('flowx-apps')
   const plugin = config.plugins['flowx-agent-codex']
   const file = plugin.binary + '.json'
   writeFileSync(file, '{}')
   const read = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
   const states = (space: string) => globSync(join(host.dataDir, 'codex', 'messaging', space, '*', 'fixture.json')).map(read)
-  const state = () => states('wechat_claw')[0] ?? {}
+  const state = () => states('personal')[0] ?? {}
   function update({ threads, refreshed, ...flags }: Record<string, unknown>) {
     writeFileSync(file, JSON.stringify({ ...read(file), ...flags }))
     if (threads === undefined && refreshed === undefined) return
@@ -1367,7 +1349,7 @@ async function clawProject(t: test.TestContext, turns = 2) {
     writeFileSync(join(current.home, 'fixture.json'), JSON.stringify(current))
   }
   const start = (dataDir?: string) => startExampleHost({ ...config, dataDir, plugins: {
-    'flowx-agent-codex': { ...plugin, channelThreadTurns: turns, channelThreadKeep: 1 },
+    'flowx-agent-codex': { ...plugin, channelThreadKeep: 1 },
   } })
   let host = await start()
   const project = (await json(host)).projects[0].id
@@ -1385,11 +1367,11 @@ async function clawProject(t: test.TestContext, turns = 2) {
   let channel = attach(chat)
   t.after(() => { controller.abort(); return host.host.stop() })
   return {
-    state, states, update, project, binary: plugin.binary, get host() { return host }, get chat() { return chat },
+    state, states, update, project, binary: plugin.binary, get host() { return host }, get chat() { return channel.chat },
     sent, get channel() { return channel },
     async receive(text: string, expected = 'completed') {
       await channel.receive({ id: text, text })
-      const last = (await json(host, '/chats/' + chat)).turns.at(-1)
+      const last = (await json(host, '/chats/' + channel.chat)).turns.at(-1)
       assert.equal(last.status, expected, last.error)
       return last
     },
@@ -1403,192 +1385,115 @@ async function clawProject(t: test.TestContext, turns = 2) {
   }
 }
 
-test('private approvals resolve only the original turn across identical message and RPC IDs without starting threads', async t => {
-  // A single ordinary reply accidentally sent to turn/start would rotate the native thread.
-  const f = await clawProject(t, 1)
+test('Personal Agent serializes both routes and scopes identical approval and receipt IDs to their sender', async t => {
+  const f = await clawProject(t)
   const { agents } = f.host.host.ctx
   const controller = new AbortController()
   t.after(() => controller.abort())
-  const chat = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project,
-    provider: 'codex' })()
+  const route = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project, provider: 'codex' })()
   const sent: string[] = []
-  const telegram = agents.attachChannel(chat, controller.signal, {
+  const tg = agents.attachChannel(route, controller.signal, {
     space: 'telegram', spaceOwner: 'bot:person', async send(text) { sent.push(text); return ['prompt'] },
   })
+  assert.equal(tg.chat, f.chat)
   const start = { id: 'start', text: 'approve-on-phone' }
   const wxRun = f.channel.receive(start)
-  const tgRun = telegram.receive(start)
-  await waitFor(() => f.sent[0] && sent[0])
-  const snapshot = (id: string) => json(f.host, '/chats/' + id)
-  const wx = await snapshot(f.chat)
-  const tg = await snapshot(chat)
-  assert.match(f.sent[0], /echo live/)
-  assert.match(sent[0], /允许此次对话/)
-  for (const endpoint of [f.channel, telegram]) {
+  const tgRun = tg.receive(start)
+  await waitFor(() => f.sent[0])
+  assert.deepEqual(sent, [])
+  const snapshot = () => json(f.host, '/chats/' + f.chat)
+  const wx = await snapshot()
+  assert.equal(wx.turns.length, 1)
+  for (const endpoint of [f.channel, tg]) {
     const origin = { runId: 'report-1', definitionId: 'report', workflowTitle: '天气预报' }
     endpoint.recordWorkflowMessage({ ...origin, id: 'decision', action: 'sent', text: '帮我审批' })
     endpoint.recordWorkflowMessage({ ...origin, id: 'receipt', action: 'received', text: '允许此次' })
     await endpoint.receive({ id: 'receipt', text: '允许此次' })
   }
-  for (const [id, original] of [[f.chat, wx], [chat, tg]]) {
-    const current = await snapshot(id)
-    assert.deepEqual(current.requests, original.requests)
-    assert.equal(current.workflowMessages.length, 2)
-  }
+  await tg.receive({ id: 'foreign', text: '允许此次' })
+  assert.match(sent.pop()!, /没有可匹配/)
+  assert.deepEqual((await snapshot()).requests, wx.requests)
+  assert.deepEqual((await snapshot()).workflowMessages.map((m: any) => m.channel), ['微信', '微信', 'Telegram', 'Telegram'])
   const once = { id: 'decision', text: '允许此次' }
   await f.channel.receive(once)
   await wxRun
+  await waitFor(() => sent[0])
+  assert.match(sent[0], /允许此次对话/)
+  const tgRequest = (await snapshot()).requests[0]
   await f.channel.receive(once)
-  await f.channel.receive({ id: 'late', text: '帮我审批' })
-  await telegram.receive({ id: 'wrong', text: '允许此次', replyTo: 'previous' })
-  await telegram.receive({ id: 'queued', text: '允许此次' }, { queued: true })
-  assert.equal((await snapshot(chat)).requests[0].id, tg.requests[0].id)
-  await telegram.receive({ id: 'decision', text: '允许此次对话', replyTo: 'prompt' })
+  await tg.receive({ id: 'wrong', text: '允许此次', replyTo: 'previous' })
+  await tg.receive({ id: 'queued', text: '允许此次' }, { queued: true })
+  assert.equal((await snapshot()).requests[0].id, tgRequest.id)
+  await tg.receive({ id: 'decision', text: '允许此次对话', replyTo: 'prompt' })
   await tgRun
-  const record = openFlowxDatabase(f.host.dataDir).prepare(
-    'SELECT turn,request FROM agent_channel_replies WHERE chat=? AND message=?')
-  for (const [id, original] of [[f.chat, wx], [chat, tg]]) {
-    assert.deepEqual({ ...record.get(id, 'decision') }, { turn: original.turns[0].id, request: original.requests[0].id })
-    assert.equal((await snapshot(id)).turns.length, 1)
-  }
-  for (const id of ['wrong', 'queued']) assert.deepEqual({ ...record.get(chat, id) }, { turn: null, request: null })
+  assert.deepEqual(f.state().threads.map((thread: any) => thread.turns[0].decision), ['accept', 'acceptForSession'])
+  assert.deepEqual((await snapshot()).turns.map((turn: any) => turn.input.source), ['微信', 'Telegram'])
   controller.abort()
+  assert.throws(() => agents.attachChannel(route, new AbortController().signal, {
+    space: 'telegram', spaceOwner: 'wrong', async send() {},
+  }), /账号不匹配/)
   await f.restart()
   await f.channel.receive(once)
-  await f.channel.receive({ id: 'late-again', text: '允许此次对话' })
-  assert.equal((await snapshot(f.chat)).turns.length, 1)
-  for (const [state, decision] of [[f.state(), 'accept'], [f.states('telegram')[0], 'acceptForSession']]) {
-    assert.equal(state.threads.length, 1)
-    assert.equal(state.threads[0].turns.length, 1)
-    assert.equal(state.threads[0].turns[0].text, start.text)
-    assert.equal(state.threads[0].turns[0].decision, decision)
-  }
+  assert.equal((await snapshot()).turns.length, 2)
 })
 
-test('Weixin and Telegram keep separate Codex processes, native memories and threads in the same working directory', async t => {
+test('one personal home and process, one fresh thread per message across routes, idle recycling and restart', async t => {
   const f = await clawProject(t)
   const { agents } = f.host.host.ctx
   const controller = new AbortController()
-  t.after(() => controller.abort())
-  const chat = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project,
-    provider: 'codex' })()
-  const replies: string[] = []
-  const telegram = agents.attachChannel(chat, controller.signal, {
-    space: 'telegram', spaceOwner: 'bot:person', async send(text) { replies.push(text) },
-  })
-  await Promise.all([f.receive('weixin'), telegram.receive({ id: 'first', text: 'telegram' })])
-  const wx = f.state()
-  const [tg] = f.states('telegram')
-  assert.notEqual(wx.home, tg.home)
-  assert.notEqual(wx.project.pid, tg.project.pid)
-  assert.deepEqual(wx.project.roots, tg.project.roots)
-  assert.notEqual(wx.project.metadata.flowx, tg.project.metadata.flowx)
-  assert.doesNotMatch(JSON.stringify(tg.project) + tg.home, /bot:person/)
-  assert.deepEqual(replies, ['answer telegram'])
-  await Promise.all([f.receive('next'), telegram.receive({ id: 'second', text: 'next telegram' })])
-  assert.deepEqual(replies, ['answer telegram', 'answer next telegram'])
-  for (const [scope, expected] of [[f.state(), ['weixin', 'next']], [f.states('telegram')[0], ['telegram', 'next telegram']]]) {
-    assert.equal(scope.threads.length, 1)
-    const [thread] = scope.threads
-    assert.equal(thread.memory, 'enabled')
-    assert.deepEqual(thread.turns.map((turn: any) => turn.text), expected)
-    assert.deepEqual(thread.turns.map((turn: any) => turn.pid), [scope.project.pid, scope.project.pid])
-  }
-})
-
-test('Weixin and Telegram sleep independently after 5 idle minutes and resume their native threads', async t => {
-  const f = await clawProject(t, 4)
-  const { agents } = f.host.host.ctx
-  const controller = new AbortController()
-  t.after(() => controller.abort())
-  const chat = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project,
-    provider: 'codex' })()
-  const telegram = agents.attachChannel(chat, controller.signal, {
-    space: 'telegram', spaceOwner: 'bot:person', async send() {},
+  const route = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project, provider: 'codex' })()
+  const sent: string[] = []
+  const tg = agents.attachChannel(route, controller.signal, {
+    space: 'telegram', spaceOwner: 'bot:person', async send(text) { sent.push(text) },
   })
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const picker = () => json(f.host, '/models/codex?channel=' + chat)
+  const picker = () => json(f.host, '/models/codex?channel=' + f.chat)
   assert.equal((await picker()).find((m: any) => m.default).id, 'gpt-6.10-astra')
   assert.equal(existsSync(join(f.host.dataDir, 'codex', 'messaging')), false)
   await f.receive('first')
-  await telegram.receive({ id: '1', text: 'one' })
-  const wx = f.state()
-  const [tg] = f.states('telegram')
+  const first = f.state()
   const idle = 5 * 60_000
   t.mock.timers.tick(idle - 1)
-  await f.receive('second')
-  assert.equal(f.state().threads[0].turns[1].pid, wx.project.pid)
+  await tg.receive({ id: 'first', text: 'two' })
   await picker()
   t.mock.timers.tick(1)
-  await waitForExit(f.binary, tg.project.pid)
-  assert.equal(existsSync(f.binary + '.closed-' + wx.project.pid), false)
+  assert.equal(existsSync(f.binary + '.closed-' + first.project.pid), false)
+  assert.deepEqual(sent, ['answer two'])
+  assert.deepEqual(f.sent, ['answer first'])
+  assert.equal(f.state().threads[1].turns[0].pid, first.project.pid)
+  assert.deepEqual(f.state().threads[1].history, ['first', 'answer first'])
+  assert.equal(f.states('telegram').length, 0)
+  assert.doesNotMatch(JSON.stringify(f.state()), /bot:person/)
   t.mock.timers.tick(idle - 1)
-  await waitForExit(f.binary, wx.project.pid)
-  assert.ok((await json(f.host)).channels.every((c: any) => c.connected))
+  await waitForExit(f.binary, first.project.pid)
   await f.receive('third')
-  await telegram.receive({ id: '2', text: 'two' })
-  for (const [before, after] of [[wx, f.state()], [tg, f.states('telegram')[0]]]) {
-    assert.equal(after.home, before.home)
-    assert.equal(after.project.id, before.project.id)
-    assert.equal(after.threads.length, 1)
-    const [thread] = after.threads
-    assert.equal(thread.id, before.threads[0].id)
-    assert.equal(thread.memory, 'enabled')
-    assert.notEqual(thread.turns.at(-1).pid, before.project.pid)
-    assert.deepEqual(thread.history, [])
-  }
-  assert.deepEqual(f.state().threads[0].turns.map((turn: any) => turn.text), ['first', 'second', 'third'])
-  assert.deepEqual(f.states('telegram')[0].threads[0].turns.map((turn: any) => turn.text), ['one', 'two'])
-})
-
-test('native memory home survives restart and rebinding only for the same channel, account and project', async t => {
-  const f = await clawProject(t)
-  await f.receive('orchard preference weixin-only')
-  const original = f.state()
+  assert.notEqual(f.state().threads[2].turns[0].pid, first.project.pid)
+  controller.abort()
   await f.restart()
-  const { agents } = f.host.host.ctx
-  const telegram = async (owner: string, text: string, project = f.project) => {
-    const chat = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project,
-      provider: 'codex' })()
-    const controller = new AbortController()
-    const channel = agents.attachChannel(chat, controller.signal, {
-      space: 'telegram', spaceOwner: owner, async send() {},
-    })
-    await channel.receive({ id: 'one', text })
-    controller.abort()
-    assert.throws(() => agents.attachChannel(chat, new AbortController().signal, {
-      space: 'telegram', spaceOwner: 'wrong', async send() {},
-    }), /账号不匹配/)
-    const saved = f.states('telegram').find(s => s.threads.at(-1).turns.at(-1).text === text)
-    assert.deepEqual(saved.threads.at(-1).history, [])
-    return saved.home
-  }
-  const first = await telegram('one', 'orchard preference telegram-only')
-  const second = await telegram('two', 'orchard preference other-account')
-  const other = await json(f.host, '/projects', { cwd: makeTempDir() })
-  const third = await telegram('one', 'orchard preference other-project', other.id)
-  assert.equal(new Set([first, second, third, original.home]).size, 4)
-  assert.equal(await telegram('one', 'orchard preference?'), first)
   f.rebind()
-  await f.receive('orchard preference?')
-  assert.equal(f.state().home, original.home)
-  assert.equal(f.state().project.id, original.project.id)
-  assert.deepEqual(f.state().threads.at(-1).history, [])
+  await f.receive('fourth')
+  assert.equal(f.state().home, first.home)
+  assert.equal(f.state().project.id, first.project.id)
+  assert.deepEqual(f.state().threads[3].history, ['first','answer first','two','answer two','third','answer third'])
+  for (const thread of f.state().threads) {
+    assert.equal(thread.memory, 'enabled')
+    assert.equal(thread.turns.length, 1)
+  }
 })
 
-test('native channels verify the guard again on resume and answer approvals without a phone prompt', async t => {
-  const f = await clawProject(t, 5)
+test('native channels verify the guard again on each thread and answer approvals without a phone prompt', async t => {
+  const f = await clawProject(t)
   await json(f.host, '/chats/' + f.chat + '/mode', { previous: 'auto', mode: 'full-access', confirmed: true })
   await f.receive('first')
   await f.receive('approve-on-phone')
-  assert.equal(f.state().threads[0].turns[1].decision, 'accept')
+  assert.equal(f.state().threads[1].turns[0].decision, 'accept')
   assert.deepEqual(f.sent, ['answer first', 'done'])
   f.update({ modified: true })
   assert.match((await f.receive('do not send', 'failed')).error, /高风险命令拦截/)
-  assert.equal(f.state().threads[0].turns.length, 2)
+  assert.equal(f.state().threads[0].turns.length, 1)
 })
 
-test('channel refuses to send when Codex cannot enable thread memory on resume', async t => {
+test('channel refuses to send when Codex cannot enable thread memory on a fresh thread', async t => {
   const f = await clawProject(t)
   await f.receive('first')
   f.update({ rejectMode: true })
@@ -1608,7 +1513,7 @@ test('ClawBot resumes its native project after restart, rotates with context and
   assert.equal(normal.defaultEffort, 'low')
   assert.equal((await api(f.host, '/models/codex?channel=foreign')).status, 400)
   await f.receive('first')
-  assert.equal(f.state().project.name, 'wechat_claw')
+  assert.equal(f.state().project.name, 'personal')
   assert.equal(f.state().threads[0].memory, 'enabled')
   assert.equal(f.state().threads[0].turns[0].model, 'gpt-6.10-astra')
   assert.equal(f.state().threads[0].turns[0].effort, 'medium')
@@ -1617,32 +1522,26 @@ test('ClawBot resumes its native project after restart, rotates with context and
     model: 'gpt-6.9', effort: 'high', threadId: 'foreign', channel: { space: 'forged' } })
   const local = await until(f.host, f.chat, s => s.turns.at(-1).status !== 'running')
   assert.equal(local.turns.at(-1).status, 'completed', local.turns.at(-1).error)
-  assert.equal(f.state().threads.length, 1)
-  assert.equal(f.state().threads[0].turns.length, 2)
-  assert.deepEqual(f.state().threads[0].history, [])
+  assert.equal(f.state().threads.length, 2)
+  assert.deepEqual(f.state().threads[1].history, ['first', 'answer first'])
   f.update({ failArchive: true })
   await f.receive('third')
-  assert.deepEqual(f.state().threads[1].history, ['first', 'answer first', 'second', 'answer second'])
-  assert.equal(f.state().threads[1].turns[0].model, 'gpt-6.9')
-  assert.equal(f.state().threads[1].turns[0].effort, 'high')
-  assert.deepEqual(f.state().archives, [])
+  assert.deepEqual(f.state().threads[2].history, ['first', 'answer first', 'second', 'answer second'])
+  assert.equal(f.state().threads[2].turns[0].model, 'gpt-6.9')
+  assert.equal(f.state().threads[2].turns[0].effort, 'high')
+  assert.deepEqual(f.state().archives, ['thread-0'])
   f.update({ failArchive: false })
   await f.receive('fourth')
-  assert.deepEqual(f.state().archives, ['thread-0'])
+  assert.deepEqual(f.state().archives, ['thread-0', 'thread-1', 'thread-2'])
   assert.equal((await json(f.host, '/chats/' + f.chat)).turns.length, 4)
   assert.deepEqual((await json(f.host)).chats, [])
-  f.rebind()
-  await f.receive('new phone')
-  assert.deepEqual(f.state().threads[2].history, [])
-  assert.deepEqual(f.state().archives, ['thread-0', 'thread-1'])
-  assert.equal(f.state().threads[2].turns[0].effort, 'medium')
 })
 
 test('ClawBot uses a private home, refreshes through local Codex and refuses a stale login', async t => {
   const f = await clawProject(t)
   await f.receive('first')
   const { home } = f.state()
-  assert.ok(home.startsWith(join(realpathSync(f.host.dataDir), 'codex', 'messaging', 'wechat_claw')))
+  assert.ok(home.startsWith(join(realpathSync(f.host.dataDir), 'codex', 'messaging', 'personal')))
   assert.notEqual(home, process.env.CODEX_HOME)
   assert.equal(existsSync(join(home, 'auth.json')), false)
   f.update({ refresh: 'workspace' })
@@ -1660,7 +1559,7 @@ test('ClawBot uses a private home, refreshes through local Codex and refuses a s
   await f.receive('restored')
   assert.equal(f.state().home, home)
   assert.equal(f.state().threads[1].memory, 'enabled')
-  assert.deepEqual(f.state().threads[1].history, ['first', 'answer first', 'second', 'answer second'])
+  assert.deepEqual(f.state().threads.at(-1).history, ['first', 'answer first', 'second', 'answer second'])
 })
 
 test('ClawBot fails closed before login if isolation or memory cannot be verified', async t => {
@@ -1692,7 +1591,7 @@ test('native channel homes reject invalid scopes and redirected storage', () => 
 })
 
 test('ClawBot skips moved or busy threads, rejects a wrong project and never resumes failed messages', async t => {
-  const f = await clawProject(t, 8)
+  const f = await clawProject(t)
   await f.receive('one')
   const [first] = f.state().threads
   f.update({ threads: [{ ...first, projectId: 'elsewhere' }] })
@@ -1709,9 +1608,9 @@ test('ClawBot skips moved or busy threads, rejects a wrong project and never res
   await f.receive('fail', 'failed')
   await f.receive('recover')
   const stored = f.state()
-  assert.equal(stored.threads.length, 4)
-  assert.deepEqual(stored.threads[3].history, ['one', 'answer one', 'two', 'answer two', 'three', 'answer three'])
-  assert.deepEqual(stored.archives, ['thread-2'])
+  assert.equal(stored.threads.length, 6)
+  assert.deepEqual(stored.threads[5].history, ['one', 'answer one', 'two', 'answer two', 'three', 'answer three'])
+  assert.deepEqual(stored.archives, ['thread-2', 'thread-4'])
   assert.doesNotMatch(JSON.stringify(stored.threads), /wrong/)
 })
 
@@ -2462,7 +2361,9 @@ test('Agent workflow nodes associate tasks across runs, resume local chats and r
   let h = await start()
   t.after(() => h.host.stop())
   const meta = (await (await h.url('/api/nodes')).json()).nodes.filter((n: { name: string }) => n.name.startsWith('agent.'))
-  assert.equal(meta.length, 2)
+  assert.deepEqual(meta.filter((n: any) => !n.builtinWorkflow).map((n: any) => n.name).sort(), ['agent.call', 'agent.sessions'])
+  assert.deepEqual(meta.filter((n: any) => n.builtinWorkflow).map((n: any) => [n.name, n.builtinWorkflow]).sort(),
+    ['briefing', 'delegate', 'goal', 'memory'].map(key => ['agent.personal.' + key, 'builtin:pa:' + key]))
   assert.ok(meta.every((n: any) => n.builtin && n.plugin === 'flowx-agent'))
   assert.equal(meta.find((n: any) => n.name === 'agent.call').effect, 'external')
   const project = (await json(h)).projects[0].id
@@ -2553,10 +2454,10 @@ test('a buffered Agent reply cannot backdate a newer workflow message in the sam
   const dir = makeTempDir('agent-receipts-')
   const store = agentStore(dir, dir)
   const entry = { id: 'peer', project: store.projects()[0].id, provider: 'test', owner: 'p', title: 'peer', mode: 'ask', updated: 100 }
-  store.createChannel(entry, 'demo')
+  store.personalChat(entry)
   const turn = { id: 't', chat: entry.id, status: 'running' as const, items: [] }
   store.start(entry, turn, { text: 'hello', images: [] })
-  store.workflowMessages.record(entry.id, { id: 'notice', action: 'sent', runId: 'r', definitionId: 'w' })
+  store.workflowMessages.record(entry.id, 'demo', { id: 'notice', action: 'sent', runId: 'r', definitionId: 'w' })
   const latest = store.chatSummary(entry.id).lastMessageAt
   assert.ok(Number(latest) > 200)
   store.save({ ...turn, items: [{ id: 'reply', type: 'message', text: 'buffered' }] }, 200)
@@ -2589,7 +2490,7 @@ test('chat summaries track messages independently of activity, retries, archive 
   store.save({ ...turn, id: 'next', status: 'interrupted' })
   assert.deepEqual(await summary(), { startedAt: 100, lastMessageAt: 500, messageCount: 3 })
   const channel = { ...entry, id: 'channel', updated: 600 }
-  store.createChannel(channel, 'demo')
+  store.personalChat(channel)
   assert.deepEqual(await json(host, '/chats/channel/summary'), { startedAt: 600, lastMessageAt: null, messageCount: 0 })
 })
 
@@ -2927,4 +2828,44 @@ test('project chat follows Codex config, pins overrides per chat, and resumes af
   assert.deepEqual((await send(first.chat, { model: null, effort: null })).selection, ['custom', 'medium'])
   assert.equal(original(), thread)
   assert.deepEqual((await send(second.chat)).selection, ['test', 'high'])
+})
+
+test('Codex native preferences are separate and persistent, and the runtime Wiki works with native memory off', async t => {
+  const f = await clawProject(t, true)
+  const memory = (body?: object) => f.host.url('/api/apps/codex/agent-memory',
+    { method: 'POST', headers: { 'x-flowx-apps': '1' }, body })
+  const defaults = { personal: true, ordinary: null }
+  assert.deepEqual(await (await memory()).json(), defaults)
+  assert.equal((await memory({ scope: 'wiki', enabled: false })).status, 400)
+  assert.equal((await memory({ scope: 'personal', enabled: null })).status, 400)
+  await json(f.host, '/chats/' + f.chat + '/organizer', { operation: 'remember', key: '常用色', value: '孔雀蓝' })
+  assert.deepEqual(await (await memory({ scope: 'personal', enabled: false })).json(), { personal: false, ordinary: null })
+  await f.receive('常用色')
+  assert.equal(f.state().threads.at(-1).memory, 'disabled')
+  assert.match(f.state().threads.at(-1).turns[0].text, /孔雀蓝/)
+  await memory({ scope: 'ordinary', enabled: true })
+  await f.restart()
+  assert.deepEqual(await (await memory()).json(), { personal: false, ordinary: true })
+  await f.receive('记忆')
+  assert.equal(f.state().threads.at(-1).memory, 'disabled')
+  await memory({ scope: 'personal', enabled: true })
+  await f.receive('再次检查')
+  assert.equal(f.state().threads.at(-1).memory, 'enabled')
+  assert.match(f.state().threads.at(-1).turns[0].text, /孔雀蓝/)
+})
+
+test('ordinary native memory follows its own setting on new and resumed Codex threads in the existing server', async t => {
+  const config = options()
+  config.enabledPlugins = [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-apps']
+  const { host, project } = await codexProject(t, config)
+  const turn = await processInfo(host, project)
+  assert.equal(turn.info.native, undefined)
+  for (const enabled of [true, false, null]) {
+    const response = await host.url('/api/apps/codex/agent-memory', { method: 'POST', headers: { 'x-flowx-apps': '1' },
+      body: { scope: 'ordinary', enabled } })
+    assert.deepEqual(await response.json(), { personal: true, ordinary: enabled })
+    const { info } = await processInfo(host, project, turn.chat)
+    assert.equal(info.pid, turn.info.pid)
+    for (const key of ['native', 'generate', 'use']) assert.equal(info[key], enabled ?? undefined)
+  }
 })

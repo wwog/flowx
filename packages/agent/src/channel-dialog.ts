@@ -6,6 +6,7 @@ export type Request = Omit<Approval, 'session'> & { id: string; sessionHint?: st
 
 export interface ChannelPrompt {
   workflow?: string
+  dispatch?: string
   turn: string
   request: Request
   reply?(answer: Answer): void | Promise<void>
@@ -17,14 +18,14 @@ const reject = '拒绝此次'
 const session = '允许此次对话'
 const auto = '帮我审批'
 
-function describe({ request, autoReview, workflow }: ChannelPrompt, index: number) {
+function describe({ request, autoReview, workflow, dispatch }: ChannelPrompt, index: number) {
   const { questions, title, reason, summary, detail, sessionHint } = request
   if (questions?.length) {
-    if (questions.some(q => q.secret)) return '此提问含私密输入，请在 Flowx 中回答。请勿在聊天中发送凭据。'
+    if (questions.some(q => q.secret)) return (dispatch ? dispatch + '\n' : '') + '此提问含私密输入，请在 Flowx 中回答。请勿在聊天中发送凭据。'
     const q = questions[index]
     const options = q.options?.map((option, i) => (i + 1) + '. ' + option +
       (q.descriptions?.[i] ? ' — ' + q.descriptions[i] : '')) ?? []
-    return safeText([questions.length > 1 && '问题 ' + (index + 1) + '/' + questions.length, q.text, ...options,
+    return safeText([dispatch, questions.length > 1 && '问题 ' + (index + 1) + '/' + questions.length, q.text, ...options,
       options.length ? '回复选项编号、选项文字，或直接输入答案。' : '请直接回复你的答案。'].filter(Boolean).join('\n'))
   }
   const actions = [
@@ -37,7 +38,7 @@ function describe({ request, autoReview, workflow }: ChannelPrompt, index: numbe
   const command = request.kind === 'command' || request.kind === 'network'
   const info = safeText(request.channelDetail ?? summary ?? (command ? detail : ''))
   // Redaction in a provider-supplied field must never consume the following operation or decisions.
-  return [workflow && safeText(workflow), '需要确认 · ' + safeText(title), reason && safeText(reason),
+  return [dispatch && dispatch + ' · 待审批', workflow && safeText(workflow), '需要确认 · ' + safeText(title), reason && safeText(reason),
     info && (info.length > 1200 ? info.slice(0, 1200) + '…（完整详情见 Flowx）' : info),
     '请单独回复\n' + actions.join('\n')].filter(Boolean).join('\n')
 }
@@ -47,7 +48,7 @@ function describe({ request, autoReview, workflow }: ChannelPrompt, index: numbe
 export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
   record: (message: string, turn?: string, request?: string) => void,
   followup: (message: ChannelMessage, responses: Item['responses']) => void) {
-  // Keep the private conversation and every workflow turn in separate slots.
+  // Keep the conversation, each workflow and each delegated task in separate slots.
   // Only the front slot can receive unquoted replies.
   const queue = new Map<string, ChannelPrompt>()
   const front = () => queue.values().next().value
@@ -68,7 +69,10 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
       if (!sending.aborted) receipt = { ids: ids || [], at: performance.timeOrigin + performance.now() }
     } catch {
       // A failed delivery stays actionable locally and must not block other turns.
-      if (!sending.aborted) update(undefined, prompt.workflow ? prompt.turn : 'private')
+      if (!sending.aborted) {
+        const slot = queue.keys().next().value
+        if (slot !== undefined) update(undefined, slot)
+      }
     }
   }
   function update(next?: ChannelPrompt, slot = 'private') {
@@ -79,6 +83,7 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
     const prompt = front()
     if (current?.turn === prompt?.turn && current?.request.id === prompt?.request.id) return
     delivery?.abort()
+    receipt = undefined
     answers = []
     switching = false
     if (prompt) show(prompt)
@@ -136,7 +141,7 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
         void Promise.resolve(reply({ accept: true, answers: values })).catch(() => {
           hint('未能确认回答已送达，请核对对话后重试。')
           const current = front()
-          if (current?.request.id === request.id) {
+          if (current?.turn === turn && current.request.id === request.id) {
             answers = []
             show(current)
           }
@@ -145,8 +150,11 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
       return true
     }
     acknowledge()
+    function decide(answer: Answer) {
+      void Promise.resolve(reply!(answer)).catch(() => hint('未能确认审批已送达，请核对最新请求。'))
+    }
     if (text === reject) {
-      reply!({ accept: false, answers: {} })
+      decide({ accept: false, answers: {} })
     } else if (text === auto && autoReview) {
       if (switching) return true
       switching = true
@@ -156,7 +164,7 @@ export function channelDialog(send: AgentChannel['send'], signal: AbortSignal,
         if (front()?.request.id === request.id) switching = false
       })
     } else if (text === once && request.once !== false || text === session && request.sessionHint) {
-      reply!({ accept: true, scope: text === once ? 'once' : 'session', answers: {} })
+      decide({ accept: true, scope: text === once ? 'once' : 'session', answers: {} })
     } else {
       hint('当前请求不支持此操作，请按提示回复。')
     }

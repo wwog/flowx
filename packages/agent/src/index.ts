@@ -5,7 +5,8 @@ import { toUSVString } from 'node:util'
 import type { Context } from '@flowx/kernel'
 import { projectSources, type ProjectService } from '@flowx/projects'
 import { objectBody, HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
-import { agentStore, directory, type Chat, type Turn } from './store.ts'
+import { agentStore, directory, previewTitle, type Chat, type Turn } from './store.ts'
+import { personalActions } from './personal.ts'
 import { hidden, safeText } from '@flowx/discovery/privacy'
 import { browserClient as resolveBrowserClient, desktopBrowser, browserInstructions, browserContext, frontendCheck } from './browser.ts'
 import { withRuntimeMcp } from './mcp.ts'
@@ -13,6 +14,11 @@ import { agentPolicies } from './provider.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
 import { channelDialog, type ChannelPrompt } from './channel-dialog.ts'
 import { answerMessage } from './answers.ts'
+import { goalNotice, goalPrompt, visibleGoal, type Goal } from './goals.ts'
+import { memoryCandidate } from './wiki.ts'
+import { personalWorkflows } from './automations.ts'
+import { scheduleClock, type DeadlineClock, type Schedule } from './organizer.ts'
+import { digest, dispatchLabel, dispatchNotice, type DispatchReport, type DispatchSource, type Delegation } from './dispatches.ts'
 import { channelProgress } from './channel-progress.ts'
 import { decodeImage, rasterType, viewedImage } from './tool-images.ts'
 import { attachmentStore, filePrompt, type Attachment } from './attachments.ts'
@@ -99,7 +105,9 @@ export function apply(ctx: Context, raw: unknown) {
   const workspace = (id: string) => join(root, 'agent-workspaces', id)
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
   const suggestionsEnabled = () => ctx.storage.get('promptSuggestions') !== false
+  const syncReplies = () => ctx.storage.get('syncReplies') === true
   const settings = () => ({
+    syncReplies: syncReplies(),
     ...store.tasks.settings(), promptSuggestions: suggestionsEnabled(), scrollDate: ctx.storage.get('scrollDate') !== false,
   })
   const suggestions = promptSuggestions(store, suggestionsEnabled, chatAgent, entry => checkedDirectory(project(entry.project).cwd))
@@ -114,14 +122,60 @@ export function apply(ctx: Context, raw: unknown) {
   }
   const { active, enqueue, dispatchQueued, stopTurns, grants, runningChats } = turnQueue(
     store, send, () => ctx.blobs, () => ctx.emit('flowx/agent-activity-changed'), routeApproval)
-  const channels = new Map<string, AgentChannel & { binding: ChannelBinding; dialog: ReturnType<typeof channelDialog> }>()
+  // The host owns the personal session lifetime. Each connector owns only its route and pending replies.
+  const personal = new Map<string, ChannelBinding>()
+  const lifetime = new AbortController()
+  const automations = personalWorkflows(ctx, lifetime.signal)
+  function ensurePersonal(agent: AgentProvider, owner: string, project: string) {
+    const name = 'Personal Agent'
+    const id = store.personalChat({ id: randomUUID(), title: name, provider: agent.id, owner,
+      project, mode: defaultChatMode(agent), updated: Date.now() })
+    activatePersonal(chat(id))
+    return id
+  }
+  function activatePersonal({ id, project, provider, owner, title }: Chat) {
+    if (personal.has(id)) return
+    const memoryScope = createHash('sha256').update(JSON.stringify([owner, provider, project, id])).digest('hex')
+    personal.set(id, { name: title, chat: id, project, space: 'personal', memoryScope, signal: lifetime.signal })
+  }
+  function homeProject(owner: string) {
+    const saved = store.personalProject(owner, 'codex')
+    return store.projects().find(p => saved ? p.id === saved : p.self)
+  }
+  const channels = new Map<string, AgentChannel & {
+    id: string; name: string; title: string; chat: string; signal: AbortSignal; dialog: ReturnType<typeof channelDialog>
+  }>()
+  type PendingDispatch = { report: DispatchReport; source: DispatchSource; ready: boolean }
+  const delegated = new Map<string, PendingDispatch>()
+  // Blocking requests live only as long as their provider. Completed questions
+  // can resume from the immutable transcript, without starting a new process.
+  function finalRequest(current: string) {
+    const questions = store.finalQuestions(current)
+    if (questions?.length) return { id: current, title: '需要你的回答', detail: '', async: true, questions }
+  }
+  for (const { report, origin } of store.dispatches.waiting()) {
+    const target = store.chat(report.target)
+    report.request = finalRequest(report.current)
+    if (report.watch && !store.watches.has(report.watch)) {
+      store.dispatches.detach(report.current)
+      continue
+    }
+    if (!report.request || !target || target.project && !store.projects(target.project).length ||
+        store.latestTurn(report.target) !== report.current) {
+      store.dispatches.dismiss(report.current)
+      continue
+    }
+    delegated.set(report.target, { report, source: origin, ready: true })
+  }
+  const routes = (chat: string) => [...channels.values()].filter(route => route.chat === chat)
+  function channelChat(id: string) {
+    const route = channels.get(id)
+    if (route) return { chat: route.chat, project: chat(route.chat).project }
+  }
   function routeApproval(chat: string, turn: string, prompt?: ChannelPrompt) {
     const linked = channels.get(chat)
     if (!linked) return
-    // A connector failure must not interrupt the local agent turn.
-    if (prompt) {
-      try { if (linked.sendBlocked?.()) prompt = undefined } catch { prompt = undefined }
-    }
+    if (prompt && linked.sendBlocked?.()) prompt = undefined
     linked.dialog.update(prompt, turn)
   }
   const verifying = new Map<string, symbol>()
@@ -164,7 +218,8 @@ export function apply(ctx: Context, raw: unknown) {
   }
   function sessionState(entry: Chat) {
     const linked = linkedSession(entry)
-    if (linked) return { canSync: true, canRelease: linked.sessions.held(linked.session) }
+    return { available: !!chatAgent(entry),
+      ...linked && { canSync: true, canRelease: linked.sessions.held(linked.session) } }
   }
   const syncing = new Map<string, Promise<unknown>>()
   const patching = new Set<string>()
@@ -189,6 +244,8 @@ export function apply(ctx: Context, raw: unknown) {
     if (active.has(id)) throw new HttpError(409, 'BUSY', '此对话正在运行')
   }
   function leaveChat(id: string) {
+    dismissDispatch(id)
+    for (const watch of store.watches.list()) if (watch.scope === 'chat' && watch.target === id) store.watches.remove(watch)
     grants.delete(id)
     suggestions.forget(id)
     const entry = store.chat(id, true)
@@ -258,7 +315,7 @@ export function apply(ctx: Context, raw: unknown) {
             !authorized(location, agent.owner, agent.provider.id, projectId, mode, config.accessGrant))) return needsApproval
       }
       if (config.accessGrant && ['accessGrant', 'provider', 'mode', 'project'].some(key => dynamic.has(key))) return needsApproval
-      if (dynamic.has('approvalChat') || (field('approvalChat') && !store.chat(field('approvalChat'))?.channel)) {
+      if (dynamic.has('approvalChat') || (field('approvalChat') && !store.binding(field('approvalChat')))) {
         return '请选择本机绑定的审批私聊，或清除该选项以便在 Flowx 中审批'
       }
       if (dynamic.has('strategy')) return
@@ -273,9 +330,14 @@ export function apply(ctx: Context, raw: unknown) {
         return '指定会话与项目或智能体不匹配，请重新选择'
       }
     },
-    channelProjects: () => store.projects().map(({ id, name, cwd, self }) => ({ id, name, cwd, self })),
+    channelChat,
+    channelProjects() {
+      const codex = providers.get('codex')
+      const home = codex && homeProject(codex.owner)
+      return store.projects().map(({ id, name, cwd, self }) => ({ id, name, cwd, self: home ? id === home.id : self }))
+    },
     boundChannels: current => Array.from(channels.values(), target => ({
-      name: target.binding.name, current: target.binding.chat === current, signal: target.binding.signal,
+      name: target.name, current: target.id === current, signal: target.signal,
       sendBlocked: target.sendBlocked, send: target.send,
     })),
     prepareChannel({ name, title, project: id, provider: agent }) {
@@ -285,81 +347,87 @@ export function apply(ctx: Context, raw: unknown) {
       if (!current.modes.some(m => m.id === mode && !m.confirmation)) invalid('此智能体不支持指定的会话权限')
       const check = () => {
         const value = project(id)
+        if (agent === 'codex' && id !== homeProject(owner)?.id) invalid('Personal Agent 使用默认 Flowx 项目')
         if (directory(value.cwd) !== value.cwd || provider(agent).provider !== current) invalid('项目或智能体已变化，请重新连接')
       }
       check()
       return () => {
         check()
-        const chat = randomUUID()
-        store.createChannel({ id: chat, title, provider: agent, owner, project: id, mode, updated: Date.now() }, name)
-        return chat
+        return store.createBinding(ensurePersonal(current, owner, id), name, title)
       }
     },
-    attachChannel(id, signal, channel) {
+    attachChannel(route, signal, channel) {
       signal.throwIfAborted()
+      const saved = store.binding(route)
+      if (!saved || channels.has(route)) invalid('无法关联此对话')
+      const { chat: id, name, title } = saved
       const entry = chat(id)
-      if (!entry.channel || channels.has(id)) invalid('无法关联此对话')
       project(entry.project)
-      // Only the authenticated connector supplies identity. Without a stable
-      // account ID a new binding must always start with an empty memory.
-      const memoryScope = createHash('sha256').update(JSON.stringify([
-        entry.owner, entry.provider, entry.channel, channel.space, entry.project,
-        channel.spaceOwner ? ['account', channel.spaceOwner] : ['chat', id],
-      ])).digest('hex')
-      if (!store.bindChannelScope(id, memoryScope)) invalid('通讯会话与当前账号不匹配')
+      const identity = createHash('sha256').update(JSON.stringify([channel.space, channel.spaceOwner])).digest('hex')
+      if (!store.bindChannelScope(route, identity)) invalid('通讯会话与当前账号不匹配')
+      activatePersonal(entry)
+      // The same upstream message ID may be valid on both transports, or after rebinding.
+      const key = (message: string) => route + ':' + message
+      const received = (message: string) => store.received(id, key(message))
       function launch(message: ChannelMessage, responses?: TurnOptions['responses']) {
+        signal.throwIfAborted()
         const text = !message.text && message.loadImages ? '[图片]' : message.text
-        return continueChat(chat(id), text, [], { message, responses })
+        return continueChat(chat(id), text, [], { route, message: { ...message, id: key(message.id) }, responses })
       }
       const dialog = channelDialog(channel.send.bind(channel), signal,
-        (message, turn, request) => store.recordReply(id, message, turn, request), launch)
+        (message, turn, request) => store.recordReply(id, key(message), turn, request), launch)
       function respond(message: ChannelMessage, options?: { queued?: boolean; approvalOnly?: boolean }) {
         signal.throwIfAborted()
-        if (!message.id || store.received(id, message.id)) return true
+        if (!message.id || received(message.id)) return true
         return dialog.respond(message, options)
       }
-      channels.set(id, {
-        dialog,
-        binding: { name: entry.channel, chat: id, project: entry.project, space: channel.space,
-          spaceOwner: channel.spaceOwner, memoryScope, signal },
-        sendBlocked: () => channel.sendBlocked?.(),
-        send: (text, turn) => channel.send(text, AbortSignal.any([signal, turn])),
+      channels.set(route, {
+        id: route, chat: id, name, title, dialog, signal,
+        // Connector errors must not escape through a host snapshot or interrupt
+        // completion of an unrelated PA task. A failed probe closes only this route.
+        sendBlocked() {
+          try { return channel.sendBlocked?.() }
+          catch { return '暂时无法确认私聊状态，请在「应用」检查连接' }
+        },
+        async send(text, turn) {
+          const sending = AbortSignal.any([signal, turn])
+          sending.throwIfAborted()
+          return channel.send(text, sending)
+        },
       })
       function refresh() {
-        // Rebuild this connector's queue from live turns. No second copy of an approval survives cancellation.
-        for (const job of active.values()) if (job.approvalChat === id) job.syncDialog()
+        if (signal.aborted) return
+        for (const job of active.values()) if (job.approvalChat === route) job.syncDialog()
+        refreshDispatches(route)
         send('refresh')
       }
       refresh()
       signal.addEventListener('abort', () => {
-        channels.delete(id)
+        channels.delete(route)
         grants.delete(id)
-        active.get(id)?.controller.abort()
         send('refresh')
       }, { once: true })
       return {
-        chat: id, received: messageId => store.received(id, messageId),
-        refresh,
+        chat: id, received, refresh,
         recordWorkflowMessage(input) {
           if (signal.aborted) return
           try {
-            const message = store.workflowMessages.record(id, input, ctx.blobs)
+            const message = store.workflowMessages.record(id, name, { ...input, id: key(input.id) }, ctx.blobs)
             if (message) send('workflow-message', message)
           } catch {
-            // A transcript failure must never retry a delivered external message.
             console.warn('[flowx] 未能同步工作流消息到通讯会话', input.runId)
           }
         },
         respond,
         async receive(message, options) {
           if (respond(message, options)) return
-          // Ordinary messages stay FIFO. Never reinterpret a backlog as an answer.
+          // All routes wait on the same reservation. Never reinterpret a backlog as an answer.
           while (active.has(id)) {
             signal.throwIfAborted()
             await active.get(id)!.done
           }
           signal.throwIfAborted()
-          if (!message.id || store.received(id, message.id)) return
+          if (received(message.id)) return
           message.onAccept?.()
           await launch(message).done
         },
@@ -404,17 +472,151 @@ export function apply(ctx: Context, raw: unknown) {
         throw new Error('Invalid agent registration: ' + value.id)
       }
       return caller.ctx.effect(() => {
+        const home = value.id === 'codex' && homeProject(caller.name)
+        if (home) ensurePersonal(value, caller.name, home.id)
+        if (ctx.get<{ ready: boolean }>('hostLifecycle')?.ready) {
+          for (const id of store.goals.ready()) queueMicrotask(() => advanceGoal(id))
+        }
         providers.set(value.id, { provider: value, owner: caller.name })
+        refreshDispatches()
         send('refresh')
         return () => {
           providers.delete(value.id)
           suggestions.clear(value)
           stopTurns(value.id)
+          refreshDispatches()
           send('refresh')
         }
       })
     },
   })
+  function recipients(source: Pick<DispatchSource, 'chat' | 'routes' | 'local'>) {
+    return routes(source.chat).filter(t => source.routes.includes(t.id) && !t.signal.aborted &&
+      (!source.local || syncReplies()) && !t.sendBlocked?.())
+  }
+
+  function automatedTarget(home: Chat, id: string, projectId: string, modeId: string) {
+    const entry = chat(id)
+    const mode = chatAgent(entry)?.modes.find(m => m.id === entry.mode)
+    if (entry.owner !== home.owner || entry.provider !== home.provider || entry.project !== projectId ||
+        entry.mode !== modeId || !mode || mode.confirmation || mode.policy === 'full-access') {
+      return { error: '目标或权限已变化' }
+    }
+    const target = store.chats(false, undefined, undefined, home, entry.id)[0]
+    if (!target || target.workflowRun || entry.worktreeTurn || !store.ordinary(entry.id)) return { error: '目标会话不可用' }
+    if (active.has(entry.id) || syncing.has(entry.id) || store.questionChats().has(entry.id)) return { error: '目标会话忙或等待回答' }
+    return { entry, title: safeText(target.title), project: entry.project ? safeText(project(entry.project).name) : '未绑定项目' }
+  }
+
+  function announceGoal(goal: Goal) {
+    const text = goalNotice(goal)
+    send('workflow-message', store.workflowMessages.digest(goal.chat, 'goal:' + goal.revision, text, '持续目标'))
+    for (const route of recipients(goal)) void route.send(text, lifetime.signal).catch(() => {})
+  }
+  const pendingGoals = new Set<string>()
+  function advanceGoal(id: string) {
+    if (lifetime.signal.aborted || !automations.enabled('goal')) return
+    const goal = store.goals.get(id)
+    if (goal?.state !== 'ready' || pendingGoals.has(goal.revision)) return
+    const step = goal.steps[Math.min(goal.position, goal.steps.length - 1)]
+    const busy = active.get(step.chat)
+    if (busy) {
+      void busy.done.then(() => advanceGoal(id))
+      return
+    }
+    if (!personal.has(goal.chat) || !chatAgent(chat(goal.chat))) return
+    pendingGoals.add(goal.revision)
+    void automations.run('goal', () => {
+      if (store.goals.get(id)?.revision === goal.revision) launchStep(goal)
+      return '已检查目标'
+    }).catch(() => {
+      if (!lifetime.signal.aborted && store.goals.get(id)?.revision === goal.revision) {
+        announceGoal(store.goals.block(goal, '内置工作流未完成，请检查后重试'))
+        send('refresh')
+      }
+    }).finally(() => pendingGoals.delete(goal.revision))
+  }
+  function launchStep(goal: Goal) {
+    const { id } = goal
+    const step = goal.steps[Math.min(goal.position, goal.steps.length - 1)]
+    let reason = '来源或目标会话不可用'
+    try {
+      const home = chat(goal.chat)
+      if (!personal.has(home.id) || !chatAgent(home)) throw new Error()
+      const target = automatedTarget(home, step.chat, step.project, step.mode)
+      if (target.entry) {
+        const delegation = trackDispatch({ goal: id, chat: home.id, source: null, title: target.title,
+          project: target.project, routes: goal.routes, local: goal.local })
+        continueChat(target.entry, goalPrompt(goal), [], { delegation })
+        return
+      }
+      reason = target.error
+    } catch { /* do not expose provider errors */ }
+    const current = store.goals.get(id)
+    if (current?.revision === goal.revision) {
+      announceGoal(store.goals.block(goal, reason))
+      send('refresh')
+    }
+  }
+  function goalChanged(goal: Goal) {
+    send('refresh')
+    if (goal.state !== 'ready') return
+    // The launch reply precedes mobile approvals and results, even for a fast target.
+    const parent = active.get(goal.chat)
+    if (parent) void parent.done.then(() => advanceGoal(goal.id))
+    else queueMicrotask(() => advanceGoal(goal.id))
+  }
+  function settleGoal(report: DispatchReport) {
+    if (!report.finished) return
+    const goal = store.goals.settle(report)
+    if (!goal) return
+    if (goal.state === 'ready') queueMicrotask(() => advanceGoal(goal.id))
+    else if (goal.state !== 'cancelled') announceGoal(goal)
+    return goal
+  }
+  function dismissReceipt(turn: string) {
+    const report = store.dispatches.dismiss(turn)
+    send('dispatch', report)
+    settleGoal(report)
+  }
+  ctx.on('flowx/host-ready', () => {
+    // No replay of interrupted work or old mobile notifications after a crash.
+    for (const turn of store.goals.unsettled()) store.goals.settle(store.dispatches.get(turn))
+    for (const id of store.goals.ready()) queueMicrotask(() => advanceGoal(id))
+  })
+
+  function executeSchedule(row: Schedule) {
+    const { plan } = row
+    const home = chat(row.chat)
+    const actions = localActions(home.id)
+    if (plan.kind === 'summary' || plan.kind === 'briefing') {
+      const brief = plan.kind === 'briefing'
+      let text: string
+      if (brief) {
+        const sessions = actions.list().filter(s => s.turn).map(s => ({ id: s.chat,
+          stamp: s.turn + '/' + s.status, title: s.title, status: s.status, project: s.project }))
+        const goals = store.goals.list(home.id).map(g => ({ id: 'goal:' + g.id, stamp: g.revision,
+          title: g.title, status: g.state, project: '持续目标' }))
+        const changes = store.organizer.changes(row.id, [...goals, ...sessions])
+        if (!changes.length) return '没有新变化，未发送'
+        text = '进展简报 · 仅列出变化\n' + digest(changes, true).text
+      } else text = actions.summary('sessions').text
+      send('workflow-message', store.workflowMessages.digest(home.id, row.id + ':' + row.next, text, brief ? '主动简报' : '定时汇总'))
+      for (const route of recipients(row)) void route.send(text, lifetime.signal).catch(() => {})
+      return text
+    }
+    const target = automatedTarget(home, plan.target!, plan.project!, plan.mode!)
+    if (!target.entry) return '已跳过，' + target.error
+    const delegation = trackDispatch({ chat: home.id, source: null, title: target.title,
+      project: target.project, routes: row.routes, local: row.local })
+    const job = continueChat(target.entry, plan.text!, [], { delegation })
+    return '已调度 · ' + job.turn.id.slice(0, 8)
+  }
+  const armSchedules = scheduleClock(store.organizer, lifetime.signal,
+    row => automations.run(row.plan.kind === 'dispatch' ? 'delegate' : 'briefing', () => executeSchedule(row), row.id),
+    () => send('refresh'), automations.enabled, () => ctx.get<DeadlineClock>('schedule'))
+  ctx.on('flowx/host-ready', armSchedules)
+
   if (ctx.nodes) registerNodes(ctx)
   ctx.effect(() => {
     archive()
@@ -422,8 +624,11 @@ export function apply(ctx: Context, raw: unknown) {
     const sweep = setInterval(() => {
       archive()
       attachments.sweep()
+      const now = Date.now()
+      for (const job of active.values()) job.checkProgress(now)
     }, 60_000)
     return () => {
+      lifetime.abort()
       clearInterval(sweep)
       suggestions.clear()
       stopTurns()
@@ -437,6 +642,20 @@ export function apply(ctx: Context, raw: unknown) {
     checkHeader(req)
     return attachments.upload(req)
   }, { streamBody: true })
+  ctx.server.route('GET', '/api/agent/automations', () => automations.list())
+  post('/automations', data => {
+    const key = automations.toggle(data.id, data.enabled)
+    if (key === 'goal' && data.enabled) {
+      for (const id of store.goals.ready()) queueMicrotask(() => advanceGoal(id))
+    }
+    if (key === 'briefing' || key === 'delegate') {
+      if (data.enabled) store.organizer.skipPaused(key, Date.now())
+      armSchedules()
+    }
+    ctx.emit('flowx/client-invalidate', 'agent-automations')
+    send('refresh')
+    return automations.list()
+  })
   post('/workflow-access', data => {
     const definitionId = string(data.definitionId)
     const nodeId = string(data.nodeId)
@@ -459,6 +678,9 @@ export function apply(ctx: Context, raw: unknown) {
     }
     if (typeof promptSuggestions !== 'boolean') invalid('请选择是否开启提示词建议')
     if (typeof scrollDate !== 'boolean') invalid('请选择是否在滚动时显示日期')
+    if (typeof data.syncReplies !== 'boolean') invalid('请选择是否同步本地回复')
+    ctx.storage.set('syncReplies', data.syncReplies)
+    refreshDispatches()
     ctx.storage.set('promptSuggestions', promptSuggestions)
     ctx.storage.set('scrollDate', scrollDate)
     if (!promptSuggestions) suggestions.clear()
@@ -528,10 +750,12 @@ export function apply(ctx: Context, raw: unknown) {
   }))
   ctx.server.route('GET', '/api/agent', () => {
     const questions = store.questionChats()
+    const inbox = new Map<string, string>()
+    for (const { report } of delegated.values()) if (!inbox.has(report.chat)) inbox.set(report.chat, report.status)
     function activity(id: string) {
       const job = active.get(id)
-      const waiting = waitingFor(job) ?? (questions.has(id) ? 'asyncInput' : null)
-      return { running: !!job, runningMode: job?.entry.mode, queued: job?.turn.status === 'queued', waiting }
+      const waiting = waitingFor(job) ?? (questions.has(id) ? 'asyncInput' : inbox.get(id) ?? null)
+      return { running: !!job, stalled: job?.stalled || undefined, steerable: !!job?.steer, runningMode: job?.entry.mode, queued: job?.turn.status === 'queued', waiting }
     }
     return {
       cursor: cursor(),
@@ -546,9 +770,9 @@ export function apply(ctx: Context, raw: unknown) {
       projects: store.projects(),
       chats: store.chats(false, canResume, sessionState).map(row => ({ ...row, ...activity(row.id) })),
       channels: store.channels().map(row => {
-        const channel = channels.get(row.id)
-        return { ...row, ...activity(row.id), connected: !!channel, space: channel?.binding.space,
-          sendBlocked: channel?.sendBlocked?.(), resumable: false }
+        const targets = routes(row.id).map(({ id, name, title, sendBlocked }) => ({ id, name, title, sendBlocked: sendBlocked?.() }))
+        const watches = store.watches.list(row.id).map(({ scope, target, title }) => ({ scope, target, title }))
+        return { ...row, ...activity(row.id), watches, connected: personal.has(row.id) && !!chatAgent(chat(row.id)), targets, resumable: false }
       }),
     }
   })
@@ -556,7 +780,7 @@ export function apply(ctx: Context, raw: unknown) {
     const entry = provider(req.params.provider)
     const id = req.query.get('channel')
     const projectId = req.query.get('project')
-    const binding = id && channels.get(id)?.binding
+    const binding = id && personal.get(id)
     if (id !== null && (!binding || chatAgent(chat(id)) !== entry.provider)) invalid('请选择已连接的通讯会话')
     if (id !== null && projectId !== null) invalid('不能同时选择项目和通讯会话')
     const cwd = projectId === null ? undefined : project(string(projectId)).cwd
@@ -570,15 +794,22 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('GET', '/api/agent/sources/:app', req => source(req.params.app).projects())
   post('/projects', data => {
     const id = store.add(string(data.cwd, 4096))
+    const codex = providers.get('codex')
+    if (codex && homeProject(codex.owner)?.id === id) ensurePersonal(codex.provider, codex.owner, id)
     send('refresh')
     return { id }
   })
   post('/projects/:id/hide', async (_, id) => {
     const value = project(id)
-    for (const { binding } of channels.values()) if (binding.project === value.id) invalid('请先在「应用」断开项目中的通讯应用')
+    for (const route of channels.values()) if (chat(route.chat).project === value.id) invalid('请先在「应用」断开项目中的通讯应用')
     for (const { entry } of active.values()) if (entry.project === value.id) idle(entry.id)
     for (const key of verifying.keys()) if (key.startsWith(value.id + ':')) verifying.delete(key)
     const sessions = store.hide(value.id)
+    for (const target of delegated.keys()) if (store.chat(target)?.project === id) dismissDispatch(target)
+    for (const watch of store.watches.list()) {
+      if ((watch.scope === 'project' ? watch.target : store.chat(watch.target)?.project) === id) store.watches.remove(watch)
+    }
+    for (const [key, binding] of personal) if (binding.project === id) personal.delete(key)
     for (const [chat, grant] of grants) if (grant.project === value.id) grants.delete(chat)
     await Promise.all(sessions.map(leaveChat))
     send('refresh')
@@ -741,6 +972,7 @@ export function apply(ctx: Context, raw: unknown) {
     }
     return { cursor: cursor(), turns, requests: requests(job), canBranch: !!branchMode(entry),
       workspace: entry.project ? undefined : workspace(id),
+      dispatches: channel ? store.dispatches.list(id).map(liveReport) : undefined,
       workflowMessages: channel ? store.workflowMessages.list(id) : undefined }
   })
   post('/chats/:id/prompt-suggestion', async (data, id) => {
@@ -768,6 +1000,7 @@ export function apply(ctx: Context, raw: unknown) {
     }
     if (result.turns.length) {
       store.appendProjectTurns(id, session, result.turns, incomplete)
+      dismissDispatch(id)
       suggestions.forget(id)
       grants.delete(id)
       send('refresh', { started: id })
@@ -817,7 +1050,7 @@ export function apply(ctx: Context, raw: unknown) {
   })
   post('/chats/:id/mode', (data, id) => {
     const entry = chat(id)
-    if (!entry.channel || !channels.has(id)) invalid('请选择已连接的通讯会话')
+    if (!entry.channel || !personal.has(id)) invalid('请选择已连接的通讯会话')
     const mode = chatAgent(entry, true)?.modes.find(m => m.id === data.mode)
     if (!mode) invalid('无效的权限模式')
     if (entry.mode !== data.previous) throw new HttpError(409, 'MODE_CHANGED', '权限已变化，请核对后重试')
@@ -842,6 +1075,7 @@ export function apply(ctx: Context, raw: unknown) {
       throw new HttpError(409, 'EXPIRED', '当前提问或轮次已结束，请检查最新消息')
     }
     const steer = job.steer
+    if (job.entry.channel && data.answers === undefined) invalid('请等待 Personal Agent 完成本轮，再发送新消息')
     if (data.answers !== undefined) {
       if (!data.request || data.text !== undefined || data.images || data.files) invalid('请单独提交提问面板的回答')
       await steer(answerMessage(job.question?.questions, data.answers))
@@ -854,7 +1088,8 @@ export function apply(ctx: Context, raw: unknown) {
     })
     return { ok: true }
   })
-  post('/chats/:id/reply', (data, id) => {
+  post('/chats/:id/reply', replyRequest)
+  function replyRequest(data: { request?: unknown; accept?: unknown; scope?: unknown; answers?: unknown }, id: string) {
     const question = active.get(id)?.pending.get(string(data.request))
     if (!question) throw new HttpError(409, 'EXPIRED', '请求已失效')
     const scope = data.scope
@@ -871,28 +1106,282 @@ export function apply(ctx: Context, raw: unknown) {
     }
     question.reply({ accept: data.accept === true, answers, scope })
     return { ok: true }
+  }
+
+  function liveReport(report: DispatchReport) {
+    const pending = delegated.get(report.target)
+    if (pending?.report.current === report.current) return pending.report
+    const job = active.get(report.target)
+    return job?.turn.id === report.current && job.stalled ? { ...report, status: 'stalled' } : report
+  }
+
+  function syncDispatch({ report, source, ready }: PendingDispatch, route?: string) {
+    const { current, turn, target, request } = report
+    if (!source.routes.length) return
+    const entry = store.chat(target)
+    const enabled = ready && entry && chatAgent(entry) && (!source.local || syncReplies())
+    for (const id of source.routes) {
+      if ((route && route !== id) || channels.get(id)?.chat !== source.chat) continue
+      routeApproval(id, 'dispatch:' + turn, enabled && request ? {
+        turn: current, request, dispatch: dispatchLabel(report),
+        reply: data => respondDispatch(report, data),
+      } : undefined)
+    }
+  }
+
+  function refreshDispatches(route?: string) {
+    for (const item of delegated.values()) if (!route || item.source.routes.includes(route)) syncDispatch(item, route)
+  }
+
+  function clearDispatch(target: string) {
+    const item = delegated.get(target)
+    if (!item) return
+    delegated.delete(target)
+    for (const id of item.source.routes) routeApproval(id, 'dispatch:' + item.report.turn)
+  }
+
+  function dismissDispatch(target: string) {
+    const item = delegated.get(target)
+    if (!item) return
+    clearDispatch(target)
+    dismissReceipt(item.report.current)
+  }
+
+  post('/chats/:id/dispatch-reply', async (data, id) => {
+    const report = delegated.get(string(data.target))?.report
+    if (!report || report.chat !== id || report.turn !== data.turn || report.current !== data.current ||
+        report.request?.id !== data.request) throw new HttpError(409, 'EXPIRED', '调度请求已失效，请检查最新消息')
+    await respondDispatch(report, data)
+    return { ok: true }
+  })
+
+  async function respondDispatch(report: DispatchReport, data: { accept?: unknown; scope?: unknown; answers?: unknown }) {
+    const { target, current, request } = report
+    const entry = store.chat(target)
+    const job = active.get(target)
+    if (!request || delegated.get(target)?.report !== report || !entry || !chatAgent(entry) ||
+        store.latestTurn(target) !== current || (job && (job.turn.id !== current || requests(job)[0]?.id !== request.id))) {
+      throw new HttpError(409, 'EXPIRED', '调度请求已失效，请检查最新消息')
+    }
+    if (!request.async) {
+      replyRequest({ ...data, request: request.id }, target)
+      return
+    }
+    if (data.accept !== true || data.scope !== undefined) invalid('请提交提问面板的回答')
+    const answer = answerMessage(request.questions, data.answers)
+    if (job) {
+      if (!job.steer) throw new HttpError(409, 'BUSY', '请等待本轮结束再回复')
+      return job.steer(answer)
+    }
+    continueChat(entry, answer.text, [], { responses: answer.responses })
+  }
+
+  function trackDispatch(source: DispatchSource): Delegation {
+    // The target can finish before the launch acknowledgement. Only mobile
+    // delivery waits for it. The local panel and the target remain independent.
+    const parent = active.get(source.chat)
+    const ack = source.routes.length && parent?.turn.id === source.source ? parent.done : undefined
+    let latest: DispatchReport
+    return { source, change(report) {
+      latest = report
+      if (report.status === 'asyncInput' && !report.request && !active.has(report.target)) {
+        report.request = finalRequest(report.current)
+      }
+      if (report.request) {
+        const item = { report, source, ready: !ack }
+        delegated.set(report.target, item)
+        if (ack) void ack.then(() => {
+          if (delegated.get(report.target) !== item || lifetime.signal.aborted) return
+          item.ready = true
+          syncDispatch(item)
+        })
+        else syncDispatch(item)
+      } else clearDispatch(report.target)
+      send('dispatch', report)
+      if (settleGoal(report)) return
+      const notice = dispatchNotice(report)
+      if (!source.routes.length || !notice && !report.request) return
+      void (ack ?? Promise.resolve()).then(async () => {
+        if (lifetime.signal.aborted || latest !== report || source.watch && !store.watches.has(source.watch)) return
+        const targets = recipients(source)
+        if (!report.finished && notice) {
+          await Promise.allSettled(targets.map(t => t.send(notice, lifetime.signal)))
+        }
+        // A parent turn can launch multiple chats. Flush together when the last
+        // one settles, or when the remaining work pauses for user intervention.
+        const batch = source.source && !source.watch
+          ? store.dispatches.batch(source.chat, source.source).map(liveReport) : [report]
+        if (batch.some(r => !r.finished && !r.request && r.status !== 'stalled')) return
+        const ready = batch.filter(r => r.finished && !r.delivery)
+        if (!ready.length) return
+        const text = ready.length === 1 ? dispatchNotice(ready[0]) : digest(ready).text
+        if (!text || !targets.length) {
+          for (const row of ready) send('dispatch', store.dispatches.delivery(row.current, 'skipped'))
+          return
+        }
+        for (const row of ready) store.dispatches.delivery(row.current, 'sending')
+        const sent = await Promise.allSettled(targets.map(async t => t.send(text, lifetime.signal)))
+        const ok = sent.length === source.routes.length && sent.every(s => s.status === 'fulfilled')
+        if (!lifetime.signal.aborted) {
+          for (const row of ready) send('dispatch', store.dispatches.delivery(row.current, ok ? 'sent' : 'uncertain'))
+        }
+      }).catch(() => {
+        if (report.finished && !lifetime.signal.aborted) send('dispatch', store.dispatches.delivery(report.current, 'uncertain'))
+      })
+    } }
+  }
+
+  function watchSource(entry: Chat, input?: string): DispatchSource | undefined {
+    const watch = store.watches.match(entry)
+    if (!watch || !store.ordinary(entry.id)) return
+    const { chat, source, routes, local, id } = watch
+    const title = store.watchTitle(entry.id) || previewTitle(input ?? '') || '新聊天'
+    return { chat, source, routes, local, watch: id, title,
+      project: entry.project ? safeText(project(entry.project).name) : '未绑定项目' }
+  }
+
+  // Match only live jobs and indexed open questions when a user changes a
+  // subscription. Explicit delegations always keep their original destination.
+  function reconcileWatches(home: Chat) {
+    const targets = new Set([...active.keys(), ...store.questionChats()])
+    for (const target of targets) {
+      const job = active.get(target)
+      const entry = job?.entry ?? store.chat(target)
+      if (!entry || entry.channel || entry.owner !== home.owner || entry.provider !== home.provider || job?.origin ||
+          entry.project && !store.projects(entry.project).length) continue
+      const pending = delegated.get(target)
+      const previous = job?.delegation?.source ?? pending?.source
+      if (previous && !previous.watch) continue
+      const source = watchSource(entry)
+      if (previous?.watch === source?.watch) continue
+      if (previous) {
+        const current = job?.turn.id ?? pending!.report.current
+        job?.follow(undefined)
+        clearDispatch(target)
+        const removed = store.dispatches.detach(current)
+        if (removed) send('dispatch', { chat: removed.chat, turn: removed.turn, removed: true })
+      }
+      if (!source) continue
+      const delegation = trackDispatch(source)
+      if (job) job.follow(delegation)
+      else {
+        const current = store.latestTurn(target)
+        if (typeof current !== 'string' || store.dispatches.get(current)) continue
+        const request = finalRequest(current)
+        if (!request) continue
+        store.dispatches.start(source, current, Date.now(), 'asyncInput')
+        delegation.change({ ...store.dispatches.get(current), request })
+      }
+    }
+    send('refresh')
+  }
+
+  function actionsFor(entry: Chat, policy: Prompt['policy'], source: string | null, targets: ReturnType<typeof routes>, local: boolean, message?: string, memoryAttempt?: () => void) {
+    const agent = chatAgent(entry, true)
+    if (!entry.channel || !personal.has(entry.id) || !agent) invalid('请选择当前 Personal Agent')
+    return personalActions(entry, policy, { chat: entry.id, source, routes: targets.map(t => t.id), local }, {
+      store, active, syncing, agent, liveReport, message, goalChanged, changed: reconcileWatches, memoryAttempt,
+      pausedWorkflows: automations.pausedIds(),
+      memoryMode: !automations.enabled('memory') ? 'manual' : memoryAttempt ? 'local' : 'auto',
+      updated(schedule) {
+        if (!schedule) ctx.emit('flowx/client-invalidate', 'agent-wiki')
+        if (schedule) armSchedules()
+        send('refresh')
+      },
+      track: (job, origin) => job.follow(trackDispatch(origin)),
+      launch: (target, input, origin) => attachments.submit(input.files, files => {
+        const delegation = trackDispatch(origin)
+        return { ...turnRef(continueChat(target, input.text, input.images, { delegation, files, responses: input.responses })),
+          status: 'started' }
+      }),
+    })
+  }
+
+  function localActions(id: string) {
+    const home = chat(id)
+    const mode = chatAgent(home)?.modes.find(m => m.id === home.mode)
+    if (!mode) invalid('请先在 Personal Agent 选择权限')
+    return actionsFor(home, mode.policy, null, syncReplies() ? routes(id).filter(t => !t.sendBlocked?.()) : [], true)
+  }
+
+  ctx.server.route('GET', '/api/agent/chats/:id/wiki', req => {
+    const entry = chat(req.params.id)
+    if (!entry.channel) invalid('请选择 Personal Agent')
+    return store.wiki.documents(entry.id)
+  })
+  ctx.server.route('GET', '/api/agent/chats/:id/organizer', req => {
+    const id = req.params.id
+    const actions = localActions(id)
+    return { paused: automations.pausedIds(),
+      goals: store.goals.list(id).map(visibleGoal), summary: actions.summary('tasks'), memories: store.wiki.wiki(id).entries, schedules: store.organizer.schedules(id) }
+  })
+  post('/chats/:id/organizer', (data, id, signal) => {
+    return localActions(id).organize(string(data.operation), data, async () => {}, signal)
+  })
+  post('/chats/:id/watch', (data, id, signal) => {
+    if (data.scope !== 'chat' && data.scope !== 'project' || typeof data.enabled !== 'boolean') invalid('请选择关注范围')
+    return localActions(id).watch(data.scope, string(data.target), data.enabled, async () => {}, signal)
+  })
+  post('/chats/:id/control', (data, id, signal) => {
+    return localActions(id).control(string(data.target), string(data.turn), string(data.action),
+      data.text === undefined ? undefined : string(data.text, 200000), async () => {}, signal)
   })
 
   function run(entry: Chat, agent: AgentProvider, options: TurnOptions, input: Prompt) {
     const { origin, message, direct } = options
-    const channel = channels.get(entry.id)
-    const ordinaryProject = !origin && !channel && input.cwd !== store.selfCwd
+    const binding = personal.get(entry.id)
+    const channel = options.route ? channels.get(options.route) : undefined
+    if ((direct || message) && (!channel || channel.chat !== entry.id)) invalid('请选择此会话已连接的发送渠道')
+    const ordinaryProject = !origin && !binding && input.cwd !== store.selfCwd
     const blocked = channel?.sendBlocked?.()
     if (direct && blocked) throw new HttpError(409, 'CHANNEL_NOT_READY', blocked)
     const deliver = blocked ? undefined : channel?.send
+    const targets = binding ? routes(entry.id) : []
+    const copies = binding && !channel && syncReplies() ? targets.filter(target => !target.sendBlocked?.()) : []
     const context = browserContext(options.browserContext, input.text)
     const stored = { text: input.text, browserTitles: context.titles, responses: options.responses,
-      images: input.images, files: options.files, to: direct ? entry.channel : undefined, localOnly: blocked ? true : undefined }
-    if (direct) channel?.dialog.update()
+      images: input.images, files: options.files, source: message ? channel?.name : undefined,
+      to: direct ? channel?.name : undefined, localOnly: targets.length && !deliver && !copies.length ? true : undefined }
     const dialog = deliver && !direct ? channel?.dialog : undefined
     const progress = deliver && !direct ? channelProgress(deliver) : undefined
     const autoMode = agent.modes.find(m => m.policy === 'auto' && !m.confirmation)?.id
-    const job = enqueue(entry, stored, { ...options, dialog, progress, policy: input.policy, autoMode,
+    const previous = delegated.get(entry.id)
+    // Only a submitted answer continues a finished question. An edit, a workflow
+    // or an unrelated new message must never forward its result to the old peer.
+    if (previous && options.responses && !origin && !options.edit && !options.delegation) {
+      options = { ...options, delegation: trackDispatch({ ...previous.source, previous: previous.report.current }) }
+    }
+    if (!origin && !binding && !options.delegation) {
+      const source = watchSource(entry, input.text)
+      if (source) options = { ...options, delegation: trackDispatch(source) }
+    }
+    const candidate = binding && !direct && !origin && !options.responses && !options.edit && automations.enabled('memory')
+      ? memoryCandidate(input.text) : undefined
+    const job = enqueue(entry, stored, { ...options, signal: channel?.signal ?? options.signal,
+      dialog, progress, policy: input.policy, autoMode,
       recordPosition: input.projectChat && agent.projectEdits,
       clearSession: !!origin && agent.projectSessions,
       approvalChat: origin && input.policy !== 'full-access' ? options.approvalChat : undefined }, execute)
+    const maintenance = candidate && store.wiki.prepareMaintenance(entry.id, candidate, job.turn.id)
+    if (maintenance) void job.done.then(() => {
+      // Never convert a declined tool request, incomplete question or direct send into an automatic write.
+      if (!maintenance.current() || job.turn.status !== 'completed' || lifetime.signal.aborted || store.finalQuestions(job.turn.id)?.length) return
+      return automations.run('memory', () => {
+        if (maintenance.apply()) {
+          ctx.emit('flowx/client-invalidate', 'agent-wiki')
+          send('refresh')
+        }
+        return '已检查记忆'
+      })
+    }).catch(() => { /* best effort, never repeat a user turn */ }).finally(maintenance.cancel)
+    if (previous && !options.delegation?.source.previous) {
+      clearDispatch(entry.id)
+      dismissReceipt(previous.report.current)
+    }
+    // A new turn supersedes a completed question on any other route.
+    for (const target of targets) if (target.dialog !== dialog) target.dialog.update()
     suggestions.forget(entry.id)
-    if (input.projectChat && agent.suggestPrompt) void job.done.then(() => {
+    if (input.projectChat && agent.suggestPrompt && !options.delegation) void job.done.then(() => {
       if (job.turn.status === 'completed') return suggestions.get(entry.id, job.turn.id, 'live')
     })
     return job
@@ -904,7 +1393,7 @@ export function apply(ctx: Context, raw: unknown) {
       if (!agent.supportsMcp && !agent.supportsTools) return agent.run(prompt, sink)
       const lifetime = new AbortController()
       const scope = AbortSignal.any([signal, lifetime.signal])
-      const available = !origin && !channel && options.browserClient
+      const available = !origin && !binding && options.browserClient
         ? browser?.(options.browserClient, entry.id, input.policy, sink, scope, context.mentions, context.explicit) : undefined
       const check = available && frontendCheck(input.text, sink, available)
       const tool = check?.tool ?? available
@@ -914,7 +1403,8 @@ export function apply(ctx: Context, raw: unknown) {
         signal: scope,
         approval: input.policy === 'full-access' ? 'full-access'
           : agent.supportsMcp && input.policy === 'auto' ? 'provider' : 'user',
-        currentChannel: channel?.binding.chat,
+        currentChannel: channel?.id,
+        personal: binding ? actionsFor(entry, input.policy, job.turn.id, channel && deliver ? [channel] : copies, !channel, input.text, maintenance?.cancel) : undefined,
         present(card) {
           sink.item({ id: 'discovery/' + card.kind + '/' + card.id, type: 'card', text: card.title, card })
         },
@@ -936,13 +1426,14 @@ export function apply(ctx: Context, raw: unknown) {
     async function execute(turn: Turn, sink: TurnSink) {
       const { signal } = sink
       signal.throwIfAborted()
-      async function deliverText(text: string) {
-        try { await deliver?.(text, signal) }
+      async function deliverText(text: string, target = channel) {
+        if (!target) return
+        try { await target.send(text, signal) }
         catch (error) {
-          const hint = error instanceof HttpError ? error.message : '无法确认' + entry.channel + '是否收到消息，请先核对收件情况再重试。'
+          const hint = error instanceof HttpError ? error.message : '无法确认' + target.name + '是否收到消息，请先核对收件情况再重试。'
           // Keep completed model context if sending its reply was uncertain.
           if (direct) throw new Error(hint)
-          turn.error = hint
+          turn.error = (turn.error ?? '') + hint
         }
       }
       if (direct) return deliverText(input.text)
@@ -993,7 +1484,8 @@ export function apply(ctx: Context, raw: unknown) {
         input.history = store.messages(entry.id, agent.messageText, input.projectChat && agent.projectEdits ? options.edit?.turn : undefined)
       }
       if (bindings.length) text = '项目绑定 ' + JSON.stringify(bindings) + '\n\n' + text
-      const prompt = { ...input, text, channel: channel?.binding }
+      if (binding) text = store.wiki.wiki(entry.id).recall(text)
+      const prompt = { ...input, text, channel: binding }
       if (!origin?.worktree) {
         // Stop progress before starting delivery of either a final reply or an error.
         try { await invoke(prompt, sink).finally(progress?.stop) }
@@ -1005,13 +1497,20 @@ export function apply(ctx: Context, raw: unknown) {
           }
           throw error
         }
-        if (!deliver) return
+        if (!deliver && !copies.length) return
         signal.throwIfAborted()
         const items = turn.items
         const answer = items.findLast(i => i.type === 'message' && i.phase === 'final_answer')
           ?? items.findLast(i => i.type === 'message' && !i.phase)
         if (answer?.questions?.length) return // Sent as an interactive question by the channel.
-        return deliverText(answer?.text?.trim() || '智能体本轮没有文字回复。')
+        const reply = answer?.text?.trim() || '智能体本轮没有文字回复。'
+        if (deliver) return deliverText(reply)
+        // Revoke a pending copy if the user opted out or the peer went away.
+        // A fresh attachment, even for the same route ID, must not inherit it.
+        if (!syncReplies()) return
+        await Promise.all(copies.filter(target => channels.get(target.id) === target &&
+          !target.signal.aborted && !target.sendBlocked?.()).map(target => deliverText(reply, target)))
+        return
       }
 
       const original = origin.undoOf ? taskById(origin.undoOf).workspace : undefined
@@ -1037,7 +1536,7 @@ export function apply(ctx: Context, raw: unknown) {
       idle(existing.id)
       if (syncing.has(existing.id)) throw new HttpError(409, 'SYNCING', '正在同步会话，请稍后重试')
     }
-    if (existing?.channel && !channels.has(existing.id)) invalid('此会话已断开，请在「应用」重新连接')
+    if (existing?.channel && !personal.has(existing.id)) invalid('此会话已断开，请在「应用」重新连接')
     const value = data.project === undefined || data.project === '' ? undefined : project(string(data.project))
     const projectId = value?.id ?? ''
     if (!value && (origin?.issue || origin?.worktree)) invalid('关联事项或使用独立 worktree 需要选择本地项目')
@@ -1152,6 +1651,7 @@ export function apply(ctx: Context, raw: unknown) {
       const { text, responses } = answerMessage(store.finalQuestions(string(data.after)), data.answers)
       return turnRef(start({ ...data, text }, { responses, browserClient, browserContext: data.browserContext }))
     }
-    return attachments.submit(data.files, files => turnRef(start(data, { direct: data.direct === true, files, browserClient, browserContext: data.browserContext })))
+    const route = data.direct === undefined ? undefined : string(data.direct)
+    return attachments.submit(data.files, files => turnRef(start(data, { direct: !!route, route, files, browserClient, browserContext: data.browserContext })))
   })
 }

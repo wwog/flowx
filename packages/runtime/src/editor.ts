@@ -170,6 +170,7 @@ export function nodeCatalog(registry: NodesService) {
     effect: node.effect,
     requiresApp: typeof node.requiresApp === 'string' ? node.requiresApp : undefined,
     builtin,
+    builtinWorkflow: node.builtinWorkflow,
     plugin,
     unavailable: unavailable?.message,
     fieldRules: node.fieldRules,

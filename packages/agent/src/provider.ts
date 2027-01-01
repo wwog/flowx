@@ -19,14 +19,13 @@ export interface HistoryMessage {
   text: string
 }
 
-/** Stable only while this channel is attached. A reconnect creates a new binding. */
+/** Shared personal context, independent of the lifetime of any one connector. */
 export interface ChannelBinding {
   readonly name: string
   readonly chat: string
   readonly project: string
-  readonly space?: string
-  readonly spaceOwner?: string
-  /** Opaque host identity for this channel, account and project. */
+  readonly space: string
+  /** Independent of the route and account that originated a message. */
   readonly memoryScope: string
   readonly signal: AbortSignal
 }
@@ -345,7 +344,7 @@ export interface WorkflowOrigin {
 }
 
 export interface AgentChannel {
-  /** Opt in to a durable provider project rooted in the selected Flowx directory. */
+  /** Connector namespace used for binding identity only. */
   space?: string
   /** Opaque, stable identifier for a channel account. Never exposed to clients. */
   spaceOwner?: string
@@ -389,9 +388,10 @@ export interface AgentsService {
   channelProjects(): { id: string; name: string; cwd: string; self: boolean }[]
   /** Host-only delivery handles for live private conversations. */
   boundChannels(current?: string): BoundChannel[]
-  /** Validate before showing a QR code. Invoke the returned function inside the grant transaction. */
+  /** Commit inside the grant transaction. The returned ID identifies the delivery route, not the transcript. */
   prepareChannel(input: { name: string; title: string; project: string; provider: string }): () => string
-  attachChannel(chat: string, signal: AbortSignal, channel: AgentChannel): {
+  channelChat(binding: string): { project: string; chat: string } | undefined
+  attachChannel(binding: string, signal: AbortSignal, channel: AgentChannel): {
     readonly chat: string
     received(messageId: string): boolean
     refresh(): void

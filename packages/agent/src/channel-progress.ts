@@ -4,6 +4,9 @@ import type { Turn } from './store.ts'
 
 // Fallback messages use fixed labels. Never interpolate tool data or plan text.
 const operations = new Map([
+  ['action:agent.summary', '汇总任务'], ['action:agent.schedules', '查询定时委托'],
+  ['action:agent.schedule', '创建定时委托'], ['action:agent.scheduleControl', '管理定时委托'],
+  ['action:agent.memories', '查阅长期记忆'], ['action:agent.remember', '整理长期记忆'], ['action:agent.forget', '删除长期记忆'],
   ['action:deviceLink.set', '设置设备互联'], ['action:channel.send', '发送私聊消息'],
   ['action:workflow.get', '读取工作流'], ['action:workflow.validate', '校验工作流'],
   ['action:workflow.create', '创建工作流'], ['action:workflow.update', '更新工作流'],
@@ -49,7 +52,7 @@ function fallback(items: Item[]) {
 
 // Only short, complete, user-facing notes. Omit technical excerpts instead of
 // forwarding raw commands, links, paths or partially redacted credentials.
-function note(text: string) {
+export function channelNote(text: string) {
   if (text.length > 600 || safeText(text) !== text) return
   if (/[`\\{}]|(?:https?|file):|(?:^|[\s"'(（])(?:[~.]?\/|[>$#]\s)|\/[\w.-]+\//i.test(text)) return
   if (/\b(?:curl|wget|bash|zsh|sudo|git|npm|pnpm|python3?|cat|grep|ls|rm)\s+[-\w./]/i.test(text)) return
@@ -114,7 +117,7 @@ export function channelProgress(send: AgentChannel['send']) {
     },
     commentary(text: string) {
       if (!current || paused) return
-      const message = note(text)
+      const message = channelNote(text)
       if (!message || sent.has(message)) return
       pending = message
       clearIdle()

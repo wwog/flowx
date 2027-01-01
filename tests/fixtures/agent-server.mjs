@@ -285,6 +285,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       text: JSON.stringify({ suggestion: option('empty-suggestion') ? null : '  为这个改动补上测试。  ' }) })
     continue
   }
+  if (method === 'project/create') {
+    assert.ok(isolated)
+    const project = { ...p, id: 'personal' }
+    writeFileSync(threadFile('personal'), JSON.stringify(project))
+    reply({ project })
+    continue
+  }
+  if (method === 'project/read') { reply({ project: JSON.parse(readFileSync(threadFile('personal'))) }); continue }
+  if (method === 'thread/memoryMode/set') { assert.equal(p.mode, 'enabled'); reply({}); continue }
+  if (method === 'thread/list' && isolated) { reply({ data: [] }); continue }
   if (method?.startsWith('thread/')) assert.ok(['thread/start', 'thread/resume', 'thread/revert', 'thread/inject_items', 'thread/unsubscribe'].includes(method))
   if (method === 'thread/start' || method === 'thread/resume') {
     assert.equal(released + loaded.size, threads)
@@ -319,7 +329,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.ok(!isolated)
       assert.deepEqual(p.config.mcp_servers, {})
       assert.equal(p.config['mcp_servers.flowx_runtime'], undefined)
-    } else if (isolated || p.permissions === ':read-only') assert.equal(p.ephemeral, true)
+    } else if (isolated && p.projectId) assert.equal(p.ephemeral, false)
+    else if (isolated || p.permissions === ':read-only') assert.equal(p.ephemeral, true)
     assert.equal(p.dynamicTools, undefined)
     if (p.permissions === ':read-only') assert.equal('serviceTier' in p, false)
     if (p.serviceTier != null) {
@@ -337,7 +348,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(p.config.web_search, 'disabled')
       assert.deepEqual(p.config.mcp_servers, {})
     }
-    const thread = { id: session.threadId, ephemeral: p.ephemeral ?? false, cwd: p.cwd, path: null, status: { type: 'idle' } }
+    const thread = { id: session.threadId, projectId: p.projectId, ephemeral: p.ephemeral ?? false, cwd: p.cwd, path: null, status: { type: 'idle' } }
     if (p.model === 'persistent') thread.ephemeral = false
     if (p.model === 'temporary') thread.ephemeral = true
     loaded.set(session.threadId, { session, config, history, native: !thread.ephemeral && thread, messages: new Map(),
@@ -427,7 +438,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     send('item/completed', { item: { type: 'userMessage', id: 'echo', content: p.input } })
     if (images.length) {
       send('item/completed', { item: { type: 'agentMessage', id: randomUUID(), text: JSON.stringify(p.input) } })
-    } else if (text === '继续') {
+    } else if (text === '继续' || isolated && text.includes('城市？ 成都')) {
       send('item/completed', { item: { type: 'agentMessage', id: 'answer', phase: 'final_answer', text: '完成' } })
       complete('completed')
     } else {
@@ -522,6 +533,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       const mcp = config.config['mcp_servers.flowx_runtime']
       const { tools } = await runtimeClient(mcp)
       const info = { pid: process.pid, threads, released, permissions: config.permissions,
+        native: config.config['features.memories'], generate: config.config['memories.generate_memories'],
+        use: config.config['memories.use_memories'],
         tools: tools.map(t => t.name), previous: history.filter(([role]) => role === 'user').map(([,text]) => text) }
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(info) } })
       complete('completed')

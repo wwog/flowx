@@ -32,12 +32,12 @@ function fingerprint(login: Login) {
   return createHash('sha256').update(JSON.stringify(login)).digest('hex')
 }
 
-export function privateServer(binary: string | undefined, home: string, local: () => Connection) {
+export function privateServer(binary: string | undefined, home: string, memory: boolean, local: () => Connection) {
   const lifetime = new AbortController()
   let account: string | undefined
   let previous: string | undefined
   const rpc = connect(binary, {
-    home,
+    home, memory,
     async refresh({ reason, previousAccountId }) {
       if (!account || reason !== 'unauthorized' || (previousAccountId && previousAccountId !== account)) {
         throw new Error('登录状态已变更')
@@ -53,8 +53,8 @@ export function privateServer(binary: string | undefined, home: string, local: (
     await rpc.ready
     const { config } = await rpc.call('config/read', { excludeOrigins: true })
     if (config.cli_auth_credentials_store !== 'ephemeral' || config.sqlite_home !== home ||
-        config.features?.memories !== true || config.memories?.generate_memories !== true ||
-        config.memories.use_memories !== true || config.memories.disable_on_external_context !== false) {
+        config.features?.memories !== memory || config.memories?.generate_memories !== memory ||
+        config.memories.use_memories !== memory || config.memories.disable_on_external_context !== false) {
       throw new Error('Codex 未确认独立存储、内存登录和记忆设置，已停止发送')
     }
     const next = await localLogin(local(), lifetime.signal, false)

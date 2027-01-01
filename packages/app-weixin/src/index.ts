@@ -274,18 +274,18 @@ export function apply(ctx: Context, config: unknown) {
   const connector: Connector = {
     id: 'weixin', name: '微信', category: '即时通讯',
     view: 'weixin', diagnostics: health.diagnostics,
-    description: '扫码绑定微信 ClawBot，在「微信 · OpenClaw」会话与 Flowx 智能体对话。长任务进度和最终回复都会发到微信。',
+    description: '扫码绑定微信 ClawBot，使用 Personal Agent。微信来信的进度与回复只发回微信。',
     icon: new URL('./icon.png', import.meta.url),
     agentChat: grant => session && grant.method === 'qr'
       ? { project: grant.fields.project, chat: grant.fields.chat } : undefined,
     qr: {
-      hint: '用本人微信扫码后，请先给 ClawBot 发文字或图片。新会话默认「帮我批准」，Codex 可写入所选工作区。微信使用独立的 wechat_claw 项目和 Codex 进程，记忆按账号和项目分开。可在本人私聊中回复审批和提问。',
-      projects: () => ctx.agents.channelProjects(),
+      hint: '请仅绑定本人微信。与 Telegram 和电脑端共用 Personal Agent 的历史、记忆和权限，可写入默认项目。扫码后请先给 ClawBot 发文字或图片。',
+      projects: () => ctx.agents.channelProjects().filter(p => p.self),
       async profile(grant) {
         return { label: warning || health.warning || grant.label, unverified: !!warning }
       },
       async start({ project, signal }) {
-        const projects = ctx.agents.channelProjects()
+        const projects = ctx.agents.channelProjects().filter(p => p.self)
         const selected = project === undefined ? projects[0] : projects.find(item => item.id === project)
         if (!selected) throw new HttpError(400, 'NO_PROJECT', '请先在智能体中添加并选择项目')
         const create = ctx.agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw',

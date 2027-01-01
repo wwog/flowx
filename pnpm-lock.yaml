@@ -315,6 +315,9 @@ importers:
       '@flowx/sqlite':
         specifier: workspace:*
         version: link:../sqlite
+      croner:
+        specifier: ^11.1.0
+        version: 11.1.0
 
   packages/agent-codex:
     dependencies:

@@ -51,6 +51,9 @@ ${themePalette({
 .fx-codex-line.fx-codex-caption { color: var(--fx-muted); font-size: 12px; font-weight: 400; gap: 4px; }
 .fx-codex-stats { border-top: 1px solid var(--fx-border); padding-top: 16px; margin-bottom: 0; gap: 14px; }
 .fx-codex-stats dd { margin: 5px 0 0; font-size: 16px; font-weight: 560; overflow-wrap: anywhere; }
+.fx-codex-memory .fx-codex-line + .fx-codex-line { margin-top: 12px; }
+.fx-codex-memory select { min-width: 130px; padding: 6px 9px; font: inherit; color: inherit; border: 0; border-radius: 8px; background: var(--fx-input); }
+.fx-codex-memory p { margin: 14px 0 0; }
 .fx-codex-info { margin: 0; padding-block: 0; }
 .fx-codex-info > div { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 12px; padding: 15px 0; }
 .fx-codex-info > div + div { border-top: 1px solid var(--fx-border); }
@@ -97,6 +100,59 @@ function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
   body.setAttribute('aria-live', 'polite')
   node.append(el('style', '', CSS), head, body)
   let disposed = false
+  const memory = el('section', 'fx-codex-memory')
+  const selectors = new Map()
+  const memoryError = el('small', 'fx-codex-error')
+  let request = 0
+  function showSettings(values) {
+    app.agentMemory = values
+    for (const [scope, control] of selectors) control.value = String(values[scope])
+  }
+  async function syncMemory(change) {
+    const current = ++request
+    if (change) for (const control of selectors.values()) control.disabled = true
+    try {
+      const { ok, result } = await post(app, 'agent-memory', change)
+      if (disposed || current !== request) return
+      if (!ok) throw new Error(result.error?.message)
+      showSettings(result)
+      memoryError.textContent = ''
+    } catch (error) {
+      if (disposed || current !== request) return
+      showSettings(app.agentMemory)
+      memoryError.textContent = error.message || t('无法保存记忆设置')
+    } finally {
+      if (current === request) for (const control of selectors.values()) control.disabled = false
+    }
+  }
+  function memoryPanel() {
+    if (!app.agentMemory) return
+    const heading = el('div', 'fx-codex-section')
+    heading.append(el('h2', '', t('Codex 原生记忆')))
+    const box = el('div', 'fx-codex-box')
+    for (const [scope, name] of [['personal', 'Personal Agent'], ['ordinary', t('普通 Agent')]]) {
+      const row = el('label', 'fx-codex-line')
+      const control = el('select')
+      control.setAttribute('aria-label', name + ' · ' + t('Codex 原生记忆'))
+      const modes = [[true, t('开启')], [false, t('关闭')]]
+      if (scope === 'ordinary') modes.unshift([null, t('跟随 Codex')])
+      for (const [enabled, label] of modes) {
+        const option = el('option', '', label)
+        option.value = String(enabled)
+        control.append(option)
+      }
+      control.onchange = () => syncMemory({ scope, enabled: JSON.parse(control.value) })
+      selectors.set(scope, control)
+      row.append(el('span', '', name), control)
+      box.append(row)
+    }
+    showSettings(app.agentMemory)
+    box.append(el('p', 'fx-codex-caption', t('下一轮生效。Personal Agent 的运行时 Wiki 始终启用，可在设置中查看。')), memoryError)
+    memory.replaceChildren(heading, box)
+  }
+  memoryPanel()
+  node.append(memory)
+
 
   function quota({ minutes, used, resetAt }, index, allowed) {
     const block = el('div')
@@ -221,6 +277,7 @@ function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
   }
   document.addEventListener('visibilitychange', onVisibilityChange)
   const off = ctx.on('invalidate', key => {
+    if (key === 'app-memory:codex' && app.agentMemory) return syncMemory()
     if (key !== 'app-quota:codex') return
     const cached = snapshots.get(app)
     if (cached) cached.nextRead = 0
@@ -230,6 +287,7 @@ function details({ app, el, button, icon, post, manage }, snapshots, ctx) {
   return {
     node,
     translate() {
+      memoryPanel()
       name.lastChild.textContent = t('已连接')
       refresh.textContent = t('刷新')
       head.lastChild.textContent = t('管理')

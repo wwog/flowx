@@ -4,6 +4,8 @@ import { createPortal } from 'react-dom'
 import { api, button, icon, Menu, useAction, useAgentEvents, useAgentRead } from './ui.js'
 import { Sidebar, Dialog, scrollTitle } from './projects.js'
 import { Queue } from './tasks.js'
+import { Organizer } from './organizer.js'
+import { SessionActivity } from './dispatches.js'
 import { Messages } from './messages.js'
 import { Request } from './request.js'
 import { Composer } from './composer.js'
@@ -50,6 +52,13 @@ function useChatStream(id, refresh, visit) {
     const change = JSON.parse(event.data)
     if (event.type === 'turn') {
       if (change.turn.chat === id) update(change.turn.id, (history, live) => mergeTurn(history, change, live))
+    } else if (event.type === 'dispatch' && change.chat === id) {
+      update('dispatch:' + change.turn, history => {
+        const rows = new Map(history.dispatches?.map(row => [row.turn, row]))
+        if (change.removed) rows.delete(change.turn)
+        else rows.set(change.turn, change)
+        return { ...history, dispatches: [...rows.values()] }
+      })
     } else if (change.chat === id) {
       update(change.id, history => mergeWorkflow(history, change))
     }
@@ -80,7 +89,15 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
   const browser = useSyncExternalStore(resources.subscribe, resources.snapshot)
   const browserAgent = useSyncExternalStore(resources.subscribeBrowser, resources.browserAgent)
   const { data = empty, error: listError, retry: refresh } = list
-  const selection = state.selection
+  const home = data.channels.find(c => c.connected && c.provider === 'codex')
+  const opening = state.preferPersonal === state.selection
+  const personal = opening && home || data.channels.find(c => c.targets?.some(target => target.id === state.selection.chat))
+  const selection = useMemo(() => personal
+    ? { chat: personal.id, project: personal.project, provider: personal.provider, section: 'channel' }
+    : state.selection, [personal?.id, state.selection])
+  useLayoutEffect(() => {
+    if (personal) state.selection = selection
+  }, [personal, selection, state])
   const { compose } = selection
   const [dialog, open] = useState(null)
   const [readTurn, setReadTurn] = useState(null)
@@ -129,8 +146,9 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
   const syncId = chat?.canSync && !chat.running && !running ? chat.id : undefined
   const session = useProjectSession(syncId, visit, offline, reload, refresh)
   const locked = session.occupied
-  const steerable = running && latest.steerable
-  const queue = selection.section === 'queue'
+  const steerable = running && latest.steerable && !chat?.channel
+  const canAnswer = running && latest.steerable
+  const queue = !chat && selection.section === 'queue'
   // The panel hosts the current chat. Do not mount a second stream or editor.
   const [floating, present] = useState(false)
   const [expanded, expand] = useState(false)
@@ -192,7 +210,8 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
   const modelError = loadError || (modelsPath && !loading && !models.length && t('没有可用模型'))
 
   const submit = (payload, question) => run(async () => {
-    if (!steerable && !mode?.id) return fail(t('请在输入框下方重新选择权限模式'))
+    const followup = steerable || (question && canAnswer)
+    if (!followup && !mode?.id) return fail(t('请在输入框下方重新选择权限模式'))
     const initial = state.selection
     if (syncId) {
       const check = await session.sync()
@@ -210,7 +229,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
     }
     const browserContext = !steerable && !chat?.channel && browserAgent?.context
       ? await browserAgent.context(chat?.id, payload.text || '') : undefined
-    const result = steerable
+    const result = followup
       ? await api('/chats/' + chat.id + '/steer', { turn: latest.id, text: payload.text, answers: payload.answers,
         images: payload.images?.length ? payload.images : undefined, files, request: question?.id })
       : await api('/turns', { ...payload, browserContext, browserClient: browserAgent?.id, files, project: project.id, chat: chat?.id, provider: provider.id, mode: mode.id,
@@ -218,13 +237,13 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
         ...syncId && { after: latest?.id },
         ...draft.confirmed && draft.mode === mode.id && { confirmed: true } })
     if (currentDraft() === draft) {
-      if (steerable) {
+      if (followup) {
         if (!question) change({ text: '', images: [], files: [] })
       } else if (question) change({ mode: undefined, confirmed: undefined })
       else if (compose) compose.draft = {}
       else state.drafts.delete(key)
     }
-    if (steerable) return
+    if (followup) return
     await refresh()
     if (!visit.aborted && state.selection === initial) select(project.id, { id: result.chat }, provider.id, initial?.section)
   })
@@ -295,6 +314,8 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
           { key: c.id, 'aria-current': c.id === chat.id }))) : chat && scrollTitle(chat.title),
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, t('正在重新连接…')),
+      chat?.connected && !floating && h(Organizer, { key: chat.id, home: chat, data }),
+      chat?.connected && !floating && h(SessionActivity, { data, home: chat, select, fail }),
       showHistory && running && h('span', { className: 'ag-live', role: 'status', 'aria-label': t('正在运行') }),
       showHistory && !pending && !locked && !disconnected && button(t('收起消息'), () => expand(false), icon('minus', 15))),
     queue || (data === empty && selection.chat) ? null : chat ? h(Messages, { key: 'history-' + chat.id, language, turns, pending, questionId: question?.itemId,
@@ -302,6 +323,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
       shell, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
       unreadTurn: chat.unreadTurn, setReadTurn, locked,
       editMessage: provider?.canEditMessages && !locked && !chat.channel && !chat.running && !busy ? editMessage : undefined,
+      dispatches: history?.dispatches, chats: chat?.channel ? data.chats : undefined,
       workflowMessages: history?.workflowMessages, storage: state.storage, scrollDate: data.settings?.scrollDate,
       attachmentCount, connected: chat.connected, restoreText: chat.connected && !draft.text && !attachmentCount ? text => {
         change({ text })
@@ -329,7 +351,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
     data !== empty && !provider && !disconnected && h('div', { className: 'ag-error' }, t('未找到可用的智能体，请启用对应插件并重启 host。')),
     pending && !pending.async && h(Request, { key: pending.id, request: pending, visit, chat: chat.id, fail }),
     question && h(Request, { key: latest.id + '/' + question.itemId, request: question, visit, fail, hidden: question !== pending,
-      sending: busy || (running ? !steerable : !provider || disconnected),
+      sending: busy || (running ? !canAnswer : !provider || disconnected),
       answer: answers => submit({ answers, model: chat.model, effort: chat.effort,
         serviceTier: draft.serviceTier, after: latest.id }, question) }),
     !queue && disconnected && h('div', { className: 'ag-hint ag-channel ag-disconnected' }, icon('chat', 15),
@@ -341,7 +363,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
       browserAgent: !chat?.channel && !running && browserAgent?.choices ? browserAgent : undefined,
       floating, reveal: () => expand(true),
       upload: upload?.key === key ? upload?.controller : null,
-      settings, select: switchProject, open, draft, change, changeChannelMode, provider, models, mode,
+      settings, syncReplies: data.settings?.syncReplies, select: switchProject, open, draft, change, changeChannelMode, provider, models, mode,
       providers: data.providers, chooseProvider: id => {
         change({ model: null, mode: null, effort: null, serviceTier: undefined, confirmed: undefined })
         switchProject(project.id, id)

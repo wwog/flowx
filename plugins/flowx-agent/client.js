@@ -3,6 +3,7 @@ import { createElement as h, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, PreviewContext } from './client.modules/ui.js'
 import { ModeConfirmation } from './client.modules/pickers.js'
+import { WikiSettings } from './client.modules/wiki.js'
 import { AgentSettings } from './client.modules/settings.js'
 import { mountIssueTasks } from './client.modules/tasks.js'
 import { Agent } from './client.modules/agent.js'
@@ -87,7 +88,15 @@ export function apply(ctx) {
     const target = await api('/tasks/step', step)
     if (ctx.shell.activeView() === 'main') ctx.shell.navigate('agent', target)
   })
+  ctx.provide('agent.workflows', () => ctx.shell.navigate('settings', { section: 'personal-agent' }))
   ctx.provide('agent.issueTasks', (node, issue) => mountIssueTasks(node, issue, ctx.shell))
+  ctx.shell.registerSettings('personal-agent', 'Personal Agent', 'M5 4h14v16H5zM9 4v16m3-11h4m-4 4h4', () => {
+    const node = document.createElement('div')
+    node.style.width = '100%'
+    const root = createRoot(node)
+    root.render(h(WikiSettings, { ctx }))
+    return { node, dispose: () => root.unmount() }
+  })
   ctx.shell.registerSettings('agent', t.label('智能体设置'), 'M4 5h16v14H4zM8 9l3 3-3 3m5 0h3', () => {
     const node = document.createElement('div')
     node.style.width = '100%'
@@ -118,7 +127,7 @@ export function apply(ctx) {
         state.selection = { section: 'project', compose }
       } else if (target?.project || target?.chat) {
         state.selection = { project: target.project, chat: target.chat, turn: target.turn, section: 'project' }
-      }
+      } else state.preferPersonal = state.selection
       render(signal, false)
     }
     return { node, activate, dispose: () => root.unmount() }

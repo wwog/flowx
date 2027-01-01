@@ -11,7 +11,7 @@ export function nodes(ctx: Context) {
       available: trigger.type !== 'trigger.schedule' || ctx.kernel.hasService('schedule'),
       read: () => trigger,
     })),
-    ...[...catalog.nodes, ...catalog.unavailableNodes].map(node => ({
+    ...[...catalog.nodes, ...catalog.unavailableNodes].filter(node => !node.builtinWorkflow).map(node => ({
       id: (node.name.startsWith('trigger.') ? 'trigger:' : 'node:') + node.name,
       description: [node.title, node.description].filter(Boolean).join(' · '),
       plugin: node.plugin, builtin: node.builtin, available: !node.unavailable, effect: node.effect,

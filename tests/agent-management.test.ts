@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { actionCatalog } from './agent-helpers.ts'
 import type { Context } from '@flowx/kernel'
 import { withRuntimeMcp } from '../packages/agent/src/mcp.ts'
 import type { TurnSink } from '../packages/agent/src/provider.ts'
@@ -198,13 +199,15 @@ test('linked chats use the same permission-scoped development tools as the defau
         const project = ctx.discovery!.session({ scope: 'manage', signal: sink.signal,
           async approve() { assert.fail('reference session only reads') } })
         assert.equal(instructions, project.instructions)
-        assert.deepEqual(JSON.stringify(tools), JSON.stringify(project.tools))
-        const catalog = await search.execute({ kind: 'action', query: '' })
-        assert.deepEqual(catalog, await project.tools[0].execute({ kind: 'action' }))
-        for (const action of ['workflow.create', 'workflow.triggers', 'run.start', 'plugin.install', provider + '/extra']) {
-          assert.ok(catalog.text.includes('action:' + action), action)
+        assert.match(call.description, /action:agent.dispatch/)
+        assert.doesNotMatch(project.tools[2].description, /action:agent.dispatch/)
+        assert.deepEqual(JSON.stringify(tools.slice(0, 2)), JSON.stringify(project.tools.slice(0, 2)))
+        const catalog = await actionCatalog(search)
+        assert.deepEqual(catalog.filter(a => !a.id.startsWith('action:agent.')), await actionCatalog(project.tools[0]))
+        for (const action of ['workflow.create', 'workflow.triggers', 'run.start', 'plugin.install', provider + '/extra',
+          'workflow.get', 'run.inspect', 'workflow.validate', 'agent.summary', 'agent.schedule', 'agent.memories']) {
+          assert.ok(catalog.some(item => item.id === 'action:' + action), action)
         }
-        for (const action of ['workflow.get', 'run.inspect', 'workflow.validate']) assert.ok(catalog.text.includes('action:' + action))
         const guide = { id: 'skill:plugin-development', args: { name, node, type: 'node' } }
         const pluginGuide = await read.execute(guide)
         assert.deepEqual(pluginGuide, await project.tools[1].execute(guide))
@@ -245,9 +248,10 @@ test('linked chats use the same permission-scoped development tools as the defau
     return res.json()
   }
   const project = (await post('/projects', { cwd: makeTempDir() })).id
-  const chat = ctx.agents.prepareChannel({ name: '微信', title: '微信', provider, project })()
+  const route = ctx.agents.prepareChannel({ name: '微信', title: '微信', provider, project })()
   const sent: string[] = []
-  const channel = ctx.agents.attachChannel(chat, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const channel = ctx.agents.attachChannel(route, new AbortController().signal, { async send(text) { sent.push(text) } })
+  const chat = channel.chat
   const path = '/chats/' + chat
   for (const [mode, previous, text, ...expected] of [
     ['auto', '', 'save', '创建工作流', '开启自动触发'], ['ask', 'auto', 'test', '测试插件'],
