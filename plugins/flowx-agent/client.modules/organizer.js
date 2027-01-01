@@ -1,4 +1,4 @@
-import { createElement as h, useState } from 'react'
+import { createElement as h, useRef, useState } from 'react'
 import { api, button, icon, Menu, useAgentRead } from './ui.js'
 import { t } from './locale.js'
 
@@ -89,15 +89,16 @@ function Goals({ items, busy, submit, chats, disabled }) {
   const [chat, select] = useState('')
   const [title, change] = useState('')
   const [verify, check] = useState('')
-  const [confirm, ask] = useState('')
-  const labels = { ready: t('待推进'), running: t('执行中'), paused: t('已暂停'), blocked: t('待处理'),
-    completed: t('已完成'), cancelled: t('已取消') }
+  const request = useRef(null)
   return h('section', null,
     h('small', null, disabled.includes('builtin:pa:goal') ? t('内置工作流已停用，请在 Personal Agent 设置中开启。') :
       t('可直接告诉 PA 多步目标。暂停或取消仅停止后续步骤。')),
     h('form', { onSubmit: e => {
       e.preventDefault()
-      submit({ operation: 'goal', title, steps: [{ chat, text: title }], verify }, () => { change(''); check('') })
+      const key = JSON.stringify([chat, title, verify])
+      if (key !== request.current?.key) request.current = { key, id: crypto.getRandomValues(new Uint32Array(4)).join('-') }
+      submit({ operation: 'goal', title, steps: [{ chat, text: title }], verify, requestId: request.current.id },
+        () => { request.current = null; change(''); check('') })
     } },
     h('select', { value: chat, 'aria-label': t('委托目标'), required: true, disabled: busy, onChange: e => select(e.target.value) },
       h('option', { value: '' }, t('委托目标')),
@@ -107,26 +108,49 @@ function Goals({ items, busy, submit, chats, disabled }) {
     h('input', { required: true, maxLength: 800, value: verify, disabled: busy, 'aria-label': t('验收条件'),
       placeholder: t('验收条件'), onChange: e => check(e.target.value) }),
     h('div', null, h('button', { type: 'submit', className: 'ag-primary', disabled: busy || !chat || !title.trim() || !verify.trim() }, t('创建')))),
-    items.map(item => {
-      const apply = action => submit({ operation: 'goalControl', id: item.id, revision: item.revision, action }, () => ask(''))
-      const command = (label, action) => button(label, () => apply(action), undefined, { disabled: busy })
-      const active = ['ready', 'running'].includes(item.state)
-      return h('article', { key: item.id },
-        h('strong', null, item.title),
-        h('small', null, [labels[item.state], item.position + '/' + item.steps.length, active &&
-          item.position === item.steps.length && t('核验中')].filter(Boolean).join(' · ')),
-        item.note && h('p', null, item.note),
-        h('details', null, h('summary', null, t('步骤与验收')),
-          item.steps.map((step, i) => h('p', { key: i }, [i + 1 + '. ' + step.title, step.text, step.evidence].filter(Boolean).join('\n'))),
-          h('p', null, t('验收条件') + ' · ' + item.verify)),
-        confirm === item.revision ? h('div', null,
-          h('small', null, t('重新提交原始输入，可能重复执行已有操作。')),
-          button(t('取消'), () => ask('')), command(t('确认重试'), 'retry')) :
-          h('div', null, active && command(t('暂停'), 'pause'),
-            item.state === 'paused' && command(t('恢复'), 'resume'),
-            item.state === 'blocked' && button(t('重试'), () => ask(item.revision)),
-            !['completed', 'cancelled'].includes(item.state) && command(t('取消目标'), 'cancel')))
-    }))
+    items.map(item => h(GoalRow, { key: item.id, item, busy, submit })))
+}
+
+export function GoalRow({ item, busy, submit, open }) {
+  const [confirm, ask] = useState('')
+  const [proof, edit] = useState(null)
+  const labels = { ready: t('待推进'), running: t('执行中'), paused: t('已暂停'), blocked: t('待处理'),
+    completed: t('已完成'), cancelled: t('已取消') }
+  const apply = action => submit({ operation: 'goalControl', id: item.id, revision: item.revision, action,
+    evidence: action === 'confirm' ? proof.value.trim() : undefined }, () => { ask(''); edit(null) })
+  const command = (label, action) => button(label, () => apply(action), undefined, { disabled: busy })
+  const active = ['ready', 'running'].includes(item.state)
+  const ended = ['completed', 'cancelled'].includes(item.state)
+  const stage = item.repair ? t('定向修正') + ' · ' + (item.repair.index + 1)
+    : item.phase === 'verify' ? t('独立验收') : item.phase === 'finalize' ? t('验收后操作') : ''
+  return h('article', { className: 'ag-goal' },
+    h('strong', null, item.title), open,
+    h('small', null, [labels[item.state], item.position + '/' + item.steps.length, !ended && stage,
+      item.attempts > 0 && t('修正次数') + ' ' + item.attempts + '/' + item.repairs].filter(Boolean).join(' · ')),
+    item.note && h('p', null, item.note),
+    item.repair && item.note !== item.repair.feedback && h('p', null, item.repair.feedback),
+    h('details', null, h('summary', null, t('步骤与验收')),
+      item.steps.map((step, i) => h('p', { key: i }, [i + 1 + '. ' + step.title, step.text, step.evidence].filter(Boolean).join('\n'))),
+      h('p', null, t('验收条件') + ' · ' + item.verify),
+      item.verification && h('p', null, t('验收依据') + ' · ' + item.verification),
+      item.finalize && h('p', null, t('验收后操作') + ' · ' + item.finalize)),
+    item.uncertain && h('small', null, t('执行结果不确定，请先核对。确认已完成后不会重复执行这一步。')),
+    proof?.revision === item.revision ? h('form', { onSubmit: e => {
+      e.preventDefault()
+      if (proof.value.trim() && !busy) apply('confirm')
+    } },
+      h('input', { required: true, maxLength: 600, value: proof.value, disabled: busy,
+        'aria-label': t('核对依据'), placeholder: t('核对依据'), onChange: e => edit({ ...proof, value: e.target.value }) }),
+      h('div', null, button(t('取消'), () => edit(null)),
+        h('button', { type: 'submit', className: 'ag-primary', disabled: busy || !proof.value.trim() }, t('确认此步已完成')))) :
+    confirm === item.revision ? h('div', null,
+      h('small', null, t('重新提交原始输入，可能重复执行已有操作。')),
+      button(t('取消'), () => ask('')), command(t('确认重试'), 'retry')) :
+      h('div', null, active && command(t('暂停'), 'pause'),
+        item.state === 'paused' && command(t('恢复'), 'resume'),
+        item.state === 'blocked' && item.uncertain && button(t('已核对结果'), () => edit({ revision: item.revision, value: '' })),
+        item.state === 'blocked' && button(t('重试'), () => ask(item.revision)),
+        !ended && command(t('取消目标'), 'cancel')))
 }
 
 function Panel({ home, version, chats }) {

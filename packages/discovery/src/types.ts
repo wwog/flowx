@@ -55,6 +55,8 @@ export interface SessionOptions {
     watch(scope: 'chat' | 'project', target: string, enabled: boolean, approve: Approve, signal: AbortSignal): Promise<unknown>
     control(chat: string, turn: string, action: string, text: string | undefined, approve: Approve, signal: AbortSignal): Promise<unknown>
     list(): { chat: string; turn: string | null; title: string; project: string; status: string; dispatchable: boolean }[]
+    projects(): { project: string; title: string; current: boolean }[]
+    create(project: string, title: string, text: string, approve: Approve, signal: AbortSignal): Promise<unknown>
     dispatch(chat: string, text: string, approve: Approve, signal: AbortSignal): Promise<unknown>
   }
   present?(card: DiscoveryCard): void

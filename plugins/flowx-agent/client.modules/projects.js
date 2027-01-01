@@ -1,5 +1,5 @@
 import { t } from './locale.js'
-import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { apiRequest, titleDetails } from '@flowx/client-modules/ui'
 import { promptBadge, promptKind, promptLabels } from './prompts.js'
 import { ActionMenu, api, button, Dropdown, icon, Reveal, useAction, useAgentRead } from './ui.js'
@@ -114,6 +114,40 @@ function ChatMenu({ target, chat, dismiss, updateChat, open }) {
     !chat.channel && item(t('归档'), 'archive', () => updateChat(chat, 'edit', { archive: true }), busy))
 }
 
+export function PersonalTree({ data, home, dispatches, conversations, visit }) {
+  const selected = useSyncExternalStore(conversations.subscribe, conversations.snapshot)
+  const [expanded, expand] = useState(true)
+  const spin = useMemo(() => progressMotion(visit), [visit])
+  const rows = useMemo(() => {
+    const visible = new Map(data.chats.map(row => [row.id, row]))
+    const projects = new Map(data.projects.map(p => [p.id, p.name]))
+    const children = new Map()
+    for (const task of dispatches ?? []) {
+      if (task.watch || task.chat !== home.id || children.has(task.target)) continue
+      const row = visible.get(task.target)
+      if (!row || row.workflowRun || row.provider !== home.provider) continue
+      children.set(row.id, { row, project: projects.get(row.project) || t('未绑定项目') })
+    }
+    return [...children.values()].reverse()
+  }, [data, dispatches, home.id, home.provider])
+  return h('aside', { className: 'ag-side ag-pa-side', 'aria-label': t('子会话') },
+    button(t('子会话'), () => expand(!expanded), [
+      icon(expanded ? 'down' : 'right', 13), h('span', null, home.title), h('small', { className: 'fx-side-count' }, rows.length),
+    ], { className: 'ag-pa-root', 'aria-expanded': expanded }),
+    expanded && h('div', { className: 'ag-tree fx-scroll' },
+      !rows.length && dispatches && h('p', null, t('委托给智能体的会话会显示在这里。')),
+      h('ul', { className: 'ag-children' }, rows.map(({ row, project }) => {
+        const active = selected === row.id
+        const { status, indicator } = chatStatus(row, active, row.unreadTurn, spin)
+        return h('li', { key: row.id },
+          h('div', { className: 'ag-row ag-chat' + (active ? ' selected' : '') },
+            button(row.title, () => conversations.open(row), [
+              h('span', { className: 'ag-child-title' }, scrollTitle(row.title), h('small', null, project)),
+              h('span', { className: 'ag-chat-meta', 'aria-hidden': true }, indicator),
+            ], { ...chatLabel(row, status), 'aria-current': active ? 'true' : undefined })))
+      }))))
+}
+
 const projectChatLimit = 5
 
 export function Sidebar({ data, project, chatId, readTurn, state, select, open, showQueue, shell, updateChat, visit }) {
@@ -150,11 +184,10 @@ export function Sidebar({ data, project, chatId, readTurn, state, select, open, 
   const matches = text => !search || text.toLowerCase().includes(search.trim().toLowerCase())
   const queued = (data.tasks || []).filter(t => ['queued', 'running'].includes(t.status))
   const prompts = Object.keys(promptLabels).filter(kind => queued.some(t => promptKind(t.waiting) === kind))
-  const channels = data.channels
   const pinned = data.chats.filter(c => c.pinned && matches(c.title))
   const recent = data.chats.filter(c => !c.pinned && matches(c.title)).slice(0, search ? undefined : 20)
   const recentExpanded = !!search || recentOpen
-  const menuChat = menu && (data.chats.find(c => c.id === menu.id) || channels.find(c => c.connected && c.id === menu.id))
+  const menuChat = menu && data.chats.find(c => c.id === menu.id)
   const groups = data.projects.map(p => {
     const chats = data.chats.filter(c => c.project === p.id && (matches(p.name) || matches(c.title)))
     const expanded = !!search || openProjects[p.id] === true
@@ -171,7 +204,7 @@ export function Sidebar({ data, project, chatId, readTurn, state, select, open, 
     return h('div', { key: chat.id, onContextMenu: e => showMenu(e, chat),
       onKeyDown: e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) showMenu(e, chat) },
       className: 'ag-row ag-chat' +
-      (chatId === chat.id && (source === 'channel' || source === selected) ? ' selected' : '') },
+      (chatId === chat.id && source === selected ? ' selected' : '') },
       workflowLink(shell, chat),
       button(chat.title, () => select(chat.project, chat, chat.provider, source), [
         chat.channel && icon('chat'), scrollTitle(chat.title),
@@ -198,7 +231,6 @@ export function Sidebar({ data, project, chatId, readTurn, state, select, open, 
         className: 'ag-label',
         'aria-description': queued.length ? [queued.length + t(' 个任务'), ...prompts.map(kind => promptLabels[kind])].join('，') : undefined,
       })),
-    channels.filter(c => c.connected && matches(c.title)).map(row('channel')),
     h('div', { className: 'ag-tree fx-scroll', onScroll: () => setMenu(null) },
       !!pinned.length && h('div', { className: 'ag-section' }, t('置顶')),
       pinned.map(row('recent')),
@@ -227,7 +259,7 @@ export function Sidebar({ data, project, chatId, readTurn, state, select, open, 
             className: 'ag-recent-toggle', 'aria-expanded': recentOpen, 'data-tooltip': undefined,
           })),
         h(Reveal, { open: recentExpanded }, () => recent.map(row('recent')))),
-      channels.some(c => !c.connected) && button(t('通讯会话历史'), () => open({ type: 'channels' }))),
+    ),
     menuChat && h(ChatMenu, { target: menu, chat: menuChat, dismiss: setMenu, updateChat, open }))
 }
 
@@ -288,7 +320,7 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
   }, [])
   const labels = {
     add: [t('添加项目'), t('项目目录绝对路径'), t('添加')],
-    project: [t('项目设置')], rename: [t('重命名会话'), t('会话标题'), t('保存')], archive: [t('已归档对话')], channels: [t('通讯会话历史')],
+    project: [t('项目设置')], rename: [t('重命名会话'), t('会话标题'), t('保存')], archive: [t('已归档对话')],
     issue: [t('引用工作项'), source === 'tapd' ? t('缺陷 ID') : t('工作项键，如 FLOW-123'), t('插入输入框')],
   }[type]
   const submit = entry => run(async () => {
@@ -309,12 +341,7 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
   })
   return h('dialog', { className: 'ag-dialog', ref, onCancel: close },
     h('header', null, labels[0], button(t('关闭'), close, icon('close'))),
-    type === 'channels' ? h('div', null,
-      h('p', null, t('已断开的会话仅供查看。重新扫码会创建独立的新会话。')),
-      data.channels.filter(c => !c.connected).map(entry => h('div', { key: entry.id, className: 'ag-line' },
-        scrollTitle(entry.title + ' · ' + entry.projectName), h('small', null, new Date(entry.updated).toLocaleString()),
-        button(t('查看'), () => { select(entry.project, entry); close() }))))
-    : type === 'archive' ? h('div', null,
+    type === 'archive' ? h('div', null,
       archive?.length === 0 && h('p', null, t('暂无已归档对话')),
       archive?.map(entry => h('div', { key: entry.id, className: 'ag-line' }, workflowLink(shell, entry), scrollTitle(entry.title),
         button(t('恢复'), () => submit(entry), undefined, { disabled: busy }))))

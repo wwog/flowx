@@ -2,10 +2,10 @@ import { t } from './locale.js'
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { api, button, icon, Menu, useAction, useAgentEvents, useAgentRead } from './ui.js'
-import { Sidebar, Dialog, scrollTitle } from './projects.js'
+import { Sidebar, PersonalTree, Dialog, scrollTitle } from './projects.js'
 import { Queue } from './tasks.js'
 import { Organizer } from './organizer.js'
-import { SessionActivity } from './dispatches.js'
+import { SessionActivity, label } from './dispatches.js'
 import { Messages } from './messages.js'
 import { Request } from './request.js'
 import { Composer } from './composer.js'
@@ -83,21 +83,18 @@ export function Agent(props) {
   return props.loadingView ? null : h(AgentView, { ...props, list })
 }
 
-function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, FilePicker, cardView, visit, list }) {
+function AgentView({ sidebar, shell, state, css, festivals, resources, conversations, desktop, FilePicker, cardView, visit, list }) {
+  const { detail } = state
   const language = useSyncExternalStore(t.subscribe, t.snapshot)
   const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
   const browser = useSyncExternalStore(resources.subscribe, resources.snapshot)
   const browserAgent = useSyncExternalStore(resources.subscribeBrowser, resources.browserAgent)
   const { data = empty, error: listError, retry: refresh } = list
-  const home = data.channels.find(c => c.connected && c.provider === 'codex')
-  const opening = state.preferPersonal === state.selection
-  const personal = opening && home || data.channels.find(c => c.targets?.some(target => target.id === state.selection.chat))
-  const selection = useMemo(() => personal
-    ? { chat: personal.id, project: personal.project, provider: personal.provider, section: 'channel' }
-    : state.selection, [personal?.id, state.selection])
-  useLayoutEffect(() => {
-    if (personal) state.selection = selection
-  }, [personal, selection, state])
+  const home = state.personal && (data.channels.find(c => c.id === state.selection.chat || c.targets?.some(t => t.id === state.selection.chat))
+    ?? data.channels.find(c => c.connected && c.provider === 'codex') ?? data.channels.find(c => c.connected) ?? data.channels[0])
+  const selection = useMemo(() => home
+    ? { chat: home.id, project: home.project, provider: home.provider, section: 'channel', turn: state.selection.turn }
+    : state.selection, [home?.id, home?.project, state.selection])
   const { compose } = selection
   const [dialog, open] = useState(null)
   const [readTurn, setReadTurn] = useState(null)
@@ -107,19 +104,22 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
   const [, edit] = useState(0)
   const input = useRef(null)
   const main = useRef(null)
-  const chat = data.chats.find(c => c.id === selection.chat) ?? data.channels.find(c => c.id === selection.chat)
+  const chat = state.personal ? home : data.chats.find(c => c.id === selection.chat)
+  useLayoutEffect(() => {
+    if (detail && chat?.title && !visit.aborted) detail.rename(chat.title)
+  }, [detail, chat?.title, visit])
   const disconnected = chat?.connected === false
   const channelId = chat?.channel && chat.id
   const self = data.projects.find(p => p.self)
   const projectId = compose ? self?.id ?? '' : chat?.project ?? selection.project
-  const project = data === empty ? undefined : projectId === '' ? unbound
+  const project = data === empty || state.personal && !home ? undefined : projectId === '' ? unbound
     : data.projects.find(p => p.id === projectId) ?? self ?? data.projects[0] ?? unbound
   const choices = [unbound, ...data.projects]
   useEffect(() => {
     state.directory = project?.cwd
     return () => { state.directory = undefined }
   }, [project?.cwd])
-  const provider = chat ? data.providers.find(p => p.id === chat.provider) :
+  const provider = state.personal && !home ? undefined : chat ? data.providers.find(p => p.id === chat.provider) :
     data.providers.find(p => p.id === selection.provider) ?? data.providers[0]
   const modelProject = !channelId && provider?.projectSessions && project?.id
   const key = compose?.key ?? (chat?.id || project?.id)
@@ -135,7 +135,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
   const mode = provider && (provider.modes.find(m => m.id === selectedMode)
     ?? (selectedMode ? { name: t('选择权限') } : provider.modes[0]))
   // Start both reads together, but only expose history for a listed chat.
-  const stream = useChatStream(data === empty ? selection.chat : chat?.id, refresh, visit)
+  const stream = useChatStream(!detail && data === empty ? selection.chat : chat?.id, refresh, visit)
   const { offline, reload, patchState } = stream
   const history = chat && stream.history
   const historyError = chat && stream.error
@@ -143,7 +143,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
   const turns = history?.turns ?? []
   const latest = turns.at(-1)
   const running = ['queued', 'running'].includes(latest?.status)
-  const syncId = chat?.canSync && !chat.running && !running ? chat.id : undefined
+  const syncId = !detail && chat?.canSync && !chat.running && !running ? chat.id : undefined
   const session = useProjectSession(syncId, visit, offline, reload, refresh)
   const locked = session.occupied
   const steerable = running && latest.steerable && !chat?.channel
@@ -153,14 +153,14 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
   const [floating, present] = useState(false)
   const [expanded, expand] = useState(false)
   useLayoutEffect(() => {
-    if (queue || visit.aborted || !browser?.attachChat) return
+    if (detail || state.personal || queue || visit.aborted || !browser?.attachChat) return
     const detach = browser.attachChat({
       title: chat?.title, present,
       focus() { input.current?.focus({ preventScroll: true }) },
     })
     visit.addEventListener('abort', detach, { once: true })
     return () => { visit.removeEventListener('abort', detach); detach() }
-  }, [browser, chat?.title, queue, visit])
+  }, [browser, chat?.title, detail, queue, visit])
   useLayoutEffect(() => {
     if (!floating) { expand(false); return }
     const close = e => { if (!main.current?.contains(e.target) && !e.target.closest('dialog')) expand(false) }
@@ -183,6 +183,8 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
     edit(n => n + 1)
   }
   function select(id, entry, agent = provider?.id, section = 'project', compose) {
+    if (state.personal && entry && entry.id !== chat?.id) return conversations.open(entry, entry.turn)
+    if (detail) return
     state.selection = { section, project: id, chat: entry?.id, turn: entry?.turn, provider: entry?.provider || agent, compose }
     edit(n => n + 1)
     fail('')
@@ -205,7 +207,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
 
   const query = channelId ? '?channel=' + encodeURIComponent(channelId)
     : modelProject ? '?project=' + encodeURIComponent(modelProject) : ''
-  const modelsPath = provider && !queue && !disconnected && '/models/' + provider.id + query
+  const modelsPath = !detail && provider && !queue && !disconnected && '/models/' + provider.id + query
   const { data: models = [], loading, error: loadError, retry } = useAgentRead(modelsPath, { visit })
   const modelError = loadError || (modelsPath && !loading && !models.length && t('没有可用模型'))
 
@@ -263,13 +265,13 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
     reload()
     await refresh()
   })
-  const canBranch = provider && history?.canBranch && !chat.channel
+  const canBranch = !detail && provider && history?.canBranch && !chat.channel
   const branchDisabled = running || chat?.running || busy || !!branching
   const branchPoint = locked && canBranch && turns.findLast(turn => turn.status === 'completed')
   const cwd = chat?.project ? project?.cwd : history?.workspace
   const actions = useMemo(() => ({
     visit, browser, browserAgent, cwd, fail, speak: desktop?.speak, pending: branching, branchDisabled,
-    applyPatch: !branchDisabled && !locked && (async (turn, action) => {
+    applyPatch: !detail && !branchDisabled && !locked && (async (turn, action) => {
       fail('')
       try { patchState(await api('/chats/' + encodeURIComponent(chat.id) + '/file-patch', { turn, action })) }
       catch (e) {
@@ -296,7 +298,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
   const stop = () => api('/chats/' + chat.id + '/interrupt', { turn: turns.at(-1).id }).catch(e => fail(e.message))
   const showHistory = floating && !!chat && (expanded || !!pending || disconnected || locked)
   return h('div', {
-    className: 'ag-main' + (floating ? ' ag-floating' : '') + (showHistory ? ' ag-show-history' : ''), ref: main,
+    className: 'ag-main' + (detail ? ' ag-detail' : '') + (floating ? ' ag-floating' : '') + (showHistory ? ' ag-show-history' : ''), ref: main,
     onKeyDown: floating ? e => {
       if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing && !e.target.closest('.ag-menu,dialog')) {
         expand(false)
@@ -304,8 +306,15 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
     } : undefined,
   },
     h('style', null, css),
-    createPortal(h(Sidebar, { data, project, chatId: chat?.id, readTurn, state, select, shell, updateChat, visit,
+    home && createPortal(h(PersonalTree, { key: home.id, data, home, dispatches: history?.dispatches, conversations, visit }), sidebar),
+    !state.personal && !detail && createPortal(h(Sidebar, { data, project, chatId: chat?.id, readTurn, state, select, shell, updateChat, visit,
       showQueue: () => select(project?.id, null, provider?.id, 'queue'), open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
+    detail ? chat && h('header', { className: 'ag-head ag-detail-head' },
+      scrollTitle(project.name),
+      offline && h('small', null, t('正在重新连接…')),
+      h('small', null, label(chat.waiting || (running ? latest.status : chat.lastStatus))),
+      h('div', { className: 'ag-spacer' }),
+      button(t('在智能体中打开'), detail.open, icon('expand', 16))) :
     queue ? h(Queue, { data, shell, open: t => select(t.project, { id: t.chat, turn: t.turn }) }) :
     h('header', { className: floating ? 'ag-head' : 'ag-head fx-titlebar' },
       showHistory ? h(Menu, { title: t('切换聊天'), trigger: [h('span', null, chat.title || t('聊天')), icon('down', 12)] },
@@ -314,15 +323,27 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
           { key: c.id, 'aria-current': c.id === chat.id }))) : chat && scrollTitle(chat.title),
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, t('正在重新连接…')),
+      state.personal && button(t('任务中心'), () => shell.navigate('tasks'), icon('tasks', 18)),
       chat?.connected && !floating && h(Organizer, { key: chat.id, home: chat, data }),
       chat?.connected && !floating && h(SessionActivity, { data, home: chat, select, fail }),
       showHistory && running && h('span', { className: 'ag-live', role: 'status', 'aria-label': t('正在运行') }),
       showHistory && !pending && !locked && !disconnected && button(t('收起消息'), () => expand(false), icon('minus', 15))),
-    queue || (data === empty && selection.chat) ? null : chat ? h(Messages, { key: 'history-' + chat.id, language, turns, pending, questionId: question?.itemId,
+    queue || (data === empty && (selection.chat || state.personal)) ? null : detail && !chat ?
+      h('p', { className: 'ag-hint' }, t('此会话已归档或不可见。')) : state.personal && !home ?
+      h('div', { className: 'ag-empty' }, h('h1', null, t('个人助理')),
+        h('p', null, t('请在应用中启用 Codex。')),
+        shell.pages().includes('apps') && button(t('前往应用'), () => shell.navigate('apps'))) : chat ? h(Messages, { key: 'history-' + chat.id, language, turns, pending, questionId: question?.itemId,
       floating, minimized: floating && !showHistory, hasText: !!draft.text,
-      shell, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
+      shell, conversations, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
+      welcome: chat.connected && history && !turns.length && h('div', { className: 'ag-welcome' },
+        h('span', { className: 'ag-mascot', 'aria-hidden': true }),
+        h('h1', null, t('今天要我帮你做什么？')),
+        h('div', null, button(t('汇总任务'), () => suggest(t('帮我汇总各项目的任务进展和待处理事项。')), undefined,
+          { disabled: !!draft.text || busy }),
+          button(t('委托智能体'), () => suggest(t('请挑选合适的项目会话，必要时新建会话，帮我')), undefined,
+            { disabled: !!draft.text || busy }))),
       unreadTurn: chat.unreadTurn, setReadTurn, locked,
-      editMessage: provider?.canEditMessages && !locked && !chat.channel && !chat.running && !busy ? editMessage : undefined,
+      editMessage: !detail && provider?.canEditMessages && !locked && !chat.channel && !chat.running && !busy ? editMessage : undefined,
       dispatches: history?.dispatches, chats: chat?.channel ? data.chats : undefined,
       workflowMessages: history?.workflowMessages, storage: state.storage, scrollDate: data.settings?.scrollDate,
       attachmentCount, connected: chat.connected, restoreText: chat.connected && !draft.text && !attachmentCount ? text => {
@@ -348,7 +369,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
       error ? button(t('关闭提示'), () => fail(''), icon('close')) : button(t('重试'), listError ? refresh : historyError ? reload : retry)),
     session.error && !error && !readError && !modelError && h('div', { className: 'ag-error', role: 'alert' }, session.error,
       !locked && button(t('重试'), session.sync)),
-    data !== empty && !provider && !disconnected && h('div', { className: 'ag-error' }, t('未找到可用的智能体，请启用对应插件并重启 host。')),
+    data !== empty && !detail && !state.personal && !provider && !disconnected && h('div', { className: 'ag-error' }, t('未找到可用的智能体，请启用对应插件并重启 host。')),
     pending && !pending.async && h(Request, { key: pending.id, request: pending, visit, chat: chat.id, fail }),
     question && h(Request, { key: latest.id + '/' + question.itemId, request: question, visit, fail, hidden: question !== pending,
       sending: busy || (running ? !canAnswer : !provider || disconnected),
@@ -359,7 +380,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, desktop, 
       shell.pages().includes('apps') && button(t('前往应用'), () => shell.navigate('apps'))),
     locked && h(Occupied, { retry: session.sync, busy: session.busy || branchDisabled, inProgress: session.inProgress,
       branch: branchPoint && (() => actions.branch(branchPoint.id)) }),
-    !queue && project && !disconnected && !locked && h(Composer, { key, visit, project, projects: choices, desktop, FilePicker,
+    !detail && !queue && project && !disconnected && !locked && h(Composer, { key, visit, project, projects: choices, desktop, FilePicker,
       browserAgent: !chat?.channel && !running && browserAgent?.choices ? browserAgent : undefined,
       floating, reveal: () => expand(true),
       upload: upload?.key === key ? upload?.controller : null,

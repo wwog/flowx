@@ -63,13 +63,19 @@ export function catalog(ctx: Context, extensions: Map<string, Extension>, option
         { key: string, value: string, evidence: string, revision: string }, ['key', 'value']),
       operation('forget', 'Remove one explicit note by exact key when requested.', { key: string }, ['key']),
       operation('goals', 'List ongoing and finished goals, current step, blockers and evidence.', { offset }, [], false),
-      operation('goal', 'On request, plan 1 to 8 ordered steps in visible chats. A separate final turn in the last chat verifies the acceptance criteria. ' +
-        'Repairs repeat only the last step on explicit verification feedback, default 0, up to 2.',
-        { title: string, verify: string, repairs: { type: 'integer', minimum: 0, maximum: 2 },
+      operation('goal', 'Delegate one ordered plan. First step specifies chat or project ID and exact new chat title. Use {text} to continue in the same worker. ' +
+        'Matching project and title share a worker. Flowx runs verify automatically in a separate read-only session in the last project. ' +
+        'Never include that review in steps. For two operations then independent acceptance use exactly two steps plus verify. ' +
+        'Default one targeted repair. Only explicitly requested post-acceptance actions belong in finalize (last worker).',
+        { title: string, verify: { ...string, description: 'All final acceptance criteria and reviewer instructions. Runs once after work and again after corrections.' },
+          finalize: string, repairs: { type: 'integer', minimum: 0, maximum: 2 },
           steps: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'object', additionalProperties: false,
-            properties: { chat: string, text: string }, required: ['chat', 'text'] } } }, ['title', 'steps', 'verify']),
-      operation('goalControl', 'Pause future steps, resume, retry the blocked step, or cancel future steps.',
-        { id: string, revision: string, action: { enum: ['pause', 'resume', 'retry', 'cancel'] } }, ['id', 'action']),
+            properties: { chat: string, project: string, title: string, text: string }, required: ['text'],
+            oneOf: [{ maxProperties: 1 }, { required: ['chat'], not: { anyOf: [{ required: ['project'] }, { required: ['title'] }] } },
+              { required: ['project', 'title'], not: { required: ['chat'] } }] } } }, ['title', 'steps', 'verify']),
+      operation('goalControl', 'Pause, resume, explicitly retry, or cancel. Confirm uncertain effects only with explicit user confirmation and exact quoted evidence.',
+        { id: string, revision: string, evidence: string, action: { enum: ['pause', 'resume', 'retry', 'cancel', 'confirm'] } },
+        ['id', 'revision', 'action']),
       operation('schedules', 'List timed delegations and their latest results.', { offset }, [], false),
       operation('schedule', 'Only on request. Use at (ISO with offset) OR cron (five fields) and optional IANA timezone. ' +
         'summary sends a session progress digest. dispatch requires chat ID and text. For briefing omit at and cron. ' +
@@ -88,6 +94,17 @@ export function catalog(ctx: Context, extensions: Map<string, Extension>, option
         fields(args, 'query', 'offset')
         const query = args.query ? id(args.query, 'query').toLowerCase() : ''
         return page(personal.list().filter(row => (row.title + ' ' + row.project).toLowerCase().includes(query)), index(args.offset), 30)
+      },
+    }, {
+      id: 'action:agent.projects', group: 'extension', write: false,
+      description: 'List visible projects, including those with no sessions. current is the Personal Agent project.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {
+        query: { type: 'string' }, offset: { type: 'integer', minimum: 0 },
+      } },
+      async execute(args) {
+        fields(args, 'query', 'offset')
+        const query = args.query ? id(args.query, 'query').toLowerCase() : ''
+        return page(personal.projects().filter(row => row.title.toLowerCase().includes(query)), index(args.offset), 30)
       },
     }, {
       id: 'action:agent.watches', group: 'extension', write: false,
@@ -133,14 +150,20 @@ export function catalog(ctx: Context, extensions: Map<string, Extension>, option
       },
     }, {
       id: 'action:agent.dispatch', group: 'extension', write: true,
-      description: 'Send a requested task to an idle Agent session by chat ID. Returns a launch receipt only.',
-      inputSchema: { type: 'object', additionalProperties: false, required: ['chat', 'text'], properties: {
-        chat: { type: 'string' }, text: { type: 'string', minLength: 1, maxLength: 200000 },
+      description: 'Delegate a task. Use an idle chat ID OR a project ID and short title to create a new session. Returns a launch receipt only.',
+      inputSchema: { type: 'object', additionalProperties: false, required: ['text'],
+        oneOf: [{ required: ['chat'], not: { required: ['title'] } }, { required: ['project', 'title'], not: { required: ['chat'] } }],
+        properties: {
+          chat: { type: 'string' }, project: { type: 'string' }, title: { type: 'string', maxLength: 48 },
+          text: { type: 'string', minLength: 1, maxLength: 200000 },
       } },
       async execute(args, approve, signal) {
-        fields(args, 'chat', 'text')
+        const create = args.project !== undefined
+        if (create) fields(args, 'project', 'title', 'text')
+        else fields(args, 'chat', 'text')
         const { text } = args
         if (typeof text !== 'string' || !text.trim() || text.length > 200000) throw new Error('Invalid task text')
+        if (create) return personal.create(id(args.project, 'project'), id(args.title, 'title'), text, approve, signal)
         return personal.dispatch(id(args.chat, 'chat'), text, approve, signal)
       },
     })

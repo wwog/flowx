@@ -1154,7 +1154,7 @@ test('Weixin rejects untrusted QR destinations and cancels old approvals on repl
   assert.equal((await history(f.host, second.chat)).turns[1].input.text, '新会话')
 })
 
-test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with direct text delivery', async t => {
+test('Apps QR dialog accepts the phone PIN and opens the independent Personal Agent home with direct text delivery', async t => {
   const f = await fixture(t)
   const { window } = new JSDOM('<div id="flowx-root"></div>', { url: f.host.base })
   const { document, Node } = window
@@ -1207,7 +1207,10 @@ test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with 
   assert.equal(find('.ag-head [aria-label="新建聊天"]'), null)
   await until(() => !!find('.ag-model')?.textContent.includes('Claw model'))
   assert.match(find('.ag-model').textContent, /中/)
-  assert.equal(document.querySelectorAll('.ag-side [aria-label="Personal Agent"]').length, 1)
+  assert.ok(find('.ag-pa-side .ag-pa-root'))
+  assert.equal(find('.ag-side .ag-search'), null)
+  assert.equal(find('.ag-children li'), null)
+  assert.ok(find('[data-nav=personal][aria-current=page]'))
   assert.match(find('.ag-bottom').textContent, /帮我批准/)
   const input = find('.ag-compose textarea') as HTMLTextAreaElement
   function type(value: string) {
@@ -1255,7 +1258,7 @@ test('Apps QR dialog accepts the phone PIN and opens the pinned Agent chat with 
   assert.ok((await f.host.url('/api/apps/weixin/disconnect', post)).ok)
   await until(() => !find('[aria-label="直发微信"]'))
   assert.ok(find('.ag-compose'))
-  assert.ok(find('.ag-side [aria-label="Personal Agent"]'))
+  assert.ok(find('[data-nav=personal][aria-current=page]'))
   assert.ok(find('.ag-sent-images img'))
 })
 

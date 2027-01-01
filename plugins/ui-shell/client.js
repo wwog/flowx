@@ -1812,7 +1812,9 @@ export function apply(ctx) {
     let hiddenViews = savedTabs('hiddenViews')
     let updateHiddenViews
     const lastPage = ctx.manifest.preferences?.lastPage
-    const initialPage = desktop?.page || (hiddenViews.has(lastPage) ? undefined : lastPage)
+    const hasPersonal = !hiddenViews.has('personal') && ['flowx-agent', 'flowx-agent-codex'].every(
+      name => ctx.manifest.plugins.some(plugin => plugin.name === name))
+    const initialPage = desktop?.page || (hasPersonal ? 'personal' : hiddenViews.has(lastPage) ? undefined : lastPage)
     // A replacement shell inherits this window's selection, even if another
     // window changed lastPage or the desktop specified a different launch page.
     let activeView = root.dataset.reloadPage || (pages.has(initialPage) ? initialPage : undefined)
@@ -2143,7 +2145,9 @@ export function apply(ctx) {
         activeView = id
       }
       renderNav()
-      if (caller.pluginName === 'flowx-agent' && id === 'agent') tabs.watchRunning(caller, id, 'runningChats', t(' 个会话'))
+      if (caller.pluginName === 'flowx-agent' && (id === 'agent' || id === 'personal')) {
+        tabs.watchRunning(caller, id, id === 'personal' ? 'runningPersonal' : 'runningChats', t(' 个会话'))
+      }
       if (activeView === id) renderMain()
       return { id, slot }
     }

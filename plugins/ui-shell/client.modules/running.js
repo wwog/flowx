@@ -35,10 +35,10 @@ export const runningStyles = `
 .fx-running-note button:hover { background: var(--fx-hover); }
 `
 
-async function entries(agent, signal) {
+async function entries({ agent, id: page }, signal) {
   if (agent) {
     const { chats } = await apiRequest('/agent/running', { signal })
-    return chats.map(({ id, title, project, projectName, channel, workflow }) => ({
+    return chats.filter(chat => !!chat.channel === (page === 'personal')).map(({ id, title, project, projectName, channel, workflow }) => ({
       key: id, title, detail: [channel && !title.includes(channel) && channel,
         channel ? t('私聊') : workflow ? t('工作流') : t('项目'), projectName].filter(Boolean).join(' · '),
       target: { project, chat: id },
@@ -52,7 +52,7 @@ async function entries(agent, signal) {
   })
 }
 
-// Keep one popup for both tabs. Mount beside the tab, including in the overflow
+// Keep one popup for all tabs. Mount beside the tab, including in the overflow
 // grid, so entering a row doesn't dismiss its parent or trigger a tab click.
 export function installRunning(list, signal, onOpen) {
   const items = new Map()
@@ -129,7 +129,7 @@ export function installRunning(list, signal, onOpen) {
     menu.refreshTimer = undefined
     const request = menu.request = new AbortController()
     try {
-      const result = await entries(menu.item.agent, request.signal)
+      const result = await entries(menu.item, request.signal)
       if (!request.signal.aborted) render(menu, result)
     } catch {
       if (request.signal.aborted) return
@@ -187,7 +187,7 @@ export function installRunning(list, signal, onOpen) {
 
   function watch(ctx, id, field, unit) {
     const badge = h('span', { class: 'fx-nav-running', role: 'status' })
-    const item = { id, ctx, agent: id === 'agent', badge, count: 0 }
+    const item = { id, ctx, agent: id === 'agent' || id === 'personal', badge, count: 0 }
     items.set(id, item)
     badge.onpointerenter = event => { if (!event.buttons && event.pointerType !== 'touch') open(item) }
     badge.onclick = event => {
@@ -196,7 +196,8 @@ export function installRunning(list, signal, onOpen) {
       else open(item)
     }
     function update(activity) {
-      const next = activity?.[field] ?? 0
+      const count = activity?.[field] ?? 0
+      const next = id === 'agent' ? count - (activity?.runningPersonal ?? 0) : count
       if (item.count === next) return
       const visible = item.count > 0
       item.count = next

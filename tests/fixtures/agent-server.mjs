@@ -325,6 +325,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (threads > 1) send('item/completed', { threadId: 'unloaded-thread', item: { type: 'agentMessage', id: 'old', text: 'stale' } })
     history = saved ? saved.history : []
     const sampling = resume && p.permissions === ':read-only'
+    const verification = !resume && p.permissions === ':read-only' && p.approvalPolicy === 'never'
     if (sampling) {
       assert.ok(!isolated)
       assert.deepEqual(p.config.mcp_servers, {})
@@ -332,7 +333,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (isolated && p.projectId) assert.equal(p.ephemeral, false)
     else if (isolated || p.permissions === ':read-only') assert.equal(p.ephemeral, true)
     assert.equal(p.dynamicTools, undefined)
-    if (p.permissions === ':read-only') assert.equal('serviceTier' in p, false)
+    if (p.permissions === ':read-only' && !verification) assert.equal('serviceTier' in p, false)
     if (p.serviceTier != null) {
       assert.equal(p.model, 'test')
       assert.ok(['priority', 'ultrafast'].includes(p.serviceTier))
@@ -354,7 +355,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     loaded.set(session.threadId, { session, config, history, native: !thread.ephemeral && thread, messages: new Map(),
       positions: saved ? saved.positions : [] })
     const full = p.permissions === ':danger-full-access'
-    assert.equal(p.approvalPolicy, full || sampling ? 'never' : 'on-request')
+    assert.equal(p.approvalPolicy, full || sampling || verification ? 'never' : 'on-request')
     assert.ok(!('sandbox' in p))
     assert.ok([':read-only', ':workspace', ':danger-full-access'].includes(p.permissions))
     reply({ thread, initialTurnsPage: saved ? { data: [saved.last] } : null, isolatedDynamicTools: p.isolatedDynamicTools,
@@ -496,7 +497,25 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     reply({ turn: { id: session.turnId } })
     send('item/agentMessage/delta', { itemId: 'a', delta: ' world' })
-    if (text === 'model info') {
+    if (text.startsWith('持续目标 · mock 目录核验\n')) {
+      const review = text.includes('仅核验目标')
+      assert.equal(isolated, false)
+      assert.equal(config.ephemeral, review)
+      assert.equal(config.permissions, review ? ':read-only' : ':workspace')
+      if (review) {
+        assert.equal(config.approvalPolicy, 'never')
+        assert.equal(config.approvalsReviewer, 'user')
+        assert.equal(config.config['features.memories'], false)
+        assert.equal(config.config['features.apps'], false)
+        assert.deepEqual(config.config.mcp_servers, {})
+        assert.equal(config.config['mcp_servers.flowx_runtime'], undefined)
+        assert.equal(history.length, 0)
+      }
+      const proof = JSON.stringify({ pid: process.pid, cwd: config.cwd, thread: session.threadId })
+      send('item/completed', { item: { type: 'agentMessage', id: 'a', phase: 'final_answer',
+        text: (review ? 'FLOWX_VERIFIED: ' : 'FLOWX_OK: ') + proof } })
+      complete('completed')
+    } else if (text === 'model info') {
       const data = { model: p.model, effort: p.effort, serviceTier: p.serviceTier,
         resumed: !!config.threadId, ephemeral: config.ephemeral ?? false }
       send('item/completed', { item: { type: 'agentMessage', id: 'a', text: JSON.stringify(data) } })

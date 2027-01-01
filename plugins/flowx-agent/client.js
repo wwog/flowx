@@ -6,6 +6,7 @@ import { ModeConfirmation } from './client.modules/pickers.js'
 import { WikiSettings } from './client.modules/wiki.js'
 import { AgentSettings } from './client.modules/settings.js'
 import { mountIssueTasks } from './client.modules/tasks.js'
+import { TaskCenter } from './client.modules/center.js'
 import { Agent } from './client.modules/agent.js'
 import { css } from './client.modules/style.js'
 
@@ -13,6 +14,7 @@ export const inject = ['slots', 'shell']
 
 export function apply(ctx) {
   const state = { drafts: new Map(), storage: ctx.storage }
+  const personal = { drafts: new Map(), storage: ctx.storage, selection: {}, personal: true }
   let restoring
   async function restoreView() {
     const view = await ctx.storage.get('view').catch(() => null)
@@ -55,6 +57,63 @@ export function apply(ctx) {
     },
     browserAgent: () => ctx.get('agent.browser'),
   }
+  const details = new Map()
+  const listeners = new Set()
+  let selected
+  function current(id) {
+    if (selected === id) return
+    selected = id
+    for (const notify of listeners) notify()
+  }
+  const conversations = {
+    subscribe(notify) { listeners.add(notify); return () => listeners.delete(notify) },
+    snapshot: () => selected,
+    open(chat, turn) {
+      const browser = resources.snapshot()
+      if (!browser?.openTab) return ctx.shell.navigate('agent', { chat: chat.id, turn })
+      ctx.shell.closeSidebar()
+      const existing = details.get(chat.id)
+      if (existing) return existing.jump(turn)
+      const child = { selection: { chat: chat.id, turn, detail: true }, drafts: new Map(), storage: ctx.storage }
+      const page = chatPage(child)
+      let controller
+      const handle = browser.openTab({
+        icon: 'chat', title: chat.title || t('聊天'),
+        mount(rename) {
+          child.detail = { rename, open() {
+            handle.close()
+            ctx.shell.navigate('agent', { chat: chat.id, turn: child.selection.turn })
+          } }
+          return {
+            node: page.node,
+            visible(value) {
+              if (!value) {
+                if (selected === chat.id) current()
+                controller?.abort()
+                controller = undefined
+              } else if (!controller) {
+                controller = new AbortController()
+                current(chat.id)
+                page.activate({ signal: controller.signal })
+              }
+            },
+            dispose() {
+              this.visible(false)
+              details.delete(chat.id)
+              page.dispose()
+            },
+          }
+        },
+      })
+      details.set(chat.id, { close: handle.close, jump(next) {
+        if (next) child.selection = { chat: chat.id, turn: next, detail: true }
+        const active = controller
+        handle.show()
+        if (active && next) page.activate({ signal: active.signal })
+      } })
+    },
+  }
+  ctx.effect(() => () => { for (const tab of [...details.values()]) tab.close() })
   ctx.provide('agent.confirmWorkflowAccess', async (owner, workflow, option) => {
     if (!owner.isConnected) return
     if (workflow.project.includes('{{')) throw new Error(t('完全访问需要固定项目。请先选择本地项目或将项目留空。'))
@@ -105,16 +164,38 @@ export function apply(ctx) {
     return { node, dispose: () => root.unmount() }
   })
   ctx.shell.registerPage({
+    id: 'personal', label: t.label('个人助理'), order: -2, sidebar: true,
+    iconPath: 'M12 3l2.3 6.7L21 12l-6.7 2.3L12 21l-2.3-6.7L3 12l6.7-2.3L12 3ZM19 2v5m-2.5-2.5h5',
+  }, ({ sidebar }) => chatPage(personal, sidebar))
+  ctx.shell.registerPage({
     id: 'agent', label: t.label('智能体'), order: -1, sidebar: true, cache: 'pinned',
-  }, ({ sidebar }) => {
+  }, ({ sidebar }) => chatPage(state, sidebar))
+
+  ctx.shell.registerPage({
+    id: 'tasks', label: t.label('任务中心'), order: -0.5,
+    iconPath: 'M9 5h12M9 12h12M9 19h12M2 5l1.5 1.5L6 3.5M2 12l1.5 1.5L6 10.5M2 19l1.5 1.5L6 17.5',
+  }, () => {
+    const node = document.createElement('div')
+    node.className = 'fx-agent'
+    const root = createRoot(node)
+    return { node, activate: ({ signal }) => root.render(h(TaskCenter, { shell: ctx.shell, conversations, css, visit: signal })),
+      dispose: () => root.unmount() }
+  })
+
+  function chatPage(state, sidebar) {
     const node = document.createElement('div')
     node.className = 'fx-agent'
     const root = createRoot(node)
     function render(signal, loadingView) {
-      root.render(h(MediaProvider, { visit: signal }, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, resources, visit: signal,
+      root.render(h(MediaProvider, { visit: signal }, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, resources, conversations, visit: signal,
         loadingView, desktop: ctx.get('desktop'), FilePicker: ctx.get('filePicker'), cardView: kind => ctx.get('agent.card.' + kind) })))
     }
     async function activate({ target, signal }) {
+      if (state.detail) return render(signal, false)
+      if (state.personal) {
+        if (target?.chat) state.selection = { chat: target.chat, turn: target.turn }
+        return render(signal, false)
+      }
       if (!state.folds) {
         // The sidebar request does not depend on the saved selection.
         render(signal, true)
@@ -127,9 +208,9 @@ export function apply(ctx) {
         state.selection = { section: 'project', compose }
       } else if (target?.project || target?.chat) {
         state.selection = { project: target.project, chat: target.chat, turn: target.turn, section: 'project' }
-      } else state.preferPersonal = state.selection
+      }
       render(signal, false)
     }
     return { node, activate, dispose: () => root.unmount() }
-  })
+  }
 }

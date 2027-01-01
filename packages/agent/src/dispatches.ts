@@ -2,6 +2,7 @@ import { toUSVString } from 'node:util'
 import { safeText } from '@flowx/discovery/privacy'
 import { HttpError } from '@flowx/server'
 import type { FlowxDatabase } from '@flowx/sqlite'
+import type { Goal } from './goals.ts'
 import type { Turn } from './store.ts'
 import type { Request } from './channel-dialog.ts'
 import { channelNote } from './channel-progress.ts'
@@ -19,9 +20,13 @@ export interface DispatchSource extends Origin {
   local: boolean
   previous?: string
   goal?: string
+  goalRevision?: string
+  stage?: Goal['phase']
 }
 
 export interface DispatchReport extends Origin {
+  goal?: string | null
+  stage?: Goal['phase'] | null
   /** The first target turn identifies the task. Answers can advance its current turn. */
   turn: string
   current: string
@@ -56,6 +61,9 @@ export function dispatchStore(db: FlowxDatabase, touch: (chat: string, time: num
     updated INTEGER NOT NULL, summary TEXT NOT NULL DEFAULT '', delivery TEXT,
     status TEXT NOT NULL DEFAULT 'running', routes TEXT NOT NULL, local INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS agent_goal_turns (
+    turn TEXT PRIMARY KEY REFERENCES agent_dispatches(turn), goal TEXT NOT NULL REFERENCES agent_goals(id), stage TEXT NOT NULL
+  );
   CREATE INDEX IF NOT EXISTS agent_dispatch_chat ON agent_dispatches(chat,updated);
   CREATE INDEX IF NOT EXISTS agent_dispatch_batch ON agent_dispatches(chat,source) WHERE source IS NOT NULL;
   CREATE INDEX IF NOT EXISTS agent_dispatch_open ON agent_dispatches(status) WHERE status IN ('running','asyncInput');
@@ -64,8 +72,8 @@ export function dispatchStore(db: FlowxDatabase, touch: (chat: string, time: num
     WHERE status='running' AND EXISTS (SELECT 1 FROM agent_turns WHERE id=agent_dispatches.current AND status='interrupted');
   UPDATE agent_dispatches SET delivery='uncertain' WHERE delivery='sending';`)
   const columns = `SELECT d.turn,d.current,d.chat,d.source,d.watch,d.project,d.title,d.after_turn AS afterTurn,d.updated,
-    d.summary,d.delivery,d.status,d.status NOT IN ('running','asyncInput') AS finished,t.chat AS target
-    FROM agent_dispatches d JOIN agent_turns t ON t.id=d.current`
+    g.goal,g.stage,d.summary,d.delivery,d.status,d.status NOT IN ('running','asyncInput') AS finished,t.chat AS target
+    FROM agent_dispatches d JOIN agent_turns t ON t.id=d.current LEFT JOIN agent_goal_turns g ON g.turn=d.turn`
   const byId = db.prepare(columns + ' WHERE d.current=?')
   function get(id: string) { return byId.get(id) as unknown as DispatchReport }
   return {
@@ -85,10 +93,10 @@ export function dispatchStore(db: FlowxDatabase, touch: (chat: string, time: num
         .all().map(row => {
           const report = get(String(row.current))
           const { chat, source, title, project, watch } = report
-          return { report, origin: { chat, source, title, project, watch, routes: JSON.parse(String(row.routes)) as string[], local: !!row.local } }
+          return { report, origin: { chat, source, title, project, watch, stage: report.stage ?? undefined, routes: JSON.parse(String(row.routes)) as string[], local: !!row.local } }
         })
     },
-    start({ chat, source, title, project, previous, routes, local, watch }: DispatchSource, id: string, at: number, status: 'running' | 'asyncInput' = 'running') {
+    start({ chat, source, title, project, previous, routes, local, watch, goal, stage }: DispatchSource, id: string, at: number, status: 'running' | 'asyncInput' = 'running') {
       if (previous) {
         const changed = db.prepare(`UPDATE agent_dispatches SET current=?,updated=?,status='running',delivery=NULL
           WHERE chat=? AND source IS ? AND current=? AND status='asyncInput'
@@ -100,6 +108,7 @@ export function dispatchStore(db: FlowxDatabase, touch: (chat: string, time: num
       db.prepare(`INSERT INTO agent_dispatches(turn,current,chat,source,watch,title,project,after_turn,updated,routes,local,status)
         VALUES (?,?,?,?,?,?,?,(SELECT id FROM agent_turns WHERE chat=? ORDER BY rowid DESC LIMIT 1),?,?,?,?)`)
         .run(id, id, chat, source, watch ?? null, title, project, chat, at, JSON.stringify(routes), Number(local), status)
+      if (goal) db.prepare('INSERT INTO agent_goal_turns(turn,goal,stage) VALUES (?,?,?)').run(id, goal, stage!)
     },
     finish(chat: string, turn: Turn, last?: Turn['items'][number]) {
       const at = Date.now()

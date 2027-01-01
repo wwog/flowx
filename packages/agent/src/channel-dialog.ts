@@ -17,6 +17,7 @@ const once = '允许此次'
 const reject = '拒绝此次'
 const session = '允许此次对话'
 const auto = '帮我审批'
+export const channelDetailLimit = 1200
 
 function describe({ request, autoReview, workflow, dispatch }: ChannelPrompt, index: number) {
   const { questions, title, reason, summary, detail, sessionHint } = request
@@ -39,7 +40,7 @@ function describe({ request, autoReview, workflow, dispatch }: ChannelPrompt, in
   const info = safeText(request.channelDetail ?? summary ?? (command ? detail : ''))
   // Redaction in a provider-supplied field must never consume the following operation or decisions.
   return [dispatch && dispatch + ' · 待审批', workflow && safeText(workflow), '需要确认 · ' + safeText(title), reason && safeText(reason),
-    info && (info.length > 1200 ? info.slice(0, 1200) + '…（完整详情见 Flowx）' : info),
+    info && (info.length > channelDetailLimit ? info.slice(0, channelDetailLimit) + '…（完整详情见 Flowx）' : info),
     '请单独回复\n' + actions.join('\n')].filter(Boolean).join('\n')
 }
 

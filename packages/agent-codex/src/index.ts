@@ -164,13 +164,14 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
   signal.addEventListener('abort', stop, { once: true })
   try {
     signal.throwIfAborted()
-    const full = input.policy === 'full-access'
+    const verification = input.verification
+    const full = !verification && input.policy === 'full-access'
     const reviewOnly = input.policy === 'marketplace-review'
     const metadata = input.policy === 'chat-title' ? chatTitle : input.policy === 'activity-label' ? activityLabel : undefined
-    const reviewer = input.policy === 'auto' ? 'auto_review' : 'user'
-    const permissions = full ? ':danger-full-access' : reviewOnly || metadata ? ':read-only' : ':workspace'
-    const policy = full ? 'never' : 'on-request'
-    const mcp = input.mcp
+    const reviewer = !verification && input.policy === 'auto' ? 'auto_review' : 'user'
+    const permissions = full ? ':danger-full-access' : reviewOnly || metadata || verification ? ':read-only' : ':workspace'
+    const policy = full || verification ? 'never' : 'on-request'
+    const mcp = verification ? undefined : input.mcp
     const project = input.channel
       ? await channelProject(rpc, ctx.storage, input.channel, input.cwd, options) : undefined
     const personal = input.projectChat ? await projectThread(rpc, input.cwd, input.session, input.editSession) : undefined
@@ -180,8 +181,8 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
     if (personal?.resume) await writers?.release(personal.resume)
     const guard = full ? await commandGuard(rpc, input.cwd) : undefined
     signal.throwIfAborted()
-    const overrides: Payload = reviewOnly || metadata ? {
-      'features.shell_tool': false, 'features.memories': false, 'features.apps': false,
+    const overrides: Payload = reviewOnly || metadata || verification ? {
+      ...!verification && { 'features.shell_tool': false }, 'features.memories': false, 'features.apps': false,
       'memories.generate_memories': false, 'memories.use_memories': false,
       web_search: 'disabled', mcp_servers: {},
     } : { ...guard?.config }
@@ -204,7 +205,7 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
       approvalPolicy: policy, approvalsReviewer: reviewer, permissions,
       ...metadata && { isolatedDynamicTools: true, environments: [],
         baseInstructions: metadata.baseInstructions, developerInstructions: metadata.developerInstructions },
-      config: personal || project || mcp || reviewOnly || metadata || guard ? overrides : undefined,
+      config: personal || project || mcp || reviewOnly || metadata || verification || guard ? overrides : undefined,
     }
     const result = resume
       ? await rpc.call('thread/resume', { ...config, threadId: resume, excludeTurns: true,
@@ -264,7 +265,7 @@ async function run(rpc: Connection, input: CodexInput, sink: TurnSink, ctx: Cont
       retained = result
     }
     const expectedTurnId = turnId
-    if (!full && reviewer !== 'auto_review') sink.setAutoReview?.(async () => {
+    if (!full && !verification && reviewer !== 'auto_review') sink.setAutoReview?.(async () => {
       const result = await rpc.call('turn/settings/update', { threadId, turnId: expectedTurnId, approvalsReviewer: 'auto_review' })
       if (result.status !== 'applied') throw new Error('Codex 未切换审核者')
     })
@@ -490,16 +491,16 @@ export function apply(ctx: Context, raw: unknown) {
       return projectActivities(rpc, cwd, session, signal)
     },
     run: (input, sink) => withCodex(async (rpc, available) => {
-      const followModel = input.projectChat && (!input.model || !input.effort)
+      const followModel = (input.projectChat || input.verification) && (!input.model || !input.effort)
       const followSpeed = input.serviceTier === null && available.some(m => m.serviceTiers?.length)
       let list = available
       if (input.channel) list = channelModels(available)
       else if (!input.channel && (followModel || followSpeed)) {
-        list = await projectModels(rpc, available, input.projectChat ? input.cwd : undefined)
+        list = await projectModels(rpc, available, input.projectChat || input.verification ? input.cwd : undefined)
       }
       const model = input.model ? list.find(m => m.id === input.model) : list.find(m => m.default)
       if (input.images.length && model && !model.images) throw new Error('当前模型不支持图片，请切换到支持图片的模型。')
-      if ((input.channel || input.projectChat) && model) {
+      if ((input.channel || input.projectChat || input.verification) && model) {
         input = { ...input, model: model.id,
           effort: input.effort && model.efforts.includes(input.effort) ? input.effort : model.defaultEffort }
       }

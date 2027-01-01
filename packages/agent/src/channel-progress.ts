@@ -4,6 +4,7 @@ import type { Turn } from './store.ts'
 
 // Fallback messages use fixed labels. Never interpolate tool data or plan text.
 const operations = new Map([
+  ['action:agent.goals', '查看持续目标'], ['action:agent.goal', '安排多步委托'], ['action:agent.goalControl', '处理持续目标'],
   ['action:agent.summary', '汇总任务'], ['action:agent.schedules', '查询定时委托'],
   ['action:agent.schedule', '创建定时委托'], ['action:agent.scheduleControl', '管理定时委托'],
   ['action:agent.memories', '查阅长期记忆'], ['action:agent.remember', '整理长期记忆'], ['action:agent.forget', '删除长期记忆'],

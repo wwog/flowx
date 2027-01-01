@@ -117,7 +117,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   }
   assert.equal(calls.length, 0)
   assert.equal(kernel.get('shell').activeView(), 'main')
-  assert.equal(find('[data-nav]')?.dataset.nav, 'agent')
+  assert.equal(find('[data-nav]')?.dataset.nav, 'personal')
   find('[data-nav="agent"]')!.click()
   assert.match((await wait('.ag-empty p')).textContent!, /创建工作流.*创建插件.*flowx/)
   assert.ok(find('.ag-empty .ag-mascot[role="img"][aria-label="Flowx 智能体"]'))

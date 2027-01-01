@@ -3,7 +3,7 @@ import { api, button, icon, Menu, sentTime } from './ui.js'
 import { Request } from './request.js'
 import { t } from './locale.js'
 
-function label(status) {
+export function label(status) {
   switch (status) {
     case 'approval': return t('待审批')
     case 'input': case 'asyncInput': return t('需要用户输入')
@@ -86,7 +86,7 @@ function ActivityList({ rows, projects, home, select, fail }) {
       const name = (names.get(row.project) || t('未绑定项目')) + ' · ' + row.title
       if (!matches(name)) return null
       const status = row.waiting || (row.stalled ? 'stalled' : row.queued ? 'queued' : row.running ? 'running' : row.lastStatus)
-      const editable = !row.workflowRun && row.lastTurn && (row.running || !row.waiting)
+      const editable = !row.workflowRun && row.lastTurn && (row.running || !row.waiting && !row.managed)
       return h('div', { key: row.id },
         button(name + ' · ' + label(status), () => select(row.project, row), [
           h('span', null, name), h('small', { 'data-status': status }, label(status)),
@@ -111,18 +111,18 @@ export function SessionActivity({ data, home, select, fail }) {
   h(ActivityList, { rows, projects: data.projects, home, select, fail }))
 }
 
-export const Dispatch = memo(function Dispatch({ report, shell, visible, language, visit, fail }) {
-  const { status, project, title, summary, delivery, updated, target, current, request } = report
+export const Dispatch = memo(function Dispatch({ report, conversations, visible, language, visit, fail }) {
+  const { status, project, title, summary, delivery, updated, current, request } = report
   const name = project + ' · ' + title
   const state = label(status)
   return h('section', { className: 'ag-dispatch', 'data-sent-at': updated, 'data-status': status },
     h('div', null, icon('branch', 15), h('strong', null, (report.watch ? t('关注') : t('调度')) + ' · ' + state),
-      button(t('打开会话') + ' · ' + name, () => shell.navigate('agent', { chat: target, turn: current }),
+      button(t('打开会话') + ' · ' + name, () => conversations.open(visible, current),
         [h('span', null, name), icon('right', 12)], { disabled: !visible }),
       sentTime(updated)),
     visible && request && h(Request, { key: current + request.id, dispatch: report, request, chat: report.chat, visit, fail }),
     summary && h('p', null, summary),
-    visible?.lastTurn === current && h(Controls, { key: current, home: report.chat, row: visible, status, fail }),
+    visible?.lastTurn === current && (visible.running || !report.goal) && h(Controls, { key: current, home: report.chat, row: visible, status, fail }),
     delivery === 'uncertain' && h('small', null, t('未能确认手机收到通知，请核对收件情况。')),
     delivery === 'skipped' && h('small', null, t('未发送手机通知')))
 })

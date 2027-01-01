@@ -198,8 +198,12 @@ test('linked chats use the same permission-scoped development tools as the defau
         const [search, read, call] = tools
         const project = ctx.discovery!.session({ scope: 'manage', signal: sink.signal,
           async approve() { assert.fail('reference session only reads') } })
-        assert.equal(instructions, project.instructions)
+        const lines = instructions.split('\n')
+        assert.match(lines.pop()!, /Personal Agent.*delegate complex work via action:agent\.goal/)
+        assert.equal(lines.join('\n'), project.instructions)
+        assert.doesNotMatch(project.instructions, /action:agent\.goal/)
         assert.match(call.description, /action:agent.dispatch/)
+        assert.match(call.description, /final acceptance ONLY in verify, never in steps/)
         assert.doesNotMatch(project.tools[2].description, /action:agent.dispatch/)
         assert.deepEqual(JSON.stringify(tools.slice(0, 2)), JSON.stringify(project.tools.slice(0, 2)))
         const catalog = await actionCatalog(search)

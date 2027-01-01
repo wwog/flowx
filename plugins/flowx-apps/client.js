@@ -361,7 +361,7 @@ function page(ctx, { sidebar, closeSidebar, page: owner }, cache) {
     return app.name + t(' 未注册分类视图 apps.view.') + app.view + t('，请检查插件是否已启用。')
   }
   function openChat(app) {
-    if (app.agentChat && ctx.shell.pages().includes('agent')) return () => ctx.shell.navigate('agent', app.agentChat)
+    if (app.agentChat && ctx.shell.pages().includes('personal')) return () => ctx.shell.navigate('personal', app.agentChat)
   }
   const paths = {
     all: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',

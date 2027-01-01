@@ -80,6 +80,23 @@ export function useAction() {
   return { busy, error, fail, run, execute }
 }
 
+// One refresh event can reach both the main chat and an open detail tab.
+// Coalesce only synchronous reads so a later event always gets a fresh snapshot.
+let listing
+function readList(signal) {
+  if (!listing || listing.controller.signal.aborted) {
+    const controller = new AbortController()
+    listing = { controller, readers: 0, promise: api('', undefined, controller.signal) }
+    queueMicrotask(() => { listing = undefined })
+  }
+  const batch = listing
+  batch.readers++
+  signal.addEventListener('abort', () => {
+    if (!--batch.readers) batch.controller.abort()
+  }, { once: true })
+  return batch.promise
+}
+
 // Read-only endpoints also use POST for structured parameters. Keep the last
 // result while refreshing the same resource, never across chats or projects.
 export function useAgentRead(path, { body, version, visit } = {}) {
@@ -106,7 +123,7 @@ export function useAgentRead(path, { body, version, visit } = {}) {
     set(old => background && old.key === key ? { ...old, loading: true }
       : { key, version, loading: true, data: old.key === key ? old.data : undefined })
     try {
-      let data = await api(path, body, controller.signal)
+      let data = await (path === '' && body === undefined ? readList(controller.signal) : api(path, body, controller.signal))
       if (controller.signal.aborted) return
       if (request.cursor && request.cursor !== data.cursor) return retry()
       snapshot.current = data?.cursor
@@ -141,41 +158,59 @@ export function useAgentRead(path, { body, version, visit } = {}) {
   }
 }
 
-// Keep one stream for the lifetime of the view, even as the selected chat or issue changes.
+// The main conversation and the visible resource tab use one EventSource and
+// one offline retry timer. Later subscribers already start their own HTTP read.
+let stream
+function agentStream() {
+  const events = openEvents('/api/agent/events', window.EventSource)
+  const listeners = new Set()
+  let timer, connected = false
+  function poll() {
+    timer ??= setInterval(() => {
+      for (const listener of listeners) listener.sync()
+    }, 2500)
+    if (events) for (const listener of listeners) listener.disconnect(true)
+  }
+  if (events) {
+    events.addEventListener('hello', event => {
+      const initial = !connected && !timer
+      connected = true
+      clearInterval(timer)
+      timer = undefined
+      for (const listener of listeners) {
+        listener.disconnect(false)
+        listener.sync(event, initial)
+      }
+    })
+    events.addEventListener('refresh', event => {
+      for (const listener of listeners) listener.sync(event)
+    })
+    for (const type of ['turn', 'workflow-message', 'dispatch']) events.addEventListener(type, event => {
+      for (const listener of listeners) listener.update(event)
+    })
+    events.onerror = poll
+  } else poll()
+  return listener => {
+    listeners.add(listener)
+    listener.disconnect(!!events && !!timer)
+    return () => {
+      if (!listeners.delete(listener) || listeners.size) return
+      clearInterval(timer)
+      if (events) { events.onerror = null; events.close() }
+      stream = undefined
+    }
+  }
+}
+
 export function useAgentEvents(refresh, onMessage, visit) {
   const [offline, disconnect] = useState(false)
   const sync = useEffectEvent(refresh)
   const update = useEffectEvent(event => onMessage?.(event))
   useEffect(() => {
     if (visit?.aborted) return
-    let timer, connected = false
-    const events = openEvents('/api/agent/events', window.EventSource)
-    function poll() {
-      timer ??= setInterval(sync, 2500)
-      disconnect(!!events)
-    }
-    if (events) {
-      events.addEventListener('hello', event => {
-        const initial = !connected && !timer
-        connected = true
-        clearInterval(timer)
-        timer = undefined
-        disconnect(false)
-        sync(event, initial)
-      })
-      events.addEventListener('refresh', sync)
-      events.addEventListener('turn', update)
-      events.addEventListener('workflow-message', update)
-      events.addEventListener('dispatch', update)
-      events.onerror = poll
-    } else poll()
-    function stop() {
-      visit?.removeEventListener('abort', stop)
-      clearInterval(timer)
-      events?.close()
-    }
-    visit?.addEventListener('abort', stop)
-    return stop
+    const unsubscribe = (stream ??= agentStream())({ sync, update, disconnect })
+    visit?.addEventListener('abort', unsubscribe, { once: true })
+    return () => { visit?.removeEventListener('abort', unsubscribe); unsubscribe() }
   }, [visit])
   return offline
 }
@@ -224,6 +259,7 @@ const paths = {
   agents: 'M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM2.5 20a6.5 5.5 0 0 1 13 0M16 5a3.5 3.5 0 0 1 0 7m1 3q4.5.5 4.5 5',
   compact: 'M4 12h16M12 2v6m-3-3 3 3 3-3m-3 17v-6m-3 3 3-3 3 3',
   signal: 'M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8 16a6 6 0 0 1 8 0M12 19h.1',
+  tasks: 'M9 5h12M9 12h12M9 19h12M2 5l1.5 1.5L6 3.5M2 12l1.5 1.5L6 10.5M2 19l1.5 1.5L6 17.5',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',
   settings: 'M4 7h3m5 0h8M4 17h8m5 0h3M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Zm5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z',
   book: 'M6 6H4.5Q3 6 3 7.5v10Q3 19 4.5 19c3 0 5.5.5 7.5 2 2-1.5 4.5-2 7.5-2Q21 19 21 17.5v-10Q21 6 19.5 6C16 6 14 7 12 9v12c-1-2.6-3.3-4.3-6-5V3c2.6.6 5 2.7 6 6',

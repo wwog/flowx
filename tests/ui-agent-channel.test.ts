@@ -1,13 +1,13 @@
 /// <reference lib="dom" />
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { setupClient, windowStream } from './dom.ts'
+import { setupClient, windowStream, mockEventSource } from './dom.ts'
 import { waitFor } from './helpers.ts'
 
-test('Agent keeps channel, project and recent rings moving across refresh, visibility and cached visits', async t => {
+test('Agent keeps project and recent rings moving across refresh, visibility and cached visits', async t => {
   const mount = setupClient(t, { unmountMs: 25 })
   const project = { id: 'p', name: 'flowx', cwd: '/tmp/flowx', bindings: {} }
-  const chat = { id: 'c', title: '项目聊天', project: 'p', provider: 'fixture', mode: 'ask', running: true }
+  const chat = { id: 'c', title: '项目聊天', project: 'p', provider: 'fixture', mode: 'ask', running: true, waiting: null as string | null }
   const channel = { ...chat, id: 'tg', title: 'Telegram · @bot', channel: 'Telegram', connected: true, waiting: null as string | null }
   const stream = windowStream(t)
   const frames = new Map<number, FrameRequestCallback>()
@@ -23,27 +23,28 @@ test('Agent keeps channel, project and recent rings moving across refresh, visib
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], channels: [channel],
       providers: [{ id: 'fixture', name: 'Fixture', modes: [{ id: 'ask', name: '由我批准' }] }] })
-    if (url === '/api/agent/chats/tg') return Response.json({ turns: [], requests: [] })
+    if (url === '/api/agent/chats/c') return Response.json({ turns: [], requests: [] })
     if (url.startsWith('/api/agent/models/')) return Response.json([{ id: 'm', name: 'Test', efforts: [] }])
     throw Error(url)
   })
   const kernel = await mount(['flowx-agent', 'ui-shell'])
   const shell = kernel.get('shell')
-  shell.navigate('agent', { project: 'p', chat: 'tg' })
+  shell.navigate('agent', { project: 'p', chat: 'c' })
   const rings = () => [...document.querySelectorAll('.ag-spin[aria-label="进行中"] path')]
-  const telegram = await waitFor(() => document.querySelector('.ag-side > .ag-chat.selected .ag-spin path'))
+  const projectRing = await waitFor(() => document.querySelector('.ag-nested .ag-spin path'))
+  assert.equal(document.querySelector('.ag-side > .ag-chat'), null)
   function advance(time: number, angle: number) {
     assert.equal(frames.size, 1)
     const [frame] = frames.values()
     frames.clear()
     frame!(time)
-    assert.deepEqual(rings().map(arc => arc.getAttribute('transform')), Array(3).fill('rotate(' + angle + ' 5.5 5.5)'))
+    assert.deepEqual(rings().map(arc => arc.getAttribute('transform')), Array(2).fill('rotate(' + angle + ' 5.5 5.5)'))
   }
   advance(200, 90)
   chat.title = '新标题'
   stream().emit('refresh', {})
   await waitFor(() => document.querySelector('.ag-nested [aria-label="新标题"]'))
-  assert.equal(rings()[0], telegram)
+  assert.equal(rings()[0], projectRing)
   advance(400, 180)
   hidden = true
   document.dispatchEvent(new window.Event('visibilitychange'))
@@ -62,20 +63,20 @@ test('Agent keeps channel, project and recent rings moving across refresh, visib
   assert.equal(frames.size, 0)
   shell.navigate('agent')
   await waitFor(() => frames.size)
-  assert.equal(rings()[0], telegram)
+  assert.equal(rings()[0], projectRing)
   advance(2600, 90)
   chat.running = false
-  channel.waiting = 'approval'
+  chat.waiting = 'approval'
   stream().emit('refresh', {})
-  const approval = await waitFor(() => document.querySelector('.ag-side > .ag-chat .ag-chat-prompt.approval'))
+  const approval = await waitFor(() => document.querySelector('.ag-nested .ag-chat-prompt.approval'))
   assert.equal(approval.textContent, '待审批')
   assert.equal(frames.size, 0)
-  channel.waiting = null
+  chat.waiting = null
   chat.running = true
   stream().emit('refresh', {})
-  await waitFor(() => rings().length === 3)
+  await waitFor(() => rings().length === 2)
   advance(2800, 180)
-  assert.equal(telegram.getAttribute('transform'), 'rotate(90 5.5 5.5)')
+  assert.equal(projectRing.getAttribute('transform'), 'rotate(90 5.5 5.5)')
 })
 
 test('a removed permission never silently selects the default or prevents choosing it', async t => {
@@ -95,7 +96,7 @@ test('a removed permission never silently selects the default or prevents choosi
     return Response.json({ ok: true })
   })
   const kernel = await mount(['flowx-agent', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: 'p', chat: 'c' })
+  kernel.get('shell').navigate('personal', { project: 'p', chat: 'c' })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const mode = await waitFor(() => find('.ag-mode button'))
   assert.equal(mode.textContent, '选择权限')
@@ -141,7 +142,7 @@ test('workflow receipts merge with a loading channel, preserve approval and draf
   })
   const kernel = await mount(['flowx-agent', 'ui-shell'])
   const shell = kernel.get('shell')
-  shell.navigate('agent', { project: 'p', chat: 'c' })
+  shell.navigate('personal', { project: 'p', chat: 'c' })
   await waitFor(() => loading)
   const source = { definitionId: 'report', workflowTitle: '天气通知', runId: 'first' }
   const before = { chat: 'c', id: 1, created: Date.now(), direction: 'sent', afterTurn: null,
@@ -212,12 +213,17 @@ test('Personal Agent opens by default, preserves the draft across route changes 
     }
     throw Error(url)
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'], { lastPage: 'agent' })
+  const kernel = await mount(['flowx-agent', 'flowx-agent-codex', 'ui-shell'], { lastPage: 'agent' })
   const shell = kernel.get('shell')
+  assert.equal(shell.activeView(), 'personal')
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)
   const selected = (title: string) => waitFor(() => find('.ag-head')?.textContent === title)
   await selected(home.title)
+  const delegate = await waitFor(() => find('[aria-label="委托智能体"]'))
+  delegate.click()
   const input = await waitFor(() => document.querySelector<HTMLTextAreaElement>('.ag-box textarea'))
+  await waitFor(() => input.value.includes('新建会话'))
+  assert.equal(sent.length, 0)
   Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '草稿')
   input.dispatchEvent(new window.Event('input', { bubbles: true }))
   const button = await waitFor(() => find('[aria-label="直发Telegram"]:enabled'))
@@ -235,8 +241,9 @@ test('Personal Agent opens by default, preserves the draft across route changes 
   await selected(chat.title)
   shell.navigate('main')
   shell.navigate('agent')
-  await selected(home.title)
-  shell.navigate('agent', { chat: 'tg', project: project.id })
+  await selected(chat.title)
+  assert.equal(find('.ag-side [aria-label="Personal Agent"]'), null)
+  shell.navigate('personal', { chat: 'tg', project: project.id })
   await selected(home.title)
 })
 
@@ -263,7 +270,7 @@ test('Personal Agent shows live sessions and merges dispatch updates without scr
     if (url.startsWith('/api/agent/models/')) return Response.json([{ id: 'm', name: 'Test', efforts: [] }])
     throw Error(url)
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'], { lastPage: 'agent' })
+  const kernel = await mount(['flowx-agent', 'ui-shell'], { lastPage: 'personal' })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   await waitFor(() => loading)
   stream().emit('dispatch', { ...report, status: 'approval', request: { id: 'grant', title: '查看文件', detail: 'a.txt' } })
@@ -328,7 +335,7 @@ test('Personal Agent can watch a project and control a live chat before its firs
     }
     throw Error(url)
   })
-  await mount(['flowx-agent', 'ui-shell'], { lastPage: 'agent' })
+  await mount(['flowx-agent', 'ui-shell'], { lastPage: 'personal' })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const trigger = await waitFor(() => find('.ag-sessions > button'))
   assert.match(trigger.textContent, /待处理 1/)
@@ -408,7 +415,7 @@ test('Personal Agent organizer loads only on demand and Wiki settings expose sou
       sources: [{ path: 'sources/r1.md', key: '日报', updated: 1800000000000, excerpt: '原文' }] })
     throw Error(url)
   })
-  await mount(['flowx-agent', 'ui-shell'], { lastPage: 'agent' })
+  await mount(['flowx-agent', 'ui-shell'], { lastPage: 'personal' })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const trigger = await waitFor(() => find('.ag-organizer > button'))
   assert.equal(reads, 0)
@@ -467,4 +474,205 @@ test('Personal Agent organizer loads only on demand and Wiki settings expose sou
   await waitFor(() => byText('手动编辑'))
   byText('手动编辑').click()
   await waitFor(() => find('.ag-wiki pre').textContent === '原文')
+})
+
+test('Task center follows one live stream, deduplicates managed steps and opens the exact worker turn', async t => {
+  const mount = setupClient(t, { unmountMs: 25, visual: true })
+  const stream = windowStream(t)
+  const updated = Date.now()
+  const chat = { id: 'c', lastTurn: 'next', status: 'approval', title: '核对', available: true, running: true, recent: true, updated }
+  const report = { turn: 'initial', current: 'next', target: 'c', project: '项目', title: '核对', chat: 'pa',
+    request: { id: 'r', title: '允许核对吗', detail: '' }, status: 'approval', updated }
+  const goal = { id: 'goal', revision: 'rev', state: 'running', title: '持续核对', chat: 'pa', position: 0, turn: 'initial',
+    steps: [{ chat: 'c', title: '核对', text: '试运行' }], verify: '合计', updated }
+  let reads = 0
+  let done = false
+  const replies: any[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/agent/tasks/center') {
+      reads++
+      return Response.json({ cursor: '1', chats: [chat, { ...chat, id: 'other', title: '失败任务', lastTurn: 'b', status: 'failed' }],
+        goals: [goal], dispatches: [done ? { ...report, status: 'completed', summary: '完成核对', request: undefined } : report] })
+    }
+    if (url === '/api/agent/chats/pa/dispatch-reply') {
+      replies.push(JSON.parse(String(init.body)))
+      return Response.json({})
+    }
+    throw Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'], { lastPage: 'tasks' })
+  const shell = kernel.get('shell')
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const card = await waitFor(() => find('.ag-center-row .ag-dispatch .ag-primary'))
+  const events = stream()
+  events.emit('hello', { cursor: '1' })
+  for (let i = 0; i < 40; i++) events.emit('turn', { turn: { id: 'next' } })
+  assert.equal(document.querySelectorAll('.ag-center-row').length, 2)
+  assert.match(find('.ag-center-row').textContent, /持续核对.*待审批/s)
+  card.click()
+  await waitFor(() => replies.length === 1)
+  assert.equal(replies[0].current, 'next')
+  assert.equal(replies[0].turn, 'initial')
+  assert.equal(reads, 1)
+  const list = find('.ag-center-list')
+  list.scrollTop = 128
+  done = true
+  events.emit('refresh', {})
+  events.emit('dispatch', report)
+  await waitFor(() => list.textContent.includes('完成核对'))
+  assert.equal(list.scrollTop, 128)
+  assert.equal(reads, 2)
+  find('.ag-center nav [aria-label^="异常"]').click()
+  await waitFor(() => document.querySelectorAll('.ag-center-row').length === 1)
+  assert.match(list.textContent, /失败任务/)
+  find('.ag-center nav [aria-label^="全部"]').click()
+  const jump = await waitFor(() => find('.ag-dispatch [aria-label*="项目 · 核对"]'))
+  const navigate = t.mock.method(shell, 'navigate', () => {})
+  jump.click()
+  assert.deepEqual(navigate.mock.calls[0].arguments, ['agent', { chat: 'c', turn: 'next' }])
+  navigate.mock.restore()
+  shell.navigate('main')
+  assert.equal(events.closed, true)
+})
+
+test('task center groups goal receipts, retains reconciliation evidence and submits against the visible revision', async t => {
+  const mount = setupClient(t, { unmountMs: 25, visual: true })
+  const stream = windowStream(t)
+  const updated = Date.now()
+  const goal = { id: 'goal', revision: 'r1', state: 'blocked', phase: 'repair', title: '对账', chat: 'pa',
+    uncertain: true, repair: { index: 0, feedback: '税率不正确' }, attempts: 1, repairs: 2, position: 2, turn: null,
+    steps: [{ chat: 'a', title: '成本', text: '整理成本' }, { chat: 'b', title: '收入', text: '整理收入' }],
+    verify: '核对金额', finalize: '归档', updated }
+  const requests: any[] = []
+  let reads = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/agent/tasks/center') {
+      reads++
+      return Response.json({ cursor: '1', goals: [goal], chats: [],
+        dispatches: ['one', 'two'].map(turn => ({ turn, goal: 'goal', target: 'a', status: 'completed' })) })
+    }
+    if (url === '/api/agent/chats/pa/organizer') {
+      requests.push(JSON.parse(String(init.body)))
+      return Response.json({})
+    }
+    throw Error(url)
+  })
+  await mount(['flowx-agent', 'ui-shell'], { lastPage: 'tasks' })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const card = await waitFor(() => find('.ag-center-row .ag-goal'))
+  assert.equal(document.querySelectorAll('.ag-center-row').length, 1)
+  assert.match(card.textContent, /定向修正.*1.*税率不正确.*验收后操作.*归档/s)
+  find('[aria-label="已核对结果"]').click()
+  const input = await waitFor(() => document.querySelector<HTMLInputElement>('[aria-label="核对依据"]'))
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, '成本已含税')
+  input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  stream().emit('refresh', {})
+  await waitFor(() => reads >= 2)
+  assert.equal(input.value, '成本已含税')
+  find('.ag-goal form .ag-primary').click()
+  await waitFor(() => requests.length === 1)
+  assert.deepEqual(requests[0], { operation: 'goalControl', id: 'goal', revision: 'r1', action: 'confirm', evidence: '成本已含税' })
+})
+
+test('PA tree opens only visible delegated sessions, shares live events and reuses the tab for exact turn links', async t => {
+  const mount = setupClient(t, { visual: true, unmountMs: 25 })
+  const sources = mockEventSource(t, window)
+  const project = { id: 'p', self: true, name: 'flowx', bindings: {} }
+  const chat = { id: 'a', project: 'p', title: '核对报表', provider: 'codex', mode: 'ask', available: true }
+  const home = { ...chat, id: 'home', title: 'Personal Agent', connected: true, channel: 'Personal Agent', targets: [] }
+  const second = { ...chat, id: 'b', title: '汇总' }
+  const watched = { ...chat, id: 'w', title: '仅关注' }
+  const created = Date.now()
+  const turn = (chat: string, id: string, text: string) => ({ chat, id, status: 'completed',
+    input: { text, images: [], sentAt: created }, items: [{ id: 'final', type: 'message', text: '完成 ' + text, sentAt: created }] })
+  const report = (target: string, id: string) => ({ target, chat: 'home', turn: id, current: id,
+    title: target, project: project.name, afterTurn: 'pa', status: 'completed', updated: created })
+  const dispatches = [report('a', 'old'), report('a', 'new'), { ...report('w', 'watch'), watch: 'watch' }, report('hidden', 'h')]
+  let chats = [chat, second, watched]
+  const reads: string[] = []
+  const answers: any[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    reads.push(url)
+    if (url === '/api/agent') return Response.json({ projects: [project], chats, channels: [home],
+      providers: [{ id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: 'Ask' }] }] })
+    if (url === '/api/agent/chats/home') return Response.json({ turns: [turn('home', 'pa', '委托')], requests: [], dispatches })
+    if (url === '/api/agent/chats/a') return Response.json({ turns: [turn('a', 'old', '第一轮'), turn('a', 'new', '第二轮')], requests: [] })
+    if (url === '/api/agent/chats/b') return Response.json({ turns: [{ ...turn('b', 'sum', '合并报表'), status: 'running' }],
+      requests: [{ id: 'ask', title: '允许生成报表吗', kind: 'permissions' }] })
+    if (url === '/api/agent/chats/b/reply') {
+      answers.push(JSON.parse(String(init.body)))
+      return Response.json({})
+    }
+    if (url.startsWith('/api/agent/models/')) return Response.json([{ id: 'm', name: 'Test', efforts: [] }])
+    if (url.startsWith('/flowx/storage/')) return Response.json({})
+    throw Error(url)
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell', 'flowx-resource-browser'], { lastPage: 'personal' })
+  const shell = kernel.get('shell')
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const child = (name: string) => find('.ag-children [aria-label="' + name + '"]')
+  const tabs = () => [...document.querySelectorAll('.rb-tab [role=tab]')]
+  const view = () => find('.rb-pane:not([hidden]) .ag-messages')
+  const tree = await waitFor(() => child(chat.title) && find('.ag-pa-side'))
+  const stream = sources.find(e => e.url === '/api/agent/events')!
+  assert.equal(tree.querySelectorAll('li').length, 1)
+  assert.equal(reads.filter(url => url === '/api/agent/chats/a').length, 0)
+  assert.equal(child(watched.title), null)
+  find('.ag-pa-root').click()
+  await waitFor(() => !child(chat.title))
+  find('.ag-pa-root').click()
+  await waitFor(() => child(chat.title))
+  const feed = find('.ag-messages')
+  const input = find('.ag-box textarea') as HTMLTextAreaElement
+  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'PA 草稿')
+  input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  feed.scrollTop = 93
+  child(chat.title).click()
+  await waitFor(() => view()?.textContent.includes('第二轮'))
+  assert.equal(tabs().length, 1)
+  assert.equal(shell.activeView(), 'personal')
+  assert.equal(child(chat.title).getAttribute('aria-current'), 'true')
+  assert.equal(document.querySelectorAll('.ag-box textarea').length, 1)
+  const first = view()
+  first.scrollTop = 71
+  child(chat.title).click()
+  assert.equal(first.scrollTop, 71)
+  const jump = t.mock.fn()
+  Object.defineProperty(first.querySelector('article')!, 'scrollIntoView', { value: jump })
+  find('.ag-dispatch [aria-label*="flowx · a"]').click()
+  await waitFor(() => jump.mock.calls.length === 1)
+  assert.equal(tabs().length, 1)
+  assert.equal(reads.filter(url => url === '/api/agent/chats/a').length, 1)
+  stream.emit('dispatch', report('b', 'sum'))
+  await waitFor(() => child(second.title))
+  child(second.title).click()
+  await waitFor(() => view()?.textContent.includes('合并报表'))
+  assert.equal(tabs().length, 2)
+  assert.equal(child(second.title).getAttribute('aria-current'), 'true')
+  assert.equal(sources.filter(e => e.url === '/api/agent/events').length, 1)
+  find('.rb-pane:not([hidden]) [aria-label="允许这次"]').click()
+  await waitFor(() => answers.length === 1)
+  assert.equal(answers[0].request, 'ask')
+  stream.emit('turn', { turn: turn('b', 'sum', '汇总成功'), requests: [] })
+  await waitFor(() => view().textContent.includes('完成 汇总成功'))
+  child(chat.title).click()
+  await waitFor(() => view() === first && child(chat.title).getAttribute('aria-current') === 'true')
+  assert.equal(first.scrollTop, 71)
+  assert.equal(feed.scrollTop, 93)
+  assert.equal(input.value, 'PA 草稿')
+  assert.equal(reads.filter(url => url.startsWith('/api/agent/models/')).length, 1)
+  chats = [second, watched]
+  const listReads = reads.filter(path => path === '/api/agent').length
+  stream.emit('refresh', {})
+  await waitFor(() => !child(chat.title) && find('.rb-pane:not([hidden])').textContent.includes('已归档'))
+  assert.equal(view(), null)
+  assert.equal(reads.filter(path => path === '/api/agent').length, listReads + 1)
+  assert.equal(tree.querySelectorAll('li').length, 1)
+  find('.rb-tab [aria-label="关闭 核对报表"]').click()
+  await waitFor(() => tabs().length === 1)
+  find('.rb-tab [aria-label="关闭 汇总"]').click()
+  await waitFor(() => tabs().length === 0)
+  assert.equal(stream.closed, false)
+  shell.navigate('main')
+  assert.equal(stream.closed, true)
 })

@@ -121,7 +121,7 @@ test('background results share a dot across sidebar rows until the matching repl
   assert.equal(await wait('.ag-nested .ag-label'), label)
   assert.equal(label.getAttribute('aria-description'), '未读')
   assert.equal(tree.scrollTop, 72)
-  assert.ok(document.querySelector('.ag-side > .ag-chat .ag-unread'))
+  assert.equal(document.querySelector('.ag-side > .ag-chat .ag-unread'), null)
   chat.pinned = true
   stream().emit('refresh', {})
   await wait('.ag-tree > .ag-chat .ag-pinned')
@@ -145,7 +145,7 @@ test('background results share a dot across sidebar rows until the matching repl
   await waitFor(() => dots() === 0)
   assert.deepEqual(reads, ['one'])
   assert.equal(tree.scrollTop, 72)
-  assert.ok(document.querySelector('.ag-side > .ag-chat .ag-unread'))
+  assert.equal(document.querySelector('.ag-side > .ag-chat .ag-unread'), null)
 
   hidden = true
   turn.id = 'two'

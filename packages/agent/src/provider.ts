@@ -50,6 +50,8 @@ export interface Prompt {
   cwd: string
   /** Set by the host only for interactive turns in a local project. */
   projectChat?: boolean
+  /** Host-only independent goal check. Read-only, ephemeral, without delegated tools. */
+  verification?: boolean
   /** Set by the host for both local and incoming turns on a communication channel. */
   channel?: ChannelBinding
   session?: string
@@ -381,7 +383,7 @@ export interface ChannelWorkflowMessage {
 }
 
 export interface AgentsService {
-  runningCount(): number
+  runningCount(scope?: 'personal'): number
   register(provider: AgentProvider): Disposer
   requiredApp(provider: string): string | undefined
   checkWorkflow(config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>, location?: NodeLocation): string | undefined

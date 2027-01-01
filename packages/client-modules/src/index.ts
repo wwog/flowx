@@ -35,7 +35,7 @@ interface BootManifest {
   heartbeat?: string
   hostedBrowser?: boolean
   pollEvents?: boolean
-  activity?: { runningChats: number; runningWorkflows: number }
+  activity?: { runningChats: number; runningPersonal?: number; runningWorkflows: number }
   splash?: { name: string; url: string }
 }
 
@@ -291,6 +291,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   // Keep navigation current even when neither page is mounted. Only send counts.
   const activity = () => ({
     runningChats: ctx.agents?.runningCount() ?? 0,
+    runningPersonal: ctx.agents?.runningCount('personal') || undefined,
     runningWorkflows: ctx.workflows?.activity().running ?? 0,
   })
   const send = eventStream(ctx, '/flowx/client-events', () => ({

@@ -7,7 +7,7 @@ const templates = [
   { key: 'briefing', title: '主动简报', trigger: '到达简报或汇总时间', description: '汇总进度和待处理事项，早晚简报只发送变化。' },
   { key: 'delegate', title: '定时委托', trigger: '到达委托时间', description: '检查会话与权限后，按计划提交任务。' },
   { key: 'memory', title: '记忆自主维护', trigger: '个人消息处理完成', description: '整理明确的长期偏好和项目经验，冲突留待确认。暂停后仍可读写 Wiki。' },
-  { key: 'goal', title: '持续目标', trigger: '目标就绪或步骤完成', description: '逐步调度已有会话，最后单独核验。暂停不打断在途任务。' },
+  { key: 'goal', title: '持续目标', trigger: '目标就绪或步骤完成', description: '按步骤调度会话，独立只读验收，按需定向修正。暂停不打断在途任务。' },
 ] as const
 
 export type Automation = typeof templates[number]['key']

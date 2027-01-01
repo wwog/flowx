@@ -14,7 +14,7 @@ import { agentPolicies } from './provider.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
 import { channelDialog, type ChannelPrompt } from './channel-dialog.ts'
 import { answerMessage } from './answers.ts'
-import { goalNotice, goalPrompt, visibleGoal, type Goal } from './goals.ts'
+import { goalNotice, goalPrompt, goalTarget, visibleGoal, type Goal } from './goals.ts'
 import { memoryCandidate } from './wiki.ts'
 import { personalWorkflows } from './automations.ts'
 import { scheduleClock, type DeadlineClock, type Schedule } from './organizer.ts'
@@ -278,7 +278,12 @@ export function apply(ctx: Context, raw: unknown) {
   }
   const needsApproval = '请在此节点的权限模式中重新选择「完全访问」并手动确认'
   ctx.provide<AgentsService>('agents', {
-    runningCount: () => runningChats.size,
+    runningCount(scope) {
+      if (scope !== 'personal') return runningChats.size
+      let count = 0
+      for (const id of personal.keys()) if (runningChats.has(id)) count++
+      return count
+    },
     sessions,
     requiredApp: id => providers.get(id)?.provider.requiresApp,
     checkWorkflow(config, dynamic, location) {
@@ -508,9 +513,10 @@ export function apply(ctx: Context, raw: unknown) {
     return { entry, title: safeText(target.title), project: entry.project ? safeText(project(entry.project).name) : '未绑定项目' }
   }
 
-  function announceGoal(goal: Goal) {
+  function announceGoal(goal: Goal, localOnly = false) {
     const text = goalNotice(goal)
     send('workflow-message', store.workflowMessages.digest(goal.chat, 'goal:' + goal.revision, text, '持续目标'))
+    if (localOnly) return
     for (const route of recipients(goal)) void route.send(text, lifetime.signal).catch(() => {})
   }
   const pendingGoals = new Set<string>()
@@ -518,7 +524,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (lifetime.signal.aborted || !automations.enabled('goal')) return
     const goal = store.goals.get(id)
     if (goal?.state !== 'ready' || pendingGoals.has(goal.revision)) return
-    const step = goal.steps[Math.min(goal.position, goal.steps.length - 1)]
+    const step = goalTarget(goal)
     const busy = active.get(step.chat)
     if (busy) {
       void busy.done.then(() => advanceGoal(id))
@@ -538,19 +544,35 @@ export function apply(ctx: Context, raw: unknown) {
   }
   function launchStep(goal: Goal) {
     const { id } = goal
-    const step = goal.steps[Math.min(goal.position, goal.steps.length - 1)]
+    if (goal.phase === 'finalize' || goal.phase === 'repair') {
+      const stale = store.goals.invalidateReview(goal)
+      if (stale) {
+        announceGoal(stale)
+        send('refresh')
+        return
+      }
+    }
+    const step = goalTarget(goal)
     let reason = '来源或目标会话不可用'
     try {
       const home = chat(goal.chat)
-      if (!personal.has(home.id) || !chatAgent(home)) throw new Error()
-      const target = automatedTarget(home, step.chat, step.project, step.mode)
-      if (target.entry) {
-        const delegation = trackDispatch({ goal: id, chat: home.id, source: null, title: target.title,
-          project: target.project, routes: goal.routes, local: goal.local })
-        continueChat(target.entry, goalPrompt(goal), [], { delegation })
+      const agent = chatAgent(home)
+      if (!personal.has(home.id) || !agent) throw new Error()
+      const target = step.chat ? automatedTarget(home, step.chat, step.project, step.mode) : undefined
+      const mode = agent.modes.find(m => m.id === step.mode)
+      if (target && !target.entry) reason = target.error
+      else if (!mode || mode.confirmation || mode.policy === 'full-access') reason = '执行权限已变化'
+      else {
+        const verify = goal.phase === 'verify'
+        const delegation = trackDispatch({ goal: id, goalRevision: goal.revision, stage: goal.phase,
+          chat: home.id, source: null, title: verify ? '验收 · ' + goal.title : target?.title ?? step.name!,
+          project: target?.project ?? safeText(project(step.project).name), routes: goal.routes, local: goal.local })
+        const text = goalPrompt(goal)
+        if (target?.entry && !verify) continueChat(target.entry, text, [], { delegation })
+        else start({ project: step.project, mode: step.mode, provider: home.provider, model: goal.model,
+          effort: goal.effort, text }, { delegation })
         return
       }
-      reason = target.error
     } catch { /* do not expose provider errors */ }
     const current = store.goals.get(id)
     if (current?.revision === goal.revision) {
@@ -560,6 +582,7 @@ export function apply(ctx: Context, raw: unknown) {
   }
   function goalChanged(goal: Goal) {
     send('refresh')
+    if (goal.state === 'completed') return announceGoal(goal)
     if (goal.state !== 'ready') return
     // The launch reply precedes mobile approvals and results, even for a fast target.
     const parent = active.get(goal.chat)
@@ -581,7 +604,10 @@ export function apply(ctx: Context, raw: unknown) {
   }
   ctx.on('flowx/host-ready', () => {
     // No replay of interrupted work or old mobile notifications after a crash.
-    for (const turn of store.goals.unsettled()) store.goals.settle(store.dispatches.get(turn))
+    for (const turn of store.goals.unsettled()) {
+      const goal = store.goals.settle(store.dispatches.get(turn))
+      if (goal && goal.state !== 'ready' && goal.state !== 'cancelled') announceGoal(goal, true)
+    }
     for (const id of store.goals.ready()) queueMicrotask(() => advanceGoal(id))
   })
 
@@ -748,6 +774,30 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('GET', '/api/agent/running', () => ({
     chats: store.runningChats(runningChats).map(row => ({ ...row, workflow: !!active.get(row.id)?.origin })),
   }))
+  ctx.server.route('GET', '/api/agent/tasks/center', () => {
+    const homes = store.channels().map(c => c.id)
+    const reports = homes.flatMap(id => store.dispatches.recent(id).map(liveReport))
+    const goals = homes.flatMap(id => store.goals.recent(id).map(visibleGoal))
+    const questions = store.questionChats()
+    const ids = new Set([...active.keys(), ...questions, ...reports.map(r => r.target)])
+    for (const goal of goals) for (const step of goal.steps) if (step.chat) ids.add(step.chat)
+    const chats = store.taskChats(ids).map(row => {
+      const { id } = row
+      const job = active.get(id)
+      const waiting = waitingFor(job) ?? (questions.has(id) ? 'asyncInput' : null)
+      return { id, title: row.title, project: row.project, projectName: row.projectName, personal: !!row.channel,
+        available: providers.get(row.provider)?.owner === row.owner, workflowRun: !!row.runId,
+        running: !!job, steerable: !!job?.steer, waiting, updated: row.updated, lastTurn: row.lastTurn,
+        status: waiting ?? (job?.stalled ? 'stalled' : job?.turn.status ?? row.lastStatus),
+        recent: row.recent || !!job || !!waiting }
+    })
+    const visible = new Set(chats.map(c => c.id))
+    return { cursor: cursor(), chats, goals, dispatches: reports.map(r => ({
+      chat: r.chat, target: r.target, goal: r.goal, stage: r.stage, turn: r.turn, current: r.current, title: r.title, project: r.project,
+      updated: r.updated, summary: r.summary, status: r.status, delivery: r.delivery, watch: !!r.watch,
+      request: visible.has(r.target) ? r.request : undefined,
+    })) }
+  })
   ctx.server.route('GET', '/api/agent', () => {
     const questions = store.questionChats()
     const inbox = new Map<string, string>()
@@ -958,6 +1008,13 @@ export function apply(ctx: Context, raw: unknown) {
     if (!bytes || !type) throw new HttpError(404, 'UNKNOWN_WORKFLOW_IMAGE', '找不到这张工作流图片')
     return imageResponse(bytes, type)
   })
+  // Unbound sessions each have a private directory. Only the read-only
+  // verification turn and its answers may use the final worker's directory.
+  function reviewWorkspace(goalId?: string | null) {
+    const step = goalId && store.goals.get(goalId)?.steps.at(-1)
+    if (!step || !step.chat || step.project) invalid('找不到验收工作目录')
+    return workspace(step.chat)
+  }
   ctx.server.route('GET', '/api/agent/chats/:id', req => {
     const entry = chat(req.params.id)
     const { id, channel } = entry
@@ -970,8 +1027,10 @@ export function apply(ctx: Context, raw: unknown) {
       const index = turns.findIndex(turn => turn.id === job.replacing)
       if (index >= 0) turns.splice(index, turns.length - index - 1)
     }
+    const last = turns.at(-1)
+    const report = !entry.project && last ? store.dispatches.get(last.id) : undefined
     return { cursor: cursor(), turns, requests: requests(job), canBranch: !!branchMode(entry),
-      workspace: entry.project ? undefined : workspace(id),
+      workspace: entry.project ? undefined : report?.stage === 'verify' ? reviewWorkspace(report.goal) : workspace(id),
       dispatches: channel ? store.dispatches.list(id).map(liveReport) : undefined,
       workflowMessages: channel ? store.workflowMessages.list(id) : undefined }
   })
@@ -1276,11 +1335,12 @@ export function apply(ctx: Context, raw: unknown) {
     send('refresh')
   }
 
-  function actionsFor(entry: Chat, policy: Prompt['policy'], source: string | null, targets: ReturnType<typeof routes>, local: boolean, message?: string, memoryAttempt?: () => void) {
+  function actionsFor(entry: Chat, policy: Prompt['policy'], source: string | null, targets: ReturnType<typeof routes>,
+    local: boolean, message?: string, memoryAttempt?: () => void, ask?: TurnSink['ask']) {
     const agent = chatAgent(entry, true)
     if (!entry.channel || !personal.has(entry.id) || !agent) invalid('请选择当前 Personal Agent')
     return personalActions(entry, policy, { chat: entry.id, source, routes: targets.map(t => t.id), local }, {
-      store, active, syncing, agent, liveReport, message, goalChanged, changed: reconcileWatches, memoryAttempt,
+      store, active, syncing, agent, liveReport, message, ask, goalChanged, changed: reconcileWatches, memoryAttempt,
       pausedWorkflows: automations.pausedIds(),
       memoryMode: !automations.enabled('memory') ? 'manual' : memoryAttempt ? 'local' : 'auto',
       updated(schedule) {
@@ -1289,6 +1349,12 @@ export function apply(ctx: Context, raw: unknown) {
         send('refresh')
       },
       track: (job, origin) => job.follow(trackDispatch(origin)),
+      create(project, mode, text, origin) {
+        if (chatAgent(entry, true) !== agent || !personal.has(entry.id)) invalid('智能体插件已变化')
+        const job = start({ project, mode, text, provider: agent.id, model: entry.model, effort: entry.effort },
+          { delegation: trackDispatch(origin) })
+        return { ...turnRef(job), status: 'started', created: true }
+      },
       launch: (target, input, origin) => attachments.submit(input.files, files => {
         const delegation = trackDispatch(origin)
         return { ...turnRef(continueChat(target, input.text, input.images, { delegation, files, responses: input.responses })),
@@ -1390,7 +1456,7 @@ export function apply(ctx: Context, raw: unknown) {
       const { signal } = sink
       signal.throwIfAborted()
       const discovery = ctx.discovery
-      if (!agent.supportsMcp && !agent.supportsTools) return agent.run(prompt, sink)
+      if (prompt.verification || !agent.supportsMcp && !agent.supportsTools) return agent.run(prompt, sink)
       const lifetime = new AbortController()
       const scope = AbortSignal.any([signal, lifetime.signal])
       const available = !origin && !binding && options.browserClient
@@ -1404,7 +1470,7 @@ export function apply(ctx: Context, raw: unknown) {
         approval: input.policy === 'full-access' ? 'full-access'
           : agent.supportsMcp && input.policy === 'auto' ? 'provider' : 'user',
         currentChannel: channel?.id,
-        personal: binding ? actionsFor(entry, input.policy, job.turn.id, channel && deliver ? [channel] : copies, !channel, input.text, maintenance?.cancel) : undefined,
+        personal: binding ? actionsFor(entry, input.policy, job.turn.id, channel && deliver ? [channel] : copies, !channel, input.text, maintenance?.cancel, sink.ask) : undefined,
         present(card) {
           sink.item({ id: 'discovery/' + card.kind + '/' + card.id, type: 'card', text: card.title, card })
         },
@@ -1569,21 +1635,23 @@ export function apply(ctx: Context, raw: unknown) {
     } else if (permission.confirmation && mode !== existing?.mode && data.confirmed !== true) {
       invalid('此权限模式需要在智能体页面手动确认')
     }
-    const projectChat = !!(agent.projectSessions && value && !origin && !existing?.channel)
-    const resume = (!options.edit || options.edit.session) && (projectChat || agent.history !== 'messages')
+    const source = options.delegation?.source ?? (existing && options.responses ? delegated.get(existing.id)?.report : undefined)
+    const verification = source?.stage === 'verify'
+    const projectChat = !verification && !!(agent.projectSessions && value && !origin && !existing?.channel)
+    const resume = !verification && (!options.edit || options.edit.session) && (projectChat || agent.history !== 'messages')
     const keepModel = direct || (projectChat && data.model === undefined)
     const keepEffort = direct || (projectChat && data.effort === undefined && data.model === undefined)
     const keepSpeed = direct || options.origin || data.serviceTier === undefined
     const entry: Chat = {
       id: existing?.id ?? randomUUID(), project: projectId, provider: agent.id, owner, channel: existing?.channel,
-      title: existing?.title ?? '', updated: Date.now(), mode,
+      title: existing?.title ?? options.delegation?.source.title ?? '', updated: Date.now(), mode,
       model: keepModel ? existing?.model : data.model ? string(data.model) : undefined,
       effort: keepEffort ? existing?.effort : data.effort ? string(data.effort) : undefined,
       serviceTier: keepSpeed ? existing?.serviceTier : data.serviceTier === null ? null : string(data.serviceTier),
     }
-    const cwd = value?.cwd ?? workspace(entry.id)
+    const cwd = value?.cwd ?? (verification ? reviewWorkspace(source.goal) : workspace(entry.id))
     if (patching.has(cwd)) throw new HttpError(409, 'BUSY', '正在更新项目文件，请稍后重试')
-    if (!value) mkdirSync(cwd, { recursive: true })
+    if (!value && !verification) mkdirSync(cwd, { recursive: true })
     checkedDirectory(cwd)
     if (options.edit || existing?.mode !== mode) grants.delete(entry.id)
     // A workflow's reviewer or full-access grant must not elevate manual follow-ups.
@@ -1591,7 +1659,7 @@ export function apply(ctx: Context, raw: unknown) {
     const manualMode = previousMode?.policy === 'ask' && permission.policy !== 'ask' ? previousMode.id
       : origin && permission.policy === 'full-access' ? agent.modes[0].id : undefined
     const job = run(entry, agent, { ...options, origin, manualMode }, {
-      projectChat: projectChat || undefined,
+      verification: verification || undefined, projectChat: projectChat || undefined,
       editSession: options.edit?.session,
       session: resume ? existing?.session ?? undefined : undefined,
       cwd, text, images, mode, policy: permission.policy,

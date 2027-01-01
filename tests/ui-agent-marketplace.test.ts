@@ -34,7 +34,7 @@ test('market cards stay visible in collapsed Agent replies and install only the 
   const paths: string[] = []
   t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit = {}) => {
     if (path === '/flowx/storage/flowx-agent?key=view') return Response.json({})
-    if (path === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
+    if (path === '/api/agent') return Response.json({ projects: [project], chats: [], tasks: [], channels: [chat],
       providers: [{ id: chat.provider, name: 'Fixture', modes: [{ id: 'ask', name: 'Ask', policy: 'ask' }] }] })
     if (path.startsWith('/api/agent/models/fixture')) return Response.json([])
     if (path === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
@@ -71,7 +71,7 @@ test('market cards stay visible in collapsed Agent replies and install only the 
     throw Error(path)
   })
   const kernel = await mount(['flowx-marketplace', 'flowx-agent', 'flowx-plugins', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
+  kernel.get('shell').navigate('personal', { project: project.id, chat: chat.id })
   const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const firstIcon = '.fx-market-card:first-of-type > img'
   const secondIcon = '.fx-market-card + .fx-market-card > img'

@@ -356,6 +356,7 @@ function useMessageScroll(list, editing) {
   const followTail = useCallback(() => {
     const el = list.current
     if (!el?.isConnected) return
+    if (el.closest('[hidden]')) return
     const last = position.current
     const { scrollTop: top, scrollHeight: height, clientHeight } = el
     const gap = height - clientHeight - top
@@ -409,9 +410,9 @@ class MessageViewport extends Component {
   }
 }
 
-export const Messages = memo(function Messages({ language, turns: history, editMessage, workflowMessages, dispatches, chats, pending, questionId, shell, tasks, target,
+export const Messages = memo(function Messages({ language, turns: history, editMessage, workflowMessages, dispatches, chats, pending, questionId, shell, conversations, tasks, target,
   connected, restoreText, cardView, attachmentCount, actions, storage, unreadTurn, setReadTurn, locked, scrollDate = true,
-  floating, minimized, hasText }) {
+  floating, minimized, hasText, welcome }) {
   const list = useRef(null)
   useResourceHints(list, actions?.visit)
   const visited = useRef(null)
@@ -443,8 +444,8 @@ export const Messages = memo(function Messages({ language, turns: history, editM
   useLayoutEffect(() => {
     if (target && target !== visited.current && turns.length) {
       const index = turns.findIndex(t => t.id === target.turn)
-      visited.current = target
-      if (index >= 0 && index < turns.length - 1) {
+      if (index >= 0) visited.current = target
+      if (index >= 0 && (target.detail || index < turns.length - 1)) {
         follow(false)
         list.current.querySelectorAll(':scope > div > article:not(.ag-workflow-message)')[index]?.scrollIntoView?.({ block: 'start' })
         return
@@ -471,7 +472,7 @@ export const Messages = memo(function Messages({ language, turns: history, editM
     }
     for (const report of reports.get(afterTurn) ?? []) {
       groups.push('dispatch-' + report.turn + '-' + report.updated + '-' + report.delivery + '-' + report.request?.id)
-      rows.push(h(Dispatch, { key: report.turn, language, report, shell, visit: actions?.visit, fail: actions?.fail, visible: visible?.get(report.target) }))
+      rows.push(h(Dispatch, { key: report.turn, language, report, shell, conversations, visit: actions?.visit, fail: actions?.fail, visible: visible?.get(report.target) }))
       previous = report.updated
     }
   }
@@ -503,7 +504,7 @@ export const Messages = memo(function Messages({ language, turns: history, editM
   }
   const groupKeys = groups.join('\0')
   return h('div', { className: 'ag-thread', inert: minimized },
-    h(MessageViewport, { list, onScroll: followTail, groups: groupKeys, attachmentCount, layout, locked: !!locked, request: pending?.id ?? pending?.itemId }, rows),
+    h(MessageViewport, { list, onScroll: followTail, groups: groupKeys, attachmentCount, layout, locked: !!locked, request: pending?.id ?? pending?.itemId }, rows.length ? rows : welcome),
     scrollDate && h(ScrollDate, { list, visit: actions?.visit, groups: groupKeys }),
     h(MessageRail, { list, turns, follow, storage, visit: actions?.visit }),
     button(t('回到最新消息'), () => {

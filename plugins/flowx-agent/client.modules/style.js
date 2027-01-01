@@ -110,6 +110,22 @@ ${themePalette({
 :is(.fx-agent,.ag-side) button.ag-workflow:is(:hover,:focus-visible) { color:var(--ag-ink) }
 .ag-chat .ag-workflow { margin:0 2px 0 -4px }
 .ag-chat-meta { flex:none; margin-left:auto; display:flex; align-items:center; gap:2px }
+.ag-pa-side .ag-pa-root { flex:none; width:100%; justify-content:start; gap:7px; font-size:13px; font-weight:550; padding:7px 8px }
+.ag-pa-root > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.ag-pa-root .fx-side-count { margin-left:auto }
+.ag-pa-side .ag-tree > p { margin:5px 12px 0 28px; font-size:12px; line-height:1.6; color:var(--fx-muted) }
+.ag-children { margin:0; padding:0; list-style:none }
+.ag-children li { position:relative; padding:1px 0 1px 27px }
+.ag-children li::before,.ag-children li:not(:last-child)::after { content:''; position:absolute; left:14px; top:0; bottom:50%; width:10px; border-left:1px solid var(--fx-border) }
+.ag-children li::before { border-bottom:1px solid var(--fx-border); border-bottom-left-radius:7px }
+.ag-children li:not(:last-child)::after { top:calc(50% - 7px); bottom:0 }
+.ag-children .ag-row { height:47px }
+.ag-child-title { display:grid; flex:1; min-width:0; line-height:19px }
+.ag-child-title small { overflow:hidden; text-overflow:ellipsis; color:var(--fx-muted); font-size:12px; line-height:16px }
+.ag-children .selected .ag-child-title > span { font-weight:550 }
+.fx-agent .ag-detail-head { height:39px; padding:4px 10px 4px 15px; color:var(--ag-label); font-size:13px; border-bottom:1px solid var(--fx-border) }
+.ag-detail-head button { flex:none }
+.ag-detail .ag-messages article { scroll-margin-top:44px }
 .ag-chat-status { display:grid; place-items:center; width:21px; height:11px }
 .ag-queue-link { container-type:inline-size }
 .ag-queue-meta { flex:none; margin-left:auto; display:flex; align-items:center; gap:4px }
@@ -137,6 +153,40 @@ ${themePalette({
 .ag-spacer { flex:1 }
 .ag-spin { flex:none; width:11px; height:11px; margin:0 5px }
 .ag-head { padding:9px 16px; height:48px; flex:none; gap:9px; font-size:13px }
+.ag-head > button,.ag-center input { -webkit-app-region:no-drag }
+.ag-center { container:tasks / inline-size; --center-width:840px; padding-block:clamp(14px,4vh,40px) 0; box-sizing:border-box }
+.ag-center > :is(header,nav),.ag-center-list > div { box-sizing:border-box; width:min(var(--center-width),100%); margin-inline:auto; padding-inline:18px }
+.ag-center > header { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap }
+.ag-center h1 { margin:0; font-size:23px; letter-spacing:-.4px; font-weight:600 }
+.ag-center input { width:min(270px,100%); min-width:0; padding:8px 12px; border:0; border-radius:10px; font:inherit;
+  color:inherit; background:var(--fx-panel-2); font-size:13px }
+.ag-center > nav { display:flex; gap:5px; margin-block:18px 6px; flex:none; overflow-x:auto; overscroll-behavior-x:contain }
+.ag-center > nav button { white-space:nowrap; flex:none; padding:6px 10px; color:var(--fx-muted); font-size:13px }
+.ag-center > nav span { font-size:12px; font-variant-numeric:tabular-nums }
+.ag-center > nav button[aria-pressed=true] { background:var(--fx-panel-2); color:var(--fx-ink); font-weight:550 }
+.ag-center-list { flex:1; min-height:0 }
+.ag-center-list > div > small,.ag-center-list > div > p { display:block; margin:22px 0; text-align:center; color:var(--fx-muted) }
+.ag-center-row { padding:14px 0; font-size:13px; border-bottom:1px solid var(--fx-border); overflow-wrap:anywhere }
+.ag-center-row .ag-dispatch { background:none; padding:0; margin-top:0 }
+.ag-center-row .ag-goal + .ag-dispatch { margin-top:12px }
+.ag-center-row .ag-goal > button { max-width:100%; color:var(--fx-label) }
+.ag-center-row .ag-goal > button span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.ag-center-row .ag-goal form,.ag-center-row .ag-goal form div { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px }
+.ag-center-row .ag-goal form input { flex:1 1 220px; min-width:0 }
+.ag-center-row .ag-goal > div { display:flex; gap:6px; flex-wrap:wrap }
+.ag-center-row .ag-goal > small,.ag-center-row summary { display:block; font-size:12px; color:var(--fx-muted); margin:4px 0 }
+.ag-center-row summary { display:list-item }
+.ag-center-row p { white-space:pre-wrap; margin:6px 0 }
+.ag-center-row[data-group=pending] strong { color:var(--fx-blue) }
+.ag-center-row[data-group=problem] strong { color:var(--fx-red) }
+.ag-center-row[data-group=running] strong { color:var(--fx-purple) }
+.ag-center-row .ag-dispatch > div button { flex:1; justify-content:flex-start }
+@container tasks (max-width:480px) {
+  .ag-center-row .ag-dispatch > div { flex-wrap:wrap; gap:4px }
+  .ag-center-row .ag-dispatch > div strong { white-space:normal }
+  .ag-center-row .ag-dispatch > div button { order:1; flex:1 0 100%; max-width:100% }
+  .ag-center > header input { flex:1 1 185px }
+}
 .ag-head > span { max-width:min(28em,85%); font-weight:550 }
 .ag-organizer .ag-popup { top:calc(100% + 6px); right:0; bottom:auto; left:auto; width:378px; max-width:min(378px,72vw); max-height:min(470px,62vh); overflow:hidden }
 .ag-organizer-body { display:flex; flex-direction:column; max-height:min(448px,58vh); line-height:1.55; overflow-wrap:anywhere; color:var(--ag-ink); font-weight:400; text-align:left }
@@ -177,6 +227,11 @@ ${themePalette({
 .ag-controls button { padding:5px 9px; font-size:12px; color:var(--fx-label) }
 .ag-activity-menu .ag-controls { padding:4px 6px 8px }
 .ag-head small { color:var(--ag-muted); flex:none }
+.ag-messages > div:has(> .ag-welcome) { min-height:100%; display:flex; box-sizing:border-box }
+.ag-welcome { margin:auto; display:grid; justify-items:center; gap:16px; text-align:center }
+.ag-welcome h1 { font-size:clamp(20px,3vw,26px); font-weight:500; margin:0 }
+.ag-welcome > div { display:flex; flex-wrap:wrap; justify-content:center; gap:8px }
+.ag-welcome > div button { padding:7px 14px; border-radius:18px; background:var(--fx-panel-2); font-size:13px }
 .ag-empty { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:26px; padding:0 18px 27px }
 .ag-avatar { position:relative; flex:none; margin:-12px 0 }
 .ag-mascot {

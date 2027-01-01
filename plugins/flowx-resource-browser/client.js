@@ -283,6 +283,11 @@ export function apply(ctx) {
   const browser = {
     pages: () => tabs.filter(tab => tab.view?.guestId && tab.view.info().url).map(pageHandle),
     visiblePage: () => !panel.hidden && current?.view?.guestId && current.view.info().url ? pageHandle(current) : undefined,
+    // The owning plugin supplies the content and handles its own visibility and teardown.
+    openTab({ title, icon, mount }) {
+      if (panel.hidden) showPanel()
+      return pageHandle(create('view', { title, icon, mount }))
+    },
     createPage(url) {
       return pageHandle(create('page', url, directory(), undefined, true))
     },
@@ -486,7 +491,9 @@ export function apply(ctx) {
       tab.view?.dispose?.()
       const options = { tab, cwd: path, target: value, create, desktop, remote, reader, web, ctx }
       if (type === 'review') tab.title('diff', value.title)
-      tab.view = type === 'add' ? launcher(tab, directory, open, web, tools)
+      if (type === 'view') tab.title(value.icon, value.title)
+      tab.view = type === 'view' ? value.mount(name => tab.title(value.icon, name))
+        : type === 'add' ? launcher(tab, directory, open, web, tools)
         : type === 'review' ? value.review(file => create('folder', { path: file }, path, tab))
         : type === 'folder' ? files(options) : type === 'terminal' ? terminal(options) : page(options)
       pane.replaceChildren(tab.view.node)

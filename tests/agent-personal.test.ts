@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import type { Prompt, TurnSink } from '../packages/agent/src/provider.ts'
-import { agentJson, agentRequest } from './agent-helpers.ts'
+import { agentJson, agentRequest, codexOptions } from './agent-helpers.ts'
 import { scheduleClock } from '../packages/agent/src/organizer.ts'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { closeFlowxDatabase } from '../packages/sqlite/src/index.ts'
@@ -97,6 +97,74 @@ test('Personal Agent sees visible sessions and dispatches an approved follow-up 
   }
   assert.deepEqual(delegated.map(p => p.text), ['分析报表', '修改上下文', '继续核对'])
   assert.equal(delegated.at(-1)?.history?.length, 4)
+})
+
+test('PA discovers empty projects and creates an ordinary worker only on a still valid approval', async t => {
+  const workers: Prompt[] = []
+  let id = ''
+  let receipt: { success: boolean; text: string } | undefined
+  const f = await fixture(t, async (input, sink) => {
+    if (input.channel) {
+      const call = input.tools!.tools[2]
+      const result = await call.execute({ id: 'action:agent.projects', args: {} })
+      assert.ok(result.success, result.text)
+      assert.doesNotMatch(result.text, /cwd|bindings|owner/)
+      assert.ok(JSON.parse(result.text).items.some((p: any) => p.project === id && !p.current))
+      const args = { project: id, title: '核对报表', text: '计算合计' }
+      if (input.text === 'invalid') {
+        for (const fields of [{ chat: input.channel.chat }, { mode: 'full-access' }, { project: '../' }, { title: 'x'.repeat(49) }]) {
+          assert.equal((await call.execute({ id: 'action:agent.dispatch', args: { ...args, ...fields } })).success, false)
+        }
+      } else receipt = await call.execute({ id: 'action:agent.dispatch', args })
+    } else {
+      workers.push(input)
+      const answer = await sink.ask({ title: '允许核对', detail: 'private' }, sink.signal)
+      assert.ok(answer.accept)
+    }
+    sink.item({ id: 'final', type: 'message', phase: 'final_answer', text: input.channel ? '收到' : '合计 42' })
+  })
+  const cwd = makeTempDir()
+  id = (await f.read('/projects', { cwd })).id
+  assert.equal((await f.send('invalid')).status, 'completed')
+  const tg = f.attach('Telegram'), wx = f.attach('微信')
+  for (const round of ['deny', 'hidden', 'ok']) {
+    const done = tg.route.receive({ id: round, text: round })
+    await waitFor(() => tg.sent.some(text => text.includes('新建并调度')))
+    assert.match(tg.sent.join(''), /核对报表.*计算合计/s)
+    assert.equal((await f.read()).chats.length, 0)
+    if (round === 'hidden') await f.read('/projects/' + id + '/hide', {})
+    await tg.route.receive({ id: round + '-response', text: round === 'deny' ? '拒绝此次' : '允许此次' })
+    await done
+    assert.equal(receipt?.success, round === 'ok', receipt?.text)
+    if (round === 'hidden') id = (await f.read('/projects', { cwd })).id
+    if (round !== 'ok') tg.sent.length = 0
+  }
+  await waitFor(() => tg.sent.some(text => text.includes('允许核对')))
+  const ref = JSON.parse(receipt!.text)
+  assert.equal(ref.created, true)
+  assert.equal(workers.length, 1)
+  assert.equal(workers[0].mode, 'ask')
+  assert.equal(workers[0].text, '计算合计')
+  const { chats: [row], channels } = await f.read()
+  assert.equal(channels.length, 1)
+  assert.equal(row.id, ref.chat)
+  assert.equal(row.project, id)
+  assert.equal(row.title, '核对报表')
+  const center = await f.read('/tasks/center')
+  assert.equal(center.dispatches.length, 1)
+  assert.equal(center.dispatches[0].status, 'approval')
+  assert.equal(center.dispatches[0].target, ref.chat)
+  assert.equal(center.chats[0].lastTurn, ref.turn)
+  assert.equal(center.chats[0].status, 'approval')
+  assert.doesNotMatch(JSON.stringify(center), /routes|cwd|bindings|sessionId|计算合计/)
+  await tg.route.receive({ id: 'accept', text: '允许此次' })
+  await waitFor(() => tg.sent.some(text => text.includes('合计 42')))
+  assert.deepEqual(wx.sent, [])
+  assert.equal((await f.history()).dispatches[0].current, ref.turn)
+  const finished = await f.read('/tasks/center')
+  assert.equal(finished.dispatches[0].summary, '合计 42')
+  assert.equal(finished.dispatches[0].request, undefined)
+  assert.equal(finished.chats[0].status, 'completed')
 })
 
 test('delegations report waits and completion to the initiating route and expose bounded results for later questions', async t => {
@@ -1080,7 +1148,7 @@ test('an ongoing goal waits for phone approval and an asynchronous answer, hands
     } else if (text.includes('华东')) {
       prompts.push('answer')
       result = 'FLOWX_OK: 收集了两份报表'
-    } else if (text.includes('当前步骤 2/2')) {
+    } else if (text.includes('当前步骤 2/2') || text.includes('仅修正第 2 步')) {
       assert.match(text, /收集了两份报表/)
       if (checks) assert.match(text, /修正格式/)
       prompts.push('merge')
@@ -1088,7 +1156,7 @@ test('an ongoing goal waits for phone approval and an asynchronous answer, hands
     } else if (text.includes('仅核验目标')) {
       assert.match(text, /共 7 项/)
       prompts.push('check')
-      result = checks++ ? 'FLOWX_VERIFIED: 两份报表共 7 项，已复核' : 'FLOWX_REWORK: 修正格式'
+      result = checks++ ? 'FLOWX_VERIFIED: 两份报表共 7 项，已复核' : 'FLOWX_REWORK: 2 | 修正格式'
     }
     sink.item({ type: 'message', id: 'final', text: result })
   })
@@ -1100,6 +1168,10 @@ test('an ongoing goal waits for phone approval and an asynchronous answer, hands
   await f.read(path, { operation: 'goal', title: '周报', steps: [{ chat: first, text: '收集' },
     { chat: second, text: '合并' }], verify: '核对结果', repairs: 1 })
   await waitFor(() => tg.sent.some(text => text.includes('读取本地报表')))
+  const center = await f.read('/tasks/center')
+  assert.equal(center.goals[0].turn, center.dispatches[0].turn)
+  assert.equal(center.dispatches[0].status, 'approval')
+  assert.equal(center.goals[0].routes, undefined)
   await tg.route.receive({ id: 'approve', text: '允许此次' })
   await waitFor(() => tg.sent.some(text => text.includes('地区')))
   assert.equal((await f.read(path)).goals[0].position, 0)
@@ -1107,6 +1179,7 @@ test('an ongoing goal waits for phone approval and an asynchronous answer, hands
   await waitFor(() => tg.sent.some(text => text.includes('已通过验收')))
   const [goal] = (await f.read(path)).goals
   assert.equal(goal.state, 'completed')
+  assert.deepEqual((await f.read('/tasks/center')).goals[0], goal)
   assert.equal(goal.attempts, 1)
   assert.equal(goal.position, 2)
   assert.equal(goal.routes, undefined)
@@ -1116,17 +1189,332 @@ test('an ongoing goal waits for phone approval and an asynchronous answer, hands
   assert.equal((await f.h.host.ctx.workflows.listSummaries({ definitionId: 'builtin:pa:goal' })).length, 5)
 })
 
+test('PA plans one ordered delegation, reuses a new worker, corrects only the named step and gates final effects', async t => {
+  const prompts: Prompt[] = []
+  let project: string
+  let checks = 0
+  const f = await fixture(t, async (input, sink) => {
+    let text = '计划已提交'
+    if (input.channel) {
+      const call = input.tools!.tools[2]
+      const worker = { project, title: '对账' }
+      const args = { title: '周末对账', steps: [{ ...worker, text: '整理成本' }, { ...worker, text: '整理收入' }],
+        verify: '检查两项均为含税金额', finalize: '归档已验收报表' }
+      const goal = (plan: object) => call.execute({ id: 'action:agent.goal', args: plan })
+      for (const fields of [{ chat: 'bad' }, { mode: 'full-access' }, { project: 'missing' }]) {
+        assert.equal((await goal({ ...args, steps: [{ ...args.steps[0], ...fields }] })).success, false)
+      }
+      assert.equal((await goal({ ...args, steps: [{ text: '缺少目标' }] })).success, false)
+      const first = await goal({ ...args, steps: [args.steps[0], { text: args.steps[1].text }] })
+      assert.equal(first.success, true, first.text)
+      assert.equal(JSON.parse(first.text).steps[0].chat, '')
+      assert.equal((await goal(args)).text, first.text)
+      assert.equal((await goal({ ...args, title: '另一份对账单' })).success, false)
+    } else {
+      prompts.push(input)
+      if (input.verification) {
+        assert.ok(!input.history?.length && !input.session && !input.projectChat && !input.tools && !input.mcp)
+        assert.match(input.text, /收入 100/)
+        if (checks) assert.match(input.text, /成本 62/)
+        text = checks++ ? 'FLOWX_VERIFIED: 两项均含税，净额 38' : 'FLOWX_REWORK: 1 | 成本不含税'
+      } else if (input.text.includes('仅修正第 1 步')) {
+        assert.match(input.text, /成本不含税/)
+        text = 'FLOWX_OK: 成本 62'
+      } else if (input.text.includes('验收后操作 · ')) {
+        assert.equal(checks, 2)
+        assert.match(input.text, /净额 38/)
+        text = 'FLOWX_OK: 归档编号 321'
+      } else {
+        assert.doesNotMatch(input.text, /归档/)
+        text = input.text.includes('当前步骤 1/2') ? 'FLOWX_OK: 成本 60' : 'FLOWX_OK: 收入 100'
+      }
+    }
+    sink.item({ id: 'final', type: 'message', text })
+  })
+  project = f.input.project
+  const tg = f.attach('Telegram')
+  const plan = tg.route.receive({ id: 'plan', text: '按周整理成本和收入，核对后归档' })
+  await waitFor(() => tg.sent.some(s => s.includes('创建持续目标')))
+  assert.match(tg.sent.join(''), /成本.*收入.*只读验收.*归档/s)
+  assert.equal((await f.read()).chats.length, 0)
+  await tg.route.receive({ id: 'approve-plan', text: '允许此次' })
+  await plan
+  await waitFor(() => tg.sent.some(s => s.includes('已通过验收')))
+  const { goals, dispatches } = await f.read('/tasks/center')
+  assert.equal(goals.length, 1)
+  const [g] = goals
+  assert.equal(g.state, 'completed')
+  assert.equal(g.note, '归档编号 321')
+  assert.equal(g.verification, '两项均含税，净额 38')
+  assert.equal(g.steps[0].chat, g.steps[1].chat)
+  assert.equal(g.steps[0].evidence, '成本 62')
+  assert.equal(g.attempts, 1)
+  assert.equal(prompts.length, 6)
+  assert.deepEqual(dispatches.reverse().map((r: any) => r.stage), ['work', 'work', 'verify', 'repair', 'verify', 'finalize'])
+  assert.ok(dispatches.every((r: any) => r.goal === g.id && (r.target === g.steps[0].chat) === (r.stage !== 'verify')))
+  assert.equal(new Set(dispatches.map((r: any) => r.target)).size, 3)
+  assert.equal(tg.sent.filter(s => s.includes('已通过验收')).length, 1)
+})
+
+test('Codex goal verification uses an independent read-only thread on the same ordinary app server', async t => {
+  const host = await hostFor(t, codexOptions())
+  const { channels: [home] } = await agentJson(host)
+  const path = '/chats/' + home.id + '/organizer'
+  await agentJson(host, path, { operation: 'goal', title: 'mock 目录核验', verify: '检查项目目录',
+    steps: [{ project: home.project, title: '核对项目', text: '读取目录' }] })
+  const goal = await waitFor(async () => {
+    const [row] = (await agentJson(host, path)).goals
+    return ['completed', 'blocked'].includes(row.state) && row
+  })
+  assert.equal(goal.state, 'completed', goal.note)
+  const worker = JSON.parse(goal.steps[0].evidence)
+  const review = JSON.parse(goal.verification)
+  assert.equal(review.pid, worker.pid)
+  assert.equal(review.cwd, worker.cwd)
+  assert.notEqual(review.thread, worker.thread)
+})
+
+test('long mobile goal approvals keep post-verification effects visible before the steps are clipped', async t => {
+  let project: string
+  const f = await fixture(t, async (input, sink) => {
+    if (!input.channel) throw Error('unexpected worker')
+    await input.tools!.tools[2].execute({ id: 'action:agent.goal', args: {
+      title: '导出', verify: '8 项全部通过', finalize: '提交导出功能并发布',
+      steps: [{ project, title: '回归', text: '执行回归测试。'.repeat(200) }],
+    } })
+    sink.item({ id: 'receipt', type: 'message', text: '已收到决定' })
+  })
+  project = f.input.project
+  const wx = f.attach('微信')
+  const received = wx.route.receive({ id: 'long', text: '安排导出回归' })
+  const approval = await waitFor(() => wx.sent.find(text => text.includes('创建持续目标')))
+  await wx.route.receive({ id: 'decline', text: '拒绝此次' })
+  await received
+  assert.match(approval, /通过后由末步会话执行 · 提交导出功能并发布.*8 项全部通过.*完整详情见 Flowx/s)
+  assert.equal((await f.read('/tasks/center')).goals.length, 0)
+  assert.equal((await f.read()).chats.length, 0)
+})
+
+test('an unbound reviewer sees the worker files, including after a question and host restart', async t => {
+  const dir = makeTempDir()
+  const prompts: Prompt[] = []
+  const run = async (input: Prompt, sink: TurnSink) => {
+    prompts.push(input)
+    if (input.verification && prompts.length === 3) {
+      sink.item({ id: 'q', type: 'message', text: '核验范围', questions: [{ id: 'scope', text: '范围' }] })
+      return
+    }
+    sink.item({ id: 'result', type: 'message', text: input.verification ? 'FLOWX_VERIFIED: 逐行核对 8 项' : 'FLOWX_OK: 生成 8 项' })
+  }
+  const f = await fixture(t, run, dir)
+  const worker = (await f.send('准备', { chat: undefined, project: '' })).chat
+  const path = '/chats/' + f.input.chat
+  await f.read(path + '/organizer', { operation: 'goal', title: '汇总', steps: [{ chat: worker, text: '列出项目' }], verify: '检查清单' })
+  const report = await waitFor(async () => (await f.history()).dispatches.find((r: any) => r.request))
+  assert.notEqual(report.target, worker)
+  await f.h.host.stop()
+  const again = await fixture(t, run, dir)
+  await again.read(path + '/dispatch-reply', dispatchReply(report, { scope: '所有行' }))
+  await waitFor(async () => (await again.read(path + '/organizer')).goals[0].state === 'completed')
+  assert.equal(prompts.length, 4)
+  for (const input of prompts.slice(2)) {
+    assert.equal(input.verification, true)
+    assert.equal(input.cwd, prompts[1].cwd)
+    assert.ok(!input.tools && !input.session && !input.projectChat)
+  }
+  assert.equal((await again.history(report.target)).workspace, prompts[1].cwd)
+  await again.send('新的普通任务', { chat: report.target, project: '' })
+  assert.notEqual(prompts.at(-1)?.cwd, prompts[1].cwd)
+})
+
+test('worker activity during review or before resuming finalization invalidates the verdict without repeating work', async t => {
+  let checks = 0
+  let work = 0
+  let writes = 0
+  let gate = Promise.withResolvers<void>()
+  const f = await fixture(t, async (input, sink) => {
+    if (input.verification) {
+      checks++
+      await gate.promise
+    } else if (input.text.includes('验收后操作 · ')) writes++
+    else if (input.text.includes('当前步骤 ')) work++
+    sink.item({ id: 'result', type: 'message', text: input.verification ? 'FLOWX_VERIFIED: 核对 8 行' : 'FLOWX_OK: 生成 8 行' })
+  })
+  const path = '/chats/' + f.input.chat + '/organizer'
+  const goal = async () => (await f.read(path)).goals[0]
+  const plan = await f.read(path, { operation: 'goal', title: '汇总', verify: '核对清单', finalize: '提交清单',
+    steps: [{ project: f.input.project, title: '清单', text: '生成清单' }] })
+  const control = async (action: string) => f.read(path, { operation: 'goalControl', id: plan.id, action, revision: (await goal()).revision })
+  await waitFor(() => checks === 1)
+  const chat = (await goal()).steps[0].chat
+  await f.send('修改清单', { chat })
+  gate.resolve()
+  const settled = async () => waitFor(async () => {
+    const row = await goal()
+    return ['blocked', 'completed'].includes(row.state) && row
+  })
+  const first = await settled()
+  assert.equal(writes, 0)
+  assert.equal(first.phase, 'verify')
+  assert.equal(first.state, 'blocked')
+  gate = Promise.withResolvers<void>()
+  await control('retry')
+  await waitFor(() => checks === 2)
+  await control('pause')
+  gate.resolve()
+  await waitFor(async () => (await goal()).phase === 'finalize')
+  await f.send('再修改清单', { chat })
+  await control('resume')
+  const second = await settled()
+  assert.equal(writes, 0)
+  assert.equal(second.phase, 'verify')
+  assert.equal(second.verification, undefined)
+  await control('retry')
+  assert.equal((await settled()).state, 'completed')
+  assert.deepEqual({ work, checks, writes }, { work: 1, checks: 3, writes: 1 })
+})
+
+test('goal restart consumes saved receipts once and leaves uncertain effects for explicit reconciliation', async t => {
+  const dir = makeTempDir()
+  const store = agentStore(dir)
+  const project = store.projects()[0].id
+  const home = { id: 'home', owner: 'personal-test', provider: 'codex', project, title: 'Personal Agent', mode: 'ask', updated: 1 }
+  store.personalChat(home)
+  const dest = { chat: home.id, source: null, routes: [], local: true }
+  for (const id of ['saved', 'uncertain']) {
+    const target = { ...home, id, title: id }
+    const step = { project, chat: id, mode: home.mode, title: id, text: '生成报告' }
+    const goal = store.goals.create(dest, { title: id, verify: '报告编号', steps: [step], repairs: 1 })
+    const source = { ...dest, goal: goal.id, goalRevision: goal.revision, stage: goal.phase, project, title: id }
+    const turn = { id, chat: id, status: 'running' as const, items: [] }
+    const start = (key: string) => store.start(target, { ...turn, id: key }, { text: step.text, images: [] },
+      undefined, undefined, undefined, source)
+    start(id)
+    assert.throws(() => start(id + '-stale'), /目标状态已变化/)
+    assert.equal(store.history(id).length, 1)
+    if (id === 'saved') store.save({ ...turn, status: 'completed', items: [{ type: 'message', id: 'a', text: 'FLOWX_OK: 编号 55' }] },
+      undefined, undefined, undefined, { delegation: { source } })
+  }
+  closeFlowxDatabase(dir)
+  const checks: string[] = []
+  const run = async (input: Prompt, sink: TurnSink) => {
+    assert.equal(input.verification, true)
+    checks.push(input.text)
+    sink.item({ id: 'final', type: 'message', text: 'FLOWX_VERIFIED: 已查到对应编号' })
+  }
+  const f = await fixture(t, run, dir)
+  const path = '/chats/' + f.input.chat + '/organizer'
+  const list = async () => (await f.read(path)).goals
+  await waitFor(async () => (await list()).some((g: any) => g.state === 'completed'))
+  const blocked = (await list()).find((g: any) => g.title === 'uncertain')
+  assert.equal(blocked.state, 'blocked')
+  assert.equal(blocked.uncertain, true)
+  assert.equal(checks.length, 1)
+  assert.match(checks[0], /编号 55/)
+  const control = { operation: 'goalControl', id: blocked.id, revision: blocked.revision, action: 'confirm' }
+  assert.equal((await agentRequest(f.h, path, control)).status, 400)
+  assert.equal((await agentRequest(f.h, path, { ...control, revision: undefined, action: 'retry' })).status, 409)
+  const confirmed = { ...control, evidence: '已核实编号 66' }
+  await f.read(path, confirmed)
+  assert.equal((await agentRequest(f.h, path, confirmed)).status, 409)
+  await waitFor(async () => (await list()).every((g: any) => g.state === 'completed'))
+  assert.equal(checks.length, 2)
+  assert.match(checks[1], /已核实编号 66/)
+  await f.h.host.stop()
+  const again = await fixture(t, run, dir)
+  assert.equal((await again.read('/tasks/center')).goals.filter((g: any) => g.state === 'completed').length, 2)
+  assert.equal(checks.length, 2)
+})
+
+test('reconciliation from a phone requires the quoted user evidence and a decision, then verifies without replay', async t => {
+  let work = 0
+  let checks = 0
+  const responses: boolean[] = []
+  const f = await fixture(t, async (input, sink) => {
+    if (!input.channel) {
+      if (input.verification) {
+        checks++
+        assert.match(input.text, /已核对 47 行/)
+      } else work++
+      sink.item({ id: 'a', type: 'message', text: input.verification ? 'FLOWX_VERIFIED: 47 行核对一致' : '可能已完成' })
+      return
+    }
+    const call = input.tools!.tools[2]
+    const [row] = JSON.parse((await call.execute({ id: 'action:agent.goals', args: {} })).text).items
+    const args = { id: row.id, revision: row.revision, action: 'confirm', evidence: input.text.includes('47') ? '已核对 47 行' : '猜测的结果' }
+    responses.push((await call.execute({ id: 'action:agent.goalControl', args })).success)
+    sink.item({ id: 'a', type: 'message', text: '核对请求已处理' })
+  })
+  const wx = f.attach('微信')
+  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.read('/chats/' + f.input.chat + '/organizer', { operation: 'goal', title: '报表',
+    steps: [{ project: f.input.project, title: '整理报表', text: '整理明细' }], verify: '核对 47 行' })
+  await waitFor(() => wx.sent.some(s => s.includes('重试可能重复执行')))
+  await wx.route.receive({ id: 'bad', text: '进度怎样' })
+  for (const id of ['no', 'yes']) {
+    wx.sent.length = 0
+    const done = wx.route.receive({ id, text: '已核对 47 行，请继续验收' })
+    await waitFor(() => wx.sent.some(s => s.includes('采纳核对结果')))
+    assert.equal(checks, 0)
+    await wx.route.receive({ id: id + '-decision', text: id === 'yes' ? '允许此次' : '拒绝此次' })
+    await done
+  }
+  await waitFor(() => wx.sent.some(s => s.includes('已通过验收')))
+  assert.deepEqual(responses, [false, false, true])
+  assert.equal(work, 1)
+  assert.equal(checks, 1)
+})
+
+test('goal keys survive settlement, live duplicates coalesce, and ambiguous verdicts never authorize another write', async t => {
+  let verdict = ''
+  let writes = 0
+  const f = await fixture(t, async (input, sink) => {
+    if (!input.verification) writes++
+    sink.item({ id: 'a', type: 'message', text: input.verification ? verdict : 'FLOWX_OK: 清单 3 项' })
+  })
+  const path = '/chats/' + f.input.chat + '/organizer'
+  const create = { operation: 'goal', requestId: 'submit-a', title: '生成清单', verify: '恰好 3 项', finalize: '归档',
+    steps: [{ project: f.input.project, title: '清单', text: '列出所有项' }] }
+  await f.read('/automations', { id: 'builtin:pa:goal', enabled: false })
+  const first = await f.read(path, create)
+  const duplicate = { ...create, requestId: 'submit-b' }
+  assert.equal((await f.read(path, duplicate)).id, first.id)
+  assert.equal((await agentRequest(f.h, path, { ...create, finalize: '新指令' })).status, 400)
+  assert.equal((await f.read()).chats.length, 0)
+  const control = { operation: 'goalControl', id: first.id, action: 'retry' }
+  let revision = first.revision
+  for (verdict of ['FLOWX_REWORK: 缺编号', 'FLOWX_REWORK: 8 | 未知步骤', 'FLOWX_VERIFIED: ok',
+    'FLOWX_REWORK: 1 | ok', 'FLOWX_VERIFIED: ...!', 'FLOWX_VERIFIED: 不通过',
+    'FLOWX_VERIFIED: 3 项\nFLOWX_BLOCKED: 尚未核实']) {
+    if (revision === first.revision) await f.read('/automations', { id: 'builtin:pa:goal', enabled: true })
+    else await f.read(path, { ...control, revision })
+    const row = await waitFor(async () => {
+      const [goal] = (await f.read(path)).goals
+      return goal.state === 'blocked' && goal.revision !== revision && goal
+    })
+    assert.equal(row.phase, 'verify')
+    assert.equal(row.attempts, 0)
+    assert.equal((await agentRequest(f.h, path, { ...control, action: 'confirm', evidence: '假回执', revision: row.revision })).status, 400)
+    revision = row.revision
+  }
+  assert.equal(writes, 1)
+  await f.read(path, { ...control, action: 'cancel', revision })
+  assert.equal((await f.read(path, duplicate)).state, 'cancelled')
+  assert.equal((await f.read(path, create)).state, 'cancelled')
+  assert.equal((await f.read(path)).goals.length, 1)
+})
+
 test('paused goals survive restart, block on missing proof and require current revision to retry or cancel', async t => {
   let calls = 0
   const run = async (input: Prompt, sink: TurnSink) => {
     const text = input.text.includes('当前步骤') ? (++calls === 1 ? '大概好了' : 'FLOWX_OK: 有结果')
-      : input.text.includes('仅核验目标') ? 'FLOWX_REWORK: 缺少证据' : 'ok'
+      : input.text.includes('仅核验目标') ? 'FLOWX_REWORK: 1 | 缺少证据' : 'ok'
     sink.item({ type: 'message', id: 'x', text })
   }
   const f = await fixture(t, run)
   const chat = (await f.send('测试', { chat: undefined })).chat
   const path = '/chats/' + f.input.chat + '/organizer'
-  const create = { operation: 'goal', title: '检查', steps: [{ chat, text: '运行测试' }], verify: '全部通过' }
+  const create = { operation: 'goal', title: '检查', repairs: 0, steps: [{ chat, text: '运行测试' }], verify: '全部通过' }
   for (const bad of [{ repairs: 3 }, { steps: [] }, { steps: [{ chat: f.input.chat, text: '检查' }] }]) {
     assert.equal((await agentRequest(f.h, path, { ...create, ...bad })).status, 400)
   }

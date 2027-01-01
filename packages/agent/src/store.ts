@@ -211,10 +211,17 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
     LEFT JOIN agent_tasks a ON a.turn=t.id
     LEFT JOIN agent_workflow_turns w ON w.turn=t.id
   `)
-  // Only the Agent list needs message previews. Reuse them across refreshes
+  // Agent and task lists share title previews. Reuse them across refreshes
   // so large image attachments in the same JSON aren't parsed on every update.
   const firstText = db.prepare("SELECT input->>'text' AS text FROM agent_turns WHERE id=?")
   let previews = new Map<string, string>()
+  function displayTitle(row: Record<string, unknown>, previous = previews) {
+    const id = row.previewTurn
+    if (typeof id !== 'string') return String(row.title)
+    const preview = previous.get(id) ?? previewTitle(String(firstText.get(id)!.text))
+    previews.set(id, preview)
+    return preview || String(row.title)
+  }
   function add(path: string) {
     const cwd = directory(path)
     const row = db.prepare(`INSERT INTO agent_projects(id,cwd,name,bindings) VALUES (?,?,?,'{}')
@@ -351,6 +358,29 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       // A delayed receipt from another window must not clear a newer result.
       return db.prepare('DELETE FROM agent_chat_unread WHERE chat=? AND turn=?').run(id, turn).changes
     },
+    // Only recent ordinary sessions and targets needed to resolve live work / receipts.
+    // Avoid opening histories, attachments or provider sessions to build the task center.
+    taskChats(ids: ReadonlySet<string>) {
+      const previous = previews
+      previews = new Map()
+      return db.prepare(`WITH recent AS (
+        SELECT c.id FROM agent_chats c JOIN agent_projects p ON p.id=c.project
+        WHERE c.archived=0 AND p.hidden=0 AND c.id NOT IN (SELECT chat FROM agent_channels)
+        ORDER BY c.updated DESC,c.rowid DESC LIMIT 30
+      ) SELECT c.id,c.title,c.previewTurn,c.provider,c.owner,c.channel,c.updated,c.project,c.runId,
+        CASE WHEN p.cwd=? THEN 'flowx' ELSE p.name END AS projectName,
+        latest.id AS lastTurn,latest.status AS lastStatus,recent.id IS NOT NULL AS recent
+        FROM agent_named_chats c JOIN agent_projects p ON p.id=c.project
+        LEFT JOIN recent ON recent.id=c.id
+        JOIN agent_turns latest ON latest.rowid=(
+          SELECT position FROM agent_current_turns WHERE chat=c.id ORDER BY position DESC LIMIT 1)
+        WHERE c.archived=0 AND p.hidden=0 AND c.id IN (SELECT id FROM recent UNION SELECT value FROM json_each(?))`)
+        .all(selfCwd, JSON.stringify([...ids])).map(row => ({
+          id: String(row.id), project: row.project, projectName: row.projectName, title: displayTitle(row, previous),
+          provider: String(row.provider), owner: row.owner, channel: row.channel, updated: row.updated, runId: row.runId,
+          lastTurn: row.lastTurn, lastStatus: row.lastStatus, recent: !!row.recent,
+        }))
+    },
     runningChats(ids: ReadonlySet<string>) {
       // Keep launch order and omit message previews from the navigation badge.
       return db.prepare(`SELECT c.id,c.project,c.title,c.channel,
@@ -365,7 +395,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       const previous = previews
       if (!target) previews = new Map()
       return db.prepare(`SELECT c.id,project,provider,title,previewTurn,definitionId,runId,model,effort,serviceTier,mode,updated,owner,session,
-        pinOrder,completed,unreadTurn,latest.id AS lastTurn,latest.status AS lastStatus
+        pinOrder,completed,unreadTurn,latest.id AS lastTurn,latest.status AS lastStatus,
+        EXISTS(SELECT 1 FROM agent_dispatches d JOIN agent_goal_turns g ON g.turn=d.turn WHERE d.current=latest.id) AS managed
         FROM agent_named_chats c LEFT JOIN agent_turns latest ON latest.rowid=(
           SELECT t.position FROM agent_current_turns t WHERE t.chat=c.id ORDER BY t.position DESC LIMIT 1)
         WHERE archived=? AND channel IS NULL AND (? IS NULL OR (provider=? AND owner=?)) ${target ? 'AND c.id=?' : ''}
@@ -373,13 +404,8 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         .all(Number(archived), provider?.provider ?? null, provider?.provider ?? null, provider?.owner ?? null, ...(target ? [target] : []))
         .map(row => {
           const { owner, session, completed, definitionId, runId, pinOrder, previewTurn, ...summary } = row
-          let preview = ''
-          if (typeof previewTurn === 'string') {
-            preview = previous.get(previewTurn) ?? previewTitle(String(firstText.get(previewTurn)!.text))
-            previews.set(previewTurn, preview)
-          }
-          return { ...summary, lastTurn: row.lastTurn as string | null, lastStatus: row.lastStatus, updated: row.updated, unreadTurn: row.unreadTurn,
-            id: String(row.id), project: String(row.project), mode: String(row.mode), title: preview || String(row.title), pinned: pinOrder != null,
+          return { ...summary, managed: !!row.managed, lastTurn: row.lastTurn as string | null, lastStatus: row.lastStatus, updated: row.updated, unreadTurn: row.unreadTurn,
+            id: String(row.id), project: String(row.project), mode: String(row.mode), title: displayTitle(row, previous), pinned: pinOrder != null,
             workflowRun: runId ? { definitionId, runId } : null,
             ...sessionState?.(row as unknown as Chat),
             resumable: !!canResume?.(row as unknown as Chat) }
@@ -537,7 +563,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         db.prepare("INSERT INTO agent_turns(id,chat,input,status,items) VALUES (?,?,?,?,'[]')")
           .run(turn.id, chat.id, JSON.stringify({ ...input, sentAt: chat.updated }), turn.status)
         if (dispatch) dispatches.start(dispatch, turn.id, chat.updated)
-        if (dispatch?.goal && !dispatch.previous) goals.bind(dispatch.goal, turn.id)
+        if (dispatch?.goal && !dispatch.previous) goals.bind(dispatch.goal, dispatch.goalRevision!, turn.id, chat.id)
         if (edit) replace(turn, edit)
         touch(chat.id, chat.updated)
         // Capture the enqueue time once; later chat edits must not move past activity between days.

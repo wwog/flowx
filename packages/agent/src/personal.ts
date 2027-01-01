@@ -1,11 +1,12 @@
 import type { Approve, SessionOptions } from '@flowx/discovery'
 import { safeText } from '@flowx/discovery/privacy'
 import { briefingPlan, content, invalid, timing, nextTime, type Plan } from './organizer.ts'
-import { visibleGoal, type Goal, type GoalPlan } from './goals.ts'
+import { goalTarget, visibleGoal, type Goal, type GoalPlan } from './goals.ts'
 import { pageKey } from './wiki.ts'
+import { channelDetailLimit } from './channel-dialog.ts'
 import { digest } from './dispatches.ts'
 import { HttpError } from '@flowx/server'
-import type { AgentPolicy, AgentProvider } from './provider.ts'
+import type { AgentPolicy, AgentProvider, TurnSink } from './provider.ts'
 import type { agentStore, Chat, TurnInput } from './store.ts'
 import { waitingFor, type Active } from './turns.ts'
 import type { DispatchReport, DispatchSource } from './dispatches.ts'
@@ -19,11 +20,13 @@ interface Runtime {
   liveReport(report: DispatchReport): DispatchReport
   changed(home: Chat): void
   message?: string
+  ask?: TurnSink['ask']
   pausedWorkflows: string[]
   memoryMode: 'manual' | 'local' | 'auto'
   memoryAttempt?(): void
   updated(schedule: boolean): void
   goalChanged(goal: Goal): void
+  create(project: string, mode: string, text: string, source: DispatchSource): unknown
   launch(target: Chat, input: TurnInput, source: DispatchSource): Promise<unknown>
   track(job: Active, source: DispatchSource): void
 }
@@ -63,7 +66,7 @@ export function personalActions(home: Chat, policy: AgentPolicy, destination: De
         controls.push('stop')
         if (job.steer && !waiting) controls.push('steer')
       }
-      if (dispatchable && row.lastTurn) {
+      if (dispatchable && row.lastTurn && !row.managed) {
         if (status === 'failed' || status === 'interrupted') controls.push('retry')
         controls.push('continue')
       }
@@ -78,6 +81,16 @@ export function personalActions(home: Chat, policy: AgentPolicy, destination: De
     const entry = row && store.chat(id)
     if (!row || !entry || !row.watchable || entry.worktreeTurn || !store.ordinary(id)) invalid('请选择可用的普通会话')
     return { row, entry, job: active.get(id) }
+  }
+  function worker(project: string, title: string) {
+    const name = title.trim()
+    if (!name || name.length > 48 || /[\r\n\0]/.test(name) || safeText(name) !== name) invalid('请使用简短且不含敏感信息的会话名')
+    const target = project && store.projects(project)[0]
+    if (!target) invalid('请选择可见项目')
+    const mode = agent.modes.find(m => m.policy === 'ask' && !m.confirmation)
+      ?? agent.modes.find(m => m.policy === 'auto' && !m.confirmation)
+    if (!mode) invalid('当前智能体没有可用的普通权限模式')
+    return { name, target, mode }
   }
   async function perform(id: string, expected: string | undefined, action: string, text: string | undefined,
     approve: Approve, signal: AbortSignal) {
@@ -128,8 +141,8 @@ export function personalActions(home: Chat, policy: AgentPolicy, destination: De
         return { items: items.slice(start, start + 10), total: items.length,
           nextOffset: items.length > start + 10 ? start + 10 : undefined }
       }
-      const confirm = async (title: string, detail: string) => {
-        await approve(title, detail, detail)
+      const confirm = async (title: string, detail: string, channelDetail = detail) => {
+        await approve(title, detail, channelDetail)
         signal.throwIfAborted()
       }
       if (action === 'memories') {
@@ -181,40 +194,78 @@ export function personalActions(home: Chat, policy: AgentPolicy, destination: De
       if (action === 'goal') {
         const { steps } = args
         if (!Array.isArray(steps) || !steps.length || steps.length > 8) invalid('请安排 1 到 8 个顺序步骤')
-        const repairs = args.repairs === undefined ? 0 : args.repairs
+        const repairs = args.repairs === undefined ? 1 : args.repairs
         if (typeof repairs !== 'number' || !Number.isInteger(repairs) || repairs < 0 || repairs > 2) invalid('修正次数限 0 到 2 次')
+        const key = args.requestId === undefined ? undefined : content(args.requestId, 100)
         function plan(): GoalPlan {
-          return { title: content(args.title, 120), verify: content(args.verify, 800), repairs: Number(repairs),
-            steps: (steps as unknown[]).map(step => {
-              if (!step || typeof step !== 'object' || !('chat' in step) || typeof step.chat !== 'string' ||
-                  !('text' in step) || Object.keys(step).some(k => k !== 'chat' && k !== 'text')) invalid('请指定会话和步骤内容')
+          const planned: GoalPlan['steps'] = []
+          for (const step of steps as unknown[]) {
+            if (!step || typeof step !== 'object' || !('text' in step)) invalid('请指定执行会话和步骤内容')
+            const text = content(step.text, 1600)
+            const fields = Object.keys(step).length
+            if (fields === 1) {
+              const previous = planned.at(-1)
+              if (!previous) invalid('第一步需要指定会话或项目')
+              planned.push({ ...previous, text })
+            } else if ('chat' in step) {
+              if (typeof step.chat !== 'string' || fields !== 2) invalid('请只指定一个执行会话')
               const { row, entry } = inspect(step.chat)
               const mode = agent.modes.find(m => m.id === entry.mode)
               if (!mode || mode.confirmation || mode.policy === 'full-access') invalid('请为目标选择常规权限的普通会话')
-              return { chat: row.chat, project: row.projectId, title: row.project + ' · ' + row.title,
-                mode: entry.mode, text: content(step.text, 1600) }
-            }) }
+              planned.push({ chat: row.chat, project: row.projectId, title: row.project + ' · ' + row.title, mode: entry.mode, text })
+            } else {
+              if (!('project' in step) || typeof step.project !== 'string' || !('title' in step) ||
+                  typeof step.title !== 'string' || fields !== 3) invalid('请指定项目和新会话名称')
+              const { name, target, mode } = worker(step.project, step.title)
+              planned.push({ chat: '', name, project: target.id, title: safeText(target.name) + ' · ' + name, mode: mode.id, text })
+            }
+          }
+          return { title: content(args.title, 120), verify: content(args.verify, 800), repairs: Number(repairs),
+            finalize: args.finalize === undefined ? undefined : content(args.finalize, 1600),
+            model: home.model, effort: home.effort, steps: planned }
         }
         const value = plan()
-        const detail = [value.title, ...value.steps.map((s, i) => (i + 1) + '. ' + s.title + '（' + s.mode + '）\n' + s.text),
-          '最后由末步会话单独核验 · ' + value.verify, '最多修正末步 ' + repairs + ' 次。步骤之间传递简短结果。'].join('\n')
-        await confirm('创建持续目标', detail)
+        const previous = goals.existing(destination, value, key)
+        if (previous) return visibleGoal(previous)
+        const tasks = value.steps.map((s, i) => (i + 1) + '. ' + (s.name ? '按需新建 · ' : '') +
+          s.title + '（' + s.mode + '）\n' + s.text)
+        const verify = '末步项目内独立只读验收 · ' + value.verify
+        const repairsNote = '最多定向修正 ' + repairs + ' 次。步骤之间传递简短结果。'
+        const finalize = value.finalize && '通过后由末步会话执行 · ' + value.finalize
+        const detail = [value.title, ...tasks, verify, repairsNote, finalize].filter(Boolean).join('\n')
+        // A long first step must not push a later commit or publish out of the mobile prompt.
+        const mobile = detail.length <= channelDetailLimit ? detail :
+          [value.title, finalize, verify, repairsNote, ...tasks].filter(Boolean).join('\n')
+        await confirm('创建持续目标', detail, mobile)
         if (JSON.stringify(value) !== JSON.stringify(plan())) expired()
-        const goal = goals.create(destination, value)
+        const existing = goals.existing(destination, value, key)
+        if (existing) return visibleGoal(existing)
+        const goal = goals.create(destination, value, key)
         runtime.goalChanged(goal)
         return visibleGoal(goal)
       }
       if (action === 'goalControl') {
         const row = typeof args.id === 'string' && goals.get(args.id)
         if (!row || row.chat !== chat) invalid('找不到目标')
-        if (args.revision !== undefined && row.revision !== args.revision) expired()
+        if (row.revision !== args.revision) expired()
         const label = args.action === 'pause' ? '暂停' : args.action === 'resume' ? '恢复'
-          : args.action === 'retry' ? '重试' : args.action === 'cancel' ? '取消' : ''
+          : args.action === 'retry' ? '重试' : args.action === 'cancel' ? '取消' : args.action === 'confirm' ? '确认已完成' : ''
         if (!label) invalid('不支持此目标操作')
-        const step = row.steps[Math.min(row.position, row.steps.length - 1)]
-        await confirm(label + '持续目标', [row.title, step.title, row.position === row.steps.length ? row.verify : step.text,
-          args.action === 'retry' ? '将重新提交当前步骤，可能重复已有操作。' : '暂停和取消仅影响后续步骤。'].join('\n'))
-        const result = goals.control(row, String(args.action))
+        const evidence = args.action === 'confirm' ? content(args.evidence, 600) : undefined
+        if (evidence && destination.source && !runtime.message?.includes(evidence)) invalid('请引用本次用户核对结果的原文')
+        const step = goalTarget(row)
+        const task = row.phase === 'verify' ? row.verify : row.phase === 'finalize' ? row.finalize : step.text
+        const title = label + '持续目标'
+        const warning = evidence ? '采纳核对结果，不再执行此步骤。' : args.action === 'retry' ? '将重新提交当前步骤，可能重复已有操作。'
+          : '暂停和取消仅影响后续步骤。'
+        const detail = [row.title, warning, evidence, step.title, task, row.repair?.feedback].filter(Boolean).join('\n')
+        // An uncertain write needs a human decision even if PA normally auto-approves actions.
+        if (destination.source && row.uncertain && (evidence || args.action === 'retry')) {
+          const answer = await runtime.ask?.({ kind: 'permissions', manual: true, title, detail, channelDetail: detail }, signal)
+          signal.throwIfAborted()
+          if (!answer?.accept) invalid('未确认本次操作')
+        } else await confirm(title, detail)
+        const result = goals.control(row, String(args.action), evidence)
         runtime.goalChanged(result)
         return visibleGoal(result)
       }
@@ -293,6 +344,17 @@ export function personalActions(home: Chat, policy: AgentPolicy, destination: De
         runtime.changed(home)
       }
       return { scope, target, enabled, title }
+    },
+    projects: () => store.projects().map(p => ({ project: p.id, title: safeText(p.name), current: p.id === home.project })),
+    async create(project, title, text, approve, signal) {
+      const { name, target, mode } = worker(project, title)
+      const label = safeText(target.name)
+      const detail = [label + ' · ' + name + '（' + agent.name + ' / ' + mode.name + '）', safeText(text)].join('\n')
+      await approve('新建并调度 Agent 会话', detail, detail)
+      signal.throwIfAborted()
+      const current = store.projects(project)[0]
+      if (!current || current.cwd !== target.cwd || current.name !== target.name) expired()
+      return runtime.create(project, mode.id, text, { ...destination, title: name, project: label })
     },
     dispatch: (id, text, approve, signal) => perform(id, undefined, 'dispatch', text, approve, signal),
     control: perform,
