@@ -1,4 +1,8 @@
 import { HttpError } from '@flowx/server'
+import type { Connection } from './index.ts'
+
+type TokenGrant = Extract<Connection, { method: 'token' }>
+type Profile = Pick<TokenGrant, 'label' | 'resourceIds' | 'accountName'>
 
 export interface TokenMethod {
   /** Offer token binding only when the host has no matching OAuth client. */
@@ -8,7 +12,10 @@ export interface TokenMethod {
   hint: string
   help?: { label: string; url: string }
   verify(token: string, fields: Record<string, string>, invalid: typeof invalidBinding):
-    Promise<{ label: string; resourceIds: string[]; accountName?: string }>
+    Promise<Profile>
+  /** Live channels pin their stable resource IDs on recheck. Only the
+   * connector that is still polling may report an inconclusive probe. */
+  probe?(saved: TokenGrant, invalid: typeof invalidBinding): Promise<Profile | 'retrying'>
 }
 
 export function invalidBinding(message: string): never {
@@ -35,9 +42,18 @@ export function parseBinding(method: TokenMethod, body: unknown) {
   return { token, fields }
 }
 
-export async function verifyBinding(method: TokenMethod, token: string, fields: Record<string, string>) {
+export async function verifyBinding(method: TokenMethod, token: string, fields: Record<string, string>, saved?: TokenGrant) {
   try {
-    const { label, resourceIds, accountName } = await method.verify(token, fields, invalidBinding)
+    const profile = saved && method.probe
+      ? await method.probe(saved, invalidBinding)
+      : await method.verify(token, fields, invalidBinding)
+    if (profile === 'retrying') {
+      if (!saved || !method.probe) invalidBinding('请先完成绑定')
+      return 'retrying' as const
+    }
+    const { label, resourceIds, accountName } = profile
+    if (saved && method.probe && (!resourceIds.length || resourceIds.length !== saved.resourceIds.length ||
+      resourceIds.some((id, i) => !id || id !== saved.resourceIds[i]))) invalidBinding('账号已变化，请重新绑定')
     if (!label || label.includes(token) || accountName?.includes(token)) invalidBinding('无法确认账户信息')
     return { method: 'token' as const, accessToken: token, fields, label, resourceIds, accountName }
   } catch (error) {

@@ -6,6 +6,7 @@ import { HttpError, HttpResult, isLoopbackHost, type FlowxRequest } from '@flowx
 import { listenCallback, openBrowser } from './callback.ts'
 import { SubscriptionCache, type AiSubscription } from './subscription.ts'
 import { connectionStore } from './store.ts'
+import { channelHealth } from './channel-health.ts'
 import { readClients, type OAuthClient } from './clients.ts'
 import { parseBinding, verifyBinding, type TokenMethod } from './token.ts'
 
@@ -89,6 +90,7 @@ export interface Connector {
   /** One read for both the quota summary and the optional local details view. */
   aiSubscription?(signal: AbortSignal): Promise<AiSubscription>
   agentChat?(grant: Connection): { project: string; chat: string } | undefined
+  diagnostics?: ReturnType<typeof channelHealth>['diagnostics']
   token?: TokenMethod
   oauth?: OAuthMethod
   device?: DeviceMethod
@@ -140,6 +142,7 @@ export type DeviceMethod = DeviceProvider & ({
 })
 
 export interface AppsService {
+  channelHealth: typeof channelHealth
   register(connector: Connector, clearData?: () => void): Disposer
   /** Public connector metadata only. Do not refresh credentials or probe accounts. */
   listConnectors(): { plugin: string; id: string; name: string; description: string; bound: boolean; messaging: boolean }[]
@@ -390,7 +393,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
 
   // Independent local callers may share a connection. Only the newest check
   // publishes status. A rebind or disconnect invalidates every prior caller.
-  async function checked<T>(app: Registration, check: () => Promise<T>, commit: (result: T) => void,
+  async function checked<T>(app: Registration, check: () => Promise<T>, commit: (result: T) => void | 'retrying',
     probe: boolean, signal?: AbortSignal) {
     const epoch = app.bindingEpoch
     const wasFailed = app.probeFailed
@@ -402,10 +405,9 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
           (!app.connector.local && app.verifying !== attempt)) {
         throw new HttpError(409, 'SUPERSEDED', '连接已变更，请重试')
       }
-      if (app.verifying === attempt) {
-        commit(result)
-        app.probeFailed = false
-      }
+      // An inconclusive check must neither tear down a live binding nor
+      // reactivate one disabled by a previously confirmed failure.
+      if (app.verifying === attempt && commit(result) !== 'retrying') app.probeFailed = false
       return result
     } catch (error) {
       if (probe && !signal?.aborted && app.verifying === attempt) {
@@ -455,7 +457,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   }
 
   const service: AppsService = {
-    connection, checkRequest,
+    connection, checkRequest, channelHealth,
     listConnectors() {
       return Array.from(apps.values(), ({ plugin, connector: { id, name, description, agentChat } }) =>
         ({ plugin, id, name, description, bound: !!service.hasBinding(id), messaging: !!agentChat }))
@@ -539,6 +541,12 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     },
   }
   ctx.provide('apps', service)
+
+  ctx.server.route('GET', '/api/apps/:id/diagnostics', ({ params }) => {
+    const diagnostics = apps.get(params.id)?.connector.diagnostics
+    if (!diagnostics) throw new HttpError(404, 'NO_DIAGNOSTICS', '该应用没有连接记录')
+    return diagnostics()
+  })
 
   ctx.server.route('GET', '/api/apps/:id/icon', ({ params }) => {
     const app = apps.get(params.id)
@@ -722,8 +730,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   async function verify(app: Registration, req: FlowxRequest, probe: boolean) {
     if (probe && app.connector.local) return verifyLocal(app, false)
     const saved = probe ? store.read(app.owner) : undefined
-    let retrying = false
-    let check: () => Promise<Connection | void>
+    let check: () => Promise<Connection | void | 'retrying'>
     if (probe && app.connector.device) {
       const device = app.connector.device
       check = async () => {
@@ -734,7 +741,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     } else if (saved?.method === 'qr' && app.connector.qr) {
       const qr = app.connector.qr
       check = async () => {
-        try { retrying = await qr.probe(saved) === 'retrying' }
+        try { return await qr.probe(saved) }
         catch { throw new HttpError(502, 'VERIFY_FAILED', '无法验证连接，请重新扫码') }
       }
     } else {
@@ -745,15 +752,17 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
         ? { token: saved.accessToken, fields: saved.fields }
         : parseBinding(method, req.body)
       if (!probe) finish(app)
-      check = () => verifyBinding(method, token, fields)
+      check = () => verifyBinding(method, token, fields, saved?.method === 'token' ? saved : undefined)
     }
-    await checked(app, check, grant => {
+    const result = await checked(app, check, grant => {
+      if (grant === 'retrying') return grant
       if (!grant) return
-      if (saved?.label === grant.label) store.save(app.owner, grant)
+      // A channel probe has already pinned the account. A display name
+      // change must not reset its private peer, groups or inbound cursor.
+      if (saved && (app.tokenMethod?.probe || saved.label === grant.label)) store.save(app.owner, grant)
       else replace(app, grant)
     }, probe)
-    // Report the failed check without latching probeFailed on a live session.
-    if (retrying) throw new HttpError(502, 'VERIFY_RETRYING', '暂时无法验证连接，已保留绑定，正在自动重试')
+    if (result === 'retrying') throw new HttpError(502, 'VERIFY_RETRYING', '暂时无法验证连接，已保留绑定，正在自动重试')
     return { ok: true, ...!probe && reconnectionNotice(app) }
   }
 

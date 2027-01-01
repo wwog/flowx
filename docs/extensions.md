@@ -399,6 +399,8 @@ export function apply(ctx) {
 
 热加载连接器声明注入 `apps` 后，可同步注册自己的应用，检查本地请求和当前授权。可用时还提供 `agents` 的通讯项目、创建和挂接会话方法及 `blobs` 的读写方法。声明 `nodes` 后可查询自己的节点并登记触发器说明。注入 `definitions` 可枚举工作流 ID、版本、触发器开关、本插件触发器及连线起点。`definitions.get(id)` 还提供当前显示名称 `title`。注入 `workflows` 可查询和恢复本插件等待、启动本插件触发器。参见 [Telegram](https://github.com/wwog/flowx-marketplace/blob/main/flowx-telegram/index.mjs)。
 
+通讯插件可在 `flowx/host-ready` 后调用 `ctx.apps.channelHealth(ctx.storage, name, reasonOf)`，使用[共用的退避、通知和诊断逻辑](../packages/apps/src/channel-health.ts)。`reasonOf` 只返回可公开的错误分类。通知发送函数只向当前已验证的本人私聊发送，禁止经由普通消息的失败处理再次触发通知。应用通过 `diagnostics` 返回诊断快照，换绑和解绑时在 `onReset` 清除状态。令牌连接器可实现 `token.probe`，使用非空且顺序稳定的 `resourceIds` 核对身份。仅在当前会话仍会自行重试时返回 `retrying`。首次绑定仍由 `token.verify` 完整验证。
+
 通讯连接器可在本人私聊收发工作流消息后，调用 `agents.attachChannel` 返回的 `recordWorkflowMessage`。传入消息 ID、方向、运行 ID 和工作流信息，具体字段见 [ChannelWorkflowMessage](../packages/agent/src/provider.ts)。入站 ID 与 `receive` 使用同一格式，重投时可去重。只传展示内容和本机图片，避免传递令牌、下载地址或本机路径。此方法只记录已发生的收发，不调用模型或审批回调。
 
 监听 `flowx/host-ready` 后再启动轮询，预检不发送此事件。另可监听 `flowx/bindings-changed` 与 `flowx/nodes-changed`，节点可用性变化时发出后者。用同步 `ctx.effect` 清理函数中止请求并释放会话。

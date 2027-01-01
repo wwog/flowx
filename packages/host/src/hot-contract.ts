@@ -42,6 +42,10 @@ export function reloadablePlugin(plugin: PluginLike, requests: Set<object>, star
           ctx.emit(event)
         },
         apps: requires.includes('apps') ? {
+          channelHealth(...args: Parameters<Context['apps']['channelHealth']>) {
+            lifetime.signal.throwIfAborted()
+            return ctx.apps.channelHealth(...args)
+          },
           register(connector: Parameters<Context['apps']['register']>[0]) {
             registering()
             const dispose = ctx.apps.register(connector)

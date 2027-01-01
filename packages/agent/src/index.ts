@@ -338,7 +338,7 @@ export function apply(ctx: Context, raw: unknown) {
         send('refresh')
       }, { once: true })
       return {
-        received: messageId => store.received(id, messageId),
+        chat: id, received: messageId => store.received(id, messageId),
         refresh,
         recordWorkflowMessage(input) {
           if (signal.aborted) return

@@ -150,6 +150,86 @@ test('Local checks honor connector ownership, cancellation and disconnect during
   assert.equal(await status(), 'connected')
 })
 
+test('live token probes preserve the same account, reject changed IDs and ignore superseded results', async t => {
+  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
+  const { ctx } = h.host
+  let resets = 0
+  const initial = { label: 'first', resourceIds: ['stable'] }
+  let probe: () => Promise<typeof initial | 'retrying'> = async () => 'retrying'
+  ctx.plugin({ name: 'sample-live', inject: ['apps'], apply(child) {
+    child.apps.register({
+      id: 'live', name: 'Live', description: 'test', view: 'live', category: 'test',
+      token: { fields: [], hint: 'test', verify: async () => initial, probe: () => probe() },
+      onReset() { resets++ },
+    })
+  } })
+  const bind = () => h.url('/api/apps/live/bind', { ...post, body: { token: 'secret' } })
+  const check = () => h.url('/api/apps/live/probe', post)
+  const meta = async () => (await (await h.url('/api/apps')).json())[0]
+  assert.ok((await bind()).ok)
+  const epoch = ctx.apps.bindingEpoch('live')
+  const grant = (await ctx.apps.connection('live'))!
+  const retry = await check()
+  assert.equal(retry.status, 502)
+  assert.equal((await retry.json()).error.code, 'VERIFY_RETRYING')
+  assert.ok(ctx.apps.isCurrent('live', grant))
+  assert.equal((await meta()).status, 'connected')
+  probe = async () => ({ ...initial, label: 'renamed' })
+  assert.ok((await check()).ok)
+  assert.equal((await meta()).label, 'renamed')
+  assert.equal(ctx.apps.bindingEpoch('live'), epoch)
+  assert.equal(resets, 1)
+  probe = async () => ({ label: 'renamed', resourceIds: ['other'] })
+  assert.equal((await check()).status, 400)
+  assert.equal((await meta()).status, 'unverified')
+  probe = async () => 'retrying'
+  assert.equal((await check()).status, 502)
+  assert.equal(ctx.apps.isCurrent('live', grant), false)
+  assert.deepEqual((await ctx.apps.connection('live'))?.resourceIds, ['stable'])
+  const started = Promise.withResolvers<void>()
+  const late = Promise.withResolvers<typeof initial>()
+  probe = () => { started.resolve(); return late.promise }
+  const pending = check()
+  await started.promise
+  assert.ok((await bind()).ok)
+  late.resolve({ ...initial, label: 'stale' })
+  assert.equal((await pending).status, 409)
+  assert.equal((await meta()).label, 'first')
+  assert.equal(resets, 2)
+})
+
+test('channel reminders acknowledge only their own failures and cannot outlive a binding', async t => {
+  const { host: { ctx } } = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
+  const health = ctx.apps.channelHealth(ctx.storage, 'test', () => 'redacted')
+  const original = new AbortController()
+  const first = Promise.withResolvers<void>()
+  const late = Promise.withResolvers<void>()
+  const sent: string[] = []
+  health.start(original.signal, text => {
+    sent.push(text)
+    return sent.length === 1 ? first.promise : late.promise
+  })
+  for (let i = 0; i < 25; i++) health.undelivered('send', new Error('private'))
+  assert.equal(health.diagnostics().failures.length, 20)
+  health.polled()
+  health.polled()
+  assert.equal(sent.length, 1)
+  health.undelivered('send', new Error('private'))
+  first.resolve()
+  await first.promise
+  health.polled()
+  assert.equal(sent.length, 2)
+  original.abort()
+  health.reset()
+  health.start(new AbortController().signal, async text => { sent.push(text) })
+  late.reject(new Error('old session'))
+  await late.promise.catch(() => {})
+  health.polled()
+  assert.equal(sent.length, 2)
+  assert.deepEqual(health.diagnostics().failures, [])
+  assert.doesNotMatch(sent.join(''), /private|old session/)
+})
+
 test('replacing a pending scan with OAuth rejects the late grant without consuming the OAuth ticket', async t => {
   credentials(t)
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
