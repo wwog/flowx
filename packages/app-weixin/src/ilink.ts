@@ -40,6 +40,36 @@ interface Updates extends Result {
 
 export class SessionExpired extends Error {}
 
+// Only these locally constructed reasons may reach diagnostics. In particular,
+// JSON parse errors, fetch messages and iLink errmsg may contain private data.
+class LinkError extends Error {}
+class SendError extends HttpError {
+  readonly result: number
+  constructor(code: number) {
+    const hint = code === -14 ? '请在「应用」重新检测微信连接。'
+      : '请从微信给 ClawBot 发一条文字，确认收件情况后再试。'
+    super(502, 'WEIXIN_SEND_FAILED', '微信拒绝发送（错误码 ' + code + '）。' + hint)
+    this.result = code
+  }
+}
+
+const networkCodes = new Set([
+  'EAI_AGAIN', 'ENOTFOUND', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
+  'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID',
+])
+
+export function failureReason(error: unknown) {
+  if (error instanceof SessionExpired) return '微信登录已失效（iLink -14）'
+  if (error instanceof SendError) return 'iLink ' + error.result
+  if (error instanceof LinkError) return error.message
+  if (error instanceof Error && error.name === 'TimeoutError') return '请求超时'
+  const cause = error as { code?: string; cause?: { code?: string } } | undefined
+  const code = cause?.cause?.code ?? cause?.code
+  if (code && networkCodes.has(code)) return code
+  if (error instanceof TypeError) return '网络请求失败'
+}
+
 function required(value: unknown) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('Invalid iLink response')
   return value
@@ -70,18 +100,19 @@ async function request<T extends Result>(base: string, endpoint: string, signal:
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     body: body && JSON.stringify(token ? { ...body, base_info: baseInfo } : body),
   })
-  if (!response.ok) throw new Error('iLink request failed')
+  if (!response.ok) throw new LinkError('HTTP ' + response.status)
   // Native JSON parsing rounds uint64 identifiers. Use their source digits for deduplication.
-  const data: T = JSON.parse(await response.text(), (key, value, context?: { source?: string }) =>
-    (key === 'message_id' || key === 'seq') && typeof value === 'number' ? context?.source : value)
+  const text = await response.text()
+  let data: T
+  try {
+    data = JSON.parse(text, (key, value, context?: { source?: string }) =>
+      (key === 'message_id' || key === 'seq') && typeof value === 'number' ? context?.source : value)
+  } catch { throw new LinkError('iLink 响应不是有效 JSON') }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new LinkError('iLink 响应格式异常')
   const code = data.ret || data.errcode
-  if (endpoint === 'sendmessage' && code && Number.isSafeInteger(code)) {
-    const hint = code === -14 ? '请在「应用」重新检测微信连接。'
-      : '请从微信给 ClawBot 发一条文字，确认收件情况后再试。'
-    throw new HttpError(502, 'WEIXIN_SEND_FAILED', '微信拒绝发送（错误码 ' + code + '）。' + hint)
-  }
+  if (endpoint === 'sendmessage' && code && Number.isSafeInteger(code)) throw new SendError(code)
   if (data.ret === -14 || data.errcode === -14) throw new SessionExpired()
-  if (data.ret || data.errcode) throw new Error('iLink operation failed')
+  if (code) throw new LinkError(Number.isSafeInteger(code) ? 'iLink ' + code : 'iLink 响应格式异常')
   return data
 }
 
@@ -147,7 +178,7 @@ export function client(grant: Grant) {
       post('msg/notify' + (start ? 'start' : 'stop'), {}, signal, 3000).catch(() => {}),
     async probe() {
       const data = await post('getconfig', { ilink_user_id: fields.user, context_token: fields.context })
-      if (data.ret !== 0) throw new Error('Invalid iLink config')
+      if (data.ret !== 0) throw new LinkError('iLink 配置响应异常')
     },
     updates: (signal: AbortSignal, timeout: number) =>
       post<Updates>('getupdates', { get_updates_buf: fields.cursor || '' }, signal, timeout),

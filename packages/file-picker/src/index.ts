@@ -2,7 +2,7 @@ import { readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { Context } from '@flowx/kernel'
-import { HttpError } from '@flowx/server'
+import { directoryRead, HttpError } from '@flowx/server'
 
 export const inject = ['server']
 
@@ -24,7 +24,7 @@ export function apply(ctx: Context) {
     try {
       const cwd = await realpath(path)
       const entries: { name: string; directory: boolean }[] = []
-      for (const item of await readdir(cwd, { withFileTypes: true })) {
+      for (const item of await directoryRead(() => readdir(cwd, { withFileTypes: true }), req.signal)) {
         if (!hidden && item.name.startsWith('.')) continue
         req.signal.throwIfAborted()
         const info = item.isSymbolicLink() ? await stat(join(cwd, item.name)).catch(() => null) : item
@@ -38,6 +38,7 @@ export function apply(ctx: Context) {
         entries: entries.slice(offset, offset + pageSize).map(item => ({ ...item, path: join(cwd, item.name) })),
       }
     } catch (error) {
+      if (error instanceof HttpError) throw error
       const code = (error as NodeJS.ErrnoException).code
       if (code === 'EPERM' || code === 'EACCES') throw new HttpError(403, 'DIRECTORY_DENIED', '没有权限访问这个文件夹')
       if (code === 'ENOTDIR' || code === 'ENOENT') throw new HttpError(404, 'DIRECTORY_MISSING', '找不到这个文件夹')

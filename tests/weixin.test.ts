@@ -4,6 +4,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
+import timers from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { boot } from './dom.ts'
@@ -52,7 +53,7 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
   const upload: { upload_param: string; upload_full_url?: string } = { upload_param: 'private-upload+/=' }
   let sendFailure: number | 'network' | undefined
   let failAfter = 0
-  let probeFailure = false
+  let probeFailure: boolean | 'network' = false
   t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
     if (input.startsWith('http://127.0.0.1:')) return original(input, init)
     const url = new URL(input)
@@ -68,7 +69,10 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
       return downloads.shift()!(init.signal!)
     }
     if (url.pathname.endsWith('/getuploadurl')) return Response.json(upload)
-    if (url.pathname.endsWith('/getconfig') && probeFailure) return Response.json({ ret: -14 })
+    if (url.pathname.endsWith('/getconfig') && probeFailure) {
+      if (probeFailure === 'network') throw new TypeError('private-url', { cause: { code: 'ECONNRESET' } })
+      return Response.json({ ret: -14 })
+    }
     if (url.pathname.endsWith('/get_bot_qrcode')) return Response.json({ qrcode: 'hidden-qr', qrcode_img_content: 'weixin://scan' })
     if (url.pathname.endsWith('/get_qrcode_status')) return Response.json(statuses.shift())
     if (url.pathname.endsWith('/getupdates')) {
@@ -76,6 +80,8 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
       return new Promise<Response>((resolve, reject) => {
         signal.addEventListener('abort', () => reject(signal.reason), { once: true })
         polls.push({ cursor: body.get_updates_buf, signal, answer: data => {
+          if (data instanceof Error) return reject(data)
+          if (data instanceof Response) return resolve(data)
           // The two adjacent uint64 message IDs cannot be distinguished as JS numbers.
           resolve(new Response(JSON.stringify(data).replace(/"message_id":"(\d+)"/g, '"message_id":$1')))
         } })
@@ -134,7 +140,7 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
   }
   return { get host() { return host }, scan, meta, channels, statuses, confirmed, bind, polls, prompts, answers, sent, requests, downloads, upload,
     failSend(error: number | 'network', after = 0) { sendFailure = error; failAfter = after },
-    failProbe(failed: boolean) { probeFailure = failed },
+    failProbe(failed: boolean | 'network') { probeFailure = failed },
     async restart() {
       await host.host.stop()
       host = await start(host.dataDir)
@@ -334,7 +340,111 @@ test('unbinding Weixin persists schedule shutdown across rebind and restart, unl
   assert.deepEqual(await f.host.host.ctx.workflows.list(), [])
 })
 
-test('a failed Weixin probe stops polling before workflow messages can fall through to Agent', async t => {
+test('Weixin retries a long outage on the same cursor without losing a running approval, queue or workflow', async t => {
+  const dir = makeTempDir()
+  writeSteps(dir, 'wait', ['weixin.receive', { filter: '签到' }])
+  const f = await fixture(t, dir)
+  const { chat } = await f.bind()
+  const { workflows, apps, nodes } = f.host.host.ctx
+  const { runId } = await workflows.start('wait')
+  await workflows.waitForIdle()
+  const epoch = apps.bindingEpoch('weixin')
+  const diagnostics = async () => (await f.host.url('/api/apps/weixin/diagnostics')).json()
+  await until(() => f.polls.length === 1)
+  const original = message('1', 'approve')
+  f.polls[0].answer({ msgs: [original, message('2', '排队')], get_updates_buf: 'private-cursor' })
+  await until(() => f.polls.length === 2 && f.sent.length === 1)
+  const before = await history(f.host, chat)
+  const delays: number[] = []
+  const wait = timers.setTimeout
+  const clock = t.mock.method(timers, 'setTimeout', (ms: number, value: undefined, options: object) => {
+    delays.push(ms)
+    return wait(1, value, options)
+  })
+  const errors = [Object.assign(new Error('private-details'), { name: 'TimeoutError' }),
+    new Response('private-error', { status: 503 }), { errcode: -2, errmsg: 'private-error' },
+    new Response('private-response'), new TypeError('private-path', { cause: { code: 'ENOTFOUND' } }),
+    { ret: 'private-token' }, { ret: -8 }]
+  for (const [i, error] of errors.entries()) {
+    f.polls[i + 1].answer(error)
+    await until(() => f.polls.length === i + 3)
+    assert.equal(f.polls.at(-1)!.cursor, 'private-cursor')
+  }
+  clock.mock.restore()
+  assert.deepEqual(delays, [1000, 2000, 4000, 8000, 16000, 30000, 30000])
+  const offline = await diagnostics()
+  assert.ok(offline.retrying)
+  assert.deepEqual(offline.failures.map((item: any) => item.reason), [
+    'iLink -8', 'iLink 响应格式异常', 'ENOTFOUND', 'iLink 响应不是有效 JSON', 'iLink -2', 'HTTP 503', '请求超时'])
+  assert.doesNotMatch(JSON.stringify(offline), /private-|hidden-qr/)
+  assert.equal((await f.meta()).status, 'connected')
+  assert.equal((await f.meta()).agentChat.chat, chat)
+  assert.match((await f.meta()).label, /重连/)
+  assert.equal(apps.bindingEpoch('weixin'), epoch)
+  assert.ok(nodes.get('weixin.receive'))
+  const current = await history(f.host, chat)
+  assert.equal(current.turns[0].status, 'running')
+  assert.equal(current.requests[0].id, before.requests[0].id)
+  assert.equal(f.sent.length, 1)
+  f.polls.at(-1)!.answer({ msgs: [original, message('3', '签到'), message('4', '允许此次')], get_updates_buf: 'next' })
+  await until(() => f.polls.at(-1)?.cursor === 'next' && f.sent.length === 3)
+  await workflows.waitForIdle()
+  assert.equal((await workflows.get(runId))!.status, 'completed')
+  assert.equal(f.answers[0].scope, 'once')
+  assert.deepEqual(f.prompts.map(p => p.text), ['approve', '排队'])
+  assert.deepEqual((await history(f.host, chat)).turns.map((t: any) => t.status), ['completed', 'completed'])
+  assert.equal((await diagnostics()).retrying, false)
+  assert.doesNotMatch((await f.meta()).label, /重连/)
+  f.polls.at(-1)!.answer({ ret: -3 })
+  await until(async () => (await diagnostics()).retrying)
+  assert.equal((await diagnostics()).failures[0].retryInMs, 1000)
+  await f.restart()
+  await until(() => f.polls.length === errors.length + 4)
+  assert.equal(f.polls.at(-1)!.cursor, 'next')
+  assert.equal((await f.meta()).agentChat.chat, chat)
+  const saved = await diagnostics()
+  assert.equal(saved.failures.length, 8)
+  assert.doesNotMatch(JSON.stringify(saved), /private-/)
+  assert.ok((await f.host.url('/api/apps/weixin/disconnect', post)).ok)
+  assert.deepEqual((await diagnostics()).failures, [])
+})
+
+test('a transient manual Weixin check leaves the active turn and the only receiver online', async t => {
+  const done = Promise.withResolvers<void>()
+  const f = await fixture(t, makeTempDir(), [], () => done.promise)
+  const { chat } = await f.bind()
+  const { apps } = f.host.host.ctx
+  const grant = (await apps.connection('weixin'))!
+  const probe = () => f.host.url('/api/apps/weixin/probe', post)
+  await until(() => f.polls.length === 1)
+  f.polls[0].answer({ msgs: [message('11', '工作')], get_updates_buf: 'more' })
+  await until(() => f.prompts.length === 1 && f.polls.length === 2)
+  f.failProbe('network')
+  const result = await probe()
+  assert.equal(result.status, 502)
+  assert.equal((await result.json()).error.code, 'VERIFY_RETRYING')
+  assert.ok(apps.isCurrent('weixin', grant))
+  assert.equal((await f.meta()).status, 'connected')
+  assert.match((await f.meta()).label, /ECONNRESET/)
+  assert.equal(f.polls[1].signal.aborted, false)
+  f.polls[1].answer({ ret: -1 })
+  await until(async () => (await f.meta()).label.includes('iLink -1'))
+  f.failProbe(false)
+  assert.ok((await probe()).ok)
+  await until(() => f.polls.length === 3)
+  assert.equal(f.polls[2].cursor, 'more')
+  assert.equal((await history(f.host, chat)).turns[0].status, 'running')
+  done.resolve()
+  await until(() => f.sent.length === 1)
+  assert.equal((await history(f.host, chat)).turns[0].status, 'completed')
+  assert.equal(f.requests.filter(r => r.url.pathname.endsWith('/notifystart')).length, 1)
+  assert.equal(f.requests.filter(r => r.url.pathname.endsWith('/notifystop')).length, 0)
+  const diagnostics = await (await f.host.url('/api/apps/weixin/diagnostics')).json()
+  assert.equal(diagnostics.failures[1].reason, 'ECONNRESET')
+  assert.doesNotMatch(JSON.stringify(diagnostics), /private-/)
+})
+
+test('an expired Weixin probe stops polling before workflow messages can fall through to Agent', async t => {
   const dir = makeTempDir()
   writeSteps(dir, 'wait', ['weixin.receive', { filter: '确认' }])
   const f = await fixture(t, dir)

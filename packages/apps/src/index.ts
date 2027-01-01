@@ -70,7 +70,8 @@ export interface Connector {
     environment?: boolean
     projects?(): { id: string; name: string; cwd: string }[]
     start(options: { dev: boolean; project?: string; signal: AbortSignal }): Promise<Scan>
-    probe(grant: ScanGrant): Promise<void>
+    /** A live connector may keep its binding usable while it retries a transient failure. */
+    probe(grant: ScanGrant): Promise<void | 'retrying'>
     profile?(grant: ScanGrant): Promise<Pick<Grant, 'label' | 'accountName'> & { unverified?: boolean }>
   }
   id: string
@@ -721,6 +722,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   async function verify(app: Registration, req: FlowxRequest, probe: boolean) {
     if (probe && app.connector.local) return verifyLocal(app, false)
     const saved = probe ? store.read(app.owner) : undefined
+    let retrying = false
     let check: () => Promise<Connection | void>
     if (probe && app.connector.device) {
       const device = app.connector.device
@@ -732,7 +734,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     } else if (saved?.method === 'qr' && app.connector.qr) {
       const qr = app.connector.qr
       check = async () => {
-        try { await qr.probe(saved) }
+        try { retrying = await qr.probe(saved) === 'retrying' }
         catch { throw new HttpError(502, 'VERIFY_FAILED', '无法验证连接，请重新扫码') }
       }
     } else {
@@ -750,6 +752,8 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
       if (saved?.label === grant.label) store.save(app.owner, grant)
       else replace(app, grant)
     }, probe)
+    // Report the failed check without latching probeFailed on a live session.
+    if (retrying) throw new HttpError(502, 'VERIFY_RETRYING', '暂时无法验证连接，已保留绑定，正在自动重试')
     return { ok: true, ...!probe && reconnectionNotice(app) }
   }
 

@@ -3,7 +3,7 @@ import { lstat, open, opendir, realpath, rename, unlink } from 'node:fs/promises
 import { hash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, extname, isAbsolute, join, matchesGlob, relative } from 'node:path'
-import { HttpError } from '@flowx/server'
+import { directoryRead, HttpError } from '@flowx/server'
 
 export function pathOf(value: unknown = homedir()) {
   if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0') || value.length > 4096) {
@@ -133,7 +133,10 @@ export async function search(body: Record<string, unknown>, signal: AbortSignal)
   let budget = 15000
   for (let i = 0; i < directories.length; i++) {
     signal.throwIfAborted()
-    const dir = await opendir(directories[i]).catch(() => null)
+    const dir = await directoryRead(() => opendir(directories[i]), signal).catch(error => {
+      if (signal.aborted || error instanceof HttpError) throw error
+      return null
+    })
     if (!dir) continue
     for await (const entry of dir) {
       signal.throwIfAborted()

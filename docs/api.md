@@ -267,7 +267,8 @@ DELETE 的 JSON 请求体只接受 `id`。删除配对会撤销该授权并断�
 | POST | `/api/apps/:id/bind` | 启用令牌方式后，JSON 提交 `token` 和插件声明的表单字段，验证后绑定，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/details` | 按需读取已连接本机应用的详情，内容由插件提供，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/quotas` | 需 `X-Flowx-Apps: 1`。按需返回支持订阅查询的已连接应用数组，可传 `{ "id": "codex" }` 只查询指定应用。每项含 `id`、`name` 及 `quota`，其中 `plan`、`balance`、套餐是否可用的 `allowed` 和本地化用量菜单 `menu` 可选。`windows` 含周期分钟数、已用百分比和重置时间戳（毫秒）。`menu` 只含 `source`、`heading` 和 `rows`（每行有 `label`、`value` 及可选的 `hover`）。登录方式不支持时 `quota` 为 null，提供方失败时返回 `unavailable: true` |
-| POST | `/api/apps/:id/probe` | 重新检测本机应用、已绑定的扫码会话或原地址和原凭据对应的令牌，无请求体，需 `X-Flowx-Apps: 1` |
+| POST | `/api/apps/:id/probe` | 重新检测本机应用、已绑定的扫码会话或原地址和原凭据对应的令牌，无请求体，需 `X-Flowx-Apps: 1`。扫码连接器仍在自动重试时可返回 502 `VERIFY_RETRYING`，保留可用的绑定和会话 |
+| GET | `/api/apps/weixin/diagnostics` | 微信收信是否正在重试 `retrying`、本次连接最近一次成功处理轮询的时间戳 `lastPollAt`（毫秒，尚未成功时为 null）及最近 20 条 `failures`，最新在前。每项含毫秒时间戳 `at`、阶段 `stage`、脱敏原因 `reason`，轮询失败另有连续次数 `attempt` 和计划等待时间 `retryInMs`。不含账号、凭据、消息或上游响应原文 |
 | POST | `/api/apps/:id/connect` | 本机应用检测成功返回 `{"ok":true}`。GitHub 设备 OAuth 返回 `url`、`userCode` 和 `ticket`。回调式 OAuth 返回 `url` 和查询用的 `ticket`。本机桌面端传入 `{"openBrowser":true}` 时，由主机自动打开系统默认浏览器，GitHub 返回 `userCode` 和 `ticket`，回调式 OAuth 只返回 `ticket`。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/token-help` | 本机主机打开连接插件声明的 HTTPS 令牌帮助地址，无请求体，需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/authorization` | 传入 `ticket` 获取授权进度，附加 `cancel: true` 可取消，需 `X-Flowx-Apps: 1`。声明 `nativeHint` 的设备连接器只允许本机调用 connect，返回 `ticket`，由主机唤起客户端。授权失败时可返回可展示的 `message` |

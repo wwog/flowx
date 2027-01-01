@@ -82,6 +82,41 @@ export class HttpError extends Error {
   }
 }
 
+// Opening a directory can block indefinitely on macOS. All first-party
+// directory readers share this budget with each other, leaving workers in
+// libuv's default pool of four for DNS lookups and other host requests.
+let reading = 0
+const waiting = new Set<() => void>()
+export async function directoryRead<T>(read: () => Promise<T>, signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  if (reading < 2) reading++
+  else await new Promise<void>((resolve, reject) => {
+    const resume = () => {
+      waiting.delete(resume)
+      clearTimeout(timeout)
+      signal?.removeEventListener('abort', cancel)
+      resolve()
+    }
+    const cancel = () => {
+      waiting.delete(resume)
+      clearTimeout(timeout)
+      signal?.removeEventListener('abort', cancel)
+      reject(signal?.reason ?? new HttpError(503, 'DIRECTORY_BUSY', '目录读取繁忙，请稍后再试'))
+    }
+    const timeout = setTimeout(cancel, 10000)
+    waiting.add(resume)
+    signal?.addEventListener('abort', cancel, { once: true })
+  })
+  try {
+    signal?.throwIfAborted()
+    return await read()
+  } finally {
+    const next = waiting.values().next().value
+    if (next) next()
+    else reading--
+  }
+}
+
 export function objectBody(value: unknown, message = 'request body must be a JSON object', code = 'BAD_REQUEST') {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, code, message)
   return value as Record<string, unknown>

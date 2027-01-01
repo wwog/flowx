@@ -1,5 +1,6 @@
 import { lstat, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { directoryRead } from '@flowx/server'
 import type { DefinitionSummary } from '@flowx/runtime'
 
 const databaseFiles = new Set(['flowx.db', 'flowx.db-shm', 'flowx.db-wal', 'flowx.db-journal'])
@@ -25,7 +26,7 @@ export async function storageUsage(dataDir: string, definitions: DefinitionSumma
             size += stat.size
             if (file === manifest) hasManifest = true
           } else if (stat.isDirectory()) {
-            for (const child of await readdir(file)) pending.push(join(file, child))
+            for (const child of await directoryRead(() => readdir(file))) pending.push(join(file, child))
           }
         } catch {
           partial = true
@@ -35,10 +36,10 @@ export async function storageUsage(dataDir: string, definitions: DefinitionSumma
     return { size, hasManifest }
   }
 
-  for (const entry of await readdir(dataDir, { withFileTypes: true })) {
+  for (const entry of await directoryRead(() => readdir(dataDir, { withFileTypes: true }))) {
     const path = join(dataDir, entry.name)
     if (entry.isDirectory() && (entry.name === 'workflows' || entry.name === 'plugins')) {
-      const children = await readdir(path, { withFileTypes: true }).catch(() => {
+      const children = await directoryRead(() => readdir(path, { withFileTypes: true })).catch(() => {
         partial = true
         return []
       })

@@ -86,7 +86,11 @@ Apps 在注册时匹配 OAuth 应用凭据。连接插件可以通过 `token.onl
 
 [TMM](apps.md#tmm-消息与回复) 通过市场插件 `flowx-tmm` 一次安装。该插件注册 Apps 扫码连接、账号视图和 `tmm.send`、`tmm.card`、`tmm.receive` 三个外部节点，内部共享 SDK 会话。插件按需解压并加载随包签名的 Apple Silicon 原生模块，主程序发行包不含该模块。发送节点收到回执后完成，收取节点用运行时持久等待关联回执和可选按钮。主机就绪时插件恢复自己的开放等待，卸载时释放监听和 SDK 会话。
 
-[微信 ClawBot](apps.md#微信-clawbot) 由 [flowx-app-weixin](../packages/app-weixin/src/index.ts) 直接连接微信 iLink。扫码确认后，Apps 在同一 SQLite 事务中保存加密授权并通过 `agents.prepareChannel` 返回的函数创建专属会话。`agent_channels` 标记用途，`agents.attachChannel` 挂接该会话的发送函数。启动时连接插件用 `apps.savedScan` 在运行恢复前同步恢复绑定，主机就绪后开始长轮询。更换绑定、断开、卸载或主动检测失败时中止长轮询和在途轮次。检测失败保留授权、游标和工作流等待，只有最新一次检测可改变连接状态，避免接收节点撤下后把消息误交给 Agent。新授权创建新会话，重启沿用原会话。
+[微信 ClawBot](apps.md#微信-clawbot) 由 [flowx-app-weixin](../packages/app-weixin/src/index.ts) 直接连接微信 iLink。扫码确认后，Apps 在同一 SQLite 事务中保存加密授权并通过 `agents.prepareChannel` 返回的函数创建专属会话。`agent_channels` 标记用途，`agents.attachChannel` 挂接该会话的发送函数。启动时连接插件用 `apps.savedScan` 在运行恢复前同步恢复绑定，主机就绪后开始长轮询。更换绑定、主动断开或卸载时停止长轮询并取消原绑定的在途轮次。微信明确返回登录失效（`-14`）时撤下会话和节点，保留授权、游标与工作流等待。轮询发现失效后每小时重试，主动检测确认失效时停止旧轮询，避免接收节点撤下后把消息误交给 Agent。只有最新一次检测可改变连接状态。新授权创建新会话，重启沿用原会话。
+
+临时收信失败保留同一 Agent 通道、审批、消息队列和工作流接收器。唯一的轮询循环从上次提交的游标重试，等待时间从 1 秒倍增至最多 30 秒，成功处理一批后重置。主动检测暂时失败时，扫码连接器返回 `retrying`，Apps 报告检测错误并保持绑定可用。检测成功可以提前结束重试等待。微信插件在主机 `ctx.storage` 内保存最近 20 次脱敏失败，换绑或解绑时清除，详见[诊断接口](api.md#apps-与应用插件)。
+
+文件选择、资源搜索和存储统计通过 `directoryRead` 共享两个并发目录读取名额，避免多个挂起的目录打开操作占满 libuv 默认的四个工作线程，阻塞微信等网络请求的域名解析。队列等待上限为 10 秒，取消排队的请求不会再发起读取。
 
 [flowx-app-weixin](../packages/app-weixin/src/nodes.ts) 在连接有效期间提供 `weixin` 服务。它注册 `weixin.send` 和 `weixin.receive`，在服务就绪时挂接收发会话。服务撤下时清理监听器，隐藏可添加入口，保留节点声明供已有卡片编辑。节点目录变化通过 `flowx/nodes-changed` 通知工作台。发送节点是 `external`，使用当前绑定的私聊地址和回复凭据。图片按 [iLink 媒体协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md#cdn-媒体流程) 加密上传，凭据、上传地址和媒体密钥不写入 journal。
 

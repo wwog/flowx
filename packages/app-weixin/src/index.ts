@@ -1,15 +1,15 @@
-import { setTimeout as delay } from 'node:timers/promises'
+import timers from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Context, Disposer, Fiber } from '@flowx/kernel'
 import type { Connector } from '@flowx/apps'
 import type { ChannelWorkflowMessage } from '@flowx/agent'
 import { openFlowxDatabase } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
-import { client, login, SessionExpired, type Grant, type Message } from './ilink.ts'
+import { client, failureReason, login, SessionExpired, type Grant, type Message } from './ilink.ts'
 import { loadImages, readImages } from './images.ts'
 import { registerNodes } from './nodes.ts'
 
-export const inject = ['apps', 'agents']
+export const inject = ['apps', 'agents', 'server']
 
 export interface WeixinMessage {
   messageId: string
@@ -61,9 +61,25 @@ export function apply(ctx: Context, config: unknown) {
   let active: AbortController | undefined
   let disposed = false
   let warning = ''
+  let retrying = ''
+  let lastPollAt: number | null = null
+  let backoff: AbortController | undefined
   let session: Fiber | undefined
   let latestProbe: symbol | undefined
   let ready = false
+
+  type Retry = { attempt: number; retryInMs: number }
+  type Failure = { at: number; stage: string; reason: string } & Partial<Retry>
+  const failures = (ctx.storage.get('failures') ?? []) as Failure[]
+  function record(stage: string, error: unknown, retry?: Retry) {
+    const reason = failureReason(error) ?? stage + '失败'
+    failures.unshift({ at: Date.now(), stage, reason, ...retry })
+    if (failures.length > 20) failures.pop()
+    try { ctx.storage.set('failures', failures) }
+    catch { console.warn('[flowx] 无法保存微信连接记录', stage, reason) }
+    return reason
+  }
+  ctx.server.route('GET', '/api/apps/weixin/diagnostics', () => ({ retrying: !!retrying, lastPollAt, failures }))
 
   function stop() {
     active?.abort()
@@ -71,6 +87,9 @@ export function apply(ctx: Context, config: unknown) {
     session = undefined
     active = undefined
     warning = ''
+    retrying = ''
+    lastPollAt = null
+    backoff = undefined
     latestProbe = undefined
   }
 
@@ -81,6 +100,13 @@ export function apply(ctx: Context, config: unknown) {
     const { signal } = controller
     const { fields } = grant
     const api = client(grant)
+    async function send(...args: Parameters<typeof api.send>) {
+      try { await api.send(...args) }
+      catch (error) {
+        if (!signal.aborted && !args[1].aborted) record('发送文字', error)
+        throw error
+      }
+    }
     let receiver: Receiver | undefined
     const service: WeixinSession = {
       chatId: fields.chat,
@@ -95,7 +121,7 @@ export function apply(ctx: Context, config: unknown) {
         const sentAt = Date.now()
         try {
           if (typeof content === 'string') {
-            await api.send(content, combined, messageId, (id, text) => {
+            await send(content, combined, messageId, (id, text) => {
               if (source) channel.recordWorkflowMessage({ ...source, action: 'sent', id, text })
             })
           } else {
@@ -104,6 +130,7 @@ export function apply(ctx: Context, config: unknown) {
           }
         } catch (error) {
           combined.throwIfAborted()
+          if (typeof content !== 'string') record('发送图片', error)
           throw new Error(error instanceof HttpError ? error.message : '无法确认微信是否收到消息，请核对后再试。')
         }
         combined.throwIfAborted()
@@ -120,7 +147,7 @@ export function apply(ctx: Context, config: unknown) {
       const live = new AbortController()
       const channel = ctx.agents.attachChannel(fields.chat, AbortSignal.any([signal, live.signal]), {
         space: 'wechat_claw', spaceOwner: createHash('sha256').update(fields.user).digest('hex'),
-        sendBlocked: api.sendBlocked, send: api.send,
+        sendBlocked: api.sendBlocked, send,
       })
       session = ctx.plugin({ name: 'weixin-session', apply(scope) {
         scope.effect(() => () => live.abort())
@@ -131,15 +158,6 @@ export function apply(ctx: Context, config: unknown) {
     let channel = attach()
     active = controller
     signal.addEventListener('abort', () => { void api.notify(false) }, { once: true })
-
-    function status(problem = '') {
-      if (signal.aborted) return
-      if (problem) {
-        session?.dispose()
-        session = undefined
-      } else if (!session) channel = attach()
-      warning = problem
-    }
 
     function save(changes: Record<string, string>) {
       signal.throwIfAborted()
@@ -170,22 +188,30 @@ export function apply(ctx: Context, config: unknown) {
           queue.shift()
           save({ pending: JSON.stringify(queue) })
         }
-      } catch {
+      } catch (error) {
         // Retry unaccepted messages on the next poll. Accepted IDs are idempotent.
-        if (!signal.aborted && session) warning = '微信消息等待处理，请检查智能体和项目权限。'
+        if (!signal.aborted && session) {
+          record('投递给智能体', error)
+          warning = '微信消息等待处理，请检查智能体和项目权限。'
+        }
       } finally { draining = false }
     }
     async function monitor() {
       let timeout = 40000
-      let failures = 0
+      let attempt = 0
       await api.notify(true, signal)
       void drain()
       while (!signal.aborted) {
+        let stage = '收取消息'
         try {
+          if (attempt === 3) await api.notify(true, signal)
+          signal.throwIfAborted()
           const result = await api.updates(signal, timeout)
           const receivedAt = performance.timeOrigin + performance.now()
           signal.throwIfAborted()
-          status()
+          if (!session) channel = attach()
+          warning = ''
+          stage = '处理消息'
           if (Number.isInteger(result.longpolling_timeout_ms)) {
             timeout = Math.max(10000, Math.min(120000, result.longpolling_timeout_ms! + 5000))
           }
@@ -220,21 +246,32 @@ export function apply(ctx: Context, config: unknown) {
             save({ cursor: result.get_updates_buf, pending: JSON.stringify(queue) })
           }
           void drain()
-          failures = 0
-          if (!result.msgs?.length || !result.get_updates_buf) await delay(300, undefined, { signal })
+          attempt = 0
+          lastPollAt = Date.now()
+          retrying = ''
+          if (!result.msgs?.length || !result.get_updates_buf) await timers.setTimeout(300, undefined, { signal })
         } catch (error) {
           if (signal.aborted) return
+          // A transport error must never dispose the Agent route, its approvals
+          // or the workflow receiver. Retry from the last committed cursor.
+          attempt++
+          let ms = Math.min(30000, 1000 * 2 ** Math.min(attempt - 1, 5))
           if (error instanceof SessionExpired) {
-            status('微信登录已失效，请重新扫码')
-            await delay(3600000, undefined, { signal })
-          } else {
-            if (++failures >= 3) status('暂时无法收取微信消息，正在重试')
-            await delay(Math.min(30000, 1000 * 2 ** Math.min(failures - 1, 5)), undefined, { signal })
+            session?.dispose()
+            session = undefined
+            warning = '微信登录已失效，请重新扫码'
+            retrying = ''
+            ms = 3600000
           }
+          const reason = record(stage, error, { attempt, retryInMs: ms })
+          if (session) retrying = '正在重连（' + reason + '）'
+          const wait = backoff = new AbortController()
+          await timers.setTimeout(ms, undefined, { signal: AbortSignal.any([signal, wait.signal]) }).catch(() => {})
+          if (backoff === wait) backoff = undefined
         }
       }
     }
-    const start = () => { void monitor().catch(() => status('微信连接已中断，请重新检测')) }
+    const start = () => { if (!signal.aborted) void monitor() }
     if (ready) start()
     else ctx.on('flowx/host-ready', start)
   }
@@ -250,7 +287,7 @@ export function apply(ctx: Context, config: unknown) {
       hint: '用本人微信扫码后，请先给 ClawBot 发文字或图片。新会话默认「帮我批准」，Codex 可写入所选工作区。微信使用独立的 wechat_claw 项目和 Codex 进程，记忆按账号和项目分开。可在本人私聊中回复审批和提问。',
       projects: () => ctx.agents.channelProjects(),
       async profile(grant) {
-        return { label: warning || grant.label, unverified: !!warning }
+        return { label: warning || retrying || grant.label, unverified: !!warning }
       },
       async start({ project, signal }) {
         const projects = ctx.agents.channelProjects()
@@ -269,19 +306,31 @@ export function apply(ctx: Context, config: unknown) {
           await client(grant).probe()
         } catch (error) {
           if (attempt === latestProbe) {
+            const reason = record('检测连接', error)
+            if (!(error instanceof SessionExpired) && active) {
+              if (session) retrying = '正在重连（' + reason + '）'
+              return 'retrying'
+            }
             // Without the workflow receiver, a late poll would route its messages to Agent.
             stop()
-            warning = '无法验证微信连接，请重新检测'
+            warning = error instanceof SessionExpired ? '微信登录已失效，请重新扫码' : '无法验证微信连接，请重新检测'
           }
           throw error
         }
-        if (attempt !== latestProbe || (!warning && active)) return
+        if (attempt !== latestProbe) return
+        if (session) {
+          // Wake the existing loop. Reconnecting here would abort the active turn.
+          backoff?.abort()
+          return
+        }
         const latest = ctx.apps.savedScan(connector)
         if (latest?.fields.chat === grant.fields.chat) connect(latest)
       },
     },
     onReset() {
       stop()
+      failures.length = 0
+      ctx.storage.delete('failures')
       db.exec('DELETE FROM weixin_receipts')
     },
   }
@@ -290,7 +339,9 @@ export function apply(ctx: Context, config: unknown) {
   try {
     const grant = ctx.apps.savedScan(connector)
     if (grant) connect(grant)
-  } catch {
+  } catch (error) {
+    // Plugin storage is read-only during registration.
+    ctx.on('flowx/host-ready', () => record('恢复会话', error))
     warning = '无法恢复微信会话，请重新绑定'
   }
   ctx.effect(() => () => {

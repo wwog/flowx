@@ -4,6 +4,33 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { makeTempDir } from './helpers.ts'
 import { hostFor } from './host-helpers.ts'
+import { directoryRead } from '../packages/server/src/index.ts'
+
+test('blocked directory reads leave worker capacity for DNS and skip cancelled callers', async t => {
+  const block = Promise.withResolvers<void>()
+  const started: number[] = []
+  const read = (id: number, signal?: AbortSignal) => directoryRead(async () => {
+    started.push(id)
+    if (id < 3) await block.promise
+    if (id === 4) throw new Error('denied')
+  }, signal)
+  const first = read(1)
+  const second = read(2)
+  const controller = new AbortController()
+  const third = read(3, controller.signal)
+  const fourth = read(4)
+  const fifth = read(5)
+  controller.abort()
+  await assert.rejects(third, { name: 'AbortError' })
+  assert.deepEqual(started, [1, 2])
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const late = read(6)
+  t.mock.timers.tick(10000)
+  await assert.rejects(late, { code: 'DIRECTORY_BUSY' })
+  block.resolve()
+  await Promise.all([first, second, assert.rejects(fourth, /denied/), fifth])
+  assert.deepEqual(started, [1, 2, 4, 5])
+})
 
 test('File picker lists one host directory with folders first and never sends file contents', async t => {
   const host = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-file-picker'] })
