@@ -166,6 +166,10 @@ export function client(grant: Grant) {
   const { fields } = grant
   const post = <T extends Result>(endpoint: string, body: object, signal?: AbortSignal, timeout = 15000) =>
     request<T>(fields.base, endpoint, signal, timeout, body, fields.token)
+  async function check(signal?: AbortSignal) {
+    const data = await post('getconfig', { ilink_user_id: fields.user, context_token: fields.context }, signal)
+    if (data.ret !== 0) throw new LinkError('iLink 配置响应异常')
+  }
   async function sendItem(item: object, signal: AbortSignal, id: string) {
     signal.throwIfAborted()
     await post('sendmessage', { msg: {
@@ -177,11 +181,24 @@ export function client(grant: Grant) {
     notify: (start: boolean, signal?: AbortSignal) =>
       post('msg/notify' + (start ? 'start' : 'stop'), {}, signal, 3000).catch(() => {}),
     async probe() {
-      const data = await post('getconfig', { ilink_user_id: fields.user, context_token: fields.context })
-      if (data.ret !== 0) throw new LinkError('iLink 配置响应异常')
+      try { await check() }
+      catch (error) {
+        if (!(error instanceof SessionExpired)) throw error
+        await check()
+      }
     },
-    updates: (signal: AbortSignal, timeout: number) =>
-      post<Updates>('getupdates', { get_updates_buf: fields.cursor || '' }, signal, timeout),
+    async updates(signal: AbortSignal, timeout: number) {
+      try {
+        return await post<Updates>('getupdates', { get_updates_buf: fields.cursor || '' }, signal, timeout)
+      } catch (error) {
+        if (!(error instanceof SessionExpired)) throw error
+        // Only a second explicit -14 confirms expiry. A successful check or
+        // an inconclusive network error keeps the existing route alive.
+        signal.throwIfAborted()
+        await check(signal)
+        throw new LinkError('收信异常（iLink -14，登录验证正常）')
+      }
+    },
     sendBlocked: () => fields.context ? undefined : '请先在微信里给 ClawBot 发文字或图片，开启消息同步。',
     async send(text: string, signal: AbortSignal, id: string = randomUUID(), onSent?: (id: string, text: string) => void) {
       const chars = Array.from(text)

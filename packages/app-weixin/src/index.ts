@@ -62,6 +62,7 @@ export function apply(ctx: Context, config: unknown) {
   let disposed = false
   let warning = ''
   let retrying = ''
+  let reportOutage: ((reason: string) => void) | undefined
   let lastPollAt: number | null = null
   let backoff: AbortController | undefined
   let session: Fiber | undefined
@@ -88,6 +89,7 @@ export function apply(ctx: Context, config: unknown) {
     active = undefined
     warning = ''
     retrying = ''
+    reportOutage = undefined
     lastPollAt = null
     backoff = undefined
     latestProbe = undefined
@@ -100,10 +102,41 @@ export function apply(ctx: Context, config: unknown) {
     const { signal } = controller
     const { fields } = grant
     const api = client(grant)
+    let notifying = false
+    let missed = ctx.storage.get('missedNotice') === true
+    function missedNotice(value: boolean) {
+      if (signal.aborted || missed === value) return
+      missed = value
+      try {
+        if (value) ctx.storage.set('missedNotice', true)
+        else ctx.storage.delete('missedNotice')
+      } catch { console.warn('[flowx] 无法保存微信通知状态') }
+    }
+    // Never recurse through the Agent sender or resend a possibly delivered
+    // answer. Only the verified peer of this binding can receive an alert.
+    async function notice(text: string, recovery = false) {
+      if (signal.aborted || !session || api.sendBlocked() || notifying || missed !== recovery) return
+      notifying = true
+      if (recovery) missedNotice(false)
+      try { await api.send(text, signal) }
+      catch (error) {
+        if (signal.aborted) return
+        record('发送故障通知', error)
+        if (!recovery) missedNotice(true)
+      } finally { notifying = false }
+    }
+    reportOutage = reason => {
+      const first = !retrying
+      retrying = '正在重连（' + reason + '）'
+      if (first) void notice('Flowx 微信连接暂时异常（' + reason + '）。正在自动重连，已保留绑定和进行中的任务，无需重新扫码。')
+    }
     async function send(...args: Parameters<typeof api.send>) {
       try { await api.send(...args) }
       catch (error) {
-        if (!signal.aborted && !args[1].aborted) record('发送文字', error)
+        if (!signal.aborted && !args[1].aborted) {
+          record('发送文字', error)
+          missedNotice(true)
+        }
         throw error
       }
     }
@@ -130,7 +163,10 @@ export function apply(ctx: Context, config: unknown) {
           }
         } catch (error) {
           combined.throwIfAborted()
-          if (typeof content !== 'string') record('发送图片', error)
+          if (typeof content !== 'string') {
+            record('发送图片', error)
+            missedNotice(true)
+          }
           throw new Error(error instanceof HttpError ? error.message : '无法确认微信是否收到消息，请核对后再试。')
         }
         combined.throwIfAborted()
@@ -169,6 +205,7 @@ export function apply(ctx: Context, config: unknown) {
     type Input = NonNullable<ReturnType<typeof incoming>>
     const queue: Input[] = JSON.parse(fields.pending || '[]')
     let draining = false
+    let stalled: Input | undefined
     function accept(input: Input) {
       if (!input.context || input.context === fields.context) return
       const blocked = api.sendBlocked()
@@ -185,6 +222,7 @@ export function apply(ctx: Context, config: unknown) {
             id: input.id, text: input.text, onAccept: () => accept(input),
             loadImages: input.images.length ? signal => loadImages(input.images, signal) : undefined,
           }, { queued: true })
+          stalled = undefined
           queue.shift()
           save({ pending: JSON.stringify(queue) })
         }
@@ -193,6 +231,10 @@ export function apply(ctx: Context, config: unknown) {
         if (!signal.aborted && session) {
           record('投递给智能体', error)
           warning = '微信消息等待处理，请检查智能体和项目权限。'
+          if (stalled !== queue[0]) {
+            stalled = queue[0]
+            void notice('Flowx 暂时无法把消息交给智能体。消息已排队，请检查智能体和项目权限，无需重复发送。')
+          }
         }
       } finally { draining = false }
     }
@@ -249,6 +291,7 @@ export function apply(ctx: Context, config: unknown) {
           attempt = 0
           lastPollAt = Date.now()
           retrying = ''
+          if (missed) void notice('Flowx 已恢复收信。此前有微信消息或故障提醒未确认送达，请在 Flowx 核对会话和任务结果，避免重复提交。', true)
           if (!result.msgs?.length || !result.get_updates_buf) await timers.setTimeout(300, undefined, { signal })
         } catch (error) {
           if (signal.aborted) return
@@ -264,7 +307,7 @@ export function apply(ctx: Context, config: unknown) {
             ms = 3600000
           }
           const reason = record(stage, error, { attempt, retryInMs: ms })
-          if (session) retrying = '正在重连（' + reason + '）'
+          if (session) reportOutage?.(reason)
           const wait = backoff = new AbortController()
           await timers.setTimeout(ms, undefined, { signal: AbortSignal.any([signal, wait.signal]) }).catch(() => {})
           if (backoff === wait) backoff = undefined
@@ -308,7 +351,7 @@ export function apply(ctx: Context, config: unknown) {
           if (attempt === latestProbe) {
             const reason = record('检测连接', error)
             if (!(error instanceof SessionExpired) && active) {
-              if (session) retrying = '正在重连（' + reason + '）'
+              if (session) reportOutage?.(reason)
               return 'retrying'
             }
             // Without the workflow receiver, a late poll would route its messages to Agent.
@@ -331,6 +374,7 @@ export function apply(ctx: Context, config: unknown) {
       stop()
       failures.length = 0
       ctx.storage.delete('failures')
+      ctx.storage.delete('missedNotice')
       db.exec('DELETE FROM weixin_receipts')
     },
   }
