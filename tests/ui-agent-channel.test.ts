@@ -650,7 +650,7 @@ test('PA tree opens only visible delegated sessions, shares live events and reus
   assert.equal(tabs().length, 2)
   assert.equal(child(second.title).getAttribute('aria-current'), 'true')
   assert.equal(sources.filter(e => e.url === '/api/agent/events').length, 1)
-  find('.rb-pane:not([hidden]) [aria-label="允许这次"]').click()
+  find('.rb-pane:not([hidden]) [aria-label="允许"]').click()
   await waitFor(() => answers.length === 1)
   assert.equal(answers[0].request, 'ask')
   stream.emit('turn', { turn: turn('b', 'sum', '汇总成功'), requests: [] })
@@ -675,4 +675,42 @@ test('PA tree opens only visible delegated sessions, shares live events and reus
   assert.equal(stream.closed, false)
   shell.navigate('main')
   assert.equal(stream.closed, true)
+})
+
+test('PA expands earlier history, retaining drafts and the child index while hiding completed steps', async t => {
+  const mount = setupClient(t, { visual: true, unmountMs: 25 })
+  mockEventSource(t, window)
+  const project = { id: 'p', self: true, name: 'flowx', bindings: {} }
+  const child = { id: 'worker', project: 'p', title: '验收会话', provider: 'codex', mode: 'ask', available: true }
+  const home = { ...child, id: 'home', title: 'Personal Agent', connected: true, channel: 'Personal Agent', targets: [] }
+  const now = Date.now()
+  const turn = (id: string) => ({ id, chat: home.id, input: { text: id, sentAt: now, images: [] }, items: [], status: 'completed' })
+  const step = { turn: 'task', current: 'task', goal: 'goal', chat: home.id, target: child.id,
+    finished: 1, title: child.title, updated: now, afterTurn: 'early', status: 'completed', summary: '单步验收回执' }
+  const last = { ...step, goal: undefined, turn: 'current', approved: 2, afterTurn: 'recent', summary: '常规检查' }
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/agent') return Response.json({ projects: [project], chats: [child], channels: [home],
+      providers: [{ id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: 'Ask' }] }] })
+    if (url === '/api/agent/chats/home') return Response.json({ turns: [turn('recent')], requests: [], children: [
+      { target: child.id, chat: home.id }], more: true, dispatches: [] })
+    if (url === '/api/agent/chats/home?page=2') return Response.json({ turns: [turn('early'), turn('recent')],
+      requests: [], dispatches: [step, last] })
+    if (url.startsWith('/api/agent/models/')) return Response.json([{ id: 'm', name: 'Test', efforts: [] }])
+    if (url.startsWith('/flowx/storage/')) return Response.json({})
+    throw Error(url)
+  })
+  await mount(['flowx-agent', 'ui-shell'], { lastPage: 'personal' })
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  const earlier = await waitFor(() => find('[aria-label="查看更早消息"]:enabled'))
+  assert.ok(find('.ag-children [aria-label="验收会话"]'))
+  const input = find('.ag-box textarea') as HTMLTextAreaElement
+  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '草稿')
+  input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  earlier.click()
+  await waitFor(() => find('.ag-messages').textContent.includes('early'))
+  assert.equal(find('.ag-earlier'), null)
+  assert.equal(input.value, '草稿')
+  assert.equal(document.querySelectorAll('.ag-dispatch').length, 1)
+  assert.match(find('.ag-dispatch').textContent, /PA 已代批 · 2/)
+  assert.doesNotMatch(find('.ag-messages').textContent, /单步验收回执/)
 })

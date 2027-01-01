@@ -748,7 +748,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
   await wait('.ag-split button:disabled')
   assert.deepEqual(replies, [{ request: 'req', accept: true, scope: 'session', answers: {} }])
   stream().emit('turn', { turn: { ...turn, items }, requests: [{ ...request, id: 'once', itemId: activity.id }] })
-  const once = await wait('[aria-label="允许这次"]:enabled')
+  const once = await wait('[aria-label="允许"]:enabled')
   assert.equal(find('.ag-result')!.textContent, '等待批准')
   assert.equal(find('.ag-group-label')!.textContent, '等待批准')
   assert.equal(find('.ag-panel footer')!.textContent, '等待批准')

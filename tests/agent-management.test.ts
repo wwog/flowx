@@ -268,7 +268,7 @@ test('linked chats use the same permission-scoped development tools as the defau
       await waitFor(() => sent[i])
       assert.ok(sent[i].includes(title) && sent[i].includes(text === 'save' ? id : name), sent[i])
       assert.doesNotMatch(sent[i], /keep-this-local|plugin-dev|durationMs|允许此次对话/)
-      await channel.receive({ id: text + '-confirm-' + i, text: '允许此次' })
+      await channel.receive({ id: text + '-confirm-' + i, text: '允许' })
     }
     await done
     const turn = (await (await url('/api/agent' + path)).json()).turns.at(-1)

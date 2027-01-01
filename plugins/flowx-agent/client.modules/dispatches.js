@@ -111,7 +111,7 @@ export function SessionActivity({ data, home, select, fail }) {
   h(ActivityList, { rows, projects: data.projects, home, select, fail }))
 }
 
-export const Dispatch = memo(function Dispatch({ report, conversations, visible, language, visit, fail }) {
+export const Dispatch = memo(function Dispatch({ report, compact, conversations, visible, language, visit, fail }) {
   const { status, project, title, summary, delivery, updated, current, request } = report
   const name = project + ' · ' + title
   const state = label(status)
@@ -122,7 +122,9 @@ export const Dispatch = memo(function Dispatch({ report, conversations, visible,
       sentTime(updated)),
     visible && request && h(Request, { key: current + request.id, dispatch: report, request, chat: report.chat, visit, fail }),
     summary && h('p', null, summary),
-    visible?.lastTurn === current && (visible.running || !report.goal) && h(Controls, { key: current, home: report.chat, row: visible, status, fail }),
+    report.approved > 0 && h('small', null, t('PA 已代批') + ' · ' + report.approved),
+    !(compact && status === 'completed') && visible?.lastTurn === current && (visible.running || !report.goal) && h(Controls, { key: current, home: report.chat, row: visible, status, fail }),
     delivery === 'uncertain' && h('small', null, t('未能确认手机收到通知，请核对收件情况。')),
+    delivery === 'pending' && h('small', null, t('手机通知待送达')),
     delivery === 'skipped' && h('small', null, t('未发送手机通知')))
 })

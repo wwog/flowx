@@ -457,6 +457,7 @@ ${themePalette({
    each positioned prompt's bubble in grid cells so only text is highlighted. */
 .ag-messages,.ag-messages article > .ag-prompt { display:grid; grid-template-columns:minmax(0,1fr) }
 .ag-messages { --ag-item-gap:1rem; --ag-activity-gap:.75rem; height:100%; align-content:start; overflow-anchor:none }
+.fx-agent .ag-earlier { display:block; margin:0 auto 14px; color:var(--fx-muted); font-size:12px }
 .ag-messages > div { width:var(--ag-column); margin:0 auto; padding:22px 16px 32px; line-height:1.65; overflow-wrap:anywhere; font-weight:450 }
 .ag-messages article + article { margin-top:36px }
 .ag-time-separator,.ag-scroll-date {

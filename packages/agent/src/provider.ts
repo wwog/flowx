@@ -170,6 +170,8 @@ export interface Approval {
   kind?: 'command' | 'network' | 'edit' | 'permissions' | 'merge'
   /** Original command for policy checks. Never infer it from rendered text. */
   command?: string
+  /** Exact directory of a simple command without additional permission grants. Host only. */
+  commandCwd?: string
   /** Structured tool parameters, checked before automatic approval and never stored here. */
   toolInput?: Record<string, unknown>
   reason?: string

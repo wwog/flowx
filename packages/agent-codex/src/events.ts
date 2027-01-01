@@ -317,6 +317,8 @@ function approval(method: string, p: Payload, item?: Item): Approval {
   const request: Approval = { kind, title, detail, itemId: p.itemId, reason: p.reason ?? undefined }
   if (p.kind === 'writeStdin') request.kind = 'permissions'
   if (typeof p.command === 'string') request.command = p.command
+  if (kind === 'command' && (!p.kind || p.kind === 'command') && typeof p.cwd === 'string' &&
+      !p.environmentId && !p.permissions && !p.additionalPermissions && !p.grantRoot) request.commandCwd = p.cwd
   if (edit) request.channelDetail = [p.cwd, p.grantRoot, item?.text, '请在 Flowx 中核对文件差异。'].filter(Boolean).join('\n')
   if (permissions) {
     const summary = permissionSummary(p.permissions)

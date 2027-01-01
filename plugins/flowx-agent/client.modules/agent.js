@@ -25,14 +25,37 @@ function mergeTurn(history, change, live) {
   return { ...history, turns, requests: change.requests }
 }
 
-function mergeWorkflow(history, message) {
+function mergeWorkflow(history, message, limit) {
+  if (history.more && message.afterTurn && !history.turns.some(t => t.id === message.afterTurn)) return history
   const rows = new Map(history.workflowMessages?.map(m => [m.id, m]))
   rows.set(message.id, message)
-  return { ...history, workflowMessages: [...rows.values()] }
+  return { ...history, more: history.more || rows.size > limit, workflowMessages: [...rows.values()].slice(-limit) }
+}
+
+function mergeDispatch(history, change, limit) {
+  const rows = new Map(history.dispatches?.map(row => [row.turn, row]))
+  if (change.removed) rows.delete(change.turn)
+  else rows.set(change.turn, change)
+  const dispatches = [...rows.values()]
+  if (rows.size <= limit) return { ...history, dispatches }
+  // Long-running watches can finish repeatedly without a new PA chat turn.
+  // Keep the child index when old receipts fall out of the live window.
+  const children = new Map(history.children?.map(row => [row.target, row]))
+  const keep = dispatches.sort((a, b) => a.updated - b.updated).filter((row, index) => {
+    if (index >= rows.size - limit || !row.finished) return true
+    if (!row.watch) children.set(row.target, { chat: row.chat, target: row.target })
+    return false
+  })
+  return { ...history, more: true, children: [...children.values()], dispatches: keep }
 }
 
 function useChatStream(id, refresh, visit) {
-  const { data, retry, error, update, loading, failures } = useAgentRead(id && '/chats/' + encodeURIComponent(id), { visit })
+  const [range, expand] = useState({})
+  const page = range.chat === id && range.visit === visit ? range.page : 1
+  const { data, retry, error, update, loading, failures } = useAgentRead(id && '/chats/' + encodeURIComponent(id),
+    { visit, query: page > 1 ? '?page=' + page : '' })
+  const earlier = useMemo(() => data?.more && { loading, load: () => expand({ chat: id, visit, page: page + 1 }) },
+    [data?.more, id, visit, page, loading])
   function patchState({ chat, turn, patchAction }) {
     if (chat === id) update('patch:' + turn, history => ({ ...history,
       turns: history.turns.map(row => row.id === turn ? { ...row, patchAction } : row) }))
@@ -53,14 +76,9 @@ function useChatStream(id, refresh, visit) {
     if (event.type === 'turn') {
       if (change.turn.chat === id) update(change.turn.id, (history, live) => mergeTurn(history, change, live))
     } else if (event.type === 'dispatch' && change.chat === id) {
-      update('dispatch:' + change.turn, history => {
-        const rows = new Map(history.dispatches?.map(row => [row.turn, row]))
-        if (change.removed) rows.delete(change.turn)
-        else rows.set(change.turn, change)
-        return { ...history, dispatches: [...rows.values()] }
-      })
+      update('dispatch:' + change.turn, history => mergeDispatch(history, change, page * 40))
     } else if (change.chat === id) {
-      update(change.id, history => mergeWorkflow(history, change))
+      update(change.id, history => mergeWorkflow(history, change, page * 40))
     }
   }, visit)
   // The stream can stay healthy while the initial snapshot fails. Retry
@@ -75,7 +93,7 @@ function useChatStream(id, refresh, visit) {
     const timer = setTimeout(() => retry({ background: true }), delay)
     return () => clearTimeout(timer)
   }, [failures, loading, offline, retry, data?.missingTurn])
-  return { history: data, offline, reload: retry, error, patchState }
+  return { history: data, earlier, offline, reload: retry, error, patchState }
 }
 
 export function Agent(props) {
@@ -306,7 +324,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
     } : undefined,
   },
     h('style', null, css),
-    home && createPortal(h(PersonalTree, { key: home.id, data, home, dispatches: history?.dispatches, conversations, visit }), sidebar),
+    home && createPortal(h(PersonalTree, { key: home.id, data, home, children: history?.children, dispatches: history?.dispatches, conversations, visit }), sidebar),
     !state.personal && !detail && createPortal(h(Sidebar, { data, project, chatId: chat?.id, readTurn, state, select, shell, updateChat, visit,
       showQueue: () => select(project?.id, null, provider?.id, 'queue'), open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
     detail ? chat && h('header', { className: 'ag-head ag-detail-head' },
@@ -332,7 +350,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
       h('p', { className: 'ag-hint' }, t('此会话已归档或不可见。')) : state.personal && !home ?
       h('div', { className: 'ag-empty' }, h('h1', null, t('个人助理')),
         h('p', null, t('请在应用中启用 Codex。')),
-        shell.pages().includes('apps') && button(t('前往应用'), () => shell.navigate('apps'))) : chat ? h(Messages, { key: 'history-' + chat.id, language, turns, pending, questionId: question?.itemId,
+        shell.pages().includes('apps') && button(t('前往应用'), () => shell.navigate('apps'))) : chat ? h(Messages, { key: 'history-' + chat.id, language, turns, earlier: stream.earlier, pending, questionId: question?.itemId,
       floating, minimized: floating && !showHistory, hasText: !!draft.text,
       shell, conversations, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
       welcome: chat.connected && history && !turns.length && h('div', { className: 'ag-welcome' },

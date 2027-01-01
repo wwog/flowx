@@ -760,7 +760,7 @@ test('linked chats use the project catalog and approve only a searched, unchange
       repo.commit(JSON.stringify(listing))
     }
     assert.deepEqual(readdirSync(join(dataDir, 'plugins')), [])
-    await channel.receive({ id: id + '-reply', text: '允许此次' })
+    await channel.receive({ id: id + '-reply', text: '允许' })
     await pending
     const turn = (await state()).turns.at(-1)
     assert.equal(turn.status, 'completed', turn.error)

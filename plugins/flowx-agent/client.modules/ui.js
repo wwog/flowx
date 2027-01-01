@@ -99,7 +99,7 @@ function readList(signal) {
 
 // Read-only endpoints also use POST for structured parameters. Keep the last
 // result while refreshing the same resource, never across chats or projects.
-export function useAgentRead(path, { body, version, visit } = {}) {
+export function useAgentRead(path, { body, version, visit, query = '' } = {}) {
   const [result, set] = useState({})
   const active = useRef()
   const pending = useRef()
@@ -123,7 +123,7 @@ export function useAgentRead(path, { body, version, visit } = {}) {
     set(old => background && old.key === key ? { ...old, loading: true }
       : { key, version, loading: true, data: old.key === key ? old.data : undefined })
     try {
-      let data = await (path === '' && body === undefined ? readList(controller.signal) : api(path, body, controller.signal))
+      let data = await (path === '' && body === undefined ? readList(controller.signal) : api(path + query, body, controller.signal))
       if (controller.signal.aborted) return
       if (request.cursor && request.cursor !== data.cursor) return retry()
       snapshot.current = data?.cursor
@@ -134,7 +134,7 @@ export function useAgentRead(path, { body, version, visit } = {}) {
     } finally {
       if (request === pending.current) pending.current = null
     }
-  }, [key, version, visit])
+  }, [key, version, visit, query])
   useEffect(() => {
     active.current = retry
     void retry()

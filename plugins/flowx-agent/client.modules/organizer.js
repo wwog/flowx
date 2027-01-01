@@ -121,17 +121,21 @@ export function GoalRow({ item, busy, submit, open }) {
   const command = (label, action) => button(label, () => apply(action), undefined, { disabled: busy })
   const active = ['ready', 'running'].includes(item.state)
   const ended = ['completed', 'cancelled'].includes(item.state)
-  const stage = item.repair ? t('定向修正') + ' · ' + (item.repair.index + 1)
+  const stage = item.repair ? (item.repair.remaining ? t('重新规划') : t('定向修正')) + ' · ' +
+    [item.repair.index, ...item.repair.remaining ?? []].map(i => i + 1).join(' → ')
     : item.phase === 'verify' ? t('独立验收') : item.phase === 'finalize' ? t('验收后操作') : ''
   return h('article', { className: 'ag-goal' },
     h('strong', null, item.title), open,
     h('small', null, [labels[item.state], item.position + '/' + item.steps.length, !ended && stage,
       item.attempts > 0 && t('修正次数') + ' ' + item.attempts + '/' + item.repairs].filter(Boolean).join(' · ')),
+    item.notification && h('small', null, item.notification === 'remind' ? t('未能确认手机收到通知，请核对收件情况。') : t('手机通知待送达')),
     item.note && h('p', null, item.note),
     item.repair && item.note !== item.repair.feedback && h('p', null, item.repair.feedback),
     h('details', null, h('summary', null, t('步骤与验收')),
       item.steps.map((step, i) => h('p', { key: i }, [i + 1 + '. ' + step.title, step.text, step.evidence].filter(Boolean).join('\n'))),
       h('p', null, t('验收条件') + ' · ' + item.verify),
+      item.approved > 0 && h('p', null, t('PA 已代批') + ' · ' + item.approved),
+      item.checks > 0 && h('p', null, t('实际检查次数') + ' · ' + item.checks),
       item.verification && h('p', null, t('验收依据') + ' · ' + item.verification),
       item.finalize && h('p', null, t('验收后操作') + ' · ' + item.finalize)),
     item.uncertain && h('small', null, t('执行结果不确定，请先核对。确认已完成后不会重复执行这一步。')),

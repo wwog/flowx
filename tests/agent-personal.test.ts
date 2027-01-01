@@ -89,7 +89,7 @@ test('Personal Agent sees visible sessions and dispatches an approved follow-up 
     assert.equal(JSON.parse(list.text).items[0].chat, target)
     assert.equal(self.success, false)
     if (round === 'stale') await f.send('修改上下文', { chat: target })
-    await tg.route.receive({ id: round + '-reply', text: '允许此次' })
+    await tg.route.receive({ id: round + '-reply', text: '允许' })
     await done
     assert.equal(results[2].success, round === 'ok', results[2].text)
     if (round === 'ok') assert.equal(JSON.parse(results[2].text).chat, target)
@@ -128,12 +128,12 @@ test('PA discovers empty projects and creates an ordinary worker only on a still
   assert.equal((await f.send('invalid')).status, 'completed')
   const tg = f.attach('Telegram'), wx = f.attach('微信')
   for (const round of ['deny', 'hidden', 'ok']) {
-    const done = tg.route.receive({ id: round, text: round })
+    const done = tg.route.receive({ id: round, text: 'delegate-' + round })
     await waitFor(() => tg.sent.some(text => text.includes('新建并调度')))
     assert.match(tg.sent.join(''), /核对报表.*计算合计/s)
     assert.equal((await f.read()).chats.length, 0)
     if (round === 'hidden') await f.read('/projects/' + id + '/hide', {})
-    await tg.route.receive({ id: round + '-response', text: round === 'deny' ? '拒绝此次' : '允许此次' })
+    await tg.route.receive({ id: round + '-response', text: round === 'deny' ? '拒绝' : '允许' })
     await done
     assert.equal(receipt?.success, round === 'ok', receipt?.text)
     if (round === 'hidden') id = (await f.read('/projects', { cwd })).id
@@ -157,7 +157,7 @@ test('PA discovers empty projects and creates an ordinary worker only on a still
   assert.equal(center.chats[0].lastTurn, ref.turn)
   assert.equal(center.chats[0].status, 'approval')
   assert.doesNotMatch(JSON.stringify(center), /routes|cwd|bindings|sessionId|计算合计/)
-  await tg.route.receive({ id: 'accept', text: '允许此次' })
+  await tg.route.receive({ id: 'accept', text: '允许' })
   await waitFor(() => tg.sent.some(text => text.includes('合计 42')))
   assert.deepEqual(wx.sent, [])
   assert.equal((await f.history()).dispatches[0].current, ref.turn)
@@ -195,11 +195,11 @@ test('delegations report waits and completion to the initiating route and expose
   await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
   const incoming = wx.route.receive({ id: '1', text: 'delegate' })
   await waitFor(() => wx.sent[0])
-  await wx.route.receive({ id: '2', text: '允许此次' })
+  await wx.route.receive({ id: '2', text: '允许' })
   await incoming
   await waitFor(() => wx.sent.some(s => s.includes('待审批')))
   assert.deepEqual(wx.sent.slice(1, 2), ['delegate'])
-  assert.match(wx.sent.at(-1)!, /汇总表.*待审批.*访问受限目录.*允许此次/s)
+  assert.match(wx.sent.at(-1)!, /汇总表.*待审批.*访问受限目录.*允许/s)
   assert.doesNotMatch(wx.sent.join(''), /sensitive approval/)
   const waiting = (await f.history()).dispatches[0]
   assert.equal(waiting.status, 'approval')
@@ -210,8 +210,8 @@ test('delegations report waits and completion to the initiating route and expose
   assert.equal(sessions.items[0].dispatchable, false)
   const [request] = (await f.history(target)).requests
   assert.equal(waiting.request.id, request.id)
-  await wx.route.receive({ id: '3', text: '允许此次' })
-  await wx.route.receive({ id: '3', text: '允许此次' })
+  await wx.route.receive({ id: '3', text: '允许' })
+  await wx.route.receive({ id: '3', text: '允许' })
   assert.equal((await agentRequest(f.h, '/chats/' + target + '/reply', { request: request.id, accept: true })).status, 409)
   await waitFor(() => wx.sent.some(s => s.includes('已核对 47 条')))
   const history = await f.history()
@@ -254,7 +254,7 @@ test('failed, interrupted and rebound dispatches never replay, leak errors, or n
     release = Promise.withResolvers<void>()
     const incoming = tg.route.receive({ id: name, text: name })
     await waitFor(() => tg.sent.at(-1)?.includes('调度 Agent'))
-    await tg.route.receive({ id: name + '-ok', text: '允许此次' })
+    await tg.route.receive({ id: name + '-ok', text: '允许' })
     await incoming
     const row = (await f.history()).dispatches.at(-1)
     assert.equal(row.status, 'running')
@@ -270,7 +270,7 @@ test('failed, interrupted and rebound dispatches never replay, leak errors, or n
     assert.doesNotMatch(JSON.stringify(done), /unsafe|private failure/)
     if (replacement) {
       assert.equal(done.summary.length, 600)
-      assert.equal(done.delivery, 'skipped')
+      assert.equal(done.delivery, 'pending')
       assert.deepEqual(replacement.sent, [])
     } else assert.equal(done.delivery, 'sent')
   }
@@ -329,7 +329,7 @@ test('a final question waits for the launch reply and continues the same task fr
   const wx = f.attach('微信')
   const parent = wx.route.receive({ id: '1', text: 'delegate' })
   await waitFor(() => wx.sent.length)
-  await wx.route.receive({ id: '2', text: '允许此次' })
+  await wx.route.receive({ id: '2', text: '允许' })
   await waitFor(async () => (await f.history()).dispatches[0]?.request)
   assert.equal(wx.sent.length, 1)
   acknowledged.resolve()
@@ -406,9 +406,9 @@ test('Personal Agent and synced private routes resolve the same approvals, block
   await f.read(path, { ...first, scope: 'once' })
   await waitFor(() => wx.sent.at(-1)?.includes('上传文件'))
   assert.equal((await agentRequest(f.h, path, first)).status, 409)
-  await wx.route.receive({ id: 'stale', text: '允许此次', replyTo: 'old' })
+  await wx.route.receive({ id: 'stale', text: '允许', replyTo: 'old' })
   assert.equal(replies.length, 1)
-  await tg.route.receive({ id: 'deny', text: '拒绝此次' })
+  await tg.route.receive({ id: 'deny', text: '拒绝' })
   await waitFor(() => tg.sent.at(-1)?.includes('哪个地区'))
   await tg.route.receive({ id: 'a', text: '2' })
   await waitFor(() => tg.sent.at(-1)?.includes('哪个月份'))
@@ -450,7 +450,7 @@ test('a persisted final question resumes on the original Telegram binding and tr
   const tg = f.attach('Telegram')
   const launch = tg.route.receive({ id: '1', text: 'launch' })
   await waitFor(() => tg.sent.length)
-  await tg.route.receive({ id: '2', text: '允许此次' })
+  await tg.route.receive({ id: '2', text: '允许' })
   await launch
   await waitFor(() => tg.sent.at(-1)?.includes('地区'))
   const first = (await f.history()).dispatches[0]
@@ -584,7 +584,7 @@ test('attaching and removing a watch mid-approval leaves the target in control a
   assert.match(tg.sent[0], /关注.*待审批.*读取本地文件/s)
   await f.read(path + '/watch', { ...watch, enabled: false })
   assert.deepEqual((await f.history()).dispatches, [])
-  await tg.route.receive({ id: 'late', text: '允许此次' })
+  await tg.route.receive({ id: 'late', text: '允许' })
   assert.equal((await agentRequest(f.h, path + '/dispatch-reply', dispatchReply(report))).status, 409)
   assert.equal((await f.history(ref.chat)).requests[0].id, req.id)
   await f.read('/chats/' + ref.chat + '/reply', { request: req.id, accept: true })
@@ -615,7 +615,7 @@ test('a phone watch persists across restart, resolves only its own prompts and e
   const wx = f.attach('微信')
   const launched = wx.route.receive({ id: '1', text: 'follow' })
   await waitFor(() => wx.sent[0]?.includes('关注 Agent'))
-  await wx.route.receive({ id: '2', text: '允许此次' })
+  await wx.route.receive({ id: '2', text: '允许' })
   await launched
   assert.equal(watches.items[0].target, target)
   assert.doesNotMatch(JSON.stringify(watches), /routes|local|source/)
@@ -633,7 +633,7 @@ test('a phone watch persists across restart, resolves only its own prompts and e
   assert.match(same.sent.at(-1)!, /已完成.*天气已更新/s)
   const explicit = tg.route.receive({ id: '4', text: 'launch' })
   await waitFor(() => tg.sent[0]?.includes('调度 Agent'))
-  await tg.route.receive({ id: '5', text: '允许此次' })
+  await tg.route.receive({ id: '5', text: '允许' })
   await explicit
   await waitFor(() => tg.sent.some(s => s.includes('已完成')))
   assert.deepEqual(results, [true, true])
@@ -749,7 +749,7 @@ test('tool controls are permission gated and a stale approval cannot stop a newe
       await waitFor(async () => (await f.history(target)).turns[0].status === 'completed')
       await f.read('/turns', { ...f.input, chat: target, text: 'second' })
     }
-    await tg.route.receive({ id: id + '-reply', text: id === 'deny' ? '拒绝此次' : '允许此次' })
+    await tg.route.receive({ id: id + '-reply', text: id === 'deny' ? '拒绝' : '允许' })
     await start
     if (id !== 'current') assert.equal((await f.history(target)).turns.at(-1).status, 'running')
   }
@@ -777,7 +777,7 @@ test('one launching turn sends one bounded batch digest and exposes the same ter
   const done = tg.route.receive({ id: 'run', text: 'launch' })
   for (let i = 0; i < targets.length; i++) {
     await waitFor(() => tg.sent.filter(s => s.includes('调度 Agent')).length > i)
-    await tg.route.receive({ id: 'accept-' + i, text: '允许此次' })
+    await tg.route.receive({ id: 'accept-' + i, text: '允许' })
   }
   await done
   await waitFor(() => tg.sent.some(text => text.includes('任务汇总')))
@@ -814,7 +814,7 @@ test('explicit notes survive restart, are shared only inside Personal Agent and 
   const done = wx.route.receive({ id: 'note', text: 'remember' })
   await waitFor(() => wx.sent.some(s => s.includes('保存长期记忆')))
   assert.deepEqual((await f.read(path)).memories, [])
-  await wx.route.receive({ id: 'ok', text: '允许此次' })
+  await wx.route.receive({ id: 'ok', text: '允许' })
   await done
   assert.ok(results[0].success)
   const [note] = (await f.read(path)).memories
@@ -861,7 +861,7 @@ test('a scheduled digest uses no model, survives restart, and never sends to ano
   at = new Date(Date.now() + 1600).toISOString()
   const done = wx.route.receive({ id: 'run', text: 'summary' })
   await waitFor(() => wx.sent[0]?.includes('创建定时委托'))
-  await wx.route.receive({ id: 'yes', text: '允许此次' })
+  await wx.route.receive({ id: 'yes', text: '允许' })
   await done
   wx.controller.abort()
   await f.h.host.stop()
@@ -1133,6 +1133,11 @@ test('briefings use one host wake-up, coalesce quiet hours, skip unchanged diges
   t.mock.timers.reset()
 })
 
+function inspectResult(sink: TurnSink) {
+  sink.item({ type: 'activity', id: 'check', status: 'completed', text: 'cat report.txt',
+    action: { type: 'read', path: 'report.txt' }, exitCode: 0 })
+}
+
 test('an ongoing goal waits for phone approval and an asynchronous answer, hands off evidence and verifies after one repair', async t => {
   const prompts: string[] = []
   let checks = 0
@@ -1155,6 +1160,7 @@ test('an ongoing goal waits for phone approval and an asynchronous answer, hands
       result = 'FLOWX_OK: 共 7 项'
     } else if (text.includes('仅核验目标')) {
       assert.match(text, /共 7 项/)
+      inspectResult(sink)
       prompts.push('check')
       result = checks++ ? 'FLOWX_VERIFIED: 两份报表共 7 项，已复核' : 'FLOWX_REWORK: 2 | 修正格式'
     }
@@ -1172,7 +1178,7 @@ test('an ongoing goal waits for phone approval and an asynchronous answer, hands
   assert.equal(center.goals[0].turn, center.dispatches[0].turn)
   assert.equal(center.dispatches[0].status, 'approval')
   assert.equal(center.goals[0].routes, undefined)
-  await tg.route.receive({ id: 'approve', text: '允许此次' })
+  await tg.route.receive({ id: 'approve', text: '允许' })
   await waitFor(() => tg.sent.some(text => text.includes('地区')))
   assert.equal((await f.read(path)).goals[0].position, 0)
   await tg.route.receive({ id: 'answer', text: '华东' })
@@ -1213,6 +1219,7 @@ test('PA plans one ordered delegation, reuses a new worker, corrects only the na
     } else {
       prompts.push(input)
       if (input.verification) {
+        inspectResult(sink)
         assert.ok(!input.history?.length && !input.session && !input.projectChat && !input.tools && !input.mcp)
         assert.match(input.text, /收入 100/)
         if (checks) assert.match(input.text, /成本 62/)
@@ -1235,9 +1242,9 @@ test('PA plans one ordered delegation, reuses a new worker, corrects only the na
   const tg = f.attach('Telegram')
   const plan = tg.route.receive({ id: 'plan', text: '按周整理成本和收入，核对后归档' })
   await waitFor(() => tg.sent.some(s => s.includes('创建持续目标')))
-  assert.match(tg.sent.join(''), /成本.*收入.*只读验收.*归档/s)
+  assert.match(tg.sent.join(''), /成本.*收入.*只读验收.*原步骤内修正或重新规划.*归档/s)
   assert.equal((await f.read()).chats.length, 0)
-  await tg.route.receive({ id: 'approve-plan', text: '允许此次' })
+  await tg.route.receive({ id: 'approve-plan', text: '允许' })
   await plan
   await waitFor(() => tg.sent.some(s => s.includes('已通过验收')))
   const { goals, dispatches } = await f.read('/tasks/center')
@@ -1288,7 +1295,7 @@ test('long mobile goal approvals keep post-verification effects visible before t
   const wx = f.attach('微信')
   const received = wx.route.receive({ id: 'long', text: '安排导出回归' })
   const approval = await waitFor(() => wx.sent.find(text => text.includes('创建持续目标')))
-  await wx.route.receive({ id: 'decline', text: '拒绝此次' })
+  await wx.route.receive({ id: 'decline', text: '拒绝' })
   await received
   assert.match(approval, /通过后由末步会话执行 · 提交导出功能并发布.*8 项全部通过.*完整详情见 Flowx/s)
   assert.equal((await f.read('/tasks/center')).goals.length, 0)
@@ -1304,6 +1311,7 @@ test('an unbound reviewer sees the worker files, including after a question and 
       sink.item({ id: 'q', type: 'message', text: '核验范围', questions: [{ id: 'scope', text: '范围' }] })
       return
     }
+    if (input.verification) inspectResult(sink)
     sink.item({ id: 'result', type: 'message', text: input.verification ? 'FLOWX_VERIFIED: 逐行核对 8 项' : 'FLOWX_OK: 生成 8 项' })
   }
   const f = await fixture(t, run, dir)
@@ -1338,6 +1346,7 @@ test('worker activity during review or before resuming finalization invalidates 
       await gate.promise
     } else if (input.text.includes('验收后操作 · ')) writes++
     else if (input.text.includes('当前步骤 ')) work++
+    if (input.verification) inspectResult(sink)
     sink.item({ id: 'result', type: 'message', text: input.verification ? 'FLOWX_VERIFIED: 核对 8 行' : 'FLOWX_OK: 生成 8 行' })
   })
   const path = '/chats/' + f.input.chat + '/organizer'
@@ -1400,6 +1409,7 @@ test('goal restart consumes saved receipts once and leaves uncertain effects for
   const run = async (input: Prompt, sink: TurnSink) => {
     assert.equal(input.verification, true)
     checks.push(input.text)
+    inspectResult(sink)
     sink.item({ id: 'final', type: 'message', text: 'FLOWX_VERIFIED: 已查到对应编号' })
   }
   const f = await fixture(t, run, dir)
@@ -1436,6 +1446,7 @@ test('reconciliation from a phone requires the quoted user evidence and a decisi
         checks++
         assert.match(input.text, /已核对 47 行/)
       } else work++
+      if (input.verification) inspectResult(sink)
       sink.item({ id: 'a', type: 'message', text: input.verification ? 'FLOWX_VERIFIED: 47 行核对一致' : '可能已完成' })
       return
     }
@@ -1456,7 +1467,7 @@ test('reconciliation from a phone requires the quoted user evidence and a decisi
     const done = wx.route.receive({ id, text: '已核对 47 行，请继续验收' })
     await waitFor(() => wx.sent.some(s => s.includes('采纳核对结果')))
     assert.equal(checks, 0)
-    await wx.route.receive({ id: id + '-decision', text: id === 'yes' ? '允许此次' : '拒绝此次' })
+    await wx.route.receive({ id: id + '-decision', text: id === 'yes' ? '允许' : '拒绝' })
     await done
   }
   await waitFor(() => wx.sent.some(s => s.includes('已通过验收')))
@@ -1470,6 +1481,7 @@ test('goal keys survive settlement, live duplicates coalesce, and ambiguous verd
   let writes = 0
   const f = await fixture(t, async (input, sink) => {
     if (!input.verification) writes++
+    else inspectResult(sink)
     sink.item({ id: 'a', type: 'message', text: input.verification ? verdict : 'FLOWX_OK: 清单 3 项' })
   })
   const path = '/chats/' + f.input.chat + '/organizer'
@@ -1507,6 +1519,7 @@ test('goal keys survive settlement, live duplicates coalesce, and ambiguous verd
 test('paused goals survive restart, block on missing proof and require current revision to retry or cancel', async t => {
   let calls = 0
   const run = async (input: Prompt, sink: TurnSink) => {
+    if (input.verification) inspectResult(sink)
     const text = input.text.includes('当前步骤') ? (++calls === 1 ? '大概好了' : 'FLOWX_OK: 有结果')
       : input.text.includes('仅核验目标') ? 'FLOWX_REWORK: 1 | 缺少证据' : 'ok'
     sink.item({ type: 'message', id: 'x', text })
@@ -1648,4 +1661,171 @@ test('manual deletion, edits and conflict decisions supersede in-flight automati
     assert.deepEqual(docs.pages.map((p: any) => p.value), expected)
     assert.doesNotMatch(JSON.stringify(docs), /薄荷绿/)
   }
+})
+
+test('PA approves only single project checks, queues excess delegates and routes risky work to the original IM peer', async t => {
+  const calls: string[] = []
+  const decisions: boolean[] = []
+  const f = await fixture(t, async (input, sink) => {
+    if (input.text === 'first') {
+      calls.push('first')
+      const ask = (command: string) => sink.ask({ title: '允许 Codex 运行此命令吗？', kind: 'command',
+        commandCwd: input.cwd, detail: command, command, session: { key: 'shell', hint: 'all commands' } }, sink.signal)
+      const check = await ask('git status --short')
+      assert.equal(check.scope, 'once')
+      decisions.push(check.accept)
+      decisions.push((await ask('git push origin main')).accept)
+      decisions.push((await ask('git reset --hard')).accept)
+    } else if (input.text === 'second') calls.push('second')
+    sink.item({ id: 'a', type: 'message', text: 'finished ' + input.text })
+  })
+  const a = await f.send('A', { chat: undefined })
+  const b = await f.send('B', { chat: undefined })
+  const tg = f.attach('Telegram')
+  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true, concurrency: 1 })
+  const path = '/chats/' + f.input.chat + '/control'
+  const delegate = (r: any, text: string) => f.read(path, { target: r.chat, turn: r.id, action: 'continue', text })
+  await delegate(a, 'first')
+  await waitFor(() => tg.sent.some(s => s.includes('git push')))
+  assert.doesNotMatch(tg.sent.join(''), /status --short|允许此次对话/)
+  await delegate(b, 'second')
+  assert.equal((await f.history(b.chat)).turns.at(-1).status, 'queued')
+  assert.deepEqual(calls, ['first'])
+  await tg.route.receive({ id: 'accept', text: 'ＯＫ！' })
+  await waitFor(() => tg.sent.some(s => s.includes('git reset')))
+  await tg.route.receive({ id: 'deny', text: '不同意。' })
+  await waitFor(async () => (await f.history()).dispatches.every((r: any) => r.finished))
+  assert.deepEqual(calls, ['first', 'second'])
+  assert.deepEqual(decisions, [true, true, false])
+  assert.equal((await f.history()).dispatches.find((r: any) => r.target === a.chat).approved, 1)
+})
+
+test('PA replans only approved steps, in verifier order, then checks new evidence before finalizing', async t => {
+  const calls: string[] = []
+  let review = 0
+  const f = await fixture(t, async (input, sink) => {
+    let text = 'FLOWX_OK: 核对 7 行'
+    if (input.verification) {
+      inspectResult(sink)
+      calls.push('verify')
+      text = review++ ? 'FLOWX_VERIFIED: 抽查 7 行一致' : 'FLOWX_REPLAN: 2,1 | 实际缺少税额，先改公式再补明细'
+    } else if (input.text.includes('按新方案补救')) {
+      assert.match(input.text, /先改公式再补明细/)
+      calls.push('fix' + input.text.match(/补救第 (\d)/)?.[1])
+    } else if (input.text.includes('验收后操作 · ')) calls.push('finalize')
+    else if (input.text.includes('当前步骤')) calls.push('work')
+    sink.item({ id: 'result', type: 'message', text })
+  })
+  const a = await f.send('A', { chat: undefined }), b = await f.send('B', { chat: undefined })
+  const path = '/chats/' + f.input.chat + '/organizer'
+  await f.read(path, { operation: 'goal', title: '税额', steps: [{ chat: a.chat, text: '明细' }, { chat: b.chat, text: '公式' }],
+    verify: '核对合计', repairs: 1, finalize: '归档' })
+  const goal = await waitFor(async () => (await f.read(path)).goals.find((g: any) => ['blocked', 'completed'].includes(g.state)))
+  assert.equal(goal.state, 'completed', goal.note)
+  assert.equal(goal.attempts, 1)
+  assert.equal(goal.checks, 1)
+  assert.deepEqual(calls, ['work', 'work', 'verify', 'fix2', 'fix1', 'verify', 'finalize'])
+  assert.equal((await f.history()).workflowMessages.length, 1)
+})
+
+test('PA will not finalize from verdict text alone or repeat a step in the same replan', async t => {
+  let verdict = 'FLOWX_VERIFIED: 逐行核对 42 条一致'
+  let probe = ''
+  const work: string[] = []
+  const f = await fixture(t, async (input, sink) => {
+    if (!input.verification) work.push(input.text)
+    else if (probe) sink.item({ id: 'probe', type: 'activity', status: 'completed', text: probe,
+      action: { type: 'command' }, exitCode: 0 })
+    else if (verdict.includes('REPLAN')) inspectResult(sink)
+    sink.item({ id: 'result', type: 'message', text: input.verification ? verdict : 'FLOWX_OK: 完成 42 条' })
+  })
+  const worker = await f.send('init', { chat: undefined })
+  const path = '/chats/' + f.input.chat + '/organizer'
+  await f.read(path, { operation: 'goal', title: '结算', steps: [{ chat: worker.chat, text: '统计' }], verify: '检查', finalize: '归档' })
+  const blocked = () => waitFor(async () => (await f.read(path)).goals.find((g: any) => g.state === 'blocked'))
+  let first = await blocked()
+  assert.match(first.note, /实际检查/)
+  for (probe of ["/bin/zsh -lc 'echo ok'", 'git --version', 'pnpm test || true', '/usr/bin/true']) {
+    await f.read(path, { operation: 'goalControl', id: first.id, revision: first.revision, action: 'retry' })
+    first = await blocked()
+    assert.match(first.note, /实际检查/)
+  }
+  probe = ''
+  verdict = 'FLOWX_REPLAN: 1,1 | 重复汇总 2 次'
+  await f.read(path, { operation: 'goalControl', id: first.id, revision: first.revision, action: 'retry' })
+  assert.match((await blocked()).note, /验收未通过/)
+  assert.equal(work.length, 2)
+})
+
+test('pending PA completion survives restart for the same binding only, without another model call', async t => {
+  const dir = makeTempDir()
+  const done = Promise.withResolvers<void>()
+  let runs = 0
+  const run = async (input: Prompt, sink: TurnSink) => {
+    runs++
+    if (input.text === 'job') await done.promise
+    sink.item({ id: 'a', type: 'message', text: 'result ' + input.text })
+  }
+  const f = await fixture(t, run, dir)
+  const task = await f.send('initial', { chat: undefined })
+  const tg = f.attach('Telegram')
+  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.read('/chats/' + f.input.chat + '/control', { target: task.chat, turn: task.id, action: 'continue', text: 'job' })
+  tg.controller.abort()
+  done.resolve()
+  await waitFor(async () => (await f.history()).dispatches[0]?.finished)
+  await f.h.host.stop()
+  const again = await fixture(t, run, dir)
+  const wrong = again.attach('Telegram')
+  const original = again.attach('Telegram', tg.id)
+  await waitFor(() => original.sent.length)
+  original.controller.abort()
+  const next = again.attach('Telegram', tg.id)
+  assert.match(original.sent.join(''), /result job/)
+  assert.deepEqual([wrong.sent, next.sent], [[], []])
+  assert.equal(runs, 2)
+})
+
+test('PA history opens a bounded window, retaining old child links and expanding on demand', async t => {
+  const f = await fixture(t, async (input, sink) => { sink.item({ id: 'a', type: 'message', text: input.text }) })
+  const ref = await f.send('first', { chat: undefined })
+  await f.read('/chats/' + f.input.chat + '/control', { target: ref.chat, turn: ref.id, action: 'continue', text: 'job' })
+  for (let i = 0; i < 42; i++) await f.send('message ' + i)
+  const current = await f.history()
+  assert.equal(current.more, true)
+  assert.equal(current.turns.length, 40)
+  assert.equal(current.turns[0].input.text, 'message 2')
+  assert.equal(current.children[0].target, ref.chat)
+  const earlier = await f.read('/chats/' + f.input.chat + '?page=2')
+  assert.equal(earlier.turns.length, 42)
+  assert.equal(earlier.more, undefined)
+})
+
+test('a crash before the launch reply recovers only unreported results, with no resubmission', async t => {
+  const dir = makeTempDir()
+  const run = async () => assert.fail('must not replay a saved task')
+  const initial = await fixture(t, run, dir)
+  const tg = initial.attach('Telegram')
+  const { chat, project, provider } = initial.input
+  await initial.h.host.stop()
+  const store = agentStore(dir)
+  const input = { text: 'test', images: [] }
+  for (const id of ['finished', 'interrupted']) {
+    const entry = { id, owner: 'personal-test', provider, project, title: id, mode: 'ask', updated: Date.now() }
+    const source = { chat, source: null, title: id, project, routes: [tg.id], local: false }
+    const turn = { id, chat: id, status: 'running' as const, items: [] }
+    store.start(entry, turn, input, undefined, undefined, undefined, source)
+    if (id === 'finished') store.save({ ...turn, status: 'completed', items: [{ type: 'message', id: 'a', text: '成果已保存' }] },
+      undefined, undefined, undefined, { delegation: { source } })
+  }
+  closeFlowxDatabase(dir)
+  const restored = await fixture(t, run, dir)
+  const same = restored.attach('Telegram', tg.id)
+  await waitFor(async () => (await restored.history()).dispatches.every((d: any) => d.delivery === 'sent'))
+  assert.equal(same.sent.length, 2)
+  assert.match(same.sent.join(''), /成果已保存/)
+  assert.match(same.sent.join(''), /已中断/)
+  await restored.h.host.stop()
+  const after = await fixture(t, run, dir)
+  assert.deepEqual(after.attach('Telegram', tg.id).sent, [])
 })

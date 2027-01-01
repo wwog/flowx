@@ -40,6 +40,7 @@ interface BootManifest {
 }
 
 export interface ClientModulesService {
+  locale?(): 'zh' | 'en'
   list(): ClientModuleRecord[]
   bootManifest(): BootManifest
   entry(name: string): ClientPluginEntry | undefined
@@ -68,7 +69,9 @@ export class ClientModules implements ClientModulesService {
   private readonly listeners = new Set<() => void>()
   private readonly title: string
 
-  constructor(config: ClientModulesConfig = {}) {
+  readonly locale: () => 'zh' | 'en'
+  constructor(config: ClientModulesConfig = {}, locale: () => 'zh' | 'en' = () => 'zh') {
+    this.locale = locale
     for (const entry of config.plugins ?? []) {
       this.entries.set(entry.name, { entry: { ...entry }, source: readClientSources(entry.clientPath) })
     }
@@ -265,7 +268,10 @@ function asset(source: string, ifNoneMatch?: string): HttpResult {
 
 export function apply(ctx: Context, rawConfig: unknown): void {
   const config = (rawConfig ?? {}) as ClientModulesConfig
-  const modules = new ClientModules(config)
+  const modules = new ClientModules(config, () => {
+    const locale = ctx.storage.get('ui-shell:locale')
+    return locale === 'en' || locale === 'system' && Intl.DateTimeFormat().resolvedOptions().locale.startsWith('en') ? 'en' : 'zh'
+  })
   ctx.provide('clientModules', modules as ClientModulesService)
   // Client data belongs to this service, never to the plugin's private host namespace.
   const preferences = () => {

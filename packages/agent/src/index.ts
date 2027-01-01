@@ -10,9 +10,10 @@ import { personalActions } from './personal.ts'
 import { hidden, safeText } from '@flowx/discovery/privacy'
 import { browserClient as resolveBrowserClient, desktopBrowser, browserInstructions, browserContext, frontendCheck } from './browser.ts'
 import { withRuntimeMcp } from './mcp.ts'
+import { deliverNotices } from './notices.ts'
 import { agentPolicies } from './provider.ts'
 import type { AgentChannel, AgentProvider, AgentsService, ChannelBinding, ChannelMessage, Prompt, SessionQuery, TurnSink, IssueLink } from './provider.ts'
-import { channelDialog, type ChannelPrompt } from './channel-dialog.ts'
+import { channelDialog, sendWithDeadline, type ChannelPrompt } from './channel-dialog.ts'
 import { answerMessage } from './answers.ts'
 import { goalNotice, goalPrompt, goalTarget, visibleGoal, type Goal } from './goals.ts'
 import { memoryCandidate } from './wiki.ts'
@@ -120,7 +121,7 @@ export function apply(ctx: Context, raw: unknown) {
     revision++
     broadcast(event, data)
   }
-  const { active, enqueue, dispatchQueued, stopTurns, grants, runningChats } = turnQueue(
+  const { active, enqueue, dispatchQueued, stopTurns, grants, runningChats, workerCapacity } = turnQueue(
     store, send, () => ctx.blobs, () => ctx.emit('flowx/agent-activity-changed'), routeApproval)
   // The host owns the personal session lifetime. Each connector owns only its route and pending replies.
   const personal = new Map<string, ChannelBinding>()
@@ -166,6 +167,31 @@ export function apply(ctx: Context, raw: unknown) {
       continue
     }
     delegated.set(report.target, { report, source: origin, ready: true })
+  }
+  const english = () => ctx.get<{ locale?(): string }>('clientModules')?.locale?.() === 'en'
+  const flushNotices = deliverNotices(store.notices, lifetime.signal, {
+    channel: id => channels.get(id), english,
+    valid: item => (!item.id.startsWith('stall:') || liveStall(item.id.slice(6))) &&
+      (!item.local || syncReplies()) && (!item.watch || store.watches.has(item.watch)) &&
+      (!item.goal || item.id === 'goal:' + store.goals.get(item.goal)?.revision),
+    changed(turns) {
+      for (const turn of turns) {
+        const report = store.dispatches.get(turn)
+        if (report) send('dispatch', report)
+      }
+      send('refresh')
+    },
+  })
+  function notify(id: string, source: Pick<DispatchSource, 'chat' | 'local' | 'routes' | 'watch'>,
+    text: string, turns: string[] = [], goal?: string) {
+    if (!source.routes.length || source.local && !syncReplies() || lifetime.signal.aborted) return
+    store.notices.enqueue(id, source, text, turns, goal)
+    flushNotices()
+  }
+  function liveStall(turn: string) {
+    const report = store.dispatches.get(turn)
+    const job = report && active.get(report.target)
+    return job?.turn.id === turn && job.stalled === true
   }
   const routes = (chat: string) => [...channels.values()].filter(route => route.chat === chat)
   function channelChat(id: string) {
@@ -380,7 +406,7 @@ export function apply(ctx: Context, raw: unknown) {
         return continueChat(chat(id), text, [], { route, message: { ...message, id: key(message.id) }, responses })
       }
       const dialog = channelDialog(channel.send.bind(channel), signal,
-        (message, turn, request) => store.recordReply(id, key(message), turn, request), launch)
+        (message, turn, request) => store.recordReply(id, key(message), turn, request), launch, english)
       function respond(message: ChannelMessage, options?: { queued?: boolean; approvalOnly?: boolean }) {
         signal.throwIfAborted()
         if (!message.id || received(message.id)) return true
@@ -404,6 +430,7 @@ export function apply(ctx: Context, raw: unknown) {
         if (signal.aborted) return
         for (const job of active.values()) if (job.approvalChat === route) job.syncDialog()
         refreshDispatches(route)
+        flushNotices(route)
         send('refresh')
       }
       refresh()
@@ -495,11 +522,6 @@ export function apply(ctx: Context, raw: unknown) {
       })
     },
   })
-  function recipients(source: Pick<DispatchSource, 'chat' | 'routes' | 'local'>) {
-    return routes(source.chat).filter(t => source.routes.includes(t.id) && !t.signal.aborted &&
-      (!source.local || syncReplies()) && !t.sendBlocked?.())
-  }
-
   function automatedTarget(home: Chat, id: string, projectId: string, modeId: string) {
     const entry = chat(id)
     const mode = chatAgent(entry)?.modes.find(m => m.id === entry.mode)
@@ -513,17 +535,29 @@ export function apply(ctx: Context, raw: unknown) {
     return { entry, title: safeText(target.title), project: entry.project ? safeText(project(entry.project).name) : '未绑定项目' }
   }
 
-  function announceGoal(goal: Goal, localOnly = false) {
+  function announceGoal(goal: Goal) {
     const text = goalNotice(goal)
     send('workflow-message', store.workflowMessages.digest(goal.chat, 'goal:' + goal.revision, text, '持续目标'))
-    if (localOnly) return
-    for (const route of recipients(goal)) void route.send(text, lifetime.signal).catch(() => {})
+    notify('goal:' + goal.revision, goal, text, [], goal.id)
   }
   const pendingGoals = new Set<string>()
+  const deferredGoals = new Set<string>()
+  function wakeGoals() {
+    if (lifetime.signal.aborted) return
+    for (const id of deferredGoals) {
+      if (!workerCapacity(pendingGoals.size)) break
+      deferredGoals.delete(id)
+      advanceGoal(id)
+    }
+  }
   function advanceGoal(id: string) {
     if (lifetime.signal.aborted || !automations.enabled('goal')) return
     const goal = store.goals.get(id)
     if (goal?.state !== 'ready' || pendingGoals.has(goal.revision)) return
+    if (!workerCapacity(pendingGoals.size)) {
+      deferredGoals.add(id)
+      return
+    }
     const step = goalTarget(goal)
     const busy = active.get(step.chat)
     if (busy) {
@@ -540,10 +574,17 @@ export function apply(ctx: Context, raw: unknown) {
         announceGoal(store.goals.block(goal, '内置工作流未完成，请检查后重试'))
         send('refresh')
       }
-    }).finally(() => pendingGoals.delete(goal.revision))
+    }).finally(() => {
+      pendingGoals.delete(goal.revision)
+      if (deferredGoals.size) queueMicrotask(wakeGoals)
+    })
   }
   function launchStep(goal: Goal) {
     const { id } = goal
+    if (!workerCapacity()) {
+      deferredGoals.add(id)
+      return
+    }
     if (goal.phase === 'finalize' || goal.phase === 'repair') {
       const stale = store.goals.invalidateReview(goal)
       if (stale) {
@@ -603,10 +644,13 @@ export function apply(ctx: Context, raw: unknown) {
     settleGoal(report)
   }
   ctx.on('flowx/host-ready', () => {
-    // No replay of interrupted work or old mobile notifications after a crash.
+    for (const { report, origin } of store.dispatches.unreported()) {
+      if (origin.watch && !store.watches.has(origin.watch)) store.dispatches.delivery(report.current, 'skipped')
+      else if (!store.dispatches.get(report.current).delivery) notifyBatch(origin, report)
+    }
     for (const turn of store.goals.unsettled()) {
       const goal = store.goals.settle(store.dispatches.get(turn))
-      if (goal && goal.state !== 'ready' && goal.state !== 'cancelled') announceGoal(goal, true)
+      if (goal && goal.state !== 'ready' && goal.state !== 'cancelled') announceGoal(goal)
     }
     for (const id of store.goals.ready()) queueMicrotask(() => advanceGoal(id))
   })
@@ -628,7 +672,7 @@ export function apply(ctx: Context, raw: unknown) {
         text = '进展简报 · 仅列出变化\n' + digest(changes, true).text
       } else text = actions.summary('sessions').text
       send('workflow-message', store.workflowMessages.digest(home.id, row.id + ':' + row.next, text, brief ? '主动简报' : '定时汇总'))
-      for (const route of recipients(row)) void route.send(text, lifetime.signal).catch(() => {})
+      notify('schedule:' + row.id + ':' + row.next, row, text)
       return text
     }
     const target = automatedTarget(home, plan.target!, plan.project!, plan.mode!)
@@ -652,6 +696,8 @@ export function apply(ctx: Context, raw: unknown) {
       attachments.sweep()
       const now = Date.now()
       for (const job of active.values()) job.checkProgress(now)
+      for (const channel of channels.values()) channel.dialog.retry(now)
+      flushNotices()
     }, 60_000)
     return () => {
       lifetime.abort()
@@ -706,6 +752,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (typeof scrollDate !== 'boolean') invalid('请选择是否在滚动时显示日期')
     if (typeof data.syncReplies !== 'boolean') invalid('请选择是否同步本地回复')
     ctx.storage.set('syncReplies', data.syncReplies)
+    if (!data.syncReplies) flushNotices.disableCopies()
     refreshDispatches()
     ctx.storage.set('promptSuggestions', promptSuggestions)
     ctx.storage.set('scrollDate', scrollDate)
@@ -713,6 +760,7 @@ export function apply(ctx: Context, raw: unknown) {
     store.tasks.configure(archiveDays, concurrency)
     archive()
     dispatchQueued(concurrency)
+    wakeGoals()
     send('refresh')
     return settings()
   })
@@ -777,7 +825,9 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('GET', '/api/agent/tasks/center', () => {
     const homes = store.channels().map(c => c.id)
     const reports = homes.flatMap(id => store.dispatches.recent(id).map(liveReport))
-    const goals = homes.flatMap(id => store.goals.recent(id).map(visibleGoal))
+    const goals = homes.flatMap(id => store.goals.recent(id).map(goal => ({
+      ...visibleGoal(goal), approved: store.dispatches.goalApprovals(goal.id), notification: store.notices.state('goal:' + goal.revision),
+    })))
     const questions = store.questionChats()
     const ids = new Set([...active.keys(), ...questions, ...reports.map(r => r.target)])
     for (const goal of goals) for (const step of goal.steps) if (step.chat) ids.add(step.chat)
@@ -794,7 +844,7 @@ export function apply(ctx: Context, raw: unknown) {
     const visible = new Set(chats.map(c => c.id))
     return { cursor: cursor(), chats, goals, dispatches: reports.map(r => ({
       chat: r.chat, target: r.target, goal: r.goal, stage: r.stage, turn: r.turn, current: r.current, title: r.title, project: r.project,
-      updated: r.updated, summary: r.summary, status: r.status, delivery: r.delivery, watch: !!r.watch,
+      updated: r.updated, summary: r.summary, status: r.status, delivery: r.delivery, approved: r.approved, watch: !!r.watch,
       request: visible.has(r.target) ? r.request : undefined,
     })) }
   })
@@ -1021,7 +1071,20 @@ export function apply(ctx: Context, raw: unknown) {
     const job = active.get(id)
     const records = store.tasks.forChat(id)
     const tasks = new Map(records.map(task => [task.turn, summary(task)]))
-    const turns = store.history(id, chatAgent(entry)?.messageText)
+    // PA is a long-lived inbox. Expand its window explicitly, keeping the
+    // live tail, unresolved requests and child index independent of scrollback.
+    const page = Number(req.query.get('page') || 1)
+    if (!Number.isSafeInteger(page) || page < 1 || page > 1_000_000) invalid('页码无效')
+    const limit = 40 * page
+    const history = store.history(id, chatAgent(entry)?.messageText, channel ? limit + 1 : -1)
+    const messages = channel ? store.workflowMessages.list(id, limit + 1) : []
+    const reports = channel ? store.dispatches.recent(id, limit + 1).reverse() : []
+    const moreTurns = history.length > limit && !!channel
+    const more = moreTurns || messages.length > limit || reports.length > limit
+    if (moreTurns) history.shift()
+    if (messages.length > limit) messages.shift()
+    const anchors = new Set(history.map(t => t.id))
+    const turns = history
       .map(t => ({ ...t, ...(job && t.id === job.turn.id ? job.turn : {}), task: tasks.get(t.id) }))
     if (job?.replacing) {
       const index = turns.findIndex(turn => turn.id === job.replacing)
@@ -1031,8 +1094,9 @@ export function apply(ctx: Context, raw: unknown) {
     const report = !entry.project && last ? store.dispatches.get(last.id) : undefined
     return { cursor: cursor(), turns, requests: requests(job), canBranch: !!branchMode(entry),
       workspace: entry.project ? undefined : report?.stage === 'verify' ? reviewWorkspace(report.goal) : workspace(id),
-      dispatches: channel ? store.dispatches.list(id).map(liveReport) : undefined,
-      workflowMessages: channel ? store.workflowMessages.list(id) : undefined }
+      more: more || undefined, children: more ? store.dispatches.children(id) : undefined,
+      dispatches: channel ? reports.filter((r, i) => !r.finished || i >= reports.length - limit).map(liveReport) : undefined,
+      workflowMessages: channel ? messages.filter(m => !moreTurns || anchors.has(String(m.afterTurn))) : undefined }
   })
   post('/chats/:id/prompt-suggestion', async (data, id) => {
     const turn = string(data.turn)
@@ -1171,7 +1235,8 @@ export function apply(ctx: Context, raw: unknown) {
     const pending = delegated.get(report.target)
     if (pending?.report.current === report.current) return pending.report
     const job = active.get(report.target)
-    return job?.turn.id === report.current && job.stalled ? { ...report, status: 'stalled' } : report
+    if (job?.turn.id !== report.current) return report
+    return job.stalled || job.turn.status === 'queued' ? { ...report, status: job.stalled ? 'stalled' : 'queued' } : report
   }
 
   function syncDispatch({ report, source, ready }: PendingDispatch, route?: string) {
@@ -1182,7 +1247,7 @@ export function apply(ctx: Context, raw: unknown) {
     for (const id of source.routes) {
       if ((route && route !== id) || channels.get(id)?.chat !== source.chat) continue
       routeApproval(id, 'dispatch:' + turn, enabled && request ? {
-        turn: current, request, dispatch: dispatchLabel(report),
+        turn: current, request, dispatch: dispatchLabel(report, english()),
         reply: data => respondDispatch(report, data),
       } : undefined)
     }
@@ -1235,6 +1300,21 @@ export function apply(ctx: Context, raw: unknown) {
     continueChat(entry, answer.text, [], { responses: answer.responses })
   }
 
+  function notifyBatch(source: DispatchSource, report: DispatchReport) {
+    // A parent turn can launch multiple chats. Flush together when the last
+    // one settles, or when the remaining work pauses for user intervention.
+    const batch = source.source && !source.watch
+      ? store.dispatches.batch(source.chat, source.source).map(liveReport) : [report]
+    if (batch.some(r => !r.finished && !r.request && r.status !== 'stalled')) return
+    const ready = batch.filter(r => r.finished && !r.delivery)
+    if (!ready.length) return
+    const text = ready.length === 1 ? dispatchNotice(ready[0], english()) : digest(ready).text
+    if (text && (!source.local || syncReplies())) {
+      notify('dispatch:' + ready[0].current, source, text, ready.map(r => r.current))
+      for (const row of ready) send('dispatch', store.dispatches.get(row.current))
+    } else for (const row of ready) send('dispatch', store.dispatches.delivery(row.current, 'skipped'))
+  }
+
   function trackDispatch(source: DispatchSource): Delegation {
     // The target can finish before the launch acknowledgement. Only mobile
     // delivery waits for it. The local panel and the target remain independent.
@@ -1258,32 +1338,12 @@ export function apply(ctx: Context, raw: unknown) {
       } else clearDispatch(report.target)
       send('dispatch', report)
       if (settleGoal(report)) return
-      const notice = dispatchNotice(report)
+      const notice = dispatchNotice(report, english())
       if (!source.routes.length || !notice && !report.request) return
-      void (ack ?? Promise.resolve()).then(async () => {
+      void (ack ?? Promise.resolve()).then(() => {
         if (lifetime.signal.aborted || latest !== report || source.watch && !store.watches.has(source.watch)) return
-        const targets = recipients(source)
-        if (!report.finished && notice) {
-          await Promise.allSettled(targets.map(t => t.send(notice, lifetime.signal)))
-        }
-        // A parent turn can launch multiple chats. Flush together when the last
-        // one settles, or when the remaining work pauses for user intervention.
-        const batch = source.source && !source.watch
-          ? store.dispatches.batch(source.chat, source.source).map(liveReport) : [report]
-        if (batch.some(r => !r.finished && !r.request && r.status !== 'stalled')) return
-        const ready = batch.filter(r => r.finished && !r.delivery)
-        if (!ready.length) return
-        const text = ready.length === 1 ? dispatchNotice(ready[0]) : digest(ready).text
-        if (!text || !targets.length) {
-          for (const row of ready) send('dispatch', store.dispatches.delivery(row.current, 'skipped'))
-          return
-        }
-        for (const row of ready) store.dispatches.delivery(row.current, 'sending')
-        const sent = await Promise.allSettled(targets.map(async t => t.send(text, lifetime.signal)))
-        const ok = sent.length === source.routes.length && sent.every(s => s.status === 'fulfilled')
-        if (!lifetime.signal.aborted) {
-          for (const row of ready) send('dispatch', store.dispatches.delivery(row.current, ok ? 'sent' : 'uncertain'))
-        }
+        if (!report.finished && notice) notify('stall:' + report.current, source, notice)
+        notifyBatch(source, report)
       }).catch(() => {
         if (report.finished && !lifetime.signal.aborted) send('dispatch', store.dispatches.delivery(report.current, 'uncertain'))
       })
@@ -1423,11 +1483,17 @@ export function apply(ctx: Context, raw: unknown) {
     }
     const candidate = binding && !direct && !origin && !options.responses && !options.edit && automations.enabled('memory')
       ? memoryCandidate(input.text) : undefined
+    const worker = options.delegation && !options.delegation.source.watch && !origin && !binding
+    // Use the host's one-shot reviewer for delegated approvals. The next direct
+    // turn still uses the user's selected mode and their own session grants.
+    if (worker) input.policy = 'ask'
     const job = enqueue(entry, stored, { ...options, signal: channel?.signal ?? options.signal,
+      delegatedCwd: worker ? input.cwd : undefined,
       dialog, progress, policy: input.policy, autoMode,
       recordPosition: input.projectChat && agent.projectEdits,
       clearSession: !!origin && agent.projectSessions,
       approvalChat: origin && input.policy !== 'full-access' ? options.approvalChat : undefined }, execute)
+    if (worker) void job.done.then(wakeGoals)
     const maintenance = candidate && store.wiki.prepareMaintenance(entry.id, candidate, job.turn.id)
     if (maintenance) void job.done.then(() => {
       // Never convert a declined tool request, incomplete question or direct send into an automatic write.
@@ -1494,7 +1560,7 @@ export function apply(ctx: Context, raw: unknown) {
       signal.throwIfAborted()
       async function deliverText(text: string, target = channel) {
         if (!target) return
-        try { await target.send(text, signal) }
+        try { await sendWithDeadline(target.send.bind(target), text, signal) }
         catch (error) {
           const hint = error instanceof HttpError ? error.message : '无法确认' + target.name + '是否收到消息，请先核对收件情况再重试。'
           // Keep completed model context if sending its reply was uncertain.

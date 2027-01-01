@@ -180,11 +180,11 @@ export function Request({ request, chat, fail, answer, sending, hidden, visit, d
   function actions() {
     const primary = { disabled: busy, className: 'ag-primary' }
     if (once === false) return sessionHint && button(t('允许这次对话'), session, undefined, { ...primary, 'data-tooltip': sessionHint })
-    const allow = button(request.kind === 'merge' ? t('确认合并') : t('允许这次'), approve, undefined, primary)
+    const allow = button(request.kind === 'merge' ? t('确认合并') : t('允许'), approve, undefined, primary)
     if (!sessionHint) return allow
     return h('div', { className: 'ag-split' }, allow,
       h(Menu, { title: t('审批选项'), trigger: icon('down', 14), disabled: busy },
-        button(t('允许这次'), approve, undefined, { disabled: busy }),
+        button(t('允许'), approve, undefined, { disabled: busy }),
         button(t('允许这次对话'), session, h('div', null, t('允许这次对话'), h('small', null, sessionHint)), { disabled: busy })))
   }
   return h('section', { className: 'ag-request', 'aria-label': title },

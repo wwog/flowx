@@ -395,7 +395,8 @@ class MessageViewport extends Component {
     if (!clientHeight) return null
     const bottom = scrollHeight - clientHeight - scrollTop <= 1
     // A late chat summary can insert the first divider above the reader.
-    const anchor = regroup && !bottom && firstVisibleRow(el)
+    const first = regroup && !bottom && firstVisibleRow(el)
+    const anchor = first && first.classList.contains('ag-earlier') ? first.nextElementSibling : first
     return { top: scrollTop, bottom, anchor, offset: anchor && anchor.offsetTop }
   }
   componentDidUpdate(previous, state, snapshot) {
@@ -410,7 +411,7 @@ class MessageViewport extends Component {
   }
 }
 
-export const Messages = memo(function Messages({ language, turns: history, editMessage, workflowMessages, dispatches, chats, pending, questionId, shell, conversations, tasks, target,
+export const Messages = memo(function Messages({ language, turns: history, earlier, editMessage, workflowMessages, dispatches, chats, pending, questionId, shell, conversations, tasks, target,
   connected, restoreText, cardView, attachmentCount, actions, storage, unreadTurn, setReadTurn, locked, scrollDate = true,
   floating, minimized, hasText, welcome }) {
   const list = useRef(null)
@@ -424,7 +425,9 @@ export const Messages = memo(function Messages({ language, turns: history, editM
   const reports = useMemo(() => {
     const grouped = new Map()
     for (const row of dispatches ?? []) {
-      const anchor = row.request || row.status === 'stalled' ? latest?.id ?? null : row.afterTurn
+      if (row.goal && row.finished && !row.request) continue
+      const anchor = row.request || row.status === 'stalled' || row.finished === 0
+        ? latest?.id ?? null : row.afterTurn
       if (!grouped.has(anchor)) grouped.set(anchor, [])
       grouped.get(anchor).push(row)
     }
@@ -472,7 +475,7 @@ export const Messages = memo(function Messages({ language, turns: history, editM
     }
     for (const report of reports.get(afterTurn) ?? []) {
       groups.push('dispatch-' + report.turn + '-' + report.updated + '-' + report.delivery + '-' + report.request?.id)
-      rows.push(h(Dispatch, { key: report.turn, language, report, shell, conversations, visit: actions?.visit, fail: actions?.fail, visible: visible?.get(report.target) }))
+      rows.push(h(Dispatch, { key: report.turn, language, compact: true, report, shell, conversations, visit: actions?.visit, fail: actions?.fail, visible: visible?.get(report.target) }))
       previous = report.updated
     }
   }
@@ -502,7 +505,9 @@ export const Messages = memo(function Messages({ language, turns: history, editM
       task }))
     appendMessages(turn.id)
   }
-  const groupKeys = groups.join('\0')
+  if (earlier) rows.unshift(button(t('查看更早消息'), earlier.load, undefined,
+    { key: 'earlier', disabled: earlier.loading, className: 'ag-earlier' }))
+  const groupKeys = (first?.id ?? '') + '\0' + groups.join('\0')
   return h('div', { className: 'ag-thread', inert: minimized },
     h(MessageViewport, { list, onScroll: followTail, groups: groupKeys, attachmentCount, layout, locked: !!locked, request: pending?.id ?? pending?.itemId }, rows.length ? rows : welcome),
     scrollDate && h(ScrollDate, { list, visit: actions?.visit, groups: groupKeys }),

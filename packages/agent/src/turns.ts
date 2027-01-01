@@ -13,6 +13,7 @@ import { filePrompt, type Attachment } from './attachments.ts'
 import { issueKey, type TaskOrigin } from './tasks.ts'
 import type { Delegation } from './dispatches.ts'
 import { answerMessage } from './answers.ts'
+import { routineCheck } from './pa-approval.ts'
 
 const quietLimit = 10 * 60_000
 export interface Active {
@@ -38,6 +39,7 @@ export interface Active {
 }
 
 export interface TurnOptions {
+  delegatedCwd?: string
   browserClient?: string
   browserContext?: unknown
   responses?: Item['responses']
@@ -75,6 +77,11 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
   const active = new Map<string, Active>()
   // Private chats reserve their chat ID but never compete for a workflow slot.
   const projects = new Map<string, Set<Active>>()
+  // Budget only PA workers. Direct conversations and watched sessions remain independent.
+  const workers = new Set<Active>()
+  function workerCapacity(reserved = 0) {
+    return workers.size + reserved < store.tasks.settings().concurrency
+  }
   // One job per chat. Queued jobs and direct deliveries don't run an Agent.
   const runningChats = new Set<string>()
   // Providers can start a fresh process per turn. Keep grants local to this live chat.
@@ -94,6 +101,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
   function detach(job: Active) {
     const { id, project } = job.entry
     active.delete(id)
+    workers.delete(job)
     const queue = projects.get(project)
     if (queue?.delete(job) && !queue.size) projects.delete(project)
   }
@@ -115,11 +123,21 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
 
   function dispatchQueued(limit: number) {
     for (const queue of projects.values()) dispatch(queue, limit)
+    dispatchWorkers(limit)
+  }
+
+  function dispatchWorkers(limit = store.tasks.settings().concurrency) {
+    for (const job of workers) {
+      if (limit-- <= 0) break
+      if (job.turn.status === 'queued') job.launch()
+    }
   }
 
   function enqueue(entry: Chat, input: TurnInput, options: TurnOptions & { policy: AgentPolicy; autoMode?: string; clearSession?: boolean },
     execute: (turn: Turn, sink: TurnSink) => Promise<void>) {
     const { origin, approvalChat, dialog, progress } = options
+    const worker = !!options.delegatedCwd
+    if (worker && workers.size >= 32) throw new HttpError(409, 'BUSY', '委托队列已满，请稍后再试')
     const queue = origin && (projects.get(entry.project) ?? new Set<Active>())
     const done = Promise.withResolvers<void>()
     // Provider deltas replace an item by id without disturbing transcript order.
@@ -130,7 +148,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     let changes: FileChange[] | undefined
     const pendingDetails = new Map<string, StoredDetails>()
     const turn: Turn = {
-      id: randomUUID(), chat: entry.id, status: origin ? 'queued' : 'running',
+      id: randomUUID(), chat: entry.id, status: origin || worker && !workerCapacity() ? 'queued' : 'running',
       get items() {
         const result = Array.from(items.values())
         if (reconnecting && turn.status === 'running') result.push(reconnecting)
@@ -150,7 +168,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     let messageAt: number | undefined
     let autoReview: (() => Promise<void>) | undefined
     // Session grants from an unattended job cannot authorize another run or a personal chat.
-    let keys: Set<string> | undefined = (origin ? undefined : grants.get(entry.id)?.keys) ?? new Set()
+    let keys: Set<string> | undefined = worker ? undefined : (origin ? undefined : grants.get(entry.id)?.keys) ?? new Set()
     function syncDialog() {
       if (!dialog && !approvalChat) return
       const first = running() ? job.pending.values().next().value : undefined
@@ -187,7 +205,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
       if (reported === key) return
       reported = key
       const row = store.dispatches.get(turn.id)
-      options.delegation.change(turn.status === 'running' ? { ...row, status, request } : { ...row, request })
+      options.delegation.change(running() || turn.status === 'queued' ? { ...row, status, request } : { ...row, request })
     }
     function flush(refresh = false, reloadInput = false, disrupted = false) {
       clearTimeout(timer)
@@ -264,6 +282,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (runningChats.delete(entry.id)) activityChanged()
         flush(true, !!job.replacing, providerStopped && !origin && !entry.channel)
         done.resolve()
+        if (worker && workers.size) dispatchWorkers()
         if (queue?.size) dispatch(queue)
       },
     }
@@ -396,7 +415,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (!sending && item.type === 'message' && item.text && !previous?.text) return flush()
         timer ??= setTimeout(flush, 80)
       },
-      async ask({ session, command, toolInput, manual, ...value }, requestSignal) {
+      async ask({ session, command, commandCwd, toolInput, manual, ...value }, requestSignal) {
         const cancelled = AbortSignal.any([signal, requestSignal])
         if (cancelled.aborted || !running()) return { accept: false, answers: {} }
         if (reconnecting) {
@@ -405,7 +424,16 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         }
         // Answer only the single operation. Never synthesize input, a reusable
         // grant or an approval that the provider does not support.
-        if (options.policy === 'full-access' && !manual && !value.questions) {
+        if (options.delegatedCwd && !manual && !value.questions && !toolInput && value.once !== false &&
+            value.kind === 'command' && command && commandCwd) {
+          const allow = await routineCheck(options.delegatedCwd, commandCwd, command, cancelled)
+          if (cancelled.aborted || !running()) return { accept: false, answers: {} }
+          if (allow) {
+            store.dispatches.approved(turn.id)
+            return { accept: true, scope: 'once', answers: {} }
+          }
+        }
+        if (!worker && options.policy === 'full-access' && !manual && !value.questions) {
           const accept = value.once !== false &&
             (value.kind !== 'command' || !!command) && (command === undefined || !blockedCommand(command)) &&
             !blockedToolCommand(toolInput)
@@ -435,15 +463,16 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     }
 
     active.set(entry.id, job)
+    if (worker) workers.add(job)
     report()
     dialog?.update()
     send('refresh', { started: entry.id })
     if (queue) {
       projects.set(entry.project, queue.add(job))
       dispatch(queue)
-    } else job.launch()
+    } else if (turn.status !== 'queued') job.launch()
     return job
   }
 
-  return { active, enqueue, dispatchQueued, stopTurns, grants, runningChats }
+  return { active, enqueue, dispatchQueued, stopTurns, grants, runningChats, workerCapacity }
 }

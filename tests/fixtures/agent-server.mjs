@@ -511,6 +511,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         assert.equal(config.config['mcp_servers.flowx_runtime'], undefined)
         assert.equal(history.length, 0)
       }
+      if (review) send('item/completed', { item: { type: 'commandExecution', status: 'completed', id: 'inspection',
+        command: 'cat report.txt', commandActions: [{ type: 'read', path: 'report.txt', command: 'cat report.txt' }], exitCode: 0 } })
       const proof = JSON.stringify({ pid: process.pid, cwd: config.cwd, thread: session.threadId })
       send('item/completed', { item: { type: 'agentMessage', id: 'a', phase: 'final_answer',
         text: (review ? 'FLOWX_VERIFIED: ' : 'FLOWX_OK: ') + proof } })

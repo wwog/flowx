@@ -13,6 +13,7 @@ import type { StoredDetails } from './tool-images.ts'
 import type { Attachment } from './attachments.ts'
 import { taskStore, type TaskOrigin } from './tasks.ts'
 import { goalStore } from './goals.ts'
+import { noticeStore } from './notices.ts'
 import { wikiStore } from './wiki.ts'
 import { organizerStore } from './organizer.ts'
 import { dispatchStore, type DispatchSource } from './dispatches.ts'
@@ -275,7 +276,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       ON CONFLICT(chat) DO UPDATE SET tier=excluded.tier`).run(chat.id, chat.serviceTier)
   }
   return {
-    add, tasks, selfCwd, finalQuestions, dispatches, goals, wiki: wikiStore(db), organizer: organizerStore(db), watches: watchStore(db), workflowMessages: channelHistory(db, touch),
+    add, tasks, selfCwd, finalQuestions, dispatches, goals, notices: noticeStore(db), wiki: wikiStore(db), organizer: organizerStore(db), watches: watchStore(db), workflowMessages: channelHistory(db, touch),
     // Read only indexed pending/unread records. No history scan on a personal prompt.
     attention({ owner, provider }: Chat) {
       return db.prepare(`SELECT
@@ -691,7 +692,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         item.type === 'message' || item.type === 'user' || item.action?.type === 'compact')
       if (last?.type === 'message' && !last.questions?.length && last.text.trim()) return String(row.session)
     },
-    history(id: string, format?: MessageText) {
+    history(id: string, format?: MessageText, limit = -1) {
       return db.prepare(`SELECT t.id,t.chat,t.input,t.items,t.status,t.error, d.duration_ms AS durationMs, w.run_id AS runId, w.call_index AS callIndex, w.task_key AS taskKey,
         m.started_at AS startedAt, m.usage, p.action AS patchAction,
         (SELECT json_group_array(json_object('path',path,'added',added,'removed',removed) ORDER BY idx)
@@ -699,7 +700,7 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
         FROM agent_current_turns t LEFT JOIN agent_workflow_turns w ON w.turn=t.id
         LEFT JOIN agent_turn_metrics m ON m.turn=t.id
         LEFT JOIN agent_turn_patches p ON p.turn=t.id
-        LEFT JOIN agent_turn_times d ON d.turn=t.source_turn WHERE t.chat=? ORDER BY t.position`).all(id)
+        LEFT JOIN agent_turn_times d ON d.turn=t.source_turn WHERE t.chat=? ORDER BY t.position DESC LIMIT ?`).all(id, limit).reverse()
         .map(row => ({ ...row, id: String(row.id), input: JSON.parse(String(row.input)),
           usage: row.usage ? JSON.parse(String(row.usage)) : undefined,
           items: replay(String(row.items), format), changes: row.changes === '[]' ? undefined : JSON.parse(String(row.changes)) }))

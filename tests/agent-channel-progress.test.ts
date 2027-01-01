@@ -180,7 +180,7 @@ test('private notes skip sensitive text, partial answers and pending commentary 
   await tick(30_000)
   assert.equal(wx.sent.length, 1)
   assert.match(wx.sent[0], /需要确认/)
-  await wx.receive('允许此次')
+  await wx.receive('允许')
   await approval
   await tick(2000)
   assert.equal(wx.sent.length, 1)
@@ -201,7 +201,7 @@ test('approvals and async questions suspend progress and restart the quiet perio
   await tick(90_000)
   assert.equal(sent.length, 1)
   assert.match(sent[0], /需要确认/)
-  await receive('允许此次')
+  await receive('允许')
   assert.equal((await approval).accept, true)
   await tick(9999)
   assert.equal(sent.length, 1)

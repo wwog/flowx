@@ -21,11 +21,12 @@ export function channelHistory(db: FlowxDatabase, touch: (chat: string, time: nu
     direction TEXT NOT NULL, message TEXT NOT NULL, after_turn TEXT REFERENCES agent_turns(id),
     created INTEGER NOT NULL, data TEXT NOT NULL, UNIQUE(chat,direction,message)
   )`)
+  db.exec('CREATE INDEX IF NOT EXISTS agent_channel_timeline ON agent_channel_workflow_messages(chat,id)')
   const columns = 'id,chat,direction,after_turn AS afterTurn,created,data'
   const table = 'agent_channel_workflow_messages'
   function view({ data, ...row }: Record<string, unknown>) {
     const { images, ...content }: Receipt = JSON.parse(String(data))
-    return { ...row, ...content, imageCount: images.length }
+    return { ...row, afterTurn: row.afterTurn, ...content, imageCount: images.length }
   }
   function record(chat: string, channel: string, input: ChannelWorkflowMessage, blobs?: BlobStore) {
     const { id, action, runId, definitionId, workflowTitle, text = '', filename } = input
@@ -77,8 +78,8 @@ export function channelHistory(db: FlowxDatabase, touch: (chat: string, time: nu
     digest(chat: string, occurrence: string, text: string, channel = '定时汇总') {
       return append(chat, 'summary', occurrence, { channel, runs: [], text, images: [] })
     },
-    list(chat: string) {
-      return db.prepare(`SELECT ${columns} FROM ${table} WHERE chat=? ORDER BY id`).all(chat).map(view)
+    list(chat: string, limit = -1) {
+      return db.prepare(`SELECT ${columns} FROM ${table} WHERE chat=? ORDER BY id DESC LIMIT ?`).all(chat, limit).reverse().map(view)
     },
     image(chat: string, id: number, index: number) {
       const row = db.prepare(`SELECT data FROM ${table} WHERE chat=? AND id=?`).get(chat, id)

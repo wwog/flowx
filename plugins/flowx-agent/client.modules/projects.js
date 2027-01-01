@@ -114,7 +114,7 @@ function ChatMenu({ target, chat, dismiss, updateChat, open }) {
     !chat.channel && item(t('归档'), 'archive', () => updateChat(chat, 'edit', { archive: true }), busy))
 }
 
-export function PersonalTree({ data, home, dispatches, conversations, visit }) {
+export function PersonalTree({ data, home, children: index, dispatches, conversations, visit }) {
   const selected = useSyncExternalStore(conversations.subscribe, conversations.snapshot)
   const [expanded, expand] = useState(true)
   const spin = useMemo(() => progressMotion(visit), [visit])
@@ -122,14 +122,14 @@ export function PersonalTree({ data, home, dispatches, conversations, visit }) {
     const visible = new Map(data.chats.map(row => [row.id, row]))
     const projects = new Map(data.projects.map(p => [p.id, p.name]))
     const children = new Map()
-    for (const task of dispatches ?? []) {
+    for (const task of index ? index.concat(dispatches ?? []) : dispatches ?? []) {
       if (task.watch || task.chat !== home.id || children.has(task.target)) continue
       const row = visible.get(task.target)
       if (!row || row.workflowRun || row.provider !== home.provider) continue
       children.set(row.id, { row, project: projects.get(row.project) || t('未绑定项目') })
     }
     return [...children.values()].reverse()
-  }, [data, dispatches, home.id, home.provider])
+  }, [data, index, dispatches, home.id, home.provider])
   return h('aside', { className: 'ag-side ag-pa-side', 'aria-label': t('子会话') },
     button(t('子会话'), () => expand(!expanded), [
       icon(expanded ? 'down' : 'right', 13), h('span', null, home.title), h('small', { className: 'fx-side-count' }, rows.length),

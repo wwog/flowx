@@ -1069,7 +1069,7 @@ test('private approvals keep the requested operation and decisions visible when 
   const dialog = channelDialog(async text => { sent.push(text) }, new AbortController().signal, () => {}, () => {})
   dialog.update({ turn: 'one', request: { id: 'cmd', kind: 'command', title: '执行命令',
     reason: '-----BEGIN PRIVATE KEY-----hidden-reason', detail: 'printenv github_pat_1234567890abcdef' } })
-  assert.match(sent[0], /执行命令.*printenv.*允许此次.*拒绝此次/s)
+  assert.match(sent[0], /执行命令.*printenv.*允许.*拒绝/s)
   assert.doesNotMatch(sent[0], /hidden-reason|1234567890abcdef/)
 })
 
@@ -1080,7 +1080,7 @@ test('a delayed approval from the same second cannot authorize a newer prompt', 
   const seen: string[] = []
   const dialog = channelDialog(async () => ['prompt'], new AbortController().signal,
     id => seen.push(id), () => {})
-  const response = { text: '允许此次', receivedAt: second + 800 }
+  const response = { text: '允许', receivedAt: second + 800 }
   dialog.update({ turn: 'turn', request: { id: 'a', title: '确认', detail: '' },
     reply: () => { accepted.push('a') } })
   await Promise.resolve()
@@ -1112,10 +1112,10 @@ test('private replies switch the live Codex reviewer only on acknowledgement and
     await json(host, '/chats/' + chat + '/mode', { previous: 'auto', mode: 'ask' })
     const done = channel.receive({ id: 'start', text: 'weather-approval' })
     const [request] = (await until(host, chat, s => s.requests.length)).requests
-    assert.match(sent[0], /curl.*允许此次.*帮我审批.*当前请求仍需单独允许/s)
-    assert.equal(channel.respond({ id: 'old', text: '允许此次', createdAt: 1000 }), true)
+    assert.match(sent[0], /curl.*允许.*帮我审批.*当前请求仍需单独允许/s)
+    assert.equal(channel.respond({ id: 'old', text: '允许', createdAt: 1000 }), true)
     assert.match(sent.pop()!, /没有可匹配/)
-    assert.equal(channel.respond({ id: 'other', text: '不要允许此次' }), false)
+    assert.equal(channel.respond({ id: 'other', text: '不要允许' }), false)
     await channel.receive({ id: 'mode', text: '帮我审批' })
     await waitFor(() => sent[1])
     assert.match(sent[1], failed ? /未能确认/ : /已切换/)
@@ -1123,10 +1123,10 @@ test('private replies switch the live Codex reviewer only on acknowledgement and
     assert.equal(current.mode, failed ? 'ask' : 'auto')
     assert.equal(current.runningMode, 'ask')
     assert.equal((await json(host, '/chats/' + chat)).requests[0].id, request.id)
-    await channel.receive({ id: 'once', text: '允许此次' })
+    await channel.receive({ id: 'once', text: '允许' })
     await until(host, chat, s => s.turns[0].status === 'completed')
     assert.equal((await api(host, '/chats/' + chat + '/reply', { request: request.id, accept: true })).status, 409)
-    await channel.receive({ id: 'once', text: '允许此次' })
+    await channel.receive({ id: 'once', text: '允许' })
     await channel.receive({ id: 'next', text: 'reviewer' })
     assert.equal(sent.at(-1), failed ? 'user' : 'auto_review')
     const { turns } = await json(host, '/chats/' + chat)
@@ -1162,7 +1162,7 @@ test('private questions collect numbered and free-form answers during a turn and
   await until(host, chat, s => s.turns[1]?.status === 'completed')
   assert.equal((await json(host)).channels[0].waiting, 'asyncInput')
   assert.equal(sent.filter(text => text.includes('城市')).length, 2)
-  await channel.receive({ id: 'reserved', text: '允许此次' })
+  await channel.receive({ id: 'reserved', text: '允许' })
   assert.match(sent.at(-1)!, /当前正在提问/)
   assert.equal((await json(host, '/chats/' + chat)).turns.length, 2)
   await channel.receive({ id: '3', text: '广州' })
@@ -1231,7 +1231,7 @@ test('returning to the same channel mode cannot revive an earlier prompt’s per
   assert.equal((await api(host, path + '/reply', { request: request.id, accept: true, scope: 'session' })).status, 400)
   await channel.receive({ id: 'session', text: '允许此次对话' })
   assert.equal((await json(host, path)).requests[0].id, request.id)
-  await channel.receive({ id: 'once', text: '允许此次' })
+  await channel.receive({ id: 'once', text: '允许' })
   await until(host, chat, s => s.turns[0].status === 'completed')
 })
 
@@ -1268,7 +1268,7 @@ test('linked chat mode is shared across channels and takes effect on the next in
   assert.equal(current.mode, 'auto')
   assert.equal(agents.attachChannel(other, new AbortController().signal, { async send() {} }).chat, chat)
   assert.equal((await json(host, path)).requests[0].id, request.id)
-  await channel.receive({ id: 'approval', text: '允许此次' })
+  await channel.receive({ id: 'approval', text: '允许' })
   await channel.receive({ id: 'review', text: 'reviewer' })
   assert.equal(sent.at(-1), 'auto_review')
   for (const [previous, mode, permissions] of [
@@ -1407,22 +1407,22 @@ test('Personal Agent serializes both routes and scopes identical approval and re
   for (const endpoint of [f.channel, tg]) {
     const origin = { runId: 'report-1', definitionId: 'report', workflowTitle: '天气预报' }
     endpoint.recordWorkflowMessage({ ...origin, id: 'decision', action: 'sent', text: '帮我审批' })
-    endpoint.recordWorkflowMessage({ ...origin, id: 'receipt', action: 'received', text: '允许此次' })
-    await endpoint.receive({ id: 'receipt', text: '允许此次' })
+    endpoint.recordWorkflowMessage({ ...origin, id: 'receipt', action: 'received', text: '允许' })
+    await endpoint.receive({ id: 'receipt', text: '允许' })
   }
-  await tg.receive({ id: 'foreign', text: '允许此次' })
+  await tg.receive({ id: 'foreign', text: '允许' })
   assert.match(sent.pop()!, /没有可匹配/)
   assert.deepEqual((await snapshot()).requests, wx.requests)
   assert.deepEqual((await snapshot()).workflowMessages.map((m: any) => m.channel), ['微信', '微信', 'Telegram', 'Telegram'])
-  const once = { id: 'decision', text: '允许此次' }
+  const once = { id: 'decision', text: '允许' }
   await f.channel.receive(once)
   await wxRun
   await waitFor(() => sent[0])
   assert.match(sent[0], /允许此次对话/)
   const tgRequest = (await snapshot()).requests[0]
   await f.channel.receive(once)
-  await tg.receive({ id: 'wrong', text: '允许此次', replyTo: 'previous' })
-  await tg.receive({ id: 'queued', text: '允许此次' }, { queued: true })
+  await tg.receive({ id: 'wrong', text: '允许', replyTo: 'previous' })
+  await tg.receive({ id: 'queued', text: '允许' }, { queued: true })
   assert.equal((await snapshot()).requests[0].id, tgRequest.id)
   await tg.receive({ id: 'decision', text: '允许此次对话', replyTo: 'prompt' })
   await tgRun

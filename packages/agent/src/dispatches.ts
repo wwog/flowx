@@ -25,6 +25,7 @@ export interface DispatchSource extends Origin {
 }
 
 export interface DispatchReport extends Origin {
+  approved?: number
   goal?: string | null
   stage?: Goal['phase'] | null
   /** The first target turn identifies the task. Answers can advance its current turn. */
@@ -35,7 +36,7 @@ export interface DispatchReport extends Origin {
   status: string
   updated: number
   summary: string
-  delivery: 'sent' | 'sending' | 'skipped' | 'uncertain' | null
+  delivery: 'sent' | 'sending' | 'pending' | 'skipped' | 'uncertain' | null
   finished: number
   request?: Request
 }
@@ -64,37 +65,61 @@ export function dispatchStore(db: FlowxDatabase, touch: (chat: string, time: num
   CREATE TABLE IF NOT EXISTS agent_goal_turns (
     turn TEXT PRIMARY KEY REFERENCES agent_dispatches(turn), goal TEXT NOT NULL REFERENCES agent_goals(id), stage TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS agent_dispatch_approvals (
+    turn TEXT PRIMARY KEY REFERENCES agent_dispatches(turn), count INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS agent_dispatch_goal ON agent_goal_turns(goal);
   CREATE INDEX IF NOT EXISTS agent_dispatch_chat ON agent_dispatches(chat,updated);
   CREATE INDEX IF NOT EXISTS agent_dispatch_batch ON agent_dispatches(chat,source) WHERE source IS NOT NULL;
   CREATE INDEX IF NOT EXISTS agent_dispatch_open ON agent_dispatches(status) WHERE status IN ('running','asyncInput');
+  CREATE INDEX IF NOT EXISTS agent_dispatch_unreported ON agent_dispatches(updated) WHERE delivery IS NULL AND routes<>'[]';
   CREATE INDEX IF NOT EXISTS agent_dispatch_sending ON agent_dispatches(delivery) WHERE delivery='sending';
-  UPDATE agent_dispatches SET status='interrupted', delivery='skipped', updated=unixepoch('subsec')*1000
+  UPDATE agent_dispatches SET status='interrupted', delivery=CASE WHEN routes='[]' THEN 'skipped' END, updated=unixepoch('subsec')*1000
     WHERE status='running' AND EXISTS (SELECT 1 FROM agent_turns WHERE id=agent_dispatches.current AND status='interrupted');
   UPDATE agent_dispatches SET delivery='uncertain' WHERE delivery='sending';`)
   const columns = `SELECT d.turn,d.current,d.chat,d.source,d.watch,d.project,d.title,d.after_turn AS afterTurn,d.updated,
-    g.goal,g.stage,d.summary,d.delivery,d.status,d.status NOT IN ('running','asyncInput') AS finished,t.chat AS target
+    g.goal,g.stage,(SELECT count FROM agent_dispatch_approvals WHERE turn=d.turn) AS approved,
+    d.summary,d.delivery,d.status,d.status NOT IN ('running','asyncInput') AS finished,t.chat AS target
     FROM agent_dispatches d JOIN agent_turns t ON t.id=d.current LEFT JOIN agent_goal_turns g ON g.turn=d.turn`
   const byId = db.prepare(columns + ' WHERE d.current=?')
   function get(id: string) { return byId.get(id) as unknown as DispatchReport }
+  function readSource(row: Record<string, unknown>) {
+    const report = get(String(row.current))
+    const { chat, source, title, project, watch } = report
+    return { report, origin: { chat, source, title, project, watch, stage: report.stage ?? undefined,
+      routes: JSON.parse(String(row.routes)) as string[], local: !!row.local } }
+  }
+  const counted = db.prepare(`SELECT SUM(a.count) AS total FROM agent_goal_turns g
+    JOIN agent_dispatch_approvals a ON a.turn=g.turn WHERE g.goal=?`)
   return {
     get,
+    goalApprovals(id: string) { return counted.get(id)?.total ?? undefined },
+    approved(current: string) {
+      db.prepare(`INSERT INTO agent_dispatch_approvals(turn,count)
+        SELECT turn,1 FROM agent_dispatches WHERE current=? AND status='running' AND watch IS NULL
+        ON CONFLICT(turn) DO UPDATE SET count=count+1`).run(current)
+    },
     batch(chat: string, source: string) {
-      return db.prepare(columns + ' WHERE d.chat=? AND d.source=? AND d.watch IS NULL AND d.delivery IS NULL ORDER BY d.rowid')
+      return db.prepare(columns + ' WHERE d.chat=? AND d.source=? AND d.watch IS NULL AND g.goal IS NULL AND d.delivery IS NULL ORDER BY d.rowid')
         .all(chat, source) as unknown as DispatchReport[]
     },
-    recent(chat: string) {
+    recent(chat: string, limit = 30) {
       return db.prepare(columns + ` WHERE d.chat=? AND d.turn IN (
         SELECT turn FROM agent_dispatches WHERE chat=? AND status IN ('running','asyncInput')
-        UNION SELECT turn FROM (SELECT turn FROM agent_dispatches WHERE chat=? ORDER BY updated DESC,rowid DESC LIMIT 30)
-      ) ORDER BY d.updated DESC,d.rowid DESC`).all(chat, chat, chat) as unknown as DispatchReport[]
+        UNION SELECT turn FROM (SELECT turn FROM agent_dispatches WHERE chat=? ORDER BY updated DESC,rowid DESC LIMIT ?)
+      ) ORDER BY d.updated DESC,d.rowid DESC`).all(chat, chat, chat, limit) as unknown as DispatchReport[]
     },
     waiting() {
       return db.prepare("SELECT current,routes,local FROM agent_dispatches WHERE status='asyncInput' ORDER BY updated,rowid")
-        .all().map(row => {
-          const report = get(String(row.current))
-          const { chat, source, title, project, watch } = report
-          return { report, origin: { chat, source, title, project, watch, stage: report.stage ?? undefined, routes: JSON.parse(String(row.routes)) as string[], local: !!row.local } }
-        })
+        .all().map(readSource)
+    },
+    unreported() {
+      // A crash can land between committing the final turn and its parent
+      // acknowledgement. Only recover results that never entered delivery.
+      return db.prepare(`SELECT d.current,d.routes,d.local FROM agent_dispatches d
+        WHERE d.updated>? AND d.delivery IS NULL AND d.routes<>'[]' AND d.status NOT IN ('running','asyncInput')
+        AND NOT EXISTS (SELECT 1 FROM agent_goal_turns g WHERE g.turn=d.turn) ORDER BY d.updated,d.rowid`)
+        .all(Date.now() - 86_400_000).map(readSource)
     },
     start({ chat, source, title, project, previous, routes, local, watch, goal, stage }: DispatchSource, id: string, at: number, status: 'running' | 'asyncInput' = 'running') {
       if (previous) {
@@ -129,9 +154,13 @@ export function dispatchStore(db: FlowxDatabase, touch: (chat: string, time: num
         .run(Date.now(), current)
       return get(current)
     },
-    delivery(current: string, state: 'skipped' | 'sending' | 'sent' | 'uncertain') {
+    delivery(current: string, state: NonNullable<DispatchReport['delivery']>) {
       db.prepare('UPDATE agent_dispatches SET delivery=? WHERE current=?').run(state, current)
       return get(current)
+    },
+    children(chat: string) {
+      return db.prepare(`SELECT t.chat AS target,d.chat FROM agent_dispatches d JOIN agent_turns t ON t.id=d.current
+        WHERE d.chat=? AND d.watch IS NULL GROUP BY t.chat ORDER BY MIN(d.updated),MIN(d.rowid)`).all(chat)
     },
     list(chat: string, offset?: number) {
       const query = columns + ' WHERE d.chat=?'
@@ -142,12 +171,21 @@ export function dispatchStore(db: FlowxDatabase, touch: (chat: string, time: num
   }
 }
 
-export function dispatchLabel(report: DispatchReport) {
+export function dispatchLabel(report: DispatchReport, english = false) {
+  if (english) return (report.watch ? 'Watching · ' : 'Task · ') + (channelNote(report.title) || 'Chat') + ' · ' + report.turn.slice(0, 8)
   return (report.watch ? '关注 · ' : '调度 · ') + (channelNote(report.title) || '目标会话') + ' · ' + report.turn.slice(0, 8)
 }
 
-export function dispatchNotice(report: DispatchReport) {
-  const label = dispatchLabel(report) + '\n'
+export function dispatchNotice(report: DispatchReport, english = false) {
+  const label = dispatchLabel(report, english) + '\n'
+  if (english) {
+    switch (report.status) {
+      case 'stalled': return label + 'Still running, with no new progress for 10 minutes.'
+      case 'failed': return label + 'Failed. See Flowx for details.'
+      case 'interrupted': return label + 'Interrupted. See Flowx for details.'
+      case 'completed': return label + 'Completed. ' + (channelNote(report.summary) || 'See the result in Flowx.')
+    }
+  }
   switch (report.status) {
     case 'stalled': return label + '已超过 10 分钟没有新进展，任务仍在运行。'
     case 'failed': return label + '执行失败，请在 Flowx 查看详情。'

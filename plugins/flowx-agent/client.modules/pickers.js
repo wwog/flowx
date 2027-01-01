@@ -193,8 +193,8 @@ export function ModeConfirmation({ option, channel, workflow, running, trigger, 
   const scope = channel && h('p', null, t('授权也适用于从') + channel + t('私聊发来的任务。请确认只有你能使用该账号。'))
   const props = { ref, className: 'ag-dialog', 'aria-labelledby': id, onCancel: close }
   if (!full) return h('dialog', props,
-    h('header', { id }, t('允许') + t(option.name) + t('？')), scope, h('p', null, option.confirmation),
-    h('footer', null, button(t('取消'), close), button(t('允许') + t(option.name), enable, undefined, { className: 'ag-primary' })))
+    h('header', { id }, t('允许{mode}', { mode: t(option.name) }) + t('？')), scope, h('p', null, option.confirmation),
+    h('footer', null, button(t('取消'), close), button(t('允许{mode}', { mode: t(option.name) }), enable, undefined, { className: 'ag-primary' })))
 
   return h('dialog', { ...props, className: 'ag-dialog ag-access', 'aria-describedby': id + '-intro' },
     h('header', { id }, icon('warning', 20), t('要启用') + t(option.name) + t('吗？')),

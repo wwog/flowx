@@ -230,7 +230,7 @@ export function personalActions(home: Chat, policy: AgentPolicy, destination: De
         const tasks = value.steps.map((s, i) => (i + 1) + '. ' + (s.name ? '按需新建 · ' : '') +
           s.title + '（' + s.mode + '）\n' + s.text)
         const verify = '末步项目内独立只读验收 · ' + value.verify
-        const repairsNote = '最多定向修正 ' + repairs + ' 次。步骤之间传递简短结果。'
+        const repairsNote = '仅在原步骤内修正或重新规划，最多 ' + repairs + ' 轮。步骤之间传递简短结果。'
         const finalize = value.finalize && '通过后由末步会话执行 · ' + value.finalize
         const detail = [value.title, ...tasks, verify, repairsNote, finalize].filter(Boolean).join('\n')
         // A long first step must not push a later commit or publish out of the mobile prompt.
