@@ -303,6 +303,10 @@ async function exercise(ctx, url) {
   const loaded = once(win.webContents, 'did-finish-load')
   win.reload()
   await loaded
+  // A fresh main window opens Personal Agent. Return to the project tab
+  // without supplying a chat ID, so restore must use the saved selection.
+  await until(() => dom('!!document.querySelector("[data-nav=personal][aria-current=page]")'), 'personal home after reload')
+  await click('[data-nav=agent]')
   await until(() => dom(`!!document.querySelector('${group} .ag-nested .selected') &&
     !!document.querySelector('.ag-recent-toggle[aria-expanded=false]') &&
     document.querySelector('.ag-user')?.textContent === 'attach'`), 'restored project chat and folds')
@@ -311,8 +315,13 @@ async function exercise(ctx, url) {
   ctx.open('restore', 'agent')
   const restored = ctx.windows.get('restore')
   try {
-    await once(restored, 'show')
-    const shown = performance.now()
+    // macOS can report a visible window without delivering a show event.
+    // Time from the last hidden sample to include the polling interval.
+    let shown = performance.now()
+    await until(() => {
+      if (restored.isVisible()) return true
+      shown = performance.now()
+    }, 'restored window visible')
     await restored.webContents.executeJavaScript(`(async () => {
       for (let i = 0; i < 120; i++) {
         await new Promise(requestAnimationFrame)
@@ -338,9 +347,30 @@ async function hosted(ctx, url, entry) {
   web.on('console-message', event => { if (event.level === 'error') console.error(entry, event.message.slice(0, 200)) })
   const address = entry === 'local' ? ctx.origin : (await (await fetch(ctx.origin + '/test-invite?' + entry)).json()).url
   try {
+    if (entry !== 'local') {
+      // Close the pairing window. Only the browser's persistent device cookie
+      // should be needed by a new window opening the same, now consumed link.
+      const first = new BrowserWindow({ show: false, webPreferences: { session: web.session } })
+      try {
+        await first.loadURL(address)
+        await until(() => first.webContents.executeJavaScript('!!window.__FLOWX_CLIENT__').catch(() => false), entry + ' paired')
+        const [cookie] = await web.session.cookies.get({ url: address })
+        assert.ok(cookie?.httpOnly && cookie.hostOnly && !cookie.session && cookie.expirationDate > Date.now() / 1000)
+        assert.equal(cookie.secure, entry === 'remote')
+        assert.equal(await first.webContents.executeJavaScript('document.cookie.includes("flowx-")'), false)
+      } finally { first.destroy() }
+    }
     await web.loadURL(address)
     const connected = async () => until(() => dom('!!window.__FLOWX_CLIENT__?.get("agent.browser")').catch(() => false), entry + ' browser')
     await connected()
+    if (entry !== 'local') {
+      assert.equal(web.getURL(), new URL(address).origin + '/')
+      await web.loadURL(new URL('/pair', address).href)
+      await connected()
+      await web.loadURL(new URL(address).origin)
+      await connected()
+      console.log(entry, 'reopened from a used link, /pair and the bare address')
+    }
     assert.equal(await dom('typeof window.__FLOWX_NATIVE__'), 'undefined')
     const browser = '__FLOWX_CLIENT__.get("resourceBrowser")'
     const agent = '__FLOWX_CLIENT__.get("agent.browser")'

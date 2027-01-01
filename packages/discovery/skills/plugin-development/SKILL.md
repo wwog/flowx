@@ -5,6 +5,7 @@ description: Build and publish standalone node, page and mixed plugins.
 
 Use files as template. existing/existingNode are live lookups (null means absent). operations lists allowed arguments (? optional). Fetch only missing details.
 
+- For a tunnel or device connector, read skill:device-link first. Use the Device Link Protocol for access to the workbench. Never publish the original local URL.
 - Check hostPlatform and bundled dependencies. Portable plugins omit platforms. Otherwise set plugin.json platforms to a nonempty list like ["macos-arm64","windows-x64","linux"]. Bare OS covers all architectures. Stop on platformError.
 - Create sourceRoot/name exclusively, writing only on success in the same command. For updates inspect existing.sourceDir first, copying from dir if missing. Never edit installed/system copies or scan data. Use standalone ESM, bundle dependencies, register synchronously in apply. No symlinks. Keep tests inside the plugin.
 - Nodes use ctx.nodes.z, omit builtin. Pages skip node lookup and follow the DOM template. Store JSON via ctx.storage (async on pages, sync on host). No browser persistence. Secrets stay on host. Details: reference:node, reference:client, reference:storage, reference:lifecycle.

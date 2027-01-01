@@ -79,7 +79,7 @@
       }
     },
     deviceLink(change, signal) {
-      const method = change === undefined ? 'GET' : change.id ? 'DELETE' : 'PUT'
+      const method = change === undefined ? 'GET' : change.id || change.ids ? 'DELETE' : 'PUT'
       return desktopRequest('/api/device-link', method, change, signal)
     },
     browserRequest: (body, signal) => desktopRequest('/api/agent/desktop-browser', 'POST', body, signal),

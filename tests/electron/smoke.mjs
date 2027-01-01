@@ -69,6 +69,34 @@ async function exercise(ctx) {
   await until(() => read(extra, '!!document.querySelector(".fx-settings .fx-pref-row strong")'), 'appearance settings')
   assert.deepEqual(await read(extra, `['.fx-settings h1', '.fx-settings h2', '.fx-pref-row strong', '.fx-settings p']
     .map(selector => getComputedStyle(document.querySelector(selector)).fontWeight)`), ['500', '500', '500', '400'])
+  extra.focus()
+  extra.webContents.focus()
+  await until(() => read(extra, 'document.hasFocus()'), 'foreground settings window')
+  await read(extra, 'document.querySelector("[data-section=debug]").click()')
+  await until(() => read(extra, 'document.querySelector(".fx-debug .fx-mono")?.textContent === location.origin'), 'debug URL')
+  await until(() => read(extra, '!!document.querySelector("[data-nav=device-link]")'), 'device link navigation')
+  assert.ok(await read(extra, `(() => {
+    const label = document.querySelector('[data-nav=device-link] .fx-nav-item-label')
+    return label.clientWidth > 0 && label.scrollWidth <= label.clientWidth
+  })()`), 'pairing tab fits the navigation')
+  await read(extra, 'document.querySelector("[data-nav=device-link]").click()')
+  await until(() => read(extra, '!!document.querySelector(".fx-link .fx-dropdown:enabled")'), 'pairing lifetime')
+  assert.ok(await read(extra, `(async () => {
+    const page = document.querySelector('.fx-link')
+    if (page.textContent.includes(location.origin)) return false
+    const duration = page.querySelector('.fx-dropdown')
+    page.scrollTop = 48
+    const scroll = page.scrollTop
+    const top = duration.getBoundingClientRect().top
+    duration.click()
+    document.querySelectorAll('.fx-dropdown-list [role=option]')[1].click()
+    for (let i = 0; i < 16; i++) {
+      await new Promise(requestAnimationFrame)
+      if (!duration.isConnected || page.scrollTop !== scroll || duration.getBoundingClientRect().top !== top) return false
+    }
+    return scroll > 0 && duration.value === '24' && (await __FLOWX_DESKTOP__.deviceLink()).durationHours === 24
+  })()`), 'pairing settings retain scroll and layout while saving')
+  console.log('Debug URL and pairing settings layout OK')
   // Chromium requests permission before consuming the data. Cancel at that
   // point so the test never replaces the user's clipboard.
   const canCopy = await extra.webContents.executeJavaScript(`(() => {

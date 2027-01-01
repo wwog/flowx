@@ -7,12 +7,12 @@ import { fields, id } from './helpers.ts'
 const channelId = 'action:channel.send'
 const deviceId = 'action:deviceLink.set'
 const sendDescription = 'Send text directly to the owner’s bound WeChat (Weixin), Telegram (TG) or other private channel. Only for requested sends. Normal replies return automatically.'
-const deviceDescription = 'Enable or disable desktop remote access (Cloudflare Tunnel) or LAN pairing. Enabling delivers a single-use URL to the current or specified bound channel, otherwise to the desktop.'
+const deviceDescription = 'Device Link Protocol. Enable or disable desktop remote access (Cloudflare Tunnel) or LAN pairing. Enabling delivers a single-use URL to the current or specified bound channel, otherwise to the desktop.'
 const channelField = { type: 'string', description: 'Bound channel name, weixin, tg, or current for this private conversation.' }
 
 export function matchesConnection(resource: string, query: string) {
   if (resource === 'capability:channel.send' || resource === channelId) return /微信|电报|私聊|发送消息|\b(tg|telegram|wechat|weixin)\b/.test(query)
-  if (resource === 'capability:deviceLink' || resource === deviceId) return /互联|远程|远端|局域网|配对|扫码|\b(remote|lan|pairing)\b/.test(query)
+  if (resource === 'capability:deviceLink' || resource === deviceId || resource === 'skill:device-link') return /互联|远程|远端|局域网|配对|扫码|隧道|设备绑定|\b(remote|lan|pairing)\b/.test(query)
   return false
 }
 
@@ -72,7 +72,7 @@ export function connectionCapabilities(ctx: Context, options: SessionOptions) {
     id: 'capability:deviceLink', description: deviceDescription, owner: 'flowx-device-link',
     action: manage ? deviceId : undefined,
     read: () => ({
-      status: device.status(),
+      status: device.status(), guide: 'skill:device-link',
       documentation: 'Use enabled=true even when already running to deliver the latest URL. Omit channel for the requesting chat. The host sends the URL. Do not request, repeat or invent it.',
     }),
   })
@@ -115,10 +115,10 @@ export function connectionActions(ctx: Context, options: SessionOptions) {
       }
       const label = mode === 'remote' ? '远程访问' : '局域网访问'
       const detail = enabled
-        ? (mode === 'remote' ? '通过 Cloudflare Tunnel 临时开放公网配对。' : '在当前局域网开放配对。') +
+        ? (mode === 'remote' ? '通过 Cloudflare Tunnel 临时开放公网配对。' : '在当前局域网开放配对。HTTP 传输未加密，浏览器会保存配对 Cookie，同一 IP 的其他端口也可能收到它。') +
           (channel ? '将一次性链接发到本人绑定的' + safeText(channel.name) + '私聊。' : '在桌面端显示一次性链接。') +
           '拿到链接的人可以配对并读写文件、执行命令。'
-        : '关闭后会断开所有通过该方式连接的设备，撤销对应配对。'
+        : '关闭后会断开所有通过该方式连接的设备并保留配对。访问地址变化后需要重新配对。'
       await approve((enabled ? '开启' : '关闭') + label, detail, detail)
       if (device !== ctx.deviceLink) throw new Error('Device linking is no longer available.')
       if (channel) check(channel)

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { duplexPair } from 'node:stream'
 import test from 'node:test'
+import { pluginStorage } from '../packages/host/src/storage.ts'
 import { createKernel } from '../packages/kernel/src/index.ts'
 import { apply as server } from '../packages/server/src/index.ts'
 import { apply as deviceLink } from '../packages/device-link/src/index.ts'
@@ -32,7 +33,7 @@ test('standalone CLI has no hosted browser or desktop command transport', async 
 test('hosted browser binds a window to its pairing, routes only approved agent jobs and cancels in-flight access on revoke', async t => {
   t.mock.method(LanAccess, 'network', () => ({ address: '127.0.0.1', prefix: 8 }))
   const [browser, desktop] = duplexPair()
-  const kernel = createKernel()
+  const kernel = createKernel(ctx => pluginStorage(ctx, ':memory:'))
   const ctx = kernel.rootContext
   const messages: Array<{ id: string; workspace: string; kind: string; data?: { op?: string; stun?: string | null } }> = []
   const lines = createInterface({ input: desktop })
@@ -68,9 +69,9 @@ test('hosted browser binds a window to its pairing, routes only approved agent j
   async function pair() {
     const link = new URL((await manage('PUT', { mode: 'lan', enabled: true })).lan.url)
     const response = await fetch(link, { method: 'POST', headers: { origin: link.origin, 'x-flowx-pair': link.hash.slice(1) } })
-    const auth = 'Basic ' + Buffer.from('flowx:' + await response.text()).toString('base64')
+    const cookie = response.headers.get('set-cookie')!.split(';')[0]
     return (key: string, body: object, path = route) => fetch(link.origin + path, { method: 'POST',
-      headers: { ...headers, authorization: auth, origin: link.origin }, body: JSON.stringify({ client: key, ...body }) })
+      headers: { ...headers, cookie, origin: link.origin }, body: JSON.stringify({ client: key, ...body }) })
   }
   const first = await pair(), second = await pair()
   const [device] = (await manage('PUT', { mode: 'lan', enabled: true })).devices

@@ -420,9 +420,18 @@ export function apply(ctx) {
 
 独立测试进程提供节点注册表、模拟路由和热加载插件的临时存储。依赖 `apps`、`agents` 等服务的普通主机插件还需要在具备这些服务的测试环境里验证。两个仓库平级并分别安装依赖后，在 Flowx 根目录运行 `pnpm --dir ../flowx-marketplace test` 可单独测试市场插件。框架及首方插件运行 `pnpm test` 和 `pnpm typecheck`。
 
+## 互联协议
+
+为桌面端开发 HTTPS 隧道时，使用普通主机插件，在 `inject` 中声明 `deviceLink`。插件独立测试提供该服务的注册替身，不能在预检中开启真实隧道。用户在桌面端启用后，按以下步骤接入。
+
+1. 创建仅监听 `127.0.0.1` 的独立 HTTP 服务。隧道目标必须是这个服务。未取得配对入口前拒绝所有请求。不要转发到「设置 → 调试信息」中的本机 URL，它不受互联协议保护。
+2. 拿到公网 HTTPS 来源后调用 `const endpoint = ctx.deviceLink.openTunnel(ctx, origin)`。来源只含协议、域名和必要的端口。保留 Host 与 Origin，交给 `endpoint.handle(req, res)` 统一认证并分发。
+3. 用 `endpoint.link` 获取当前一次性邀请的 `url` 和二维码 `image`。只通过受保护的桌面操作交付。收到 `flowx/client-invalidate` 的 `device-link` 通知后重新读取。不要记录凭据，也不要将链接暴露给模型或普通网页。
+4. 用户关闭、隧道失败和插件卸载时调用 `endpoint.close()`，并释放监听与进程。协议按插件名和来源隔离身份，统一管理[签发时长、会话和撤销](architecture.md#互联协议)。配对不提供原生特权通道。
+
 ## 插件存储
 
-业务数据、配置、偏好、草稿和持久缓存统一走运行时。禁止使用 localStorage、sessionStorage、IndexedDB、Cookie、Cache API 等浏览器存储。以下接口使用非空字符串键和 JSON 值。不存在的键返回 `undefined`，显式保存的 `null` 会原样读回。
+业务数据、配置、偏好、草稿和持久缓存统一走运行时。禁止使用 localStorage、sessionStorage、IndexedDB、Cookie、Cache API 等浏览器存储。仅互联协议的认证层可签发设备凭据 Cookie，接入插件不自行保存凭据。以下接口使用非空字符串键和 JSON 值。不存在的键返回 `undefined`，显式保存的 `null` 会原样读回。
 
 - **主机插件**通过 `ctx.storage.get(key)`、`set(key, value)`、`delete(key)`、`entries(prefix?)` 同步读写。普通插件和热加载插件都可用，无需声明注入。注册期间只读，激活后可写，卸载后旧实例失效。独立预检使用临时内存库。
 - **页面插件**用 `await ctx.storage.get(key)`、`await ctx.storage.set(key, value)`、`await ctx.storage.delete(key)` 和 `await ctx.storage.entries()`。列表由 `[key, value]` 对组成。`ctx.storage.onChange(listener)` 返回取消订阅函数。写入或删除后，所有窗口收到变更的键，重连后收到 `undefined`，此时应重新查询。视图销毁时取消订阅。

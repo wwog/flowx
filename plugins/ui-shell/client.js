@@ -1,3 +1,4 @@
+import { copyModal } from '@flowx/client-modules/modal'
 import { dropdown } from '@flowx/client-modules/dropdown'
 import { t } from './client.modules/locale.js'
 import { el, h, scrollPane, sidebarIcon, themePalette } from '@flowx/client-modules/ui'
@@ -457,6 +458,8 @@ body:has(dialog[open], [popover]:popover-open, [role="menu"], [role="listbox"], 
   border-radius:9px; padding:8px 10px; font-size:14px;
 }
 .fx-pref-row .fx-dropdown { width:150px }
+.fx-debug .fx-mono { user-select:text; -webkit-user-select:text; overflow-wrap:anywhere }
+.fx-debug .fx-btn { min-width:76px; justify-content:center }
 .fx-fonts { margin-top:10px }
 .fx-fonts .fx-dropdown { width:min(190px,100%) }
 .fx-settings .fx-fonts p { font-size:15px; color:var(--fx-label); overflow-wrap:anywhere }
@@ -1907,6 +1910,24 @@ export function apply(ctx) {
     })
     registerSettings('storage', t.label('数据管理'), 'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12c0 4 18 4 18 0V6M3 12c0 4 18 4 18 0',
       () => storageSettings(preferences(t('数据管理'), t('查看 Flowx 在这台主机上的存储用量，管理工作流和插件。')), ctx, navigate, sections.has('agent')))
+    if (desktop) registerSettings('debug', t.label('调试信息'), 'M4 5h16v14H4zM7 9l3 3-3 3m6 0h4', () => {
+      const { node, inner } = preferences(t('调试信息'), t('仅在这台 Mac 上使用此地址打开工作台。'))
+      const url = window.location.origin
+      const copy = h('button', { class: 'fx-btn', 'aria-label': t('复制本机 URL') }, t('复制'))
+      let timer
+      copy.onclick = async () => {
+        try {
+          await window.navigator.clipboard.writeText(url)
+          if (!copy.isConnected) return
+          clearTimeout(timer)
+          copy.textContent = t('已复制')
+          timer = setTimeout(() => { copy.textContent = t('复制') }, 1800)
+        } catch { if (copy.isConnected) await copyModal(node, url, t('复制本机 URL')) }
+      }
+      inner.append(h('div', { class: 'fx-pref-group fx-debug' }, h('div', { class: 'fx-pref-row' },
+        h('div', {}, h('strong', {}, t('本机 URL')), h('p', { class: 'fx-mono' }, url)), copy)))
+      return { node, dispose() { clearTimeout(timer) } }
+    })
     function settingsMenu() {
       sidebar.replaceChildren()
       sidebar.append(el('div', 'fx-side-heading', t('设置')))

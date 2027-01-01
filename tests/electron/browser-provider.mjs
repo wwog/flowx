@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 
 const root = process.env.FLOWX_WORKSPACE
+const { Pairings } = await import(root + '/packages/device-link/src/pairing.ts')
 const { LanAccess } = await import(root + '/packages/device-link/src/lan.ts')
 const { RemoteAccess } = await import(root + '/packages/device-link/src/remote.ts')
 export const inject = ['agents', 'server']
@@ -10,8 +11,9 @@ export function apply(ctx) {
   // Exercise both genuine pairing listeners without exposing a test host to the LAN or Internet.
   const network = LanAccess.network
   LanAccess.network = () => ({ address: '127.0.0.1', prefix: 8 })
-  const lan = new LanAccess((req, res, origin, device) => ctx.server.dispatch(req, res, { origin, device }), () => {})
-  const remote = new RemoteAccess(ctx.server, () => ({
+  const pairings = new Pairings(ctx.server, ctx.storage, () => {})
+  const lan = new LanAccess(pairings, ctx.storage, () => {})
+  const remote = new RemoteAccess(pairings, () => ({
     installed: () => true,
     start(port, ready) { ready('http://127.0.0.1:' + port); return () => {} },
   }), () => {})
@@ -20,7 +22,7 @@ export function apply(ctx) {
     if (req.query.has('lan')) { await lan.set(true); return { url: lan.status().url } }
     return { url: await remote.invite(req.signal) }
   })
-  ctx.effect(() => () => { LanAccess.network = network; remote.stop(); void lan.set(false) })
+  ctx.effect(() => () => { LanAccess.network = network; remote.stop(); void lan.set(false); pairings.close() })
   ctx.agents.register({
     id: 'browser-mcp', name: 'Browser MCP', supportsMcp: true,
     modes: [{ id: 'auto', name: '自动', policy: 'auto' }],

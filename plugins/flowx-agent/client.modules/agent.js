@@ -1,7 +1,7 @@
 import { t } from './locale.js'
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { api, button, icon, Menu, useAction, useAgentEvents, useAgentRead } from './ui.js'
+import { api, button, defaultPersonalHome, icon, Menu, useAction, useAgentEvents, useAgentRead } from './ui.js'
 import { Sidebar, PersonalTree, Dialog, scrollTitle } from './projects.js'
 import { Queue } from './tasks.js'
 import { Organizer } from './organizer.js'
@@ -109,7 +109,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
   const browserAgent = useSyncExternalStore(resources.subscribeBrowser, resources.browserAgent)
   const { data = empty, error: listError, retry: refresh } = list
   const home = state.personal && (data.channels.find(c => c.id === state.selection.chat || c.targets?.some(t => t.id === state.selection.chat))
-    ?? data.channels.find(c => c.connected && c.provider === 'codex') ?? data.channels.find(c => c.connected) ?? data.channels[0])
+    ?? defaultPersonalHome(data.channels))
   const selection = useMemo(() => home
     ? { chat: home.id, project: home.project, provider: home.provider, section: 'channel', turn: state.selection.turn }
     : state.selection, [home?.id, home?.project, state.selection])

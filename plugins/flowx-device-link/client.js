@@ -1,4 +1,5 @@
 import { t } from './client.modules/locale.js'
+import { dropdown } from '@flowx/client-modules/dropdown'
 import { h } from '@flowx/client-modules/ui'
 import { confirmModal, copyModal } from '@flowx/client-modules/modal'
 import { createElement, useEffect, useState } from 'react'
@@ -25,18 +26,19 @@ const styles = `
 }
 .fx-link-presence[data-online=true]::before { background:var(--fx-green) }
 .fx-link-empty { margin:6px 9px; line-height:1.6 }
-.fx-link-device button {
+.fx-link-device button, .fx-link-revoke-all {
   flex:none; padding:6px; border:0; border-radius:6px; background:transparent; color:var(--fx-muted); font-size:12px;
 }
-.fx-link-device button:hover { color:var(--fx-red); background:var(--fx-red-bg) }
-.fx-link-device button[aria-disabled=true] { opacity:.55 }
+.fx-link-device button:hover, .fx-link-revoke-all:hover { color:var(--fx-red); background:var(--fx-red-bg) }
+.fx-link-device button[aria-disabled=true], .fx-link-revoke-all[aria-disabled=true] { opacity:.55 }
 @container (max-width:265px) {
   .fx-link-device { gap:6px; padding-inline:6px }
   .fx-link-device small { font-size:11.5px }
-  .fx-link-device button { padding-inline:4px }
+  .fx-link-device button, .fx-link-revoke-all { padding-inline:4px }
 }
 .fx-link .fx-pref-row { flex-wrap:nowrap; gap:12px }
 .fx-link .fx-pref-row > div { min-width:0; overflow-wrap:anywhere }
+.fx-link .fx-dropdown { flex:none; width:112px }
 .fx-link .fx-mono { color:var(--fx-label); -webkit-user-select:all; user-select:all }
 .fx-link .fx-btn { flex:none; min-width:70px; justify-content:center }
 .fx-link .fx-trigger-switch { position:static; flex:none; margin-right:-8px }
@@ -48,7 +50,8 @@ const styles = `
 .fx-link-pair > div { min-width:0; flex:1 }
 .fx-link-pair strong { font-weight:550 }
 .fx-link-pair .fx-mono { word-break:break-all; font-size:13px }
-.fx-link-pair .fx-btn { margin-top:14px; min-width:86px }
+.fx-link-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr)); gap:8px; margin-top:14px; max-width:340px }
+.fx-link-actions .fx-btn { min-width:0; padding-inline:8px }
 .fx-link-pair p { margin-top:8px; font-size:13px }
 .fx-link-pair [role=status] { font-size:13px; color:var(--fx-muted) }
 .fx-link-install:not([hidden]) { display:flex; align-items:center; gap:12px; padding:0 0 18px; flex-wrap:wrap }
@@ -79,17 +82,18 @@ const styles = `
 @container (max-width:500px) {
   .fx-link .fx-pref-group { padding-inline:14px }
   .fx-link-pair:not([hidden]) { flex-direction:column; gap:16px; text-align:center }
+  .fx-link-actions { margin-inline:auto }
 }
 `
 
-function copyButton(node, label, text, value) {
+function copyButton(node, label, text, value, format = link => link) {
   const copy = h('button', { class: 'fx-btn', 'aria-label': label }, text)
   let timer
   copy.onclick = async () => {
-    const link = value.textContent
+    const link = format(value.textContent)
     try {
       await window.navigator.clipboard.writeText(link)
-      if (value.textContent !== link) return
+      if (!value.textContent || format(value.textContent) !== link) return
       clearTimeout(timer)
       copy.textContent = t('已复制')
       timer = setTimeout(() => { copy.textContent = text }, 1800)
@@ -112,7 +116,7 @@ function accessCard(node, mode, change) {
         title: t('开启') + name + t('访问？'), action: t('开启访问'), danger: true,
         message: remote
           ? t('Flowx 将通过 Cloudflare Tunnel 创建临时公网地址，流量会经过 Cloudflare。任何获得配对链接的人都能访问工作台、读写文件和执行命令。请只分享给可信的人。')
-          : t('同一子网内扫码或打开配对链接的人可以查看数据、读写文件和执行命令。HTTP 传输未加密，请只在可信网络中使用。'),
+          : t('配对设备可以读写文件和执行命令。HTTP 传输未加密，配对 Cookie 会保存在浏览器中，同一 IP 的其他端口也可能收到它。请只在可信网络和设备上使用。'),
       })) return
       await change({ mode, enabled })
     },
@@ -120,10 +124,12 @@ function accessCard(node, mode, change) {
   const hint = h('p')
   const qr = h('img', { alt: name + t('配对二维码'), width: 180, height: 180 })
   const link = h('p', { class: 'fx-mono' })
-  const copy = copyButton(node, t('复制') + name + t('配对链接'), t('复制链接'), link)
+  const copy = copyButton(node, remote ? t('复制远程配对链接') : t('复制局域网配对链接'), t('复制配对链接'), link)
+  const address = copyButton(node, remote ? t('复制远程访问地址') : t('复制局域网访问地址'), t('复制访问地址'), link, url => new URL(url).origin)
   const status = h('p', { role: 'status' })
   const pair = h('div', { class: 'fx-link-pair', hidden: true }, qr,
-    h('div', {}, h('strong', {}, name + ' URL'), link, status, copy))
+    h('div', {}, h('strong', {}, t('配对新设备')), link, status,
+      h('div', { class: 'fx-link-actions' }, copy, address)))
   const group = h('section', { class: 'fx-pref-group' },
     h('div', { class: 'fx-pref-row' }, h('div', {},
       h('strong', {}, remote ? t('远程访问 · Cloudflare Tunnel') : t('局域网访问')), hint), toggle), pair)
@@ -136,7 +142,8 @@ function accessCard(node, mode, change) {
     const rotated = !!link.textContent && !!invite
     pair.hidden = !invite
     link.textContent = url
-    copy.textContent = t('复制链接')
+    copy.textContent = t('复制配对链接')
+    if (!invite) address.textContent = t('复制访问地址')
     if (invite) qr.src = invite.image
     else qr.removeAttribute('src')
     status.textContent = rotated ? t('配对成功，已刷新二维码。') : t('扫码或打开链接配对，成功后自动换码。')
@@ -159,8 +166,17 @@ function deviceList(sidebar, change, openSidebar) {
   const count = h('span', { class: 'fx-side-count' })
   const empty = h('p', { class: 'fx-link-empty' }, t('暂无已配对设备'))
   const list = h('ul', { class: 'fx-link-devices', 'aria-label': t('已配对设备') })
-  sidebar.append(h('div', { class: 'fx-side-heading' }, t('已配对设备'), count), list, empty)
   const rows = new Map()
+  const all = h('button', { class: 'fx-link-revoke-all', hidden: true }, t('全部解除'))
+  all.onclick = async () => {
+    if (all.getAttribute('aria-disabled') === 'true') return
+    const ids = [...rows.keys()]
+    if (await confirmModal(all, {
+      title: t('解除全部配对？'), action: t('全部解除'), danger: true,
+      message: t('列表中的所有设备都将断开。再次访问需要重新配对。'),
+    })) await change({ ids })
+  }
+  sidebar.append(h('div', { class: 'fx-side-heading' }, t('已配对设备'), count, all), list, empty)
   let highlighted, timer
   function clearHighlight() {
     clearTimeout(timer)
@@ -184,7 +200,9 @@ function deviceList(sidebar, change, openSidebar) {
   const time = new Intl.DateTimeFormat(t.tag, {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
   })
-  function createRow({ id, name, mode, pairedAt }) {
+  const expiry = new Intl.DateTimeFormat(t.tag, { year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false })
+  function createRow({ id, name, mode, pairedAt, expiresAt }) {
     const mobile = /^(iPhone|iPad|Android)/.test(name)
     const icon = h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
       'stroke-width': 1.7, 'stroke-linecap': 'round', 'aria-hidden': true },
@@ -192,11 +210,11 @@ function deviceList(sidebar, change, openSidebar) {
       : 'M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm8 14v3m-4 0h8' }))
     const via = mode === 'lan' ? t('局域网') : t('远程')
     const when = time.format(pairedAt)
-    const remove = h('button', { 'aria-label': t('删除配对 ') + name + ' ' + via + ' ' + when }, t('删除'))
+    const remove = h('button', { 'aria-label': t('解除配对 ') + name + ' ' + via + ' ' + when }, t('解除'))
     remove.onclick = async () => {
       if (remove.getAttribute('aria-disabled') === 'true') return
       if (await confirmModal(remove, {
-        title: t('删除配对？'), action: t('删除配对'), danger: true,
+        title: t('解除配对？'), action: t('解除配对'), danger: true,
         message: t('将断开「') + name + t('」于 ') + when + t(' 建立的') + via + t('连接。再次访问需要重新配对。'),
       })) await change({ id })
     }
@@ -204,7 +222,8 @@ function deviceList(sidebar, change, openSidebar) {
     const seen = h('time')
     const row = h('li', { class: 'fx-link-device' }, icon,
       h('div', {}, h('strong', {}, name), h('small', {}, via + ' · ' + when),
-        h('small', {}, presence, t(' · 最后访问 '), seen)), remove)
+        h('small', {}, presence, t(' · 最后访问 '), seen),
+        expiresAt && h('small', {}, t('到期 ') + expiry.format(expiresAt))), remove)
     function update({ online, lastSeenAt }, now) {
       if (presence.dataset.online !== String(online)) {
         presence.dataset.online = String(online)
@@ -247,8 +266,10 @@ function deviceList(sidebar, change, openSidebar) {
       this.refreshPresence(devices)
       count.textContent = String(devices.length)
       empty.hidden = !!devices.length
+      all.hidden = devices.length < 2
     },
     disable(disabled) {
+      all.setAttribute('aria-disabled', String(disabled))
       for (const { remove } of rows.values()) remove.setAttribute('aria-disabled', String(disabled))
     },
   }
@@ -353,7 +374,16 @@ function page(ctx, { sidebar, openSidebar }, monitor) {
   const inner = h('div', { class: 'fx-settings-inner' })
   const node = h('div', { class: 'fx-settings fx-link' }, h('style', {}, styles), inner)
   const devices = deviceList(sidebar, sync, openSidebar)
-  const local = h('p', { class: 'fx-mono' }, window.location.origin)
+  const durations = [[1, t('1 小时')], [24, t('1 天')], [168, t('7 天')], [720, t('30 天')],
+    [2160, t('90 天')], [4320, t('180 天')], [8760, t('365 天')]]
+  let durationHours = 720
+  const duration = dropdown({ label: t('配对有效期'), options: durations, value: durationHours,
+    onChange: value => sync({ durationHours: Number(value) }) })
+  duration.disabled = true
+  // Keep the focused trigger in place while saving, including for keyboard users.
+  for (const event of ['click', 'keydown']) duration.addEventListener(event, e => {
+    if (saving && e.key !== 'Tab') e.stopImmediatePropagation()
+  }, true)
   const lan = accessCard(node, 'lan', sync)
   const remote = accessCard(node, 'remote', sync)
   const command = h('code', { class: 'fx-mono' }, 'brew install cloudflared')
@@ -362,11 +392,11 @@ function page(ctx, { sidebar, openSidebar }, monitor) {
     h('button', { class: 'fx-btn', onClick: () => refresh() }, t('重新检测')))
   remote.group.append(install)
   const error = h('p', { role: 'alert' })
-  inner.append(h('h1', {}, t('设备互联')),
-    h('p', {}, t('在手机或另一台电脑上打开这台 Mac 的工作台。退出 Flowx 后，所有配对都会失效。')),
+  inner.append(h('h1', {}, t('互联协议')),
+    h('p', {}, t('在手机或另一台电脑上打开这台 Mac 的工作台。已配对的浏览器可直接打开原访问地址。')),
     h('div', { class: 'fx-pref-group' },
-      h('div', { class: 'fx-pref-row' }, h('div', {}, h('strong', {}, t('本地 URL')), local),
-        copyButton(node, t('复制本地 URL'), t('复制'), local))),
+      h('div', { class: 'fx-pref-row' }, h('div', {}, h('strong', {}, t('配对有效期')),
+        h('p', {}, t('从配对成功时开始计算。修改后只影响新配对。'))), duration)),
     lan.group, remote.group, error,
     h('button', { type: 'button', class: 'fx-btn fx-link-more', 'aria-haspopup': 'dialog',
       onClick: () => moreConnections(ctx, node) },
@@ -385,6 +415,8 @@ function page(ctx, { sidebar, openSidebar }, monitor) {
   }
   function render(data) {
     unavailable = !data
+    durationHours = data?.durationHours ?? 720
+    duration.setOptions(durations, durationHours)
     devices.update(data?.devices ?? [])
     revealTarget()
     monitor.update(data?.devices ?? [])
@@ -393,14 +425,14 @@ function page(ctx, { sidebar, openSidebar }, monitor) {
     install.hidden = state !== 'missing'
     lan.update(data?.lan ? 'running' : 'stopped', data?.lan, unavailable
       ? t('当前服务由 CLI 启动。请先停止 CLI，再重新启动桌面端。')
-      : t('同一 Wi-Fi 或以太网下直接连接。请只在可信网络中开启。'))
+      : t('同一子网内直连，HTTP 未加密。关闭访问后保留配对。'))
     const hints = {
       unavailable: t('需要启用内置的 Cloudflare Tunnel 插件。'),
       missing: t('请在终端中安装 cloudflared，完成后重新检测。'),
       starting: t('正在建立临时隧道… 关闭开关可取消。'),
       failed: error + t(' 重新开启可重试。'),
       stopped: t('通过临时公网链接跨网络访问，无需 Cloudflare 账号。'),
-      running: t('临时隧道已连接。关闭后，远程链接和已配对的远程会话都会失效。'),
+      running: t('临时隧道已连接。关闭访问后保留配对，域名变化后需重新配对。'),
     }
     remote.update(state, link, unavailable ? t('请使用桌面端启动的服务。') : hints[state])
   }
@@ -416,6 +448,7 @@ function page(ctx, { sidebar, openSidebar }, monitor) {
     monitor.pause()
     saving = !!change
     if (saving) {
+      duration.setAttribute('aria-disabled', 'true')
       devices.disable(true)
       lan.disable(true)
       remote.disable(true)
@@ -427,12 +460,15 @@ function page(ctx, { sidebar, openSidebar }, monitor) {
       error.textContent = ''
     } catch (cause) {
       if (signal.aborted || version !== current) return
-      if (change?.id) void confirmModal(sidebar, { title: t('删除配对失败'), message: cause.message })
-      else error.textContent = saving ? cause.message : t('无法读取设备互联状态，正在重试。')
+      if (change?.durationHours) duration.setOptions(durations, durationHours)
+      if (change?.id || change?.ids) void confirmModal(sidebar, { title: t('解除配对失败'), message: cause.message })
+      else error.textContent = saving ? cause.message : t('无法读取互联协议状态，正在重试。')
       retry = setTimeout(refresh, 3000)
     } finally {
       if (!signal.aborted && version === current) {
         saving = false
+        duration.removeAttribute('aria-disabled')
+        duration.disabled = unavailable
         devices.disable(false)
         lan.disable(unavailable !== false)
         remote.disable(unavailable !== false || remoteDisabled)
@@ -509,7 +545,7 @@ export function apply(ctx) {
       return () => clearTimeout(timer)
     }, [copied])
     const desktop = ctx.get('desktop')
-    if (!desktop || readOnly) return createElement('small', null, t('请在桌面端「互联」查看') + card.title)
+    if (!desktop || readOnly) return createElement('small', null, t('请在桌面端「互联协议」查看') + card.title)
     // The transcript contains only the mode. Fetch the current invite on demand,
     // even for a card opened after another device has consumed the original URL.
     async function copy(event) {
@@ -537,7 +573,7 @@ export function apply(ctx) {
   }
   const monitor = watchDevices(ctx)
   ctx.shell.registerPage({
-    id: 'device-link', label: t.label('互联'), order: 10, sidebar: true, cache: 'disposable',
+    id: 'device-link', label: { zh: '互联协议', en: 'Link' }, order: 10, sidebar: true, cache: 'disposable',
   }, props => page(ctx, props, monitor))
   ctx.effect(() => {
     function openDeviceLink() {

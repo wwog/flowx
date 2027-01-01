@@ -110,8 +110,8 @@ test('tray navigation reveals the correct pairing on startup, repeated clicks an
   const kernel = await start(['ui-shell', 'flowx-device-link'])
   assert.equal(main.__flowxOpenDeviceLink, undefined)
   const highlighted = () => find('.fx-link-device[data-highlighted]')
-  assert.ok(find('[aria-current=page][data-nav=device-link]'))
-  assert.equal(find('.fx-link h1').textContent, '设备互联')
+  assert.equal(find('[aria-current=page][data-nav=device-link] .fx-nav-item-label').textContent, '互联协议')
+  assert.equal(find('.fx-link h1').textContent, '互联协议')
   assert.equal(highlighted(), find('.fx-link-device:nth-child(2)'))
   click('[data-nav=settings]')
   const open = (id: string) => {
@@ -211,17 +211,20 @@ test('desktop device links copy the live origin and only show LAN details after 
     return { lan: enabled ? lan : null }
   } } })
   const kernel = await start(['ui-shell', 'flowx-device-link'])
-  click('[data-nav=device-link]')
-  const page = find('.fx-link')
-  const toggle = find('[role=switch][aria-label=局域网访问]')
-  const local = find('[aria-label="复制本地 URL"]')
-  const lanCopy = '.fx-link-pair:not([hidden]) [aria-label=复制局域网配对链接]'
-  await waitFor(() => toggle.getAttribute('aria-disabled') === 'false')
-  assert.equal(find('.fx-link h1').textContent, '设备互联')
-  assert.equal(find('.fx-link .fx-mono').textContent, window.location.origin)
+  click('[data-section=debug]')
+  const local = find('[aria-label="复制本机 URL"]')
+  assert.equal(find('.fx-debug .fx-mono').textContent, window.location.origin)
   local.click()
   assert.deepEqual(copies, [window.location.origin])
   await waitFor(() => local.textContent === '已复制')
+  click('[data-nav=device-link]')
+  const page = find('.fx-link')
+  const toggle = find('[role=switch][aria-label=局域网访问]')
+  assert.equal(find('[aria-label="复制本机 URL"]'), null)
+  const lanCopy = '.fx-link-pair:not([hidden]) [aria-label=复制局域网配对链接]'
+  await waitFor(() => toggle.getAttribute('aria-disabled') === 'false')
+  assert.equal(find('.fx-link h1').textContent, '互联协议')
+  assert.equal(page.textContent!.includes(window.location.origin), false)
   assert.equal(find('dialog[open]'), null)
   assert.equal(find(lanCopy), null)
   toggle.focus()
@@ -266,7 +269,7 @@ test('desktop device links copy the live origin and only show LAN details after 
   window.dispatchEvent(new window.Event('focus'))
   await waitFor(() => find(lanCopy))
   assert.equal(page.scrollTop, 47)
-  assert.ok(local.isConnected && toggle.isConnected)
+  assert.ok(!local.isConnected && toggle.isConnected)
 })
 
 test('late device snapshots cannot restore a consumed QR or re-open a disabled card', async t => {
@@ -324,7 +327,9 @@ test('device links keep the local URL usable on a reused CLI host or failed LAN 
   click('[data-nav=device-link]')
   await waitFor(() => find('.fx-link').textContent!.includes('CLI'))
   assert.equal(find('[aria-label=局域网访问]').getAttribute('aria-disabled'), 'true')
-  click('[aria-label="复制本地 URL"]')
+  click('[data-nav=settings]')
+  click('[data-section=debug]')
+  click('[aria-label="复制本机 URL"]')
   assert.equal((find('dialog textarea') as HTMLTextAreaElement).value, window.location.origin)
   click('dialog footer button')
 })
@@ -466,6 +471,7 @@ test('ordinary browsers have no device link tab or service settings', async t =>
   click('[data-nav=settings]')
   assert.equal(find('[data-section=server]'), null)
   assert.equal(find('[data-nav=device-link]'), null)
+  assert.equal(find('[data-section=debug]'), null)
 })
 
 test('the desktop remote access tab detects cloudflared, confirms, cancels, retries and rotates in place', async t => {
@@ -513,6 +519,8 @@ test('the desktop remote access tab detects cloudflared, confirms, cancels, retr
     await waitFor(() => qr.getAttribute('src') === link.image)
     click('[aria-label=复制远程配对链接]')
     assert.equal(copies.at(-1), link.url)
+    click('[aria-label=复制远程访问地址]')
+    assert.equal(copies.at(-1), new URL(link.url).origin)
     assert.equal(find('[aria-label=局域网访问]').getAttribute('aria-checked'), 'false')
   }
   toggle.click()
@@ -783,4 +791,57 @@ test('more connection methods explains plugins and goes to the marketplace even 
   await waitFor(() => find('.fx-plugins-page article'))
   assert.equal(find('[data-action=show-marketplace]').getAttribute('aria-current'), 'page')
   assert.equal(find('dialog'), null)
+})
+
+test('pairing lifetime syncs in place, rolls back a failed save and bulk unpair uses the confirmed snapshot', async t => {
+  const start = setupClient(t)
+  const now = Date.now()
+  const makeDevice = (id: string) => ({ id, mode: 'remote', name: 'iPhone · Safari', pairedAt: now,
+    expiresAt: now + 3600_000, lastSeenAt: now, online: false })
+  let devices = [makeDevice('a'), makeDevice('b')]
+  let durationHours = 720
+  const writes: object[] = []
+  Object.assign(window, { __FLOWX_DESKTOP__: { page: 'device-link',
+    async deviceLink(change?: { durationHours?: number; ids?: string[] }) {
+      if (change) writes.push(change)
+      if (change?.durationHours === 24) throw new Error('无法保存')
+      if (change?.durationHours) durationHours = change.durationHours
+      if (change?.ids) devices = devices.filter(d => !change.ids!.includes(d.id))
+      return { durationHours, devices, lan: null, remote: { state: 'stopped' } }
+    },
+    async pairedDevices() { return devices },
+  } })
+  const kernel = await start(['ui-shell', 'flowx-device-link'])
+  const control = await waitFor(() => find('.fx-link [role=combobox]:enabled'))
+  const page = find('.fx-link')
+  const row = find('.fx-link-device')
+  assert.match(row.textContent!, /到期/)
+  page.scrollTop = 48
+  const choose = (value: string) => {
+    control.click()
+    Array.from(document.querySelectorAll<HTMLElement>('[role=option]')).find(item => item.textContent === value)!.click()
+  }
+  assert.equal(control.textContent, '30 天')
+  choose('7 天')
+  await waitFor(() => !control.hasAttribute('aria-disabled') && durationHours === 168)
+  assert.equal(document.activeElement, control)
+  assert.equal(control.textContent, '7 天')
+  choose('1 天')
+  await waitFor(() => find('.fx-link [role=alert]').textContent === '无法保存')
+  assert.equal(control.textContent, '7 天')
+  durationHours = 1
+  kernel.emit('invalidate', 'device-link')
+  await waitFor(() => control.textContent === '1 小时')
+  assert.equal(find('.fx-link-device'), row)
+  assert.equal(find('.fx-link [role=combobox]'), control)
+  assert.equal(page.scrollTop, 48)
+  click('.fx-link-revoke-all')
+  devices.push(makeDevice('c'))
+  kernel.emit('invalidate', 'device-link')
+  await waitFor(() => document.querySelectorAll('.fx-link-device').length === 3)
+  click('dialog .fx-btn-danger')
+  await waitFor(() => document.querySelectorAll('.fx-link-device').length === 1)
+  assert.deepEqual(writes, [{ durationHours: 168 }, { durationHours: 24 }, { ids: ['a', 'b'] }])
+  assert.deepEqual(devices.map(d => d.id), ['c'])
+  assert.equal(find('.fx-link-revoke-all').hidden, true)
 })

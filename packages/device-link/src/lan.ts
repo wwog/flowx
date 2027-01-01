@@ -1,19 +1,18 @@
 import { once } from 'node:events'
-import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
+import { createServer, type Server } from 'node:http'
 import { BlockList } from 'node:net'
 import { networkInterfaces } from 'node:os'
-import { pairing } from './pairing.ts'
+import type { PluginStorage } from '@flowx/kernel'
+import type { Pairings, PairingEndpoint } from './pairing.ts'
 
 const privateIps = new BlockList()
 privateIps.addSubnet('10.0.0.0', 8)
 privateIps.addSubnet('172.16.0.0', 12)
 privateIps.addSubnet('192.168.0.0', 16)
 
-type Dispatch = (request: IncomingMessage, response: ServerResponse, origin: string, device: { id: string; signal: AbortSignal }) => void
-
 interface Session {
   server: Server
-  pairing: ReturnType<typeof pairing>
+  pairing: PairingEndpoint
   watch: NodeJS.Timeout
 }
 
@@ -21,11 +20,13 @@ interface Session {
 export class LanAccess {
   private session?: Session
   private pending = Promise.resolve()
-  private readonly handle: Dispatch
+  private readonly pairings: Pairings
+  private readonly storage: PluginStorage
   private readonly changed: () => void
 
-  constructor(handle: Dispatch, changed: () => void) {
-    this.handle = handle
+  constructor(pairings: Pairings, storage: PluginStorage, changed: () => void) {
+    this.pairings = pairings
+    this.storage = storage
     this.changed = changed
   }
 
@@ -44,10 +45,6 @@ export class LanAccess {
   status() {
     return this.session?.pairing.link ?? null
   }
-
-  devices() { return this.session?.pairing.devices() ?? [] }
-
-  revoke(id: string) { return this.session?.pairing.revoke(id) }
 
   // A close (including host shutdown) must also stop a bind still in progress.
   set(enabled: boolean, signal?: AbortSignal) {
@@ -68,17 +65,24 @@ export class LanAccess {
     subnet.addSubnet(address, prefix)
     const server = createServer((request, response) => {
       const peer = request.socket.remoteAddress
-      if (this.session?.server !== server || request.headers.host !== address + ':' + request.socket.localPort ||
-          !peer || !subnet.check(peer)) {
+      if (this.session?.server !== server || !peer || !subnet.check(peer)) {
         response.writeHead(403).end()
         return
       }
-      const device = this.session.pairing.authorize(request, response)
-      if (device) this.handle(request, response, origin, device)
+      this.session.pairing.handle(request, response)
     })
-    try {
-      server.listen(0, address)
+    const previous = this.storage.get('lan') as { address: string; prefix: number; port: number } | undefined
+    const preferred = previous?.address === address && previous.prefix === prefix ? previous.port : 0
+    const listen = async (port: number) => {
+      server.listen(port, address)
       await once(server, 'listening')
+    }
+    try {
+      try { await listen(preferred) }
+      catch (error) {
+        if (!preferred || (error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
+        await listen(0)
+      }
     } catch {
       throw new Error('无法监听局域网地址，请检查网络后重试。')
     }
@@ -94,10 +98,11 @@ export class LanAccess {
     const origin = `http://${address}:${bound.port}`
     let access
     try {
-      access = pairing('lan', origin, this.changed)
+      this.storage.set('lan', { address, prefix, port: bound.port })
+      access = this.pairings.open(origin, 'lan', String(prefix))
     } catch {
       server.close()
-      throw new Error('无法生成配对二维码，请重试。')
+      throw new Error('无法保存局域网地址或生成配对二维码，请重试。')
     }
     // Never silently move an existing grant to a different network.
     const watch = setInterval(() => {
@@ -111,12 +116,11 @@ export class LanAccess {
 
   private stop() {
     if (!this.session) return
-    const { server, watch } = this.session
-    this.session.pairing.close()
+    const { server, watch, pairing } = this.session
     this.session = undefined
+    pairing.close()
     clearInterval(watch)
     server.close()
     server.closeAllConnections()
-    this.changed()
   }
 }

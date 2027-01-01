@@ -154,7 +154,7 @@ test('CLI and managed launches share a single live host and restart with the sam
   await first.stop()
 
   const managed = await start(true)
-  assert.deepEqual(await (await access(managed.url)).json(), { lan: null, remote: { state: 'unavailable' }, devices: [] })
+  assert.deepEqual(await (await access(managed.url)).json(), { lan: null, remote: { state: 'unavailable' }, devices: [], durationHours: 720 })
   const output = execFileSync(process.execPath, [cli], { ...options, encoding: 'utf8', timeout: 5000 })
   assert.ok(output.includes(managed.url))
   assert.match(await (await fetch(managed.url)).text(), /color-scheme: dark/)

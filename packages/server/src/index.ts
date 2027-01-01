@@ -263,7 +263,7 @@ export interface RouteOptions {
 
 export interface SharedListener {
   /** Authenticated pairing lifetime, supplied by the listener, never by a request header. */
-  device?: { id: string; signal: AbortSignal }
+  device?: { id: string; signal: AbortSignal; expiresAt: number }
   origin: string
   heartbeat?: string
   openEvents?: () => SseStream
@@ -629,6 +629,12 @@ export class FlowxHttpServer implements ServerService {
       // Revoking a device destroys its responses. It may have happened while
       // reading the body or awaiting an access check, before the close event.
       if (listener && (this.closed || response.destroyed || response.socket?.destroyed || flowxRequest.signal.aborted)) return
+      // A timer may still be pending after sleep or a long event-loop stall.
+      const device = listener?.device
+      if (device && (device.signal.aborted || Date.now() >= device.expiresAt)) {
+        response.setHeader('x-flowx-pair', 'required')
+        throw new HttpError(401, 'PAIRING_EXPIRED', 'Device pairing is no longer valid')
+      }
       if (!matched) throw new HttpError(404, 'NOT_FOUND', `no route for ${method} ${pathname}`)
       if (matched.streamBody) flowxRequest.stream = request
       const result = await matched.handler(flowxRequest)

@@ -71,6 +71,16 @@ test('plugin CLI checks without executing, tests a node with real registration, 
   assert.equal((await probePlugin(dir, 'test')).phase, 'cleanup')
 })
 
+test('ordinary tunnel plugins can register during preflight without opening a live pairing endpoint', async () => {
+  const dir = makeTempDir()
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name: 'test-tunnel', entry: './entry.mjs', version: '1' }))
+  const source = "export const inject = ['deviceLink']; export function apply(ctx) { ctx.deviceLink.status() }"
+  writeFileSync(join(dir, 'entry.mjs'), source)
+  assert.equal((await probePlugin(dir, 'test')).ok, true)
+  writeFileSync(join(dir, 'entry.mjs'), source.replace('status()', "openTunnel(ctx, 'https://example.test')"))
+  assert.equal((await probePlugin(dir, 'test')).ok, false)
+})
+
 const config = { enabledPlugins: null, plugins: { [name]: { option: 42 } } }
 
 test('hot plugins share host schemas and HTTP errors but keep separate durable JSON storage', async t => {

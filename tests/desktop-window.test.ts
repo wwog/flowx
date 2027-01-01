@@ -131,6 +131,10 @@ test('desktop device link controls use the launch key only on the fixed local en
   assert.equal(requests[1].body, '{"mode":"lan","enabled":true}')
   assert.equal(requests[2].method, 'DELETE')
   assert.equal(requests[2].body, '{"id":"pairing-id"}')
+  await deviceLink({ durationHours: 168 })
+  await deviceLink({ ids: ['phone', 'tablet'] })
+  assert.equal(requests[5].method, 'PUT')
+  assert.equal(requests[6].method, 'DELETE')
 })
 
 test('desktop restart sends a window command without requiring an update', async t => {

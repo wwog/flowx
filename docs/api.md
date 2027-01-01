@@ -61,19 +61,23 @@
 
 `/api/events`、`/flowx/client-events` 和 `/api/agent/events` 每 15 秒发送一次注释心跳。保存、删除、改名和切换自动触发会发送 `workflows-changed`，客户端可通过 `overview=1` 核对版本。变化通知不补发，重连后应重新查询快照。`GET /api/runs/:runId` 从同一份日志生成运行状态和事件列表。微信绑定状态变化触发 `nodes-changed`，重新查询 `GET /api/nodes` 可获取当前可用的[微信节点](apps.md#微信工作流节点)。普通等待用 `resume` 应答，微信收取节点的等待只由插件处理。外部结果未知的中断用 `confirm` 补录已核实的结果，或经人工判断后用 `retry` 重试。详见[运行时状态与事件](runtime.md)。
 
-## 桌面设备互联
+## 互联协议
 
-桌面托管主机在原回环端口提供 `GET /api/device-link`、`PUT /api/device-link` 和 `DELETE /api/device-link`，由桌面脚本携带本次启动的管理密钥。PUT 只接受 `mode`（`lan` 或 `remote`）和布尔值 `enabled`。例如，发送 `{ "mode": "lan", "enabled": true }` 开启局域网访问。三个接口均返回两个入口的当前状态及配对列表。
+桌面托管主机在原回环端口提供 `GET /api/device-link`、`PUT /api/device-link` 和 `DELETE /api/device-link`，由桌面脚本携带本次启动的管理密钥。PUT 发送 `{ "mode": "lan", "enabled": true }` 切换访问，`mode` 为 `lan` 或 `remote`，`enabled` 为布尔值。也可单独发送 `{ "durationHours": 168 }` 设置新配对有效期，支持 1、24、168、720、2160、4320、8760 小时。三个接口均返回两个入口的当前状态、配对列表和 `durationHours`（默认 720）。本机调试 URL 不受互联协议管控。
 
 - `lan` 关闭时为 `null`，开启后含一次性配对链接 `url` 和二维码数据 URL `image`。找不到可用的局域网地址或无法监听时返回 503 `LAN_UNAVAILABLE`。
 - `remote.state` 取值为 `unavailable`（未加载 Cloudflare Tunnel 插件）、`missing`（缺少 cloudflared）、`stopped`、`starting`、`running` 或 `failed`。运行时的 `remote.link` 与 `lan` 结构相同，失败时提供 `remote.error`。启动和配对结果通过 `device-link` 变更通知触发重新读取。
-- `devices` 按配对时间升序列出有效的授权。每项含随机 `id`、显示名称 `name`、连接方式 `mode`、配对时间 `pairedAt`、最后访问时间 `lastSeenAt`（均为 Unix 毫秒）和布尔值 `online`。桌面端可用相同的管理密钥请求 `GET /api/device-link/devices`，单独获取此数组。
+- `devices` 按配对时间升序列出有效的授权。每项含随机 `id`、显示名称 `name`、连接方式 `mode`、配对时间 `pairedAt`、到期时间 `expiresAt`、最后访问时间 `lastSeenAt`（均为 Unix 毫秒）和布尔值 `online`。桌面端可用相同的管理密钥请求 `GET /api/device-link/devices`，单独获取此数组。
 
-DELETE 的 JSON 请求体只接受 `id`。删除配对会撤销该授权并断开对应连接，重复删除返回当前状态。其他授权和待使用的配对链接保持有效。
+DELETE 的 JSON 请求体接受 `{ "id": "…" }` 或 `{ "ids": ["…", "…"] }`。批量解除只撤销所列的授权，重复解除返回当前状态。解除和到期会断开在途响应及事件订阅，仍在读取请求体或等待访问检查的请求不会进入路由。已经执行的操作不会回滚。关闭访问保留有效授权，复用原入口时可恢复。
 
-两个配对端口分别提供 `GET /pair`。直接读取页面不会消费配对码。页面用同源 `POST /pair` 交换会话凭据，浏览器通过 `GET /session` 建立 HTTP Basic 认证。成功交换后旧码失效。除配对流程外，访问这两个端口必须通过各自的会话认证。配对端口的写请求必须携带与该入口完全一致的 `Origin`，缺失或不匹配时返回 403。删除配对时，仍在读取请求体或等待访问检查的请求不会进入路由处理程序。已开始执行的任务不会因此回滚。
+所有互联入口共用以下流程。
 
-配对监听接受已认证的同源 `POST /api/device-link/heartbeat`。成功时返回 204，主机只更新当前配对的 `lastSeenAt`。凭据缺失或失效返回 401，来源不匹配返回 403。首次配对时 `lastSeenAt` 等于 `pairedAt`，距最后访问不足 60 秒时 `online` 为真。
+- `GET /pair` 返回配对页，预览不消费配对码。未认证的浏览器访问根页面也显示配对页。
+- 同源 `POST /pair` 优先验证已有凭据，成功时返回 204，不消耗新码。首次配对通过 `x-flowx-pair` 提交一次性码，成功返回 204 并通过 Set-Cookie 签发凭据。缺少身份和配对码返回 401，来源错误返回 403，配对码失效或旧授权无效返回 410。配对码只允许一个新设备成功兑换。
+- `GET /session` 验证浏览器是否带回有效凭据，成功返回 204。其余页面、资源和 API 均需有效授权。未授权时返回 401 和 `x-flowx-pair: required`。所有写入必须携带与入口完全一致的 Origin。Cookie 仅用于认证，签发后有效期固定。
+
+配对监听接受已认证的同源 `POST /api/device-link/heartbeat`。成功时返回 204，主机只更新当前配对的 `lastSeenAt`。凭据缺失或失效返回 401，来源不匹配返回 403。首次配对时 `lastSeenAt` 等于 `pairedAt`，当前会话中距配对或最后心跳不足 60 秒时 `online` 为真。关闭入口后立即离线。
 
 远程入口的事件接口以长轮询返回 `{ id, events, closed }`。每条事件包含事件名和 JSON 字符串，下一次 GET 在同一路径通过 `x-flowx-events` 传回订阅 ID。订阅失效返回 410，客户端重新请求初始快照。
 

@@ -69,7 +69,7 @@
       </main>
       <div id="history-hint" role="tooltip" hidden>查看所有工作流的中断记录</div>
       <section id="members" hidden>
-        <h2>互联<span id="count"></span></h2>
+        <h2>互联协议<span id="count"></span></h2>
         <ul aria-label="在线设备"></ul>
       </section>`
     const get = id => document.getElementById(id)
@@ -132,7 +132,7 @@
           via.textContent = mode === 'lan' ? '局域网' : '远程'
           const button = document.createElement('button')
           button.type = 'button'
-          button.setAttribute('aria-label', name + '，' + via.textContent + '，打开互联')
+          button.setAttribute('aria-label', name + '，' + via.textContent + '，打开互联协议')
           button.onclick = () => send({ type:'openDeviceLink', id })
           button.append(label, via)
           row.append(button)

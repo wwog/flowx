@@ -1,5 +1,5 @@
 import { createElement as h, useEffect, useState, useSyncExternalStore } from 'react'
-import { api, useAgentRead } from './ui.js'
+import { api, defaultPersonalHome, useAgentRead } from './ui.js'
 import { t } from './locale.js'
 
 const css = `
@@ -154,10 +154,11 @@ function Automations({ ctx }) {
 export function WikiSettings({ ctx }) {
   useSyncExternalStore(t.subscribe, t.snapshot)
   const { data, error } = useAgentRead('')
+  const home = data && defaultPersonalHome(data.channels)
   return h('div', { className: 'fx-settings' }, h('div', { className: 'fx-settings-inner' },
     h('style', null, css), h('h1', null, 'Personal Agent'),
     h(Automations, { ctx }),
     h('p', null, t('运行时 Wiki 始终启用。电脑、微信和 Telegram 共用这些主题页。请勿保存凭据。')),
-    data?.channels.map(home => h(Library, { key: home.id, ctx, home })),
-    (!data || !data.channels.length) && h('p', null, error || (data ? t('暂无个人会话') : t('正在加载…')))))
+    home ? h(Library, { key: home.id, ctx, home })
+      : h('p', null, error || (data ? t('暂无个人会话') : t('正在加载…')))))
 }

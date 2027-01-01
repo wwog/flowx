@@ -2,30 +2,26 @@ import { createServer, type Server } from 'node:http'
 import { once } from 'node:events'
 import type { CloudflareTunnel } from '@flowx/cloudflare-tunnel'
 import type { Disposer } from '@flowx/kernel'
-import type { ServerService } from '@flowx/server'
-import { EventPolls } from './events.ts'
-import { heartbeat, pairing } from './pairing.ts'
+import type { Pairings, PairingEndpoint } from './pairing.ts'
 
 interface Session {
   server: Server
-  events: EventPolls
   ready: EventTarget
   retained: boolean
   waiters: number
   stop?: Disposer
-  origin?: string
-  access?: ReturnType<typeof pairing>
+  access?: PairingEndpoint
 }
 
 export class RemoteAccess {
   private session?: Session
   private error?: string
-  private readonly server: ServerService
   private readonly changed: () => void
   private readonly provider: () => CloudflareTunnel | undefined
+  private readonly pairings: Pairings
 
-  constructor(server: ServerService, provider: () => CloudflareTunnel | undefined, changed: () => void) {
-    this.server = server
+  constructor(pairings: Pairings, provider: () => CloudflareTunnel | undefined, changed: () => void) {
+    this.pairings = pairings
     this.provider = provider
     this.changed = changed
   }
@@ -38,13 +34,6 @@ export class RemoteAccess {
     if (!provider.installed()) return { state: 'missing' }
     if (this.error) return { state: 'failed', error: this.error }
     return { state: 'stopped' }
-  }
-
-  devices() { return this.session?.access?.devices() ?? [] }
-
-  revoke(id: string) {
-    const session = this.session
-    if (session?.access?.revoke(id)) session.events.close(id)
   }
 
   start() {
@@ -79,27 +68,11 @@ export class RemoteAccess {
     if (!provider?.installed()) return
     this.error = undefined
     // Never point a tunnel at the unpaired desktop port.
-    const events = new EventPolls()
     const server = createServer((req, res) => {
-      res.setHeader('cdn-cache-control', 'no-store')
-      res.setHeader('referrer-policy', 'no-referrer')
-      const { origin, access } = session
-      if (this.session !== session || !origin || !access || req.socket.remoteAddress !== '127.0.0.1' ||
-          req.headers.host !== new URL(origin).host) {
-        res.writeHead(403).end()
-        return
-      }
-      const device = access.authorize(req, res)
-      if (!device) return
-      const path = req.url ?? '/'
-      const id = req.headers['x-flowx-events']
-      if (typeof id === 'string' && req.method === 'GET') {
-        events.resume(id, device.id, path, res)
-        return
-      }
-      void this.server.dispatch(req, res, { origin, heartbeat, device, openEvents: () => events.open(device.id, path, res) })
+      if (this.session !== session || !session.access) res.writeHead(403).end()
+      else session.access.handle(req, res)
     })
-    const session: Session = { server, events, ready: new EventTarget(), retained: false, waiters: 0 }
+    const session: Session = { server, ready: new EventTarget(), retained: false, waiters: 0 }
     this.session = session
     this.changed()
     const fail = (message: string) => {
@@ -115,8 +88,7 @@ export class RemoteAccess {
         session.stop = provider.start(address.port, origin => {
           if (this.session !== session) return
           try {
-            session.origin = origin
-            session.access = pairing('remote', origin, this.changed)
+            session.access = this.pairings.open(origin, 'remote', 'cloudflare')
             session.ready.dispatchEvent(new Event('settled'))
             this.changed()
           } catch { fail('无法生成远程配对二维码。') }
@@ -135,10 +107,9 @@ export class RemoteAccess {
       current.ready.dispatchEvent(new Event('settled'))
       current.stop?.()
       current.access?.close()
-      current.events.close()
       current.server.close()
       current.server.closeAllConnections()
     }
-    this.changed()
+    if (!current?.access) this.changed()
   }
 }

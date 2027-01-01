@@ -21,6 +21,10 @@ export function Dropdown({ label, options, value, onChange }) {
   return h('div', { ref: host })
 }
 
+export function defaultPersonalHome(channels) {
+  return channels.find(c => c.connected && c.provider === 'codex') ?? channels.find(c => c.connected) ?? channels[0]
+}
+
 export function api(path = '', data, signal) {
   return apiRequest('/agent' + path, data === undefined ? { cache: 'no-store', signal } : {
     method: 'POST', signal, headers: { 'x-flowx-agent': '1' }, body: data,

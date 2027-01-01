@@ -1,7 +1,7 @@
 {
   "name": "flowx-device-link",
   "version": "0.1.0",
-  "description": "设备互联 · 本机地址、局域网和远程扫码配对",
+  "description": "互联协议 · 局域网和远程设备配对",
   "entry": "./src/index.ts",
   "client": "./client.js"
 }

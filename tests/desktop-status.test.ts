@@ -195,7 +195,7 @@ test('tray shows only online peers, follows pairing and heartbeat changes and ig
   assert.equal(document.getElementById('count')!.textContent, '1 台在线')
   const first = list.firstChild
   const button = list.querySelector('button')!
-  assert.match(button.getAttribute('aria-label')!, /iPhone.*局域网.*打开互联/)
+  assert.match(button.getAttribute('aria-label')!, /iPhone.*局域网.*打开互联协议/)
   button.focus()
   list.scrollTop = 20
   devices = [phone, { ...mac, online: true }]

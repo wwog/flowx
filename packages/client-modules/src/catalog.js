@@ -285,7 +285,7 @@ const messages = defineMessages({ en: {
   '浏览器启动清单与客户端 bundle 路由': 'Browser boot manifest and client module routes',
   'Cloudflare Tunnel · 管理 cloudflared 临时隧道': 'Cloudflare Tunnel · Manage temporary tunnels',
   '画布工作流登记与版本管理': 'Canvas workflow registration and revisions',
-  '设备互联 · 本机地址、局域网和远程扫码配对': 'Device linking · Local URL, LAN and remote QR pairing',
+  '互联协议 · 局域网和远程设备配对': 'Device Link Protocol · LAN and remote pairing',
   '按需发现运行时能力、开发规范和工具': 'Discover runtime features, development guides and tools',
   '按公历和农历节日装点工作台，管理节日氛围与首次登场动画': 'Calendar themes, window decorations and opening animations',
   '浏览主机目录，选择文件夹或文件路径': 'Browse and choose host files and folders',

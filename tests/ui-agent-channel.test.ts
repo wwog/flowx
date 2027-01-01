@@ -380,6 +380,8 @@ test('Personal Agent organizer loads only on demand and Wiki settings expose sou
   const project = { id: 'p', self: true, name: 'flowx', bindings: {} }
   const home = { id: 'home', title: 'Personal Agent', provider: 'codex', project: 'p', connected: true,
     targets: [], channel: 'Personal Agent', mode: 'ask' }
+  const channels = [{ ...home, id: 'old', connected: false }, { ...home, id: 'other', provider: 'fixture' }, home]
+  const wikiReads: string[] = []
   let reads = 0
   let cursor = 0
   const actions: any[] = []
@@ -387,7 +389,7 @@ test('Personal Agent organizer loads only on demand and Wiki settings expose sou
   const pages = [{ key: '日报', path: 'wiki/日报.md', value: '参考 [[配色]]', revision: 'r1', links: ['配色'], backlinks: [], missing: [] },
     { key: '配色', path: 'wiki/配色.md', value: '青黛', revision: 'r2', links: [], backlinks: ['日报'], missing: [] }]
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], channels: [home], chats: [], cursor,
+    if (url === '/api/agent') return Response.json({ projects: [project], channels, chats: [], cursor,
       providers: [{ id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准' }] }] })
     if (url === '/api/agent/chats/home') return Response.json({ turns: [], requests: [], dispatches: [] })
     if (url.startsWith('/api/agent/models/')) return Response.json([{ id: 'm', name: 'Test', efforts: [] }])
@@ -411,8 +413,11 @@ test('Personal Agent organizer loads only on demand and Wiki settings expose sou
           steps: [{ title: '测试', text: '执行测试' }], verify: '全部通过' }],
         schedules: [{ id: 's', kind: 'summary', state: 'enabled', timezone: 'UTC', next: 1800000000000 }] })
     }
-    if (url.endsWith('/wiki')) return Response.json({ index: '# Wiki', log: '# Log', pages,
-      sources: [{ path: 'sources/r1.md', key: '日报', updated: 1800000000000, excerpt: '原文' }] })
+    if (url.endsWith('/wiki')) {
+      wikiReads.push(url)
+      return Response.json({ index: '# Wiki', log: '# Log', pages,
+        sources: [{ path: 'sources/r1.md', key: '日报', updated: 1800000000000, excerpt: '原文' }] })
+    }
     throw Error(url)
   })
   await mount(['flowx-agent', 'ui-shell'], { lastPage: 'personal' })
@@ -455,6 +460,8 @@ test('Personal Agent organizer loads only on demand and Wiki settings expose sou
   const section = await waitFor(() => find('[data-section="personal-agent"]'))
   section.click()
   await waitFor(() => find('.ag-wiki pre')?.textContent === '# Wiki')
+  assert.deepEqual(wikiReads, ['/api/agent/chats/home/wiki'])
+  assert.equal(document.querySelectorAll('.ag-wiki').length, 1)
   assert.equal(find('.ag-wiki [role=switch]'), null)
   const toggle = await waitFor(() => find('.ag-automations [role=switch]'))
   assert.equal(toggle.getAttribute('aria-checked'), 'true')

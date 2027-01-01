@@ -50,6 +50,14 @@ async function test(): Promise<ProbeReport> {
       })
     },
   })
+  // A tunnel plugin may register during a probe, but cannot start live pairing.
+  if (!manifest.hotReload) {
+    const unavailable = () => { throw new Error('Device linking unavailable during plugin test') }
+    ctx.provide('deviceLink', {
+      status: () => ({ lan: false, remote: 'unavailable', durationHours: 720 }),
+      openTunnel: unavailable, set: unavailable,
+    })
+  }
   // Hot connectors only register during preflight. Never signal host-ready,
   // open credentials, poll external services or run a workflow here.
   const apps = new Set<string>()

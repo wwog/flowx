@@ -8,7 +8,7 @@ const operations = new Map([
   ['action:agent.summary', '汇总任务'], ['action:agent.schedules', '查询定时委托'],
   ['action:agent.schedule', '创建定时委托'], ['action:agent.scheduleControl', '管理定时委托'],
   ['action:agent.memories', '查阅长期记忆'], ['action:agent.remember', '整理长期记忆'], ['action:agent.forget', '删除长期记忆'],
-  ['action:deviceLink.set', '设置设备互联'], ['action:channel.send', '发送私聊消息'],
+  ['action:deviceLink.set', '设置互联协议'], ['action:channel.send', '发送私聊消息'],
   ['action:workflow.get', '读取工作流'], ['action:workflow.validate', '校验工作流'],
   ['action:workflow.create', '创建工作流'], ['action:workflow.update', '更新工作流'],
   ['action:workflow.delete', '删除工作流'], ['action:workflow.triggers', '设置自动触发'],
