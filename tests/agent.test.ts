@@ -2361,7 +2361,7 @@ test('Agent workflow nodes associate tasks across runs, resume local chats and r
   let h = await start()
   t.after(() => h.host.stop())
   const meta = (await (await h.url('/api/nodes')).json()).nodes.filter((n: { name: string }) => n.name.startsWith('agent.'))
-  assert.deepEqual(meta.filter((n: any) => !n.builtinWorkflow).map((n: any) => n.name).sort(), ['agent.call', 'agent.sessions'])
+  assert.deepEqual(meta.filter((n: any) => !n.builtinWorkflow).map((n: any) => n.name).sort(), ['agent.call', 'agent.queue', 'agent.sessions'])
   assert.deepEqual(meta.filter((n: any) => n.builtinWorkflow).map((n: any) => [n.name, n.builtinWorkflow]).sort(),
     ['briefing', 'delegate', 'goal', 'memory'].map(key => ['agent.personal.' + key, 'builtin:pa:' + key]))
   assert.ok(meta.every((n: any) => n.builtin && n.plugin === 'flowx-agent'))

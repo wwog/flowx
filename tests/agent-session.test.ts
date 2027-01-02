@@ -126,7 +126,7 @@ test('a failed worktree task cannot leave a chat offering sync against the origi
   const f = await fixture(t)
   // The temporary project is not a Git repository. Worktree setup will fail.
   await assert.rejects(f.host.host.ctx.agents.call({ ...f.prompt, chat: f.chat, strategy: 'resume',
-    text: 'isolated', worktree: true }, { runId: 'isolated', callIndex: 1 }, new AbortController().signal))
+    text: 'isolated', schedule: { worktree: true, concurrency: 1, maxQueued: 32 } }, { runId: 'isolated', callIndex: 1 }, new AbortController().signal))
   const entry = f.store.chat(f.chat)!
   assert.ok(entry.worktreeTurn)
   assert.equal((await json(f.host)).chats[0].canSync, undefined)

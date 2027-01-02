@@ -367,18 +367,21 @@ export function agentStore(dataDir: string, defaultProjectDir?: string) {
       return db.prepare(`WITH recent AS (
         SELECT c.id FROM agent_chats c JOIN agent_projects p ON p.id=c.project
         WHERE c.archived=0 AND p.hidden=0 AND c.id NOT IN (SELECT chat FROM agent_channels)
+          AND NOT EXISTS (SELECT 1 FROM agent_workflow_turns WHERE turn=(
+            SELECT id FROM agent_current_turns WHERE chat=c.id ORDER BY position DESC LIMIT 1))
         ORDER BY c.updated DESC,c.rowid DESC LIMIT 30
-      ) SELECT c.id,c.title,c.previewTurn,c.provider,c.owner,c.channel,c.updated,c.project,c.runId,
+      ) SELECT c.id,c.title,c.previewTurn,c.provider,c.owner,c.channel,c.updated,c.project,
         CASE WHEN p.cwd=? THEN 'flowx' ELSE p.name END AS projectName,
         latest.id AS lastTurn,latest.status AS lastStatus,recent.id IS NOT NULL AS recent
         FROM agent_named_chats c JOIN agent_projects p ON p.id=c.project
         LEFT JOIN recent ON recent.id=c.id
         JOIN agent_turns latest ON latest.rowid=(
           SELECT position FROM agent_current_turns WHERE chat=c.id ORDER BY position DESC LIMIT 1)
-        WHERE c.archived=0 AND p.hidden=0 AND c.id IN (SELECT id FROM recent UNION SELECT value FROM json_each(?))`)
+        WHERE c.archived=0 AND p.hidden=0 AND latest.id NOT IN (SELECT turn FROM agent_workflow_turns)
+          AND c.id IN (SELECT id FROM recent UNION SELECT value FROM json_each(?))`)
         .all(selfCwd, JSON.stringify([...ids])).map(row => ({
           id: String(row.id), project: row.project, projectName: row.projectName, title: displayTitle(row, previous),
-          provider: String(row.provider), owner: row.owner, channel: row.channel, updated: row.updated, runId: row.runId,
+          provider: String(row.provider), owner: row.owner, channel: row.channel, updated: row.updated,
           lastTurn: row.lastTurn, lastStatus: row.lastStatus, recent: !!row.recent,
         }))
     },

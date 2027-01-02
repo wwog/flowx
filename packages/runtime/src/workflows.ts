@@ -24,7 +24,7 @@ import { foldRun, interruptedStep, isTerminalStatus, toRunView, type RunFold } f
 import { canonicalJson, sha256 } from './json.ts'
 import { decideFailure } from './retry.ts'
 import { affectedSchedules, takeReadyWorkflows } from './editor.ts'
-import { canvasTriggerError } from './checks.ts'
+import { canvasTriggerError, nextStep } from './checks.ts'
 import type { DefinitionRecord, DefinitionsService, TriggerPause } from './definitions.ts'
 import { missingNodeError, type AnyNodeDefinition, type NodesService } from './nodes.ts'
 import type {
@@ -581,6 +581,7 @@ export class RuntimeService implements WorkflowsService {
     }
     const policies = new Map(workflow.graph.nodes.map(node => [node.id, node.retry]))
     let callIndex = 0
+    let previous: { nodeId: string; type: string; output: unknown } | undefined
     let inFlight = false
     let failedCallIndex: number | undefined
 
@@ -611,7 +612,21 @@ export class RuntimeService implements WorkflowsService {
         if (seq !== startedSeq || controller.signal.aborted) throw new StopDrive()
         append(event)
       }
+      const prior = previous
       const exec: NodeExecutionContext = {
+        nextStep: () => nextStep(workflow.graph, graph.nodeId),
+        previousOutput(type) {
+          if (initialFold.target?.mode === 'only') {
+            // A standalone call has no actual incoming path, even with saved template values.
+            const sources = new Set(workflow.graph.edges.filter(e => !e.fromPort && e.to === graph.nodeId).map(e => e.from))
+            if (workflow.graph.nodes.some(n => n.type === type && sources.has(n.id))) {
+              throw new FlowxError('INVALID_TARGET', '需要先执行上游节点「' + type + '」，请使用「运行到此节点」')
+            }
+          }
+          if (prior?.type === type && workflow.graph.edges.some(e => !e.fromPort && e.from === prior.nodeId && e.to === graph.nodeId)) {
+            return structuredClone(prior.output)
+          }
+        },
         nodeId: graph.nodeId,
         workflow: { definitionId: record.id, workflowTitle: initialFold.workflowTitle },
         workflowInstanceId: initialFold.workflowInstanceId,
@@ -776,7 +791,10 @@ export class RuntimeService implements WorkflowsService {
       if (inFlight) throw new FlowxError('CONCURRENT_CALL', 'ctx.call is already in flight', { kind: 'internal' })
       inFlight = true
       try {
-        return await executeCall(++callIndex, name, input, graph, context)
+        const output = await executeCall(++callIndex, name, input, graph, context)
+        // Rebuild this on replay as well. Only the latest completed call can supply a value.
+        previous = output instanceof HandledItemFailure ? undefined : { nodeId: graph.nodeId, type: name, output }
+        return output
       } finally {
         inFlight = false
       }

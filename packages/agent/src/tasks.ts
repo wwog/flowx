@@ -2,10 +2,12 @@ import type { FlowxDatabase } from '@flowx/sqlite'
 import { HttpError } from '@flowx/server'
 import type { WorkflowOrigin, IssueLink } from './provider.ts'
 import type { Project, Turn } from './store.ts'
+import type { Scheduling } from './workflow-queue.ts'
 import type { Workspace } from './worktree.ts'
 
 export interface TaskOrigin extends WorkflowOrigin {
   worktree?: boolean
+  schedule?: Scheduling
   issue?: IssueLink
   undoOf?: string
   followup?: boolean
@@ -38,45 +40,37 @@ export function checkBinding(project: Project, issue: IssueLink) {
 
 export function taskStore(db: FlowxDatabase) {
   db.exec(`
-    CREATE TABLE IF NOT EXISTS agent_settings (
-      id INTEGER PRIMARY KEY CHECK(id=1), archive_days INTEGER NOT NULL, concurrency INTEGER NOT NULL
-    );
-    INSERT OR IGNORE INTO agent_settings VALUES (1,3,1);
     CREATE TABLE IF NOT EXISTS agent_tasks (
       turn TEXT PRIMARY KEY REFERENCES agent_workflow_turns(turn), created INTEGER NOT NULL,
       attempt INTEGER NOT NULL, definition_id TEXT, workflow_title TEXT, issue_key TEXT, issue TEXT, worktree INTEGER NOT NULL,
       workspace TEXT, followup INTEGER NOT NULL, undo_of TEXT REFERENCES agent_tasks(turn)
     );
+    CREATE TABLE IF NOT EXISTS agent_task_nodes (
+      turn TEXT PRIMARY KEY REFERENCES agent_tasks(turn), node_id TEXT, schedule TEXT
+    );
     CREATE INDEX IF NOT EXISTS agent_workflow_step ON agent_workflow_turns(run_id,call_index);
     CREATE INDEX IF NOT EXISTS agent_issue_history ON agent_tasks(issue_key);
     CREATE INDEX IF NOT EXISTS agent_undo ON agent_tasks(undo_of);
   `)
-  function settings() {
-    return db.prepare('SELECT archive_days AS archiveDays,concurrency FROM agent_settings WHERE id=1').get() as
-      { archiveDays: number; concurrency: number }
-  }
   function tasks(where: string, ...params: (string | number)[]): Task[] {
-    return db.prepare(`SELECT a.turn,a.created,a.attempt,a.definition_id AS definitionId,a.workflow_title AS workflowTitle,
+    return db.prepare(`SELECT a.turn,a.created,a.attempt,n.node_id AS nodeId,n.schedule,a.definition_id AS definitionId,a.workflow_title AS workflowTitle,
       a.issue,a.worktree,a.workspace,a.followup,a.undo_of AS undoOf,w.run_id AS runId,w.call_index AS callIndex,w.task_key AS taskKey,
       c.project,p.name AS projectName,c.title,c.archived,t.chat,t.status,
       (SELECT CASE WHEN json_extract(r.workspace,'$.merged') IS NOT NULL THEN 'completed'
         WHEN json_extract(r.workspace,'$.applying') THEN 'unconfirmed' ELSE u.status END FROM agent_tasks r JOIN agent_turns u ON u.id=r.turn
        WHERE r.undo_of=a.turn ORDER BY r.rowid DESC LIMIT 1) AS undoStatus
       FROM agent_tasks a JOIN agent_workflow_turns w ON a.turn=w.turn JOIN agent_turns t ON t.id=a.turn
+      LEFT JOIN agent_task_nodes n ON n.turn=a.turn
       JOIN agent_named_chats c ON c.id=t.chat JOIN agent_projects p ON p.id=c.project WHERE p.hidden=0 AND ${where}`)
       .all(...params).map(row => ({
         ...row, followup: !!row.followup, archived: !!row.archived, worktree: !!row.worktree,
+        schedule: row.schedule ? JSON.parse(String(row.schedule)) : undefined,
         issue: row.issue ? JSON.parse(String(row.issue)) : undefined,
         workspace: row.workspace ? JSON.parse(String(row.workspace)) : undefined,
       }) as unknown as Task)
   }
   return {
-    settings,
-    configure(archiveDays: number, concurrency: number) {
-      db.prepare('UPDATE agent_settings SET archive_days=?,concurrency=? WHERE id=1').run(archiveDays, concurrency)
-    },
-    archive(now = Date.now()) {
-      const { archiveDays } = settings()
+    archive(archiveDays: number, now = Date.now()) {
       if (!archiveDays) return []
       // A workflow may resume a personal chat. Only the first turn determines ownership.
       return db.prepare(`UPDATE agent_chats AS c SET archived=1 WHERE archived=0 AND updated<=?
@@ -92,11 +86,13 @@ export function taskStore(db: FlowxDatabase) {
         VALUES (?,?,?,?,?,?,?,?,?,?)`).run(turn, created, origin.attempt ?? 1, origin.definitionId ?? null, origin.workflowTitle ?? null,
         origin.issue ? issueKey(origin.issue) : null, origin.issue ? JSON.stringify(origin.issue) : null,
         Number(!!origin.worktree), Number(!!origin.followup), origin.undoOf ?? null)
+      db.prepare('INSERT INTO agent_task_nodes(turn,node_id,schedule) VALUES (?,?,?)')
+        .run(turn, origin.nodeId ?? null, origin.schedule ? JSON.stringify(origin.schedule) : null)
     },
     record(turn: string, workspace: Workspace) {
       db.prepare('UPDATE agent_tasks SET workspace=? WHERE turn=?').run(JSON.stringify(workspace), turn)
     },
-    queue() {
+    workflowTasks() {
       return [...tasks("t.status IN ('running','queued') ORDER BY a.rowid"),
         ...tasks("c.archived=0 AND t.status NOT IN ('running','queued') ORDER BY a.rowid DESC LIMIT 50")]
     },

@@ -97,6 +97,57 @@ async function exercise(ctx) {
     return scroll > 0 && duration.value === '24' && (await __FLOWX_DESKTOP__.deviceLink()).durationHours === 24
   })()`), 'pairing settings retain scroll and layout while saving')
   console.log('Debug URL and pairing settings layout OK')
+  // Simulate two prompt groups merging without submitting work to a provider.
+  const positions = await read(extra, `(async () => {
+    const fetchOriginal = window.fetch
+    const kernel = window.__FLOWX_CLIENT__
+    const source = kernel.EventSource
+    const events = new EventTarget()
+    events.close = () => {}
+    kernel.EventSource = class {
+      constructor(url) {
+        return url === '/api/agent/events' ? events : new (source ?? EventSource)(url)
+      }
+    }
+    let changed = false
+    window.fetch = (path, init) => {
+      if (path === '/api/agent/tasks/center') return Promise.resolve(Response.json({ goals: [], chats: [], dispatches: [] }))
+      if (path !== '/api/agent/tasks/workflows') return fetchOriginal(path, init)
+      const tasks = Array.from({ length: 20 }, (_, i) => ({
+        turn: String(i), chat: String(i), project: '', title: 'Workflow ' + i, created: 1, runId: 'test', callIndex: 2,
+        status: i < 2 ? 'running' : 'completed', waiting: i === 0 && !changed ? 'approval' : i < 2 ? 'input' : null,
+      }))
+      return Promise.resolve(Response.json({ tasks, projects: [] }))
+    }
+    try {
+      const frame = () => new Promise(requestAnimationFrame)
+      document.querySelector('[data-nav=tasks]').click()
+      const selector = '.ag-center-pages button:last-child'
+      for (let i = 0; i < 60 && !document.querySelector(selector); i++) await frame()
+      const tab = document.querySelector(selector)
+      tab.click()
+      for (let i = 0; i < 60 && !document.querySelector('.ag-workflow-tasks .ag-task'); i++) await frame()
+      const pane = document.querySelector('.ag-workflow-tasks')
+      const row = pane.querySelectorAll('.ag-task')[6]
+      pane.scrollTop = row.getBoundingClientRect().top - pane.getBoundingClientRect().top - 4
+      const sample = () => [row.getBoundingClientRect().top, pane.clientWidth, pane.scrollWidth, row.isConnected]
+      const samples = [sample()]
+      tab.click()
+      changed = true
+      events.dispatchEvent(new MessageEvent('refresh', { data: '{}' }))
+      for (let i = 0; i < 12; i++) {
+        await frame()
+        samples.push(sample())
+        if (i >= 3 && !pane.querySelector('.approval')) break
+      }
+      return { samples, refreshed: !pane.querySelector('.approval'), scroll: pane.scrollTop }
+    } finally { window.fetch = fetchOriginal; kernel.EventSource = source }
+  })()`)
+  assert.ok(positions.refreshed && positions.scroll > 0)
+  for (const [top, width, content, connected] of positions.samples) {
+    assert.ok(connected && Math.abs(top - positions.samples[0][0]) < 1 && content <= width)
+  }
+  console.log('Workflow dispatch stays anchored during prompt updates OK')
   // Chromium requests permission before consuming the data. Cancel at that
   // point so the test never replaces the user's clipboard.
   const canCopy = await extra.webContents.executeJavaScript(`(() => {

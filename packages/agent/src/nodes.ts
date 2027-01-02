@@ -1,5 +1,6 @@
 import type { Context } from '@flowx/kernel'
-import { defineNode, z } from '@flowx/sdk'
+import { defineNode, z, type NodeConnections } from '@flowx/sdk'
+import { scheduling } from './workflow-queue.ts'
 
 function choice(title: string, ...depends: string[]) {
   return { title, agentOptions: { depends } }
@@ -17,7 +18,30 @@ const session = z.object({
   updated: z.number().describe('会话最近活动的毫秒时间戳'),
 })
 
+function checkSchedule(worktree: unknown, location: NodeConnections) {
+  const next = location.nextStep?.()
+  if (next?.type !== 'agent.call') return '请将「智能体 · 调度」直接连接到「智能体 · 调用」'
+  const project = next.config?.project
+  if (worktree === true && !(typeof project === 'string' && project.trim())) {
+    return '使用独立 worktree 需要在「智能体 · 调用」中选择本地项目'
+  }
+}
+
 export function registerNodes(ctx: Context) {
+  ctx.nodes.register(defineNode({
+    name: 'agent.queue', title: '智能体 · 调度', builtin: true, effect: 'pure',
+    description: '直接接到「智能体 · 调用」前，限制并发和排队数量。',
+    help: '每个项目按到达顺序调度，未绑定项目的任务共用一组名额。等待审批或回答仍占并发名额。直接写入项目目录或处理同一事项时串行。独立 worktree 需要本地 Git 项目，从当前分支创建，完全访问会自动合并通过检查的变更。可在任务中心的「工作流调度」查看任务。',
+    input: scheduling,
+    output: scheduling,
+    checkConfig: (config, _, location) => checkSchedule(config.worktree, location),
+    execute(input, exec) {
+      const error = checkSchedule(input.worktree, exec)
+      if (error) throw new Error(error)
+      return input
+    },
+  }))
+
   ctx.nodes.register(defineNode({
     name: 'agent.call', title: '智能体 · 调用', builtin: true, effect: 'external',
     description: '发送消息并等待智能体回复。',
@@ -27,8 +51,8 @@ export function registerNodes(ctx: Context) {
       return ctx.agents.requiredApp(id || 'codex')
     },
     checkConfig: (config, dynamic, location) => ctx.agents.checkWorkflow(config, dynamic, location),
-    help: '本地项目留空时使用会话独立目录。关联事项和独立 worktree 需要选择项目。new 总是新建。resume 仅续聊指定的 Flowx 会话。reuse 按任务键复用最近关联的会话，未命中则新建。三种方式都可记录任务键。关联事项可传入已绑定项目的 tapd.get 或 jira.get 完整输出。启用独立 worktree 后从当前分支创建工作区，完全访问会自动合并通过检查的变更。由我批准时，在运行详情点「智能体会话」或到智能体队列处理。可选已绑定的本人私聊同步审批。完全访问只在选择时确认，后续运行免审批，仍拦截极高风险命令。中断后请核对执行结果再重试。',
-    input: z.object({
+    help: '本地项目留空时使用会话独立目录。new 总是新建。resume 仅续聊指定的 Flowx 会话。reuse 按任务键复用最近关联的会话，未命中则新建。三种方式都可记录任务键。关联事项可传入已绑定项目的 tapd.get 或 jira.get 完整输出。默认直接调用。需要限制并发或使用独立 worktree 时，在此节点前连接「智能体 · 调度」。在运行详情或任务中心的「工作流调度」打开会话处理审批，也可同步到本人私聊。完全访问只在选择时确认，后续运行免审批，仍拦截极高风险命令。中断后请核对执行结果再重试。',
+    input: z.strictObject({
       ...scope,
       strategy: z.enum(['new', 'resume', 'reuse']).optional().meta({ title: '会话策略', default: 'new',
         enumLabels: { new: '新建会话', resume: '指定会话续聊', reuse: '按任务复用，未找到则新建' } }),
@@ -37,7 +61,6 @@ export function registerNodes(ctx: Context) {
         app: z.enum(['tapd', 'jira']), project: z.string().min(1), site: z.string().default(''),
         id: z.string().min(1), kind: z.string().optional(), title: z.string().optional(),
       }).optional().meta({ title: '关联事项', description: '传入读取事项节点的输出，如 {{detail}}' }),
-      worktree: z.boolean().optional().meta({ title: '使用独立 Git worktree' }),
       chat: z.string().trim().optional().meta({ ...choice('会话', 'project', 'provider'), description: '仅指定会话续聊时填写' }),
       text: z.string().trim().min(1).max(200000).meta({ title: '消息', editor: 'multiline' }),
       mode: z.string().trim().optional().meta({ ...choice('权限模式', 'provider'),
@@ -54,7 +77,9 @@ export function registerNodes(ctx: Context) {
       reused: z.boolean().describe('是否复用了已有会话'),
     }),
     execute(input, exec) {
-      return ctx.agents.call({ ...input, provider: input.provider || 'codex', strategy: input.strategy ?? 'new' },
+      const previous = exec.previousOutput?.('agent.queue')
+      const schedule = previous === undefined ? undefined : scheduling.parse(previous)
+      return ctx.agents.call({ ...input, schedule, provider: input.provider || 'codex', strategy: input.strategy ?? 'new' },
         { ...exec.workflow, nodeId: exec.nodeId, runId: exec.runId, callIndex: exec.callIndex, attempt: exec.attempt }, exec.signal)
     },
   }))

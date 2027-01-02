@@ -1682,7 +1682,7 @@ test('PA approves only single project checks, queues excess delegates and routes
   const a = await f.send('A', { chat: undefined })
   const b = await f.send('B', { chat: undefined })
   const tg = f.attach('Telegram')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true, concurrency: 1 })
+  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
   const path = '/chats/' + f.input.chat + '/control'
   const delegate = (r: any, text: string) => f.read(path, { target: r.chat, turn: r.id, action: 'continue', text })
   await delegate(a, 'first')

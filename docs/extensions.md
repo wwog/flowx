@@ -89,7 +89,8 @@ pnpm flowx plugin test "$dir" --node my.upper --input '{"text":"hello"}'
 - 条件字段在 `input` 中设为可选，在节点的 `fieldRules` 中声明联动。例如 `fieldRules: { text: { selector: 'messageType', cases: { text: 'required', at: 'optional' } } }` 表示文字消息必须有正文，@ 消息可省略正文，其他类型隐藏正文。选择器未填写时采用 schema 默认值。可用 `resetOn: ['chatId']` 声明切换会话时清除原选择。运行时仍须校验模板解析后的输入。
 - 需要在 Apps 绑定账号的节点声明 `requiresApp: 'jira'`，值为连接器 ID。框架统一检查本机绑定、连接状态和连接器的 `checkConfig`，解绑时关闭直接使用该节点的画布自动触发。重新绑定后须手动开启。节点无需自行订阅绑定事件或操作工作流开关。依赖由配置决定时，可用同步只读函数 `requiresApp(config, dynamic)` 返回连接器 ID。无需绑定或只有运行时才能确定时返回 `undefined`。
 - 可选的同步只读函数 `unavailable()` 在节点不可用时返回 `{ message, disableSchedule? }`，可用时返回 `undefined`。`message` 简述原因和修复方法。临时断线时省略 `disableSchedule`，其他需要持久关闭定时触发的不可用状态可设为 `true`。这类节点从可添加列表和可执行注册表中隐藏，已有卡片保留标题、提供者、配置和警告。状态变化后通过 `flowx/nodes-changed` 通知工作台和调度器重新检查。
-- 可选的 `checkConfig(config, dynamic)` 用于检查当前主机上的依赖。它接收原始配置的副本和含模板的顶层字段名集合。请跳过依赖动态值的判断，发现问题时返回可直接显示的简短原因，通过时返回 `undefined`。导入、读取与保存都会调用此函数，请保持同步、只读，不请求远端服务。执行时仍需校验实际输入和资源状态。
+- 可选的 `checkConfig(config, dynamic, location)` 用于检查当前主机上的依赖。前两个参数是原始配置的副本和含模板的顶层字段名集合。请跳过依赖动态值的判断，发现问题时返回可直接显示的简短原因，通过时返回 `undefined`。导入、读取与保存都会调用此函数，请保持同步、只读，不请求远端服务。执行时仍需校验实际输入和资源状态。
+- 对相邻节点有约束时，检查阶段用 `location.nextStep?.()`、执行阶段用 `exec.nextStep?.()` 读取普通出口直连节点的 `id`、`type` 和配置副本。执行时以本次运行固定的工作流版本为准。`exec.previousOutput?.(type)` 仅在刚完成的指定类型节点通过普通出口进入本节点时返回其输出副本。合流时只看本次实际路径。单独执行本节点且存在该类型的直连上游时，读取会报错，须改用「运行到此节点」。
 - `name` 是全局唯一的节点类型。`title` 和 `description` 保持简短，详细用法放在 `help`，工作台用「?」展示。外部节点省略 `builtin`，界面显示 `[plugin]` 和注册插件名。随系统提供的节点使用 `builtin: true`，显示 `[built-in]`。
 - [SDK](../packages/sdk/src/index.ts) 的 `defineNode` 用 Zod 推导输入输出类型。独立插件也可自带 Zod 4 直接注册定义对象。运行时校验输入和输出，工作台从 JSON Schema 生成表单。输入、输出和挂起数据都必须能表示为 JSON。
 - `execute(input, exec)` 可以异步执行。`exec` 提供 `runId`、`callIndex`、`attempt`、`signal` 和 `idempotencyKey`。同一次调用的重试共享幂等键。将 `signal` 传给可取消的操作。

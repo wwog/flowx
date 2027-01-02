@@ -243,7 +243,7 @@ const Message = memo(function Message({ turn, latest, sentAt, lastMessageAt, edi
     turn.input.source && h('small', { className: 'ag-origin' }, t('来自') + turn.input.source),
     turn.input.localOnly && h('small', { className: 'ag-origin' }, t('本轮回复仅在 Flowx 显示')),
     turn.input.to && h('small', { className: 'ag-origin' }, t('直发') + turn.input.to),
-    turn.status === 'queued' && h('small', { className: 'ag-origin' }, t('正在排队，等待项目空闲')),
+    turn.status === 'queued' && h('small', { className: 'ag-origin' }, t('排队中')),
     h(UserMessage, { message: turn.input, images: turn.input.images,
       sentAt, edit: edit && (() => edit(turn.id)), editor }),
     grouped && button(t('查看工作过程'), () => toggle(!expanded),
@@ -411,7 +411,7 @@ class MessageViewport extends Component {
   }
 }
 
-export const Messages = memo(function Messages({ language, turns: history, earlier, editMessage, workflowMessages, dispatches, chats, pending, questionId, shell, conversations, tasks, target,
+export const Messages = memo(function Messages({ language, turns: history, earlier, editMessage, workflowMessages, dispatches, chats, pending, questionId, shell, conversations, target,
   connected, restoreText, cardView, attachmentCount, actions, storage, unreadTurn, setReadTurn, locked, scrollDate = true,
   floating, minimized, hasText, welcome }) {
   const list = useRef(null)
@@ -490,7 +490,7 @@ export const Messages = memo(function Messages({ language, turns: history, earli
         setEditing(current => current === editing ? null : current)
       }),
     } : null
-    const task = tasks?.find(task => task.turn === turn.id) || turn.task
+    const task = turn.task
     const sentAt = turn.input.sentAt ?? task?.created ?? times.get('input-' + turn.id)
     const lastMessageAt = times.get('reply-' + turn.id)
     separate(turn.id, sentAt)

@@ -14,10 +14,11 @@ test('import checks this host without running steps, rewriting foreign reference
     { id: 'valid', type: 'agent.call', config: { project: projects[0].id, text: 'hello' } },
     { id: 'free', type: 'agent.call', config: { text: 'hello' } },
     { id: 'dynamic', type: 'agent.call', config: { project: '{{input.project}}', provider: '{{input.provider}}',
-      text: 'hello', issue: '{{input.issue}}', worktree: '{{input.worktree}}' } },
+      text: 'hello', issue: '{{input.issue}}' } },
     { id: 'resume', type: 'agent.call', config: { strategy: 'resume', chat: 'remote-chat', text: 'hello' } },
     { id: 'provider', type: 'agent.call', config: { provider: 'absent', text: 'hello' } },
-    { id: 'repo', type: 'agent.call', config: { text: 'hello', worktree: true } },
+    { id: 'repo', type: 'agent.queue', config: { worktree: true } },
+    { id: 'noProject', type: 'agent.call', config: { text: 'hello' } },
     { id: 'issue', type: 'agent.call', config: { text: 'hello', project: projects[0].id,
       issue: { app: 'jira', project: 'APP', id: 'APP-1' } } },
     { id: 'child', type: 'workflow.call', config: { definitionId: 'foreign-workflow' } },
@@ -36,6 +37,7 @@ test('import checks this host without running steps, rewriting foreign reference
     ['greet', 'lookup', 'resume', 'provider', 'repo', 'issue', 'child', 'unknown', 'bad'])
   assert.match(workflow.check.issues[0].message, /找不到项目/)
   assert.match(workflow.check.issues[2].message, /会话/)
+  assert.match(workflow.check.issues[4].message, /worktree/)
   assert.match(workflow.check.issues[5].message, /事项与本地项目绑定不匹配/)
   assert.match(workflow.check.issues[6].message, /子工作流/)
   assert.deepEqual((await (await h.url(path)).json()).workflow.check, workflow.check)

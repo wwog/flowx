@@ -3,7 +3,6 @@ import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom'
 import { api, button, defaultPersonalHome, icon, Menu, useAction, useAgentEvents, useAgentRead } from './ui.js'
 import { Sidebar, PersonalTree, Dialog, scrollTitle } from './projects.js'
-import { Queue } from './tasks.js'
 import { Organizer } from './organizer.js'
 import { SessionActivity, label } from './dispatches.js'
 import { Messages } from './messages.js'
@@ -70,7 +69,7 @@ function useChatStream(id, refresh, visit) {
       return
     }
     refresh()
-    if (!event ? !loading : event.type === 'hello' || change.started === id) retry()
+    if (!event ? !loading : event.type === 'hello' || change.started === id || change.taskChat === id) retry()
   }, event => {
     const change = JSON.parse(event.data)
     if (event.type === 'turn') {
@@ -166,19 +165,18 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
   const locked = session.occupied
   const steerable = running && latest.steerable && !chat?.channel
   const canAnswer = running && latest.steerable
-  const queue = !chat && selection.section === 'queue'
   // The panel hosts the current chat. Do not mount a second stream or editor.
   const [floating, present] = useState(false)
   const [expanded, expand] = useState(false)
   useLayoutEffect(() => {
-    if (detail || state.personal || queue || visit.aborted || !browser?.attachChat) return
+    if (detail || state.personal || visit.aborted || !browser?.attachChat) return
     const detach = browser.attachChat({
       title: chat?.title, present,
       focus() { input.current?.focus({ preventScroll: true }) },
     })
     visit.addEventListener('abort', detach, { once: true })
     return () => { visit.removeEventListener('abort', detach); detach() }
-  }, [browser, chat?.title, detail, queue, visit])
+  }, [browser, chat?.title, detail, visit])
   useLayoutEffect(() => {
     if (!floating) { expand(false); return }
     const close = e => { if (!main.current?.contains(e.target) && !e.target.closest('dialog')) expand(false) }
@@ -225,7 +223,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
 
   const query = channelId ? '?channel=' + encodeURIComponent(channelId)
     : modelProject ? '?project=' + encodeURIComponent(modelProject) : ''
-  const modelsPath = !detail && provider && !queue && !disconnected && '/models/' + provider.id + query
+  const modelsPath = !detail && provider && !disconnected && '/models/' + provider.id + query
   const { data: models = [], loading, error: loadError, retry } = useAgentRead(modelsPath, { visit })
   const modelError = loadError || (modelsPath && !loading && !models.length && t('没有可用模型'))
 
@@ -326,14 +324,13 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
     h('style', null, css),
     home && createPortal(h(PersonalTree, { key: home.id, data, home, children: history?.children, dispatches: history?.dispatches, conversations, visit }), sidebar),
     !state.personal && !detail && createPortal(h(Sidebar, { data, project, chatId: chat?.id, readTurn, state, select, shell, updateChat, visit,
-      showQueue: () => select(project?.id, null, provider?.id, 'queue'), open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
+      open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
     detail ? chat && h('header', { className: 'ag-head ag-detail-head' },
       scrollTitle(project.name),
       offline && h('small', null, t('正在重新连接…')),
       h('small', null, label(chat.waiting || (running ? latest.status : chat.lastStatus))),
       h('div', { className: 'ag-spacer' }),
       button(t('在智能体中打开'), detail.open, icon('expand', 16))) :
-    queue ? h(Queue, { data, shell, open: t => select(t.project, { id: t.chat, turn: t.turn }) }) :
     h('header', { className: floating ? 'ag-head' : 'ag-head fx-titlebar' },
       showHistory ? h(Menu, { title: t('切换聊天'), trigger: [h('span', null, chat.title || t('聊天')), icon('down', 12)] },
         button(t('新聊天'), () => select(project?.id)),
@@ -346,13 +343,13 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
       chat?.connected && !floating && h(SessionActivity, { data, home: chat, select, fail }),
       showHistory && running && h('span', { className: 'ag-live', role: 'status', 'aria-label': t('正在运行') }),
       showHistory && !pending && !locked && !disconnected && button(t('收起消息'), () => expand(false), icon('minus', 15))),
-    queue || (data === empty && (selection.chat || state.personal)) ? null : detail && !chat ?
+    data === empty && (selection.chat || state.personal) ? null : detail && !chat ?
       h('p', { className: 'ag-hint' }, t('此会话已归档或不可见。')) : state.personal && !home ?
       h('div', { className: 'ag-empty' }, h('h1', null, t('个人助理')),
         h('p', null, t('请在应用中启用 Codex。')),
         shell.pages().includes('apps') && button(t('前往应用'), () => shell.navigate('apps'))) : chat ? h(Messages, { key: 'history-' + chat.id, language, turns, earlier: stream.earlier, pending, questionId: question?.itemId,
       floating, minimized: floating && !showHistory, hasText: !!draft.text,
-      shell, conversations, cardView, actions, target: selection.turn && selection, tasks: data.tasks,
+      shell, conversations, cardView, actions, target: selection.turn && selection,
       welcome: chat.connected && history && !turns.length && h('div', { className: 'ag-welcome' },
         h('span', { className: 'ag-mascot', 'aria-hidden': true }),
         h('h1', null, t('今天要我帮你做什么？')),
@@ -393,12 +390,12 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
       sending: busy || (running ? !canAnswer : !provider || disconnected),
       answer: answers => submit({ answers, model: chat.model, effort: chat.effort,
         serviceTier: draft.serviceTier, after: latest.id }, question) }),
-    !queue && disconnected && h('div', { className: 'ag-hint ag-channel ag-disconnected' }, icon('chat', 15),
+    disconnected && h('div', { className: 'ag-hint ag-channel ag-disconnected' }, icon('chat', 15),
       h('span', null, chat.channel + t('已断开，仅可查看历史。')),
       shell.pages().includes('apps') && button(t('前往应用'), () => shell.navigate('apps'))),
     locked && h(Occupied, { retry: session.sync, busy: session.busy || branchDisabled, inProgress: session.inProgress,
       branch: branchPoint && (() => actions.branch(branchPoint.id)) }),
-    !detail && !queue && project && !disconnected && !locked && h(Composer, { key, visit, project, projects: choices, desktop, FilePicker,
+    !detail && project && !disconnected && !locked && h(Composer, { key, visit, project, projects: choices, desktop, FilePicker,
       browserAgent: !chat?.channel && !running && browserAgent?.choices ? browserAgent : undefined,
       floating, reveal: () => expand(true),
       upload: upload?.key === key ? upload?.controller : null,

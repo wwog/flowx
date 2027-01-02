@@ -98,7 +98,7 @@ ${themePalette({
 .ag-group { margin-bottom:8px }
 .ag-row { height:31px; border-radius:10px; gap:2px; padding:0 8px }
 .ag-row:hover,.ag-row.selected,.ag-new[aria-current] { color:var(--ag-ink) }
-.ag-row.selected,.ag-new[aria-current],.ag-chat:hover,.ag-side > .ag-row:hover { background:var(--ag-tint) }
+.ag-row.selected,.ag-new[aria-current],.ag-chat:hover { background:var(--ag-tint) }
 .ag-row button { padding:0; height:100% }
 .ag-row .ag-label { flex:1; justify-content:start; gap:7px }
 :is(.ag-label,.ag-model,.ag-context,.ag-head,.ag-line) span,.ag-title > button { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
@@ -127,21 +127,6 @@ ${themePalette({
 .ag-detail-head button { flex:none }
 .ag-detail .ag-messages article { scroll-margin-top:44px }
 .ag-chat-status { display:grid; place-items:center; width:21px; height:11px }
-.ag-queue-link { container-type:inline-size }
-.ag-queue-meta { flex:none; margin-left:auto; display:flex; align-items:center; gap:4px }
-@container (max-width:280px) {
-  .ag-queue-link .ag-label:has(.approval + .input) { gap:4px }
-  .ag-queue-meta:has(.approval + .input) .ag-chat-prompt { font-size:12px; padding-inline:4px }
-}
-@container (max-width:240px) {
-  .ag-queue-link .ag-label:has(.approval + .input) svg { display:none }
-  .ag-queue-meta { gap:2px }
-}
-@container (max-width:215px) {
-  .ag-queue-link .ag-label:has(.ag-chat-prompt) svg { display:none }
-  .ag-queue-link .ag-label:has(.approval + .input) .ag-queue-prefix { display:none }
-  .ag-queue-meta .ag-chat-prompt { font-size:12px; padding-inline:4px }
-}
 .ag-unread { width:8px; height:8px; border-radius:50%; background:var(--fx-agent-link) }
 @media (forced-colors:active) { .ag-unread { background:CanvasText; forced-color-adjust:none } }
 .ag-pinned { display:flex; align-items:center; margin:0 3px; color:var(--ag-muted) }
@@ -164,6 +149,11 @@ ${themePalette({
 .ag-center > nav button { white-space:nowrap; flex:none; padding:6px 10px; color:var(--fx-muted); font-size:13px }
 .ag-center > nav span { font-size:12px; font-variant-numeric:tabular-nums }
 .ag-center > nav button[aria-pressed=true] { background:var(--fx-panel-2); color:var(--fx-ink); font-weight:550 }
+.ag-center > nav.ag-center-pages { border-bottom:1px solid var(--fx-border); margin-block:14px 0; gap:16px }
+.ag-center > .ag-center-pages button { padding:8px 2px; border-radius:0; border-bottom:2px solid transparent }
+.ag-center > .ag-center-pages button[aria-pressed=true] { background:none; border-color:currentColor }
+.ag-center > nav:not(.ag-center-pages) { margin-block:10px 6px; align-items:center }
+.ag-center > nav.ag-workflow-filters { overflow:visible; color:var(--fx-muted) }
 .ag-center-list { flex:1; min-height:0 }
 .ag-center-list > div > small,.ag-center-list > div > p { display:block; margin:22px 0; text-align:center; color:var(--fx-muted) }
 .ag-center-row { padding:14px 0; font-size:13px; border-bottom:1px solid var(--fx-border); overflow-wrap:anywhere }

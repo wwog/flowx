@@ -248,6 +248,7 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 | `tapd.syncProjects`、`tapd.syncIssues`、`tapd.projects`、`tapd.issues` | `flowx-app-tapd` | 使用 `projects:tapd` 同步和查询。按需求、任务、缺陷分别记录进度，扫码绑定只同步缺陷。effect=`idempotent`。 |
 | `tapd.list`、`tapd.get` | `flowx-app-tapd` | 在线分页和单项读取。扫码绑定从网页接口读取缺陷和可用流转。按项目、类别、编号校验归属。使用[流转规则](https://open.tapd.cn/document/api-doc/API文档/api_reference/workflow/get_workflow_all_transitions.html)筛选需求和缺陷的目标状态，任务按任务状态表处理。effect=`idempotent`。 |
 | `tapd.transition`、`tapd.comment`、`tapd.assign` | `flowx-app-tapd` | 扫码绑定使用网页接口写入缺陷，流转前检查权限与表单默认值。个人令牌通过 `ctx.tapd` 校验当前授权、事项和目标状态或[项目成员](https://open.tapd.cn/document/api-doc/API文档/api_reference/workspace/get_workspace_users.html)，按类型更新[需求](https://open.tapd.cn/document/api-doc/API文档/api_reference/story/update_story.html)、[任务](https://open.tapd.cn/document/api-doc/API文档/api_reference/task/update_task.html)、[缺陷](https://open.tapd.cn/document/api-doc/API文档/api_reference/bug/update_bug.html)或[添加评论](https://open.tapd.cn/document/api-doc/API文档/api_reference/comment/add_comment.html)。effect=`external`，中断后先核实再决定补录或人工重试。 |
+| `agent.queue` | `flowx-agent` | 为紧接着的 `agent.call` 设置并发数、最多等待数和独立 Git worktree。仅输出调度参数，调用时申请名额。effect=`pure`。 |
 | `agent.call` | `flowx-agent` | 以 new、resume 或 reuse 策略启动轮次并等待结果，返回本地会话 ID、轮次 ID、是否复用及回复。effect=`external`。 |
 | `agent.sessions` | `flowx-agent` | 查询任务键最近关联的 50 条会话及占用状态，effect=`idempotent`。 |
 | `jira.list`、`jira.get` | `flowx-app-jira` | 分页读取事项或获取单项详情及可用流转。effect=`idempotent`。 |

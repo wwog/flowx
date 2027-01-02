@@ -199,7 +199,6 @@ ${NAVIGATION} :is(input, textarea, [contenteditable]:not([contenteditable="false
   .ag-head, .fx-topbar { padding-inline-end: 52px; }
   .fx-shell-main:has(> .fx-settings) { padding-block-start: var(--fx-title-height); }
   .fx-shell-main > .fx-settings { padding-block-start: clamp(4px, 5vw - var(--fx-title-height), 16px); }
-  .ag-queue { margin-block-start: var(--fx-title-height); padding-block-start: 6px; }
 }
 @container workbench (width >= 560px) {
   .fx-shell:not(.fx-compact):has(> .fx-panel-toggle) .fx-editor-panel:not(.fx-edge-panel-left) {

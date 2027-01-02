@@ -53,7 +53,7 @@ test('Agent mounts its project tree, sends with the selected model, handles SSE,
       return Response.json({ id: 'demo' })
     }
     if (url === '/api/agent') return Response.json({ providers, sources: [{ id: 'jira', name: 'Jira' }], projects: available,
-      settings: { archiveDays: 3, concurrency: 1 }, channels: [], chats: sent ? [{ id: 'c', title: chatTitle ?? sent.text, running: true, ...sent }] : [] })
+      settings: { archiveDays: 3 }, channels: [], chats: sent ? [{ id: 'c', title: chatTitle ?? sent.text, running: true, ...sent }] : [] })
     if (url === '/api/agent/sources/jira') return Response.json([{ name: 'Flow', key: 'FLOW', site: 'Team' }])
     if (url === '/api/agent/models/second') return Response.json([{ id: 'other', name: 'Other', efforts: [] }])
     if (url === '/api/agent/models/codex?project=p' || url === '/api/agent/models/codex?project=demo') return Response.json([

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { makeTempDir } from './helpers.ts'
+import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
 import type { DiscoveryTool } from '../packages/discovery/src/types.ts'
 import type { TestHost } from './host-helpers.ts'
 
@@ -37,4 +39,20 @@ export async function agentJson(host: TestHost, path = '', body?: unknown) {
   const data = await res.json()
   assert.equal(res.status, 200, JSON.stringify(data))
   return data
+}
+
+export async function gitProject(h: TestHost) {
+  const cwd = makeTempDir('worktree-repo-')
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  git('init', '-q', '-b', 'main')
+  git('config', 'user.email', 'test@example.com')
+  git('config', 'user.name', 'test')
+  const file = join(cwd, 'file')
+  writeFileSync(file, 'old\n')
+  git('add', '.')
+  git('commit', '-qm', 'base')
+  const project = (await agentJson(h, '/projects', { cwd })).id
+  const bindings = { tapd: { site: '', key: '42', name: 'Test' } }
+  openFlowxDatabase(h.dataDir).prepare('UPDATE agent_projects SET bindings=? WHERE id=?').run(JSON.stringify(bindings), project)
+  return { cwd, git, file, project }
 }

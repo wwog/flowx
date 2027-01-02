@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import type { AgentProvider, IssueLink } from '../packages/agent/src/provider.ts'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
-import { makeTempDir, waitFor, writeSteps } from './helpers.ts'
-import { agentJson as read, agentRequest as api } from './agent-helpers.ts'
+import { makeTempDir, waitFor, writeGraph, writeSteps } from './helpers.ts'
+import { agentJson as read, agentRequest as api, gitProject } from './agent-helpers.ts'
 import { BASE_ENABLED, hostFor, openSse, startExampleHost, type TestHost } from './host-helpers.ts'
 
+const schedule = { concurrency: 1, maxQueued: 32, worktree: false }
 const issue: IssueLink = { app: 'tapd', id: '19', kind: 'bug', site: '', project: '42', title: '无法登录' }
 
 const until = (check: () => Promise<any>) => waitFor(check, 'Agent task', 8000)
@@ -24,7 +24,7 @@ function register(h: TestHost, run: AgentProvider['run'], id = 'fixture') {
 test('navigation streams running project, private channel and workflow chats independently of workflow runs', async t => {
   const workflowDir = makeTempDir()
   const provider = 'fixture'
-  writeSteps(workflowDir, 'work', ['agent.call', { provider, text: 'private task' }])
+  writeSteps(workflowDir, 'work', ['agent.queue'], ['agent.call', { provider, text: 'private task' }])
   const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
   const { agents, workflows } = h.host.ctx
   const project = agents.channelProjects()[0].id
@@ -59,7 +59,7 @@ test('navigation streams running project, private channel and workflow chats ind
   await check(3, 1, true)
   const second = await workflows.start('work', {})
   await check(3, 2, true)
-  await until(async () => (await read(h)).tasks.some((task: any) => task.status === 'queued'))
+  await until(async () => (await read(h, '/tasks/workflows')).tasks.some((task: any) => task.status === 'queued'))
   const { chats } = await read(h, '/running')
   assert.equal(chats.length, 3)
   assert.deepEqual(chats.slice(0, 2).map((c: any) => [c.id, c.channel, c.project, c.projectName, c.workflow]), [
@@ -94,7 +94,7 @@ test('navigation streams running project, private channel and workflow chats ind
   assert.deepEqual(await running(), { runs: [] })
   assert.deepEqual(await read(h, '/running'), { chats: [] })
   const ended = await read(h)
-  for (const task of ended.tasks) {
+  for (const task of (await read(h, '/tasks/workflows')).tasks) {
     assert.equal(ended.chats.find((c: any) => c.id === task.chat).unreadTurn, task.status === 'completed' ? task.turn : null)
   }
   assert.ok(ended.channels.every((c: any) => c.unreadTurn))
@@ -103,7 +103,7 @@ test('navigation streams running project, private channel and workflow chats ind
   assert.equal((await read(h)).channels.find((c: any) => c.id === channel.id).unreadTurn, null)
 })
 
-test('Agent nodes without a project keep their own directories, sessions and queue history', async t => {
+test('Agent nodes without a project keep their own directories, sessions and task history', async t => {
   const workflowDir = makeTempDir('unbound-agent-')
   const query = { provider: 'fixture', taskKey: 'morning' }
   const input = { ...query, strategy: 'reuse' as const, text: 'Hello' }
@@ -134,14 +134,17 @@ test('Agent nodes without a project keep their own directories, sessions and que
   assert.ok(existsSync(dirs[0]))
   assert.equal((await execute('lookup')).chat, first.chat)
   const meta = await read(h)
+  assert.equal('tasks' in meta, false)
+  const [workflowTask] = (await read(h, '/tasks/workflows')).tasks
+  assert.deepEqual((await read(h, '/tasks/center')).chats, [])
   const title = meta.chats[0].title
-  assert.deepEqual(meta.chats[0].workflowRun, { definitionId: 'greet', runId: meta.tasks[0].runId })
+  assert.deepEqual(meta.chats[0].workflowRun, { definitionId: 'greet', runId: workflowTask.runId })
   assert.match(title, /^成都天气早安报 · \d\d-\d\d \d\d:\d\d:\d\d$/)
-  assert.equal(meta.tasks[0].title, title)
+  assert.equal(workflowTask.title, title)
   assert.equal((await execute('lookup')).items[0].title, title)
   assert.deepEqual(meta.projects, [project])
   assert.equal(meta.chats[0].project, '')
-  assert.equal(meta.tasks[0].projectName, '未绑定项目')
+  assert.equal(workflowTask.projectName, '未绑定项目')
   assert.equal((await read(h, '/tasks/' + first.turn + '/open', {})).chat, first.chat)
   await h.host.stop()
   h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
@@ -165,7 +168,7 @@ test('Agent nodes without a project keep their own directories, sessions and que
   const resume = { ...input, strategy: 'resume' as const, chat: first.chat }
   await assert.rejects(agents.call({ ...resume, project: project.id }, origin, signal), /跨项目/)
   await assert.rejects(agents.call({ ...resume, chat: bound.chat }, origin, signal), /跨项目/)
-  await assert.rejects(agents.call({ ...input, worktree: true }, origin, signal), /选择本地项目/)
+  await assert.rejects(agents.call({ ...input, schedule: { ...schedule, worktree: true } }, origin, signal), /选择本地项目/)
   await assert.rejects(agents.call({ ...input, issue }, origin, signal), /选择本地项目/)
   assert.equal((await agents.call(resume, origin, signal)).chat, first.chat)
   assert.equal((await read(h, '/turns', { ...resume, project: '' })).chat, first.chat)
@@ -408,6 +411,171 @@ test('chat pins survive restart, preserve activity and can change while a turn i
   } finally { gate.resolve() }
 })
 
+test('agent.queue bounds waits, ordinary calls bypass it and cancelled slots are reusable', async t => {
+  const workflowDir = makeTempDir()
+  const call = { provider: 'fixture', text: '{{input.name}}' }
+  writeSteps(workflowDir, 'limited', ['agent.queue', { concurrency: 2, maxQueued: 1 }], ['agent.call', call])
+  writeSteps(workflowDir, 'noWait', ['agent.queue', { concurrency: 2, maxQueued: 0 }], ['agent.call', call])
+  writeSteps(workflowDir, 'free', ['agent.call', call])
+  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
+  const { workflows, nodes } = h.host.ctx
+  const queue = nodes.get('agent.queue')!
+  assert.equal(queue.effect, 'pure')
+  assert.deepEqual(queue.input.parse({}), schedule)
+  for (const input of [{ concurrency: 0 }, { concurrency: 9 }, { maxQueued: -1 }, { maxQueued: 1.5 }, { worktree: 'true' }]) {
+    assert.equal(queue.input.safeParse(input).success, false)
+  }
+  assert.equal(nodes.get('agent.call')!.input.safeParse({ ...call, worktree: true }).success, false)
+  const entered: string[] = []
+  const gate = Promise.withResolvers<void>()
+  register(h, async ({ text }, sink) => {
+    entered.push(text)
+    if (text === 'first') await sink.ask({ title: '核对', detail: '' }, sink.signal)
+    if (text === 'second') await gate.promise
+    sink.item({ id: 'reply', type: 'message', text })
+  })
+  const start = async (name: string, id = 'limited') => (await workflows.start(id, { name })).runId
+  const finished = async (id: string) => {
+    await workflows.waitForIdle(new Set([id]), AbortSignal.timeout(4000))
+    return (await workflows.get(id))!
+  }
+  const list = async () => (await read(h, '/tasks/workflows')).tasks
+  const first = await start('first')
+  try {
+    const pending = await until(async () => (await list()).find((row: any) => row.waiting))
+    assert.equal(pending.runId, first)
+    assert.equal(pending.callIndex, 2)
+    assert.deepEqual(pending.schedule, { concurrency: 2, maxQueued: 1, worktree: false })
+    const second = await start('second')
+    await until(async () => entered.includes('second'))
+    assert.match((await finished(await start('busy', 'noWait'))).error!.message, /等待上限/)
+    assert.equal((await list()).length, 2)
+    const waiting = await start('waiting')
+    await until(async () => (await list()).some((row: any) => row.runId === waiting && row.status === 'queued'))
+    const directories = () => readdirSync(join(h.dataDir, 'agent-workspaces')).sort()
+    const before = directories()
+    const rejected = await finished(await start('overflow'))
+    assert.equal(rejected.status, 'failed')
+    assert.match(rejected.error!.message, /等待上限/)
+    assert.deepEqual(directories(), before)
+    assert.equal((await read(h)).chats.length, 3)
+    assert.equal((await list()).length, 3)
+    assert.equal((await finished(await start('immediate', 'free'))).status, 'completed')
+    assert.deepEqual(entered, ['first', 'second', 'immediate'])
+    await workflows.cancel(waiting)
+    await finished(waiting)
+    const next = await start('next')
+    await until(async () => (await list()).some((row: any) => row.runId === next && row.status === 'queued'))
+    gate.resolve()
+    assert.equal((await finished(second)).status, 'completed')
+    assert.equal((await finished(next)).status, 'completed')
+    assert.deepEqual(entered, ['first', 'second', 'immediate', 'next'])
+    const only = await workflows.start('limited', { name: 'bypass' }, { target: { mode: 'only', nodeId: 'step2' } })
+    assert.match((await finished(only.runId)).error!.message, /运行到此节点/)
+    assert.ok(!entered.includes('bypass'))
+  } finally {
+    gate.resolve()
+    await workflows.cancel(first)
+  }
+})
+
+test('stopping an Agent from Task center stops the run even inside a collect loop', async t => {
+  const workflowDir = makeTempDir()
+  writeGraph(workflowDir, { id: 'batch', graph: {
+    nodes: [
+      { id: 'start', type: 'trigger.manual' },
+      { id: 'each', type: 'flow.foreach', config: { items: ['first', 'must not run'], onError: 'collect' } },
+      { id: 'limit', type: 'agent.queue' },
+      { id: 'call', type: 'agent.call', config: { provider: 'fixture', text: '{{loop.item}}' } },
+    ],
+    edges: [
+      { id: 'a', from: 'start', to: 'each' },
+      { id: 'b', from: 'each', fromPort: 'body', to: 'limit' },
+      { id: 'c', from: 'limit', to: 'call' },
+      { id: 'd', from: 'call', to: 'each' },
+    ],
+  } })
+  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
+  const { workflows } = h.host.ctx
+  const entered: string[] = []
+  register(h, async ({ text }, sink) => {
+    entered.push(text)
+    if (text === 'first') await sink.ask({ title: 'review', detail: '' }, sink.signal)
+  })
+  const { runId } = await workflows.start('batch', {})
+  const task = await until(async () => (await read(h, '/tasks/workflows')).tasks.find((row: any) => row.waiting))
+  await read(h, '/chats/' + task.chat + '/interrupt', { turn: task.turn })
+  await workflows.waitForIdle()
+  assert.deepEqual(entered, ['first'])
+  assert.equal((await workflows.get(runId))!.status, 'cancelled')
+})
+
+test('manual retry after restart replays dispatch from the original workflow revision', async t => {
+  const workflowDir = makeTempDir()
+  const enabledPlugins = [...BASE_ENABLED, 'flowx-agent']
+  const call = { provider: 'fixture', text: 'review' }
+  writeSteps(workflowDir, 'pinned', ['agent.queue', { maxQueued: '{{input.limit}}' }], ['agent.call', call])
+  let h = await startExampleHost({ workflowDir, enabledPlugins })
+  t.after(() => h.host.stop())
+  const entered = Promise.withResolvers<void>()
+  register(h, async (_, sink) => {
+    entered.resolve()
+    await new Promise(resolve => sink.signal.addEventListener('abort', resolve, { once: true }))
+  })
+  const { runId } = await h.host.ctx.workflows.start('pinned', { limit: 7 })
+  await entered.promise
+  await h.host.stop()
+  writeSteps(workflowDir, 'pinned', ['agent.call', call])
+  h = await startExampleHost({ dataDir: h.dataDir, enabledPlugins })
+  let calls = 0
+  register(h, async () => { calls++ })
+  const { workflows } = h.host.ctx
+  await workflows.waitForIdle()
+  const interrupted = (await workflows.get(runId))!
+  assert.equal(interrupted.status, 'interrupted')
+  assert.equal(calls, 0)
+  await workflows.retry(runId, interrupted.interruption!)
+  await workflows.waitForIdle()
+  assert.equal((await workflows.get(runId))?.status, 'completed')
+  assert.equal(calls, 1)
+  const { tasks } = await read(h, '/tasks/workflows')
+  assert.deepEqual(tasks.map((row: any) => [row.nodeId, row.callIndex, row.attempt, row.schedule.maxQueued]),
+    [['step2', 2, 2, 7], ['step2', 2, 1, 7]])
+})
+
+test('dispatch follows the actual incoming edge and never leaks into the next call', async t => {
+  const workflowDir = makeTempDir()
+  const call = { provider: 'fixture', text: 'hello' }
+  writeGraph(workflowDir, { id: 'route', graph: {
+    nodes: [
+      { id: 'branch', type: 'flow.if', config: { left: '{{input.limited}}' } },
+      { id: 'limit', type: 'agent.queue', config: { maxQueued: 0 } },
+      { id: 'call', type: 'agent.call', config: call },
+      { id: 'next', type: 'agent.call', config: call },
+    ],
+    edges: [
+      { id: 'a', from: 'branch', fromPort: 'true', to: 'limit' },
+      { id: 'b', from: 'branch', fromPort: 'false', to: 'call' },
+      { id: 'c', from: 'limit', to: 'call' },
+      { id: 'd', from: 'call', to: 'next' },
+    ],
+  } })
+  writeSteps(workflowDir, 'invalid', ['agent.queue'], ['delay', { durationMs: 1 }])
+  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
+  const { workflows } = h.host.ctx
+  register(h, async () => {})
+  const invalid = await (await h.url('/api/workflows/invalid')).json()
+  assert.match(invalid.workflow.check.issues[0].message, /直接连接/)
+  for (const limited of [true, false]) {
+    const { runId } = await workflows.start('route', { limited })
+    await workflows.waitForIdle()
+    assert.equal((await workflows.get(runId))?.status, 'completed')
+    const rows = (await read(h, '/tasks/workflows')).tasks.filter((row: any) => row.runId === runId)
+    assert.deepEqual(rows.map((row: any) => [row.nodeId, row.schedule?.maxQueued]),
+      [['next', undefined], ['call', limited ? 0 : undefined]])
+  }
+})
+
 test('unloading a provider never promotes its queued work and releases the next provider', async t => {
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
   const { ctx } = h.host
@@ -417,7 +585,7 @@ test('unloading a provider never promotes its queued work and releases the next 
   const original = register(h, async () => new Promise<void>(() => {}))
   register(h, async () => {}, 'other')
   const calls = ['fixture', 'fixture', 'fixture', 'other'].map((provider, i) =>
-    ctx.agents.call({ provider, project, strategy: 'new', text: 'work' },
+    ctx.agents.call({ provider, project, strategy: 'new', text: 'work', schedule },
       { runId: String(i), callIndex: 1 }, new AbortController().signal))
   await Promise.resolve()
   original.dispose()
@@ -436,14 +604,14 @@ test('Workflow queue reserves chats, cancels pending calls, separates projects a
   const other = (await read(h, '/projects', { cwd: makeTempDir('other-project-') })).id
   const { agents } = h.host.ctx
   const run = (text: string, signal = new AbortController().signal, id = project) =>
-    agents.call({ project: id, provider: 'fixture', text, strategy: 'new', taskKey: text },
+    agents.call({ project: id, provider: 'fixture', text, strategy: 'new', taskKey: text, schedule },
       { runId: text, callIndex: 1 }, signal)
   const cancel = new AbortController()
   const first = run('first')
   const second = run('second', cancel.signal)
   const third = run('third')
   const fourth = run('fourth', undefined, other)
-  const tasks = (await read(h)).tasks
+  const tasks = (await read(h, '/tasks/workflows')).tasks
   assert.deepEqual(entered, ['first', 'fourth'])
   assert.deepEqual(tasks.map((task: any) => task.status), ['running', 'queued', 'queued', 'running'])
   assert.equal(agents.runningCount(), 2)
@@ -473,10 +641,10 @@ test('queued runs refuse a project directory redirected while waiting for a slot
   const calls: string[] = []
   register(h, ({ text }) => { calls.push(text); return release.promise })
   const run = (text: string) => h.host.ctx.agents.call(
-    { project, provider: 'fixture', text, strategy: 'new' }, { runId: text, callIndex: 0 }, AbortSignal.timeout(5000))
+    { project, provider: 'fixture', text, strategy: 'new', schedule }, { runId: text, callIndex: 0 }, AbortSignal.timeout(5000))
   const first = run('first')
   const second = run('second')
-  await until(async () => (await read(h)).tasks.some((task: any) => task.status === 'queued'))
+  await until(async () => (await read(h, '/tasks/workflows')).tasks.some((task: any) => task.status === 'queued'))
   renameSync(cwd, join(root, 'original'))
   symlinkSync(makeTempDir(), cwd)
   release.resolve()
@@ -500,7 +668,7 @@ test('cancelled providers cannot send late updates and queued prompts read curre
     sink.session('late')
   })
   const run = (text: string, signal: AbortSignal) => h.host.ctx.agents.call(
-    { project: project.id, provider: 'fixture', text, strategy: 'new' }, { runId: text, callIndex: 0 }, signal)
+    { project: project.id, provider: 'fixture', text, strategy: 'new', schedule }, { runId: text, callIndex: 0 }, signal)
   const controller = new AbortController()
   const first = run('first', controller.signal)
   await entered.promise
@@ -533,47 +701,30 @@ test('Automatic archive skips pinned and active chats, keeps idle time on unpin 
   const now = Date.now()
   const lastActivity = store.chat('pinned')!.updated
   store.pin('pinned', true)
-  assert.deepEqual(store.tasks.archive(now + 2 * day), [])
-  assert.deepEqual(store.tasks.archive(now + 3 * day), ['flow'])
-  assert.deepEqual(store.tasks.archive(now + 30 * day), [])
+  assert.deepEqual(store.tasks.archive(3, now + 2 * day), [])
+  assert.deepEqual(store.tasks.archive(3, now + 3 * day), ['flow'])
+  assert.deepEqual(store.tasks.archive(3, now + 30 * day), [])
   store.pin('pinned', false)
   assert.equal(store.chat('pinned')!.updated, lastActivity)
-  assert.deepEqual(store.tasks.archive(now + 30 * day), ['pinned'])
+  assert.deepEqual(store.tasks.archive(3, now + 30 * day), ['pinned'])
   assert.ok(store.restore('flow'))
   assert.ok(store.chat('flow')!.updated >= now)
-  store.tasks.configure(0, 2)
-  assert.deepEqual(store.tasks.archive(now + 10 * day), [])
+  assert.deepEqual(store.tasks.archive(0, now + 10 * day), [])
   const enabledPlugins = ['flowx-server', 'flowx-agent']
   let h = await startExampleHost({ enabledPlugins })
   t.after(() => h.host.stop())
-  const defaults = { syncReplies: false, archiveDays: 3, concurrency: 1, promptSuggestions: true, scrollDate: true }
+  const defaults = { syncReplies: false, archiveDays: 3, promptSuggestions: true, scrollDate: true }
   assert.deepEqual(await read(h, '/settings'), defaults)
-  for (const invalid of [{ archiveDays: -1 }, { concurrency: 1.5 }, { promptSuggestions: 'false' }, { scrollDate: 1 }, { syncReplies: 'true' }]) {
+  for (const invalid of [{ archiveDays: -1 }, { archiveDays: 1.5 }, { promptSuggestions: 'false' }, { scrollDate: 1 }, { syncReplies: 'true' }]) {
     assert.equal((await api(h, '/settings', { ...defaults, ...invalid })).status, 400)
   }
-  const saved = { syncReplies: true, archiveDays: 5, concurrency: 2, promptSuggestions: false, scrollDate: false }
+  const saved = { syncReplies: true, archiveDays: 5, promptSuggestions: false, scrollDate: false }
   await read(h, '/settings', saved)
   await h.host.stop()
   h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
   assert.deepEqual(await read(h, '/settings'), saved)
   assert.deepEqual((await read(h)).settings, saved)
 })
-
-async function gitProject(h: TestHost) {
-  const cwd = makeTempDir('worktree-repo-')
-  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
-  git('init', '-q', '-b', 'main')
-  git('config', 'user.email', 'test@example.com')
-  git('config', 'user.name', 'test')
-  const file = join(cwd, 'file')
-  writeFileSync(file, 'old\n')
-  git('add', '.')
-  git('commit', '-qm', 'base')
-  const project = (await read(h, '/projects', { cwd })).id
-  const bindings = { tapd: { site: '', key: '42', name: 'Test' } }
-  openFlowxDatabase(h.dataDir).prepare('UPDATE agent_projects SET bindings=? WHERE id=?').run(JSON.stringify(bindings), project)
-  return { cwd, git, file, project }
-}
 
 test('Independent worktrees can share two slots but the same issue stays serialized', async t => {
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
@@ -586,32 +737,96 @@ test('Independent worktrees can share two slots but the same issue stays seriali
     if (name === 'first') await release.promise
   })
   const run = (text: string, id: string) => h.host.ctx.agents.call({
-    project, provider: 'fixture', text, strategy: 'new', worktree: true, issue: { ...issue, id },
+    project, provider: 'fixture', text, strategy: 'new', schedule: { ...schedule, concurrency: 2, worktree: true }, issue: { ...issue, id },
   }, { runId: text, callIndex: 1 }, new AbortController().signal)
   const first = run('first', '19')
   const other = run('other', '20')
   const repeat = run('repeat', '19')
   try {
     await until(async () => entered.has('first'))
-    assert.equal((await read(h)).tasks.find((task: any) => task.runId === 'other').status, 'queued')
-    await read(h, '/settings', { concurrency: 2, archiveDays: 3, promptSuggestions: true, scrollDate: true, syncReplies: false })
     await until(async () => entered.has('other'))
-    await other
+    const { chat } = await other
     assert.notEqual(entered.get('first'), entered.get('other'))
     assert.equal(entered.has('repeat'), false)
-    assert.equal((await read(h)).tasks.find((task: any) => task.runId === 'repeat').status, 'queued')
+    assert.equal((await read(h, '/tasks/workflows')).tasks.find((task: any) => task.runId === 'repeat').status, 'queued')
+    // A follow-up derived from a workflow worktree cannot jump the FIFO.
+    const follow = await read(h, '/turns', { chat, project, provider: 'fixture', text: 'follow' })
+    const pending = (await read(h, '/tasks/workflows')).tasks.find((task: any) => task.turn === follow.turn)
+    assert.equal(pending.status, 'queued')
+    assert.equal(pending.schedule.concurrency, 2)
+    assert.equal(pending.workspace, undefined)
+    await read(h, '/chats/' + chat + '/interrupt', { turn: follow.turn })
   } finally {
     release.resolve()
     await Promise.all([first, other, repeat])
   }
   assert.ok(entered.has('repeat'))
+  assert.ok(!entered.has('follow'))
   for (const path of entered.values()) assert.equal(existsSync(path), false)
+})
+
+test('simultaneous worktree edits in full access merge independent changes and retain conflicts', async t => {
+  const workflowDir = makeTempDir()
+  writeSteps(workflowDir, 'auto', ['agent.queue', { concurrency: 2, worktree: true }],
+    ['agent.call', { text: '{{input.name}}', provider: 'fixture', mode: 'full' }])
+  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
+  const { project, cwd, git } = await gitProject(h)
+  const { definitions, workflows } = h.host.ctx
+  let ready = Promise.withResolvers<void>()
+  const paths = new Set<string>()
+  t.after(() => {
+    for (const path of paths) if (path !== cwd && existsSync(path)) git('worktree', 'remove', path)
+  })
+  h.host.ctx.plugin({ name: 'fixture', inject: ['agents'], apply(ctx) {
+    ctx.agents.register({ id: 'fixture', name: 'Fixture', history: 'messages',
+      modes: [{ id: 'ask', name: 'Ask', policy: 'ask' },
+        { id: 'full', name: 'Full', policy: 'full-access', confirmation: 'Accept?' }],
+      async models() { return [] },
+      async run({ text, cwd: path }) {
+        const name = text.split('\n').at(-1)!
+        paths.add(path)
+        writeFileSync(join(path, name.startsWith('change-') ? 'file' : name), name)
+        if (paths.size === 2) ready.resolve()
+        await ready.promise
+      },
+    })
+  } })
+  const { accessGrant } = await read(h, '/workflow-access', {
+    definitionId: 'auto', nodeId: 'step2', project, provider: 'fixture', mode: 'full', confirmed: true,
+  })
+  const graph = definitions.load(definitions.get('auto')!).graph
+  Object.assign(graph.nodes[1]!.config!, { project, accessGrant })
+  definitions.saveGraph({ id: 'auto', ...graph })
+  const runs = await Promise.all(['alpha', 'beta'].map(name => workflows.start('auto', { name })))
+  await workflows.waitForIdle(undefined, AbortSignal.timeout(8000))
+  for (const { runId } of runs) {
+    const run = (await workflows.get(runId))!
+    assert.equal(run.status, 'completed', run.error?.message)
+  }
+  assert.equal(git('rev-list', '--count', 'HEAD'), '3')
+  for (const name of ['alpha', 'beta']) assert.equal(readFileSync(join(cwd, name), 'utf8'), name)
+  for (const path of paths) assert.equal(existsSync(path), false)
+
+  paths.clear()
+  ready = Promise.withResolvers<void>()
+  const changes = ['change-left', 'change-right']
+  const conflicting = await Promise.all(changes.map(name => workflows.start('auto', { name })))
+  await workflows.waitForIdle(undefined, AbortSignal.timeout(8000))
+  const results = await Promise.all(conflicting.map(({ runId }) => workflows.get(runId)))
+  assert.deepEqual(results.map(run => run!.status).sort(), ['completed', 'failed'])
+  const failed = results.findIndex(run => run!.status === 'failed')
+  assert.match(results[failed]!.error!.message, /冲突/)
+  assert.equal(readFileSync(join(cwd, 'file'), 'utf8'), changes[1 - failed])
+  const retained = [...paths].filter(path => existsSync(path))
+  assert.equal(retained.length, 1)
+  assert.equal(readFileSync(join(retained[0]!, 'file'), 'utf8'), changes[failed])
+  assert.equal(git('status', '--porcelain'), '')
 })
 
 test('Issue worktrees require review, restore the original chat and undo only the chosen repair on the latest branch', async t => {
   const workflowDir = makeTempDir('worktree-flow-')
-  writeSteps(workflowDir, 'repair', ['agent.call', {
-    project: '{{input.project}}', issue: '{{input.issue}}', text: 'fix 19', provider: 'fixture', worktree: true,
+  writeSteps(workflowDir, 'repair', ['agent.queue', { worktree: true }], ['agent.call', {
+    project: '{{input.project}}', issue: '{{input.issue}}', text: 'fix 19', provider: 'fixture',
   }])
   const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
   const { cwd, git, project, file } = await gitProject(h)
@@ -642,6 +857,8 @@ test('Issue worktrees require review, restore the original chat and undo only th
   }
   assert.equal(task.runId, runId)
   assert.equal(task.definitionId, 'repair')
+  assert.equal(task.nodeId, 'step2')
+  assert.deepEqual(task.schedule, { ...schedule, worktree: true })
   const step = { runId, callIndex: task.callIndex, attempt: 1 }
   assert.equal((await read(h, '/tasks/step', step)).chat, task.chat)
   assert.equal((await api(h, '/tasks/step', { ...step, attempt: 2 })).status, 404)
@@ -665,6 +882,7 @@ test('Issue worktrees require review, restore the original chat and undo only th
   git('commit', '-qm', 'later')
   const undo = await read(h, path + '/undo', {})
   assert.notEqual(undo.chat, task.chat)
+  assert.deepEqual((await history())[0].schedule, task.schedule)
   assert.equal((await api(h, path + '/undo', {})).status, 409)
   await (await review(undo.chat))()
   await until(async () => (await history())[0].status === 'completed')

@@ -5,7 +5,7 @@ import { api, PreviewContext } from './client.modules/ui.js'
 import { ModeConfirmation } from './client.modules/pickers.js'
 import { WikiSettings } from './client.modules/wiki.js'
 import { AgentSettings } from './client.modules/settings.js'
-import { mountIssueTasks } from './client.modules/tasks.js'
+import { mountIssueTasks, scheduleSummary } from './client.modules/tasks.js'
 import { TaskCenter } from './client.modules/center.js'
 import { Agent } from './client.modules/agent.js'
 import { css } from './client.modules/style.js'
@@ -23,6 +23,11 @@ export function apply(ctx) {
     state.selection = state.savedSelection = { section, project, chat, provider }
     state.folds = { openProjects: view?.openProjects ?? {}, more: view?.more ?? {}, recentOpen: view?.recentOpen !== false }
   }
+  ctx.provide('workbench.nodes.flowx-agent', {
+    summary(node) {
+      if (node.type === 'agent.queue') return scheduleSummary(node.config)
+    },
+  })
   ctx.provide('agent.projectDirectory', () => state.directory)
   let nextDraft = 0
   // Keep the grid tracks for scroll restoration, without retaining a source,

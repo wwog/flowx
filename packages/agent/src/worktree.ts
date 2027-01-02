@@ -6,7 +6,23 @@ import { promisify } from 'node:util'
 import type { TurnSink } from './provider.ts'
 
 const exec = promisify(execFile)
-const merging = new Set<string>()
+const merging = new Map<string, Promise<void>>()
+
+// Linked worktrees share a repository. Only serialize the short Git operations
+// that inspect or change the checkout, never the Agent or a human decision.
+async function withMergeLock<T>(repo: string, signal: AbortSignal, action: () => Promise<T>) {
+  const previous = merging.get(repo)
+  const slot = Promise.withResolvers<void>()
+  merging.set(repo, slot.promise)
+  try {
+    await previous
+    signal.throwIfAborted()
+    return await action()
+  } finally {
+    if (merging.get(repo) === slot.promise) merging.delete(repo)
+    slot.resolve()
+  }
+}
 
 export interface Workspace {
   repo: string
@@ -68,7 +84,8 @@ async function verifyTarget(cwd: string, ws: Workspace) {
   return current.head
 }
 
-export async function review(cwd: string, ws: Workspace, sink: TurnSink, record: () => void, undo: boolean) {
+export async function review(cwd: string, ws: Workspace, sink: TurnSink, record: () => void,
+  { undo, automatic }: { undo: boolean; automatic: boolean }) {
   const { path, base } = ws
   const { signal } = sink
   signal.throwIfAborted()
@@ -87,39 +104,56 @@ export async function review(cwd: string, ws: Workspace, sink: TurnSink, record:
     await git(path, 'commit', '-m', message)
     const candidate = ws.candidate = await git(path, 'rev-parse', 'HEAD')
     record()
-    const before = ws.before = await verifyTarget(cwd, ws)
-    if (before !== base) {
-      await git(cwd, 'merge-base', '--is-ancestor', base, before)
-      const integrated = await git(cwd, 'merge-tree', '--write-tree', before, candidate)
-        .catch(() => { throw new Error('与目标分支冲突，已保留 worktree') })
-      ws.proposed = await git(cwd, 'commit-tree', integrated, '-p', before, '-m', message)
-    } else ws.proposed = candidate
-    record()
-    await git(cwd, 'diff', '--check', before, ws.proposed)
-    const diff = await git(cwd, 'diff', '--no-color', '--no-ext-diff', '--no-textconv', before, ws.proposed)
-    if (!diff) throw new Error('目标分支上没有可合并的差异')
-    signal.throwIfAborted()
-    const answer = await sink.ask({
-      kind: 'merge', title: undo ? '确认合并撤回改动' : '确认合并修复',
-      reason: ws.branch.slice(11) + ' · ' + before.slice(0, 10) + ' → ' + ws.proposed.slice(0, 10),
-      summary: await git(cwd, 'diff', '--stat', before, ws.proposed), detail: diff,
-    }, signal)
-    signal.throwIfAborted()
-    if (!answer.accept) throw new Error('已拒绝合并，保留 worktree')
-    if (merging.has(ws.repo)) throw new Error('仓库正在合并其他任务，已保留 worktree')
-    merging.add(ws.repo)
-    try {
+    async function propose() {
+      const before = ws.before = await verifyTarget(cwd, ws)
+      let proposed = candidate
+      if (before !== base) {
+        await git(cwd, 'merge-base', '--is-ancestor', base, before)
+        const integrated = await git(cwd, 'merge-tree', '--write-tree', before, candidate)
+          .catch(() => { throw new Error('与目标分支冲突，已保留 worktree') })
+        proposed = await git(cwd, 'commit-tree', integrated, '-p', before, '-m', message)
+      }
+      ws.proposed = proposed
+      record()
+      await git(cwd, 'diff', '--check', before, proposed)
+      const diff = await git(cwd, 'diff', '--no-color', '--no-ext-diff', '--no-textconv', before, proposed)
+      if (!diff) throw new Error('目标分支上没有可合并的差异')
+      return { before, proposed, diff, summary: await git(cwd, 'diff', '--stat', before, proposed) }
+    }
+    type Proposal = Awaited<ReturnType<typeof propose>>
+    async function confirm({ before, proposed, diff, summary }: Proposal) {
+      signal.throwIfAborted()
+      const answer = await sink.ask({
+        kind: 'merge', title: undo ? '确认合并撤回改动' : '确认合并修复',
+        reason: ws.branch.slice(11) + ' · ' + before.slice(0, 10) + ' → ' + proposed.slice(0, 10),
+        summary, detail: diff,
+      }, signal)
+      signal.throwIfAborted()
+      if (!answer.accept) throw new Error('已拒绝合并，保留 worktree')
+    }
+    async function apply({ before, proposed }: Proposal) {
       if (await verifyTarget(cwd, ws) !== before) throw new Error('审批后目标提交已变化，已保留 worktree')
       signal.throwIfAborted()
       // Once Git starts, observe the actual outcome even if cancellation arrives.
       ws.applying = true
       record()
-      await git(cwd, 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', ws.proposed)
-      if (await git(cwd, 'rev-parse', 'HEAD') !== ws.proposed) throw new Error('请核实目标分支的合并结果')
+      await git(cwd, 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', proposed)
+      if (await git(cwd, 'rev-parse', 'HEAD') !== proposed) throw new Error('请核实目标分支的合并结果')
       ws.applying = false
-      ws.merged = ws.proposed
+      ws.merged = proposed
       record()
-    } finally { merging.delete(ws.repo) }
+    }
+    if (automatic) {
+      await withMergeLock(ws.repo, signal, async () => {
+        const proposal = await propose()
+        await confirm(proposal)
+        await apply(proposal)
+      })
+    } else {
+      const proposal = await withMergeLock(ws.repo, signal, propose)
+      await confirm(proposal)
+      await withMergeLock(ws.repo, signal, () => apply(proposal))
+    }
   }
   // Never force-remove unexpected edits or untracked files.
   await git(cwd, 'worktree', 'remove', path).then(() => { ws.cleaned = true }, () => { ws.cleaned = false })

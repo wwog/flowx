@@ -15,7 +15,7 @@ test('the distribution has one plugin per product, including nodes hidden until 
     'flowx-app-jira': names.map(name => 'jira.' + name),
     'flowx-app-tapd': names.map(name => 'tapd.' + name),
     'flowx-app-weixin': ['weixin.send', 'weixin.receive'],
-    'flowx-agent': ['agent.call', 'agent.sessions', 'agent.personal.briefing', 'agent.personal.delegate',
+    'flowx-agent': ['agent.call', 'agent.queue', 'agent.sessions', 'agent.personal.briefing', 'agent.personal.delegate',
       'agent.personal.memory', 'agent.personal.goal'],
   }
   const ids = plugins.map((p: { name: string }) => p.name)

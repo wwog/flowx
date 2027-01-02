@@ -1,3 +1,4 @@
+import type { Scheduling } from './workflow-queue.ts'
 import type { BoundChannel, DiscoveryCard, DiscoverySession } from '@flowx/discovery'
 import type { NodeLocation } from '@flowx/sdk'
 import type { Disposer } from '@flowx/kernel'
@@ -321,7 +322,7 @@ export interface IssueLink {
 
 export interface AgentCall {
   issue?: IssueLink
-  worktree?: boolean
+  schedule?: Scheduling
   project?: string
   provider: string
   text: string

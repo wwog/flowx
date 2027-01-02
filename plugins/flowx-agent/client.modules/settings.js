@@ -14,7 +14,7 @@ export function AgentSettings({ shell, css, FilePicker }) {
   function submit(e) {
     e.preventDefault()
     return run(async () => {
-      set(await api('/settings', { archiveDays: Number(values.archiveDays), concurrency: Number(values.concurrency),
+      set(await api('/settings', { archiveDays: Number(values.archiveDays),
         promptSuggestions: values.promptSuggestions, scrollDate: values.scrollDate, syncReplies: values.syncReplies }))
       save(true)
     })
@@ -43,8 +43,7 @@ export function AgentSettings({ shell, css, FilePicker }) {
         toggle('promptSuggestions', t('提示词建议'), t('Codex 偶尔会根据项目对话建议下一条消息。按 Tab 填入草稿。生成建议可能消耗模型额度。')),
         toggle('syncReplies', t('同步 Personal Agent 本地回复'), t('把电脑提问的最终文字回复发到所有可发送的本人私聊。手机来信只回原渠道。')),
         toggle('scrollDate', t('滚动时显示日期'), t('翻看消息时，在对话顶部短暂显示日期。关闭后仍保留消息之间的时间分组。')),
-        setting('archiveDays', t('工作流会话归档天数'), t('默认闲置 3 天后归档，填 0 关闭。置顶、手动创建和进行中的会话会保留。取消置顶后按上次活动时间计算，恢复归档后重新计时。'), 0, 3650),
-        setting('concurrency', t('每个项目的并发数'), t('独立 worktree 任务可同时运行 1 到 8 个。同一事项和直接写入项目目录的任务依次执行。'), 1, 8)),
+        setting('archiveDays', t('工作流会话归档天数'), t('默认闲置 3 天后归档，填 0 关闭。置顶、手动创建和进行中的会话会保留。取消置顶后按上次活动时间计算，恢复归档后重新计时。'), 0, 3650)),
       h('div', { className: 'fx-pref-actions' }, saved && h('span', { role: 'status' }, t('已保存')),
         h('button', { className: 'fx-btn fx-btn-primary', disabled: busy }, t('保存设置')))),
     data && h('section', null,

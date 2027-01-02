@@ -5,19 +5,22 @@ import { JSDOM } from 'jsdom'
 import { sleep, waitFor } from './helpers.ts'
 import { boot, setupClient, windowStream } from './dom.ts'
 
-test('Agent queue groups, sidebar and issue rows share the chat prompts and clear them on refresh', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+test('Workflow dispatch lives in Task center, groups prompts and keeps the reading position on refresh', async t => {
+  const mount = setupClient(t, { unmountMs: 25, visual: true })
   const stream = windowStream(t)
   const task = (turn: string, status: string, waiting: string | null = null) => ({
     turn, chat: turn, title: turn, status, waiting, project: 'p', created: 1, runId: turn, callIndex: 1,
   })
-  const first = { ...task('发送报告', 'running', 'approval'), workspace: { branch: 'refs/heads/demo', path: 'here' } }
+  const first = { ...task('发送报告', 'running', 'approval'), schedule: { concurrency: 2, maxQueued: 0, worktree: true },
+    workspace: { branch: 'refs/heads/demo', path: 'here' } }
   const second = task('选择范围', 'running', 'input')
   const tasks = [first, second, task('汇总', 'running'), task('同步', 'queued'), task('整理', 'completed')]
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url === '/api/agent/tasks/issue') return Response.json(tasks)
+    if (url === '/api/agent/tasks/center') return Response.json({ goals: [], dispatches: [], chats: [] })
+    if (url === '/api/agent/tasks/workflows') return Response.json({ tasks, projects: [{ id: 'p', name: 'Demo' }] })
     assert.equal(url, '/api/agent')
-    return Response.json({ tasks, settings: { concurrency: 3 }, projects: [{ id: 'p', name: 'Demo', bindings: {} }],
+    return Response.json({ projects: [{ id: 'p', name: 'Demo', bindings: {} }],
       providers: [], channels: [], chats: tasks.map(t => ({ id: t.chat, title: t.title, project: t.project, waiting: t.waiting })) })
   })
   const kernel = await mount(['flowx-agent', 'ui-shell'])
@@ -30,14 +33,17 @@ test('Agent queue groups, sidebar and issue rows share the chat prompts and clea
   assert.deepEqual(texts('.ag-task-line .ag-chat-prompt'), prompts)
   close()
   kernel.get('shell').navigate('agent', { project: 'p' })
-  const button = await wait('[aria-label="智能体队列"]')
-  assert.equal(button.getAttribute('aria-description'), '4 个任务，待审批，需要用户输入')
-  assert.deepEqual(texts('.ag-queue-link .ag-chat-prompt'), prompts)
+  await wait('.ag-recent .ag-chat .input')
+  assert.equal(document.querySelector('[aria-label="智能体队列"]'), null)
   assert.deepEqual(texts('.ag-recent .ag-chat .ag-chat-prompt'), prompts)
-  button.querySelector<HTMLElement>('.input')!.click()
-  const queue = await wait('.ag-queue')
-  assert.deepEqual(texts('.ag-queue h2'), ['待审批 · 1', '需要用户输入 · 1', '处理中 · 1', '排队中 · 1', '最近结束 · 1'])
+  kernel.get('shell').navigate('tasks')
+  const button = await wait('[aria-label="工作流调度"]')
+  button.click()
+  const queue = await wait('.ag-workflow-tasks')
+  await wait('.ag-workflow-tasks .ag-task-line .input')
+  assert.deepEqual(texts('.ag-workflow-tasks h2'), ['待审批 · 1', '需要用户输入 · 1', '处理中 · 1', '排队中 · 1', '最近结束 · 1'])
   assert.deepEqual(texts('.ag-task-line span'), [...prompts, '处理中', '排队中', '已完成'])
+  assert.match(queue.querySelector('.ag-task-meta')!.textContent, /并发 2 · 最多等待 0 · worktree/)
   const details = queue.querySelector('details')!
   details.open = true
   // jsdom has no layout. Model the last row moving up as 52px headings disappear.
@@ -52,7 +58,7 @@ test('Agent queue groups, sidebar and issue rows share the chat prompts and clea
   first.waiting = 'input'
   stream().emit('refresh', {})
   await waitFor(() => queue.querySelector('h2')?.textContent === '需要用户输入 · 2')
-  assert.deepEqual(texts('.ag-queue-link .ag-chat-prompt'), ['需要用户输入'])
+  assert.deepEqual(texts('.ag-task-line .ag-chat-prompt'), ['需要用户输入', '需要用户输入'])
   assert.equal(queue.querySelector('details'), details)
   assert.ok(details.open)
   assert.equal(history.getBoundingClientRect().top, position)
@@ -60,12 +66,24 @@ test('Agent queue groups, sidebar and issue rows share the chat prompts and clea
   stream().emit('refresh', {})
   await waitFor(() => queue.querySelector('h2')?.textContent === '处理中 · 3')
   assert.equal(document.querySelector('.ag-chat-prompt'), null)
-  assert.equal(button.getAttribute('aria-description'), '4 个任务')
-  assert.deepEqual(texts('.ag-queue-link .fx-side-count'), ['4'])
   assert.equal(history.getBoundingClientRect().top, position)
+  const before = queue.scrollTop
+  button.click()
+  await sleep(20)
+  assert.equal(queue.scrollTop, before)
+  assert.equal(queue.querySelector('details'), details)
+  const search = await wait('.ag-center input') as HTMLInputElement
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(search, '同步')
+  search.dispatchEvent(new window.Event('input', { bubbles: true }))
+  await waitFor(() => queue.querySelectorAll('.ag-task').length === 1)
+  assert.equal(queue.scrollTop, 0)
+  assert.match(queue.textContent!, /取消排队/)
+  ;(await wait('[aria-label="会话与委托"]')).click()
+  await waitFor(() => search.value === '')
+  assert.equal(document.querySelector('.ag-workflow-tasks'), null)
 })
 
-test('Settings, issue history, restored Agent chat, queue and run snapshot share the same task identity', async t => {
+test('Settings, issue history, restored Agent chat, workflow dispatch and run snapshot share the same task identity', async t => {
   const dom = new JSDOM('<div id="flowx-root"></div>', { url: 'http://localhost', pretendToBeVisual: true })
   const { window } = dom
   const { document } = window
@@ -82,7 +100,7 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   const task = { runId: 'run-19', definitionId: 'repair', workflowTitle: workflow.title, callIndex: 4,
     turn: 'turn', chat: 'chat', title: '修复登录', created: 1, status: 'completed', project: 'p', issue,
     archived: true, canUndo: true, workspace: { branch: 'refs/heads/main', path: 'here', merged: 'abc123' } }
-  let settings = { syncReplies: false, archiveDays: 3, concurrency: 1, promptSuggestions: true, scrollDate: true }
+  let settings = { syncReplies: false, archiveDays: 3, promptSuggestions: true, scrollDate: true }
   let undo = 0
   let pinned = false
   let personal = '手动聊天'
@@ -125,8 +143,10 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
       personal = data.title ?? ''
       return Response.json({ ok: true })
     }
+    if (path === '/api/agent/tasks/center') return Response.json({ goals: [], dispatches: [], chats: [] })
+    if (path === '/api/agent/tasks/workflows') return Response.json({ tasks: [task], projects: [{ id: 'p', name: 'Demo' }] })
     if (path === '/api/agent') return Response.json({
-      tasks: [task], settings, providers: [], sources: [], projects: [{ id: 'p', name: 'Demo', bindings: {} }],
+      settings, providers: [], sources: [], projects: [{ id: 'p', name: 'Demo', bindings: {} }],
       channels: [], chats: task.archived ? [] : [
         { id: task.chat, title: task.title, project: 'p', provider: 'test', pinned, workflowRun: { definitionId: workflow.id, runId: task.runId } },
         ...(personal ? [{ id: 'personal', title: personal, project: 'p', provider: 'test', workflowRun: null }] : []),
@@ -174,6 +194,7 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   assert.equal(document.documentElement.style.colorScheme, 'dark')
   await click('[data-section=agent]')
   const field = await wait('input[aria-label=工作流会话归档天数]') as HTMLInputElement
+  assert.equal(document.querySelector('input[aria-label=每个项目的并发数]'), null)
   const toggle = await wait('[aria-labelledby=ag-promptSuggestions][aria-checked=true]')
   const date = await wait('[aria-labelledby=ag-scrollDate][aria-checked=true]')
   const pane = await wait('.fx-settings')
@@ -192,7 +213,7 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   field.dispatchEvent(new window.Event('input', { bubbles: true }))
   await click('.fx-pref-actions button')
   await wait('.fx-pref-actions [role=status]')
-  assert.deepEqual(settings, { syncReplies: true, archiveDays: 7, concurrency: 1, promptSuggestions: false, scrollDate: false })
+  assert.deepEqual(settings, { syncReplies: true, archiveDays: 7, promptSuggestions: false, scrollDate: false })
   assert.equal(pane.scrollTop, 72)
   assert.equal(await wait('[aria-labelledby=ag-promptSuggestions][aria-checked=false]'), toggle)
   const archive = [...pane.querySelectorAll('button')].find(b => b.textContent === '已归档对话')
@@ -269,7 +290,8 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   await wait('.fx-explorer-description')
   await click('.fx-explorer-detail button')
   await click('[data-nav=agent]')
-  await click('[aria-label="智能体队列"]')
+  await click('[data-nav=tasks]')
+  await click('[aria-label="工作流调度"]')
   assert.match((await wait('.ag-task')).textContent!, /缺陷修复/)
   await click('[aria-label=执行历史]')
   assert.match((await wait('.fx-history-kv')).textContent!, /run-19/)
@@ -280,7 +302,8 @@ test('Settings, issue history, restored Agent chat, queue and run snapshot share
   assert.ok(back)
   back.click()
   assert.equal((await wait('.ag-user')).textContent, '原会话内容')
-  await click('[aria-label="智能体队列"]')
+  await click('[data-nav=tasks]')
+  await click('[aria-label="工作流调度"]')
   await click('[aria-label="智能体撤回"]')
   await click('.fx-modal .fx-btn-danger')
   await wait('.ag-user')

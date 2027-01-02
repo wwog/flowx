@@ -1,5 +1,5 @@
 import { Cron } from 'croner'
-import { FlowxError, hasGraphTemplate, z, type WorkflowDefinition } from '@flowx/sdk'
+import { FlowxError, hasGraphTemplate, z, type WorkflowDefinition, type WorkflowGraph } from '@flowx/sdk'
 import { missingNodeError, type AnyNodeDefinition, type NodesService } from './nodes.ts'
 
 export interface NodeIssue {
@@ -100,6 +100,12 @@ export function requiredApp(node: AnyNodeDefinition, config: Record<string, unkn
   return id
 }
 
+export function nextStep(graph: WorkflowGraph, nodeId: string) {
+  const edge = graph.edges.find(e => e.from === nodeId && !e.fromPort)
+  const node = edge && graph.nodes.find(n => n.id === edge.to)
+  return node && { id: node.id, type: node.type, config: structuredClone(node.config) }
+}
+
 // Diagnostics describe the current machine, never the saved graph or a pinned run.
 export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinition, { stepsOnly = false, dependencies, locale = 'zh' }: {
   locale?: Locale
@@ -144,7 +150,9 @@ export function checkWorkflow(nodes: NodesService, definition: WorkflowDefinitio
       if (dependency) issues.push({ nodeId, kind: 'local', message: dependency })
       const errors = checkInput(node, config, dynamic, locale)
       for (const [field, message] of errors) issues.push({ nodeId, kind: 'input', field, message })
-      const message = node.checkConfig?.(structuredClone(config), dynamic, { definitionId: definition.id, nodeId })
+      const message = node.checkConfig?.(structuredClone(config), dynamic, {
+        definitionId: definition.id, nodeId, nextStep: () => nextStep(definition.graph, nodeId),
+      })
       if (message !== undefined && typeof message !== 'string') throw new TypeError()
       if (message) issues.push({ nodeId, kind: 'local', message })
     } catch {

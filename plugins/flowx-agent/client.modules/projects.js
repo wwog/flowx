@@ -150,7 +150,7 @@ export function PersonalTree({ data, home, children: index, dispatches, conversa
 
 const projectChatLimit = 5
 
-export function Sidebar({ data, project, chatId, readTurn, state, select, open, showQueue, shell, updateChat, visit }) {
+export function Sidebar({ data, project, chatId, readTurn, state, select, open, shell, updateChat, visit }) {
   const { selection } = state
   const { section } = selection
   const spin = useMemo(() => progressMotion(visit), [visit])
@@ -182,8 +182,6 @@ export function Sidebar({ data, project, chatId, readTurn, state, select, open, 
       x: keyboard ? rect.left + 12 : e.clientX, y: keyboard ? rect.bottom : e.clientY })
   }
   const matches = text => !search || text.toLowerCase().includes(search.trim().toLowerCase())
-  const queued = (data.tasks || []).filter(t => ['queued', 'running'].includes(t.status))
-  const prompts = Object.keys(promptLabels).filter(kind => queued.some(t => promptKind(t.waiting) === kind))
   const pinned = data.chats.filter(c => c.pinned && matches(c.title))
   const recent = data.chats.filter(c => !c.pinned && matches(c.title)).slice(0, search ? undefined : 20)
   const recentExpanded = !!search || recentOpen
@@ -222,15 +220,8 @@ export function Sidebar({ data, project, chatId, readTurn, state, select, open, 
         filter('')
       } }),
     button(t('新聊天'), () => select(''), [icon('new'), t('新聊天')], {
-      className: 'ag-new', 'aria-current': project?.id === '' && !chatId && section !== 'queue' ? 'page' : undefined,
+      className: 'ag-new', 'aria-current': project?.id === '' && !chatId ? 'page' : undefined,
     }),
-    h('div', { className: 'ag-row ag-queue-link' + (section === 'queue' ? ' selected' : '') },
-      button(t('智能体队列'), showQueue, [icon('menu'), h('span', null, h('span', { className: 'ag-queue-prefix' }, t('智能体') + (t.language === 'en' ? ' ' : '')), t('队列')),
-        queued.length > 0 && h('span', { className: 'ag-queue-meta', 'aria-hidden': true },
-          prompts.map(promptBadge), h('span', { className: 'fx-side-count' }, queued.length))], {
-        className: 'ag-label',
-        'aria-description': queued.length ? [queued.length + t(' 个任务'), ...prompts.map(kind => promptLabels[kind])].join('，') : undefined,
-      })),
     h('div', { className: 'ag-tree fx-scroll', onScroll: () => setMenu(null) },
       !!pinned.length && h('div', { className: 'ag-section' }, t('置顶')),
       pinned.map(row('recent')),

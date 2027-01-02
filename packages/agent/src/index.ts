@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { toUSVString } from 'node:util'
 import type { Context } from '@flowx/kernel'
+import { FlowxError } from '@flowx/sdk'
 import { projectSources, type ProjectService } from '@flowx/projects'
 import { objectBody, HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
 import { agentStore, directory, previewTitle, type Chat, type Turn } from './store.ts'
@@ -28,6 +29,7 @@ import { promptSuggestions } from './suggestions.ts'
 import { checkBinding, type Task } from './tasks.ts'
 import { prepare, review } from './worktree.ts'
 import { applyFilePatch } from './file-patch.ts'
+import { scheduling } from './workflow-queue.ts'
 import { registerNodes } from './nodes.ts'
 export type * from './provider.ts'
 export { normalizeAgentUsage } from './provider.ts'
@@ -107,9 +109,10 @@ export function apply(ctx: Context, raw: unknown) {
   const providers = new Map<string, { provider: AgentProvider; owner: string }>()
   const suggestionsEnabled = () => ctx.storage.get('promptSuggestions') !== false
   const syncReplies = () => ctx.storage.get('syncReplies') === true
+  const archiveDays = () => Number(ctx.storage.get('archiveDays') ?? 3)
   const settings = () => ({
     syncReplies: syncReplies(),
-    ...store.tasks.settings(), promptSuggestions: suggestionsEnabled(), scrollDate: ctx.storage.get('scrollDate') !== false,
+    archiveDays: archiveDays(), promptSuggestions: suggestionsEnabled(), scrollDate: ctx.storage.get('scrollDate') !== false,
   })
   const suggestions = promptSuggestions(store, suggestionsEnabled, chatAgent, entry => checkedDirectory(project(entry.project).cwd))
   // A snapshot and the initial SSE handshake can finish in either order.
@@ -121,7 +124,7 @@ export function apply(ctx: Context, raw: unknown) {
     revision++
     broadcast(event, data)
   }
-  const { active, enqueue, dispatchQueued, stopTurns, grants, runningChats, workerCapacity } = turnQueue(
+  const { active, enqueue, admitWorkflow, stopTurns, grants, runningChats, workerCapacity } = turnQueue(
     store, send, () => ctx.blobs, () => ctx.emit('flowx/agent-activity-changed'), routeApproval)
   // The host owns the personal session lifetime. Each connector owns only its route and pending replies.
   const personal = new Map<string, ChannelBinding>()
@@ -281,7 +284,7 @@ export function apply(ctx: Context, raw: unknown) {
     if (linked) return sessionOperation(id, () => linked.sessions.release(linked.session)).catch(() => {})
   }
   function archive() {
-    const ids = store.tasks.archive()
+    const ids = store.tasks.archive(archiveDays())
     for (const id of ids) void leaveChat(id)
     if (ids.length) send('refresh')
   }
@@ -332,8 +335,8 @@ export function apply(ctx: Context, raw: unknown) {
               return '事项与本地项目绑定不匹配，请检查事项来源和项目设置'
             }
           }
-        } else if (config.issue || config.worktree === true) {
-          return '关联事项或使用独立 worktree 需要选择本地项目'
+        } else if (config.issue) {
+          return '关联事项需要选择本地项目'
         }
       }
       const agent = dynamic.has('provider') ? undefined : providers.get(field('provider') || 'codex')
@@ -477,17 +480,22 @@ export function apply(ctx: Context, raw: unknown) {
           id = sessions({ project: input.project, provider: input.provider, taskKey: input.taskKey })[0]?.chat
         }
       }
+      const schedule = input.schedule === undefined ? undefined : scheduling.parse(input.schedule)
       // Lookup and reservation are synchronous on this single host.
       const job = start({ ...input, chat: id }, {
         signal, approvalChat: input.approvalChat,
         origin: {
           nodeId: origin.nodeId, runId: origin.runId, callIndex: origin.callIndex, attempt: origin.attempt,
           definitionId: origin.definitionId, workflowTitle: origin.workflowTitle,
-          taskKey: input.taskKey, issue: input.issue, worktree: input.worktree,
+          taskKey: input.taskKey, issue: input.issue, schedule, worktree: schedule?.worktree,
         },
       })
       await job.done
       signal.throwIfAborted()
+      // Only an explicit user stop cancels the run. An unloaded provider or
+      // crashed host must not masquerade as a user decision.
+      const reason = job.controller.signal.reason
+      if (reason instanceof FlowxError && reason.kind === 'cancelled') throw reason
       const { turn } = job
       if (turn.status !== 'completed') throw new Error(turn.error || '智能体轮次已中断')
       const text = turn.items.findLast(item => item.type === 'message')?.text ?? ''
@@ -743,10 +751,9 @@ export function apply(ctx: Context, raw: unknown) {
   })
   ctx.server.route('GET', '/api/agent/settings', settings)
   post('/settings', data => {
-    const { archiveDays, concurrency, promptSuggestions, scrollDate } = data
-    if (typeof archiveDays !== 'number' || !Number.isInteger(archiveDays) || archiveDays < 0 || archiveDays > 3650 ||
-        typeof concurrency !== 'number' || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
-      invalid('归档天数须为 0 至 3650 的整数，并发数须为 1 至 8 的整数')
+    const { archiveDays, promptSuggestions, scrollDate } = data
+    if (typeof archiveDays !== 'number' || !Number.isInteger(archiveDays) || archiveDays < 0 || archiveDays > 3650) {
+      invalid('归档天数须为 0 至 3650 的整数')
     }
     if (typeof promptSuggestions !== 'boolean') invalid('请选择是否开启提示词建议')
     if (typeof scrollDate !== 'boolean') invalid('请选择是否在滚动时显示日期')
@@ -757,10 +764,8 @@ export function apply(ctx: Context, raw: unknown) {
     ctx.storage.set('promptSuggestions', promptSuggestions)
     ctx.storage.set('scrollDate', scrollDate)
     if (!promptSuggestions) suggestions.clear()
-    store.tasks.configure(archiveDays, concurrency)
+    ctx.storage.set('archiveDays', archiveDays)
     archive()
-    dispatchQueued(concurrency)
-    wakeGoals()
     send('refresh')
     return settings()
   })
@@ -771,8 +776,10 @@ export function apply(ctx: Context, raw: unknown) {
       (!task.undoStatus || task.undoStatus === 'failed' || task.undoStatus === 'interrupted')
     return { ...task, waiting, canUndo }
   }
-  function worktreeOrigin({ runId, callIndex, attempt, definitionId, workflowTitle, issue }: Task) {
-    return { runId, callIndex, attempt, definitionId, workflowTitle, issue, worktree: true }
+  function worktreeOrigin({ runId, callIndex, attempt, definitionId, workflowTitle, nodeId, issue, schedule }: Task) {
+    // These actions create another worktree for the original task. Keep its
+    // dispatch constraints, never its access grant or approval channel.
+    return { runId, callIndex, attempt, definitionId, workflowTitle, nodeId, issue, schedule, worktree: true }
   }
   function taskById(id: string) {
     const task = store.tasks.get(id)
@@ -822,6 +829,10 @@ export function apply(ctx: Context, raw: unknown) {
   ctx.server.route('GET', '/api/agent/running', () => ({
     chats: store.runningChats(runningChats).map(row => ({ ...row, workflow: !!active.get(row.id)?.origin })),
   }))
+  ctx.server.route('GET', '/api/agent/tasks/workflows', () => ({
+    cursor: cursor(), tasks: store.tasks.workflowTasks().map(summary),
+    projects: store.projects().map(({ id, name }) => ({ id, name })),
+  }))
   ctx.server.route('GET', '/api/agent/tasks/center', () => {
     const homes = store.channels().map(c => c.id)
     const reports = homes.flatMap(id => store.dispatches.recent(id).map(liveReport))
@@ -836,7 +847,7 @@ export function apply(ctx: Context, raw: unknown) {
       const job = active.get(id)
       const waiting = waitingFor(job) ?? (questions.has(id) ? 'asyncInput' : null)
       return { id, title: row.title, project: row.project, projectName: row.projectName, personal: !!row.channel,
-        available: providers.get(row.provider)?.owner === row.owner, workflowRun: !!row.runId,
+        available: providers.get(row.provider)?.owner === row.owner,
         running: !!job, steerable: !!job?.steer, waiting, updated: row.updated, lastTurn: row.lastTurn,
         status: waiting ?? (job?.stalled ? 'stalled' : job?.turn.status ?? row.lastStatus),
         recent: row.recent || !!job || !!waiting }
@@ -859,7 +870,6 @@ export function apply(ctx: Context, raw: unknown) {
     }
     return {
       cursor: cursor(),
-      tasks: store.tasks.queue().map(summary),
       settings: settings(),
       providers: Array.from(providers.values(), ({ provider }) => ({
         id: provider.id, name: provider.name, modes: provider.modes, defaultChatMode: defaultChatMode(provider),
@@ -1189,7 +1199,11 @@ export function apply(ctx: Context, raw: unknown) {
   })
   post('/chats/:id/interrupt', (data, id) => {
     const job = active.get(id)
-    if (job && job.turn.id === data.turn) job.controller.abort()
+    if (job && job.turn.id === data.turn) {
+      job.controller.abort(job.origin ? new FlowxError('AGENT_CANCELLED',
+        job.turn.status === 'queued' ? '用户取消了智能体排队' : '用户停止了智能体任务',
+        { kind: 'cancelled', name: 'AbortError' }) : undefined)
+    }
     return { ok: true }
   })
   post('/chats/:id/steer', async (data, id) => {
@@ -1650,12 +1664,12 @@ export function apply(ctx: Context, raw: unknown) {
       function record() {
         if (turn.status !== 'running') return
         store.tasks.record(turn.id, ws)
-        send('refresh')
+        send('refresh', { taskChat: turn.chat })
       }
       record()
       const instruction = '请仅在当前独立 worktree 内编辑和测试。不要提交、切换分支、合并、推送或修改其他工作区。由 Flowx 审核并合并。'
       await invoke({ ...prompt, cwd: ws.path, text: instruction + '\n\n' + prompt.text }, sink)
-      await review(input.cwd, ws, sink, record, !!original)
+      await review(input.cwd, ws, sink, record, { undo: !!original, automatic: input.policy === 'full-access' })
     }
   }
 
@@ -1717,6 +1731,8 @@ export function apply(ctx: Context, raw: unknown) {
     }
     const cwd = value?.cwd ?? (verification ? reviewWorkspace(source.goal) : workspace(entry.id))
     if (patching.has(cwd)) throw new HttpError(409, 'BUSY', '正在更新项目文件，请稍后重试')
+    // Reject overflow before creating a private directory or changing a resumed chat's grants.
+    const schedule = origin?.schedule && admitWorkflow(projectId, origin)
     if (!value && !verification) mkdirSync(cwd, { recursive: true })
     checkedDirectory(cwd)
     if (options.edit || existing?.mode !== mode) grants.delete(entry.id)
@@ -1724,7 +1740,7 @@ export function apply(ctx: Context, raw: unknown) {
     const previousMode = options.origin && existing && agent.modes.find(m => m.id === existing.mode)
     const manualMode = previousMode?.policy === 'ask' && permission.policy !== 'ask' ? previousMode.id
       : origin && permission.policy === 'full-access' ? agent.modes[0].id : undefined
-    const job = run(entry, agent, { ...options, origin, manualMode }, {
+    const job = run(entry, agent, { ...options, origin, schedule, manualMode }, {
       verification: verification || undefined, projectChat: projectChat || undefined,
       editSession: options.edit?.session,
       session: resume ? existing?.session ?? undefined : undefined,

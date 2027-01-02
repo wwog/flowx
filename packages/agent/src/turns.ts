@@ -10,7 +10,8 @@ import type { channelDialog, ChannelPrompt, Request } from './channel-dialog.ts'
 import type { channelProgress } from './channel-progress.ts'
 import { storeDetails, type StoredDetails } from './tool-images.ts'
 import { filePrompt, type Attachment } from './attachments.ts'
-import { issueKey, type TaskOrigin } from './tasks.ts'
+import type { TaskOrigin } from './tasks.ts'
+import { workflowQueues } from './workflow-queue.ts'
 import type { Delegation } from './dispatches.ts'
 import { answerMessage } from './answers.ts'
 import { routineCheck } from './pa-approval.ts'
@@ -49,6 +50,7 @@ export interface TurnOptions {
   files?: Attachment[]
   signal?: AbortSignal
   origin?: TaskOrigin
+  schedule?: (job: Active) => void
   delegation?: Delegation
   route?: string
   message?: ChannelMessage
@@ -75,12 +77,11 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
   blobs: () => BlobStore | undefined, activityChanged: () => void,
   routeApproval: (chat: string, turn: string, prompt?: ChannelPrompt) => void) {
   const active = new Map<string, Active>()
-  // Private chats reserve their chat ID but never compete for a workflow slot.
-  const projects = new Map<string, Set<Active>>()
+  const workflows = workflowQueues()
   // Budget only PA workers. Direct conversations and watched sessions remain independent.
   const workers = new Set<Active>()
   function workerCapacity(reserved = 0) {
-    return workers.size + reserved < store.tasks.settings().concurrency
+    return workers.size + reserved < 1
   }
   // One job per chat. Queued jobs and direct deliveries don't run an Agent.
   const runningChats = new Set<string>()
@@ -99,46 +100,16 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
   }
 
   function detach(job: Active) {
-    const { id, project } = job.entry
-    active.delete(id)
+    active.delete(job.entry.id)
     workers.delete(job)
-    const queue = projects.get(project)
-    if (queue?.delete(job) && !queue.size) projects.delete(project)
-  }
-
-  // Jobs for one project are in FIFO order. A blocked job holds its place.
-  function dispatch(queue: Set<Active>, limit = store.tasks.settings().concurrency) {
-    let occupied = 0
-    const issues = new Set<string>()
-    for (const job of queue) {
-      const { issue, worktree } = job.origin!
-      const key = issue && issueKey(issue)
-      if (occupied >= limit || (!worktree && occupied) || (key && issues.has(key))) break
-      if (job.turn.status === 'queued') job.launch()
-      if (!worktree) break
-      if (key) issues.add(key)
-      occupied++
-    }
-  }
-
-  function dispatchQueued(limit: number) {
-    for (const queue of projects.values()) dispatch(queue, limit)
-    dispatchWorkers(limit)
-  }
-
-  function dispatchWorkers(limit = store.tasks.settings().concurrency) {
-    for (const job of workers) {
-      if (limit-- <= 0) break
-      if (job.turn.status === 'queued') job.launch()
-    }
+    if (job.origin?.schedule) workflows.detach(job)
   }
 
   function enqueue(entry: Chat, input: TurnInput, options: TurnOptions & { policy: AgentPolicy; autoMode?: string; clearSession?: boolean },
     execute: (turn: Turn, sink: TurnSink) => Promise<void>) {
-    const { origin, approvalChat, dialog, progress } = options
+    const { origin, approvalChat, dialog, progress, schedule } = options
     const worker = !!options.delegatedCwd
     if (worker && workers.size >= 32) throw new HttpError(409, 'BUSY', '委托队列已满，请稍后再试')
-    const queue = origin && (projects.get(entry.project) ?? new Set<Active>())
     const done = Promise.withResolvers<void>()
     // Provider deltas replace an item by id without disturbing transcript order.
     const items = new Map<string, Item>()
@@ -148,7 +119,7 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     let changes: FileChange[] | undefined
     const pendingDetails = new Map<string, StoredDetails>()
     const turn: Turn = {
-      id: randomUUID(), chat: entry.id, status: origin || worker && !workerCapacity() ? 'queued' : 'running',
+      id: randomUUID(), chat: entry.id, status: schedule || worker && !workerCapacity() ? 'queued' : 'running',
       get items() {
         const result = Array.from(items.values())
         if (reconnecting && turn.status === 'running') result.push(reconnecting)
@@ -282,8 +253,11 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
         if (runningChats.delete(entry.id)) activityChanged()
         flush(true, !!job.replacing, providerStopped && !origin && !entry.channel)
         done.resolve()
-        if (worker && workers.size) dispatchWorkers()
-        if (queue?.size) dispatch(queue)
+        if (worker) {
+          const next = workers.values().next().value
+          if (next?.turn.status === 'queued') next.launch()
+        }
+        if (schedule) workflows.dispatch(entry.project)
       },
     }
     signal.addEventListener('abort', () => {
@@ -467,12 +441,10 @@ export function turnQueue(store: ReturnType<typeof agentStore>, send: ReturnType
     report()
     dialog?.update()
     send('refresh', { started: entry.id })
-    if (queue) {
-      projects.set(entry.project, queue.add(job))
-      dispatch(queue)
-    } else if (turn.status !== 'queued') job.launch()
+    if (schedule) schedule(job)
+    else if (turn.status !== 'queued') job.launch()
     return job
   }
 
-  return { active, enqueue, dispatchQueued, stopTurns, grants, runningChats, workerCapacity }
+  return { active, enqueue, admitWorkflow: workflows.admit, stopTurns, grants, runningChats, workerCapacity }
 }

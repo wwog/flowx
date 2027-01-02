@@ -63,12 +63,20 @@ export function deserializeError(serialized: SerializedError): Error {
 
 export type NodeEffect = 'pure' | 'idempotent' | 'external'
 
-export interface NodeLocation {
+export interface NodeConnections {
+  /** Snapshot of the ordinary, unlabelled exit, for checking adjacent steps. */
+  nextStep?(): Pick<WorkflowGraphNode, 'id' | 'type' | 'config'> | undefined
+}
+
+export interface NodeLocation extends NodeConnections {
   readonly definitionId: string
   readonly nodeId: string
 }
 
-export interface NodeExecutionContext {
+export interface NodeExecutionContext extends NodeConnections {
+  /** Output of the previous call if its ordinary exit led here. A single-step
+   * run with a matching incoming edge has no path and rejects the lookup. */
+  previousOutput?(type: string): unknown
   /** Stable graph node identity, independent of call index and iteration. */
   readonly nodeId?: string
   readonly workflow?: { definitionId: string; workflowTitle?: string }
