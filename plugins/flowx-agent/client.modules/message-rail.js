@@ -261,6 +261,29 @@ function Rail({ prompts, list, follow, storage, chat, visit }) {
     event.preventDefault()
   }
 
+  // Reply deltas may change the open preview, but not its navigation targets.
+  const markers = useMemo(() => prompts.map(({ id: promptId }, i) => {
+    const bookmarked = saved?.has(promptId)
+    return h('button', { key: promptId, type: 'button', 'data-prompt': promptId, 'data-index': i,
+      'aria-label': t('跳到第 ') + (i + 1) + t(' 条用户消息') + (bookmarked ? t('，已添加书签') : ''),
+      'aria-current': i >= first && i <= last || undefined, 'aria-keyshortcuts': 'ArrowRight',
+      'aria-describedby': i === index ? id : undefined, tabIndex: i === (focusIndex < 0 ? first : focusIndex) ? 0 : -1,
+      'data-distance': index >= 0 && Math.abs(index - i) <= 3 ? Math.abs(index - i) : undefined,
+      onFocus: () => { setFocused(promptId); show(promptId) },
+      onPointerDown: e => {
+        if (e.button !== 0) return
+        dragged.current = false
+        drag.current = { pointerId: e.pointerId, index: i }
+        show(promptId)
+        e.currentTarget.setPointerCapture?.(e.pointerId)
+      },
+      onClick: e => {
+        if (e.detail && dragged.current) return
+        show(promptId)
+        jump(i, false)
+      },
+    }, h('span', { 'data-bookmarked': bookmarked || undefined }))
+  }), [signature, t.language, first, last, index, focusIndex, id, saved, list, follow])
   const marked = saved?.has(preview) ?? false
   return h('nav', { className: 'ag-rail', 'aria-label': t('用户消息'), onKeyDown: keyDown,
     onPointerLeave: () => {
@@ -273,28 +296,7 @@ function Rail({ prompts, list, follow, storage, chat, visit }) {
     },
   }, h('div', { className: 'ag-rail-track', ref: track, onScroll: e => positionTrack(e.currentTarget),
     onPointerOver: move, onPointerMove: move, onPointerUp: release, onPointerCancel: release, onLostPointerCapture: release,
-  }, prompts.map((prompt, i) => {
-    const bookmarked = saved?.has(prompt.id)
-    return h('button', { key: prompt.id, type: 'button', 'data-prompt': prompt.id, 'data-index': i,
-      'aria-label': t('跳到第 ') + (i + 1) + t(' 条用户消息') + (bookmarked ? t('，已添加书签') : ''),
-      'aria-current': i >= first && i <= last || undefined, 'aria-keyshortcuts': 'ArrowRight',
-      'aria-describedby': i === index ? id : undefined, tabIndex: i === (focusIndex < 0 ? first : focusIndex) ? 0 : -1,
-      'data-distance': selected && Math.abs(index - i) <= 3 ? Math.abs(index - i) : undefined,
-      onFocus: () => { setFocused(prompt.id); show(prompt.id) },
-      onPointerDown: e => {
-        if (e.button !== 0) return
-        dragged.current = false
-        drag.current = { pointerId: e.pointerId, index: i }
-        show(prompt.id)
-        e.currentTarget.setPointerCapture?.(e.pointerId)
-      },
-      onClick: e => {
-        if (e.detail && dragged.current) return
-        show(prompt.id)
-        jump(i, false)
-      },
-    }, h('span', { 'data-bookmarked': bookmarked || undefined }))
-  })), selected && h('div', { className: 'ag-rail-card', role: 'dialog', 'aria-label': t('消息预览') },
+  }, markers), selected && h('div', { className: 'ag-rail-card', role: 'dialog', 'aria-label': t('消息预览') },
     h('div', { id },
       h('span', null, selected.text?.trim() || t('（无内容）')),
       selected.reply && h(ReplyPreview, { text: selected.reply }),

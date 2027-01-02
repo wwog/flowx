@@ -1,21 +1,27 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import type { AgentProvider, IssueLink } from '../packages/agent/src/provider.ts'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
-import { makeTempDir, waitFor, writeGraph, writeSteps } from './helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { makeTempDir, runToIdle, waitFor, writeGraph, writeSteps } from './helpers.ts'
 import { agentJson as read, agentRequest as api, gitProject } from './agent-helpers.ts'
-import { BASE_ENABLED, hostFor, openSse, startExampleHost, type TestHost } from './host-helpers.ts'
+import { BASE_ENABLED, expectStatus, hostFor, openSse, startExampleHost, type TestHost } from './host-helpers.ts'
 
 const schedule = { concurrency: 1, maxQueued: 32, worktree: false }
 const issue: IssueLink = { app: 'tapd', id: '19', kind: 'bug', site: '', project: '42', title: '无法登录' }
 
 const until = (check: () => Promise<any>) => waitFor(check, 'Agent task', 8000)
 
+function taskHost(t: TestContext, workflowDir?: string) {
+  const enabledPlugins = workflowDir ? [...BASE_ENABLED, 'flowx-agent'] : ['flowx-server', 'flowx-agent']
+  return hostFor(t, { enabledPlugins, workflowDir })
+}
+
 function register(h: TestHost, run: AgentProvider['run'], id = 'fixture') {
-  return h.host.ctx.plugin({ name: id, inject: ['agents'], apply(ctx) {
+  return h.ctx.plugin({ name: id, inject: ['agents'], apply(ctx) {
     ctx.agents.register({ id, name: 'Fixture', history: 'messages',
       modes: [{ id: 'default', policy: 'ask', name: 'Default' }], async models() { return [] }, run })
   } })
@@ -25,8 +31,8 @@ test('navigation streams running project, private channel and workflow chats ind
   const workflowDir = makeTempDir()
   const provider = 'fixture'
   writeSteps(workflowDir, 'work', ['agent.queue'], ['agent.call', { provider, text: 'private task' }])
-  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
-  const { agents, workflows } = h.host.ctx
+  const h = await taskHost(t, workflowDir)
+  const { agents, workflows } = h.ctx
   const project = agents.channelProjects()[0].id
   const messagesDone = Promise.withResolvers<void>(), taskDone = Promise.withResolvers<void>()
   register(h, ({ text }) => text === 'private task' ? taskDone.promise : messagesDone.promise)
@@ -61,12 +67,11 @@ test('navigation streams running project, private channel and workflow chats ind
   await check(3, 2, true)
   await until(async () => (await read(h, '/tasks/workflows')).tasks.some((task: any) => task.status === 'queued'))
   const { chats } = await read(h, '/running')
-  assert.equal(chats.length, 3)
+  expectLength(chats, 3)
   assert.deepEqual(chats.slice(0, 2).map((c: any) => [c.id, c.channel, c.project, c.projectName, c.workflow]), [
     [local.chat, null, project, 'flowx', false], [wx.chat, 'Personal Agent', project, 'flowx', false],
   ])
-  assert.equal(chats[2].workflow, true)
-  assert.equal(chats[2].project, '')
+  expectFields(chats[2], { workflow: true, project: '' })
   assert.match(chats[2].title, /^work · /)
   assert.doesNotMatch(JSON.stringify(chats), /private task|send as-is|local|session|cwd/)
   const running = async () => (await h.url('/api/status/runs')).json()
@@ -110,8 +115,7 @@ test('Agent nodes without a project keep their own directories, sessions and tas
   writeSteps(workflowDir, 'greet', ['agent.call', input])
   writeSteps(workflowDir, 'lookup', ['agent.sessions', { ...query, project: '  ' }])
   const enabledPlugins = [...BASE_ENABLED, 'flowx-agent']
-  let h = await startExampleHost({ enabledPlugins, workflowDir })
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, { enabledPlugins, workflowDir })
   const dirs: string[] = []
   const run: AgentProvider['run'] = async ({ cwd, text }, sink) => {
     dirs.push(cwd)
@@ -119,15 +123,13 @@ test('Agent nodes without a project keep their own directories, sessions and tas
   }
   register(h, run)
   async function execute(name: string) {
-    const { workflows } = h.host.ctx
-    const { runId } = await workflows.start(name, {})
-    await workflows.waitForIdle()
-    const result = (await workflows.get(runId))!
+    const { workflows } = h.ctx
+    const result = await runToIdle(workflows, name, {})
     assert.equal(result.status, 'completed', JSON.stringify(result.error))
     return result.output as any
   }
   const [project] = (await read(h)).projects
-  h.host.ctx.definitions.setDisplayTitle('greet', '成都天气早安报')
+  h.ctx.definitions.setDisplayTitle('greet', '成都天气早安报')
   const first = await execute('greet')
   assert.equal(first.text, input.text)
   assert.equal(dirs[0], join(h.dataDir, 'agent-workspaces', first.chat))
@@ -146,16 +148,15 @@ test('Agent nodes without a project keep their own directories, sessions and tas
   assert.equal(meta.chats[0].project, '')
   assert.equal(workflowTask.projectName, '未绑定项目')
   assert.equal((await read(h, '/tasks/' + first.turn + '/open', {})).chat, first.chat)
-  await h.host.stop()
-  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  h = await h.restart()
   register(h, run)
-  h.host.ctx.definitions.setDisplayTitle('greet', '新的工作流名称')
+  h.ctx.definitions.setDisplayTitle('greet', '新的工作流名称')
   assert.equal((await execute('greet')).chat, first.chat)
   const reused = (await read(h)).chats[0]
   assert.equal(reused.title, title)
   assert.deepEqual(reused.workflowRun, meta.chats[0].workflowRun)
   assert.equal(dirs[1], dirs[0])
-  const { agents } = h.host.ctx
+  const { agents } = h.ctx
   const origin = { runId: 'test', callIndex: 1 }
   const signal = new AbortController().signal
   const fresh = await agents.call({ ...input, strategy: 'new' }, origin, signal)
@@ -172,14 +173,14 @@ test('Agent nodes without a project keep their own directories, sessions and tas
   await assert.rejects(agents.call({ ...input, issue }, origin, signal), /选择本地项目/)
   assert.equal((await agents.call(resume, origin, signal)).chat, first.chat)
   assert.equal((await read(h, '/turns', { ...resume, project: '' })).chat, first.chat)
-  assert.equal((await api(h, '/turns', { ...input, project: '', chat: bound.chat })).status, 400)
+  await expectStatus(api(h, '/turns', { ...input, project: '', chat: bound.chat }), 400)
   const tasks = agents.sessions(query)
   await read(h, '/turns', { ...input, project: '' })
   assert.deepEqual(agents.sessions(query), tasks)
 })
 
 test('automatic titles cannot echo truncated credentials or rename a replaced first turn', async t => {
-  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const h = await taskHost(t)
   let suggest!: (title: string) => boolean
   register(h, async (_, sink) => {
     if (sink.chatTitle) suggest = sink.chatTitle.suggest
@@ -199,7 +200,7 @@ test('automatic titles cannot echo truncated credentials or rename a replaced fi
 })
 
 test('only first personal turns offer a title and late results respect manual names and activity order', async t => {
-  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const h = await taskHost(t)
   const suggestions: ((title: string) => boolean)[] = []
   register(h, async (_, sink) => {
     if (sink.chatTitle) suggestions.push(sink.chatTitle.suggest)
@@ -226,12 +227,12 @@ test('only first personal turns offer a title and late results respect manual na
   const after = (await read(h)).chats
   assert.deepEqual(after, before.map((c: any) => ({ ...c, title: c.id === first ? '消息 动画检查' : '自定义名称' })))
   await send(first)
-  await h.host.ctx.agents.call({ ...input, strategy: 'new' }, { runId: 'r', callIndex: 1 }, new AbortController().signal)
-  assert.equal(suggestions.length, 2)
+  await h.ctx.agents.call({ ...input, strategy: 'new' }, { runId: 'r', callIndex: 1 }, new AbortController().signal)
+  expectLength(suggestions, 2)
 })
 
 test('a personal chat keeps its first preview through follow-ups and archive until the title arrives', async t => {
-  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const h = await taskHost(t)
   let suggest!: (title: string) => boolean
   register(h, async (_, sink) => {
     if (sink.chatTitle) suggest = sink.chatTitle.suggest
@@ -253,19 +254,19 @@ test('a personal chat keeps its first preview through follow-ups and archive unt
 })
 
 test('Text history edits keep workflow turns and only replay the retained messages', async t => {
-  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const h = await taskHost(t)
   register(h, async ({ history }, sink) => {
     sink.item({ id: 'reply', type: 'message', text: JSON.stringify(history?.map(item => item.text)) })
   })
   const project = (await read(h)).projects[0].id
   const input = { provider: 'fixture', project, text: '任务' }
-  const { chat } = await h.host.ctx.agents.call({ ...input, strategy: 'new' }, { runId: 'r', callIndex: 1 }, new AbortController().signal)
+  const { chat } = await h.ctx.agents.call({ ...input, strategy: 'new' }, { runId: 'r', callIndex: 1 }, new AbortController().signal)
   const path = '/chats/' + chat
   const { turns: [task] } = await read(h, path)
   const { turn } = await read(h, '/turns', { ...input, chat, text: '提问' })
   await until(async () => (await read(h, path)).turns[1]?.status === 'completed')
   const edit = { after: turn, text: '新提问' }
-  assert.equal((await api(h, path + '/edit-message', { ...edit, turn: task.id })).status, 409)
+  await expectStatus(api(h, path + '/edit-message', { ...edit, turn: task.id }), 409)
   const replacement = await read(h, path + '/edit-message', { ...edit, turn })
   await until(async () => (await read(h, path)).turns[1]?.status === 'completed')
   const { turns } = await read(h, path)
@@ -303,8 +304,7 @@ test('workflow chat titles use the first task time, preserving personal chats an
 
 test('chat list follows the first request and keeps only answerable final questions across restarts and branches', async t => {
   const enabledPlugins = ['flowx-server', 'flowx-agent']
-  let h = await startExampleHost({ enabledPlugins })
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, { enabledPlugins })
   register(h, async (_, sink) => {
     sink.setSteer?.(async () => {})
     sink.item({ id: 'q', type: 'message', text: '城市？', questions: [{ id: 'city', text: '城市？' }] })
@@ -322,8 +322,7 @@ test('chat list follows the first request and keeps only answerable final questi
   assert.equal((await read(h)).chats[0].waiting, 'approval')
   await read(h, path + '/reply', { request: approval.id, accept: false })
   await until(async () => !(await read(h)).chats[0].running)
-  await h.host.stop()
-  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  h = await h.restart()
   register(h, async (_, sink) => { sink.item({ id: 'm', type: 'message', text: '完成' }) })
   assert.equal((await read(h)).chats[0].waiting, 'asyncInput')
   await read(h, '/turns', { project, chat, provider: 'fixture', text: '上海' })
@@ -336,8 +335,7 @@ test('chat list follows the first request and keeps only answerable final questi
 
 test('unread results survive restart and only a receipt for the same chat and turn clears them', async t => {
   const enabledPlugins = ['flowx-server', 'flowx-agent']
-  let h = await startExampleHost({ enabledPlugins })
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, { enabledPlugins })
   const gate = Promise.withResolvers<void>()
   register(h, async ({ text }, sink) => {
     if (text === 'fail') throw Error('failed')
@@ -360,11 +358,10 @@ test('unread results survive restart and only a receipt for the same chat and tu
   assert.equal((await current()).unreadTurn, turn)
   const next = await read(h, '/turns', { ...input, chat, text: 'fail' })
   await until(async () => (await current()).unreadTurn === next.turn)
-  await h.host.stop()
-  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  h = await h.restart()
   const receipt = path + '/read'
-  assert.equal((await h.url('/api/agent' + receipt, { method: 'POST', body: next })).status, 403)
-  assert.equal((await api(h, receipt, {})).status, 400)
+  await expectStatus(h.url('/api/agent' + receipt, { method: 'POST', body: next }), 403)
+  await expectStatus(api(h, receipt, {}), 400)
   await read(h, receipt, { turn })
   const before = await current()
   assert.equal(before.unreadTurn, next.turn)
@@ -375,15 +372,13 @@ test('unread results survive restart and only a receipt for the same chat and tu
   } finally { await stream.close() }
   await read(h, receipt, { turn: next.turn })
   assert.deepEqual(await current(), { ...before, unreadTurn: null })
-  await h.host.stop()
-  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  h = await h.restart()
   assert.equal((await current()).unreadTurn, null)
 })
 
 test('chat pins survive restart, preserve activity and can change while a turn is running', async t => {
   const enabledPlugins = ['flowx-server', 'flowx-agent']
-  let h = await startExampleHost({ enabledPlugins })
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, { enabledPlugins })
   const store = agentStore(h.dataDir)
   const project = store.projects()[0].id
   for (const [i, id] of ['first', 'second', 'latest'].entries()) {
@@ -391,12 +386,11 @@ test('chat pins survive restart, preserve activity and can change while a turn i
     store.start(chat, { chat: id, id, items: [], status: 'completed' }, { text: id, images: [] })
   }
   const order = async () => (await read(h)).chats.map((chat: any) => [chat.id, chat.pinned, chat.updated])
-  assert.equal((await api(h, '/chats/first/pin', { pinned: 'true' })).status, 400)
-  assert.equal((await api(h, '/chats/missing/pin', { pinned: true })).status, 404)
+  await expectStatus(api(h, '/chats/first/pin', { pinned: 'true' }), 400)
+  await expectStatus(api(h, '/chats/missing/pin', { pinned: true }), 404)
   for (const id of ['first', 'second', 'first']) await read(h, '/chats/' + id + '/pin', { pinned: true })
   assert.deepEqual(await order(), [['second', true, 101], ['first', true, 100], ['latest', false, 102]])
-  await h.host.stop()
-  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  h = await h.restart()
   assert.deepEqual(await order(), [['second', true, 101], ['first', true, 100], ['latest', false, 102]])
   await read(h, '/chats/second/pin', { pinned: false })
   assert.deepEqual(await order(), [['first', true, 100], ['latest', false, 102], ['second', false, 101]])
@@ -417,8 +411,8 @@ test('agent.queue bounds waits, ordinary calls bypass it and cancelled slots are
   writeSteps(workflowDir, 'limited', ['agent.queue', { concurrency: 2, maxQueued: 1 }], ['agent.call', call])
   writeSteps(workflowDir, 'noWait', ['agent.queue', { concurrency: 2, maxQueued: 0 }], ['agent.call', call])
   writeSteps(workflowDir, 'free', ['agent.call', call])
-  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
-  const { workflows, nodes } = h.host.ctx
+  const h = await taskHost(t, workflowDir)
+  const { workflows, nodes } = h.ctx
   const queue = nodes.get('agent.queue')!
   assert.equal(queue.effect, 'pure')
   assert.deepEqual(queue.input.parse({}), schedule)
@@ -443,13 +437,12 @@ test('agent.queue bounds waits, ordinary calls bypass it and cancelled slots are
   const first = await start('first')
   try {
     const pending = await until(async () => (await list()).find((row: any) => row.waiting))
-    assert.equal(pending.runId, first)
-    assert.equal(pending.callIndex, 2)
+    expectFields(pending, { runId: first, callIndex: 2 })
     assert.deepEqual(pending.schedule, { concurrency: 2, maxQueued: 1, worktree: false })
     const second = await start('second')
     await until(async () => entered.includes('second'))
     assert.match((await finished(await start('busy', 'noWait'))).error!.message, /等待上限/)
-    assert.equal((await list()).length, 2)
+    expectLength((await list()), 2)
     const waiting = await start('waiting')
     await until(async () => (await list()).some((row: any) => row.runId === waiting && row.status === 'queued'))
     const directories = () => readdirSync(join(h.dataDir, 'agent-workspaces')).sort()
@@ -458,8 +451,8 @@ test('agent.queue bounds waits, ordinary calls bypass it and cancelled slots are
     assert.equal(rejected.status, 'failed')
     assert.match(rejected.error!.message, /等待上限/)
     assert.deepEqual(directories(), before)
-    assert.equal((await read(h)).chats.length, 3)
-    assert.equal((await list()).length, 3)
+    expectLength((await read(h)).chats, 3)
+    expectLength((await list()), 3)
     assert.equal((await finished(await start('immediate', 'free'))).status, 'completed')
     assert.deepEqual(entered, ['first', 'second', 'immediate'])
     await workflows.cancel(waiting)
@@ -495,8 +488,8 @@ test('stopping an Agent from Task center stops the run even inside a collect loo
       { id: 'd', from: 'call', to: 'each' },
     ],
   } })
-  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
-  const { workflows } = h.host.ctx
+  const h = await taskHost(t, workflowDir)
+  const { workflows } = h.ctx
   const entered: string[] = []
   register(h, async ({ text }, sink) => {
     entered.push(text)
@@ -516,20 +509,20 @@ test('manual retry after restart replays dispatch from the original workflow rev
   const call = { provider: 'fixture', text: 'review' }
   writeSteps(workflowDir, 'pinned', ['agent.queue', { maxQueued: '{{input.limit}}' }], ['agent.call', call])
   let h = await startExampleHost({ workflowDir, enabledPlugins })
-  t.after(() => h.host.stop())
+  t.after(() => h.stop())
   const entered = Promise.withResolvers<void>()
   register(h, async (_, sink) => {
     entered.resolve()
     await new Promise(resolve => sink.signal.addEventListener('abort', resolve, { once: true }))
   })
-  const { runId } = await h.host.ctx.workflows.start('pinned', { limit: 7 })
+  const { runId } = await h.ctx.workflows.start('pinned', { limit: 7 })
   await entered.promise
-  await h.host.stop()
+  await h.stop()
   writeSteps(workflowDir, 'pinned', ['agent.call', call])
   h = await startExampleHost({ dataDir: h.dataDir, enabledPlugins })
   let calls = 0
   register(h, async () => { calls++ })
-  const { workflows } = h.host.ctx
+  const { workflows } = h.ctx
   await workflows.waitForIdle()
   const interrupted = (await workflows.get(runId))!
   assert.equal(interrupted.status, 'interrupted')
@@ -561,10 +554,10 @@ test('dispatch follows the actual incoming edge and never leaks into the next ca
     ],
   } })
   writeSteps(workflowDir, 'invalid', ['agent.queue'], ['delay', { durationMs: 1 }])
-  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
-  const { workflows } = h.host.ctx
+  const h = await taskHost(t, workflowDir)
+  const { workflows } = h.ctx
   register(h, async () => {})
-  const invalid = await (await h.url('/api/workflows/invalid')).json()
+  const invalid = await h.json('/api/workflows/invalid')
   assert.match(invalid.workflow.check.issues[0].message, /直接连接/)
   for (const limited of [true, false]) {
     const { runId } = await workflows.start('route', { limited })
@@ -577,8 +570,8 @@ test('dispatch follows the actual incoming edge and never leaks into the next ca
 })
 
 test('unloading a provider never promotes its queued work and releases the next provider', async t => {
-  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
-  const { ctx } = h.host
+  const h = await taskHost(t)
+  const { ctx } = h
   const project = ctx.agents.channelProjects()[0].id
   const counts: number[] = []
   ctx.on('flowx/agent-activity-changed', () => counts.push(ctx.agents.runningCount()))
@@ -595,14 +588,13 @@ test('unloading a provider never promotes its queued work and releases the next 
 
 test('Workflow queue reserves chats, cancels pending calls, separates projects and interrupts on restart', async t => {
   const enabledPlugins = ['flowx-server', 'flowx-agent']
-  let h = await startExampleHost({ enabledPlugins })
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, { enabledPlugins })
   const entered: string[] = []
   const gate = Promise.withResolvers<void>()
   register(h, async ({ text }) => { entered.push(text); await gate.promise })
   const project = (await read(h)).projects[0].id
   const other = (await read(h, '/projects', { cwd: makeTempDir('other-project-') })).id
-  const { agents } = h.host.ctx
+  const { agents } = h.ctx
   const run = (text: string, signal = new AbortController().signal, id = project) =>
     agents.call({ project: id, provider: 'fixture', text, strategy: 'new', taskKey: text, schedule },
       { runId: text, callIndex: 1 }, signal)
@@ -626,13 +618,12 @@ test('Workflow queue reserves chats, cancels pending calls, separates projects a
   assert.deepEqual(entered, ['first', 'fourth', 'third'])
   const db = openFlowxDatabase(h.dataDir)
   db.prepare("UPDATE agent_turns SET status='queued' WHERE id=?").run(tasks[2].turn)
-  await h.host.stop()
-  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  h = await h.restart()
   assert.equal((await read(h, '/chats/' + tasks[2].chat)).turns[0].status, 'interrupted')
 })
 
 test('queued runs refuse a project directory redirected while waiting for a slot', async t => {
-  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const h = await taskHost(t)
   const root = makeTempDir()
   const cwd = join(root, 'project')
   mkdirSync(cwd)
@@ -640,7 +631,7 @@ test('queued runs refuse a project directory redirected while waiting for a slot
   const release = Promise.withResolvers<void>()
   const calls: string[] = []
   register(h, ({ text }) => { calls.push(text); return release.promise })
-  const run = (text: string) => h.host.ctx.agents.call(
+  const run = (text: string) => h.ctx.agents.call(
     { project, provider: 'fixture', text, strategy: 'new', schedule }, { runId: text, callIndex: 0 }, AbortSignal.timeout(5000))
   const first = run('first')
   const second = run('second')
@@ -653,7 +644,7 @@ test('queued runs refuse a project directory redirected while waiting for a slot
 })
 
 test('cancelled providers cannot send late updates and queued prompts read current bindings', async t => {
-  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const h = await taskHost(t)
   const store = agentStore(h.dataDir)
   const project = store.projects()[0]
   const entered = Promise.withResolvers<void>()
@@ -667,7 +658,7 @@ test('cancelled providers cannot send late updates and queued prompts read curre
     sink.item({ id: 'a', type: 'message', text: 'late' })
     sink.session('late')
   })
-  const run = (text: string, signal: AbortSignal) => h.host.ctx.agents.call(
+  const run = (text: string, signal: AbortSignal) => h.ctx.agents.call(
     { project: project.id, provider: 'fixture', text, strategy: 'new', schedule }, { runId: text, callIndex: 0 }, signal)
   const controller = new AbortController()
   const first = run('first', controller.signal)
@@ -711,23 +702,21 @@ test('Automatic archive skips pinned and active chats, keeps idle time on unpin 
   assert.ok(store.chat('flow')!.updated >= now)
   assert.deepEqual(store.tasks.archive(0, now + 10 * day), [])
   const enabledPlugins = ['flowx-server', 'flowx-agent']
-  let h = await startExampleHost({ enabledPlugins })
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, { enabledPlugins })
   const defaults = { syncReplies: false, archiveDays: 3, promptSuggestions: true, scrollDate: true }
   assert.deepEqual(await read(h, '/settings'), defaults)
   for (const invalid of [{ archiveDays: -1 }, { archiveDays: 1.5 }, { promptSuggestions: 'false' }, { scrollDate: 1 }, { syncReplies: 'true' }]) {
-    assert.equal((await api(h, '/settings', { ...defaults, ...invalid })).status, 400)
+    await expectStatus(api(h, '/settings', { ...defaults, ...invalid }), 400)
   }
   const saved = { syncReplies: true, archiveDays: 5, promptSuggestions: false, scrollDate: false }
   await read(h, '/settings', saved)
-  await h.host.stop()
-  h = await startExampleHost({ enabledPlugins, dataDir: h.dataDir })
+  h = await h.restart()
   assert.deepEqual(await read(h, '/settings'), saved)
   assert.deepEqual((await read(h)).settings, saved)
 })
 
 test('Independent worktrees can share two slots but the same issue stays serialized', async t => {
-  const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const h = await taskHost(t)
   const { project } = await gitProject(h)
   const release = Promise.withResolvers<void>()
   const entered = new Map<string, string>()
@@ -736,7 +725,7 @@ test('Independent worktrees can share two slots but the same issue stays seriali
     entered.set(name, cwd)
     if (name === 'first') await release.promise
   })
-  const run = (text: string, id: string) => h.host.ctx.agents.call({
+  const run = (text: string, id: string) => h.ctx.agents.call({
     project, provider: 'fixture', text, strategy: 'new', schedule: { ...schedule, concurrency: 2, worktree: true }, issue: { ...issue, id },
   }, { runId: text, callIndex: 1 }, new AbortController().signal)
   const first = run('first', '19')
@@ -769,15 +758,15 @@ test('simultaneous worktree edits in full access merge independent changes and r
   const workflowDir = makeTempDir()
   writeSteps(workflowDir, 'auto', ['agent.queue', { concurrency: 2, worktree: true }],
     ['agent.call', { text: '{{input.name}}', provider: 'fixture', mode: 'full' }])
-  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
+  const h = await taskHost(t, workflowDir)
   const { project, cwd, git } = await gitProject(h)
-  const { definitions, workflows } = h.host.ctx
+  const { definitions, workflows } = h.ctx
   let ready = Promise.withResolvers<void>()
   const paths = new Set<string>()
   t.after(() => {
     for (const path of paths) if (path !== cwd && existsSync(path)) git('worktree', 'remove', path)
   })
-  h.host.ctx.plugin({ name: 'fixture', inject: ['agents'], apply(ctx) {
+  h.ctx.plugin({ name: 'fixture', inject: ['agents'], apply(ctx) {
     ctx.agents.register({ id: 'fixture', name: 'Fixture', history: 'messages',
       modes: [{ id: 'ask', name: 'Ask', policy: 'ask' },
         { id: 'full', name: 'Full', policy: 'full-access', confirmation: 'Accept?' }],
@@ -818,7 +807,7 @@ test('simultaneous worktree edits in full access merge independent changes and r
   assert.match(results[failed]!.error!.message, /冲突/)
   assert.equal(readFileSync(join(cwd, 'file'), 'utf8'), changes[1 - failed])
   const retained = [...paths].filter(path => existsSync(path))
-  assert.equal(retained.length, 1)
+  expectLength(retained, 1)
   assert.equal(readFileSync(join(retained[0]!, 'file'), 'utf8'), changes[failed])
   assert.equal(git('status', '--porcelain'), '')
 })
@@ -828,7 +817,7 @@ test('Issue worktrees require review, restore the original chat and undo only th
   writeSteps(workflowDir, 'repair', ['agent.queue', { worktree: true }], ['agent.call', {
     project: '{{input.project}}', issue: '{{input.issue}}', text: 'fix 19', provider: 'fixture',
   }])
-  const h = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
+  const h = await taskHost(t, workflowDir)
   const { cwd, git, project, file } = await gitProject(h)
   const paths: string[] = []
   register(h, async (prompt, sink) => {
@@ -839,7 +828,7 @@ test('Issue worktrees require review, restore the original chat and undo only th
     writeFileSync(join(prompt.cwd, 'file'), undo ? 'old\n' : 'fixed\n')
     sink.item({ id: 'done', type: 'message', text: 'done' })
   })
-  const { workflows } = h.host.ctx
+  const { workflows } = h.ctx
   const wrong = await workflows.start('repair', { project, issue: { ...issue, project: '41' } })
   await workflows.waitForIdle()
   assert.equal((await workflows.get(wrong.runId))?.status, 'failed')
@@ -855,13 +844,11 @@ test('Issue worktrees require review, restore the original chat and undo only th
     assert.match(info.detail, /fixed/)
     return () => read(h, '/chats/' + chat + '/reply', { request: info.id, accept: true })
   }
-  assert.equal(task.runId, runId)
-  assert.equal(task.definitionId, 'repair')
-  assert.equal(task.nodeId, 'step2')
+  expectFields(task, { runId, definitionId: 'repair', nodeId: 'step2' })
   assert.deepEqual(task.schedule, { ...schedule, worktree: true })
   const step = { runId, callIndex: task.callIndex, attempt: 1 }
   assert.equal((await read(h, '/tasks/step', step)).chat, task.chat)
-  assert.equal((await api(h, '/tasks/step', { ...step, attempt: 2 })).status, 404)
+  await expectStatus(api(h, '/tasks/step', { ...step, attempt: 2 }), 404)
   assert.deepEqual(await read(h, '/tasks/issue', { ...issue, kind: 'story' }), [])
   const approve = await review(task.chat)
   assert.equal(readFileSync(file, 'utf8'), 'old\n')
@@ -883,12 +870,12 @@ test('Issue worktrees require review, restore the original chat and undo only th
   const undo = await read(h, path + '/undo', {})
   assert.notEqual(undo.chat, task.chat)
   assert.deepEqual((await history())[0].schedule, task.schedule)
-  assert.equal((await api(h, path + '/undo', {})).status, 409)
+  await expectStatus(api(h, path + '/undo', {}), 409)
   await (await review(undo.chat))()
   await until(async () => (await history())[0].status === 'completed')
   assert.equal(readFileSync(file, 'utf8'), 'old\n')
   assert.equal(readFileSync(join(cwd, 'later'), 'utf8'), 'keep')
-  assert.equal((await api(h, path + '/undo', {})).status, 409)
+  await expectStatus(api(h, path + '/undo', {}), 409)
   assert.equal(git('rev-list', '--count', 'HEAD'), '4')
   assert.equal((await history())[0].undoOf, task.turn)
   assert.equal((await history())[1].canUndo, false)

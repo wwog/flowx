@@ -1,10 +1,10 @@
-/// <reference lib="dom" />
-import test from 'node:test'
 import assert from 'node:assert/strict'
-import { setupClient } from './dom.ts'
+import { expectFields } from './assertions.ts'
+import {
+  absent, click, clientTest, expectAttribute, expectStyle, find, fire, mockApi, mockDialogs, present, wait,
+} from './dom.ts'
 import { waitFor } from './helpers.ts'
 
-const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
 function button(label: string) {
   return [...document.querySelectorAll<HTMLButtonElement>('.fx-market button')].find(b => b.textContent === label)!
 }
@@ -14,19 +14,17 @@ const info = { ...plugin, icons: [], title: '测试插件', types: ['功能增�
 const record = { name: 'demo', version: '1', fields: { title: '测试插件' }, number: 42, id: 'id', status: 'review' }
 const ready = () => waitFor(() => !find('.fx-post [aria-busy]'))
 
-test('market submissions retain draft edits, require public confirmation and preserve history position', async t => {
-  const start = setupClient(t)
-  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
-  window.HTMLDialogElement.prototype.close = function () { this.open = false }
+clientTest('market submissions retain draft edits, require public confirmation and preserve history position', async (start, t) => {
+  mockDialogs()
   const open = t.mock.method(window, 'open', () => null)
   let submits = 0, reads = 0, cancelled = false
   const records: object[] = []
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
-    if (url === '/api/marketplace/updates') return Response.json({ catalogs: [], count: 0, repositories: {}, plugins: [] })
-    if (url === '/api/plugins') return Response.json({ plugins: [plugin] })
-    if (url === '/api/nodes') return Response.json({ nodes: [] })
+  mockApi(t, (url, init = {}) => {
+    if (url === '/api/marketplace/updates') return { catalogs: [], count: 0, repositories: {}, plugins: [] }
+    if (url === '/api/plugins') return { plugins: [plugin] }
+    if (url === '/api/nodes') return { nodes: [] }
     if (url === '/api/apps/github/connect') {
-      return Response.json({ userCode: 'ABCD-1234', ticket: 'device', url: 'https://github.com/login/device' })
+      return { userCode: 'ABCD-1234', ticket: 'device', url: 'https://github.com/login/device' }
     }
     if (url === '/api/apps/github/authorization') {
       cancelled = JSON.parse(String(init.body)).cancel
@@ -34,49 +32,46 @@ test('market submissions retain draft edits, require public confirmation and pre
     }
     if (url === base) {
       reads++
-      return Response.json({ enabled: true, account: 'alice', sources: ['dev:other', 'external:demo'], drafts: [], records })
+      return { enabled: true, account: 'alice', sources: ['dev:other', 'external:demo'], drafts: [], records }
     }
     if (url.startsWith(base + '/')) {
       assert.equal(new Headers(init.headers).get('x-flowx-apps'), '1')
       const body = JSON.parse(String(init.body))
       if (url === base + '/inspect') {
         assert.equal(body.source, 'external:demo')
-        return Response.json({ ...info, platforms: ['macos-arm64'], icons: ['icon.svg', 'logo.png'], image: 'logo.png' })
+        return { ...info, platforms: ['macos-arm64'], icons: ['icon.svg', 'logo.png'], image: 'logo.png' }
       }
       if (['draft', 'preview', 'submit'].some(action => url === base + '/' + action)) {
         assert.equal(body.image, 'logo.png')
         assert.deepEqual(body.platforms, ['macos-arm64', 'windows-x64', 'linux'])
       }
-      if (url === base + '/preview') return Response.json({
+      if (url === base + '/preview') return {
         ...info, entry: { ...info, platforms: body.platforms }, changes: [{ path: 'plugin.json', action: '新增', size: 32 }],
         filesCount: 1, size: 32, ticket: 'once', account: 'alice',
-      })
+      }
       if (url === base + '/submit') {
         submits++
-        assert.equal(body.confirm, true)
-        assert.equal(body.ticket, 'once')
-        assert.equal(body.notes, '编辑后')
+        expectFields(body, { confirm: true, ticket: 'once', notes: '编辑后' })
         records.push(record)
       }
-      return Response.json({ ok: true })
+      return { ok: true }
     }
-    return Response.json({})
+    return {}
   })
   const kernel = await start(['flowx-marketplace', 'flowx-plugins', 'ui-shell'])
   find('[data-nav=plugins]').click()
-  await waitFor(() => find('[data-plugin-name=demo]'))
-  find('[data-plugin-name=demo]').click()
-  assert.ok(find('[data-action=export-plugin]'))
-  assert.equal(find('[data-action=submit-plugin]'), null)
+  await click('[data-plugin-name=demo]')
+  present('[data-action=export-plugin]')
+  absent('[data-action=submit-plugin]')
   assert.doesNotMatch(document.body.textContent, /提交到默认市场/)
   find('[data-action=show-marketplace]').click()
   await waitFor(() => button('上架插件'))
   button('上架插件').click()
   await waitFor(() => button('下一步'))
   await ready()
-  const picker = find('select[aria-label=投稿来源]') as HTMLSelectElement
+  const picker = find<HTMLSelectElement>('select[aria-label=投稿来源]')
   picker.value = 'external:demo'
-  picker.dispatchEvent(new window.Event('change'))
+  fire(picker, 'change')
   button('下一步').click()
   await waitFor(() => button('保存草稿'))
   await ready()
@@ -91,15 +86,15 @@ test('market submissions retain draft edits, require public confirmation and pre
   target('linux').click()
   assert.equal(target('linux-x64').checked, false)
   assert.equal(root.scrollTop, 170)
-  const notes = find('textarea[aria-label=更新说明]') as HTMLTextAreaElement
+  const notes = find<HTMLTextAreaElement>('textarea[aria-label=更新说明]')
   notes.value = '编辑后'
   notes.focus()
   root.scrollTop = 220
   button('重新授权').click()
   await waitFor(() => find('dialog[open] code')?.textContent === 'ABCD-1234')
   assert.equal(open.mock.callCount(), 1)
-  assert.equal(find('dialog[open] a').getAttribute('href'), 'https://github.com/login/device')
-  assert.equal(window.getComputedStyle(find('dialog[open] a')).textDecoration, 'underline')
+  expectAttribute(find('dialog[open] a'), 'href', 'https://github.com/login/device')
+  expectStyle(find('dialog[open] a'), { textDecoration: 'underline' })
   assert.doesNotMatch(find('dialog[open]').textContent, /前往授权/)
   find('dialog[open] button').click()
   await ready()
@@ -126,12 +121,12 @@ test('market submissions retain draft edits, require public confirmation and pre
   find('.fx-post-consent input').click()
   button('确认并提交 PR').click()
   button('确认并提交 PR').click()
-  const article = await waitFor(() => find('.fx-post-list article'))
+  const article = await wait('.fx-post-list article')
   await ready()
   assert.equal(submits, 1)
   const pr = article.querySelector('a')!
   assert.equal(pr.href, 'https://github.com/wwog/flowx-marketplace/pull/42')
-  assert.equal(window.getComputedStyle(pr).textDecoration, 'none')
+  expectStyle(pr, { textDecoration: 'none' })
   root.scrollTop = 166
   button('我的投稿').click()
   button('刷新').click()
@@ -142,37 +137,32 @@ test('market submissions retain draft edits, require public confirmation and pre
   assert.ok(find('.fx-post').hidden)
 })
 
-test('only the owner sees the delisting action in My submissions and has to preview and consent', async t => {
-  const start = setupClient(t)
+clientTest('only the owner sees the delisting action in My submissions and has to preview and consent', async (start, t) => {
   const own = { name: 'remote-demo', title: '远端插件', version: '1.2.3' }
   const reason = '服务已停止维护，请将现有数据导出后迁移。'
   let account = 'other', writes = 0, reads = 0
   const records: any[] = []
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
-    if (url === '/api/marketplace/updates') return Response.json({ catalogs: [], count: 0, repositories: {}, plugins: [] })
-    if (url === '/api/plugins') return Response.json({ plugins: [] })
-    if (url === '/api/nodes') return Response.json({ nodes: [] })
+  mockApi(t, (url, init = {}) => {
+    if (url === '/api/marketplace/updates') return { catalogs: [], count: 0, repositories: {}, plugins: [] }
+    if (url === '/api/plugins') return { plugins: [] }
+    if (url === '/api/nodes') return { nodes: [] }
     if (url === base) {
       reads++
-      return Response.json({ account, enabled: true, owned: account === 'alice' ? [own] : [],
-        categories: ['停止维护', '其他'], sources: [], drafts: [], records })
+      return { account, enabled: true, owned: account === 'alice' ? [own] : [],
+        categories: ['停止维护', '其他'], sources: [], drafts: [], records }
     }
     if (url.startsWith(base + '/delist-')) {
       const data = JSON.parse(String(init.body))
       assert.equal(new Headers(init.headers).get('x-flowx-apps'), '1')
-      assert.equal(data.reason, reason)
-      assert.equal(data.category, '停止维护')
-      assert.equal(data.name, own.name)
-      assert.equal(data.version, own.version)
+      expectFields(data, { reason, category: '停止维护', name: own.name, version: own.version })
       const delist = { category: data.category, reason }
       if (url.endsWith('preview')) return Response.json({ account, ticket: 'remove', delist, entry: own,
         changes: [{ path: 'plugin.json', action: '删除' }], archive: '.delisted/remote-demo.json', body: reason })
-      assert.equal(data.confirm, true)
-      assert.equal(data.ticket, 'remove')
+      expectFields(data, { confirm: true, ticket: 'remove' })
       writes++
       records.push({ ...own, id: 'delist', number: 17, status: 'review', fields: { title: own.title }, delist })
     }
-    return Response.json({})
+    return {}
   })
   const kernel = await start(['flowx-marketplace', 'flowx-plugins', 'ui-shell'])
   find('[data-nav=plugins]').click()
@@ -187,15 +177,15 @@ test('only the owner sees the delisting action in My submissions and has to prev
   await waitFor(() => !button('申请下架').hidden)
   records.length = 0
   button('申请下架').click()
-  const picker = find('select[aria-label=下架插件]') as HTMLSelectElement
+  const picker = find<HTMLSelectElement>('select[aria-label=下架插件]')
   assert.deepEqual([...picker.options].map(o => o.value), [own.name])
-  const category = find('select[aria-label=下架原因]') as HTMLSelectElement
-  const input = find('textarea[aria-label=下架说明]') as HTMLTextAreaElement
+  const category = find<HTMLSelectElement>('select[aria-label=下架原因]')
+  const input = find<HTMLTextAreaElement>('textarea[aria-label=下架说明]')
   category.value = '停止维护'
-  category.dispatchEvent(new window.Event('change'))
+  fire(category, 'change')
   assert.ok(button('预览下架申请').disabled)
   input.value = reason
-  input.dispatchEvent(new window.Event('input'))
+  fire(input, 'input')
   input.focus()
   const root = find('.fx-settings')
   root.scrollTop = 132
@@ -212,7 +202,7 @@ test('only the owner sees the delisting action in My submissions and has to prev
   assert.match(find('.fx-post').textContent, /审核合并后才会下架/)
   assert.ok(button('确认并提交下架 PR').disabled)
   button('返回编辑').click()
-  assert.equal((find('textarea[aria-label=下架说明]') as HTMLTextAreaElement).value, reason)
+  assert.equal((find<HTMLTextAreaElement>('textarea[aria-label=下架说明]')).value, reason)
   button('预览下架申请').click()
   await waitFor(() => button('确认并提交下架 PR'))
   await ready()
@@ -229,35 +219,33 @@ test('only the owner sees the delisting action in My submissions and has to prev
   assert.ok(!button('修改下架申请'))
 })
 
-test('review is private to the owner, keeps drafts during AI review and confirms each public action', async t => {
-  const start = setupClient(t)
-  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
-  window.HTMLDialogElement.prototype.close = function () { this.open = false }
+clientTest('review is private to the owner, keeps drafts during AI review and confirms each public action', async (start, t) => {
+  mockDialogs()
   let owner = false, merged = false, reads = 0, checks = 0
   const suggestion = Promise.withResolvers<Response>()
   let reviewing: AbortSignal | undefined
   const writes: string[] = []
   const item = { number: 1, title: '示例插件', author: 'alice', base: 'b'.repeat(40), head: 'a'.repeat(40), url: 'https://github.com/wwog/flowx-marketplace/pull/1' }
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
-    if (url === '/api/marketplace/updates') return Response.json({ githubConnected: true, catalogs: [], count: 0, repositories: {}, plugins: [] })
-    if (url === '/api/plugins') return Response.json({ plugins: [plugin] })
-    if (url === '/api/nodes') return Response.json({ nodes: [] })
+  mockApi(t, (url, init = {}) => {
+    if (url === '/api/marketplace/updates') return { githubConnected: true, catalogs: [], count: 0, repositories: {}, plugins: [] }
+    if (url === '/api/plugins') return { plugins: [plugin] }
+    if (url === '/api/nodes') return { nodes: [] }
     if (url === base) {
       reads++
-      return Response.json({ enabled: true, account: owner ? 'wwog' : 'user', sources: [], drafts: [], records: [] })
+      return { enabled: true, account: owner ? 'wwog' : 'user', sources: [], drafts: [], records: [] }
     }
-    if (!url.startsWith('/api/marketplace/reviews/')) return Response.json({})
+    if (!url.startsWith('/api/marketplace/reviews/')) return {}
     assert.equal(new Headers(init.headers).get('x-flowx-apps'), '1')
     const count = writes.length ? 0 : 1
     if (url.endsWith('/summary')) {
       checks++
-      return Response.json(owner ? { canReview: true, count } : { canReview: false })
+      return owner ? { canReview: true, count } : { canReview: false }
     }
     const input = JSON.parse(String(init.body))
-    if (url.endsWith('/list')) return Response.json({ count, items: merged ? [] : [{ ...item, status: 'pending' }] })
+    if (url.endsWith('/list')) return { count, items: merged ? [] : [{ ...item, status: 'pending' }] }
     assert.equal(input.head, item.head)
-    if (url.endsWith('/detail')) return Response.json({ ...item, files: [{ path: 'demo/index.js', patch: '+<script>test</script>' }],
-      history: [], ai: true, canMerge: false })
+    if (url.endsWith('/detail')) return { ...item, files: [{ path: 'demo/index.js', patch: '+<script>test</script>' }],
+      history: [], ai: true, canMerge: false }
     assert.equal(input.confirm, true)
     if (url.endsWith('/ai')) {
       reviewing = init.signal!
@@ -268,7 +256,7 @@ test('review is private to the owner, keeps drafts during AI review and confirms
       writes.push(input.event)
     }
     if (url.endsWith('/merge')) { merged = true; writes.push('merge') }
-    return Response.json({ ok: true })
+    return { ok: true }
   })
   const kernel = await start(['flowx-marketplace', 'flowx-plugins', 'ui-shell'])
   find('[data-nav=plugins]').click()
@@ -285,35 +273,34 @@ test('review is private to the owner, keeps drafts during AI review and confirms
   tab().click()
   await waitFor(() => button('查看变更'))
   await ready()
-  assert.equal(tab().getAttribute('aria-pressed'), 'true')
-  assert.equal(mine.getAttribute('aria-pressed'), 'false')
+  expectAttribute(tab(), 'aria-pressed', 'true')
+  expectAttribute(mine, 'aria-pressed', 'false')
   assert.equal(reads, 0)
   assert.ok(!button('返回我的投稿'))
   mine.click()
   await waitFor(() => reads > 0 && button('刷新'))
   await ready()
-  assert.equal(tab().getAttribute('aria-pressed'), 'false')
+  expectAttribute(tab(), 'aria-pressed', 'false')
   assert.ok(!find('.fx-post [data-action=review-pr]'))
   tab().click()
   await waitFor(() => button('查看变更'))
   await ready()
-  assert.equal(window.getComputedStyle(find('.fx-post-list a')).textDecoration, 'none')
+  expectStyle(find('.fx-post-list a'), { textDecoration: 'none' })
   button('查看变更').click()
   await waitFor(() => button('AI 辅助审核'))
   await ready()
   const github = find('.fx-post-form > .fx-plugin-actions a')
   assert.equal(github.textContent, '在 GitHub 打开')
-  assert.equal(github.getAttribute('href'), item.url)
-  assert.equal(window.getComputedStyle(github).textDecoration, 'none')
-  const draft = find('textarea[aria-label=审核意见]') as HTMLTextAreaElement
+  expectAttribute(github, 'href', item.url)
+  expectStyle(github, { textDecoration: 'none' })
+  const draft = find<HTMLTextAreaElement>('textarea[aria-label=审核意见]')
   draft.value = '初稿'
   const top = find('.fx-settings')
   top.scrollTop = 120
-  assert.equal(find('.fx-review-files script'), null)
+  absent('.fx-review-files script')
   const confirm = async (name: string) => {
     button(name).click()
-    const submit = await waitFor(() => find('dialog[open] footer button:last-child'))
-    submit.click()
+    await click('dialog[open] footer button:last-child')
     await ready()
   }
   const previous = checks
@@ -331,7 +318,7 @@ test('review is private to the owner, keeps drafts during AI review and confirms
   await waitFor(() => top.textContent.includes('已生成建议'))
   find('[data-nav=plugins]').click()
   assert.equal(find('textarea[aria-label=审核意见]'), draft)
-  assert.equal(tab().getAttribute('aria-pressed'), 'true')
+  expectAttribute(tab(), 'aria-pressed', 'true')
   assert.equal(top.scrollTop, 120)
   assert.equal(draft.value, '初稿')
   button('追加到审核意见').click()
@@ -349,6 +336,6 @@ test('review is private to the owner, keeps drafts during AI review and confirms
   owner = false
   kernel.emit('invalidate', 'submissions')
   await waitFor(() => !tab())
-  assert.equal(button('浏览市场').getAttribute('aria-pressed'), 'true')
+  expectAttribute(button('浏览市场'), 'aria-pressed', 'true')
   assert.equal(find('.fx-post').hidden, true)
 })

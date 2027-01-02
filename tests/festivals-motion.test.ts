@@ -4,6 +4,7 @@ import test, { type TestContext } from 'node:test'
 import { JSDOM } from 'jsdom'
 // @ts-expect-error -- plain browser JS
 import { mountMotion } from '../plugins/flowx-festivals/client.modules/motion.js'
+import { expectLength } from './assertions.ts'
 
 const ids = ['new-year', 'spring', 'labour', 'national', 'christmas', 'eve', 'lantern', 'qingming',
   'dragon-boat', 'qixi', 'mid-autumn', 'chongyang']
@@ -64,7 +65,7 @@ test('every festival starts still, plays exactly three synchronized rounds on re
   for (const id of ids) {
     animations.length = 0
     const motion = mountMotion(container, id)
-    assert.equal(animations.length, 0)
+    expectLength(animations, 0)
     assert.equal(container.childElementCount, 0)
     motion.intro()
     const count = container.childElementCount
@@ -111,7 +112,7 @@ test('rain reaches the matching ripples and the two magpies join the star bridge
   rain.dispose()
   const stars = mountMotion(container, 'qixi')
   stars.intro()
-  assert.equal(container.querySelectorAll('svg g').length, 2)
+  expectLength(container.querySelectorAll('svg g'), 2)
   stars.dispose()
 })
 
@@ -120,7 +121,7 @@ test('visibility resumes only unfinished motion, and reducing motion cancels wit
   const motion = mountMotion(container, 'christmas')
   reduce(true)
   motion.intro()
-  assert.equal(animations.length, 0)
+  expectLength(animations, 0)
   reduce(false)
   assert.equal(container.childElementCount, 0)
   hide(true)

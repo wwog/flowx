@@ -8,6 +8,7 @@ import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 // @ts-expect-error browser client is a plain JS module
 import { Messages } from '../plugins/flowx-agent/client.modules/messages.js'
+import { expectLength } from './assertions.ts'
 
 function message(...lines: string[]) {
   const turn = { id: 'history', status: 'completed', input: { text: '## 原始提问', images: [] },
@@ -26,9 +27,9 @@ test('Agent replies render headings, nested quotations and ordered, unordered an
   assert.equal(el.querySelector('blockquote strong')!.textContent, '说明')
   assert.ok(el.querySelector('blockquote p br'))
   assert.equal(el.querySelector('blockquote blockquote')!.textContent, '再引用')
-  assert.equal(el.querySelectorAll('hr').length, 1)
+  expectLength(el.querySelectorAll('hr'), 1)
   assert.equal(el.querySelector('ol')!.start, 3)
-  assert.equal(el.querySelectorAll('ol > li > ul > li').length, 2)
+  expectLength(el.querySelectorAll('ol > li > ul > li'), 2)
   assert.deepEqual(Array.from(el.querySelectorAll<HTMLInputElement>('li input[type=checkbox]:disabled'), box => box.checked), [true, false])
 })
 
@@ -43,7 +44,7 @@ test('Agent emphasis, escapes, entities and breaks work in paragraphs and table 
   assert.equal(el.querySelector('td strong')!.textContent, '组合')
   assert.equal(el.querySelector('td code')!.textContent, 'a`b|c')
   assert.ok(el.querySelector('td br'))
-  assert.equal(el.querySelector('tbody')!.rows.length, 1)
+  expectLength(el.querySelector('tbody')!.rows, 1)
   assert.equal(el.querySelector('p:last-child')!.textContent, '表格下方')
 })
 
@@ -59,7 +60,7 @@ test('Agent code spans and blocks preserve whitespace, Markdown and incomplete s
   assert.equal(el.querySelector('p code')!.textContent, 'a ` b')
   assert.deepEqual(Array.from(el.querySelectorAll('pre > code'), node => node.textContent),
     ['**缩进**', '```js\n  1 < 2\n```', 'echo **test**  ', 'const n = 1'])
-  assert.equal(el.querySelectorAll('section header button').length, 4)
+  expectLength(el.querySelectorAll('section header button'), 4)
   assert.equal(el.querySelector('strong'), null)
 })
 
@@ -73,7 +74,7 @@ test('Agent recognizes only standalone file references in inline code', () => {
   assert.equal(el.querySelector('[title], span[data-tooltip]'), null)
   assert.deepEqual(Array.from(el.querySelectorAll('p code'), code => code.textContent), literal)
   assert.equal(el.querySelector('pre code')!.textContent, '[查看效果](图.png)')
-  assert.equal(el.querySelectorAll('a').length, 1)
+  expectLength(el.querySelectorAll('a'), 1)
   assert.equal(el.querySelector('img, .ag-md-image, a [role=link]'), null)
 })
 
@@ -91,7 +92,7 @@ test('Agent numbers source lines through blank lines and multiline tokens withou
   assert.equal(el.querySelector('pre .hljs-comment')!.textContent, '/* 首行\n\n\t注释 */')
   assert.equal(el.querySelector('pre .hljs-keyword')!.textContent, 'const')
   const trailing = message('~~~text', 'first', '', '~~~')
-  assert.equal(trailing.querySelectorAll('[data-line]').length, 2)
+  expectLength(trailing.querySelectorAll('[data-line]'), 2)
   assert.equal(trailing.querySelector('code')!.textContent, 'first\n\n')
 })
 
@@ -101,7 +102,7 @@ test('Agent shows twelve source lines before offering independent code previews'
   const [short, ...long] = el.querySelectorAll('section')
   assert.equal(short!.querySelector('button[aria-expanded]'), null)
   assert.equal(short!.querySelector('code')!.textContent, lines)
-  assert.equal(long.length, 2)
+  expectLength(long, 2)
   const ids = new Set()
   for (const section of long) {
     const button = section.querySelector('button[aria-label="展开代码"]')!
@@ -109,7 +110,7 @@ test('Agent shows twelve source lines before offering independent code previews'
     assert.equal(button.getAttribute('aria-controls'), section.querySelector('pre')!.id)
     ids.add(button.getAttribute('aria-controls'))
     assert.match(section.querySelector('header')!.textContent!, /13 行/)
-    assert.equal(section.querySelectorAll('[data-line]').length, 12)
+    expectLength(section.querySelectorAll('[data-line]'), 12)
     assert.equal(section.querySelector('code')!.textContent, lines)
   }
   assert.equal(ids.size, 2)

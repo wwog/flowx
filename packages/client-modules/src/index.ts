@@ -4,7 +4,7 @@ import type { Context } from '@flowx/kernel'
 import { HttpError, HttpResult as Result, eventStream } from '@flowx/server'
 import { clientKernelPath } from '@flowx/client-kernel'
 import { asset } from './assets.ts'
-import { clientFile } from './bundle.ts'
+import { bundledImports, clientFile } from './bundle.ts'
 import { readClientSources, type ClientSources, sharedImports, vendorFiles } from './sources.ts'
 
 export interface ClientPluginEntry {
@@ -40,19 +40,9 @@ interface BootManifest {
   splash?: { name: string; url: string }
 }
 
-export interface ClientModulesService {
-  locale?(): 'zh' | 'en'
-  list(): ClientModuleRecord[]
-  bootManifest(): BootManifest
-  entry(name: string): ClientPluginEntry | undefined
-  /** Read and validate a snapshot before committing the associated host revision. */
-  prepare(entry: ClientPluginEntry): () => ClientModuleRecord
-  upsert(entry: ClientPluginEntry): ClientModuleRecord
-  remove(name: string): boolean
-  /** Re-hash client files and notify subscribers when a revision changed. */
-  refresh(): boolean
-  subscribe(listener: () => void): () => void
-}
+export type ClientModulesService = Pick<ClientModules,
+  | 'list' | 'bootManifest' | 'entry' | 'prepare' | 'upsert' | 'remove' | 'refresh' | 'subscribe'
+> & Partial<Pick<ClientModules, 'locale'>>
 
 interface PublishedClient {
   entry: ClientPluginEntry
@@ -68,7 +58,7 @@ function moduleRecord({ entry: { name }, source }: PublishedClient): ClientModul
   return { name, rev, url }
 }
 
-export class ClientModules implements ClientModulesService {
+export class ClientModules {
   readonly pollIntervalMs: number
   private readonly entries = new Map<string, PublishedClient>()
   private readonly listeners = new Set<() => void>()
@@ -97,7 +87,7 @@ export class ClientModules implements ClientModulesService {
     let splash: BootManifest['splash']
     for (const name of [...this.entries.keys()].sort()) {
       const source = this.entries.get(name)?.source
-      if (!source?.files.has('client.modules/splash.js')) continue
+      if (!source?.splash) continue
       splash = { name, url: `/flowx/client/${encodeURIComponent(name)}/${source.rev}/client.modules/splash.js` }
       break
     }
@@ -119,6 +109,7 @@ export class ClientModules implements ClientModulesService {
     return this.prepare(entry)()
   }
 
+  /** Read and validate a snapshot before committing the associated host revision. */
   prepare(entry: ClientPluginEntry): () => ClientModuleRecord {
     if (!entry || typeof entry.name !== 'string' || !entry.name ||
         typeof entry.clientPath !== 'string' || !entry.clientPath) {
@@ -142,6 +133,7 @@ export class ClientModules implements ClientModulesService {
     return true
   }
 
+  /** Check for changed client sources and notify subscribers on a new revision. */
   refresh(): boolean {
     let changed = false
     for (const client of this.entries.values()) {
@@ -200,10 +192,12 @@ const openingStyle = `
   @media (prefers-reduced-motion: reduce) { #flowx-splash:empty::before { animation: none } }
 `
 
-function shellHtml(manifest: BootManifest, preferences: Record<string, unknown>, value: unknown): string {
+function shellHtml(modules: ClientModules, manifest: BootManifest, preferences: Record<string, unknown>, value: unknown): string {
   const libraries = new Set<string>()
   for (const plugin of manifest.plugins) {
-    for (const name of preload[plugin.rev] ?? []) {
+    const snapshot = modules.source(plugin.name)
+    const dependencies = preload[plugin.rev] ?? (snapshot?.rev === plugin.rev ? bundledImports(snapshot) : [])
+    for (const name of dependencies) {
       if (imports[name]) libraries.add(imports[name])
     }
   }
@@ -287,6 +281,16 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     return locale === 'en' || locale === 'system' && Intl.DateTimeFormat().resolvedOptions().locale.startsWith('en') ? 'en' : 'zh'
   })
   ctx.provide('clientModules', modules as ClientModulesService)
+  // Overlap development builds with the desktop renderer starting up. Published
+  // bundles need no compilation. HTTP requests share each snapshot's promise.
+  if (ctx.get('desktop') && !existsSync(preloadPath)) {
+    ctx.on('flowx/host-ready', () => {
+      for (const { name } of modules.list()) {
+        const snapshot = modules.source(name)
+        if (snapshot?.multi) void clientFile(snapshot, snapshot.entry).catch(() => {})
+      }
+    })
+  }
   // Client data belongs to this service, never to the plugin's private host namespace.
   const preferences = () => {
     const locale = ctx.storage.get('ui-shell:locale')
@@ -366,7 +370,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     if (request.listener?.heartbeat) manifest.heartbeat = request.listener.heartbeat
     manifest.activity = activity()
     const value = manifest.splash && ctx.storage.get(encodeURIComponent(manifest.splash.name) + ':splash')
-    return Result.html(shellHtml(manifest, preferences(), value), {
+    return Result.html(shellHtml(modules, manifest, preferences(), value), {
       headers: {
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',

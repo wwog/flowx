@@ -1,49 +1,48 @@
-/// <reference lib="dom" />
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
-import { setupClient, windowStream } from './dom.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import {
+  absent, all, click, clientTest, expectAttribute, expectCount, expectStyle, fill, find, fire, keyDown, mockApi,
+  present, setupClient, wait, windowStream,
+} from './dom.ts'
 import { sleep, waitFor } from './helpers.ts'
 
 async function sidebar(t: TestContext, names: string[]) {
-  const mount = setupClient(t, { unmountMs: 25 })
+  const mount = setupClient(t)
   const projects = names.map(name => ({ id: name, name, cwd: '/tmp/' + name, bindings: {} }))
   const chats = projects.flatMap(({ id }) => Array.from({ length: 7 }, (_, i) =>
     ({ id: id + i, project: id, title: id + ' 聊天 ' + i })))
   const stream = windowStream(t)
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent/chats/' + chats[0].id) return Response.json({ turns: [], requests: [] })
+  mockApi(t, url => {
+    if (url === '/api/agent/chats/' + chats[0].id) return { turns: [], requests: [] }
     assert.equal(url, '/api/agent')
-    return Response.json({ projects, chats, providers: [], channels: [], tasks: [] })
+    return { projects, chats, providers: [], channels: [], tasks: [] }
   })
   const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: projects[0].id })
-  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
   const tree = await wait('.ag-tree')
   return { tree, wait, stream, chats }
 }
 
-test('sidebar rows show approvals even in the open chat and questions when the chat is in the background', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('sidebar rows show approvals even in the open chat and questions when the chat is in the background', async (mount, t) => {
   const stream = windowStream(t)
   const project = { id: 'p', name: 'flowx', cwd: '/tmp/flowx', bindings: {} }
   const chat = { id: 'c', project: 'p', title: '通过TG发送晚间问候', running: true, waiting: 'approval' as string | null,
     pinned: false, unreadTurn: 'previous' }
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], providers: [], chats: [chat], channels: [] })
-    if (url === '/api/agent/chats/c') return Response.json({ turns: [], requests: [] })
-    throw Error(url)
+  mockApi(t, url => {
+    if (url === '/api/agent') return { projects: [project], providers: [], chats: [chat], channels: [] }
+    if (url === '/api/agent/chats/c') return { turns: [], requests: [] }
   })
   const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: 'p', chat: chat.id })
-  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
   const labels = () => [...document.querySelectorAll('.ag-tree .ag-chat-prompt')].map(el => el.textContent)
   const tree = await wait('.ag-tree')
   const title = await wait('.ag-nested .ag-label')
   const newChat = await wait('.ag-new')
   tree.scrollTop = 72
   assert.deepEqual(labels(), ['待审批', '待审批'])
-  assert.equal(title.getAttribute('aria-label'), chat.title)
-  assert.equal(title.getAttribute('aria-description'), '待审批')
+  expectAttribute(title, 'aria-label', chat.title)
+  expectAttribute(title, 'aria-description', '待审批')
   assert.equal(tree.querySelector('.ag-spin, .ag-unread'), null)
 
   chat.waiting = 'input'
@@ -58,7 +57,7 @@ test('sidebar rows show approvals even in the open chat and questions when the c
   chat.waiting = 'asyncInput'
   stream().emit('refresh', {})
   await wait('.ag-tree > .ag-chat .ag-pinned')
-  assert.equal(title.getAttribute('aria-description'), '已置顶，需要用户输入')
+  expectAttribute(title, 'aria-description', '已置顶，需要用户输入')
   const prompt = await wait('.ag-nested .ag-chat-prompt')
   prompt.click()
   await wait('.ag-nested .ag-chat.selected .ag-spin')
@@ -79,8 +78,7 @@ test('sidebar rows show approvals even in the open chat and questions when the c
   assert.equal(tree.scrollTop, 72)
 })
 
-test('background results share a dot across sidebar rows until the matching reply is visible', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('background results share a dot across sidebar rows until the matching reply is visible', async (mount, t) => {
   const stream = windowStream(t)
   const project = { id: 'p', name: 'flowx', cwd: '/tmp/flowx', bindings: {} }
   const chat = { id: 'c', project: 'p', title: '测试', running: true, pinned: false, unreadTurn: null as string | null }
@@ -91,37 +89,34 @@ test('background results share a dot across sidebar rows until the matching repl
   let focused = true, hidden = false
   t.mock.method(document, 'hasFocus', () => focused)
   Object.defineProperty(document, 'hidden', { get: () => hidden })
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], providers: [], chats: [chat], channels: [channel] })
-    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+  mockApi(t, (url, init) => {
+    if (url === '/api/agent') return { projects: [project], providers: [], chats: [chat], channels: [channel] }
+    if (url === '/api/agent/chats/c') return { turns: [turn], requests: [] }
     if (url === '/api/agent/chats/c/read') {
       reads.push(JSON.parse(String(init.body)).turn)
       if (reads.length === 2) return Response.json({}, { status: 503 })
       chat.unreadTurn = null
-      return Response.json({ ok: true })
+      return { ok: true }
     }
-    throw Error(url)
   })
   const kernel = await mount(['flowx-agent', 'ui-shell'])
   const shell = kernel.get('shell')
   shell.navigate('agent', { project: 'p', chat: chat.id })
-  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
-  const dots = () => document.querySelectorAll('.ag-tree .ag-unread').length
+  const dots = () => all('.ag-tree .ag-unread').length
   await wait('.ag-working')
   const label = await wait('.ag-nested .ag-label')
   const tree = await wait('.ag-tree')
   tree.scrollTop = 72
-  const newChat = await wait('.ag-new')
-  newChat.click()
+  await click('.ag-new')
   await wait('.ag-empty')
   chat.running = false
   chat.unreadTurn = turn.id
   stream().emit('refresh', {})
   await waitFor(() => dots() === 2)
   assert.equal(await wait('.ag-nested .ag-label'), label)
-  assert.equal(label.getAttribute('aria-description'), '未读')
+  expectAttribute(label, 'aria-description', '未读')
   assert.equal(tree.scrollTop, 72)
-  assert.equal(document.querySelector('.ag-side > .ag-chat .ag-unread'), null)
+  absent('.ag-side > .ag-chat .ag-unread')
   chat.pinned = true
   stream().emit('refresh', {})
   await wait('.ag-tree > .ag-chat .ag-pinned')
@@ -129,23 +124,23 @@ test('background results share a dot across sidebar rows until the matching repl
   label.click()
   // The summary arrived first. A stale running snapshot cannot consume it.
   await wait('.ag-working')
-  assert.equal(reads.length, 0)
+  expectLength(reads, 0)
   focused = false
   turn.status = 'completed'
   stream().emit('turn', { turn, requests: [] })
-  await waitFor(() => !document.querySelector('.ag-working'))
+  await waitFor(() => !find('.ag-working'))
   assert.equal(dots(), 2)
   const list = await wait('.ag-messages')
   Object.defineProperties(list, { scrollHeight: { value: 800 }, clientHeight: { value: 400 } })
   focused = true
-  window.dispatchEvent(new window.Event('focus'))
-  assert.equal(reads.length, 0)
+  fire(window, 'focus')
+  expectLength(reads, 0)
   list.scrollTop = 400
-  list.dispatchEvent(new window.Event('scroll'))
+  fire(list, 'scroll')
   await waitFor(() => dots() === 0)
   assert.deepEqual(reads, ['one'])
   assert.equal(tree.scrollTop, 72)
-  assert.equal(document.querySelector('.ag-side > .ag-chat .ag-unread'), null)
+  absent('.ag-side > .ag-chat .ag-unread')
 
   hidden = true
   turn.id = 'two'
@@ -154,43 +149,39 @@ test('background results share a dot across sidebar rows until the matching repl
   await waitFor(() => dots() === 2)
   shell.navigate('main')
   hidden = false
-  document.dispatchEvent(new window.Event('visibilitychange'))
+  fire(document, 'visibilitychange')
   assert.deepEqual(reads, ['one'])
   shell.navigate('agent')
   await waitFor(() => reads.at(-1) === 'two')
   await waitFor(() => dots() === 2)
-  window.dispatchEvent(new window.Event('focus'))
+  fire(window, 'focus')
   await waitFor(() => dots() === 0)
   assert.deepEqual(reads, ['one', 'two', 'two'])
 })
 
-test('New chat leaves the project, keeps drafts separate and sends an unbound conversation to Recent', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('New chat leaves the project, keeps drafts separate and sends an unbound conversation to Recent', async (mount, t) => {
   const stream = windowStream(t)
   const project = { id: 'p', name: 'flowx', cwd: '/tmp/flowx', self: true, bindings: {} }
   const provider = { id: 'codex', name: 'Codex', projectSessions: true, modes: [{ id: 'auto', name: '帮我批准' }] }
   const projects = [project]
   const chats: { id: string; provider: string; title: string; project: string }[] = []
   const models: string[] = []
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/agent') return Response.json({ projects, chats, providers: [provider], channels: [] })
+  mockApi(t, (url, init) => {
+    if (url === '/api/agent') return { projects, chats, providers: [provider], channels: [] }
     if (url.startsWith('/api/agent/models/')) {
       models.push(url)
-      return Response.json([{ id: 'm', name: 'Model', efforts: [] }])
+      return [{ id: 'm', name: 'Model', efforts: [] }]
     }
     if (url === '/api/agent/turns') {
       const data = JSON.parse(String(init.body))
       chats.push({ id: 'chat', title: data.text, provider: data.provider, project: data.project })
-      return Response.json({ chat: 'chat', turn: 'turn' })
+      return { chat: 'chat', turn: 'turn' }
     }
-    if (url === '/api/agent/chats/chat') return Response.json({ turns: [], requests: [] })
-    throw Error(url)
+    if (url === '/api/agent/chats/chat') return { turns: [], requests: [] }
   })
   const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id })
-  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
-  const click = async (selector: string) => (await wait(selector)).click()
-  const input = () => document.querySelector<HTMLTextAreaElement>('.ag-box textarea')!
+  const input = () => find<HTMLTextAreaElement>('.ag-box textarea')!
   const unbound = '[aria-label="未绑定项目，选择项目"]'
   await click('[aria-label="创建插件"]')
   const tree = await wait('.ag-tree')
@@ -204,8 +195,7 @@ test('New chat leaves the project, keeps drafts separate and sends an unbound co
   assert.doesNotMatch((await wait('.ag-empty')).textContent, /flowx|创建插件|项目代码/)
   await wait('.ag-model')
   assert.equal(models.at(-1), '/api/agent/models/codex')
-  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), '聊聊天')
-  input().dispatchEvent(new window.Event('input', { bubbles: true }))
+  fill(input(), '聊聊天')
   await click(unbound)
   await click('.ag-project-picker [data-tooltip="/tmp/flowx"]')
   await wait('[aria-label="flowx，选择项目"]')
@@ -231,11 +221,10 @@ test('New chat leaves the project, keeps drafts separate and sends an unbound co
   await wait('.ag-messages')
   await click('.ag-new')
   await wait(unbound)
-  assert.equal(document.querySelector('.ag-dialog'), null)
+  absent('.ag-dialog')
 })
 
-test('device link examples open fresh editable Agent drafts and only submit on send', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('device link examples open fresh editable Agent drafts and only submit on send', async (mount, t) => {
   windowStream(t)
   Object.assign(window, { __FLOWX_DESKTOP__: { page: 'device-link',
     async deviceLink() { return { devices: [], lan: null } }, async pairedDevices() { return [] },
@@ -247,26 +236,22 @@ test('device link examples open fresh editable Agent drafts and only submit on s
   const providers = ['One', 'Two'].map(id => ({ id, name: id, modes: [{ id: 'auto', name: '帮我批准' }] }))
   const chats = [{ id: 'old', project: 'self', provider: 'One', title: '已有聊天' }]
   const sent: { text: string; project: string; provider: string; chat?: string }[] = []
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/agent') return Response.json({ projects, chats, providers, channels: [] })
-    if (url.startsWith('/api/agent/models/')) return Response.json([{ id: 'm', name: 'Model', efforts: [] }])
-    if (url.startsWith('/api/agent/chats/')) return Response.json({ turns: [], requests: [] })
+  mockApi(t, (url, init) => {
+    if (url === '/api/agent') return { projects, chats, providers, channels: [] }
+    if (url.startsWith('/api/agent/models/')) return [{ id: 'm', name: 'Model', efforts: [] }]
+    if (url.startsWith('/api/agent/chats/')) return { turns: [], requests: [] }
     if (url === '/api/agent/turns') {
       const data = JSON.parse(String(init.body))
       sent.push(data)
       chats.push({ id: 'new', project: data.project, provider: data.provider, title: data.text })
-      return Response.json({ chat: 'new', turn: 'turn' })
+      return { chat: 'new', turn: 'turn' }
     }
-    throw Error(url)
   })
   const kernel = await mount(['ui-shell', 'flowx-device-link', 'flowx-agent'])
   const shell = kernel.get('shell')
-  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
-  const click = async (selector: string) => (await wait(selector)).click()
-  const input = () => document.querySelector<HTMLTextAreaElement>('.ag-box textarea')!
+  const input = () => find<HTMLTextAreaElement>('.ag-box textarea')!
   function type(text: string) {
-    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), text)
-    input().dispatchEvent(new window.Event('input', { bubbles: true }))
+    fill(input(), text)
   }
   async function build(title: string) {
     shell.navigate('device-link')
@@ -277,10 +262,10 @@ test('device link examples open fresh editable Agent drafts and only submit on s
     button.click()
     await waitFor(() => input()?.value === prompt, title)
     await wait('.ag-send:enabled')
-    assert.equal(document.querySelector('dialog, .ag-messages'), null)
+    absent('dialog, .ag-messages')
     assert.equal(document.activeElement, input())
-    assert.ok(document.querySelector('[aria-label="flowx，选择项目"]'))
-    assert.equal(sent.length, 0)
+    present('[aria-label="flowx，选择项目"]')
+    expectLength(sent, 0)
     return prompt
   }
   await build('花生壳')
@@ -302,14 +287,12 @@ test('device link examples open fresh editable Agent drafts and only submit on s
   await click('[aria-label="Two"]')
   await wait('.ag-send:enabled')
   assert.equal(input().value, prompt + ' 先给我方案。')
-  assert.equal(sent.length, 0)
+  expectLength(sent, 0)
   await click('.ag-send:enabled')
   await wait('.ag-messages')
-  assert.equal(sent.length, 1)
+  expectLength(sent, 1)
   assert.equal(sent[0].text, prompt + ' 先给我方案。')
-  assert.equal(sent[0].project, 'self')
-  assert.equal(sent[0].chat, undefined)
-  assert.equal(sent[0].provider, 'Two')
+  expectFields(sent[0], { project: 'self', chat: undefined, provider: 'Two' })
   assert.equal(input().value, '')
   await click('[aria-label="在 flowx 新建聊天"]')
   await waitFor(() => input()?.value === '项目草稿')
@@ -317,8 +300,7 @@ test('device link examples open fresh editable Agent drafts and only submit on s
   await waitFor(() => input()?.value === '会话草稿')
 })
 
-test('device link cards read a fresh pairing URL only on a desktop copy click', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('device link cards read a fresh pairing URL only on a desktop copy click', async (mount, t) => {
   windowStream(t)
   let reads = 0
   const copies: string[] = []
@@ -332,14 +314,13 @@ test('device link cards read a fresh pairing URL only on a desktop copy click', 
   const turn = { id: 'one', status: 'completed', input: { text: '开启远程访问' }, items: [
     { id: 'link', type: 'card', card, text: card.title }, { id: 'final', type: 'message', text: '已开启' },
   ] }
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], providers: [], channels: [] })
-    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
-    throw Error(url)
+  mockApi(t, url => {
+    if (url === '/api/agent') return { projects: [project], chats: [chat], providers: [], channels: [] }
+    if (url === '/api/agent/chats/c') return { turns: [turn], requests: [] }
   })
   const kernel = await mount(['ui-shell', 'flowx-device-link', 'flowx-agent'])
   kernel.get('shell').navigate('agent', { chat: chat.id })
-  const button = await waitFor(() => Array.from(document.querySelectorAll('button')).find(b => b.textContent === '复制当前远程访问配对链接'))
+  const button = await waitFor(() => Array.from(all('button')).find(b => b.textContent === '复制当前远程访问配对链接'))
   assert.equal(reads, 0)
   button.click()
   await waitFor(() => button.textContent === '已复制')
@@ -360,25 +341,24 @@ test('project headers only fold their chats, and New opens the project composer'
   second.click()
   await wait('[aria-label="majiang，/tmp/majiang"][aria-expanded=true]')
   assert.equal(tree.querySelector('.selected .ag-label'), row)
-  assert.equal(document.querySelector('.ag-messages'), messages)
-  assert.equal(first.getAttribute('aria-expanded'), 'true')
+  assert.equal(find('.ag-messages'), messages)
+  expectAttribute(first, 'aria-expanded', 'true')
   assert.equal(tree.querySelector('.ag-nested [aria-label="flowx 聊天 0"]'), row)
   assert.equal(tree.scrollTop, 24)
 
   second.click()
   await wait('[aria-label="majiang，/tmp/majiang"][aria-expanded=false]')
-  assert.equal(first.getAttribute('aria-expanded'), 'true')
-  assert.equal(document.querySelector('.ag-messages'), messages)
-  const newChat = await wait('[aria-label="在 majiang 新建聊天"]')
-  newChat.click()
+  expectAttribute(first, 'aria-expanded', 'true')
+  assert.equal(find('.ag-messages'), messages)
+  await click('[aria-label="在 majiang 新建聊天"]')
   await wait('[aria-label="majiang，切换项目"]')
   assert.equal(tree.querySelector('.selected'), null)
-  assert.equal(second.getAttribute('aria-expanded'), 'true')
-  assert.equal(first.getAttribute('aria-expanded'), 'true')
+  expectAttribute(second, 'aria-expanded', 'true')
+  expectAttribute(first, 'aria-expanded', 'true')
 })
 
 test('Agent restores the last chat, project folds, more and Recent across client restarts', async t => {
-  const mount = setupClient(t, { persistTabs: true, unmountMs: 25 })
+  const mount = setupClient(t, { persistTabs: true })
   const stream = windowStream(t)
   const projects = [
     { id: 'esim', name: 'esim-new', cwd: '/tmp/esim-new', bindings: {} },
@@ -387,17 +367,16 @@ test('Agent restores the last chat, project folds, more and Recent across client
   const chats = Array.from({ length: 6 }, (_, i) => ({ id: 'c' + i, project: 'esim', title: '聊天 ' + i }))
   const views: { chat?: string; section?: string; project?: string }[] = []
   const reads: string[] = []
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+  mockApi(t, (url, init) => {
     if (url === '/flowx/storage/flowx-agent?key=view') {
       if (init.method === 'PUT') views.push(JSON.parse(String(init.body)).value)
-      return Response.json({ value: views.at(-1) })
+      return { value: views.at(-1) }
     }
-    if (url === '/api/agent') return Response.json({ projects, chats, providers: [], channels: [] })
+    if (url === '/api/agent') return { projects, chats, providers: [], channels: [] }
     if (url.startsWith('/api/agent/chats/')) {
       reads.push(url)
-      return Response.json({ turns: [], requests: [] })
+      return { turns: [], requests: [] }
     }
-    throw Error(url)
   })
   const start = () => mount(['ui-shell', 'flowx-agent'], { lastPage: 'agent' })
   let kernel = await start()
@@ -405,12 +384,10 @@ test('Agent restores the last chat, project folds, more and Recent across client
     kernel.disposePlugins()
     kernel = await start()
   }
-  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
-  const click = async (selector: string) => (await wait(selector)).click()
   const flowx = '[aria-label="flowx，/tmp/flowx"]'
   const esim = '[aria-label="esim-new，/tmp/esim-new"]'
   await wait('[aria-label="flowx，切换项目"]')
-  assert.equal(document.querySelector('.ag-side .selected'), null)
+  absent('.ag-side .selected')
   await click(flowx)
   await click(esim)
   await click('.ag-more')
@@ -423,10 +400,9 @@ test('Agent restores the last chat, project folds, more and Recent across client
   await wait('.ag-nested .selected [aria-label="聊天 5"]')
   await waitFor(() => reads.length === 2)
   assert.deepEqual(reads, ['/api/agent/chats/c5', '/api/agent/chats/c5'])
-  assert.ok(document.querySelector(flowx + '[aria-expanded=false]'))
-  assert.ok(document.querySelector(esim + '[aria-expanded=true]'))
-  assert.ok(document.querySelector('.ag-more[aria-expanded=true]'))
-  assert.ok(document.querySelector('.ag-recent-toggle[aria-expanded=false]'))
+  assert.ok(find(flowx + '[aria-expanded=false]'))
+  assert.ok(find(esim + '[aria-expanded=true]'))
+  present('.ag-more[aria-expanded=true]', '.ag-recent-toggle[aria-expanded=false]')
   chats[5].title = '重构 eSIM'
   stream().emit('refresh', {})
   await wait('.ag-nested .selected [aria-label="重构 eSIM"]')
@@ -437,12 +413,12 @@ test('Agent restores the last chat, project folds, more and Recent across client
   await waitFor(() => views.at(-1)?.section === 'recent')
   await restart()
   await wait('.ag-recent .selected [aria-label="重构 eSIM"]')
-  assert.equal(document.querySelectorAll('.ag-side .selected').length, 1)
+  expectCount('.ag-side .selected', 1)
   await click('[aria-label="在 esim-new 新建聊天"]')
   await wait('[aria-label="esim-new，切换项目"]')
   await restart()
   await wait('[aria-label="esim-new，切换项目"]')
-  assert.equal(document.querySelector('.ag-queue-link'), null)
+  absent('.ag-queue-link')
   await click(esim)
   await wait(esim + '[aria-expanded=false]')
   await wait('[aria-label="esim-new，切换项目"]')
@@ -478,10 +454,10 @@ test('Recent folds independently, keeps the chat open and reveals search matches
   toggle.focus()
   toggle.click()
   await waitFor(() => !recentRow.isConnected)
-  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  expectAttribute(toggle, 'aria-expanded', 'false')
   assert.equal(document.activeElement, toggle)
   assert.equal(tree.querySelector('.selected'), projectRow)
-  assert.equal(document.querySelector('.ag-messages'), messages)
+  assert.equal(find('.ag-messages'), messages)
   assert.equal(tree.scrollTop, 48)
 
   chats[0].title = '更新标题'
@@ -490,13 +466,12 @@ test('Recent folds independently, keeps the chat open and reveals search matches
   assert.equal(tree.querySelector('.ag-recent .ag-chat'), null)
   const search = await wait('.ag-search')
   search.focus()
-  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(search, '更新')
-  search.dispatchEvent(new window.Event('input', { bubbles: true }))
+  fill(search, '更新')
   await wait('.ag-recent .selected [aria-label="更新标题"]')
-  assert.equal(tree.querySelectorAll('.ag-recent .ag-chat').length, 1)
+  expectLength(tree.querySelectorAll('.ag-recent .ag-chat'), 1)
   const dismiss = t.mock.fn()
   document.addEventListener('keydown', dismiss)
-  search.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  keyDown(search, 'Escape')
   const collapsed = await wait('.ag-recent button[aria-expanded=false]')
   assert.equal(dismiss.mock.callCount(), 0, 'clearing search must not also dismiss the compact sidebar')
   document.removeEventListener('keydown', dismiss)
@@ -504,9 +479,9 @@ test('Recent folds independently, keeps the chat open and reveals search matches
   assert.equal(tree.querySelector('.ag-recent .ag-chat'), null)
   collapsed.click()
   await wait('.ag-recent .selected [aria-label="更新标题"]')
-  assert.equal(tree.querySelectorAll('.ag-recent .ag-chat').length, 7)
-  assert.equal(tree.querySelectorAll('.selected').length, 1)
-  assert.equal(document.querySelector('.ag-messages'), messages)
+  expectLength(tree.querySelectorAll('.ag-recent .ag-chat'), 7)
+  expectLength(tree.querySelectorAll('.selected'), 1)
+  assert.equal(find('.ag-messages'), messages)
 })
 
 test('Recent shows its arrow on hover or keyboard focus in either fold state', async t => {
@@ -515,7 +490,7 @@ test('Recent shows its arrow on hover or keyboard focus in either fold state', a
   const search = await wait('.ag-search')
   const arrow = toggle.querySelector('svg')!
   // Apply the desktop hover rules explicitly because jsdom ignores media queries.
-  const rules = document.querySelector<HTMLStyleElement>('.ag-main style')!.sheet!.cssRules
+  const rules = find<HTMLStyleElement>('.ag-main style')!.sheet!.cssRules
   const desktop = document.createElement('style')
   desktop.textContent = [...rules].filter((rule): rule is CSSMediaRule =>
     rule instanceof window.CSSMediaRule && rule.conditionText.includes('hover: hover'))
@@ -538,24 +513,24 @@ test('Agent project folds retain rows until closed and reverse in place', async 
   const group = await wait('.ag-group > .ag-reveal.expanded')
   const rows = () => tree.querySelectorAll('.ag-nested .ag-chat')
   const more = await wait('.ag-more[aria-expanded=false]')
-  assert.equal(rows().length, 5)
+  expectLength(rows(), 5)
   for (const selector of ['.ag-nested .ag-label', '.ag-recent .ag-chat .ag-label', '.ag-more']) {
-    assert.equal(window.getComputedStyle(await wait(selector)).cursor, 'default')
+    expectStyle(await wait(selector), { cursor: 'default' })
   }
   tree.scrollTop = 24
   more.click()
   await wait('.ag-nested > .ag-reveal.expanded')
-  assert.equal(rows().length, 7)
+  expectLength(rows(), 7)
   more.click()
   await wait('.ag-more[aria-expanded=false]')
-  assert.equal(rows().length, 5)
+  expectLength(rows(), 5)
 
   const closing = Promise.withResolvers<void>()
   Object.assign(group, { getAnimations: () => [{ transitionProperty: 'grid-template-rows', finished: closing.promise }] })
   const first = rows()[0]
   header.click()
   await wait('.ag-group > .ag-reveal[inert]')
-  assert.equal(header.getAttribute('aria-expanded'), 'false')
+  expectAttribute(header, 'aria-expanded', 'false')
   assert.equal(rows()[0], first)
   header.click()
   await wait('.ag-group > .ag-reveal.expanded')
@@ -565,7 +540,7 @@ test('Agent project folds retain rows until closed and reverse in place', async 
   assert.equal(rows()[0], first)
   header.click()
   await waitFor(() => !group.isConnected)
-  assert.equal(rows().length, 0)
+  expectLength(rows(), 0)
   assert.equal(tree.scrollTop, 24)
-  assert.equal(tree.querySelectorAll('.ag-recent .ag-chat').length, 7)
+  expectLength(tree.querySelectorAll('.ag-recent .ag-chat'), 7)
 })

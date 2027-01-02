@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { PluginLike } from '@flowx/kernel'
+import { pluginEntry, type PluginLike } from '@flowx/kernel'
 import type { ResolvedHostConfig } from './config.ts'
 import type { HotPlugins } from './hot-plugins.ts'
 import { validPlatforms } from './platforms.ts'
@@ -149,18 +149,7 @@ export async function loadHostPlugin(manifest: PluginManifest): Promise<PluginLi
       }`,
     )
   }
-  if (typeof module.apply !== 'function') {
-    throw new Error(`host entry of plugin "${manifest.name}" must export apply(ctx, config)`)
-  }
-  if (module.inject !== undefined && (!Array.isArray(module.inject) ||
-      !module.inject.every(name => typeof name === 'string' && name.length > 0))) {
-    throw new Error(`plugin "${manifest.name}" inject must be an array of service names`)
-  }
-  const plugin: PluginLike = {
-    name: manifest.name,
-    apply: module.apply as PluginLike['apply'],
-    inject: module.inject ?? [],
-  }
+  const plugin = pluginEntry(manifest.name, module)
   if (
     module.Config &&
     typeof module.Config === 'object' &&

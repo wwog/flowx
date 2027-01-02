@@ -1,18 +1,21 @@
-/// <reference lib="dom" />
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { cpSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { boot, clientPlugin, installDom, moduleUrl, setupClient } from './dom.ts'
+import { expectLength } from './assertions.ts'
+import {
+  absent, boot, clientPlugin, clientTest, expectAttribute, expectCount, expectText, find, installDom, mockApi,
+  moduleUrl, present, setupClient, wait,
+} from './dom.ts'
 import { makeTempDir, sleep, waitFor } from './helpers.ts'
 
 test('a missing plugin keeps its tab position even across a cancelled drag and subsequent moves', async t => {
   const restoreDom = installDom()
   const writes: string[][] = []
-  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+  mockApi(t, (_url, init) => {
     writes.push(JSON.parse(String(init.body)).value)
-    return Response.json({ ok: true })
+    return { ok: true }
   })
   const shell = { name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }
   const plugin = { name: 'flowx-nav-test', url: new URL('./fixtures/flowx-nav-test/client.js', import.meta.url).href }
@@ -24,7 +27,7 @@ test('a missing plugin keeps its tab position even across a cancelled drag and s
     for (const record of [...kernel.plugins.values()].reverse()) record.context.dispose()
     restoreDom()
   })
-  const list = document.querySelector<HTMLElement>('.fx-nav-list')!
+  const list = find('.fx-nav-list')
   const order = () => Array.from(list.children, item => item.getAttribute('data-nav'))
   const pointer = (target: EventTarget, type: string, clientX: number) =>
     target.dispatchEvent(new window.PointerEvent(type, { bubbles: true, pointerId: 1, clientX }))
@@ -33,7 +36,7 @@ test('a missing plugin keeps its tab position even across a cancelled drag and s
   assert.deepEqual(order(), ['plugins', 'nav-test', 'main'])
   const tab = list.querySelector<HTMLElement>('[data-nav="nav-test"]')!
   tab.click()
-  assert.equal(tab.getAttribute('aria-current'), 'page')
+  expectAttribute(tab, 'aria-current', 'page')
   pointer(tab, 'pointerdown', 80)
   pointer(window, 'pointermove', 25)
   assert.ok(tab.classList.contains('dragging'))
@@ -43,7 +46,7 @@ test('a missing plugin keeps its tab position even across a cancelled drag and s
   assert.deepEqual(order(), ['plugins', 'main'])
   assert.equal(list.querySelector('.active')?.getAttribute('data-nav'), 'main')
   assert.equal(list.classList.contains('reordering'), false)
-  assert.equal(writes.length, 0)
+  expectLength(writes, 0)
 
   pointer(list.lastElementChild!, 'pointerdown', 80)
   pointer(window, 'pointermove', 25)
@@ -52,16 +55,15 @@ test('a missing plugin keeps its tab position even across a cancelled drag and s
   assert.deepEqual(writes, [['main', 'nav-test', 'plugins']])
   await kernel.updateModules([shell, plugin])
   assert.deepEqual(order(), ['main', 'nav-test', 'plugins'])
-  assert.equal(list.querySelectorAll('.fx-nav-highlight').length, 1)
+  expectLength(list.querySelectorAll('.fx-nav-highlight'), 1)
 
   kernel.manifest.preferences = { navOrder: ['plugins', 'main'] }
   kernel.emit('storage', { plugin: 'ui-shell', key: 'navOrder' })
   assert.deepEqual(order(), ['plugins', 'main', 'nav-test'], 'new tabs follow the saved tabs')
-  assert.equal(writes.length, 1)
+  expectLength(writes, 1)
 })
 
-test('shell reload preserves pending startup and a later navigation wins during page replacement', async t => {
-  const start = setupClient(t)
+clientTest('shell reload preserves pending startup and a later navigation wins during page replacement', async (start, t) => {
   const kernel = await start(['ui-shell'], { lastPage: 'late' })
   const shell = { ...clientPlugin('ui-shell'), rev: 'new' }
   const page = { name: 'late', url: moduleUrl(`
@@ -96,9 +98,9 @@ test('shell reload preserves pending startup and a later navigation wins during 
 test('a reload keeps the current tab through shell replacement and rollback, falling back only on removal', async t => {
   const start = setupClient(t, { persistTabs: true })
   const writes: string[] = []
-  t.mock.method(globalThis, 'fetch', async (_path: string, init: RequestInit) => {
+  mockApi(t, (_path, init) => {
     writes.push(JSON.parse(String(init.body)).value)
-    return Response.json({ ok: true })
+    return { ok: true }
   })
   Object.assign(window, { __FLOWX_DESKTOP__: { page: 'main' } })
   const shell = clientPlugin('ui-shell')
@@ -110,7 +112,7 @@ test('a reload keeps the current tab through shell replacement and rollback, fal
     }
   `) }
   const kernel = await start([shell, pages])
-  const active = () => document.querySelector('[data-nav][aria-current=page]')?.getAttribute('data-nav')
+  const active = () => find('[data-nav][aria-current=page]')?.getAttribute('data-nav')
   assert.equal(active(), 'main')
   kernel.get('shell').navigate('sample')
   kernel.manifest.preferences = { lastPage: 'plugins' }
@@ -120,7 +122,7 @@ test('a reload keeps the current tab through shell replacement and rollback, fal
   const replacement = { ...shell, rev: 'new' }
   await kernel.updateModules([replacement, pages])
   assert.equal(active(), 'sample')
-  assert.equal(document.querySelector('main')!.textContent, 'sample')
+  expectText('main', 'sample')
   await kernel.updateModules([replacement, { ...pages, url: moduleUrl(`
     export const inject = ['shell']
     export function apply(ctx) {
@@ -130,7 +132,7 @@ test('a reload keeps the current tab through shell replacement and rollback, fal
   `) }])
   assert.ok(document.getElementById('flowx-reload-error'))
   assert.equal(active(), 'sample')
-  assert.equal(document.querySelector('main')!.textContent, 'sample')
+  expectText('main', 'sample')
   assert.equal(mainVisits, 0)
   await kernel.updateModules([replacement])
   assert.equal(active(), 'main')
@@ -179,22 +181,22 @@ export function apply(ctx) {
     restoreDom()
   })
 
-  await waitFor(() => document.querySelector('[data-nav="nav-test"]'), 'react nav item to render')
-  assert.equal(document.querySelectorAll('.fx-nav-item').length, 3)
+  await wait('[data-nav="nav-test"]', 'react nav item to render')
+  expectCount('.fx-nav-item', 3)
   const info = kernel.slots.describePlugin('flowx-nav-test')
   assert.ok(info.views.includes('page:nav-test'))
   assert.ok(info.requires.includes('shell'))
   assert.ok(kernel.slots.describePlugin('ui-shell').dependents.includes('flowx-nav-test'))
-  const nav = document.querySelector('[data-nav="nav-test"]') as HTMLElement
+  const nav = find('[data-nav="nav-test"]') as HTMLElement
   assert.match(nav.textContent ?? '', /导航测试/)
-  assert.ok(document.querySelector('#stub-main'))
+  present('#stub-main')
 
   nav.click()
   await waitFor(
-    () => document.querySelector('[data-nav-test-page]')?.textContent?.includes('导航测试页'),
+    () => find('[data-nav-test-page]')?.textContent?.includes('导航测试页'),
     'nav page content',
   )
-  const page = document.querySelector('[data-nav-test-page]') as HTMLElement
+  const page = find('[data-nav-test-page]') as HTMLElement
   assert.match(page.textContent ?? '', /flowx-nav-test/)
   const button = page.querySelector('button') as HTMLButtonElement
   assert.match(button.textContent ?? '', /点击次数：0/)
@@ -207,7 +209,7 @@ export function apply(ctx) {
   kernel.get('shell').navigate('main')
   assert.equal(page.isConnected, false)
   nav.click()
-  assert.equal(document.querySelector('[data-nav-test-page]'), page)
+  assert.equal(find('[data-nav-test-page]'), page)
   assert.match(button.textContent!, /点击次数：1/, 'a React view without cache metadata is reused')
 
   const source = readFileSync(pluginClient, 'utf8')
@@ -218,18 +220,18 @@ export function apply(ctx) {
   await kernel.updateModules([entries[0], entries[1], { ...entries[2], rev: '2' }])
 
   await waitFor(
-    () => document.querySelector('[data-nav="nav-test"]')?.textContent?.includes('导航测试 v2'),
+    () => find('[data-nav="nav-test"]')?.textContent?.includes('导航测试 v2'),
     'hot reloaded nav label',
   )
-  assert.equal(document.querySelectorAll('.fx-nav-item').length, 3)
-  assert.equal(document.querySelector('#stub-main'), null)
-  assert.equal(document.querySelector('[data-nav="nav-test"]')!.getAttribute('aria-current'), 'page')
+  expectCount('.fx-nav-item', 3)
+  absent('#stub-main')
+  expectAttribute(find('[data-nav="nav-test"]'), 'aria-current', 'page')
   await waitFor(
-    () => document.querySelector('[data-nav-test-page]')?.textContent?.includes('导航测试页 v2'),
+    () => find('[data-nav-test-page]')?.textContent?.includes('导航测试页 v2'),
     'hot reloaded page content',
   )
   assert.match(
-    (document.querySelector('[data-nav-test-page]') as HTMLElement).textContent ?? '',
+    (find('[data-nav-test-page]') as HTMLElement).textContent ?? '',
     /点击次数：0/,
     'a reloaded plugin gets a fresh React tree',
   )

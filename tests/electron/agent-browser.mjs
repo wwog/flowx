@@ -332,7 +332,14 @@ async function exercise(ctx, url) {
         await new Promise(requestAnimationFrame)
         return
       }
-      throw Error('No visible prompt in restored chat')
+      const prompt = document.querySelector('.ag-user')
+      const rect = prompt?.getBoundingClientRect()
+      const hit = rect && document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+      throw Error('No visible prompt in restored chat ' + JSON.stringify({
+        active: document.querySelector('[data-nav][aria-current=page]')?.dataset.nav,
+        expected: prompt?.textContent === 'attach', rect, hit: hit?.className,
+        viewport: [innerWidth, innerHeight], opening: document.documentElement.hasAttribute('data-flowx-opening'),
+      }))
     })()`)
     const elapsed = Math.round(performance.now() - shown)
     console.log('Window show to restored message:', elapsed, 'ms')

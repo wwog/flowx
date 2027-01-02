@@ -18,6 +18,13 @@ export function triggerSummary(source: unknown) {
   return fields
 }
 
+export function triggerKind(trigger: unknown): string {
+  if (!trigger || typeof trigger !== 'object') return 'manual'
+  if ('plugin' in trigger && trigger.plugin === 'trigger-webhook') return 'webhook'
+  if ('type' in trigger && typeof trigger.type === 'string') return trigger.type
+  return 'other'
+}
+
 function isBlobRef(value: unknown): value is { $flowxBlob: string; $flowxBlobBytes: number } {
   return !!value && typeof value === 'object' && Object.keys(value).length === 2 &&
     '$flowxBlob' in value && isValidBlobId(value.$flowxBlob) &&
@@ -85,7 +92,9 @@ export class RunJournal {
 
   // Reuse the recovery pass. Only unfinished runs occupy memory.
   recover() {
-    const runs = this.summaries()
+    const runs = this.summaries(undefined, true)
+    this.active.clear()
+    for (const key of Object.keys(this.counts) as UnfinishedRun['status'][]) this.counts[key] = 0
     for (const run of runs) this.track(run.runId, run.status, run.updatedAt, run, run.createdAt)
     return runs
   }
@@ -127,14 +136,15 @@ export class RunJournal {
     return this.store.read(runId).map(event => decode(event, blobs))
   }
 
-  summaries(definitionId?: string): RunSummary[] {
-    if (this.store.listSummaries) return this.store.listSummaries(definitionId)
+  summaries(definitionId?: string, unfinishedOnly = false): RunSummary[] {
+    if (this.store.listSummaries) return this.store.listSummaries(definitionId, unfinishedOnly)
     const summaries: RunSummary[] = []
     for (const runId of this.store.listRunIds()) {
       // Recovery must not hydrate payloads, even on a store without indexes.
       const events = this.store.read(runId)
       if (!events.length) continue
       const run = foldRun(runId, events)
+      if (unfinishedOnly && isTerminalStatus(run.status)) continue
       if (definitionId !== undefined && run.definitionId !== definitionId) continue
       const { revision, status, createdAt, updatedAt, callCount, target } = run
       const trigger = triggerSummary(events[0]!.data.triggerSummary ?? run.trigger)

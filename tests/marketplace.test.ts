@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { expectFields, expectLength } from './assertions.ts'
 import { actionCatalog } from './agent-helpers.ts'
 import { pathToFileURL } from 'node:url'
 import { defaultRepository, parseIndex, repositoryInput } from '../packages/marketplace/src/catalog.ts'
@@ -10,7 +11,7 @@ import { catalog as readCatalog, withRepository } from '../packages/marketplace/
 import { MarketUpdates } from '../packages/marketplace/src/updates.ts'
 import { isNewer } from '../packages/plugin-manager/src/version.ts'
 import { makeTempDir, sleep, waitFor } from './helpers.ts'
-import { BASE_ENABLED, hostFor, type TestHost } from './host-helpers.ts'
+import { BASE_ENABLED, expectJson, expectStatus, hostFor, type TestHost } from './host-helpers.ts'
 
 const base = '/api/marketplace/repositories'
 const updates = '/api/marketplace/updates'
@@ -114,8 +115,7 @@ test('the default market reads the remote root index and requires the approved r
   await assert.rejects(readCatalog(repo, signal), /index\.jsonl/)
   const revision = commit(index)
   const published = await readCatalog(repo, signal)
-  assert.equal(published.source, 'git')
-  assert.equal(published.revision, revision)
+  expectFields(published, { source: 'git', revision })
   assert.equal(await readCatalog(repo, signal, published), published)
   const readClient = () => withRepository(repo, signal, revision, async snapshot => {
     const folder = await snapshot.pluginDirectory(listing.dir)
@@ -137,54 +137,44 @@ test('a Git market installs only the selected plugin, publishes the client and p
   assert.deepEqual(initial, [{
     id: 'flowx', url: 'https://github.com/wwog/flowx-marketplace.git', ref: 'main', dir: '',
   }])
-  assert.equal((await url(base + '/flowx', { method: 'DELETE' })).status, 403)
+  await expectStatus(url(base + '/flowx', { method: 'DELETE' }), 403)
   const { plugins } = await (await url('/api/plugins')).json()
   const market = plugins.find((p: {name: string}) => p.name === 'flowx-marketplace')
-  assert.equal(market.source, 'system')
-  assert.equal(market.active, true)
+  expectFields(market, { source: 'system', active: true })
   assert.ok(market.host.requires.includes('pluginInstaller'))
-  assert.equal((await url('/api/plugins/remove', { method: 'POST', body: { name: market.name } })).status, 403)
+  await expectStatus(url('/api/plugins/remove', { method: 'POST', body: { name: market.name } }), 403)
 
-  const added = await url(base, { method: 'POST', body: input })
-  assert.equal(added.status, 200, await added.clone().text())
-  const catalog = await added.json()
+  const catalog = await expectJson(url(base, { method: 'POST', body: input }))
   const path = base + '/' + catalog.repository.id
-  assert.equal(catalog.revision, revision)
-  assert.equal(catalog.source, 'git')
+  expectFields(catalog, { revision, source: 'git' })
   assert.deepEqual(catalog.plugins, [
     { ...listing, image: 'data:image/svg+xml;base64,' + Buffer.from('<svg/>').toString('base64'), description: '' },
     { ...second, description: '' },
   ])
-  assert.equal((await url(base, { method: 'POST', body: input })).status, 409)
+  await expectStatus(url(base, { method: 'POST', body: input }), 409)
   assert.deepEqual(readdirSync(join(dataDir, 'plugins')), [])
   const install = (name: string) => url(path + '/install', { method: 'POST', body: { name, revision, dir: 'other' } })
-  assert.equal((await install('not-in-market')).status, 404)
-  const result = await install(listing.name)
-  assert.equal(result.status, 200, await result.clone().text())
-  const installed = await result.json()
-  assert.equal(installed.plugin.source, 'installed')
-  assert.equal(installed.plugin.owner, listing.owner)
-  assert.equal(installed.plugin.active, true)
-  assert.equal(installed.hotReloaded, true)
-  assert.equal(installed.restartRequired, false)
+  await expectStatus(install('not-in-market'), 404)
+  const installed = await expectJson(install(listing.name))
+  expectFields(installed.plugin, { source: 'installed', owner: listing.owner, active: true })
+  expectFields(installed, { hotReloaded: true, restartRequired: false })
   assert.deepEqual(readdirSync(join(dataDir, 'plugins')), [listing.name])
   assert.deepEqual(readdirSync(installed.plugin.dir).sort(), ['client.js', 'plugin.json'])
   assert.equal(await (await url('/flowx/client/test-page.js')).text(), 'export function apply() {}')
-  assert.equal((await install(listing.name)).status, 409)
+  await expectStatus(install(listing.name), 409)
 
-  await first.host.stop()
+  await first.stop()
   const next = await hostFor(t, { enabledPlugins: null, dataDir })
-  assert.deepEqual((await (await next.url(base)).json()).repositories, [...initial, catalog.repository])
-  assert.deepEqual(await (await next.url(path + '/plugins')).json(), catalog)
-  assert.equal((await next.url(path, { method: 'DELETE' })).status, 200)
-  assert.equal((await next.url(path + '/plugins')).status, 404)
-  assert.equal((await next.url('/flowx/client/test-page.js')).status, 200)
-  const copy = async () => (await (await next.url('/api/plugins')).json()).plugins.find((p: any) => p.name === listing.name)
+  assert.deepEqual((await next.json(base)).repositories, [...initial, catalog.repository])
+  assert.deepEqual(await next.json(path + '/plugins'), catalog)
+  await expectStatus(next.url(path, { method: 'DELETE' }), 200)
+  await expectStatus(next.url(path + '/plugins'), 404)
+  await expectStatus(next.url('/flowx/client/test-page.js'), 200)
+  const copy = async () => (await next.json('/api/plugins')).plugins.find((p: any) => p.name === listing.name)
   assert.equal((await copy()).owner, listing.owner)
-  const local = await next.url('/api/plugins/install/local', { method: 'POST', body: { path: installed.plugin.dir, owner: 'forged' } })
-  assert.equal(local.status, 200, await local.clone().text())
+  await expectStatus(next.url('/api/plugins/install/local', { method: 'POST', body: { path: installed.plugin.dir, owner: 'forged' } }), 200)
   assert.equal((await copy()).owner, null)
-  assert.deepEqual((await (await next.url(base)).json()).repositories, initial)
+  assert.deepEqual((await next.json(base)).repositories, initial)
 })
 
 test('custom markets cannot claim official attribution in listings, installs or owner suggestions', async t => {
@@ -207,11 +197,11 @@ test('a failed startup refresh keeps the last full catalog and thumbnails until 
   const revision = source.commit(source.index)
   const path = base + '/flowx'
   const first = await hostFor(t, { enabledPlugins })
-  const initial = await (await first.url(path + '/plugins')).json()
+  const initial = await first.json(path + '/plugins')
   assert.equal(initial.revision, revision)
   assert.match(initial.plugins[0].image, /^data:image\/svg\+xml;base64,/)
   assert.equal(initial.plugins[1].version, undefined)
-  await first.host.stop()
+  await first.stop()
 
   source.commit('invalid')
   const next = await hostFor(t, { enabledPlugins, dataDir: first.dataDir })
@@ -222,7 +212,7 @@ test('a failed startup refresh keeps the last full catalog and thumbnails until 
   assert.deepEqual(await list(), initial)
   const latest = source.commit(JSON.stringify({ ...listing, title: '新标题' }))
   assert.deepEqual(await list(), initial)
-  assert.equal((await next.url(path + '/refresh', { method: 'POST' })).status, 200)
+  await expectStatus(next.url(path + '/refresh', { method: 'POST' }), 200)
   const refreshed = await checked(next.url)
   assert.deepEqual(refreshed.failed, [])
   assert.equal(refreshed.catalogs[0].revision, latest)
@@ -254,8 +244,7 @@ test('concurrent previews adopt the downloaded index and install the reviewed re
   const first = await batch.json()
   const other = await single.json()
   for (const preview of [first, other]) {
-    assert.equal(preview.revision, revision)
-    assert.equal(preview.source, 'git')
+    expectFields(preview, { revision, source: 'git' })
   }
   const saved = await list()
   assert.equal(saved.revision, revision)
@@ -362,8 +351,8 @@ test('a broken index is not saved, changed revisions, wrong manifests, links and
   const { url, dataDir } = await hostFor(t, { enabledPlugins })
   commit(index + '{')
   const add = () => url(base, { method: 'POST', body: { url: input.url } })
-  assert.equal((await add()).status, 400)
-  assert.equal((await (await url(base)).json()).repositories.length, 1)
+  await expectStatus(add(), 400)
+  expectLength((await (await url(base)).json()).repositories, 1)
   const revision = commit(index)
   const path = base + '/' + (await (await add()).json()).repository.id + '/install'
   const install = (name: string, revision: string) => url(path, { method: 'POST', body: { name, revision } })
@@ -379,14 +368,12 @@ test('a broken index is not saved, changed revisions, wrong manifests, links and
     { name: 'alias', dir: 'alias' },
     { name: 'broken', dir: 'broken' },
   ].map(item => JSON.stringify(item)).join('\n'))
-  assert.equal((await install(listing.name, revision)).status, 409)
+  await expectStatus(install(listing.name, revision), 409)
   for (const [name, code] of [
     [listing.name, 'PLUGIN_MISMATCH'], ['spoofed', 'PLUGIN_MISMATCH'], ['linked', 'INVALID_PLUGIN'],
     ['alias', 'INVALID_MARKET_PATH'], ['broken', 'PLUGIN_CHECK_FAILED'],
   ]) {
-    const response = await install(name, updated)
-    assert.equal(response.status, 400, await response.clone().text())
-    assert.equal((await response.json()).error.code, code)
+    assert.equal((await expectJson(install(name, updated), 400)).error.code, code)
   }
   assert.deepEqual(readdirSync(join(dataDir, 'plugins')), [])
   assert.ok(!readdirSync(dataDir).some(name => name.startsWith('.plugin-install-')))
@@ -413,14 +400,15 @@ test('market gates downloads, batch updates and Agent results on the host and re
   const previous = defaultRepository.url
   defaultRepository.url = input.url
   t.after(() => { defaultRepository.url = previous })
-  const { url, host } = await hostFor(t, { enabledPlugins })
+  const host = await hostFor(t, { enabledPlugins })
+  const { url } = host
   const post = (path: string, body: unknown) => url(path, { method: 'POST', body })
   const repo = defaultRepository
   await checked(url, repo.id)
   const path = base + '/' + repo.id
   const name = listing.name
   const approved = await (await post(path + '/preview', { name, revision })).json()
-  assert.equal((await post(path + '/install', { name, revision, fingerprint: approved.fingerprint })).status, 200)
+  await expectStatus(post(path + '/install', { name, revision, fingerprint: approved.fingerprint }), 200)
   const other = { ...second, version: '1' }
   // The incompatible update has no directory. The other entry conceals a restricted manifest.
   writeFileSync(join(root, other.dir, 'plugin.json'), JSON.stringify({ name: other.name, version: '1', platforms, client: 'client.js' }))
@@ -461,11 +449,10 @@ test('market update requires a reviewed newer installation and handles batch fai
     const preview = await (await post(path + '/preview', choice)).json()
     assert.equal(preview.plugin.version, '1')
     assert.equal(preview.currentVersion, undefined)
-    const response = await post(path + '/install', { ...choice, fingerprint: preview.fingerprint })
-    assert.equal(response.status, 200, await response.clone().text())
+    await expectStatus(post(path + '/install', { ...choice, fingerprint: preview.fingerprint }), 200)
   }
   assert.ok((await list()).every((item: any) => !item.updateFrom))
-  assert.equal((await post('/api/plugins/enabled', { name: second.name, enabled: false })).status, 200)
+  await expectStatus(post('/api/plugins/enabled', { name: second.name, enabled: false }), 200)
   const newer = items.map(item => ({ ...item, version: '1.10.0', owner: 'renamed' }))
   for (const item of newer) {
     writeFileSync(join(root, item.dir, 'plugin.json'), JSON.stringify({
@@ -476,48 +463,43 @@ test('market update requires a reviewed newer installation and handles batch fai
   }
   const revision = commit(newer.map(item => JSON.stringify(item)).join('\n'))
   assert.ok((await list()).every((item: any) => !item.updateFrom))
-  assert.equal((await post(path + '/refresh', {})).status, 200)
+  await expectStatus(post(path + '/refresh', {}), 200)
   const state = await checked(url, repo.id)
   assert.deepEqual(state.catalogs.find((item: any) => item.repository.id === repo.id).updateFrom,
     { [listing.name]: '1', [second.name]: '1' })
   assert.deepEqual((await list()).map((item: any) => item.updateFrom), ['1', '1'])
   const choices = items.map(item => ({ name: item.name, updateFrom: '1' }))
-  assert.equal((await post(path + '/install', { revision, name: listing.name })).status, 409)
-  assert.equal((await post(path + '/update', { revision, ...choices[0] })).status, 400)
+  await expectStatus(post(path + '/install', { revision, name: listing.name }), 409)
+  await expectStatus(post(path + '/update', { revision, ...choices[0] }), 400)
   const preview = await (await post(path + '/preview', { revision, items: choices })).json()
   assert.deepEqual(preview.results[0].registrations.views, ['new-view'])
   const approved = choices.map((choice, i) => ({ ...choice, fingerprint: preview.results[i].fingerprint }))
   const update = (choice: object) => post(path + '/update', { revision, ...choice })
-  assert.equal((await update({ ...approved[0], updateFrom: '0.9' })).status, 409)
-  assert.equal((await update({ ...approved[0], fingerprint: 'changed' })).status, 409)
+  await expectStatus(update({ ...approved[0], updateFrom: '0.9' }), 409)
+  await expectStatus(update({ ...approved[0], fingerprint: 'changed' }), 409)
   assert.equal(await (await url('/flowx/client/test-page.js')).text(), 'export function apply() {}')
   const { results } = await (await update({ items: approved.toReversed() })).json()
   assert.equal(results[0].error.code, 'PLUGIN_CHECK_FAILED')
   assert.equal(results[1].hotReloaded, true)
-  assert.equal(results[1].plugin.version, '1.10.0')
-  assert.equal(results[1].plugin.owner, 'renamed')
+  expectFields(results[1].plugin, { version: '1.10.0', owner: 'renamed' })
   const copies = (await (await url('/api/plugins')).json()).plugins
   assert.equal(copies.find((p: any) => p.name === second.name).owner, null)
   assert.equal(copies.find((p: any) => p.name === listing.name).owner, 'renamed')
   assert.match(await (await url('/flowx/client/test-page.js')).text(), /new-view/)
-  assert.equal((await update(approved[0])).status, 409)
+  await expectStatus(update(approved[0]), 409)
   assert.deepEqual((await list()).map((item: any) => item.updateFrom), [undefined, '1'])
   const old = join(dataDir, 'plugins', second.name, 'plugin.json')
   assert.equal(JSON.parse(readFileSync(old, 'utf8')).version, '1')
   writeFileSync(join(root, second.dir, 'client.js'), 'export function apply() {}')
   const fixed = commit()
-  const stale = await update(approved[1])
-  assert.equal(stale.status, 409)
-  assert.equal((await stale.json()).error.code, 'MARKET_CHANGED')
+  assert.equal((await expectJson(update(approved[1]), 409)).error.code, 'MARKET_CHANGED')
   assert.equal((await (await url(path + '/plugins')).json()).revision, fixed)
   const review = await (await post(path + '/preview', { ...choices[1], revision })).json()
   assert.equal(review.revision, fixed)
   const result = await (await post(path + '/update', {
     ...choices[1], revision: fixed, fingerprint: review.fingerprint,
   })).json()
-  assert.equal(result.plugin.enabled, false)
-  assert.equal(result.plugin.active, false)
-  assert.equal(result.plugin.version, '1.10.0')
+  expectFields(result.plugin, { enabled: false, active: false, version: '1.10.0' })
   assert.ok(!readdirSync(dataDir).some(name => name.startsWith('.plugin-install-')))
 })
 
@@ -531,7 +513,7 @@ test('startup checks all saved markets in the background, deduplicates names and
   for (const source of [builtin, other, broken]) source.commit(source.index)
   const first = await hostFor(t, { enabledPlugins })
   const add = async (input: typeof other.input) =>
-    (await (await first.url(base, { method: 'POST', body: input })).json()).repository.id
+    (await first.json(base, { method: 'POST', body: input })).repository.id
   const customId = await add(other.input)
   const brokenId = await add(broken.input)
   const { dataDir } = first
@@ -541,8 +523,8 @@ test('startup checks all saved markets in the background, deduplicates names and
     })
     assert.equal(response.status, 200)
   }
-  assert.deepEqual((await (await first.url(updates)).json()).plugins, [])
-  await first.host.stop()
+  assert.deepEqual((await first.json(updates)).plugins, [])
+  await first.stop()
   const nextListing = JSON.stringify({ ...listing, version: '2' })
   const revision = builtin.commit(nextListing)
   const otherRevision = other.commit([nextListing, JSON.stringify({ ...second, version: '1.1' })].join('\n'))
@@ -554,8 +536,7 @@ test('startup checks all saved markets in the background, deduplicates names and
   assert.deepEqual(initial.repositories, { flowx: 1, [customId]: 2 })
   assert.deepEqual(initial.failed, [brokenId])
   assert.deepEqual(initial.plugins[1].types, listing.types)
-  assert.equal(initial.plugins[1].banner, undefined)
-  assert.equal(initial.plugins[1].image, undefined)
+  expectFields(initial.plugins[1], { banner: undefined, image: undefined })
   // Equal versions consistently prefer the first configured market.
   assert.deepEqual(initial.plugins.map((p: any) => [p.name, p.version, p.updateFrom, p.repository.id, p.revision, p.source]), [
     [second.name, '1.1', '1', customId, otherRevision, 'git'],
@@ -563,7 +544,7 @@ test('startup checks all saved markets in the background, deduplicates names and
   ])
   builtin.commit(JSON.stringify({ ...listing, version: '2.9.0' }))
   const newestRevision = other.commit(JSON.stringify({ ...listing, version: '2.10.0' }))
-  assert.equal((await next.url(updates + '/refresh', { method: 'POST' })).status, 200)
+  await expectStatus(next.url(updates + '/refresh', { method: 'POST' }), 200)
   const refreshed = await checked(next.url)
   assert.equal(refreshed.count, 1)
   assert.deepEqual(refreshed.repositories, { flowx: 1, [customId]: 1 })
@@ -574,13 +555,12 @@ test('startup checks all saved markets in the background, deduplicates names and
     const manifest = JSON.parse(readFileSync(join(dataDir, 'plugins', item.name, 'plugin.json'), 'utf8'))
     assert.equal(manifest.version, '1')
   }
-  assert.equal((await next.url(base + '/' + customId, { method: 'DELETE' })).status, 200)
+  await expectStatus(next.url(base + '/' + customId, { method: 'DELETE' }), 200)
   const remaining = await summary()
   assert.equal(remaining.count, 1)
   assert.deepEqual(remaining.repositories, { flowx: 1 })
   assert.equal(remaining.plugins[0].version, '2.9.0')
-  const remove = await next.url('/api/plugins/remove', { method: 'POST', body: { name: listing.name } })
-  assert.equal(remove.status, 200)
+  await expectStatus(next.url('/api/plugins/remove', { method: 'POST', body: { name: listing.name } }), 200)
   assert.deepEqual((await summary()).plugins, [])
 })
 
@@ -595,14 +575,14 @@ test('Agent marketplace search uses every current market and persists only redac
   other.commit([weather, { ...second, title: '其他天气' },
     ...Array.from({ length: 10 }, (_, i) => ({ name: 'fixture-' + i, dir: 'unused', title: '天气' }))]
     .map(item => JSON.stringify(item)).join('\n'))
-  const { host: { ctx }, url, dataDir } = await hostFor(t, { enabledPlugins: [...enabledPlugins, 'flowx-agent'] })
+  const { ctx, url, dataDir } = await hostFor(t, { enabledPlugins: [...enabledPlugins, 'flowx-agent'] })
   const { repository: custom } = await (await url(base, { method: 'POST', body: other.input })).json()
   const session = (scope: 'read' | 'manage' | 'summary') => ctx.discovery!.session({
     scope, signal: new AbortController().signal, async approve() { assert.fail('search does not need approval') },
   })
   assert.doesNotMatch(JSON.stringify(session('summary').tools), /marketplace/)
   const read = session('read')
-  assert.equal(read.tools.length, 3)
+  expectLength(read.tools, 3)
   assert.ok(Buffer.byteLength(read.instructions) <= 650)
   const query = async (query: string, offset = 0) => {
     const result = await read.tools[0].execute({ kind: 'marketplace', query, offset })
@@ -611,7 +591,7 @@ test('Agent marketplace search uses every current market and persists only redac
   }
   assert.equal((await query('天气')).total, 13)
   assert.equal((await query('天气')).nextOffset, 10)
-  assert.equal((await query('天气', 10)).items.length, 3)
+  expectLength((await query('天气', 10)).items, 3)
   assert.equal((await query('其他')).items[0].name, second.name)
   assert.equal((await query('WEATHER 工作流节点')).total, 2)
   assert.equal((await query('missing')).total, 0)
@@ -659,7 +639,7 @@ test('Agent marketplace search uses every current market and persists only redac
   assert.equal(turn.items[2].card.data.canInstall, true)
   assert.doesNotMatch(JSON.stringify(turn.items), /private-|file:\/\/|data:image/)
   assert.deepEqual(readdirSync(join(dataDir, 'plugins')), [])
-  assert.equal((await url(base + '/' + custom.id, { method: 'DELETE' })).status, 200)
+  await expectStatus(url(base + '/' + custom.id, { method: 'DELETE' }), 200)
   assert.equal((await query('城市天气')).total, 1)
 })
 
@@ -669,7 +649,7 @@ test('full access installs a searched market plugin without a prompt and still c
   defaultRepository.url = repo.input.url
   t.after(() => { defaultRepository.url = original })
   repo.commit(repo.index)
-  const { host: { ctx } } = await hostFor(t, { enabledPlugins })
+  const { ctx } = await hostFor(t, { enabledPlugins })
   const { tools: [search, , call] } = ctx.discovery!.session({ scope: 'manage', approval: 'full-access',
     signal: new AbortController().signal, async approve() { assert.fail('unexpected installation prompt') } })
   const install = { id: 'action:marketplace.requestInstall', args: { repositoryId: 'flowx', name: listing.name } }
@@ -692,7 +672,7 @@ test('linked chats use the project catalog and approve only a searched, unchange
   t.after(() => { defaultRepository.url = original })
   // A listing title which needs redaction must never swallow the trusted review fields.
   const revision = repo.commit(JSON.stringify({ ...listing, title: '测试页面 -----BEGIN PRIVATE KEY-----' }))
-  const { host: { ctx }, url, dataDir } = await hostFor(t, { enabledPlugins: null })
+  const { ctx, url, dataDir } = await hostFor(t, { enabledPlugins: null })
   const name = 'channel-fixture'
   const args = { repositoryId: 'flowx', name: listing.name }
   const install = { id: 'action:marketplace.requestInstall', args }
@@ -810,9 +790,7 @@ test('marketplace search shares cold reads, aborts locally and distinguishes mis
   gate.resolve()
   const page = await result
   assert.equal(reads, 3)
-  assert.equal(page.markets, 3)
-  assert.equal(page.unavailable, 1)
-  assert.equal(page.stale, 1)
+  expectFields(page, { markets: 3, unavailable: 1, stale: 1 })
   assert.deepEqual(page.matches.map(m => m.repositoryId), [cold.id, cached.id])
   assert.equal(market.summary(new Map(), repositories).failed.includes(offline.id), true)
 })

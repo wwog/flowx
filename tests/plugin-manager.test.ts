@@ -7,7 +7,8 @@ import { pathToFileURL } from 'node:url'
 import type { Kernel } from '../packages/kernel/src/index.ts'
 import { platformError, readPluginManifest } from '../packages/host/src/index.ts'
 import type { InstallResult, PluginInfo as ManifestInfo } from '../packages/plugin-manager/src/index.ts'
-import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
+import { expectFields } from './assertions.ts'
+import { BASE_ENABLED, expectJson, expectStatus, hostFor, startExampleHost } from './host-helpers.ts'
 import { makeTempDir } from './helpers.ts'
 
 type PluginInfo = ManifestInfo & { host?: ReturnType<Kernel['pluginServices']>[number] }
@@ -60,12 +61,11 @@ test('unsupported plugins stay inactive on startup and cannot be previewed, inst
   writeFileSync(join(dir, 'index.ts'), 'throw new Error("unsupported host executed")')
   writeFileSync(join(dir, 'client.js'), 'export function apply() {}')
   const host = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, name], externalPluginDirs: [dir] })
-  const plugin = (await (await host.url('/api/plugins')).json() as PluginList).plugins.find(p => p.name === name)!
+  const plugin = (await host.json('/api/plugins') as PluginList).plugins.find(p => p.name === name)!
   assert.deepEqual(plugin.platforms, platforms)
-  assert.equal(plugin.enabled, false)
-  assert.equal(plugin.active, false)
+  expectFields(plugin, { enabled: false, active: false })
   assert.match(plugin.platformError!, /当前主机/)
-  assert.equal((await host.url('/flowx/client/' + name + '.js')).status, 404)
+  await expectStatus(host.url('/flowx/client/' + name + '.js'), 404)
   for (const action of ['enabled', 'reload', 'preview/local', 'install/local']) {
     const response = await host.url('/api/plugins/' + action, { method: 'POST', body: { name, enabled: true, path: dir } })
     assert.equal(response.status, 409, action)
@@ -76,17 +76,12 @@ test('unsupported plugins stay inactive on startup and cannot be previewed, inst
 
 test('plugin catalog lists system plugins and installs local plugins into the data directory', async (t) => {
   const host = await hostFor(t)
-  const initialResponse = await host.url('/api/plugins')
-  assert.equal(initialResponse.status, 200, await initialResponse.clone().text())
-  const initial = (await initialResponse.json()) as PluginList
+  const initial = (await host.json('/api/plugins')) as PluginList
   assert.equal(initial.installedDir, join(host.dataDir, 'plugins'))
   assert.ok(existsSync(initial.installedDir))
   const systemApi = initial.plugins.find((plugin) => plugin.name === 'flowx-api')
   assert.ok(systemApi)
-  assert.equal(systemApi.source, 'system')
-  assert.equal(systemApi.active, true)
-  assert.equal(systemApi.enabled, true)
-  assert.equal(systemApi.hotReloadable, false)
+  expectFields(systemApi, { source: 'system', active: true, enabled: true, hotReloadable: false })
   assert.equal(systemApi.hostEntry, join('src', 'index.ts'))
   assert.ok(systemApi.host?.requires.includes('server'))
   const server = initial.plugins.find(plugin => plugin.name === 'flowx-server')!
@@ -98,8 +93,7 @@ test('plugin catalog lists system plugins and installs local plugins into the da
   const manager = initial.plugins.find(plugin => plugin.name === 'flowx-plugins')
   assert.ok(manager?.active)
   assert.equal(manager.hostEntry, join('src', 'index.ts'))
-  assert.equal(manager.clientEntry, 'client.js')
-  assert.equal(manager.hotReloadable, false)
+  expectFields(manager, { clientEntry: 'client.js', hotReloadable: false })
   assert.equal(initial.plugins.some((plugin) => plugin.source === 'installed'), false)
 
   const sourceDir = makeTempDir('plugin-source-')
@@ -110,26 +104,18 @@ test('plugin catalog lists system plugins and installs local plugins into the da
   })
   assert.equal(installResponse.status, 200, await installResponse.clone().text())
   const installBody = await installResponse.json() as InstallResult
-  assert.equal(installBody.ok, true)
-  assert.equal(installBody.restartRequired, true)
-  assert.equal(installBody.hotReloaded, false)
-  assert.equal(installBody.plugin.name, 'test-installed')
-  assert.equal(installBody.plugin.source, 'installed')
-  assert.equal(installBody.plugin.active, false)
-  assert.equal(installBody.plugin.enabled, false)
+  expectFields(installBody, { ok: true, restartRequired: true, hotReloaded: false })
+  expectFields(installBody.plugin, { name: 'test-installed', source: 'installed', active: false, enabled: false })
   assert.equal(installBody.plugin.dir, join(host.dataDir, 'plugins', 'test-installed'))
   assert.equal(
     readFileSync(join(host.dataDir, 'plugins', 'test-installed', 'plugin.json'), 'utf8'),
     readFileSync(join(sourceDir, 'plugin.json'), 'utf8'),
   )
 
-  const afterInstall = (await (await host.url('/api/plugins')).json()) as PluginList
+  const afterInstall = (await host.json('/api/plugins')) as PluginList
   const installed = afterInstall.plugins.find((plugin) => plugin.name === 'test-installed')
   assert.ok(installed)
-  assert.equal(installed.source, 'installed')
-  assert.equal(installed.active, false)
-  assert.equal(installed.host, undefined)
-  assert.equal(installed.hasHostEntry, true)
+  expectFields(installed, { source: 'installed', active: false, host: undefined, hasHostEntry: true })
 
   // Installing over a system plugin name is rejected before touching dataDir.
   const conflict = await host.url('/api/plugins/install/local', {
@@ -149,19 +135,17 @@ test('plugin catalog lists system plugins and installs local plugins into the da
   assert.equal(((await invalid.json()) as { error: { code: string } }).error.code, 'INVALID_PLUGIN')
 
   // A restart discovers the installed copy and activates it when enabled.
-  await host.host.stop()
+  await host.stop()
   const restarted = await hostFor(t, {
     dataDir: host.dataDir,
     enabledPlugins: [...BASE_ENABLED, 'test-installed'],
   })
-  assert.ok(restarted.host.manifests.some((manifest) => manifest.name === 'test-installed'))
-  assert.deepEqual(restarted.host.ctx.get('test_installedService'), { ok: true })
-  const afterRestart = (await (await restarted.url('/api/plugins')).json()) as PluginList
+  assert.ok(restarted.manifests.some((manifest) => manifest.name === 'test-installed'))
+  assert.deepEqual(restarted.ctx.get('test_installedService'), { ok: true })
+  const afterRestart = (await restarted.json('/api/plugins')) as PluginList
   const active = afterRestart.plugins.find((plugin) => plugin.name === 'test-installed')
   assert.ok(active)
-  assert.equal(active.active, true)
-  assert.equal(active.enabled, true)
-  assert.equal(active.source, 'installed')
+  expectFields(active, { active: true, enabled: true, source: 'installed' })
   assert.deepEqual(active.host?.provides, ['test_installedService'])
 })
 
@@ -189,8 +173,7 @@ test('plugin manager accepts browser folder uploads and strips the selected fold
   })
   assert.equal(response.status, 200, await response.clone().text())
   const body = (await response.json()) as { plugin: PluginInfo }
-  assert.equal(body.plugin.name, 'test-uploaded')
-  assert.equal(body.plugin.hasClient, true)
+  expectFields(body.plugin, { name: 'test-uploaded', hasClient: true })
   assert.ok(existsSync(join(host.dataDir, 'plugins', 'test-uploaded', 'client.js')))
   assert.equal(
     existsSync(join(host.dataDir, 'plugins', 'test-uploaded', 'my-plugin')),
@@ -221,9 +204,7 @@ test('browser plugin preview accepts 32 MiB of decoded files and rejects one ext
   const accepted = await preview()
   assert.equal(accepted.status, 200, await accepted.text())
   files.push({ path: 'extra', contentBase64: 'AA==' })
-  const rejected = await preview()
-  assert.equal(rejected.status, 413)
-  assert.equal((await rejected.json()).error.message, 'plugin upload is too large')
+  assert.equal((await expectJson(preview(), 413)).error.message, 'plugin upload is too large')
 })
 
 test('plugin manager installs a plugin from a git repository', async (t) => {
@@ -281,12 +262,10 @@ test('plugins from externalPluginDirs are labeled external and are not copied in
     externalPluginDirs: [externalRoot],
   })
 
-  const list = (await (await host.url('/api/plugins')).json()) as PluginList
+  const list = (await host.json('/api/plugins')) as PluginList
   const external = list.plugins.find((plugin) => plugin.name === 'test-external')
   assert.ok(external)
-  assert.equal(external.source, 'external')
-  assert.equal(external.active, true)
-  assert.equal(external.enabled, true)
+  expectFields(external, { source: 'external', active: true, enabled: true })
   assert.equal(existsSync(join(host.dataDir, 'plugins', 'test-external')), false)
   assert.equal(list.plugins.find((plugin) => plugin.name === 'ui-shell')?.source, 'system')
 
@@ -313,66 +292,63 @@ test('managed host plugins respect the allowlist, persist switches and keep exte
     dataDir, externalPluginDirs: [external], enabledPlugins: [...BASE_ENABLED, 'managed', 'in-place'],
   }
   let host = await startExampleHost(options)
-  t.after(() => host.host.stop())
+  t.after(() => host.stop())
   const post = (action: string, body: object) =>
     host.url('/api/plugins/' + action, { method: 'POST', body })
   const restart = async () => {
-    await host.host.stop()
+    await host.stop()
     host = await startExampleHost(options)
   }
-  assert.equal((await post('remove', { name: 'flowx-api' })).status, 403)
-  assert.equal((await post('enabled', { name: 'flowx-api', enabled: false })).status, 403)
-  assert.equal((await post('enabled', { name: 'blocked', enabled: true })).status, 409)
-  assert.equal((await post('enabled', { name: 'managed', enabled: 'false' })).status, 400)
-  assert.equal((await post('remove', { name: '../managed' })).status, 404)
+  await expectStatus(post('remove', { name: 'flowx-api' }), 403)
+  await expectStatus(post('enabled', { name: 'flowx-api', enabled: false }), 403)
+  await expectStatus(post('enabled', { name: 'blocked', enabled: true }), 409)
+  await expectStatus(post('enabled', { name: 'managed', enabled: 'false' }), 400)
+  await expectStatus(post('remove', { name: '../managed' }), 404)
   for (const name of ['managed', 'in-place']) {
     const result = await (await post('enabled', { name, enabled: false })).json() as {
       restartRequired: boolean; plugin: PluginInfo
     }
     assert.equal(result.restartRequired, true)
-    assert.equal(result.plugin.active, true)
-    assert.equal(result.plugin.enabled, false)
+    expectFields(result.plugin, { active: true, enabled: false })
   }
   await restart()
-  assert.equal(host.host.ctx.get('managedService'), undefined)
-  assert.equal(host.host.ctx.get('in_placeService'), undefined)
-  assert.equal((await post('enabled', { name: 'managed', enabled: true })).status, 200)
+  assert.equal(host.ctx.get('managedService'), undefined)
+  assert.equal(host.ctx.get('in_placeService'), undefined)
+  await expectStatus(post('enabled', { name: 'managed', enabled: true }), 200)
   await restart()
-  assert.ok(host.host.ctx.get('managedService'))
+  assert.ok(host.ctx.get('managedService'))
   assert.deepEqual(await (await post('remove', { name: 'managed' })).json(), {
     ok: true, restartRequired: true,
   })
-  assert.equal((await post('remove', { name: 'in-place' })).status, 200)
+  await expectStatus(post('remove', { name: 'in-place' }), 200)
   assert.equal(existsSync(installed), false)
   assert.ok(existsSync(join(external, 'plugin.json')))
   await restart()
-  const list = await (await host.url('/api/plugins')).json() as PluginList
+  const list = await host.json('/api/plugins') as PluginList
   assert.ok(!list.plugins.some((p) => ['managed', 'in-place'].includes(p.name)))
-  assert.equal(host.host.ctx.get('in_placeService'), undefined)
+  assert.equal(host.ctx.get('in_placeService'), undefined)
 
   const source = makeTempDir('managed-reinstall-')
   writePlugin(source, 'managed')
-  assert.equal((await post('install/local', { path: source })).status, 200)
+  await expectStatus(post('install/local', { path: source }), 200)
   await restart()
-  assert.ok(host.host.ctx.get('managedService'))
+  assert.ok(host.ctx.get('managedService'))
 })
 
 test('client-only plugin switches and removal update the live client manifest', async (t) => {
   const host = await hostFor(t, { enabledPlugins: null })
   let changes = 0
-  host.host.ctx.on('flowx/plugins-changed', () => changes++)
+  host.ctx.on('flowx/plugins-changed', () => changes++)
   const path = makeTempDir('managed-client-')
   const name = 'managed-client'
   writeFileSync(join(path, 'plugin.json'), JSON.stringify({ name, version: '1', client: './client.js' }))
   writeFileSync(join(path, 'client.js'), 'export function apply() {}')
   const post = async (action: string, body: object) => {
-    const res = await host.url('/api/plugins/' + action, { method: 'POST', body })
-    assert.equal(res.status, 200)
-    assert.equal((await res.json() as { restartRequired: boolean }).restartRequired, false)
+    assert.equal((await host.json('/api/plugins/' + action, { method: 'POST', body }) as { restartRequired: boolean }).restartRequired, false)
   }
   const bundle = async () => {
     const { status } = await host.url('/flowx/client/managed-client.js')
-    assert.equal(host.host.manifests.some(plugin => plugin.name === name), status === 200)
+    assert.equal(host.manifests.some(plugin => plugin.name === name), status === 200)
     return status
   }
   await post('install/local', { path })
@@ -408,9 +384,7 @@ test('preview reads registrations without running the plugin and binds approval 
     }
   `)
   writeFileSync(join(path, 'client.js'), "export function apply(ctx) { ctx.shell.registerPage({ id: 'demo' }, () => {}) }")
-  const response = await url('/api/plugins/preview/local', { method: 'POST', body: { path } })
-  assert.equal(response.status, 200)
-  const { plugin, registrations, fingerprint } = await response.json()
+  const { plugin, registrations, fingerprint } = await expectJson(url('/api/plugins/preview/local', { method: 'POST', body: { path } }))
   assert.equal(plugin.dir, join(dataDir, 'plugins', 'review-test'))
   assert.equal(plugin.hotReloadable, true)
   assert.deepEqual(registrations.nodes, ['demo.dynamic', 'demo.query'])
@@ -419,9 +393,7 @@ test('preview reads registrations without running the plugin and binds approval 
   assert.deepEqual(registrations.requires, ['server', 'nodes'])
   assert.deepEqual(registrations.pages, ['demo'])
   writeFileSync(join(path, 'helper.js'), 'export const version = 2')
-  const changed = await url('/api/plugins/install/local', { method: 'POST', body: { path, fingerprint } })
-  assert.equal(changed.status, 409)
-  assert.equal((await changed.json()).error.code, 'PLUGIN_CHANGED')
+  assert.equal((await expectJson(url('/api/plugins/install/local', { method: 'POST', body: { path, fingerprint } }), 409)).error.code, 'PLUGIN_CHANGED')
   assert.equal(existsSync(marker), false)
   assert.equal(existsSync(plugin.dir), false)
 })

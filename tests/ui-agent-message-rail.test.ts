@@ -1,11 +1,9 @@
-/// <reference lib="dom" />
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { setupClient, windowStream } from './dom.ts'
+import { expectLength } from './assertions.ts'
+import { absent, expectText, find, fire, keyDown, present, visualTest, wait, windowStream } from './dom.ts'
 import { waitFor } from './helpers.ts'
 
-test('Agent rail measures the transcript gutter, previews steering messages and jumps without resuming the stream', async t => {
-  const mount = setupClient(t, { visual: true, unmountMs: 25 })
+visualTest('Agent rail measures the transcript gutter, previews steering messages and jumps without resuming the stream', async (mount, t) => {
   const stream = windowStream(t)
   const project = { id: 'p', name: 'project', bindings: {} }
   const provider = { id: 'test', name: 'Test', modes: [{ id: 'ask', name: '由我批准' }] }
@@ -44,8 +42,6 @@ test('Agent rail measures the transcript gutter, previews steering messages and 
   })
   const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
-  const wait = (selector: string) => waitFor(() => find(selector), selector)
   const feed = await wait('.ag-messages')
   const compose = find('.ag-compose textarea')
   const column = find('.ag-messages > div')
@@ -74,17 +70,17 @@ test('Agent rail measures the transcript gutter, previews steering messages and 
   column.getBoundingClientRect = () => new window.DOMRect(100 + gutter, 50, 768, 2000)
   assert.equal(find('.ag-rail'), null, 'workflow traffic does not count towards the four prompts')
   feed.scrollTop = 220
-  feed.dispatchEvent(new window.Event('scroll'))
+  fire(feed, 'scroll')
   await wait('.ag-latest:not([inert])')
   gutter = 47.5
   update()
   await wait('.ag-steer')
-  assert.equal(find('.ag-rail'), null)
+  absent('.ag-rail')
   gutter = 48
   resize()
   const track = await wait('.ag-rail-track')
   const markers = [...track.querySelectorAll('button')]
-  assert.equal(markers.length, 4)
+  expectLength(markers, 4)
   let room = 160
   let trackHeight = 40
   Object.defineProperty(track.parentElement!, 'clientHeight', { get: () => room })
@@ -98,23 +94,28 @@ test('Agent rail measures the transcript gutter, previews steering messages and 
   })
   visible([0, 1].map(i => ({ target: prompts[i].parentElement, isIntersecting: true })))
   await wait('.ag-rail-track button:first-child[aria-current]')
-  assert.equal(track.querySelectorAll('[aria-current]').length, 2)
+  expectLength(track.querySelectorAll('[aria-current]'), 2)
   const pointer = (i: number, type = 'pointermove', y = 0) => markers[i].dispatchEvent(
     new window.PointerEvent(type, { bubbles: true, pointerId: 1, clientY: y, buttons: 1 }))
-  const key = (key: string) => document.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }))
+  const key = (key: string) => keyDown(document.activeElement!, key)
   compose.focus()
   pointer(2)
   assert.equal((await wait('.ag-rail-reply')).textContent, '最新说明')
   assert.equal(document.activeElement, compose)
   pointer(3)
   await wait('.ag-rail-reply strong')
-  assert.equal(find('.ag-rail-card > div > span').textContent, '**补充**')
-  assert.equal(find('.ag-rail-reply').textContent, '结果及链接')
-  assert.equal(find('.ag-rail-reply a'), null)
+  expectText('.ag-rail-card > div > span', '**补充**')
+  expectText('.ag-rail-reply', '结果及链接')
+  last.items.at(-1)!.text = '**更新**的结果'
+  update()
+  await waitFor(() => find('.ag-rail-reply').textContent === '更新的结果', 'live preview')
+  assert.equal(track.children[3], markers[3])
+  assert.equal(feed.scrollTop, 220)
+  absent('.ag-rail-reply a')
   assert.deepEqual(markers.map(m => m.dataset.distance), ['3', '2', '1', '0'])
   const card = find('.ag-rail-card')
   Object.defineProperty(card, 'offsetHeight', { value: 100 })
-  const position = () => track.dispatchEvent(new window.Event('scroll'))
+  const position = () => fire(track, 'scroll')
   position()
   assert.equal(card.style.top, '45px')
   room = 110
@@ -156,7 +157,7 @@ test('Agent rail measures the transcript gutter, previews steering messages and 
   key('ArrowRight')
   await wait('.ag-rail-card button:focus[aria-pressed=false]')
   assert.equal(track.scrollTop, 20, 'the keyboard target is visible even after independently scrolling the rail')
-  assert.equal(find('.ag-rail-reply').textContent, '最新说明')
+  expectText('.ag-rail-reply', '最新说明')
   key('ArrowLeft')
   assert.equal(document.activeElement, markers[2])
   trackHeight = 40
@@ -169,7 +170,7 @@ test('Agent rail measures the transcript gutter, previews steering messages and 
   pointer(2, 'pointerup', 115)
   markers[2].dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }))
   assert.deepEqual(jumps.at(-1), { top: 400, behavior: 'instant' })
-  assert.equal(jumps.length, 2)
+  expectLength(jumps, 2)
   // Chromium leaves pointer focus on the drag origin without showing a keyboard focus ring.
   const matches = markers[2].matches.bind(markers[2])
   const pointerFocus = t.mock.method(markers[2], 'matches', (selector: string) => selector !== ':focus-visible' && matches(selector))
@@ -188,12 +189,12 @@ test('Agent rail measures the transcript gutter, previews steering messages and 
   gutter = 48
   resize()
   await wait('.ag-rail-track button:last-child [data-bookmarked]')
-  assert.equal(find('.ag-rail-track').querySelectorAll('[data-bookmarked]').length, 2)
+  expectLength(find('.ag-rail-track').querySelectorAll('[data-bookmarked]'), 2)
   find('.ag-rail-track button').focus()
   ;(await wait('.ag-rail-card button')).click()
   await waitFor(() => !find('.ag-rail-track button:first-child [data-bookmarked]'))
   assert.deepEqual([...storage], [['bookmark:cc:two', true], ['bookmark:c:three/u', true]])
-  assert.ok(find('.ag-rail-track button:last-child [data-bookmarked]'))
+  present('.ag-rail-track button:last-child [data-bookmarked]')
   storage.delete('bookmark:c:three/u')
   kernel.emit('storage', { plugin: 'flowx-agent', key: 'bookmark:c:three/u' })
   await waitFor(() => !find('.ag-rail-track [data-bookmarked]'))

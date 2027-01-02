@@ -1,12 +1,11 @@
-/// <reference lib="dom" />
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
+import { expectFields } from './assertions.ts'
 import { sleep, waitFor } from './helpers.ts'
-import { boot, setupClient, windowStream } from './dom.ts'
+import { absent, boot, expectAttribute, expectCount, fill, visualTest, wait, windowStream } from './dom.ts'
 
-test('Workflow dispatch lives in Task center, groups prompts and keeps the reading position on refresh', async t => {
-  const mount = setupClient(t, { unmountMs: 25, visual: true })
+visualTest('Workflow dispatch lives in Task center, groups prompts and keeps the reading position on refresh', async (mount, t) => {
   const stream = windowStream(t)
   const task = (turn: string, status: string, waiting: string | null = null) => ({
     turn, chat: turn, title: turn, status, waiting, project: 'p', created: 1, runId: turn, callIndex: 1,
@@ -24,7 +23,6 @@ test('Workflow dispatch lives in Task center, groups prompts and keeps the readi
       providers: [], channels: [], chats: tasks.map(t => ({ id: t.chat, title: t.title, project: t.project, waiting: t.waiting })) })
   })
   const kernel = await mount(['flowx-agent', 'ui-shell'])
-  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
   const texts = (selector: string) => [...document.querySelectorAll(selector)].map(el => el.textContent)
   const prompts = ['待审批', '需要用户输入']
   const issue = document.body.appendChild(document.createElement('div'))
@@ -34,7 +32,7 @@ test('Workflow dispatch lives in Task center, groups prompts and keeps the readi
   close()
   kernel.get('shell').navigate('agent', { project: 'p' })
   await wait('.ag-recent .ag-chat .input')
-  assert.equal(document.querySelector('[aria-label="智能体队列"]'), null)
+  absent('[aria-label="智能体队列"]')
   assert.deepEqual(texts('.ag-recent .ag-chat .ag-chat-prompt'), prompts)
   kernel.get('shell').navigate('tasks')
   const button = await wait('[aria-label="工作流调度"]')
@@ -65,7 +63,7 @@ test('Workflow dispatch lives in Task center, groups prompts and keeps the readi
   first.waiting = second.waiting = null
   stream().emit('refresh', {})
   await waitFor(() => queue.querySelector('h2')?.textContent === '处理中 · 3')
-  assert.equal(document.querySelector('.ag-chat-prompt'), null)
+  absent('.ag-chat-prompt')
   assert.equal(history.getBoundingClientRect().top, position)
   const before = queue.scrollTop
   button.click()
@@ -73,14 +71,13 @@ test('Workflow dispatch lives in Task center, groups prompts and keeps the readi
   assert.equal(queue.scrollTop, before)
   assert.equal(queue.querySelector('details'), details)
   const search = await wait('.ag-center input') as HTMLInputElement
-  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(search, '同步')
-  search.dispatchEvent(new window.Event('input', { bubbles: true }))
+  fill(search, '同步')
   await waitFor(() => queue.querySelectorAll('.ag-task').length === 1)
   assert.equal(queue.scrollTop, 0)
   assert.match(queue.textContent!, /取消排队/)
   ;(await wait('[aria-label="会话与委托"]')).click()
   await waitFor(() => search.value === '')
-  assert.equal(document.querySelector('.ag-workflow-tasks'), null)
+  absent('.ag-workflow-tasks')
 })
 
 test('Settings, issue history, restored Agent chat, workflow dispatch and run snapshot share the same task identity', async t => {
@@ -194,7 +191,7 @@ test('Settings, issue history, restored Agent chat, workflow dispatch and run sn
   assert.equal(document.documentElement.style.colorScheme, 'dark')
   await click('[data-section=agent]')
   const field = await wait('input[aria-label=工作流会话归档天数]') as HTMLInputElement
-  assert.equal(document.querySelector('input[aria-label=每个项目的并发数]'), null)
+  absent('input[aria-label=每个项目的并发数]')
   const toggle = await wait('[aria-labelledby=ag-promptSuggestions][aria-checked=true]')
   const date = await wait('[aria-labelledby=ag-scrollDate][aria-checked=true]')
   const pane = await wait('.fx-settings')
@@ -202,15 +199,14 @@ test('Settings, issue history, restored Agent chat, workflow dispatch and run sn
   toggle.click()
   assert.equal(await wait('[aria-labelledby=ag-promptSuggestions][aria-checked=false]'), toggle)
   assert.ok(settings.promptSuggestions)
-  assert.equal(date.getAttribute('aria-checked'), 'true')
+  expectAttribute(date, 'aria-checked', 'true')
   date.click()
   await wait('[aria-labelledby=ag-scrollDate][aria-checked=false]')
   assert.ok(settings.scrollDate)
   await click('[aria-labelledby=ag-syncReplies][aria-checked=false]')
   await wait('[aria-labelledby=ag-syncReplies][aria-checked=true]')
   assert.equal(field.value, '3')
-  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(field, '7')
-  field.dispatchEvent(new window.Event('input', { bubbles: true }))
+  fill(field, '7')
   await click('.fx-pref-actions button')
   await wait('.fx-pref-actions [role=status]')
   assert.deepEqual(settings, { syncReplies: true, archiveDays: 7, promptSuggestions: false, scrollDate: false })
@@ -244,31 +240,28 @@ test('Settings, issue history, restored Agent chat, workflow dispatch and run sn
   assert.equal((await wait('.ag-nested .ag-workflow')).dispatchEvent(contextMenu), false)
   const menu = await wait('.ag-chat-menu')
   assert.deepEqual([...menu.querySelectorAll('[role=menuitem]')].map(item => item.textContent), ['置顶', '重命名', '归档'])
-  assert.equal(document.querySelector('.ag-chat .ag-hover'), null)
-  assert.equal(menu.style.left, '120px')
-  assert.equal(menu.style.top, '300px')
-  assert.equal(menu.style.transformOrigin, '0px 0px')
+  absent('.ag-chat .ag-hover')
+  expectFields(menu.style, { left: '120px', top: '300px', transformOrigin: '0px 0px' })
   await click('[role=menuitem][aria-label="置顶"]')
   await wait('.ag-tree > .ag-chat .ag-pinned')
   assert.equal(tree.firstElementChild!.textContent, '置顶')
   assert.equal(tree.scrollTop, 75)
-  assert.equal(document.querySelectorAll('.ag-pinned').length, 2)
+  expectCount('.ag-pinned', 2)
   assert.equal(document.querySelector('.ag-chat.selected')?.textContent, '手动聊天')
   const pinnedLabel = await wait('.ag-tree > .ag-chat .ag-label')
   pinnedLabel.getBoundingClientRect = () => new window.DOMRect(40, 180, 200, 31)
   pinnedLabel.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }))
   const unpin = await wait('[role=menuitem][aria-label="取消置顶"]')
-  assert.equal(unpin.parentElement!.style.left, '52px')
-  assert.equal(unpin.parentElement!.style.top, '211px')
+  expectFields(unpin.parentElement!.style, { left: '52px', top: '211px' })
   unpin.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   await sleep(15)
-  assert.equal(document.querySelector('[role=menu]'), null)
+  absent('[role=menu]')
   assert.equal(document.activeElement, pinnedLabel)
   pinnedLabel.dispatchEvent(contextMenu)
   await click('[role=menuitem][aria-label="取消置顶"]')
   await wait('.ag-recent .ag-chat .ag-label[aria-label="修复登录"]')
   await sleep(15)
-  assert.equal(document.querySelector('.ag-pinned'), null)
+  absent('.ag-pinned')
   assert.equal(tree.scrollTop, 75)
   assert.equal(document.querySelector('.ag-chat.selected')?.textContent, '手动聊天')
   for (const selector of ['.ag-nested .ag-chat', '.ag-recent .ag-chat']) {
@@ -277,7 +270,7 @@ test('Settings, issue history, restored Agent chat, workflow dispatch and run sn
     assert.equal(mark.hasAttribute('title'), false)
     const label = await wait(selector + ' .ag-workflow + .ag-label')
     assert.equal(label.querySelector('[data-scroll-title]')?.textContent, task.title)
-    assert.equal(label.getAttribute('aria-description'), '工作流创建')
+    expectAttribute(label, 'aria-description', '工作流创建')
     mark.click()
     assert.match((await wait('.fx-history-kv')).textContent!, /run-19/)
     await wait('[data-workflow-id=repair][aria-current]')
@@ -318,16 +311,14 @@ test('Settings, issue history, restored Agent chat, workflow dispatch and run sn
   rename.click()
   const name = await wait('#ag-dialog-value') as HTMLInputElement
   assert.equal(name.value, '手动聊天')
-  assert.equal(document.querySelector('.ag-chat-menu'), null)
-  assert.equal(document.querySelector('.ag-dialog .ag-danger'), null)
-  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(name, '新的会话名')
-  name.dispatchEvent(new window.Event('input', { bubbles: true }))
+  absent('.ag-chat-menu', '.ag-dialog .ag-danger')
+  fill(name, '新的会话名')
   await click('.ag-dialog button[type=submit]')
   const renamed = await wait('.ag-recent .ag-chat [aria-label="新的会话名"]')
-  assert.equal(document.querySelectorAll('.ag-chat [aria-label="新的会话名"]').length, 2)
+  expectCount('.ag-chat [aria-label="新的会话名"]', 2)
   renamed.dispatchEvent(contextMenu)
   await click('.ag-chat-menu [aria-label="归档"]')
   for (let i = 0; i < 100 && renamed.isConnected; i++) await sleep(10)
-  assert.equal(document.querySelector('.ag-chat [aria-label="新的会话名"]'), null)
+  absent('.ag-chat [aria-label="新的会话名"]')
   assert.equal(document.querySelector('.ag-chat.selected')?.textContent, task.title)
 })

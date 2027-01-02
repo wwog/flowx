@@ -4,8 +4,9 @@ import test, { type TestContext } from 'node:test'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { projectWriters } from '../packages/agent-codex/src/writers.ts'
 import type { Connection, Event } from '../packages/agent-codex/src/rpc.ts'
+import { expectLength } from './assertions.ts'
 import { agentJson as json, agentRequest as api, codexOptions } from './agent-helpers.ts'
-import { hostFor } from './host-helpers.ts'
+import { expectStatus, hostFor } from './host-helpers.ts'
 import { waitFor } from './helpers.ts'
 
 async function fixture(t: TestContext) {
@@ -43,7 +44,7 @@ test('a second Codex process reports an unfinished turn as interrupted until com
   f.save()
   assert.deepEqual(await f.sync(), { occupied: true, added: 0, inProgress: true })
   assert.deepEqual(f.position(), initial)
-  assert.equal((await f.history()).length, 1)
+  expectLength((await f.history()), 1)
   assert.equal(await f.unread(), null)
   const completed = { ...pending, status: 'completed', completedAt: 106, durationMs: 5765,
     items: [user, { id: 'a', type: 'agentMessage', phase: 'final_answer', text: '收到' }] }
@@ -77,7 +78,7 @@ test('recheck an incomplete imported position even when the native turn id is un
   const results = await Promise.all([f.sync(), f.sync()])
   assert.deepEqual(results.map(r => r.added).sort(), [0, 1])
   const turns = await f.history()
-  assert.equal(turns.length, 2)
+  expectLength(turns, 2)
   assert.equal(turns[1].status, 'completed')
   assert.equal(turns[1].input.text, input.text)
   assert.equal(turns[1].items[0].text, '同步完成')
@@ -104,7 +105,7 @@ test('a retained writer still rechecks a provisional import when Codex finishes 
   assert.deepEqual(await f.sync(), { occupied: false, added: 1 })
   assert.deepEqual(await f.sync(), { occupied: false, added: 0 })
   const turns = await f.history()
-  assert.equal(turns.length, 2)
+  expectLength(turns, 2)
   assert.equal(turns[1].items[0].text, '最终回复')
 })
 
@@ -114,7 +115,7 @@ test('removing a project releases its Codex writer and keeps the position for re
   const { cwd } = (await json(host)).projects[0]
   const previous = f.position()
   await json(host, '/projects/' + prompt.project + '/hide', {})
-  assert.equal((await api(host, f.path + '/sync', {})).status, 404)
+  await expectStatus(api(host, f.path + '/sync', {}), 404)
   await json(host, '/projects', { cwd })
   assert.equal((await json(host)).chats[0].canRelease, false)
   assert.deepEqual(f.position(), previous)
@@ -125,12 +126,12 @@ test('removing a project releases its Codex writer and keeps the position for re
 test('a failed worktree task cannot leave a chat offering sync against the original checkout', async t => {
   const f = await fixture(t)
   // The temporary project is not a Git repository. Worktree setup will fail.
-  await assert.rejects(f.host.host.ctx.agents.call({ ...f.prompt, chat: f.chat, strategy: 'resume',
+  await assert.rejects(f.host.ctx.agents.call({ ...f.prompt, chat: f.chat, strategy: 'resume',
     text: 'isolated', schedule: { worktree: true, concurrency: 1, maxQueued: 32 } }, { runId: 'isolated', callIndex: 1 }, new AbortController().signal))
   const entry = f.store.chat(f.chat)!
   assert.ok(entry.worktreeTurn)
   assert.equal((await json(f.host)).chats[0].canSync, undefined)
-  assert.equal((await api(f.host, f.path + '/sync', {})).status, 400)
+  await expectStatus(api(f.host, f.path + '/sync', {}), 400)
   assert.equal((await f.history())[0].id, f.turn)
 })
 
@@ -166,22 +167,21 @@ test('only a registered project chat imports the suffix, including structured re
   assert.deepEqual(concurrent.map(r => r.added).sort(), [0, 1])
   assert.ok(concurrent.every(r => r.occupied && r.inProgress))
   const turns = await f.history()
-  assert.equal(turns.length, 2)
+  expectLength(turns, 2)
   assert.equal(turns[0].id, f.turn)
   assert.equal(turns[1].input.text, '再问一次')
   assert.match(turns[1].input.images[0], /^data:image\/png;base64,/)
-  assert.equal(turns[1].items[0].questions.length, 2)
+  expectLength(turns[1].items[0].questions, 2)
   assert.deepEqual(turns[1].items[1].responses, [{ question: '口味？', answer: '酱香' }, { question: '主食？', answer: '面' }])
   assert.equal(turns[1].items.at(-1).sentAt, 455123)
   assert.doesNotMatch(JSON.stringify(turns), /private|questionItemId|remote-thread|send_user_message/)
   assert.deepEqual(f.position(), { threadId: original.threadId, turnId: 'next' })
-  const stale = await api(host, '/turns', { ...prompt, chat, text: 'stale draft', after: f.turn })
-  assert.equal(stale.status, 409)
-  assert.equal((await f.history()).length, 2)
+  await expectStatus(api(host, '/turns', { ...prompt, chat, text: 'stale draft', after: f.turn }), 409)
+  expectLength((await f.history()), 2)
   assert.equal((await json(host, '/insights')).undated, 0)
   const branch = await json(host, path + '/branch', { turn: turns[1].id })
-  assert.equal((await api(host, '/chats/' + branch.chat + '/sync', { session: original })).status, 400)
-  assert.equal((await api(host, '/chats/' + branch.chat + '/release', {})).status, 400)
+  await expectStatus(api(host, '/chats/' + branch.chat + '/sync', { session: original }), 400)
+  await expectStatus(api(host, '/chats/' + branch.chat + '/release', {}), 400)
   assert.equal((await json(host, '/chats/' + branch.chat)).turns[1].items.at(-1).text, '红烧牛腩面')
   raw.appended.pop()
   raw.last = raw.appended[0]
@@ -211,23 +211,22 @@ test('sync checks the owner, project and retained turn even across pages, and re
   f.save()
   for (const name of ['missing', 'moved', 'resume-failed']) {
     flag(name)
-    const res = await api(host, path + '/sync', {})
-    assert.equal(res.status, 409)
+    const res = await expectStatus(api(host, path + '/sync', {}), 409)
     assert.doesNotMatch(await res.text(), /remote-thread/)
     flag(name, false)
   }
   const anchor = raw.positions.shift()
   f.save()
-  assert.equal((await api(host, path + '/sync', {})).status, 409)
-  assert.equal((await f.history()).length, 1)
+  await expectStatus(api(host, path + '/sync', {}), 409)
+  expectLength((await f.history()), 1)
   assert.deepEqual(f.position(), original)
   raw.positions.push(anchor)
   f.save()
   assert.deepEqual(await f.sync(), { occupied: false, added: 13 })
   assert.deepEqual((await f.history()).slice(1).map((t: any) => t.input.text), Array.from({ length: 13 }, (_, i) => String(i)))
   const { turn } = await json(host, '/turns', { ...f.prompt, chat: f.chat, text: 'wait' })
-  assert.equal((await api(host, path + '/release', {})).status, 409)
-  assert.equal((await api(host, path + '/sync', {})).status, 409)
+  await expectStatus(api(host, path + '/release', {}), 409)
+  await expectStatus(api(host, path + '/sync', {}), 409)
   await json(host, path + '/interrupt', { turn })
 })
 
@@ -255,9 +254,9 @@ test('project writers protect open views, release the oldest beyond ten inactive
   for (let i = 0; i < 11; i++) retain(String(i))
   assert.deepEqual(released, ['0'])
   writers.view('current', 'b', false)
-  assert.equal(released.length, 2)
+  expectLength(released, 2)
   t.mock.timers.tick(3 * 3600_000 - 1)
-  assert.equal(released.length, 2)
+  expectLength(released, 2)
   t.mock.timers.tick(1)
   assert.equal(new Set(released).size, 12)
 })

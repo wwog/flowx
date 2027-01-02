@@ -1,11 +1,10 @@
-/// <reference lib="dom" />
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { setupClient, windowStream } from './dom.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { openChat } from './ui-agent-helpers.ts'
+import { absent, all, expectCount, find, keyDown, visualTest, wait, windowStream } from './dom.ts'
 import { waitFor } from './helpers.ts'
 
-test('desktop reads replies locally without Web Speech and ignores late results from stopped replies', async t => {
-  const mount = setupClient(t, { visual: true, unmountMs: 25 })
+visualTest('desktop reads replies locally without Web Speech and ignores late results from stopped replies', async (mount, t) => {
   const project = { id: 'p', name: 'project', bindings: {} }
   const provider = { id: 'other', name: 'Other', modes: [{ id: 'ask', name: '由我批准' }] }
   const chat = { id: 'c', project: project.id, provider: provider.id, mode: 'ask', title: '朗读' }
@@ -20,21 +19,16 @@ test('desktop reads replies locally without Web Speech and ignores late results 
     },
   } })
   windowStream(t)
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], providers: [provider], channels: [], tasks: [] })
-    if (url === '/api/agent/models/other') return Response.json([{ id: 'model', name: 'Model', efforts: [] }])
-    if (url === '/api/agent/chats/c') return Response.json({ turns, requests: [] })
-    throw Error(url)
+  const kernel = await openChat(t, mount, {
+    project, chat, provider, models: [{ id: 'model', name: 'Model', efforts: [] }],
+    history: () => ({ turns, requests: [] }),
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  const buttons = () => document.querySelectorAll<HTMLButtonElement>('.ag-reply-actions [aria-label="朗读"]')
+  const buttons = () => all<HTMLButtonElement>('.ag-reply-actions [aria-label="朗读"]')
   await waitFor(() => buttons().length === 2)
   const [first, second] = buttons()
   assert.equal(first.dataset.tooltip, '朗读（使用本地语音）')
   first.click()
-  assert.equal(calls[0].text, '你好。')
-  assert.equal(calls[0].language, 'zh-CN')
+  expectFields(calls[0], { text: '你好。', language: 'zh-CN' })
   await waitFor(() => first.getAttribute('aria-busy') === 'true')
   second.click()
   assert.ok(calls[0].signal.aborted)
@@ -43,7 +37,7 @@ test('desktop reads replies locally without Web Speech and ignores late results 
   assert.equal(calls[1].text, '第一段。')
   calls[1].start()
   await waitFor(() => second.getAttribute('aria-label') === '停止朗读')
-  assert.equal(document.querySelector('.ag-error'), null)
+  absent('.ag-error')
   calls[1].finish(true)
   await waitFor(() => calls[2])
   assert.equal(calls[2].text, '字'.repeat(4096))
@@ -53,7 +47,7 @@ test('desktop reads replies locally without Web Speech and ignores late results 
   await waitFor(() => buttons().length === 2)
   first.click()
   calls[3].finish(false)
-  await waitFor(() => document.querySelector('.ag-error')?.textContent?.includes('未能朗读此回复'))
+  await waitFor(() => find('.ag-error')?.textContent?.includes('未能朗读此回复'))
   first.click()
   calls[4].start()
   await waitFor(() => first.getAttribute('aria-label') === '停止朗读')
@@ -62,8 +56,7 @@ test('desktop reads replies locally without Web Speech and ignores late results 
   calls[4].finish(false)
 })
 
-test('reply actions read only the answer, stop across chats and branch from the selected image reply', async t => {
-  const mount = setupClient(t, { visual: true, unmountMs: 25 })
+visualTest('reply actions read only the answer, stop across chats and branch from the selected image reply', async (mount, t) => {
   const project = { id: 'p', name: 'project', bindings: {} }
   const provider = { id: 'other', name: 'Other', modes: [{ id: 'ask', name: '由我批准' }] }
   const chat = { id: 'c', project: project.id, provider: provider.id, mode: 'ask', title: '照片' }
@@ -120,8 +113,6 @@ test('reply actions read only the answer, stop across chats and branch from the 
   })
   const kernel = await mount(['flowx-agent', 'ui-shell', 'flowx-media-preview'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)
-  const wait = (selector: string) => waitFor(() => find(selector), selector)
   const label = (title: string) => '[aria-label="' + title + '"]'
   await wait('.ag-reply-actions.latest')
   const [first, only, latest] = [...document.querySelectorAll<HTMLElement>('.ag-reply-actions')]
@@ -129,7 +120,7 @@ test('reply actions read only the answer, stop across chats and branch from the 
   assert.deepEqual(labels(first), ['复制', '朗读', '更多操作'])
   assert.deepEqual(labels(only), ['更多操作'])
   assert.ok(first.previousElementSibling!.matches('.ag-generation'))
-  const feed = find('.ag-messages')!
+  const feed = find('.ag-messages')
   feed.scrollTop = 96
   const play = first.querySelector<HTMLButtonElement>(label('朗读'))!
   const getAll = speech.getVoices
@@ -141,13 +132,12 @@ test('reply actions read only the answer, stop across chats and branch from the 
   ]) {
     speech.getVoices = getVoices
     play.click()
-    assert.equal(spoken.length, 1, 'the first click should speak without waiting for a matching local voice')
+    expectLength(spoken, 1, 'the first click should speak without waiting for a matching local voice')
     const audio = spoken.shift()!
-    assert.equal(audio.voice, null)
-    assert.equal(audio.lang, 'zh-CN')
+    expectFields(audio, { voice: null, lang: 'zh-CN' })
     audio.onstart()
     await wait(label('停止朗读'))
-    assert.equal(find('.ag-error'), null)
+    absent('.ag-error')
     audio.onend()
     await waitFor(() => play.getAttribute('aria-label') === '朗读')
     assert.equal(feed.scrollTop, 96)
@@ -158,20 +148,16 @@ test('reply actions read only the answer, stop across chats and branch from the 
   assert.equal(preferred.voice, regional)
   preferred.onerror({ error: 'voice-unavailable' })
   const fallback = spoken.shift()!
-  assert.equal(fallback.text, preferred.text)
-  assert.equal(fallback.voice, null)
-  assert.equal(fallback.lang, '')
+  expectFields(fallback, { text: preferred.text, voice: null, lang: '' })
   fallback.onerror({ error: 'language-unavailable' })
-  assert.equal(spoken.length, 0, 'retry only once')
+  expectLength(spoken, 0, 'retry only once')
   assert.match((await wait('.ag-error')).textContent!, /未能朗读此回复/)
 
   speech.getVoices = getAll
   play.click()
   await wait(label('正在加载音频…'))
-  assert.equal(find('.ag-error'), null)
-  assert.equal(spoken[0].text, '夏天。 院子。')
-  assert.equal(spoken[0].voice, voice)
-  assert.equal(spoken[0].lang, 'zh-CN')
+  absent('.ag-error')
+  expectFields(spoken[0], { text: '夏天。 院子。', voice, lang: 'zh-CN' })
   spoken[0].onstart()
   await wait(label('停止朗读'))
   const other = latest.querySelector<HTMLButtonElement>(label('朗读'))!
@@ -179,19 +165,18 @@ test('reply actions read only the answer, stop across chats and branch from the 
   await wait(label('正在加载音频…'))
   assert.equal(cancelled, 1)
   spoken[0].onerror({ error: 'voice-unavailable' })
-  assert.equal(spoken.length, 2, 'a canceled reply must not restart with another voice')
+  expectLength(spoken, 2, 'a canceled reply must not restart with another voice')
   const unavailable = spoken.pop()!
   unavailable.onerror({ error: 'language-unavailable' })
   unavailable.onend()
-  assert.equal(spoken.length, 2, 'ignore late events from the failed attempt')
-  assert.equal(spoken[1].text, '第一段。')
-  assert.equal(spoken[1].voice, null)
+  expectLength(spoken, 2, 'ignore late events from the failed attempt')
+  expectFields(spoken[1], { text: '第一段。', voice: null })
   spoken[1].onstart()
   spoken[1].onend()
-  assert.equal(spoken[2].text.length, 4096)
+  expectLength(spoken[2].text, 4096)
   assert.equal(spoken[2].voice, null, 'keep the working fallback for the next chunk')
   await wait(label('停止朗读'))
-  assert.equal(find('.ag-error'), null)
+  absent('.ag-error')
   other.click()
   await waitFor(() => other.getAttribute('aria-label') === '朗读')
   assert.equal(cancelled, 2)
@@ -201,7 +186,7 @@ test('reply actions read only the answer, stop across chats and branch from the 
   play.click()
   spoken[4].onstart()
   await wait(label('停止朗读'))
-  assert.equal(find('.ag-error'), null)
+  absent('.ag-error')
 
   const more = first.querySelector<HTMLButtonElement>(label('更多操作'))!
   const item = '.ag-reply-actions [role=menuitem]'
@@ -209,7 +194,7 @@ test('reply actions read only the answer, stop across chats and branch from the 
   const branch = await wait(item)
   assert.equal(branch.textContent, '在新聊天中创建分支')
   assert.equal(document.activeElement, branch)
-  branch.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  keyDown(branch, 'Escape')
   await waitFor(() => !find(item))
   assert.equal(document.activeElement, more)
   assert.equal(feed.scrollTop, 96)
@@ -221,7 +206,7 @@ test('reply actions read only the answer, stop across chats and branch from the 
   const busy = await wait(item)
   assert.ok(busy.matches(':disabled'))
   assert.equal(document.activeElement, busy.parentElement)
-  busy.parentElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  keyDown(busy.parentElement!, 'Escape')
   await waitFor(() => !find(item))
   turns.pop()
   stream().emit('refresh', { started: chat.id })
@@ -240,6 +225,6 @@ test('reply actions read only the answer, stop across chats and branch from the 
   await waitFor(() => find('.ag-head')?.textContent === '分支 · 照片')
   await wait('.ag-reply-actions.latest')
   await waitFor(() => cancelled === 3)
-  assert.deepEqual(labels(find('.ag-reply-actions')!), ['复制', '朗读'])
-  assert.equal(document.querySelectorAll('.ag-reply-actions').length, 1)
+  assert.deepEqual(labels(find('.ag-reply-actions')), ['复制', '朗读'])
+  expectCount('.ag-reply-actions', 1)
 })

@@ -3,10 +3,11 @@ import test, { type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import type { AgentChannel, Prompt, TurnSink } from '../packages/agent/src/provider.ts'
 import { transcript } from '../packages/agent-codex/src/events.ts'
-import { hostFor } from './host-helpers.ts'
+import { expectLength } from './assertions.ts'
+import { expectStatus, hostFor } from './host-helpers.ts'
 
 async function fixture(t: TestContext) {
-  const { host: { ctx }, url } = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const { ctx, url } = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
   const project = ctx.agents.channelProjects()[0].id
   const provider = 'progress-test'
   const jobs = new Map<string, { sink: TurnSink; input: Prompt; finish(): void; fail(): void }>()
@@ -37,8 +38,7 @@ async function fixture(t: TestContext) {
     return { chat: channel.chat, route: chat, binding, sent, channel, receive: (text: string) => channel.receive({ id: text, text }) }
   }
   const post = async (path: string, body: object) => {
-    const response = await url('/api/agent' + path, { method: 'POST', headers: { 'x-flowx-agent': '1' }, body })
-    assert.equal(response.status, 200)
+    const response = await expectStatus(url('/api/agent' + path, { method: 'POST', headers: { 'x-flowx-agent': '1' }, body }), 200)
     return response.json()
   }
   const start = (chat: string, text: string, direct?: string) => post('/turns', { project, provider, chat, text, direct })
@@ -70,12 +70,12 @@ test('silent linked turns retain a fixed fallback without counters, plan text or
   assert.deepEqual(tg.sent, ['正在校验工作流。'])
   assert.deepEqual(wx.sent, [])
   await tick(30_000)
-  assert.equal(tg.sent.length, 1)
+  expectLength(tg.sent, 1)
   record({ method: 'item/completed', params: { item } })
   sink.item({ id: 'save', type: 'activity', status: 'inProgress', text: 'private',
     tool: { name: 'flowx_call', input: 'action:workflow.create' } })
   await tick(29_999)
-  assert.equal(tg.sent.length, 1)
+  expectLength(tg.sent, 1)
   await tick(1)
   assert.equal(tg.sent[1], '正在创建工作流。')
   jobs.get('weather')!.finish()
@@ -84,7 +84,7 @@ test('silent linked turns retain a fixed fallback without counters, plan text or
     action: { type: 'read', path: '/private' }, detail: 'private output' })
   await tick(10_000)
   assert.deepEqual(wx.sent, ['还在处理你的请求，完成后会在这里回复你。'])
-  assert.equal(wx.sent.length, 1)
+  expectLength(wx.sent, 1)
   for (const job of jobs.values()) job.finish()
   await Promise.all(turns)
   await tick(90_000)
@@ -111,7 +111,7 @@ test('Weixin and Telegram relay completed user-facing commentary, coalesce burst
   record({ method: 'item/started', params: { item: source } })
   record({ method: 'item/agentMessage/delta', params: { itemId: source.id, delta: text.slice(0, 8) } })
   await tick(2000)
-  assert.equal(tg.sent.length, 0)
+  expectLength(tg.sent, 0)
   record({ method: 'item/agentMessage/delta', params: { itemId: source.id, delta: text.slice(8) } })
   record({ method: 'item/completed', params: { item: { id: source.id, type: 'agentMessage' } } })
   record({ method: 'item/completed', params: { item: {
@@ -135,14 +135,14 @@ test('Weixin and Telegram relay completed user-facing commentary, coalesce burst
   comment('third', '正在准备测试。')
   comment('fourth', '准备好了，正在测试插件。')
   await tick(9999)
-  assert.equal(wx.sent.length, 1)
+  expectLength(wx.sent, 1)
   await tick(1)
   assert.equal(wx.sent[1], '准备好了，正在测试插件。')
   await tick(30_000)
-  assert.equal(wx.sent.length, 2)
+  expectLength(wx.sent, 2)
   await tick(30_000)
   assert.deepEqual(tg.sent.slice(1), ['还在处理你的请求，完成后会在这里回复你。', '已完成任务'])
-  assert.equal(wx.sent.length, 3)
+  expectLength(wx.sent, 3)
   comment('cancelled', '即将提交。')
   for (const job of jobs.values()) job.finish()
   await Promise.all(turns)
@@ -178,12 +178,12 @@ test('private notes skip sensitive text, partial answers and pending commentary 
   note('我准备保存工作流。')
   const approval = sink.ask({ title: '保存工作流？', detail: 'sensitive' }, sink.signal)
   await tick(30_000)
-  assert.equal(wx.sent.length, 1)
+  expectLength(wx.sent, 1)
   assert.match(wx.sent[0], /需要确认/)
   await wx.receive('允许')
   await approval
   await tick(2000)
-  assert.equal(wx.sent.length, 1)
+  expectLength(wx.sent, 1)
   note('已保存，我再核对定时时间。')
   await tick(1000)
   assert.equal(wx.sent[1], '已保存，我再核对定时时间。')
@@ -199,23 +199,23 @@ test('approvals and async questions suspend progress and restart the quiet perio
   const { sink, finish } = jobs.get('task')!
   const approval = sink.ask({ title: '允许执行？', detail: 'private' }, sink.signal)
   await tick(90_000)
-  assert.equal(sent.length, 1)
+  expectLength(sent, 1)
   assert.match(sent[0], /需要确认/)
   await receive('允许')
   assert.equal((await approval).accept, true)
   await tick(9999)
-  assert.equal(sent.length, 1)
+  expectLength(sent, 1)
   await tick(1)
   assert.equal(sent[1], '还在处理你的请求，完成后会在这里回复你。')
   sink.setSteer!(async () => {})
   sink.item({ id: 'q', type: 'message', text: '哪个城市？', questions: [{ id: 'city', text: '哪个城市？' }] })
   await tick(60_000)
-  assert.equal(sent.length, 3)
+  expectLength(sent, 3)
   assert.match(sent[2], /哪个城市/)
   await receive('成都')
   await tick(0)
   await tick(9999)
-  assert.equal(sent.length, 3)
+  expectLength(sent, 3)
   await tick(1)
   assert.match(sent[3], /还在处理/)
   finish()
@@ -245,7 +245,7 @@ test('progress delivery can fail or hang without blocking a reply, an interrupt 
   assert.equal(reports[1].aborted, true)
   const { turn } = await start(tg.chat, 'local')
   await tick(10_000)
-  assert.equal(reports.length, 2)
+  expectLength(reports, 2)
   await post('/chats/' + tg.chat + '/interrupt', { turn })
   await tick(0)
   const fourth = tg.receive('fourth')
@@ -254,7 +254,7 @@ test('progress delivery can fail or hang without blocking a reply, an interrupt 
   await fourth
   assert.equal(reports[2].aborted, true)
   await tick(90_000)
-  assert.equal(reports.length, 3)
+  expectLength(reports, 3)
   assert.deepEqual(messages, ['已完成任务', '已完成任务'])
 })
 
@@ -274,6 +274,6 @@ test('direct delivery, local-only turns and failed requests do not send late pro
   jobs.get('fail')!.fail()
   await failed
   await tick(120_000)
-  assert.equal(tg.sent.length, 2)
+  expectLength(tg.sent, 2)
   assert.match(tg.sent[1], /未能完成回复/)
 })

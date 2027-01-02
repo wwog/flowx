@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ClientModules } from '../packages/client-modules/src/index.ts'
-import { hostFor, openSse, startExampleHost } from './host-helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { expectStatus, hostFor, openSse, startExampleHost } from './host-helpers.ts'
 import { makeTempDir } from './helpers.ts'
 
 test('ClientModules tracks content revisions, notifies subscribers, and accepts dynamic entries', () => {
@@ -16,7 +17,7 @@ test('ClientModules tracks content revisions, notifies subscribers, and accepts 
     plugins: [{ name: 'demo', clientPath: file }],
   })
   const initial = modules.list()
-  assert.equal(initial.length, 1)
+  expectLength(initial, 1)
   assert.match(initial[0]!.url, /^\/flowx\/client\/demo\.js\?rev=/)
   assert.ok(initial[0]!.rev.length > 0)
   assert.equal(modules.bootManifest().events, '/flowx/client-events')
@@ -40,12 +41,40 @@ test('ClientModules tracks content revisions, notifies subscribers, and accepts 
   writeFileSync(second, 'export function apply() {}\n')
   const record = modules.upsert({ name: 'second', clientPath: second })
   assert.match(record.url, /^\/flowx\/client\/second\.js\?rev=/)
-  assert.equal(modules.list().length, 2)
+  expectLength(modules.list(), 2)
   assert.equal(notifications, 2)
   assert.equal(modules.remove('second'), true)
-  assert.equal(modules.list().length, 1)
+  expectLength(modules.list(), 1)
   assert.equal(notifications, 3)
   unsubscribe()
+})
+
+test('client polling catches equal-size edits with restored mtime and renamed or removed chunks', () => {
+  const dir = makeTempDir()
+  const entry = join(dir, 'client.js')
+  const folder = join(dir, 'client.modules')
+  mkdirSync(folder)
+  const file = join(folder, 'card.js')
+  writeFileSync(entry, 'export function apply() {}')
+  writeFileSync(file, 'export const title = "甲"')
+  const original = new Date(1700000000000)
+  utimesSync(file, original, original)
+  const times = statSync(file)
+  const config = { plugins: [{ name: 'demo', clientPath: entry }] }
+  const modules = new ClientModules(config)
+  assert.equal(modules.refresh(), false)
+  const before = modules.source('demo')!
+  writeFileSync(file, 'export const title = "乙"')
+  utimesSync(file, times.atime, times.mtime)
+  assert.equal(modules.refresh(), true)
+  assert.notEqual(modules.source('demo')!.rev, before.rev)
+  assert.deepEqual(modules.list(), new ClientModules(config).list())
+  renameSync(file, join(folder, 'next.js'))
+  assert.equal(modules.refresh(), true)
+  assert.equal(modules.source('demo')!.files.has('client.modules/card.js'), false)
+  renameSync(folder, join(dir, 'removed'))
+  assert.equal(modules.refresh(), true)
+  assert.deepEqual(modules.list(), new ClientModules(config).list())
 })
 
 test('the shared React vendor exports React, React DOM, and JSX runtime from one ESM', async () => {
@@ -61,7 +90,7 @@ test('the shared React vendor exports React, React DOM, and JSX runtime from one
 test('a client-only plugin installs hot, appears in the boot manifest, and edits push revisions over SSE', async (t) => {
   const host = await hostFor(t, { enabledPlugins: null })
 
-  const initial = (await (await host.url('/api/plugins')).json()) as {
+  const initial = (await host.json('/api/plugins')) as {
     plugins: Array<{ name: string; source: string; hotReloadable: boolean }>
   }
   assert.equal(initial.plugins.find((plugin) => plugin.name === 'ui-shell')?.hotReloadable, true)
@@ -72,7 +101,7 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   const html = await (await host.url('/')).text()
   assert.match(html, /<link rel="icon" href="data:image\/png;base64,iVBORw0KGgo/)
   assert.match(html, /<script type="importmap">/)
-  const boot = host.host.ctx.clientModules.bootManifest()
+  const boot = host.ctx.clientModules.bootManifest()
   const preloads = [...html.matchAll(/<link rel="modulepreload" href="([^"]+)"/g)]
   assert.ok(preloads[0].index! > html.indexOf('</script>'))
   assert.deepEqual(preloads.map(m => m[1]), [boot.kernel, ...boot.plugins.map(plugin => plugin.url)])
@@ -81,15 +110,13 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   for (const [module, fn] of [['dropdown', 'dropdown'], ['modal', 'confirmModal'], ['ui', 'apiRequest']]) {
     const path = `/flowx/vendor/${module}.js`
     assert.ok(html.includes(`"@flowx/client-modules/${module}":"${path}"`))
-    const response = await host.url(path)
-    assert.equal(response.status, 200)
+    const response = await expectStatus(host.url(path), 200)
     assert.match(await response.text(), new RegExp('export (async )?function ' + fn))
   }
-  const vendor = await host.url('/flowx/vendor/react.js')
-  assert.equal(vendor.status, 200)
+  const vendor = await expectStatus(host.url('/flowx/vendor/react.js'), 200)
   assert.match(vendor.headers.get('content-type') ?? '', /javascript/)
   assert.match(await vendor.text(), /createRoot/)
-  assert.equal((await host.url('/flowx/vendor/missing.js')).status, 404)
+  await expectStatus(host.url('/flowx/vendor/missing.js'), 404)
 
   const sse = await openSse(`${host.base}/flowx/client-events`)
   t.after(() => sse.close())
@@ -120,13 +147,10 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
     hotReloaded: boolean
     plugin: { name: string; source: string; active: boolean; hotReloadable: boolean }
   }
-  assert.equal(installed.restartRequired, false)
-  assert.equal(installed.hotReloaded, true)
-  assert.equal(installed.plugin.source, 'installed')
-  assert.equal(installed.plugin.active, true)
-  assert.equal(installed.plugin.hotReloadable, true)
+  expectFields(installed, { restartRequired: false, hotReloaded: true })
+  expectFields(installed.plugin, { source: 'installed', active: true, hotReloadable: true })
 
-  const listed = (await (await host.url('/api/plugins')).json()) as {
+  const listed = (await host.json('/api/plugins')) as {
     plugins: Array<{ name: string; active: boolean }>
   }
   assert.equal(listed.plugins.find((plugin) => plugin.name === 'test-client-hot')?.active, true)
@@ -145,8 +169,7 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
 
   const htmlAfter = await (await host.url('/')).text()
   assert.match(htmlAfter, /\/flowx\/client\/test-client-hot\.js\?rev=/)
-  const bundle = await host.url('/flowx/client/test-client-hot.js')
-  assert.equal(bundle.status, 200)
+  const bundle = await expectStatus(host.url('/flowx/client/test-client-hot.js'), 200)
   assert.match(await bundle.text(), /inject/)
 
   const installedClient = join(host.dataDir, 'plugins', 'test-client-hot', 'client.js')
@@ -180,19 +203,15 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
     hotReloaded: boolean
     plugin: { name: string; source: string; active: boolean; hotReloadable: boolean }
   }
-  assert.equal(example.restartRequired, false)
-  assert.equal(example.hotReloaded, true)
-  assert.equal(example.plugin.name, 'flowx-nav-test')
-  assert.equal(example.plugin.source, 'installed')
-  assert.equal(example.plugin.active, true)
-  assert.equal(example.plugin.hotReloadable, true)
+  expectFields(example, { restartRequired: false, hotReloaded: true })
+  expectFields(example.plugin, { name: 'flowx-nav-test', source: 'installed', active: true, hotReloadable: true })
   const afterExample = await (await host.url('/')).text()
   assert.match(afterExample, /\/flowx\/client\/flowx-nav-test\.js\?rev=/)
 })
 
 test('static scripts revalidate privately, including after replacement, rollback and removal', async t => {
   const host = await hostFor(t, { plugins: { 'flowx-client-modules': { pollIntervalMs: 60_000 } } })
-  const modules = host.host.ctx.clientModules
+  const modules = host.ctx.clientModules
   const clientPath = join(makeTempDir('client-validators-'), 'demo.js')
   const original = 'export const version = 1'
   writeFileSync(clientPath, original)
@@ -204,8 +223,7 @@ test('static scripts revalidate privately, including after replacement, rollback
     assert.match(tag, /^"[^"]+"$/)
     assert.equal(response.headers.get('cache-control'), 'private, no-cache')
     assert.ok((await response.text()).length)
-    const cached = await revalidate(url, '"old", W/' + tag)
-    assert.equal(cached.status, 304)
+    const cached = await expectStatus(revalidate(url, '"old", W/' + tag), 304)
     assert.equal(cached.headers.get('etag'), tag)
     assert.equal(cached.headers.get('cache-control'), 'private, no-cache')
     assert.equal(await cached.text(), '')
@@ -219,16 +237,15 @@ test('static scripts revalidate privately, including after replacement, rollback
   const tag = (await host.url(first.url)).headers.get('etag')!
   writeFileSync(clientPath, 'export const version = 2')
   modules.refresh()
-  assert.equal((await revalidate(first.url, tag)).status, 404)
-  const changed = await revalidate('/flowx/client/etag-test.js', tag)
-  assert.equal(changed.status, 200)
+  await expectStatus(revalidate(first.url, tag), 404)
+  const changed = await expectStatus(revalidate('/flowx/client/etag-test.js', tag), 200)
   assert.notEqual(changed.headers.get('etag'), tag)
   assert.match(await changed.text(), /version = 2/)
   writeFileSync(clientPath, original)
   modules.refresh()
-  assert.equal((await revalidate(first.url, tag)).status, 304)
+  await expectStatus(revalidate(first.url, tag), 304)
   modules.remove('etag-test')
-  assert.equal((await revalidate(first.url, tag)).status, 404)
+  await expectStatus(revalidate(first.url, tag), 404)
 })
 
 test('browser imports share a revision and only resolve published plugin sources', async (t) => {
@@ -247,7 +264,7 @@ test('browser imports share a revision and only resolve published plugin sources
   writeFileSync(join(views, '.hidden.js'), 'hidden')
   symlinkSync(join(dir, 'server.js'), join(views, 'link.js'))
 
-  const modules = host.host.ctx.clientModules
+  const modules = host.ctx.clientModules
   const first = modules.upsert({ name: 'demo', clientPath: entry })
   const response = await host.url(first.url)
   const prefix = `/flowx/client/demo/${first.rev}/`
@@ -261,7 +278,7 @@ test('browser imports share a revision and only resolve published plugin sources
   const original = prefix + relative
   const card = await host.url(original)
   const headers = { 'If-None-Match': card.headers.get('etag')! }
-  assert.equal((await host.url(original, { headers })).status, 304)
+  await expectStatus(host.url(original, { headers }), 304)
   assert.match(card.headers.get('content-type') ?? '', /javascript/)
   assert.equal(await card.text(), 'export const card = 1')
   for (const file of [
@@ -270,7 +287,7 @@ test('browser imports share a revision and only resolve published plugin sources
     'entry.modules/views/.hidden.js',
     'entry.modules/views/link.js',
   ]) {
-    assert.equal((await host.url(prefix + file)).status, 404)
+    await expectStatus(host.url(prefix + file), 404)
   }
 
   writeFileSync(child, 'export const card = 2')
@@ -278,22 +295,22 @@ test('browser imports share a revision and only resolve published plugin sources
   assert.equal(modules.refresh(), true)
   const second = modules.list().find((item) => item.name === 'demo')!
   assert.notEqual(first.rev, second.rev)
-  assert.equal((await host.url(original, { headers })).status, 404)
-  assert.equal((await host.url(first.url)).status, 404)
+  await expectStatus(host.url(original, { headers }), 404)
+  await expectStatus(host.url(first.url), 404)
   assert.equal((await load(await (await host.url(second.url)).text())).card, 2)
   const updated = original.replace(first.rev, second.rev)
   assert.equal(await (await host.url(updated, { headers })).text(), 'export const card = 2')
   assert.equal(modules.refresh(), false)
   modules.remove('demo')
-  assert.equal((await host.url(updated)).status, 404)
+  await expectStatus(host.url(updated), 404)
 })
 
 test('client KV persists JSON by plugin, streams invalidations and keeps host keys private', async t => {
   const options = { enabledPlugins: ['flowx-server', 'flowx-client-modules', 'ui-shell', 'ui-projects'] }
   let h = await startExampleHost(options)
   const sse = await openSse(h.base + '/flowx/client-events')
-  t.after(async () => { await sse.close(); await h.host.stop() })
-  const fiber = h.host.ctx.plugin({
+  t.after(async () => { await sse.close(); await h.stop() })
+  const fiber = h.ctx.plugin({
     name: 'ui-projects',
     apply(ctx) {
       assert.throws(() => ctx.storage.set('secret', 'bad'), /during registration/)
@@ -304,13 +321,13 @@ test('client KV persists JSON by plugin, streams invalidations and keeps host ke
   const path = '/flowx/storage/ui-projects'
   const key = '?key=' + encodeURIComponent('a:&/城市')
   const value = { nested: [1, false, null, '</script>'] }
-  assert.deepEqual(await (await h.url(path + '?key=secret')).json(), {})
-  assert.equal((await h.url(path + key, { method: 'PUT', body: { value } })).status, 200)
-  assert.deepEqual(await (await h.url(path)).json(), { entries: [['a:&/城市', value]] })
-  assert.deepEqual(await (await h.url('/flowx/storage/ui-shell' + key)).json(), {})
-  assert.equal((await h.url('/flowx/storage/unknown')).status, 404)
-  assert.equal((await h.url(path + '?key=', { method: 'DELETE' })).status, 400)
-  assert.equal((await h.url(path + key, { method: 'PUT', body: {} })).status, 400)
+  assert.deepEqual(await h.json(path + '?key=secret'), {})
+  await expectStatus(h.url(path + key, { method: 'PUT', body: { value } }), 200)
+  assert.deepEqual(await h.json(path), { entries: [['a:&/城市', value]] })
+  assert.deepEqual(await h.json('/flowx/storage/ui-shell' + key), {})
+  await expectStatus(h.url('/flowx/storage/unknown'), 404)
+  await expectStatus(h.url(path + '?key=', { method: 'DELETE' }), 400)
+  await expectStatus(h.url(path + key, { method: 'PUT', body: {} }), 400)
   const event = await sse.waitForEvent(e => e.event === 'storage', 'storage invalidation')
   assert.deepEqual(event.data, { plugin: 'ui-projects', key: 'a:&/城市' })
   const theme = '/flowx/storage/ui-shell?key=theme'
@@ -332,7 +349,7 @@ test('client KV persists JSON by plugin, streams invalidations and keeps host ke
   assert.deepEqual(hidden.data.preferences.hiddenViews, hiddenViews)
   assert.doesNotMatch(await (await h.url('/')).text(), /private|nested|localStorage/)
   await sse.close()
-  await h.host.stop()
+  await h.stop()
   assert.throws(() => storage.get('secret'), /inactive/)
   h = await startExampleHost({ ...options, dataDir: h.dataDir })
   const html = await (await h.url('/')).text()
@@ -341,12 +358,12 @@ test('client KV persists JSON by plugin, streams invalidations and keeps host ke
   assert.ok(html.includes('"hiddenViews":' + JSON.stringify(hiddenViews)))
   assert.match(html, /"uiFont":"Inter"/)
   assert.match(html, /"codeFont":"Menlo"/)
-  assert.deepEqual(await (await h.url(path + key)).json(), { value })
-  assert.equal(h.host.ctx.plugin({ name: 'ui-projects', apply() {} }).ctx.storage.get('secret'), 'private')
+  assert.deepEqual(await h.json(path + key), { value })
+  assert.equal(h.ctx.plugin({ name: 'ui-projects', apply() {} }).ctx.storage.get('secret'), 'private')
   await h.url(path + key, { method: 'PUT', body: { value: null } })
-  assert.deepEqual(await (await h.url(path + key)).json(), { value: null })
+  assert.deepEqual(await h.json(path + key), { value: null })
   await h.url(path + key, { method: 'DELETE' })
-  assert.deepEqual(await (await h.url(path + key)).json(), {})
+  assert.deepEqual(await h.json(path + key), {})
 })
 
 test('only enabled splash modules get a preloaded cover and their own opening preference', async t => {
@@ -359,9 +376,8 @@ test('only enabled splash modules get a preloaded cover and their own opening pr
   writeFileSync(join(dir, 'client.js'), 'export function apply() {}')
   writeFileSync(join(dir, 'client.modules', 'splash.js'), 'export function play() {}')
   assert.doesNotMatch(await html(), /id="flowx-splash"|<div id="flowx-root" inert/)
-  const install = await h.url('/api/plugins/install/local', { method: 'POST', body: { path: dir } })
-  assert.equal(install.status, 200, await install.clone().text())
-  const { splash } = h.host.ctx.clientModules.bootManifest()
+  await expectStatus(h.url('/api/plugins/install/local', { method: 'POST', body: { path: dir } }), 200)
+  const { splash } = h.ctx.clientModules.bootManifest()
   assert.equal(splash?.name, name)
   assert.match(splash!.url, /^\/flowx\/client\/test-opening\/[a-f0-9]+\/client.modules\/splash\.js$/)
   assert.equal(await (await h.url(splash!.url)).text(), 'export function play() {}')
@@ -376,25 +392,30 @@ test('only enabled splash modules get a preloaded cover and their own opening pr
   assert.doesNotMatch(page, /<script>injected|unrelated/)
   assert.equal(JSON.parse(page.match(/window\.__FLOWX_BOOT__ = (.*);/)![1]!).splash.value, value)
   for (const enabled of [false, true]) {
-    const toggle = await h.url('/api/plugins/enabled', { method: 'POST', body: { name, enabled } })
-    assert.equal(toggle.status, 200)
+    await expectStatus(h.url('/api/plugins/enabled', { method: 'POST', body: { name, enabled } }), 200)
     assert.equal((await html()).includes('id="flowx-splash"'), enabled)
   }
 })
 
 test('only the published graph is bundled and lazy imports retain the revision of their caller', async t => {
   const host = await hostFor(t, { plugins: { 'flowx-client-modules': { pollIntervalMs: 60_000 } } })
-  const modules = host.host.ctx.clientModules
+  const modules = host.ctx.clientModules
   const dir = makeTempDir('client-split-')
   const folder = join(dir, 'client.modules')
   mkdirSync(folder)
   const clientPath = join(dir, 'client.js')
   const lazy = join(folder, 'details.js')
-  const version = "export function apply() { return import('./client.modules/details.js') }"
+  const version = "import 'react'; export function apply() { return import('./client.modules/details.js') }"
   writeFileSync(clientPath, version)
   writeFileSync(lazy, "export const detail = 'only-on-demand'")
   const entry = modules.upsert({ name: 'split', clientPath })
+  const preload = '<link rel="modulepreload" href="/flowx/vendor/react.js"'
+  const shell = async () => (await host.url('/')).text()
+  assert.ok(!(await shell()).includes(preload))
+  // The lazy decoder must still see the original bytes, even on its first access.
+  writeFileSync(lazy, "export const detail = 'edited'")
   const response = await host.url(entry.url)
+  assert.ok((await shell()).includes(preload))
   assert.equal(response.redirected, false)
   const body = await response.text()
   assert.doesNotMatch(body, /only-on-demand/)
@@ -404,13 +425,13 @@ test('only the published graph is bundled and lazy imports retain the revision o
   const asset = await host.url(path)
   assert.match(await asset.text(), /only-on-demand/)
   const headers = { 'If-None-Match': asset.headers.get('etag')! }
-  assert.equal((await host.url(path, { headers })).status, 304)
-  writeFileSync(lazy, "export const detail = 'edited'")
+  await expectStatus(host.url(path, { headers }), 304)
   assert.ok(modules.refresh())
-  assert.equal((await host.url(path, { headers })).status, 404)
+  assert.ok(!(await shell()).includes(preload))
+  await expectStatus(host.url(path, { headers }), 404)
   writeFileSync(lazy, "export const detail = 'only-on-demand'")
   assert.ok(modules.refresh())
-  assert.equal((await host.url(path, { headers })).status, 304)
+  await expectStatus(host.url(path, { headers }), 304)
   for (const source of [
     "export { secret } from './server.js'",
     "export const url = import.meta.url",
@@ -420,7 +441,7 @@ test('only the published graph is bundled and lazy imports retain the revision o
     writeFileSync(clientPath, source)
     const next = modules.upsert({ name: 'split', clientPath })
     assert.equal(await (await host.url(next.url)).text(), source)
-    assert.equal((await host.url(path)).status, 404)
+    await expectStatus(host.url(path), 404)
   }
 })
 
@@ -437,14 +458,13 @@ test('paired scripts negotiate encoding with distinct private validators and pre
   assert.equal(br.headers.vary, 'Accept-Encoding')
   assert.equal(br.headers['cache-control'], 'private, no-cache')
   assert.equal(brotliDecompressSync(br.body as Buffer).toString(), source)
-  assert.equal((await request('br', br.headers.etag)).status, 304)
-  const gzip = await request('br;q=0, gzip, *;q=0.5', br.headers.etag)
-  assert.equal(gzip.status, 200)
+  await expectStatus(request('br', br.headers.etag), 304)
+  const gzip = await expectStatus(request('br;q=0, gzip, *;q=0.5', br.headers.etag), 200)
   assert.equal(gzip.headers['content-encoding'], 'gzip')
   assert.equal(gunzipSync(gzip.body as Buffer).toString(), source)
   assert.equal((await request('br, gzip', gzip.headers.etag, false)).body, source)
   assert.equal((await request('identity, gzip;q=0.2')).body, source)
-  assert.equal((await request('*;q=0')).status, 406)
+  await expectStatus(request('*;q=0'), 406)
 })
 
 test('lazy modules retry a transient transfer once without replaying consumer or evaluation errors', async () => {

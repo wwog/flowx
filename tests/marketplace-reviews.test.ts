@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import type { GitHub } from '../packages/app-github/src/index.ts'
 import { defaultRepository } from '../packages/marketplace/src/catalog.ts'
-import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { BASE_ENABLED, expectStatus, hostFor } from './host-helpers.ts'
 import { makeTempDir } from './helpers.ts'
 import { pathToFileURL } from 'node:url'
 
@@ -13,7 +14,7 @@ test('only the live marketplace owner can review, request a suggestion and merge
   defaultRepository.url = pathToFileURL(makeTempDir('market-reviews-')).href
   t.after(() => { defaultRepository.url = original })
   const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-github', 'flowx-marketplace'] })
-  const provider = h.host.ctx.get<GitHub>('github')!
+  const provider = h.ctx.get<GitHub>('github')!
   const owner = { id: 52596552, login: 'wwog' }
   const user = { id: 123, login: 'alice' }
   const market = { full_name: 'wwog/flowx-marketplace', owner }
@@ -35,7 +36,7 @@ test('only the live marketplace owner can review, request a suggestion and merge
   let prompt = '', companion = 'demo/index.mjs', removing = false
   let listReads = 0
   let drafts = 0
-  h.host.ctx.plugin({ name: 'review-test', apply(ctx) {
+  h.ctx.plugin({ name: 'review-test', apply(ctx) {
     ctx.provide('marketplaceReviewAI', async (text: string) => { prompt = text; return '请补充测试' })
   } })
   t.mock.method(provider, 'session', async () => ({
@@ -82,7 +83,7 @@ test('only the live marketplace owner can review, request a suggestion and merge
   const summary = () => api('summary', {})
   assert.deepEqual(await summary(), { canReview: false })
   assert.equal(listReads, 0)
-  assert.equal((await h.url(prefix + 'summary')).status, 403)
+  await expectStatus(h.url(prefix + 'summary'), 403)
   for (const action of ['list', 'detail', 'ai', 'submit', 'merge']) await api(action, approval, 403)
   account = owner
   await api('list', {}, 403)
@@ -94,16 +95,13 @@ test('only the live marketplace owner can review, request a suggestion and merge
   assert.deepEqual(await summary(), { canReview: true, count: 1 })
   assert.equal(listReads, 2)
   const list = await api('list', {})
-  assert.equal(list.count, 1)
-  assert.equal(list.more, true)
-  assert.equal(list.items[0].number, 7)
-  assert.equal(list.items[0].status, 'pending')
+  expectFields(list, { count: 1, more: true })
+  expectFields(list.items[0], { number: 7, status: 'pending' })
   drafts = 0
-  assert.equal((await h.url(prefix + 'merge', { method: 'POST', body: confirmed })).status, 403)
+  await expectStatus(h.url(prefix + 'merge', { method: 'POST', body: confirmed }), 403)
   assert.equal((await api('list', {})).items[0].number, 7)
   const detail = await api('detail', revision)
-  assert.equal(detail.canMerge, false)
-  assert.equal(detail.incomplete, true)
+  expectFields(detail, { canMerge: false, incomplete: true })
   assert.equal(detail.files[0].partial, false)
   assert.equal(detail.files[1].partial, true)
   await api('submit', { ...approval, confirm: false }, 400)
@@ -128,7 +126,7 @@ test('only the live marketplace owner can review, request a suggestion and merge
   assert.equal((await api('ai', confirmed)).suggestion, '请补充测试')
   assert.match(prompt, /不可信/)
   assert.match(prompt, /demo\/plugin.json/)
-  assert.equal(writes.length, 0)
+  expectLength(writes, 0)
   await api('submit', { ...confirmed, event: 'REQUEST_CHANGES', body: '请补充测试' })
   assert.equal((await summary()).count, 0)
   assert.equal((await api('list', {})).items.find((row: any) => row.number === 7).status, 'changes')
@@ -151,13 +149,13 @@ test('only the live marketplace owner can review, request a suggestion and merge
   run.pull_requests = [{ number: 7, base: { sha: 'c'.repeat(40) } }]
   await api('submit', approval, 409)
   await api('merge', confirmed, 409)
-  assert.equal(writes.length, 2)
+  expectLength(writes, 2)
   run.pull_requests[0].base.sha = base
   conclusion = 'cancelled'
   await api('merge', confirmed, 409)
   conclusion = 'success'
   assert.equal((await api('merge', confirmed)).merged, true)
-  assert.equal(writes.length, 3)
+  expectLength(writes, 3)
   assert.deepEqual(writes[2], { path: url + '/merge', method: 'PUT', body: { sha: head, merge_method: 'merge' } })
 })
 
@@ -166,6 +164,6 @@ test('marketplace advisor uses an ephemeral read-only Codex thread with manual a
   writeFileSync(binary, readFileSync('tests/fixtures/agent-server.mjs'), { mode: 0o700 })
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent', 'flowx-agent-codex'],
     plugins: { 'flowx-agent-codex': { binary } } })
-  const review = h.host.ctx.get<(text: string, signal: AbortSignal) => Promise<string>>('marketplaceReviewAI')!
+  const review = h.ctx.get<(text: string, signal: AbortSignal) => Promise<string>>('marketplaceReviewAI')!
   assert.equal(await review('marketplace review', AbortSignal.timeout(8000)), 'user')
 })

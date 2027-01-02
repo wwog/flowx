@@ -7,9 +7,10 @@ import { statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { bundleApps } from '../scripts/bundle-apps.ts'
 import { startHost } from '../packages/host/src/index.ts'
+import { expectFields, expectLength } from './assertions.ts'
 import { makeTempDir } from './helpers.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
-import { hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
+import { expectJson, expectStatus, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
 
 const testIcon = new URL('../packages/client-modules/src/favicon.png', import.meta.url)
 
@@ -40,8 +41,7 @@ function credentials(t: TestContext, enabled = true) {
 }
 
 async function begin(host: TestHost, id: string) {
-  const response = await host.url('/api/apps/' + id + '/connect', post)
-  assert.equal(response.status, 200)
+  const response = await expectStatus(host.url('/api/apps/' + id + '/connect', post), 200)
   const cookie = response.headers.get('set-cookie')!.split(';')[0]!
   const authorization = await response.json()
   const url = new URL(authorization.url)
@@ -49,8 +49,7 @@ async function begin(host: TestHost, id: string) {
   assert.ok(!url.href.includes('test-SECRET'))
   const path = '/api/apps/' + id + '/callback'
   const redirect = new URL(url.searchParams.get('redirect_uri')!)
-  assert.equal(redirect.pathname, path)
-  assert.equal(redirect.hostname, '127.0.0.1')
+  expectFields(redirect, { pathname: path, hostname: '127.0.0.1' })
   assert.notEqual(redirect.origin, host.base)
   assert.ok(Number(redirect.port) > 0)
   const state = url.searchParams.get('state')!
@@ -66,31 +65,29 @@ async function begin(host: TestHost, id: string) {
 test('Apps discovers only loaded connectors and protects account operations', async t => {
   credentials(t, false)
   const h = await hostFor(t, { enabledPlugins: enabledPlugins.slice(0, 3) })
-  const apps = await (await h.url('/api/apps')).json()
-  assert.equal(apps.length, 1)
-  assert.equal(apps[0].id, 'tapd')
-  assert.equal(apps[0].icon, '/api/apps/tapd/icon')
+  const apps = await h.json('/api/apps')
+  expectLength(apps, 1)
+  expectFields(apps[0], { id: 'tapd', icon: '/api/apps/tapd/icon' })
   const icon = await h.url(apps[0].icon)
   assert.equal(icon.headers.get('content-type'), 'image/svg+xml')
   assert.match(await icon.text(), /^<svg\b/)
-  assert.equal((await h.url('/api/apps/jira/icon')).status, 404)
-  assert.equal(apps[0].view, 'projects')
-  assert.equal(apps[0].oauth, false)
+  await expectStatus(h.url('/api/apps/jira/icon'), 404)
+  expectFields(apps[0], { view: 'projects', oauth: false })
   assert.match(apps[0].token.help.url, /personal_token/)
   assert.deepEqual(apps[0].token.fields, [])
   assert.doesNotMatch(apps[0].token.hint, /项目 ID/)
   assert.equal(apps[0].redirectUri, undefined)
-  assert.equal((await h.url('/api/apps/tapd/bind', post)).status, 400)
-  assert.equal((await h.url('/api/apps/jira/connect', post)).status, 404)
-  assert.equal((await h.url('/api/apps/tapd/connect', post)).status, 409)
-  assert.equal((await h.url('/api/apps/tapd/disconnect', { method: 'POST' })).status, 403)
-  assert.equal((await h.url('/api/apps/tapd/disconnect-preview', { method: 'POST' })).status, 403)
-  assert.deepEqual((await (await h.url('/api/apps/tapd/disconnect-preview', post)).json()).workflows, [])
+  await expectStatus(h.url('/api/apps/tapd/bind', post), 400)
+  await expectStatus(h.url('/api/apps/jira/connect', post), 404)
+  await expectStatus(h.url('/api/apps/tapd/connect', post), 409)
+  await expectStatus(h.url('/api/apps/tapd/disconnect', { method: 'POST' }), 403)
+  await expectStatus(h.url('/api/apps/tapd/disconnect-preview', { method: 'POST' }), 403)
+  assert.deepEqual((await h.json('/api/apps/tapd/disconnect-preview', post)).workflows, [])
 })
 
 test('Apps supplies a default icon but still requires a category, view and connection method', async t => {
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
-  h.host.ctx.plugin({ name: 'category-app', inject: ['apps'], apply(ctx) {
+  h.ctx.plugin({ name: 'category-app', inject: ['apps'], apply(ctx) {
     const meta = { id: 'tool', name: 'Tool', description: '', category: '其他' }
     assert.throws(() => ctx.apps.register({ ...meta, view: 'tool' }), /connection method/)
     const local = { ...meta, async local() {} }
@@ -103,20 +100,17 @@ test('Apps supplies a default icon but still requires a category, view and conne
     ctx.apps.register({ ...local, view: 'tool' })
   } })
   assert.ok((await h.url('/api/apps/tool/connect', post)).ok)
-  const [app] = await (await h.url('/api/apps')).json()
-  assert.equal(app.status, 'connected')
-  assert.equal(app.view, 'tool')
-  assert.equal(app.icon, '/api/apps/tool/icon')
-  const icon = await h.url(app.icon)
-  assert.equal(icon.status, 200)
+  const [app] = await h.json('/api/apps')
+  expectFields(app, { status: 'connected', view: 'tool', icon: '/api/apps/tool/icon' })
+  const icon = await expectStatus(h.url(app.icon), 200)
   assert.equal(icon.headers.get('content-type'), 'image/svg+xml')
   assert.match(await icon.text(), /^<svg\b/)
-  assert.equal((await h.url('/api/apps/tool/details', post)).status, 404)
+  await expectStatus(h.url('/api/apps/tool/details', post), 404)
 })
 
 test('Local checks honor connector ownership, cancellation and disconnect during a probe', async t => {
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
-  const ctx = h.host.ctx
+  const ctx = h.ctx
   const checking = Promise.withResolvers<void>()
   const reading = Promise.withResolvers<void>()
   const ready = Promise.withResolvers<void>()
@@ -126,7 +120,7 @@ test('Local checks honor connector ownership, cancellation and disconnect during
     async localDetails() { reading.resolve(); await ready.promise; return { email: 'old@example.org' } },
   }
   ctx.plugin({ name: 'local-app', inject: ['apps'], apply(child) { child.apps.register(connector) } })
-  const status = async () => (await (await h.url('/api/apps')).json())[0].status
+  const status = async () => (await h.json('/api/apps'))[0].status
   const check = async () => true
   await assert.rejects(ctx.apps.checkLocal({ ...connector }, check), /未找到本机应用/)
   assert.equal(await ctx.apps.checkLocal(connector, check), true)
@@ -138,21 +132,21 @@ test('Local checks honor connector ownership, cancellation and disconnect during
   const pending = h.url('/api/apps/local/probe', post)
   const details = h.url('/api/apps/local/details', post)
   await Promise.all([checking.promise, reading.promise])
-  assert.equal((await h.url('/api/apps/local/disconnect', post)).status, 200)
+  await expectStatus(h.url('/api/apps/local/disconnect', post), 200)
   ready.resolve()
-  assert.equal((await pending).status, 409)
+  await expectStatus(pending, 409)
   const stale = await details
   assert.equal(stale.status, 409)
   assert.doesNotMatch(await stale.text(), /old@example/)
   assert.equal(await status(), 'disconnected')
   await assert.rejects(ctx.apps.checkLocal(connector, check), /已断开/)
-  assert.equal((await h.url('/api/apps/local/connect', post)).status, 200)
+  await expectStatus(h.url('/api/apps/local/connect', post), 200)
   assert.equal(await status(), 'connected')
 })
 
 test('live token probes preserve the same account, reject changed IDs and ignore superseded results', async t => {
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
-  const { ctx } = h.host
+  const { ctx } = h
   let resets = 0
   const initial = { label: 'first', resourceIds: ['stable'] }
   let probe: () => Promise<typeof initial | 'retrying'> = async () => 'retrying'
@@ -165,13 +159,11 @@ test('live token probes preserve the same account, reject changed IDs and ignore
   } })
   const bind = () => h.url('/api/apps/live/bind', { ...post, body: { token: 'secret' } })
   const check = () => h.url('/api/apps/live/probe', post)
-  const meta = async () => (await (await h.url('/api/apps')).json())[0]
+  const meta = async () => (await h.json('/api/apps'))[0]
   assert.ok((await bind()).ok)
   const epoch = ctx.apps.bindingEpoch('live')
   const grant = (await ctx.apps.connection('live'))!
-  const retry = await check()
-  assert.equal(retry.status, 502)
-  assert.equal((await retry.json()).error.code, 'VERIFY_RETRYING')
+  assert.equal((await expectJson(check(), 502)).error.code, 'VERIFY_RETRYING')
   assert.ok(ctx.apps.isCurrent('live', grant))
   assert.equal((await meta()).status, 'connected')
   probe = async () => ({ ...initial, label: 'renamed' })
@@ -180,10 +172,10 @@ test('live token probes preserve the same account, reject changed IDs and ignore
   assert.equal(ctx.apps.bindingEpoch('live'), epoch)
   assert.equal(resets, 1)
   probe = async () => ({ label: 'renamed', resourceIds: ['other'] })
-  assert.equal((await check()).status, 400)
+  await expectStatus(check(), 400)
   assert.equal((await meta()).status, 'unverified')
   probe = async () => 'retrying'
-  assert.equal((await check()).status, 502)
+  await expectStatus(check(), 502)
   assert.equal(ctx.apps.isCurrent('live', grant), false)
   assert.deepEqual((await ctx.apps.connection('live'))?.resourceIds, ['stable'])
   const started = Promise.withResolvers<void>()
@@ -193,13 +185,13 @@ test('live token probes preserve the same account, reject changed IDs and ignore
   await started.promise
   assert.ok((await bind()).ok)
   late.resolve({ ...initial, label: 'stale' })
-  assert.equal((await pending).status, 409)
+  await expectStatus(pending, 409)
   assert.equal((await meta()).label, 'first')
   assert.equal(resets, 2)
 })
 
 test('channel reminders acknowledge only their own failures and cannot outlive a binding', async t => {
-  const { host: { ctx } } = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
+  const { ctx } = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'] })
   const health = ctx.apps.channelHealth(ctx.storage, 'test', () => 'redacted')
   const original = new AbortController()
   const first = Promise.withResolvers<void>()
@@ -210,22 +202,22 @@ test('channel reminders acknowledge only their own failures and cannot outlive a
     return sent.length === 1 ? first.promise : late.promise
   })
   for (let i = 0; i < 25; i++) health.undelivered('send', new Error('private'))
-  assert.equal(health.diagnostics().failures.length, 20)
+  expectLength(health.diagnostics().failures, 20)
   health.polled()
   health.polled()
-  assert.equal(sent.length, 1)
+  expectLength(sent, 1)
   health.undelivered('send', new Error('private'))
   first.resolve()
   await first.promise
   health.polled()
-  assert.equal(sent.length, 2)
+  expectLength(sent, 2)
   original.abort()
   health.reset()
   health.start(new AbortController().signal, async text => { sent.push(text) })
   late.reject(new Error('old session'))
   await late.promise.catch(() => {})
   health.polled()
-  assert.equal(sent.length, 2)
+  expectLength(sent, 2)
   assert.deepEqual(health.diagnostics().failures, [])
   assert.doesNotMatch(sent.join(''), /private|old session/)
 })
@@ -236,7 +228,7 @@ test('replacing a pending scan with OAuth rejects the late grant without consumi
   const polling = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   const outcomes: boolean[] = []
-  h.host.ctx.plugin({ name: 'mixed-app', inject: ['apps'], apply(ctx) {
+  h.ctx.plugin({ name: 'mixed-app', inject: ['apps'], apply(ctx) {
     ctx.apps.register({
       id: 'mixed', name: 'Mixed', category: 'test', view: 'mixed', description: '', icon: testIcon,
       qr: {
@@ -265,16 +257,16 @@ test('replacing a pending scan with OAuth rejects the late grant without consumi
     })
   } })
   const scan = '/api/apps/mixed/scan'
-  const { ticket } = await (await h.url(scan, post)).json()
+  const { ticket } = await h.json(scan, post)
   const late = h.url(scan, { ...post, body: { ticket } })
   await polling.promise
   const oauth = await begin(h, 'mixed')
   release.resolve()
-  assert.equal((await late).status, 409)
+  await expectStatus(late, 409)
   assert.deepEqual(outcomes, [false])
-  assert.equal(await h.host.ctx.apps.connection('mixed'), undefined)
+  assert.equal(await h.ctx.apps.connection('mixed'), undefined)
   assert.match(await oauth.callback(), /授权成功/)
-  assert.equal((await h.host.ctx.apps.connection('mixed'))?.label, 'current')
+  assert.equal((await h.ctx.apps.connection('mixed'))?.label, 'current')
 })
 
 test('native device authorization keeps private credentials on the host and rejects late approvals', async t => {
@@ -287,7 +279,7 @@ test('native device authorization keeps private credentials on the host and reje
   const previous: (string | undefined)[] = []
   const signals: AbortSignal[] = []
   const open = t.mock.method(childProcess, 'execFile', () => assert.fail('unexpected browser'))
-  h.host.ctx.plugin({ name: 'native-test', inject: ['apps'], apply(ctx) {
+  h.ctx.plugin({ name: 'native-test', inject: ['apps'], apply(ctx) {
     ctx.apps.register({
       id: 'native', name: 'Native', view: 'native', category: 'test', description: '',
       device: {
@@ -306,24 +298,24 @@ test('native device authorization keeps private credentials on the host and reje
   } })
   const path = '/api/apps/native/'
   const start = async () => {
-    const result = await (await h.url(path + 'connect', { ...post, body: { openBrowser: true } })).json()
+    const result = await h.json(path + 'connect', { ...post, body: { openBrowser: true } })
     assert.deepEqual(Object.keys(result), ['ticket'])
     return result.ticket
   }
   const status = async (ticket: string, cancel = false) =>
-    (await (await h.url(path + 'authorization', { ...post, body: { ticket, cancel } })).json()).status
-  assert.equal((await h.url(path + 'connect', { ...post, headers: { ...post.headers, origin: 'https://other.example' } })).status, 403)
-  assert.equal((await h.url(path + 'scan', post)).status, 409)
+    (await h.json(path + 'authorization', { ...post, body: { ticket, cancel } })).status
+  await expectStatus(h.url(path + 'connect', { ...post, headers: { ...post.headers, origin: 'https://other.example' } }), 403)
+  await expectStatus(h.url(path + 'scan', post), 409)
   const first = await start()
   assert.equal(await status(first), 'pending')
   const second = await start()
   assert.equal(signals[0].aborted, true)
   approvals[0].resolve(grant)
   assert.equal(await status(first), 'invalid')
-  assert.equal(await h.host.ctx.apps.connection('native'), undefined)
+  assert.equal(await h.ctx.apps.connection('native'), undefined)
   approvals[1].resolve(grant)
   assert.equal(await status(second), 'connected')
-  const apps = await (await h.url('/api/apps')).json()
+  const apps = await h.json('/api/apps')
   assert.equal(apps[0].nativeHint, '请在本机应用中确认')
   assert.doesNotMatch(JSON.stringify(apps), /private-|deviceFields|accessToken/)
   const third = await start()
@@ -331,14 +323,14 @@ test('native device authorization keeps private credentials on the host and reje
   assert.equal(await status(third, true), 'cancelled')
   assert.equal(signals[2].aborted, true)
   approvals[2].resolve({ ...grant, label: 'late' })
-  assert.equal((await h.host.ctx.apps.connection('native'))?.label, 'Signed in')
+  assert.equal((await h.ctx.apps.connection('native'))?.label, 'Signed in')
   assert.equal(open.mock.callCount(), 0)
 })
 
 test('native device authorization refuses a public deployment even without openBrowser', async t => {
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-apps'],
     plugins: { 'flowx-apps': { publicOrigin: 'https://example.org' } } })
-  h.host.ctx.plugin({ name: 'native-test', inject: ['apps'], apply(ctx) {
+  h.ctx.plugin({ name: 'native-test', inject: ['apps'], apply(ctx) {
     ctx.apps.register({
       id: 'native', name: 'Native', view: 'native', category: 'test', description: '',
       device: {
@@ -349,7 +341,7 @@ test('native device authorization refuses a public deployment even without openB
       },
     })
   } })
-  assert.equal((await h.url('/api/apps/native/connect', post)).status, 403)
+  await expectStatus(h.url('/api/apps/native/connect', post), 403)
 })
 
 test('Private Apps distribution supplies credentials without user setup and isolates issuers', async t => {
@@ -394,8 +386,7 @@ test('Private Apps distribution supplies credentials without user setup and isol
     } })
   })
   for (const app of [jira, tapd]) {
-    const response = await request('/api/apps/' + app.id + '/connect', true)
-    assert.equal(response.status, 200)
+    const response = await expectStatus(request('/api/apps/' + app.id + '/connect', true), 200)
     const { url, ticket } = await response.json()
     assert.equal(new URL(url).searchParams.get('client_id'), app.clientId)
     assert.ok(ticket && !url.includes(ticket))
@@ -409,21 +400,20 @@ test('Private Apps distribution supplies credentials without user setup and isol
     }
   }
   for (const path of ['/api/apps', '/flowx/client/flowx-apps.js', '/']) {
-    const response = await request(path)
-    assert.equal(response.status, 200)
+    const response = await expectStatus(request(path), 200)
     assert.doesNotMatch(await response.text(), /release-secret|release-id|tapd-secret|tapd-id|release-grant/)
   }
-  assert.equal((await request('/api/apps/jira/bind', true)).status, 409)
-  assert.equal((await request('/flowx/client/flowx-apps/rev/oauth-clients.json')).status, 404)
-  assert.equal((await request('/api/apps/jira/configure', true)).status, 404)
+  await expectStatus(request('/api/apps/jira/bind', true), 409)
+  await expectStatus(request('/flowx/client/flowx-apps/rev/oauth-clients.json'), 404)
+  await expectStatus(request('/api/apps/jira/configure', true), 404)
   await host.stop()
   host = await launch('https://another.example.org')
   assert.equal((await host.ctx.apps.connection('tapd'))?.label, '项目 102')
-  assert.equal((await request('/api/apps/jira/connect', true)).status, 409)
-  assert.equal((await request('/api/apps/jira/bind', true)).status, 409)
+  await expectStatus(request('/api/apps/jira/connect', true), 409)
+  await expectStatus(request('/api/apps/jira/bind', true), 409)
   await host.stop()
   host = await launch(undefined, false)
-  assert.equal((await request('/api/apps/jira/connect', true)).status, 409)
+  await expectStatus(request('/api/apps/jira/connect', true), 409)
 })
 
 test('Desktop Jira starts once in the system browser and requires that browser’s callback cookie', async t => {
@@ -437,8 +427,7 @@ test('Desktop Jira starts once in the system browser and requires that browser�
     done(failed ? new Error('private launch details') : undefined)
   })
   const connect = () => h.url('/api/apps/jira/connect', { ...post, body: { openBrowser: true, url: 'https://ignored.invalid' } })
-  const error = await connect()
-  assert.equal(error.status, 503)
+  const error = await expectStatus(connect(), 503)
   assert.doesNotMatch(await error.text(), /private launch details|start=/)
   await assert.rejects(fetch(launches[0]), /fetch failed/)
   failed = false
@@ -447,16 +436,14 @@ test('Desktop Jira starts once in the system browser and requires that browser�
   assert.ok(ticket)
   assert.equal(url, undefined)
   assert.equal(result.headers.get('set-cookie'), null)
-  assert.equal(launches.length, 2)
+  expectLength(launches, 2)
   const start = new URL(launches[1])
-  assert.equal(start.hostname, '127.0.0.1')
-  assert.equal(start.pathname, '/api/apps/jira/callback')
+  expectFields(start, { hostname: '127.0.0.1', pathname: '/api/apps/jira/callback' })
   assert.deepEqual([...start.searchParams.keys()], ['start'])
   assert.ok(!start.href.includes(ticket))
   const wrong = await fetch(start.origin + start.pathname + '?start=bad', { redirect: 'manual' })
   assert.equal(wrong.headers.get('location'), null)
-  const opened = await fetch(start, { redirect: 'manual' })
-  assert.equal(opened.status, 302)
+  const opened = await expectStatus(fetch(start, { redirect: 'manual' }), 302)
   assert.equal(opened.headers.get('referrer-policy'), 'no-referrer')
   assert.equal(opened.headers.get('cache-control'), 'no-store')
   const consent = new URL(opened.headers.get('location')!)
@@ -487,7 +474,7 @@ test('Desktop token help opens only the registered HTTPS destination', async t =
     done()
   })
   const path = '/api/apps/jira/token-help'
-  assert.equal((await h.url(path, { method: 'POST' })).status, 403)
+  await expectStatus(h.url(path, { method: 'POST' }), 403)
   assert.ok((await h.url(path, { ...post, body: { url: 'https://untrusted.invalid' } })).ok)
   assert.deepEqual(opened, ['https://id.atlassian.com/manage-profile/security/api-tokens'])
 })
@@ -508,7 +495,7 @@ test('Browser authorization reports only the matching outcome after a verified c
     (await h.url(path, { ...post, body: { ticket, cancel } })).json()
   const a = await begin(h, 'tapd')
   assert.ok(a.ticket && !a.url.href.includes(a.ticket))
-  assert.equal((await h.url(path, { method: 'POST', body: { ticket: a.ticket } })).status, 403)
+  await expectStatus(h.url(path, { method: 'POST', body: { ticket: a.ticket } }), 403)
   assert.deepEqual(await check(a.state, true), { status: 'invalid' })
   assert.match(await a.callback('code=sample', ''), /授权请求已失效/)
   assert.deepEqual(await check(a.ticket), { status: 'pending' })
@@ -523,13 +510,12 @@ test('Browser authorization reports only the matching outcome after a verified c
   const c = await begin(h, 'tapd')
   assert.deepEqual(await check(c.ticket, true), { status: 'cancelled' })
   await assert.rejects(c.callback(), /fetch failed/)
-  assert.equal((await h.host.ctx.apps.connection('tapd'))?.accessToken, 'popup-grant')
+  assert.equal((await h.ctx.apps.connection('tapd'))?.accessToken, 'popup-grant')
 })
 
 test('TAPD binds once per browser attempt, persists encrypted, and disconnects across restarts', async t => {
   credentials(t)
-  let h = await startExampleHost(local)
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, local)
   const network = globalThis.fetch
   let exchanges = 0
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
@@ -561,32 +547,30 @@ test('TAPD binds once per browser attempt, persists encrypted, and disconnects a
   const payload = db.prepare('SELECT payload FROM app_connections').get()!.payload as Uint8Array
   assert.equal(Buffer.from(payload).includes('private-grant'), false)
   assert.equal(statSync(join(h.dataDir, 'apps.key')).mode & 0o777, 0o600)
-  await h.host.stop()
-  h = await startExampleHost({ ...local, dataDir: h.dataDir })
+  h = await h.restart()
   const body = await (await h.url('/api/apps')).text()
   assert.doesNotMatch(body, /private-grant|test-SECRET/)
   assert.match(body, /项目 100/)
-  assert.deepEqual(await h.host.ctx.get<ProjectService>('projects:tapd')!.projects(), [{ site: '', key: '100', name: '项目 100' }])
-  assert.equal((await h.host.ctx.apps.connection('tapd'))?.method, 'oauth')
+  assert.deepEqual(await h.ctx.get<ProjectService>('projects:tapd')!.projects(), [{ site: '', key: '100', name: '项目 100' }])
+  assert.equal((await h.ctx.apps.connection('tapd'))?.method, 'oauth')
   assert.match(await (await begin(h, 'tapd')).callback('error=access_denied'), /已取消授权/)
   const failure = await (await begin(h, 'tapd')).callback()
   assert.match(failure, /授权失败/)
   assert.doesNotMatch(failure, /private/)
-  assert.equal((await h.host.ctx.apps.connection('tapd'))?.accessToken, 'private-grant')
+  assert.equal((await h.ctx.apps.connection('tapd'))?.accessToken, 'private-grant')
   const stale = await begin(h, 'tapd')
   const future = Date.now() + 7201_000
   const clock = t.mock.method(Date, 'now', () => future)
   assert.match(await stale.callback(), /授权请求已失效/)
-  assert.equal(await h.host.ctx.apps.connection('tapd'), undefined)
-  const expired = await (await h.url('/api/apps')).json()
+  assert.equal(await h.ctx.apps.connection('tapd'), undefined)
+  const expired = await h.json('/api/apps')
   assert.equal(expired.find((app: { id: string }) => app.id === 'tapd').status, 'expired')
   clock.mock.restore()
   const pending = await begin(h, 'tapd')
   assert.ok((await h.url('/api/apps/tapd/disconnect', post)).ok)
   await assert.rejects(pending.callback(), /fetch failed/)
-  await h.host.stop()
-  h = await startExampleHost({ ...local, dataDir: h.dataDir })
-  assert.equal(await h.host.ctx.apps.connection('tapd'), undefined)
+  h = await h.restart()
+  assert.equal(await h.ctx.apps.connection('tapd'), undefined)
 })
 
 test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale writes', async t => {
@@ -622,7 +606,7 @@ test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale
   assert.equal(attempt.url.searchParams.get('scope'), 'read:jira-work read:jira-user write:jira-work offline_access')
   assert.match(await attempt.callback(), /授权成功/)
   clock.mock.mockImplementation(() => now + 61000)
-  const service = h.host.ctx.apps
+  const service = h.ctx.apps
   const preview = await (await h.url('/api/apps?local=1')).text()
   assert.equal(count, 1)
   assert.match(preview, /Team/)
@@ -646,7 +630,7 @@ test('Jira Cloud verifies sites, serializes rotating refreshes and rejects stale
 test('TAPD tokens work without OAuth, persist privately, and are replaced only on successful verification', async t => {
   credentials(t, false)
   let h = await startExampleHost({ enabledPlugins })
-  t.after(() => h.host.stop())
+  t.after(() => h.stop())
   const network = globalThis.fetch
   const requests: [string, string | null][] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
@@ -658,23 +642,22 @@ test('TAPD tokens work without OAuth, persist privately, and are replaced only o
     return Response.json({ status: 1, data: { nick: 'Dev' } })
   })
   const bind = (body: unknown) => h.url('/api/apps/tapd/bind', { ...post, body })
-  assert.equal((await bind({ token: '  ' })).status, 400)
-  assert.equal(requests.length, 0)
+  await expectStatus(bind({ token: '  ' }), 400)
+  expectLength(requests, 0)
   assert.ok((await bind({ token: ' private-token ' })).ok)
   assert.deepEqual(requests[0], ['https://api.tapd.cn/users/info', 'Bearer private-token'])
   assert.ok((await h.url('/api/apps/tapd/probe', post)).ok)
   assert.deepEqual(requests[1], requests[0])
   const payload = openFlowxDatabase(h.dataDir).prepare('SELECT payload FROM app_connections').get()!.payload as Uint8Array
   assert.equal(Buffer.from(payload).includes('private-token'), false)
-  await h.host.stop()
+  await h.stop()
   h = await startExampleHost({ ...tokenOptions, dataDir: h.dataDir })
-  const failed = await bind({ token: 'invalid-token' })
-  assert.equal(failed.status, 400)
+  const failed = await expectStatus(bind({ token: 'invalid-token' }), 400)
   assert.doesNotMatch(await failed.text(), /invalid-token/)
   const list = await (await h.url('/api/apps')).text()
   assert.match(list, /Dev/)
   assert.doesNotMatch(list, /private-token|invalid-token/)
-  assert.equal((await h.host.ctx.apps.connection('tapd'))?.accessToken, 'private-token')
+  assert.equal((await h.ctx.apps.connection('tapd'))?.accessToken, 'private-token')
   assert.ok((await bind({ account: 'api-user', token: 'other-token' })).ok)
   assert.deepEqual(requests.at(-1), ['https://api.tapd.cn/users/info',
     'Basic ' + Buffer.from('api-user:other-token').toString('base64')])
@@ -692,7 +675,7 @@ for (const { oauth, allowToken, token } of [
       enabledPlugins: ['flowx-server', 'flowx-apps', 'flowx-app-jira'],
       plugins: { 'flowx-app-jira': { allowToken } },
     })
-    const [jira] = await (await h.url('/api/apps')).json()
+    const [jira] = await h.json('/api/apps')
     assert.equal(jira.oauth, oauth)
     assert.equal(!!jira.token, token)
     const response = await h.url('/api/apps/jira/bind', post)
@@ -726,15 +709,14 @@ test('Jira without OAuth accepts tokens by default, pins HTTPS probes and discar
   const bind = (url: string, token = 'personal-token', account?: string) =>
     h.url('/api/apps/jira/bind', { ...post, body: { url, token, account } })
   for (const invalid of ['', 'http://jira.org', 'https://a:b@jira.org', 'https://jira.org?x=1', 'https://jira.org/#x']) {
-    assert.equal((await bind(invalid)).status, 400)
+    await expectStatus(bind(invalid), 400)
   }
-  assert.equal(requests.length, 0)
+  expectLength(requests, 0)
   const site = 'https://team.atlassian.net'
   assert.ok((await bind(site, 'api-token', 'user@example.org')).ok)
   assert.deepEqual(requests[0], [site + '/rest/api/2/myself', 'Basic ' + Buffer.from('user@example.org:api-token').toString('base64')])
   offline = true
-  const failedProbe = await h.url('/api/apps/jira/probe', post)
-  assert.equal(failedProbe.status, 502)
+  const failedProbe = await expectStatus(h.url('/api/apps/jira/probe', post), 502)
   assert.doesNotMatch(await failedProbe.text(), /internal details/)
   assert.match(await (await h.url('/api/apps')).text(), /unverified/)
   offline = false
@@ -742,23 +724,21 @@ test('Jira without OAuth accepts tokens by default, pins HTTPS probes and discar
   assert.ok(probe.ok)
   assert.deepEqual(requests.at(-1), requests[0])
   assert.doesNotMatch(await (await h.url('/api/apps')).text(), /unverified/)
-  const failed = await bind(site, 'expired-token')
-  assert.equal(failed.status, 400)
+  const failed = await expectStatus(bind(site, 'expired-token'), 400)
   assert.doesNotMatch(await failed.text(), /expired-token/)
-  assert.equal((await h.host.ctx.apps.connection('jira'))?.accessToken, 'api-token')
-  const { fingerprint } = await (await h.url('/api/apps/jira/disconnect-preview', post)).json()
+  assert.equal((await h.ctx.apps.connection('jira'))?.accessToken, 'api-token')
+  const { fingerprint } = await h.json('/api/apps/jira/disconnect-preview', post)
   assert.ok((await bind('https://jira.org/team/')).ok)
-  const stale = await h.url('/api/apps/jira/disconnect', { ...post, body: { confirmation: fingerprint } })
-  assert.equal(stale.status, 409)
-  assert.equal((await h.host.ctx.apps.connection('jira'))?.accessToken, 'personal-token')
+  await expectStatus(h.url('/api/apps/jira/disconnect', { ...post, body: { confirmation: fingerprint } }), 409)
+  assert.equal((await h.ctx.apps.connection('jira'))?.accessToken, 'personal-token')
   assert.deepEqual(requests.at(-1), ['https://jira.org/team/rest/api/2/myself', 'Bearer personal-token'])
   const pending = bind(site, 'replacement')
   await verifying
   assert.ok((await h.url('/api/apps/jira/disconnect', post)).ok)
   release()
-  assert.equal((await pending).status, 409)
-  assert.equal(await h.host.ctx.apps.connection('jira'), undefined)
-  assert.equal((await h.url('/api/apps/jira/probe', post)).status, 409)
+  await expectStatus(pending, 409)
+  assert.equal(await h.ctx.apps.connection('jira'), undefined)
+  await expectStatus(h.url('/api/apps/jira/probe', post), 409)
 })
 
 test('OAuth callback port conflicts are explicit, retries replace attempts and teardown releases the listener', async t => {
@@ -769,20 +749,18 @@ test('OAuth callback port conflicts are explicit, retries replace attempts and t
   const address = occupied.address()
   assert.ok(address && typeof address === 'object')
   const h = await hostFor(t, { enabledPlugins, plugins: { 'flowx-app-jira': { callbackPort: address.port } } })
-  const unavailable = await h.url('/api/apps/jira/connect', post)
-  assert.equal(unavailable.status, 409)
-  assert.equal((await unavailable.json()).error.code, 'CALLBACK_UNAVAILABLE')
+  assert.equal((await expectJson(h.url('/api/apps/jira/connect', post), 409)).error.code, 'CALLBACK_UNAVAILABLE')
   await new Promise<void>(resolve => occupied.close(() => resolve()))
   const first = await begin(h, 'jira')
   assert.equal(first.redirect.port, String(address.port))
   const second = await begin(h, 'jira')
   assert.notEqual(second.state, first.state)
   assert.match(await first.callback(), /授权请求已失效/)
-  assert.equal((await fetch(second.redirect.origin + '/api/apps')).status, 404)
+  await expectStatus(fetch(second.redirect.origin + '/api/apps'), 404)
   assert.match(await second.callback('error=access_denied'), /已取消授权/)
   await assert.rejects(second.callback(), /fetch failed/)
   const last = await begin(h, 'jira')
-  await h.host.stop()
+  await h.stop()
   await assert.rejects(last.callback(), /fetch failed/)
 })
 
@@ -792,7 +770,7 @@ test('Self-hosted HTTPS origin uses the existing host callback and does not publ
   const h = await hostFor(t, { enabledPlugins, plugins: { 'flowx-apps': { publicOrigin } } })
   const list = await (await h.url('/api/apps')).text()
   assert.doesNotMatch(list, /test-SECRET|test-ID/)
-  assert.equal((await h.url('/api/apps/jira/connect', { ...post, body: { openBrowser: true } })).status, 403)
+  await expectStatus(h.url('/api/apps/jira/connect', { ...post, body: { openBrowser: true } }), 403)
   const response = await h.url('/api/apps/jira/connect', {
     ...post, headers: { ...post.headers, origin: publicOrigin },
   })
@@ -813,7 +791,7 @@ test('Jira Data Center keeps authorization, refresh and project requests on the 
   let h = await startExampleHost({
     enabledPlugins, plugins: { 'flowx-app-jira': { callbackPort: 0, baseUrl: site + '/' } },
   })
-  t.after(() => h.host.stop())
+  t.after(() => h.stop())
   const now = Date.now()
   const clock = t.mock.method(Date, 'now', () => now)
   const attempt = await begin(h, 'jira')
@@ -843,12 +821,12 @@ test('Jira Data Center keeps authorization, refresh and project requests on the 
   })
   assert.match(await attempt.callback(), /授权成功/)
   clock.mock.mockImplementation(() => now + 61000)
-  assert.deepEqual(await h.host.ctx.get<ProjectService>('projects:jira')!.project('', 'DEMO'), { site, key: 'DEMO', name: 'Project' })
-  await h.host.stop()
+  assert.deepEqual(await h.ctx.get<ProjectService>('projects:jira')!.project('', 'DEMO'), { site, key: 'DEMO', name: 'Project' })
+  await h.stop()
   h = await startExampleHost({ ...local, dataDir: h.dataDir })
   clock.mock.mockImplementation(() => now + 122000)
-  assert.equal(await h.host.ctx.apps.connection('jira'), undefined)
-  assert.equal(destinations.length, 4)
+  assert.equal(await h.ctx.apps.connection('jira'), undefined)
+  expectLength(destinations, 4)
 })
 
 test('OAuth callback listener is removed when the authorization window expires', async t => {

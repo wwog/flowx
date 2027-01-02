@@ -2,7 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { FlowxError, defineGraphWorkflow, z, type ErrorKind, type NodeEffect, type NodeExecutionContext } from '@flowx/sdk'
 import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
-import { coreFor, createCoreHarness, makeTempDir, sleep, writeGraph, writeSteps, type CoreHarness } from './helpers.ts'
+import { expectLength } from './assertions.ts'
+import {
+  coreFor, createCoreHarness, makeTempDir, runToIdle, sleep, type CoreHarness, writeGraph, writeSteps,
+} from './helpers.ts'
 
 function fixture(effect: NodeEffect, execute: (exec: NodeExecutionContext) => string) {
   return {
@@ -46,10 +49,9 @@ test('a transient failure retries only that item, keeps the call key and resumes
       return item
     },
   }]
-  const first = createCoreHarness(dir, { workflowDir: dir, nodes })
-  const { runId } = await first.workflows.start('iterate')
-  await first.workflows.waitForIdle()
-  const paused = (await first.workflows.get(runId))!
+  const first = createCoreHarness(dir, { nodes })
+  const paused = await runToIdle(first.workflows, 'iterate')
+  const { runId } = paused
   assert.equal(paused.status, 'retry_wait')
   assert.equal(paused.error?.retryAfterMs, 120)
   assert.equal(first.store.recentRuns!(1)[0]!.status, 'retry_wait')
@@ -66,10 +68,10 @@ test('a transient failure retries only that item, keeps the call key and resumes
   assert.deepEqual(keys, ['1/1', '2/1', '2/2', '3/1'].map(k => runId + ':' + k))
   const events = h.store.read(runId)
   const wake = events.filter(e => e.type === 'run/retrying')
-  assert.equal(wake.length, 1)
+  expectLength(wake, 1)
   assert.ok(Date.parse(wake[0]!.ts) >= Date.parse(paused.retryAt!))
   assert.equal(events.some(e => e.type === 'step/failed'), false)
-  assert.equal(h.runtime.errors.length, 0)
+  expectLength(h.runtime.errors, 0)
 })
 
 test('backoff doubles, exhausts at maxAttempts and never retries an exhausted run', async t => {
@@ -90,7 +92,7 @@ test('backoff doubles, exhausts at maxAttempts and never retries an exhausted ru
   assert.equal(view.error?.kind, 'transient')
   const events = h.store.read(runId)
   const planned = events.filter(e => e.type === 'run/retry-scheduled')
-  assert.equal(planned.length, 2)
+  expectLength(planned, 2)
   for (const [i, event] of planned.entries()) {
     const start = events.find(e => e.type === 'step/started' && e.data.attempt === i + 1)!
     assert.ok(Date.parse(String(event.data.retryAt)) >= Date.parse(start.ts) + 20 * (i + 1))
@@ -110,7 +112,7 @@ test('permanent, business, internal, cancellation and ambiguous errors have dist
     const dir = makeTempDir()
     writeSteps(dir, 'run', ['probe'])
     let calls = 0
-    const h = createCoreHarness(dir, { workflowDir: dir, nodes: [fixture(effect, () => {
+    const h = createCoreHarness(dir, { nodes: [fixture(effect, () => {
       if (++calls === 1) throw new FlowxError('ERROR', 'stop', { kind })
       return 'ok'
     })] })
@@ -136,7 +138,7 @@ test('permanent, business, internal, cancellation and ambiguous errors have dist
 test('an external effect installed during backoff requires manual authorization, and cancellation clears the timer', async t => {
   const dir = makeTempDir()
   writeSteps(dir, 'job', ['probe'])
-  const first = createCoreHarness(dir, { workflowDir: dir, nodes: [
+  const first = createCoreHarness(dir, { nodes: [
     fixture('pure', () => { throw new FlowxError('NET', 'down', { kind: 'transient' }) }),
   ] })
   const { runId } = await first.workflows.start('job')
@@ -180,7 +182,7 @@ test('unconfirmed external actions can be resolved once without repeating them, 
   await w.waitForIdle()
   assert.deepEqual((await w.get(runId))!.output, { value: 'done' })
   assert.equal(calls, 2)
-  assert.equal(h.store.read(runId).filter(e => e.data.confirmed).length, 1)
+  expectLength(h.store.read(runId).filter(e => e.data.confirmed), 1)
 })
 
 test('a synchronous step-start listener can cancel before external execution', async t => {
@@ -219,7 +221,7 @@ test('recovery respects the automatic attempt limit for repeated process crashes
 test('completed calls retain the original graphContext mode across plugin changes', async t => {
   const dir = makeTempDir()
   writeSteps(dir, 'pinned', ['probe'], ['ask'])
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [
+  const h = createCoreHarness(dir, { nodes: [
     fixture('pure', () => 'once'),
     { name: 'ask', effect: 'external', input: z.object({}), output: z.boolean(), execute(_, exec) { exec.suspend('ok?') } },
   ] })
@@ -239,7 +241,7 @@ test('manual retry survives a crash before dispatch and cannot authorize the nex
   writeSteps(dir, 'two', ['probe'], ['probe'])
   const calls: [number, number][] = []
   const guarded: boolean[] = []
-  const start = () => createCoreHarness(dir, { workflowDir: dir, nodes: [fixture('external', exec => {
+  const start = () => createCoreHarness(dir, { nodes: [fixture('external', exec => {
     calls.push([exec.callIndex, exec.attempt])
     guarded.push(!!exec.guardCommands)
     if (exec.attempt === 1) throw new FlowxError('TIMEOUT', 'verify result', { kind: 'uncertain' })
@@ -266,4 +268,24 @@ test('manual retry survives a crash before dispatch and cannot authorize the nex
   await next.workflows.retry(runId, second)
   assert.equal((await settled(next, runId)).status, 'completed')
   assert.deepEqual(guarded, [false, true, true, true])
+})
+
+test('a live retry uses its committed deadline without reading the journal again', async t => {
+  const dir = makeTempDir()
+  writeGraph(dir, { id: 'job', graph: {
+    nodes: [{ id: 'probe', type: 'probe', retry: { initialDelayMs: 10 } }], edges: [],
+  } })
+  const h = coreFor(t, dir, { nodes: [fixture('pure', exec => {
+    if (exec.attempt === 1) throw new FlowxError('NET', 'offline', { kind: 'transient' })
+    return 'done'
+  })] })
+  const reads = t.mock.method(h.store, 'read')
+  h.ctx.on('flowx/run-event', ({ event }) => {
+    if (event.type === 'run/retry-scheduled') event.data.retryAt = 'changed by a listener'
+  })
+  const { runId } = await h.workflows.start('job')
+  await h.workflows.waitForIdle()
+  assert.equal(reads.mock.callCount(), 1)
+  assert.equal((await settled(h, runId)).output, 'done')
+  assert.deepEqual(h.runtime.errors, [])
 })

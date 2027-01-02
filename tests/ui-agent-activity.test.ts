@@ -1,11 +1,15 @@
-/// <reference lib="dom" />
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { Item } from '../packages/agent/src/provider.ts'
 import { activity } from '../packages/agent-codex/src/events.ts'
 // @ts-expect-error The browser projection is a plain JS module.
 import { activityRows, activityRuns, describeActivity, groupSummary } from '../plugins/flowx-agent/client.modules/activity-summary.js'
-import { setupClient, windowStream } from './dom.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { openChat } from './ui-agent-helpers.ts'
+import {
+  absent, click, clientTest, expectAttribute, expectCount, expectStyle, expectText, find, fire, mockApi, present,
+  visualTest, wait, windowStream,
+} from './dom.ts'
 import { waitFor } from './helpers.ts'
 
 const runtime = { name: 'flowx_runtime', labels: { flowx_read: '读取 Flowx 资料', flowx_call: '执行 Flowx 操作' },
@@ -60,8 +64,7 @@ test('Codex exploration, patches, commands and web actions use the same categori
   const list = exec('listFiles', 'src/components')
   assert.deepEqual([skill.glyph, skill.target, plugins.target, internal.glyph, book.glyph],
     ['tool', 'Flow Test 技能', 'Review 技能', 'knowledge', 'book'])
-  assert.equal(search.label, '已在 src/modules 中搜索“command”')
-  assert.equal(search.heading, '正在搜索 modules 文件夹中的文件')
+  expectFields(search, { label: '已在 src/modules 中搜索“command”', heading: '正在搜索 modules 文件夹中的文件' })
   assert.equal(list.heading, '正在列出 components 文件夹中的文件')
   assert.equal(patch('add').label, '已创建 ')
   assert.equal(patch('delete').label, '已删除 ')
@@ -101,7 +104,7 @@ test('Codex surfaces use only public names and do not combine separate computer 
     ['browser', 'Chrome', 'desktop', 'terminal', 'desktop'])
   assert.equal(surface('third_party', { kind: 'browserUse', backend: 'iab' }).source, 'Third Party')
   assert.equal(groupSummary([browser, app, node, computer]).text, '已使用 浏览器和Notes已运行2 条命令')
-  assert.equal(activityRuns([browser, browser, app, app], new Set()).length, 4)
+  expectLength(activityRuns([browser, browser, app, app], new Set()), 4)
 })
 
 test('named Codex actions retain distinct variants and standalone events omit private data', () => {
@@ -131,11 +134,10 @@ test('only successful, identical shell executions in one working directory form 
   const rows = [run('/repo', 'a'), run('/repo', 'b'), run('/other', 'c'), run('/other', 'd', 1), run('/other', 'e')]
   assert.equal(groupSummary(rows).text, '已运行5 条命令')
   assert.deepEqual(activityRuns(rows, new Set()).map(({ rows }: { rows: Item[] }) => rows.length), [2, 1, 1, 1])
-  assert.equal(activityRuns(rows, new Set(['b'])).length, 5)
+  expectLength(activityRuns(rows, new Set(['b'])), 5)
 })
 
-test('Agent follows expanding tools from the bottom until the reader scrolls away', async t => {
-  const mount = setupClient(t, { unmountMs: 20 })
+clientTest('Agent follows expanding tools from the bottom until the reader scrolls away', async (mount, t) => {
   const observers = new Map<Element, () => void>()
   Object.assign(window, { ResizeObserver: class {
     callback: () => void
@@ -151,17 +153,12 @@ test('Agent follows expanding tools from the bottom until the reader scrolls awa
     items: [command('one', 'pwd'), call('two', 'action:workflow.get')] }
   const details = Promise.withResolvers<Response>()
   windowStream(t)
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
-      providers: [{ id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准' }] }] })
-    if (url === '/api/agent/models/codex') return Response.json([])
-    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+  await openChat(t, mount, {
+    project, chat, provider: { id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准' }] },
+    history: () => ({ turns: [turn], requests: [] }),
+  }, url => {
     if (url === '/api/agent/chats/c/tool-details') return details.promise
-    throw Error(url)
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  const wait = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
   const group = await wait('.ag-group-toggle')
   const feed = await wait('.ag-messages')
   const resize = observers.get(feed.firstElementChild!)!
@@ -174,7 +171,7 @@ test('Agent follows expanding tools from the bottom until the reader scrolls awa
   })
   const scroll = (gap: number) => {
     feed.scrollTop = height - 400 - gap
-    feed.dispatchEvent(new window.Event('scroll'))
+    fire(feed, 'scroll')
   }
   function grow(by: number, expected: number) {
     height += by
@@ -194,14 +191,14 @@ test('Agent follows expanding tools from the bottom until the reader scrolls awa
   details.resolve(Response.json({ arguments: '参数', result: '返回结果' }))
   await wait('pre[aria-label="返回结果"]')
   grow(220, 868)
-  assert.ok(document.querySelector('.ag-latest[inert]'))
+  present('.ag-latest[inert]')
 
   // A scroll can reach the viewport before its event is delivered.
   feed.scrollTop -= 12
   grow(34, 856)
-  feed.dispatchEvent(new window.Event('scroll'))
+  fire(feed, 'scroll')
   grow(66, 856)
-  assert.ok(document.querySelector('.ag-latest[inert]'))
+  present('.ag-latest[inert]')
   grow(1, 856)
   await wait('.ag-latest:not([inert])')
   scroll(25)
@@ -216,13 +213,11 @@ test('Agent follows expanding tools from the bottom until the reader scrolls awa
   tool.click()
   await wait('.ag-activity:last-child > button[aria-expanded=true]')
   grow(80, 844)
-  const latest = await wait('.ag-latest:not([inert])')
-  latest.click()
+  await click('.ag-latest:not([inert])')
   grow(36, 1070)
 })
 
-test('Agent renders the same integration, read and command groups live and in completed history', async t => {
-  const mount = setupClient(t, { visual: true, unmountMs: 20 })
+visualTest('Agent renders the same integration, read and command groups live and in completed history', async (mount, t) => {
   const project = { id: 'p', name: 'flowx', self: true, bindings: {} }
   const chat = { id: 'c', project: 'p', title: '审查通知', mode: 'ask', provider: 'codex' }
   const turn = { id: 't', chat: chat.id, input: { text: '更新通知' }, status: 'running' }
@@ -240,22 +235,17 @@ test('Agent renders the same integration, read and command groups live and in co
   const requests: string[] = []
   const stream = windowStream(t)
   const update = (items: object[], status = 'running') => stream().emit('turn', { turn: { ...turn, items, status }, requests: [] })
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
-      providers: [{ id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准', policy: 'ask' }] }] })
-    if (url === '/api/agent/models/codex') return Response.json([])
-    if (url === '/api/agent/chats/c') return Response.json({ turns: [{ ...turn, items }], requests: [] })
+  const kernel = await openChat(t, mount, {
+    project, chat,
+    provider: { id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准', policy: 'ask' }] },
+    history: () => ({ turns: [{ ...turn, items }], requests: [] }),
+  }, (url, init) => {
     if (url === '/api/agent/chats/c/tool-details') {
       const { item } = JSON.parse(String(init.body))
       requests.push(item)
-      return Response.json({ arguments: item, result: 'result ' + item })
+      return { arguments: item, result: 'result ' + item }
     }
-    throw Error(url)
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  const find = (s: string) => document.querySelector<HTMLElement>(s)
-  const get = (s: string) => waitFor(() => find(s), s)
   const rows = (group: Element) => [...group.querySelectorAll<HTMLElement>('.ag-activity-row')]
   const icon = (button: Element) => button.querySelector('svg:first-child path')!.getAttribute('d')
   const description = '已使用 Flowx Runtime 集成已读取一个文件已运行5 条命令'
@@ -272,60 +262,60 @@ test('Agent renders the same integration, read and command groups live and in co
     assert.equal(new Set([0, 1, 5].map(i => icon(buttons[i]))).size, 3)
     return buttons
   }
-  const toggle = await get('.ag-group-toggle')
+  const toggle = await wait('.ag-group-toggle')
   assert.equal(toggle.textContent, description)
   assert.match(toggle.dataset.tooltip!, /读取现有工作流定义.*1 项未成功/)
-  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  expectAttribute(toggle, 'aria-expanded', 'false')
   toggle.click()
-  await get('.ag-count')
-  const live = checkList(find('.ag-activity-group')!)
+  await wait('.ag-count')
+  const live = checkList(find('.ag-activity-group'))
   live[5].click()
-  assert.equal((await get('.ag-panel footer')).textContent, '退出代码 1')
+  assert.equal((await wait('.ag-panel footer')).textContent, '退出代码 1')
   assert.deepEqual(requests, [])
 
   // No generated label for the next group. It must still have a description.
   const following = [{ ...intro, id: 'more' }, command('quoted', "cat 'a||b' && cat b", ['a||b', 'b']),
     command('again', 'cat b', ['b']), command('or', 'cat a || cat b', ['a', 'b'])]
   update([...items, ...following, final], 'completed')
-  const steps = await get('.ag-steps')
+  const steps = await wait('.ag-steps')
   assert.equal(steps.dataset.tooltip, '已执行 17 项操作')
   steps.click()
-  const history = await get('.ag-history-group')
+  const history = await wait('.ag-history-group')
   const headers = [...document.querySelectorAll<HTMLElement>('.ag-history-group .ag-group-toggle')]
   assert.deepEqual(headers.map(el => el.textContent), [description, '已读取2 个文件已运行一条命令'])
   assert.ok(headers.every(button => button.getAttribute('aria-expanded') === 'false'))
-  assert.equal(find('.ag-process .ag-activity-list'), null)
+  absent('.ag-process .ag-activity-list')
   headers[0].click()
-  await get('.ag-count')
-  assert.equal(headers[1].getAttribute('aria-expanded'), 'false')
+  await wait('.ag-count')
+  expectAttribute(headers[1], 'aria-expanded', 'false')
   kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'en' } })
   await waitFor(() => headers[1].textContent === 'Read 2 files · Ran one command')
   assert.equal(headers[0].textContent, 'Used Flowx Runtime integration · Read one file · Ran 5 commands')
-  assert.equal(headers[0].getAttribute('aria-expanded'), 'true')
+  expectAttribute(headers[0], 'aria-expanded', 'true')
   kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'zh' } })
   await waitFor(() => headers[0].textContent === description)
   const calls = checkList(history)[3]
-  assert.equal(calls.getAttribute('aria-expanded'), 'false')
+  expectAttribute(calls, 'aria-expanded', 'false')
   calls.click()
-  const second = await get('[aria-label="第 2 次调用 · node:js"]')
-  assert.equal(second.getAttribute('aria-expanded'), 'false')
-  assert.equal(find('.ag-panel'), null)
+  const second = await wait('[aria-label="第 2 次调用 · node:js"]')
+  expectAttribute(second, 'aria-expanded', 'false')
+  absent('.ag-panel')
   assert.deepEqual(requests, [])
   second.click()
-  assert.equal((await get('pre[aria-label="返回结果"]')).textContent, 'result js')
+  assert.equal((await wait('pre[aria-label="返回结果"]')).textContent, 'result js')
   assert.deepEqual(requests, ['js'])
   calls.click()
   await waitFor(() => !second.isConnected)
   calls.click()
-  assert.equal((await get('[aria-label="第 2 次调用 · node:js"]')).getAttribute('aria-expanded'), 'false')
-  assert.equal(find('.ag-panel'), null)
+  expectAttribute((await wait('[aria-label="第 2 次调用 · node:js"]')), 'aria-expanded', 'false')
+  absent('.ag-panel')
   headers[1].click()
   await waitFor(() => headers[1].getAttribute('aria-expanded') === 'true')
   headers[0].click()
   await waitFor(() => !rows(history).length)
-  assert.equal(headers[1].getAttribute('aria-expanded'), 'true')
+  expectAttribute(headers[1], 'aria-expanded', 'true')
   headers[0].click()
-  await get('.ag-count')
+  await wait('.ag-count')
   checkList(history)
   assert.deepEqual(requests, ['js'])
 
@@ -333,13 +323,13 @@ test('Agent renders the same integration, read and command groups live and in co
   const a = call('a', 'node:a')
   const b = call('b', 'node:b', 'inProgress')
   update([a, b])
-  const active = await get('.ag-activity-group .ag-group-toggle')
+  const active = await wait('.ag-activity-group .ag-group-toggle')
   active.click()
-  const inspecting = await get('.ag-activity-row.active')
+  const inspecting = await wait('.ag-activity-row.active')
   inspecting.focus()
   inspecting.click()
-  const args = await get('pre[aria-label="调用参数"]')
-  assert.equal(window.getComputedStyle(args).overscrollBehaviorY, 'auto')
+  const args = await wait('pre[aria-label="调用参数"]')
+  expectStyle(args, { overscrollBehaviorY: 'auto' })
   args.scrollTop = 32
   const done = { ...b, status: 'completed', tool: { ...b.tool!, detailsVersion: 2 } }
   update([a, done, call('c', 'node:c'), call('d', 'node:d', 'failed'), call('e', 'node:e')])
@@ -348,55 +338,55 @@ test('Agent renders the same integration, read and command groups live and in co
   assert.equal(find('pre[aria-label="调用参数"]'), args)
   assert.equal(args.scrollTop, 32)
   assert.deepEqual(requests, ['js', 'b', 'b'])
-  assert.equal(rows(find('.ag-activity-group')!).length, 5)
+  expectLength(rows(find('.ag-activity-group')), 5)
   active.click()
   await waitFor(() => !find('.ag-activity-row'))
   active.click()
-  assert.equal((await get('.ag-count')).textContent, ' · 3 次调用')
-  assert.equal(rows(find('.ag-activity-group')!).length, 3)
+  assert.equal((await wait('.ag-count')).textContent, ' · 3 次调用')
+  expectLength(rows(find('.ag-activity-group')), 3)
   assert.equal(find('.ag-result')?.textContent, '失败')
 
   // Reuse the same live group while the owner changes. Only the current
   // operation animates, even if a previous notification is still in flight.
   const read = { ...command('first', 'cat a', ['a']), status: 'inProgress' }
   const search = { ...read, id: 'search', action: { type: 'search' as const, target: 'abc' } }
-  const motion = (name: string) => get('.ag-group-toggle [data-motion="' + name + '"]')
+  const motion = (name: string) => wait('.ag-group-toggle [data-motion="' + name + '"]')
   update([read])
   await motion('reading')
   update([read, search])
   await motion('search')
-  const header = find('.ag-group-toggle')!
+  const header = find('.ag-group-toggle')
   assert.equal(header.textContent, '正在搜索 abc')
   header.click()
-  await get('.ag-activity-row.active')
-  assert.equal(document.querySelectorAll('[data-motion]').length, 1)
-  assert.equal(document.querySelectorAll('.ag-messages .ag-shimmer').length, 1)
+  await wait('.ag-activity-row.active')
+  expectCount('[data-motion]', 1)
+  expectCount('.ag-messages .ag-shimmer', 1)
   Object.defineProperty(document, 'hidden', { value: true, configurable: true })
-  document.dispatchEvent(new window.Event('visibilitychange'))
+  fire(document, 'visibilitychange')
   await waitFor(() => !find('[data-motion]'))
   Reflect.deleteProperty(document, 'hidden')
-  document.dispatchEvent(new window.Event('visibilitychange'))
+  fire(document, 'visibilitychange')
   await motion('search')
   update([read, search, intro])
-  await get('.ag-working')
+  await wait('.ag-working')
   assert.ok(!find('[data-motion]'))
   const compact = activity({ id: 'compact', type: 'contextCompaction', status: 'completed' })!
   const one = command('one', 'pwd')
   const two = command('two', 'pwd')
   update([one, compact, { ...two, status: 'inProgress' }])
   await motion('code-thinking')
-  assert.equal(document.querySelectorAll('.ag-group-toggle').length, 2)
-  assert.ok(find('.ag-live-work')!.textContent!.includes('上下文已压缩'))
+  expectCount('.ag-group-toggle', 2)
+  assert.ok(find('.ag-live-work').textContent!.includes('上下文已压缩'))
   update([one, two])
-  await get('.ag-group-toggle[aria-label="处理中"][data-tooltip="已运行2 条命令"]')
+  await wait('.ag-group-toggle[aria-label="处理中"][data-tooltip="已运行2 条命令"]')
   assert.ok(!find('[data-motion]'))
-  find('.ag-group-toggle')!.click()
-  ;(await get('[aria-label="已运行 pwd · 2 次运行"]')).click()
-  ;(await get('[aria-label="第 2 次运行 · pwd"]')).click()
-  assert.equal((await get('.ag-command')).textContent, '$ pwd')
-  assert.equal(find('.ag-activity-list [aria-expanded][data-tooltip]'), null)
+  find('.ag-group-toggle').click()
+  ;(await wait('[aria-label="已运行 pwd · 2 次运行"]')).click()
+  ;(await wait('[aria-label="第 2 次运行 · pwd"]')).click()
+  assert.equal((await wait('.ag-command')).textContent, '$ pwd')
+  absent('.ag-activity-list [aria-expanded][data-tooltip]')
   update([one, two, final], 'completed')
-  await get('.ag-steps')
+  await wait('.ag-steps')
   assert.ok(!find('[data-motion]'))
 })
 
@@ -416,7 +406,7 @@ test('Codex shell steps retain one output and approval, distinguish conditional 
     shell(full + '; cat another')]) {
     assert.deepEqual(activityRows(source, false, false).map((r: any) => r.type), ['command'])
   }
-  assert.equal(activityRows(shell(full, 'inProgress'), true, true).length, 1)
+  expectLength(activityRows(shell(full, 'inProgress'), true, true), 1)
   const one = shell('cat src/foo.ts || echo failed', 'completed', [actions[0]])
   assert.equal(activityRows(one, false, false)[0].type, 'read')
   const failed = activityRows(shell('cat src/foo.ts; rg bar', 'failed'), false, false)
@@ -426,7 +416,7 @@ test('Codex shell steps retain one output and approval, distinguish conditional 
     id, type: 'commandExecution', command: "/bin/zsh -lc 'pwd'", commandActions: [{ type: 'unknown', command: 'pwd' }],
     status: 'completed', exitCode: 0,
   }), false, false))
-  assert.equal(activityRuns(repeated, new Set()).length, 1)
+  expectLength(activityRuns(repeated, new Set()), 1)
   const timed = activity({ type: 'commandExecution', id: 't', command: 'pnpm test', durationMs: 138981, status: 'completed' })
   assert.equal(activityRows(timed, false, false)[0].label, '已在 2m 18s 内运行 ')
 })
@@ -449,8 +439,7 @@ test('file activities split by real paths and render per-edit statistics, includ
   assert.deepEqual(clipped[1].edit.preview, mixed[0].edit.preview)
 })
 
-test('Agent replays a background command at completion, keeps interleaved image views separate and reuses the reply diff card', async t => {
-  const mount = setupClient(t, { unmountMs: 20 })
+clientTest('Agent replays a background command at completion, keeps interleaved image views separate and reuses the reply diff card', async (mount, t) => {
   const project = { id: 'p', name: 'project', bindings: {} }
   const chat = { id: 'c', project: 'p', title: '文件', mode: 'ask', provider: 'codex' }
   const cmd = (id: string) => command(id, 'echo ' + id)
@@ -471,47 +460,40 @@ test('Agent replays a background command at completion, keeps interleaved image 
     items: [cmd('bg'), message('note'), start, image('one'), cmd('compound'), edit, ...tail, image('two'),
       { id: 'steer', type: 'user', text: '补充' }, image('three'), { ...message('answer'), phase: 'final_answer' }] }
   let reads = 0
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
-      providers: [{ id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准' }] }] })
-    if (url === '/api/agent/models/codex') return Response.json([])
-    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+  await openChat(t, mount, {
+    project, chat, provider: { id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准' }] },
+    history: () => ({ turns: [turn], requests: [] }),
+  }, url => {
     if (url === '/api/agent/chats/c/activity-order') {
       reads++
       return Response.json([{ id: 'note' }, { id: 'start' }, { id: 'one' }, { id: 'compound', action: { type: 'command', steps } },
         { id: 'files' }, ...tail.map(({ id }) => ({ id })), { id: 'bg', action: { type: 'command', durationMs: 138981 } }, { id: 'two' }])
     }
-    throw new Error(url)
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: 'p', chat: 'c' })
-  const find = (s: string) => document.querySelector<HTMLElement>(s)
-  const get = (s: string) => waitFor(() => find(s), s)
-  const expand = await get('.ag-steps')
+  const expand = await wait('.ag-steps')
   assert.equal(reads, 0)
   expand.click()
-  const header = await get('.ag-history-group:not(.ag-viewed) .ag-group-toggle')
+  const header = await wait('.ag-history-group:not(.ag-viewed) .ag-group-toggle')
   assert.equal(reads, 1)
   assert.equal(header.textContent, '已编辑4 个文件已读取一个文件已搜索文件 4 次已列出文件 1 次已运行9 条命令')
   assert.deepEqual([...document.querySelectorAll('.ag-viewed .ag-group-label')].map(n => n.textContent),
     ['已查看 2 张图像', '已查看 1 张图像'])
   header.click()
-  await get('.ag-activity-row .ag-change-stats')
+  await wait('.ag-activity-row .ag-change-stats')
   const files = [...document.querySelectorAll<HTMLButtonElement>('.ag-activity-row:has(.ag-change-stats)')]
   assert.deepEqual(files.map(b => b.textContent), names.map(p => '已编辑 ' + p.split('/').at(-1) + '+1-1'))
-  assert.equal(find('.ag-activity:last-child .ag-summary')!.textContent, '已在 2m 18s 内运行 echo bg')
+  expectText('.ag-activity:last-child .ag-summary', '已在 2m 18s 内运行 echo bg')
   files[2].click()
-  const card = await get('.ag-inline-diff')
-  assert.equal(window.getComputedStyle(card.querySelector('.ag-diff-body')!).overscrollBehaviorY, 'auto')
-  assert.equal(card.getAttribute('aria-label'), 'docs/architecture.md')
+  const card = await wait('.ag-inline-diff')
+  expectStyle(card.querySelector('.ag-diff-body')!, { overscrollBehaviorY: 'auto' })
+  expectAttribute(card, 'aria-label', 'docs/architecture.md')
   assert.deepEqual([...card.querySelectorAll('code')].map(n => n.textContent), ['old2', 'new2'])
-  assert.equal(find('.ag-output'), null)
-  assert.equal(find('.ag-viewed button')!.getAttribute('aria-expanded'), 'false')
-  assert.equal(files[1].getAttribute('aria-expanded'), 'false')
+  absent('.ag-output')
+  expectAttribute(find('.ag-viewed button'), 'aria-expanded', 'false')
+  expectAttribute(files[1], 'aria-expanded', 'false')
 })
 
-test('only visible browser cards separate live and recorded work groups', async t => {
-  const mount = setupClient(t, { visual: true, unmountMs: 20 })
+visualTest('only visible browser cards separate live and recorded work groups', async (mount, t) => {
   const stream = windowStream(t)
   const project = { id: 'p', name: 'project', bindings: {} }
   const chat = { id: 'c', project: 'p', title: '网页', mode: 'auto', provider: 'direct' }
@@ -525,71 +507,62 @@ test('only visible browser cards separate live and recorded work groups', async 
   const items = [...start, ...more, browser('end', 'finish')]
   const turn = { id: 't', chat: chat.id, input: { text: '检查网页' }, status: 'running', items: start }
   const update = (items: object[], status = 'running') => stream().emit('turn', { turn: { ...turn, items, status }, requests: [] })
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
-      providers: [{ id: 'direct', name: 'Direct', modes: [{ id: 'auto', name: '自动' }] }] })
-    if (url === '/api/agent/models/direct') return Response.json([])
-    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
+  await openChat(t, mount, {
+    project, chat, provider: { id: 'direct', name: 'Direct', modes: [{ id: 'auto', name: '自动' }] },
+    history: () => ({ turns: [turn], requests: [] }),
+  }, url => {
     if (url === '/api/agent/chats/c/activity-order') return Response.json([{ id: 'c1' }, { id: 'c0' }])
-    throw Error(url)
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  const get = (s: string) => waitFor(() => document.querySelector<HTMLElement>(s), s)
   const labels = () => [...document.querySelectorAll('.ag-group-label')].map(el => el.textContent)
-  const header = await get('.ag-group-toggle[aria-label="适配组件"]')
-  const card = await get('.ag-browser')
+  const header = await wait('.ag-group-toggle[aria-label="适配组件"]')
+  const card = await wait('.ag-browser')
   assert.deepEqual(labels(), ['已运行一条命令', '已运行2 条命令', '适配组件'])
   const { gap, paddingBlockStart } = window.getComputedStyle(header.closest('.ag-live-work')!)
   assert.equal(gap, '16px')
   assert.equal(paddingBlockStart, gap)
   assert.equal(window.getComputedStyle(card).marginBlockStart, gap)
   header.click()
-  const row = await get('.ag-activity-row[aria-label="已运行 npm view vite version"]')
+  const row = await wait('.ag-activity-row[aria-label="已运行 npm view vite version"]')
   assert.equal(row.hasAttribute('data-tooltip'), false)
   row.focus()
   row.click()
-  const panel = await get('.ag-panel')
+  const panel = await wait('.ag-panel')
   const list = window.getComputedStyle(row.closest('.ag-activity-list')!)
-  assert.equal(list.gap, '12px')
-  assert.equal(list.marginTop, '12px')
+  expectFields(list, { gap: '12px', marginTop: '12px' })
   update(items)
   await waitFor(() => card.textContent!.includes('end'))
   assert.equal(document.activeElement, row)
-  assert.equal(document.querySelector('.ag-panel'), panel)
-  assert.equal(document.querySelectorAll('.ag-activity-row').length, 7)
+  assert.equal(find('.ag-panel'), panel)
+  expectCount('.ag-activity-row', 7)
   assert.deepEqual(labels(), ['已运行一条命令', '已运行2 条命令', '已适配组件'])
-  assert.equal(document.querySelectorAll('.ag-live-work').length, 2)
+  expectCount('.ag-live-work', 2)
   assert.equal(header.dataset.tooltip, '已运行7 条命令')
   update(items, 'interrupted')
-  const stopped = await get('.ag-stopped')
-  assert.equal(window.getComputedStyle(stopped).display, 'block')
+  const stopped = await wait('.ag-stopped')
+  expectStyle(stopped, { display: 'block' })
   assert.equal(window.getComputedStyle(stopped).marginBlockStart, gap)
   assert.equal(stopped.textContent, '已停止')
   update([...items, { id: 'final', type: 'message', phase: 'final_answer', text: '完成' }], 'completed')
-  const steps = await get('.ag-steps')
+  const steps = await wait('.ag-steps')
   assert.equal(steps.dataset.tooltip, '已执行 10 项操作')
   steps.click()
-  const history = await get('.ag-group-toggle[aria-label="已运行7 条命令"]')
+  const history = await wait('.ag-group-toggle[aria-label="已运行7 条命令"]')
   assert.equal(window.getComputedStyle(history.closest('.ag-process')!).gap, gap)
-  assert.equal(document.querySelector('.ag-browser'), card)
-  assert.equal(document.querySelectorAll('.ag-history-group').length, 3)
+  assert.equal(find('.ag-browser'), card)
+  expectCount('.ag-history-group', 3)
   assert.equal(history.hasAttribute('data-tooltip'), false)
   history.click()
-  await get('.ag-history-group .ag-activity-list')
+  await wait('.ag-history-group .ag-activity-list')
   assert.deepEqual([...document.querySelectorAll('.ag-activity-list .ag-summary')].map(el => el.textContent),
     ['已运行 npm view vite version', '已运行 echo 1', '已运行 echo 0', '已运行 echo 2', '已运行 echo 3', '已运行 echo 4', '已运行 echo 5'])
-  assert.equal(document.querySelector('.ag-activity-row[data-tooltip]'), null)
+  absent('.ag-activity-row[data-tooltip]')
   card.querySelector<HTMLButtonElement>('.ag-browser-steps')!.click()
   await waitFor(() => card.querySelectorAll('.ag-activity-row').length === 10)
   const stepsStyle = window.getComputedStyle(card.querySelector('.ag-activity-list')!)
-  assert.equal(stepsStyle.overscrollBehaviorY, 'auto')
-  assert.equal(stepsStyle.gap, '12px')
-  assert.equal(stepsStyle.marginTop, '12px')
+  expectFields(stepsStyle, { overscrollBehaviorY: 'auto', gap: '12px', marginTop: '12px' })
 })
 
-test('browser activity stays in place through takeover, history and tab closure', async t => {
-  const mount = setupClient(t, { visual: true, unmountMs: 20 })
+visualTest('browser activity stays in place through takeover, history and tab closure', async (mount, t) => {
   const project = { id: 'p', name: 'project', bindings: {} }
   const chat = { id: 'c', project: 'p', title: '网页', mode: 'auto', provider: 'direct' }
   const step = (id: string, text: string) => ({ id, type: 'activity', status: 'completed', text,
@@ -598,12 +571,11 @@ test('browser activity stays in place through takeover, history and tab closure'
     step('open', '打开测试页'), step('click', '检查按钮')]
   const turn = { id: 't', chat: chat.id, input: { text: '检查网页' }, status: 'running', items }
   const stream = windowStream(t)
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
-      providers: [{ id: 'direct', name: 'Direct', modes: [{ id: 'auto', name: '自动' }] }] })
-    if (url === '/api/agent/models/direct') return Response.json([])
-    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
-    throw Error(url)
+  mockApi(t, url => {
+    if (url === '/api/agent') return { projects: [project], chats: [chat], tasks: [], channels: [],
+      providers: [{ id: 'direct', name: 'Direct', modes: [{ id: 'auto', name: '自动' }] }] }
+    if (url === '/api/agent/models/direct') return []
+    if (url === '/api/agent/chats/c') return { turns: [turn], requests: [] }
   })
   const kernel = await mount(['flowx-agent', 'ui-shell'])
   const listeners = new Set<() => void>()
@@ -620,27 +592,26 @@ test('browser activity stays in place through takeover, history and tab closure'
     toggle(id: string) { assert.equal(id, state!.id); state = { ...state!, visible: true, paused: !state!.paused }; change() },
   })
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  const get = (selector: string) => waitFor(() => document.querySelector<HTMLElement>(selector), selector)
-  const card = await get('.ag-browser')
+  const card = await wait('.ag-browser')
   assert.match(card.textContent!, /检查按钮/)
   assert.equal(card.dataset.mode, 'live')
   assert.match(card.textContent!, /浏览器已在侧边面板中打开/)
-  assert.equal(document.querySelector('.ag-working'), null)
+  absent('.ag-working')
   state = { ...state, running: false }
   change()
-  assert.equal((await get('.ag-working')).textContent, '正在思考')
+  assert.equal((await wait('.ag-working')).textContent, '正在思考')
   state = { ...state, running: true }
   change()
-  await waitFor(() => card.dataset.mode === 'live' && !document.querySelector('.ag-working'))
-  const control = await get('.ag-browser-control')
+  await waitFor(() => card.dataset.mode === 'live' && !find('.ag-working'))
+  const control = await wait('.ag-browser-control')
   assert.equal(card.querySelector('img'), null)
   state = { ...state, visible: false }
   change()
   await waitFor(() => card.querySelector('.ag-browser-viewport img')?.getAttribute('src') === preview, 'inline preview')
   assert.equal(card.querySelector('.ag-browser-open img'), null)
   assert.doesNotMatch(card.textContent!, /浏览器已在侧边面板中打开/)
-  assert.match(document.querySelector('article')!.textContent!, /我会检查页面/)
-  assert.equal(document.querySelector('.ag-group-toggle')?.textContent, undefined)
+  assert.match(find('article').textContent!, /我会检查页面/)
+  assert.equal(find('.ag-group-toggle')?.textContent, undefined)
   control.click()
   await waitFor(() => control.textContent === '交还控制', 'user takeover')
   assert.match(card.textContent!, /需要你操作/)
@@ -679,15 +650,15 @@ test('browser activity stays in place through takeover, history and tab closure'
   state = { ...state, paused: true, handoff: { pending: true, title: '登录', reason: 'authentication' } }
   const steered = [...items, { type: 'user', id: 'follow', text: '继续' }, step('takeover', '等待登录')]
   stream().emit('turn', { turn: { ...turn, items: steered }, requests: [] })
-  await get('.ag-steer')
-  assert.equal(document.querySelectorAll('.ag-browser').length, 1)
-  assert.equal(document.querySelectorAll('.ag-browser-control').length, 1)
-  assert.equal(document.querySelector('.ag-browser-control'), control)
+  await wait('.ag-steer')
+  expectCount('.ag-browser', 1)
+  expectCount('.ag-browser-control', 1)
+  assert.equal(find('.ag-browser-control'), control)
   assert.equal(control.textContent, '完成登录')
-  assert.equal(document.querySelectorAll('article [role=status]').length, 1)
+  expectCount('article [role=status]', 1)
   const handoff = [...steered, { type: 'message', id: 'handoff', phase: 'final_answer', text: '请先完成登录' }]
   stream().emit('turn', { turn: { ...turn, items: handoff, status: 'completed' }, requests: [] })
-  await get('.ag-reply-actions')
+  await wait('.ag-reply-actions')
   assert.equal(card.dataset.mode, 'handoff')
   assert.equal(control.textContent, '完成登录')
   // Commentary may separate two batches in the same browser session.
@@ -695,33 +666,33 @@ test('browser activity stays in place through takeover, history and tab closure'
   const resumed = [...items, { type: 'message', id: 'progress', phase: 'commentary', text: '继续检查' },
     { ...step('takeover', '等待勾选'), status: 'inProgress' }]
   stream().emit('turn', { turn: { ...turn, items: resumed }, requests: [] })
-  await waitFor(() => card.textContent!.includes('需要你操作') && document.querySelector('article')!.textContent!.includes('继续检查'),
+  await waitFor(() => card.textContent!.includes('需要你操作') && find('article').textContent!.includes('继续检查'),
     'one card through commentary')
-  assert.match(document.querySelector('article')!.textContent!, /继续检查/)
-  assert.equal(document.querySelectorAll('.ag-browser').length, 1)
-  assert.equal(document.querySelectorAll('.ag-browser-control').length, 1)
+  assert.match(find('article').textContent!, /继续检查/)
+  expectCount('.ag-browser', 1)
+  expectCount('.ag-browser-control', 1)
   assert.equal(card.querySelector('img'), null)
   state = { ...state, paused: false, running: false, preview }
   change()
   const complete = [...items, step('finish', '已检查测试页'), { type: 'message', id: 'answer', text: '完成', phase: 'final_answer' }]
   stream().emit('turn', { turn: { ...turn, items: complete, status: 'completed' }, requests: [] })
   await waitFor(() => card.textContent!.includes('已检查测试页'), 'browser summary')
-  assert.equal(document.querySelectorAll('.ag-browser').length, 1)
-  assert.equal(document.querySelector('.ag-steps, .ag-browser-control, .ag-group-toggle')?.className, undefined)
+  expectCount('.ag-browser', 1)
+  assert.equal(find('.ag-steps, .ag-browser-control, .ag-group-toggle')?.className, undefined)
   assert.equal(card.dataset.mode, 'summary')
   assert.equal(card.querySelector('.ag-browser-frame'), null)
   const thumb = card.querySelector<HTMLImageElement>('.ag-browser-open img')!
   assert.deepEqual([thumb.width, thumb.height], [60, 40])
-  assert.equal(thumb.getAttribute('src'), preview)
-  const open = await get('.ag-browser-open') as HTMLButtonElement
+  expectAttribute(thumb, 'src', preview)
+  const open = await wait('.ag-browser-open') as HTMLButtonElement
   open.click()
   assert.equal(focused, 'tab')
-  const steps = await get('.ag-browser-steps')
+  const steps = await wait('.ag-browser-steps')
   steps.click()
   await waitFor(() => card.querySelectorAll('.ag-activity-row').length === 3, 'all browser steps')
   state = undefined
   change()
   await waitFor(() => open.disabled, 'closed tab')
-  assert.equal(card, document.querySelector('.ag-browser'))
-  assert.equal(card.querySelectorAll('img').length, 0)
+  assert.equal(card, find('.ag-browser'))
+  expectLength(card.querySelectorAll('img'), 0)
 })

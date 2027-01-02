@@ -1,19 +1,21 @@
 import { randomUUID } from 'node:crypto'
-import type { Context } from '@flowx/kernel'
+import { atDeadline, type Context, type Disposer } from '@flowx/kernel'
 import {
   FlowxError,
   HandledItemFailure,
   retryPolicySchema,
   deserializeError,
+  errorMessage,
   parseGraphRunTarget,
   restoreGraphUpstream,
   serializeError,
   runWorkflowGraph,
   z,
 } from '@flowx/sdk'
-import { RunJournal, journalJson } from './journal.ts'
+import { RunJournal, journalJson, triggerKind } from './journal.ts'
 import type {
   GraphCallInfo,
+  GraphExecutionContext,
   GraphWorkflowSpec,
   JsonValue,
   NodeExecutionContext,
@@ -33,11 +35,11 @@ import type {
   ListWaitsFilter,
   NewJournalEvent,
   RunRestrictions,
+  RunPageQuery,
   RunSummary,
   RunView,
   StartOptions,
   WaitView,
-  WorkflowsService,
 } from './types.ts'
 
 class StopDrive extends Error {}
@@ -47,21 +49,13 @@ interface Driver {
   controller?: AbortController
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
 function validationMessage(error: unknown): string {
-  if (error && typeof error === 'object' && Array.isArray((error as { issues?: unknown }).issues)) {
-    const issues = (error as { issues: Array<{ path?: unknown[]; message?: string }> }).issues
-    return issues
-      .map((issue) => {
-        const path = Array.isArray(issue.path) ? issue.path.join('.') : ''
-        return `${path || '(root)'}: ${issue.message ?? 'invalid value'}`
-      })
-      .join('; ')
-  }
-  return errorMessage(error)
+  const issues = (error as { issues?: { path?: unknown[]; message?: string }[] } | null)?.issues
+  if (!Array.isArray(issues)) return errorMessage(error)
+  return issues.map(({ path, message }) => {
+    const field = Array.isArray(path) && path.join('.')
+    return `${field || '(root)'}: ${message ?? 'invalid value'}`
+  }).join('; ')
 }
 
 /** Both probes and live runs must be able to journal the parsed value. */
@@ -97,7 +91,11 @@ export interface RuntimeServiceOptions {
   blobThreshold?: number
 }
 
-export class RuntimeService implements WorkflowsService {
+function newestSummary(a: RunSummary, b: RunSummary) {
+  return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '') || a.runId.localeCompare(b.runId)
+}
+
+export class RuntimeService {
   readonly ctx: Context
   readonly errors: Array<{ runId: string; error: unknown }> = []
 
@@ -106,7 +104,7 @@ export class RuntimeService implements WorkflowsService {
   private readonly nodes: NodesService
   private readonly drives = new Map<string, Driver>()
   private readonly idleWaiters = new Set<() => void>()
-  private readonly retryTimers = new Map<string, NodeJS.Timeout>()
+  private readonly retryTimers = new Map<string, Disposer>()
   private shuttingDown = false
 
   constructor(ctx: Context, options: RuntimeServiceOptions = {}) {
@@ -169,6 +167,7 @@ export class RuntimeService implements WorkflowsService {
     return this.startRevision(record, workflowInstanceId, input, options)
   }
 
+  /** Host-only start capability bound to this immutable, bundled graph. */
   builtin(spec: GraphWorkflowSpec) {
     const record = this.definitions.archiveBuiltin(spec)
     return {
@@ -228,11 +227,7 @@ export class RuntimeService implements WorkflowsService {
     if (options?.guardCommands) data.guardCommands = true
     if (target) data.target = target
     if (previous) data.upstream = previous.upstream
-    if (!this.journal.append(runId, 0, { type: 'run/created', data })) {
-      throw new FlowxError('RUN_ALREADY_EXISTS', `run "${runId}" already exists`)
-    }
-    void this.requestDrive(runId)
-    return { runId }
+    return this.advance(runId, 0, { type: 'run/created', data })
   }
 
   async resume(waitId: string, payload: unknown, key?: symbol, restrictions?: RunRestrictions): Promise<{ runId: string }> {
@@ -245,41 +240,26 @@ export class RuntimeService implements WorkflowsService {
       throw new FlowxError('WAIT_ALREADY_RESOLVED', `wait "${waitId}" was already resolved`)
     }
     if (fold.status !== 'waiting' || wait.status !== 'open') {
-      throw new FlowxError(
-        'INVALID_STATE',
-        `cannot resume wait "${waitId}": run is ${fold.status}`,
-      )
+      throw new FlowxError('INVALID_STATE', `cannot resume wait "${waitId}": run is ${fold.status}`)
     }
 
     if (wait.managed && (!key || this.nodes.get(wait.node)?.resumeKey !== key)) {
       throw new FlowxError('INVALID_STATE', '此等待由节点插件自动处理')
     }
-    let parsedPayload: unknown
+    let parsed
     try {
-      const validator = z.fromJSONSchema(wait.responseSchema as never)
-      const parsed = validator.safeParse(payload)
-      if (!parsed.success) {
-        throw new FlowxError(
-          'SCHEMA_VALIDATION',
-          `resume payload for wait "${waitId}" is invalid: ${validationMessage(parsed.error)}`,
-        )
-      }
-      parsedPayload = parsed.data
+      parsed = z.fromJSONSchema(wait.responseSchema as never).safeParse(payload)
     } catch (error) {
       if (error instanceof FlowxError) throw error
-      throw new FlowxError(
-        'SCHEMA_VALIDATION',
-        `cannot validate resume payload against responseSchema: ${errorMessage(error)}`,
-      )
+      throw new FlowxError('SCHEMA_VALIDATION',
+        `cannot validate resume payload against responseSchema: ${errorMessage(error)}`)
     }
-    const answer = JSON.parse(journalJson(parsedPayload, 'resume payload'))
-    const appended = this.journal.append(fold.runId, fold.tail!.seq,
-      { type: 'wait/resolved', data: { waitId, payload: answer, ...restrictions?.guardCommands && { guardCommands: true } } })
-    if (!appended) {
-      throw new FlowxError('WAIT_ALREADY_RESOLVED', `wait "${waitId}" is no longer open`)
-    }
-    void this.requestDrive(fold.runId)
-    return { runId: fold.runId }
+    if (!parsed.success) throw new FlowxError('SCHEMA_VALIDATION',
+      `resume payload for wait "${waitId}" is invalid: ${validationMessage(parsed.error)}`)
+    const answer = JSON.parse(journalJson(parsed.data, 'resume payload'))
+    return this.advance(fold.runId, fold.tail!.seq, {
+      type: 'wait/resolved', data: { waitId, payload: answer, ...restrictions?.guardCommands && { guardCommands: true } },
+    })
   }
 
   async cancel(runId: string, reason?: string): Promise<void> {
@@ -307,19 +287,25 @@ export class RuntimeService implements WorkflowsService {
     return { node, started: step.started, seq: step.seq }
   }
 
-  private continueRun(runId: string, seq: number, event: NewJournalEvent) {
-    if (!this.journal.append(runId, seq, event)) {
+  // No command may schedule work unless it owns the new journal tail.
+  private advance(runId: string, seq: number, event: NewJournalEvent) {
+    if (this.journal.append(runId, seq, event)) void this.requestDrive(runId)
+    else if (event.type !== 'run/retrying') {
+      if (event.type === 'run/created') throw new FlowxError('RUN_ALREADY_EXISTS', `run "${runId}" already exists`)
+      if (event.type === 'wait/resolved') throw new FlowxError('WAIT_ALREADY_RESOLVED', `wait "${event.data.waitId}" is no longer open`)
       throw new FlowxError('INVALID_STATE', 'the interruption has changed')
     }
-    void this.requestDrive(runId)
+    return { runId }
   }
 
+  /** Only valid for a run in state `interrupted`. */
   async retry(runId: string, expected: { callIndex: number; attempt: number }, restrictions?: RunRestrictions): Promise<void> {
     const { seq } = this.interrupted(runId, expected)
     const { callIndex, attempt } = expected
-    this.continueRun(runId, seq, { type: 'run/retried', data: { callIndex, attempt, ...restrictions?.guardCommands && { guardCommands: true } } })
+    this.advance(runId, seq, { type: 'run/retried', data: { callIndex, attempt, ...restrictions?.guardCommands && { guardCommands: true } } })
   }
 
+  /** Supply a verified external result without re-executing the action. */
   async confirm(runId: string, callIndex: number, attempt: number, output: unknown): Promise<void> {
     const { node, started, seq } = this.interrupted(runId, { callIndex, attempt })
     if (started.effect !== 'external' || node.effect !== 'external' || node.resumeKey) {
@@ -327,7 +313,7 @@ export class RuntimeService implements WorkflowsService {
     }
     const parsed = validateNodeValue(node, 'output', output)
     const { inputHash, graph } = started
-    this.continueRun(runId, seq, {
+    this.advance(runId, seq, {
       type: 'step/completed',
       data: { callIndex, node: node.name, attempt, inputHash, graph, output: parsed, confirmed: true },
     })
@@ -338,42 +324,58 @@ export class RuntimeService implements WorkflowsService {
     return fold ? toRunView(fold, this.nodes) : undefined
   }
 
-  async list(filter?: ListRunsFilter): Promise<RunView[]> {
-    const ids = filter?.definitionId !== undefined || filter?.status !== undefined
-      ? this.filteredSummaries(filter).map(run => run.runId)
-      : this.ctx.runStore.listRunIds()
-    const views: RunView[] = []
+  // Run and wait queries both narrow the candidate IDs before hydrating payloads.
+  private *folds(filter?: ListRunsFilter, runId?: string) {
+    const ids = runId !== undefined ? [runId]
+      : filter?.definitionId !== undefined || filter?.status !== undefined
+        ? this.filteredSummaries(filter).map(run => run.runId)
+        : this.ctx.runStore.listRunIds()
     for (const id of ids) {
       const fold = this.readFold(id)
-      if (fold) views.push(toRunView(fold, this.nodes))
+      if (fold) yield fold
     }
-    return views.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
   }
 
-  private filteredSummaries(filter?: ListRunsFilter) {
-    return this.journal.summaries(filter?.definitionId)
+  async list(filter?: ListRunsFilter): Promise<RunView[]> {
+    return Array.from(this.folds(filter), fold => toRunView(fold, this.nodes))
+      .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+  }
+
+  private filteredSummaries(filter?: ListRunsFilter, unfinishedOnly = false) {
+    return this.journal.summaries(filter?.definitionId, unfinishedOnly)
       .filter(run => filter?.status === undefined || filter.status === run.status)
   }
 
-  async listSummaries(filter?: ListRunsFilter): Promise<RunSummary[]> {
-    return this.filteredSummaries(filter).sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '') || a.runId.localeCompare(b.runId))
+  async listSummaries(filter?: ListRunsFilter, unfinishedOnly = false): Promise<RunSummary[]> {
+    return this.filteredSummaries(filter, unfinishedOnly).sort(newestSummary)
+  }
+
+  // Save confirmation and editor history must agree even after a direct store write.
+  activeRuns(definitionId: string, instanceId: string | undefined) {
+    if (instanceId === undefined) return []
+    return this.journal.summaries(definitionId, true).filter(run => run.workflowInstanceId === instanceId &&
+      (run.status === 'running' || run.status === 'waiting' || run.status === 'retry_wait')).sort(newestSummary)
+  }
+
+  async summaryPage(query: RunPageQuery) {
+    const store = this.ctx.runStore
+    if (store.summaryPage) return store.summaryPage(query)
+    const { instanceId, trigger, search, offset, limit } = query
+    const matches = (await this.listSummaries(query)).filter(run =>
+      (instanceId === undefined || run.workflowInstanceId === instanceId) &&
+      (!trigger || triggerKind(run.trigger) === trigger) && (!search || run.runId.toLowerCase().includes(search)))
+    return { runs: matches.slice(offset, offset + limit), total: matches.length }
   }
 
   async listWaits(filter?: ListWaitsFilter): Promise<WaitView[]> {
     const waits: WaitView[] = []
-    const ids = filter?.runId !== undefined ? [filter.runId] : filter?.onlyOpen
-      ? this.filteredSummaries({ status: 'waiting' }).map(run => run.runId)
-      : this.ctx.runStore.listRunIds()
-    for (const runId of ids) {
-      const fold = this.readFold(runId)
-      if (!fold) continue
+    const scope = filter?.onlyOpen ? { status: 'waiting' as const } : undefined
+    for (const fold of this.folds(scope, filter?.runId)) {
       for (const wait of fold.waits.values()) {
-        if (filter?.onlyOpen && wait.status !== 'open') continue
-        waits.push(wait)
+        if (!filter?.onlyOpen || wait.status === 'open') waits.push(wait)
       }
     }
-    waits.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    return waits
+    return waits.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
 
   async getWait(waitId: string): Promise<WaitView | undefined> {
@@ -384,6 +386,7 @@ export class RuntimeService implements WorkflowsService {
     return this.journal.read(runId)
   }
 
+  /** Enabled canvas automations that will be turned off when this app is disconnected. */
   schedulesUsingApp(id: string) {
     return affectedSchedules(this.ctx, id)
   }
@@ -392,9 +395,10 @@ export class RuntimeService implements WorkflowsService {
     return takeReadyWorkflows(this.ctx, { restored })
   }
 
+  /** Pinned revisions that can still call one of these types. Unknown revisions block unloading. */
   runsUsingNodes(types: ReadonlySet<string>): RunSummary[] | undefined {
     const affected: RunSummary[] = []
-    for (const run of this.journal.summaries()) {
+    for (const run of this.journal.summaries(undefined, !this.drives.size)) {
       // A cancelled node can still be cleaning up after receiving its abort signal.
       if (isTerminalStatus(run.status) && !this.drives.has(run.runId)) continue
       const record = this.definitions.get(run.definitionId, run.revision)
@@ -408,9 +412,10 @@ export class RuntimeService implements WorkflowsService {
   canChangePlugins(unloading?: ReadonlySet<string>): boolean {
     if (unloading?.size) return !this.shuttingDown && this.runsUsingNodes(unloading)?.length === 0
     if (this.shuttingDown || this.drives.size) return false
-    return this.journal.summaries().every(run => isTerminalStatus(run.status))
+    return this.journal.summaries(undefined, true).every(run => isTerminalStatus(run.status))
   }
 
+  /** Wait for all drivers, or just the specified runs, to finish. */
   waitForIdle(runIds?: ReadonlySet<string>, signal?: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
       const check = () => {
@@ -435,7 +440,7 @@ export class RuntimeService implements WorkflowsService {
     return this.journal.unfinished()
   }
 
-  running() {
+  running(): Pick<RunSummary, 'runId' | 'definitionId' | 'createdAt'>[] {
     return this.journal.running()
   }
 
@@ -443,35 +448,33 @@ export class RuntimeService implements WorkflowsService {
   recover(): void {
     for (const { runId, status } of this.journal.recover()) {
       if (status === 'running') void this.requestDrive(runId)
-      if (status === 'retry_wait') this.armRetry(runId)
+      if (status === 'retry_wait') {
+        const tail = this.ctx.runStore.read(runId).at(-1)
+        if (tail?.type === 'run/retry-scheduled') this.armRetry(runId, tail.seq, tail.data)
+      }
     }
   }
 
   private clearRetry(runId: string): void {
-    clearTimeout(this.retryTimers.get(runId))
+    this.retryTimers.get(runId)?.()
     this.retryTimers.delete(runId)
   }
 
-  private armRetry(runId: string): void {
+  private armRetry(runId: string, seq: number, { retryAt, callIndex, attempt }: JournalEvent['data']): void {
     if (this.shuttingDown || this.retryTimers.has(runId)) return
-    const tail = this.ctx.runStore.read(runId).at(-1)
-    if (tail?.type !== 'run/retry-scheduled') return
-    const deadline = Date.parse(String(tail.data.retryAt))
+    const deadline = Date.parse(String(retryAt))
     if (!Number.isFinite(deadline)) throw new FlowxError('INVALID_STATE', 'invalid retry deadline')
-    const timer = setTimeout(() => {
+    const cancel = atDeadline(deadline, () => {
       this.retryTimers.delete(runId)
       if (this.shuttingDown) return
-      if (Date.now() < deadline) return this.armRetry(runId)
       try {
-        const appended = this.journal.append(runId, tail.seq,
-          { type: 'run/retrying', data: { callIndex: tail.data.callIndex, attempt: tail.data.attempt } })
-        if (appended) void this.requestDrive(runId)
+        this.advance(runId, seq, { type: 'run/retrying', data: { callIndex, attempt } })
       } catch (error) {
         this.errors.push({ runId, error })
         console.error(`[flowx] retry failed for run ${runId}:`, error)
       }
-    }, Math.min(2_147_483_647, Math.max(0, deadline - Date.now())))
-    this.retryTimers.set(runId, timer.unref())
+    })
+    this.retryTimers.set(runId, cancel)
   }
 
   shutdown(): void {
@@ -487,7 +490,7 @@ export class RuntimeService implements WorkflowsService {
     return foldRun(runId, events)
   }
 
-  private loadDefinition(record: NonNullable<ReturnType<DefinitionsService['get']>>) {
+  private loadDefinition(record: DefinitionRecord) {
     try {
       return this.definitions.load(record)
     } catch (error) {
@@ -552,7 +555,6 @@ export class RuntimeService implements WorkflowsService {
       const next = this.journal.append(runId, seq, event)
       if (next === undefined) stop()
       seq = next
-      return seq
     }
     const failRun = (error: unknown, index?: number) => {
       append({ type: 'run/failed', data: { error: serializeError(error), ...(index && { failedCallIndex: index }) } })
@@ -585,33 +587,24 @@ export class RuntimeService implements WorkflowsService {
     let inFlight = false
     let failedCallIndex: number | undefined
 
-    const executeNode = async (
-      index: number,
-      name: string,
-      rawInput: unknown,
-      inputHash: string,
-      attempt: number,
-      graph: GraphCallInfo,
-      context?: Record<string, unknown>,
-    ): Promise<unknown> => {
-      const meta = { callIndex: index, node: name, attempt, inputHash, graph }
-      const node = this.nodes.get(name)
-      let parsedInput: JsonValue
-      try {
-        if (!node) throw missingNodeError(this.nodes, name)
-        parsedInput = validateNodeValue(node, 'input', rawInput)
-      } catch (error) {
+    // A call has one identity from replay validation through settlement.
+    const executeNode = async (meta: { callIndex: number; node: string; attempt: number; inputHash: string; graph: GraphCallInfo },
+      rawInput: unknown, context?: Record<string, unknown>) => {
+      const { callIndex: index, node: name, attempt, graph } = meta
+      const failStep = (error: unknown): never => {
         append({ type: 'step/failed', data: { ...meta, error: serializeError(error) } })
         throw error
       }
-
-      const effect = node.effect
-      const controller = new AbortController()
-      let startedSeq: number | undefined
-      const settle = (event: NewJournalEvent) => {
-        if (seq !== startedSeq || controller.signal.aborted) throw new StopDrive()
-        append(event)
+      const node = this.nodes.get(name) ?? failStep(missingNodeError(this.nodes, name))
+      const validate = (kind: 'input' | 'output', value: unknown) => {
+        try {
+          return validateNodeValue(node, kind, value)
+        } catch (error) {
+          return failStep(error)
+        }
       }
+      const parsedInput = validate('input', rawInput)
+      const controller = new AbortController()
       const prior = previous
       const exec: NodeExecutionContext = {
         nextStep: () => nextStep(workflow.graph, graph.nodeId),
@@ -638,9 +631,9 @@ export class RuntimeService implements WorkflowsService {
         signal: controller.signal,
         idempotencyKey: `${runId}:${index}`,
         suspend: (payload: JsonValue): never => {
-          if (drive.controller !== controller) throw new StopDrive()
+          if (drive.controller !== controller || controller.signal.aborted) throw new StopDrive()
           const { payload: normalized, responseSchema } = prepareSuspension(node, payload)
-          settle({
+          append({
             type: 'step/waiting',
             data: {
               ...meta, waitId: randomUUID(), payload: normalized, responseSchema,
@@ -651,61 +644,43 @@ export class RuntimeService implements WorkflowsService {
         },
       }
 
-      let result: unknown
       // A synchronous step/started listener can cancel or stop the host.
+      const effect = node.effect
       drive.controller = controller
+      let result: unknown
       try {
-        startedSeq = append({
-          type: 'step/started',
-          data: { ...meta, effect, ...(context ? { graphContext: true } : {}), input: parsedInput },
-        })
-        if (controller.signal.aborted || this.shuttingDown) throw new StopDrive()
-        result = await node.execute(parsedInput, exec)
-      } catch (error) {
-        if (!startedSeq || error instanceof StopDrive) throw error
-        if (stopped || controller.signal.aborted || this.shuttingDown) {
-          throw new StopDrive()
+        append({ type: 'step/started', data: { ...meta, effect, ...(context && { graphContext: true }), input: parsedInput } })
+        if (controller.signal.aborted || this.shuttingDown) stop()
+        try {
+          result = await node.execute(parsedInput, exec)
+        } catch (error) {
+          if (stopped || controller.signal.aborted || this.shuttingDown) stop()
+          const serialized = serializeError(error)
+          const decision = decideFailure(serialized, effect, attempt, policies.get(graph.nodeId))
+          if (decision) {
+            const step = { callIndex: index, attempt, ...decision.data }
+            append({ type: decision.type, data: { ...step, node: name, error: serialized, graph } })
+            if (decision.type === 'run/retry-scheduled' && !controller.signal.aborted) this.armRetry(runId, seq, step)
+            stop()
+          }
+          // Only execution failures can be handled. A rejected input, invalid
+          // output, engine error or unconfirmed effect never reaches this path.
+          const itemFailure = serialized.kind !== 'internal' && serialized.code !== 'SCHEMA_VALIDATION'
+          const handled = itemFailure && initialFold.target?.nodeId !== graph.nodeId ? graph.loops?.at(-1)?.onError : undefined
+          append({ type: 'step/failed', data: { ...meta, error: serialized,
+            ...(itemFailure && { itemFailure }), ...(handled && { handled }) } })
+          if (handled) return new HandledItemFailure(index, attempt, serialized)
+          if (itemFailure) failedCallIndex = index
+          throw deserializeError(serialized)
         }
-        const serialized = serializeError(error)
-        const decision = decideFailure(serialized, effect, attempt, policies.get(graph.nodeId))
-        const data = { callIndex: index, attempt, node: name, error: serialized, graph }
-        if (decision.action === 'retry') {
-          settle({ type: 'run/retry-scheduled', data: { ...data, retryAt: decision.retryAt } })
-          this.armRetry(runId)
-          stop()
-        }
-        if (decision.action === 'interrupt') {
-          settle({ type: 'run/interrupted', data })
-          stop()
-        }
-        if (decision.action === 'cancel') {
-          settle({ type: 'run/cancelled', data: { ...data, reason: serialized.message } })
-          stop()
-        }
-        // Only execution failures can be handled. A rejected input, invalid
-        // output, engine error or unconfirmed effect never reaches this path.
-        const itemFailure = serialized.kind !== 'internal' && serialized.code !== 'SCHEMA_VALIDATION'
-        const handled = itemFailure && initialFold.target?.nodeId !== graph.nodeId ? graph.loops?.at(-1)?.onError : undefined
-        settle({ type: 'step/failed', data: { ...meta, error: serialized,
-          ...(itemFailure && { itemFailure }), ...(handled && { handled }) } })
-        if (handled) return new HandledItemFailure(index, attempt, serialized)
-        if (itemFailure) failedCallIndex = index
-        throw deserializeError(serialized)
       } finally {
         drive.controller = undefined
       }
 
-      if (stopped || controller.signal.aborted || this.shuttingDown) throw new StopDrive()
-      let parsedOutput: JsonValue
-      try {
-        parsedOutput = validateNodeValue(node, 'output', result)
-      } catch (error) {
-        settle({ type: 'step/failed', data: { ...meta, error: serializeError(error) } })
-        throw error
-      }
-
-      settle({ type: 'step/completed', data: { ...meta, output: parsedOutput } })
-      return parsedOutput
+      if (stopped || controller.signal.aborted || this.shuttingDown) stop()
+      const output = validate('output', result)
+      append({ type: 'step/completed', data: { ...meta, output } })
+      return output
     }
 
     const interruptOpenStep = (index: number, error: FlowxError): never => {
@@ -713,85 +688,68 @@ export class RuntimeService implements WorkflowsService {
       stop()
     }
 
-    const executeCall = async (
-      index: number,
-      name: string,
-      rawInput: unknown,
-      graph: GraphCallInfo,
-      context?: Record<string, unknown>,
-    ): Promise<unknown> => {
-      if (this.shuttingDown) throw new StopDrive()
+    const executeCall: GraphExecutionContext['call'] = async (name, rawInput, graph, context) => {
+      const index = ++callIndex
       const inputHash = sha256(journalJson(context ? { input: rawInput, context } : rawInput, 'ctx.call input'))
+      const meta = { callIndex: index, node: name, inputHash, graph, attempt: 1 }
       const record = initialFold.calls.get(index)
-      if (record) {
-        const { attempt } = record.data
-        if (record.data.node !== name || record.data.inputHash !== inputHash ||
-            typeof attempt !== 'number' || !Number.isSafeInteger(attempt) || attempt < 1 ||
-            !record.data.graph || canonicalJson(record.data.graph) !== canonicalJson(graph)) {
-          throw new FlowxError(
-            'DETERMINISM_VIOLATION',
-            `replay mismatch at callIndex ${index}: node, input, attempt or graph location mismatch`,
-            { kind: 'internal' },
-          )
+      if (!record) return executeNode(meta, rawInput, context)
+      const { attempt } = record.data
+      if (record.data.node !== name || record.data.inputHash !== inputHash ||
+          typeof attempt !== 'number' || !Number.isSafeInteger(attempt) || attempt < 1 ||
+          !record.data.graph || canonicalJson(record.data.graph) !== canonicalJson(graph)) {
+        throw new FlowxError(
+          'DETERMINISM_VIOLATION',
+          `replay mismatch at callIndex ${index}: node, input, attempt or graph location mismatch`,
+          { kind: 'internal' },
+        )
+      }
+      if (record.type === 'step/completed') return record.data.output
+      if (record.type === 'step/failed') {
+        const error = record.data.error as SerializedError
+        if (!record.data.handled) {
+          if (record.data.itemFailure === true) failedCallIndex = index
+          throw deserializeError(error)
         }
-
-        if (record.type === 'step/completed') return record.data.output
-        if (record.type === 'step/failed') {
-          const error = record.data.error as SerializedError
-          if (!record.data.handled) {
-            if (record.data.itemFailure === true) failedCallIndex = index
-            throw deserializeError(error)
-          }
-          if (record.data.handled !== graph.loops?.at(-1)?.onError) {
-            throw new FlowxError('DETERMINISM_VIOLATION', `item failure mismatch at callIndex ${index}`, { kind: 'internal' })
-          }
-          return new HandledItemFailure(index, attempt, error)
+        if (record.data.handled !== graph.loops?.at(-1)?.onError) {
+          throw new FlowxError('DETERMINISM_VIOLATION', `item failure mismatch at callIndex ${index}`, { kind: 'internal' })
         }
-        if (record.type === 'step/waiting') {
-          const wait = initialFold.waits.get(String(record.data.waitId))
-          if (wait?.status !== 'resolved') {
-            stop()
-          }
-          append({
-            type: 'step/completed',
-            data: { callIndex: index, node: name, attempt, inputHash,
-              output: wait.resolvedPayload, graph },
-          })
-          return wait.resolvedPayload
-        }
-        if (record.type === 'step/started') {
-          const node = this.nodes.get(name)
-          if (!node) {
-            return interruptOpenStep(index, missingNodeError(this.nodes, name))
-          }
-          // Only the immediately preceding decision authorizes this exact attempt.
-          const authorized = tail.type === 'run/retried' && tail.data.callIndex === index && tail.data.attempt === attempt
-          if (!authorized) {
-            const { effect } = record.data
-            if ((effect !== 'pure' && effect !== 'idempotent') || node.effect === 'external') {
-              interruptOpenStep(index, new FlowxError('INTERRUPTED',
-                `run was interrupted while external node "${name}" was executing`, { kind: 'uncertain' }))
-            }
-            if (attempt >= retryPolicySchema.parse(policies.get(graph.nodeId) ?? {}).maxAttempts) {
-              interruptOpenStep(index, new FlowxError('RETRY_LIMIT',
-                `automatic attempt limit reached for "${name}"`, { kind: 'internal' }))
-            }
-          }
-          return executeNode(index, name, rawInput, inputHash, attempt + 1, graph, context)
-        }
+        return new HandledItemFailure(index, attempt, error)
+      }
+      if (record.type === 'step/waiting') {
+        const wait = initialFold.waits.get(String(record.data.waitId))
+        if (wait?.status !== 'resolved') stop()
+        append({ type: 'step/completed', data: { ...meta, attempt, output: wait.resolvedPayload } })
+        return wait.resolvedPayload
+      }
+      if (record.type !== 'step/started') {
         throw new FlowxError('INVALID_STATE',
           `unknown step record type "${record.type}" at callIndex ${index}`, { kind: 'internal' })
       }
-
-      return executeNode(index, name, rawInput, inputHash, 1, graph, context)
+      const node = this.nodes.get(name)
+      if (!node) return interruptOpenStep(index, missingNodeError(this.nodes, name))
+      // Only the immediately preceding decision authorizes this exact attempt.
+      const authorized = tail.type === 'run/retried' && tail.data.callIndex === index && tail.data.attempt === attempt
+      if (!authorized) {
+        const { effect } = record.data
+        if ((effect !== 'pure' && effect !== 'idempotent') || node.effect === 'external') {
+          interruptOpenStep(index, new FlowxError('INTERRUPTED',
+            `run was interrupted while external node "${name}" was executing`, { kind: 'uncertain' }))
+        }
+        if (attempt >= retryPolicySchema.parse(policies.get(graph.nodeId) ?? {}).maxAttempts) {
+          interruptOpenStep(index, new FlowxError('RETRY_LIMIT',
+            `automatic attempt limit reached for "${name}"`, { kind: 'internal' }))
+        }
+      }
+      return executeNode({ ...meta, attempt: attempt + 1 }, rawInput, context)
     }
 
-    const call = async (name: string, input: unknown, graph: GraphCallInfo, context?: Record<string, unknown>): Promise<unknown> => {
-      if (stopped) stop()
+    const call: GraphExecutionContext['call'] = async (name, input, graph, context) => {
+      if (stopped || this.shuttingDown) stop()
       if (inFlight) throw new FlowxError('CONCURRENT_CALL', 'ctx.call is already in flight', { kind: 'internal' })
       inFlight = true
       try {
-        const output = await executeCall(++callIndex, name, input, graph, context)
+        const output = await executeCall(name, input, graph, context)
         // Rebuild this on replay as well. Only the latest completed call can supply a value.
         previous = output instanceof HandledItemFailure ? undefined : { nodeId: graph.nodeId, type: name, output }
         return output
@@ -816,6 +774,7 @@ export class RuntimeService implements WorkflowsService {
           return installed?.graphContext === true
         },
       }, workflow.graph, initialFold.target)
+      if (!stopped && !this.shuttingDown) journalJson(output, 'workflow output')
     } catch (error) {
       failure = error ?? new Error('graph execution failed')
     }
@@ -826,11 +785,6 @@ export class RuntimeService implements WorkflowsService {
         `replay did not consume recorded callIndex ${callIndex + 1}`, { kind: 'internal' }))
     }
     if (failure !== undefined) return failRun(failure, failedCallIndex)
-    try {
-      journalJson(output, 'workflow output')
-    } catch (error) {
-      return failRun(error)
-    }
     append({ type: 'run/completed', data: { output } })
   }
 }

@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { BASE_ENABLED, expectJson, expectStatus, hostFor, startExampleHost } from './host-helpers.ts'
 import { apply as applyScheduleTrigger } from '../packages/schedule-trigger/src/index.ts'
-import { coreFor, echoNode, makeTempDir, sleep, waitFor, writeSteps, writeGraph } from './helpers.ts'
+import { coreFor, echoNode, makeTempDir, runToIdle, sleep, waitFor, writeGraph, writeSteps } from './helpers.ts'
 
 const enabledPlugins = [...BASE_ENABLED, 'flowx-schedule']
 const everySecond = { id: 'every', type: 'trigger.schedule',
@@ -12,8 +13,8 @@ test('workflow.disableTriggers makes a schedule fire once and lets downstream st
   const first = await startExampleHost({ enabledPlugins })
   const id = 'once'
   try {
-    const { definitions, workflows } = first.host.ctx
-    const { nodes } = await (await first.url('/api/nodes')).json()
+    const { definitions, workflows } = first.ctx
+    const { nodes } = await first.json('/api/nodes')
     const node = nodes.find((n: { name: string }) => n.name === 'workflow.disableTriggers')
     assert.partialDeepStrictEqual(node, {
       title: '关闭自动触发', builtin: true, plugin: 'flowx-workflow-call', effect: 'idempotent',
@@ -28,46 +29,41 @@ test('workflow.disableTriggers makes a schedule fire once and lets downstream st
     assert.deepEqual(tick.trigger, { type: 'schedule', definitionId: id, triggerId: 'every' })
     assert.deepEqual(tick.output, { durationMs: 0 })
     assert.equal(definitions.get(id)?.revision, revision)
-    const { overview } = await (await first.url('/api/runs?definitionId=once&overview=1')).json()
+    const { overview } = await first.json('/api/runs?definitionId=once&overview=1')
     assert.partialDeepStrictEqual(overview[0], { id, triggersEnabled: false, nextRunAt: null })
   } finally {
-    await first.host.stop()
+    await first.stop()
   }
 
   const restarted = await hostFor(t, { enabledPlugins, dataDir: first.dataDir })
-  const { workflows, definitions } = restarted.host.ctx
+  const { workflows, definitions } = restarted.ctx
   assert.equal(definitions.triggersEnabled(id), false)
   await sleep(1200)
-  assert.equal((await workflows.list({ definitionId: id })).length, 1)
-  const response = await restarted.url('/api/workflows/once/triggers', { method: 'PUT', body: { enabled: true } })
-  assert.equal(response.status, 200)
+  expectLength((await workflows.list({ definitionId: id })), 1)
+  await expectStatus(restarted.url('/api/workflows/once/triggers', { method: 'PUT', body: { enabled: true } }), 200)
   await waitFor(async () => (await workflows.list({ definitionId: id, status: 'completed' })).length === 2)
   assert.equal(definitions.triggersEnabled(id), false)
 })
 
 test('saving and disabling a recurring schedule updates its timer and keeps manual starts independent', async t => {
   const th = await hostFor(t, { enabledPlugins })
-  const { workflows, definitions } = th.host.ctx
+  const { workflows, definitions } = th.ctx
   const graph = {
     nodes: [everySecond, { id: 'echo', type: 'bash', config: { command: 'echo "hi {{input.who}}"' } }],
     edges: [{ id: 'e1', from: 'every', to: 'echo' }],
   }
   const save = (body: object) => th.url('/api/workflows/tick-graph/graph', { method: 'PUT', body })
-  const created = await save(graph)
-  assert.equal(created.status, 200, await created.clone().text())
-  const { workflow } = await created.json()
+  const { workflow } = await expectJson(save(graph))
   assert.equal(workflow.id, 'tick-graph')
-  assert.equal(workflow.graph.nodes.length, 2)
+  expectLength(workflow.graph.nodes, 2)
 
   const scheduled = async () => {
-    const { runs } = await (await th.url('/api/runs?definitionId=tick-graph')).json()
+    const { runs } = await th.json('/api/runs?definitionId=tick-graph')
     return runs.filter((run: { trigger?: { type?: string } }) => run.trigger?.type === 'schedule')
   }
   const tick = await waitFor(async () => (await scheduled()).find((r: { status: string }) => r.status === 'completed'))
-  assert.equal(tick.trigger.definitionId, 'tick-graph')
-  assert.equal(tick.trigger.triggerId, 'every')
-  assert.equal(tick.output.exitCode, 0)
-  assert.equal(tick.output.stdout, 'hi cron\n')
+  expectFields(tick.trigger, { definitionId: 'tick-graph', triggerId: 'every' })
+  expectFields(tick.output, { exitCode: 0, stdout: 'hi cron\n' })
   await waitFor(async () => (await scheduled()).some((r: { runId: string }) => r.runId !== tick.runId))
 
   const toggle = (enabled: boolean) => th.url('/api/workflows/tick-graph/triggers', {
@@ -85,7 +81,7 @@ test('saving and disabling a recurring schedule updates its timer and keeps manu
   assert.equal(definitions.triggersEnabled('tick-graph'), true)
   definitions.saveGraph({ id: 'tick-graph', ...graph })
   assert.ok((await overview()).nextRunAt)
-  assert.equal((await toggle(false)).status, 200)
+  await expectStatus(toggle(false), 200)
   assert.equal((await overview()).nextRunAt, null)
   const countBefore = (await scheduled()).length
   await sleep(1250)
@@ -97,37 +93,36 @@ test('saving and disabling a recurring schedule updates its timer and keeps manu
   })
   assert.equal(manual.status, 200)
   const manualId = ((await manual.json()) as { runId: string }).runId
-  await th.host.ctx.workflows.waitForIdle()
-  const manualView = await th.host.ctx.workflows.get(manualId)
+  await th.ctx.workflows.waitForIdle()
+  const manualView = await th.ctx.workflows.get(manualId)
   assert.equal(manualView?.status, 'completed')
   assert.equal((manualView?.output as { exitCode?: number }).exitCode, 0)
   assert.equal((manualView?.output as { stdout?: string }).stdout, 'hi manual\n')
   assert.deepEqual(manualView?.trigger, { type: 'manual', source: 'http' })
 
-  assert.equal((await toggle(true)).status, 200)
+  await expectStatus(toggle(true), 200)
   await waitFor(async () => (await scheduled()).length > countBefore)
 
   await workflows.waitForIdle()
-  const noTrigger = await save({ confirmStop: true, nodes: [graph.nodes[1]], edges: [] })
-  assert.equal(noTrigger.status, 200, await noTrigger.clone().text())
+  await expectStatus(save({ confirmStop: true, nodes: [graph.nodes[1]], edges: [] }), 200)
   const before = (await scheduled()).length
   await sleep(1250)
   assert.equal((await scheduled()).length, before)
-  const saved = await (await th.url('/api/workflows/tick-graph')).json()
+  const saved = await th.json('/api/workflows/tick-graph')
   assert.deepEqual(saved.workflow.triggers, [])
-  assert.equal(saved.workflow.graph.nodes.length, 1)
+  expectLength(saved.workflow.graph.nodes, 1)
 })
 
 test('waiting blocks ticks across graph changes and releases the schedule on resume', async t => {
   const th = await hostFor(t, { enabledPlugins })
-  const definitions = th.host.ctx.definitions
+  const definitions = th.ctx.definitions
   definitions.saveGraph({
     id: 'overlap-graph',
     nodes: [everySecond, { id: 'confirm', type: 'human.confirm', config: { question: 'overlap?' } }],
     edges: [{ id: 'e1', from: 'every', to: 'confirm' }],
   })
   const scheduleRuns = async () => {
-    const runs = await th.host.ctx.workflows.list({ definitionId: 'overlap-graph' })
+    const runs = await th.ctx.workflows.list({ definitionId: 'overlap-graph' })
     return runs.filter((run) => (run.trigger as { type?: string } | undefined)?.type === 'schedule')
   }
   const first = await waitFor(async () => {
@@ -141,12 +136,12 @@ test('waiting blocks ticks across graph changes and releases the schedule on res
   const { overview } = await response.json() as { overview: unknown[] }
   assert.deepEqual(overview, [{ id: 'overlap-graph', title: 'overlap-graph', revision: definitions.get('overlap-graph')!.revision,
     status: 'waiting', interrupted: 0, triggersEnabled: true, nextRunAt: null }])
-  assert.equal((await scheduleRuns()).length, 1)
+  expectLength((await scheduleRuns()), 1)
 
   const reads = t.mock.method(definitions, 'list')
   const copy = definitions.cloneGraph('overlap-graph')
   reads.mock.resetCalls()
-  const schedule = th.host.ctx.get<{ nextRuns(): Map<string, string> }>('schedule')!
+  const schedule = th.ctx.get<{ nextRuns(): Map<string, string> }>('schedule')!
   assert.ok(schedule.nextRuns().has(copy.id))
   assert.equal(schedule.nextRuns().has('overlap-graph'), false)
   definitions.deleteGraph(copy.id)
@@ -163,13 +158,13 @@ test('waiting blocks ticks across graph changes and releases the schedule on res
   // start another scheduled run.
   await sleep(1500)
   const whileWaiting = await scheduleRuns()
-  assert.equal(whileWaiting.length, 1, 'ticks while a previous run is waiting must be skipped')
+  expectLength(whileWaiting, 1, 'ticks while a previous run is waiting must be skipped')
   assert.equal(whileWaiting[0]?.runId, first.runId)
   assert.equal(whileWaiting[0]?.status, 'waiting')
 
-  await th.host.ctx.workflows.resume(first.wait.waitId, true)
-  await th.host.ctx.workflows.waitForIdle()
-  assert.equal((await th.host.ctx.workflows.get(first.runId))?.status, 'completed')
+  await th.ctx.workflows.resume(first.wait.waitId, true)
+  await th.ctx.workflows.waitForIdle()
+  assert.equal((await th.ctx.workflows.get(first.runId))?.status, 'completed')
   const second = await waitFor(async () => {
     const runs = await scheduleRuns()
     return runs.find((run) => run.runId !== first.runId)
@@ -190,27 +185,27 @@ test('schedule restores waiting and interrupted jobs before ticking, and keeps g
     { id: 'manual', type: 'trigger.manual' },
     { id: 'ask', type: 'human.confirm', config: { question: 'ok?' } },
   ]
-  const definitions = first.host.ctx.definitions
+  const definitions = first.ctx.definitions
   for (const id of ['waiting', 'interrupted']) {
     const record = definitions.saveGraph({ id, nodes, edges: [] })
     const trigger = { type: 'schedule', definitionId: id, triggerId: 'tick' }
-    if (id === 'waiting') await first.host.ctx.workflows.start(id, null, { trigger })
-    else first.host.ctx.runStore.append('halted', [
+    if (id === 'waiting') await first.ctx.workflows.start(id, null, { trigger })
+    else first.ctx.runStore.append('halted', [
       { type: 'run/created', data: { definitionId: id, workflowInstanceId: definitions.instanceId(id), trigger, revision: record.revision, input: null } },
       { type: 'run/interrupted', data: { callIndex: 1 } },
     ])
     definitions.saveGraph({ id, nodes: [nodes[1]!, nodes[0]!, nodes[2]!], edges: [] })
   }
-  await first.host.ctx.workflows.waitForIdle()
-  await first.host.stop()
+  await first.ctx.workflows.waitForIdle()
+  await first.stop()
   const second = await start(first.dataDir)
-  t.after(() => second.host.stop())
-  const ctx = second.host.ctx
+  t.after(() => second.stop())
+  const ctx = second.ctx
   const schedule = ctx.get<{ nextRuns(): Map<string, string> }>('schedule')!
   assert.equal(schedule.nextRuns().size, 0)
   await sleep(1200)
   const runs = await ctx.workflows.list()
-  assert.equal(runs.length, 2)
+  expectLength(runs, 2)
   for (const run of runs) await ctx.workflows.cancel(run.runId)
   assert.equal(schedule.nextRuns().size, 2)
 })
@@ -234,9 +229,8 @@ test('invalid cron is isolated on startup and resync, manual workflows never tic
 
   assert.equal(scans.mock.callCount(), 0, 'installing a schedule reuses the runtime recovery index')
   const trigger = { type: 'manual', source: 'test' }
-  const { runId } = await workflows.start('manual', { name: 'Ada' }, { trigger })
-  await workflows.waitForIdle()
-  const manual = await workflows.get(runId)
+  const manual = await runToIdle(workflows, 'manual', { name: 'Ada' }, { trigger })
+  const { runId } = manual
   assert.equal(manual?.status, 'completed')
   assert.deepEqual(manual.output, { text: 'hello Ada' })
   assert.deepEqual(manual.trigger, trigger)
@@ -264,4 +258,24 @@ test('invalid cron is isolated on startup and resync, manual workflows never tic
   }
   assert.deepEqual(kernel.errors, [])
   assert.deepEqual(runtime.errors, [])
+})
+
+test('one-shot deadlines survive the timer limit and are cancelled on release or unload', t => {
+  const { ctx } = coreFor(t, makeTempDir())
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 })
+  const plugin = ctx.plugin({ apply: applyScheduleTrigger })
+  const clock = ctx.get<{ at(deadline: number, wake: () => void): () => void }>('schedule')!
+  const limit = 2_147_483_647
+  const calls: number[] = []
+  const wake = () => { calls.push(Date.now()) }
+  const cancel = clock.at(limit + 1, wake)
+  clock.at(limit + 2, wake)
+  clock.at(limit + 3, wake)
+  t.mock.timers.tick(limit)
+  assert.deepEqual(calls, [])
+  cancel()
+  t.mock.timers.tick(2)
+  plugin.dispose()
+  t.mock.timers.tick(1)
+  assert.deepEqual(calls, [limit + 2])
 })

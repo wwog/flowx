@@ -10,7 +10,8 @@ import { delisting } from '../packages/marketplace/src/delisting.ts'
 import { HttpError } from '../packages/server/src/index.ts'
 import { review, type Submission } from '../packages/marketplace/src/github.ts'
 import { blobId, inspectFiles, publication, submissionCopy } from '../packages/marketplace/src/publication.ts'
-import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { BASE_ENABLED, expectStatus, hostFor } from './host-helpers.ts'
 import { makeTempDir, sleep, waitFor } from './helpers.ts'
 
 const github = '/api/apps/github/'
@@ -71,7 +72,7 @@ test('desktop device login opens the verified GitHub URL once and handles launch
     done(launches.length === 1 ? new Error('browser failed') : undefined)
   })
   const connect = () => h.url(github + 'connect', { ...post, body: { openBrowser: true, url: 'https://ignored.invalid' } })
-  assert.equal((await connect()).status, 503)
+  await expectStatus(connect(), 503)
   const { ticket, userCode, url } = await (await connect()).json()
   assert.equal(userCode, '1234-ABCD')
   assert.equal(url, undefined)
@@ -142,8 +143,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
     }
     if (path === repo + '/pulls') {
       assert.equal(body.head, 'author:' + branch)
-      assert.equal(body.base, 'main')
-      assert.equal(body.maintainer_can_modify, false)
+      expectFields(body, { base: 'main', maintainer_can_modify: false })
       creates++
       if (lost) { lost = false; throw new Error('Lost response') }
       return ok(pull())
@@ -170,13 +170,11 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
     })).toString('base64') },
     { path: 'index.mjs', contentBase64: 'Cg==' }, { path: 'media/logo.png', contentBase64: 'eA==' },
   ] })
-  assert.equal(info.title, '源码标题')
-  assert.equal(info.description, '源码简介')
-  assert.equal(info.image, 'media/logo.png')
+  expectFields(info, { title: '源码标题', description: '源码简介', image: 'media/logo.png' })
   assert.deepEqual(info.types, ['源码分类'])
   assert.equal(info.owner, undefined)
   await request(base + '/draft', { ...input, platforms: ['invalid'] }, 400)
-  assert.equal((await h.url(base + '/draft', { method: 'POST', body: input })).status, 403)
+  await expectStatus(h.url(base + '/draft', { method: 'POST', body: input }), 403)
   await request(base + '/draft', input)
   assert.deepEqual((await request(base)).drafts[0].fields.platforms, input.platforms)
   await request(base + '/preview', input, 401)
@@ -190,7 +188,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   assert.equal((await request(github + 'authorization', code)).status, 'connected')
   assert.equal(await connected(), true)
   assert.equal((await request(base)).account, 'author')
-  const service = h.host.ctx.get<GitHub>('github')!
+  const service = h.ctx.get<GitHub>('github')!
   assert.equal((await service.session(AbortSignal.timeout(1000))).id, 123)
   const preview = () => request(base + '/preview', input)
   const submit = async (status = 200) => request(base + '/submit', { ...input, confirm: true, ticket: (await preview()).ticket }, status)
@@ -211,7 +209,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   await request(base + '/file', { ...file, path: '../index.mjs' }, 400)
   writeFileSync(join(source, 'index.mjs'), 'export function apply() {}')
   await request(base + '/submit', { ...input, confirm: true, ticket: draft.ticket }, 409)
-  assert.equal(writes.length, 0)
+  expectLength(writes, 0)
   await submit(502)
   assert.equal((await request(base)).drafts[0].fields.title, input.title)
   const row = async () => (await request(base)).records[0]
@@ -283,7 +281,7 @@ test('device OAuth, immutable preview, interrupted PR, revisions, reviews, merge
   assert.equal(updated.version, '1.1.0')
   await request(github + 'disconnect', {})
   assert.equal(await connected(), false)
-  assert.equal((await request(base)).records.length, 0)
+  expectLength((await request(base)).records, 0)
   await assert.rejects(service.session(AbortSignal.timeout(1000)), /连接 GitHub/)
 })
 
@@ -300,8 +298,7 @@ test('the submitted manifest preserves the approved banner and cannot claim an i
   const raw = JSON.parse(copy.files[0].data.toString())
   assert.deepEqual(raw.marketplace, { title: fields.title, types: fields.types, image: 'icon.png',
     owner: 'author', maintainers: [123], banner: 'approved' })
-  assert.equal(raw.description, fields.description)
-  assert.equal(raw.notes, undefined)
+  expectFields(raw, { description: fields.description, notes: undefined })
   assert.equal(entry.image, 'demo/icon.png')
   assert.deepEqual(JSON.parse(snapshot.files[0].data.toString()), local)
   assert.throws(() => submissionCopy({ ...snapshot, size: 32 * 1024 * 1024 }, entry), /32 MiB/)
@@ -319,8 +316,7 @@ test('a lost PR response can be recovered after merge from the pull list', async
       head: { ref: row.branch, sha: row.head, repo: null }, state: 'closed', merged_at: '2026-12-26T12:00:00Z',
     }]
   } }, row)
-  assert.equal(row.status, 'merged')
-  assert.equal(row.number, 23)
+  expectFields(row, { status: 'merged', number: 23 })
 })
 
 test('only the unique original submitter can upgrade, even if a PR rewrites ownership or a version alias', () => {
@@ -369,8 +365,7 @@ test('GitHub refresh rejects scope expansion and account swaps and never sends a
   await assert.rejects(device.refresh(current), /重新连接/)
   id = 123
   const next = await device.refresh(current)
-  assert.equal(next.accessToken, auth.access_token)
-  assert.equal(next.refreshToken, auth.refresh_token)
+  expectFields(next, { accessToken: auth.access_token, refreshToken: auth.refresh_token })
   assert.deepEqual(next.resourceIds, ['123'])
 })
 
@@ -396,7 +391,7 @@ test('delisting is a reviewed PR by the original author, independent of local hi
   defaultRepository.url = pathToFileURL(repository.dir).href
   t.after(() => { defaultRepository.url = original })
   const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-github', 'flowx-marketplace'] })
-  const provider = h.host.ctx.get<GitHub>('github')!
+  const provider = h.ctx.get<GitHub>('github')!
   const slug = repo.slice(1)
   const fork = 'repos/author/flowx-marketplace'
   let id = 123, head = '', branch = '', merged = false, closed = false, count = 0
@@ -451,11 +446,11 @@ test('delisting is a reviewed PR by the original author, independent of local hi
     assert.equal(response.status, status, JSON.stringify(result))
     return result
   }
-  await waitFor(async () => !(await (await h.url('/api/marketplace/updates')).json()).checking, 'initial catalog')
+  await waitFor(async () => !(await h.json('/api/marketplace/updates')).checking, 'initial catalog')
   assert.deepEqual((await api()).owned, [{ name: 'demo', title: '示例', version: '1.0.0' }])
   const preview = () => api('/delist-preview', input)
   const submit = (ticket: string, expected = 200) => api('/delist-submit', { ...input, ticket, confirm: true }, expected)
-  assert.equal((await h.url(base + '/delist-preview', { method: 'POST', body: input })).status, 403)
+  await expectStatus(h.url(base + '/delist-preview', { method: 'POST', body: input }), 403)
   id = 456
   assert.equal((await api()).owned[0].name, 'other')
   await api('/delist-preview', { ...input, author: 123, maintainers: [456] }, 403)
@@ -465,7 +460,7 @@ test('delisting is a reviewed PR by the original author, independent of local hi
     await api('/delist-preview', { ...input, ...invalid }, 400)
   }
   const plan = await preview()
-  assert.equal(plan.changes.length, 2)
+  expectLength(plan.changes, 2)
   assert.equal(plan.archive, '.delisted/demo.json')
   await api('/delist-submit', { ...input, ticket: plan.ticket, reason: reason + '变化', confirm: true }, 409)
   await api('/delist-submit', { ...input, ticket: plan.ticket }, 400)
@@ -475,7 +470,7 @@ test('delisting is a reviewed PR by the original author, independent of local hi
   text = remote([456])
   await submit(stale.ticket, 403)
   text = remote()
-  assert.equal(writes.length, 0)
+  expectLength(writes, 0)
   // A failed upgrade must not lock out an urgent delisting. A lost PR response still counts.
   const source = join(h.dataDir, 'plugin-dev/demo')
   mkdirSync(join(source, 'lib'), { recursive: true })
@@ -504,7 +499,7 @@ test('delisting is a reviewed PR by the original author, independent of local hi
   assert.equal(files[1].sha, null)
   assert.equal(files[2].sha, null)
   assert.deepEqual(JSON.parse(files[0].content), { ...input, author: 123, tree: 'a'.repeat(40) })
-  assert.equal((await api()).owned.length, 1)
+  expectLength((await api()).owned, 1)
   const refresh = async () => { await api('/refresh', {}); return (await api()).records[0] }
   assert.equal((await refresh()).status, 'review')
   input.reason += '请在月底前完成迁移。'
@@ -514,7 +509,7 @@ test('delisting is a reviewed PR by the original author, independent of local hi
   assert.ok(writes.every(p => p.startsWith(fork + '/') || p.startsWith(slug + '/pulls')))
   closed = true
   assert.equal((await refresh()).status, 'closed')
-  assert.equal((await api()).owned.length, 1)
+  expectLength((await api()).owned, 1)
   closed = false
   head = ''
   await submit((await preview()).ticket)
@@ -522,7 +517,7 @@ test('delisting is a reviewed PR by the original author, independent of local hi
   writeFileSync(join(repository.dir, indexPath), other)
   repository.commit()
   assert.equal((await refresh()).status, 'merged')
-  await waitFor(async () => !(await (await h.url('/api/marketplace/updates')).json()).checking, 'market sync')
+  await waitFor(async () => !(await h.json('/api/marketplace/updates')).checking, 'market sync')
   assert.equal((await refresh()).status, 'delisted')
   assert.deepEqual((await api()).owned, [])
 })

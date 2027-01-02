@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { BASE_ENABLED, expectStatus, hostFor } from './host-helpers.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
 import { makeTempDir, writeSteps } from './helpers.ts'
 
@@ -10,7 +11,7 @@ const names = ['syncProjects', 'syncIssues', 'projects', 'issues', 'list', 'get'
 
 test('the distribution has one plugin per product, including nodes hidden until binding', async t => {
   const h = await hostFor(t, { enabledPlugins: null })
-  const { plugins } = await (await h.url('/api/plugins')).json()
+  const { plugins } = await h.json('/api/plugins')
   const products = {
     'flowx-app-jira': names.map(name => 'jira.' + name),
     'flowx-app-tapd': names.map(name => 'tapd.' + name),
@@ -22,24 +23,24 @@ test('the distribution has one plugin per product, including nodes hidden until 
     .filter((name: string) => /^flowx-(?:app-|node-)?(?:jira|tapd|weixin|agent)$/.test(name))
   assert.deepEqual(ids.sort(), Object.keys(products).sort())
   for (const [id, types] of Object.entries(products)) {
-    assert.deepEqual(h.host.ctx.nodes.pluginTypes(id), new Set(types), id)
+    assert.deepEqual(h.ctx.nodes.pluginTypes(id), new Set(types), id)
   }
 })
 
 test('Apps alone owns no project endpoints, tables or workflow nodes', async t => {
   const h = await hostFor(t, { enabledPlugins: enabled })
-  const { nodes } = await (await h.url('/api/nodes')).json()
+  const { nodes } = await h.json('/api/nodes')
   assert.equal(nodes.some((n: { name: string }) => /^(apps|jira|tapd)\./.test(n.name)), false)
-  assert.equal((await h.url('/api/apps/jira/catalog', post)).status, 404)
+  await expectStatus(h.url('/api/apps/jira/catalog', post), 404)
   const db = openFlowxDatabase(h.dataDir)
   assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'app_catalog%'").get()?.n, 0)
-  assert.equal('catalog' in h.host.ctx.apps, false)
+  assert.equal('catalog' in h.ctx.apps, false)
 })
 
 for (const id of ['jira', 'tapd']) {
   test(id + ' has a standalone palette with provider-specific inputs and no app selector', async t => {
     const h = await hostFor(t, { enabledPlugins: [...enabled, 'flowx-app-' + id] })
-    const { nodes } = await (await h.url('/api/nodes')).json()
+    const { nodes } = await h.json('/api/nodes')
     const owned = nodes.filter((n: { name: string }) => /^(apps|jira|tapd)\./.test(n.name))
     assert.deepEqual(owned.map((n: { name: string }) => n.name).sort(), names.map(name => id + '.' + name).sort())
     for (const node of owned) {
@@ -95,20 +96,19 @@ test('TAPD selects workflow targets and project members, validates live writes, 
     { ...post, body: { ...target, field } })).json()).items
   assert.deepEqual(await options('transition'), [{ value: 'done', label: '完成', description: 'done' }])
   assert.equal((await options('assignee'))[0].value, 'alex')
-  const { workflows, tapd } = h.host.ctx
-  const { runId } = await (await h.url('/api/runs', { method: 'POST', body: { definitionId: 'edit', input: {} } })).json()
+  const { workflows, tapd } = h.ctx
+  const { runId } = await h.json('/api/runs', { method: 'POST', body: { definitionId: 'edit', input: {} } })
   await workflows.waitForIdle()
   const run = await workflows.get(runId)
   assert.equal(run?.status, 'completed', run?.error?.message)
   assert.deepEqual(writes.map(([path]) => path), ['/stories', '/comments', '/bugs'])
-  assert.equal(writes[0][1].status, 'done')
-  assert.equal(writes[0][1].is_validate_workflow_access, '1')
+  expectFields(writes[0][1], { status: 'done', is_validate_workflow_access: '1' })
   assert.deepEqual(writes[1][1], { workspace_id: '42', author: 'sam', entry_type: 'stories', entry_id: '11', description: 'Feature' })
   assert.equal(writes[2][1].current_owner, 'alex;')
   closed = true
   const signal = new AbortController().signal
   await assert.rejects(tapd.change(target, { action: 'transition', transition: 'done' }, signal), /目标状态/)
   await assert.rejects(tapd.change(target, { action: 'assign', assignee: 'other' }, signal), /项目/)
-  assert.equal(writes.length, 3)
+  expectLength(writes, 3)
   assert.doesNotMatch(JSON.stringify(await workflows.getEvents(runId)), /synthetic-token/)
 })

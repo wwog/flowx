@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
+import { expectFields, expectLength } from './assertions.ts'
 
 const source = readFileSync(new URL('../desktop/src/desktop.js', import.meta.url), 'utf8')
   .replace('__FLOWX_ORIGIN__', 'http://localhost')
@@ -49,10 +50,8 @@ test('desktop binds each native batch to a single trusted file selection, drop o
   assert.equal(capture('paste', paste)[0].path, '/copy/café.mov')
   assert.equal(capture('paste', paste), undefined)
   const selected = capture('change', change)
-  assert.equal(selected[0].path, original)
-  assert.equal(selected[0].file, a)
-  assert.equal(selected[1].file, wrong)
-  assert.equal(selected[1].path, undefined)
+  expectFields(selected[0], { path: original, file: a })
+  expectFields(selected[1], { file: wrong, path: undefined })
   assert.equal(capture('change', change), undefined)
   window.__FLOWX_FILES__('paste', [['/docs/note.md', 33]])
   const namesOnly = capture('paste', { clipboardData: { files: [] } })
@@ -123,14 +122,10 @@ test('desktop device link controls use the launch key only on the fixed local en
   await deviceLink({ id: 'pairing-id' })
   assert.equal(await deviceLink(), null)
   await window.__FLOWX_DESKTOP__.pairedDevices()
-  assert.equal(requests[4].method, 'GET')
-  assert.equal(requests[4].body, undefined)
-  assert.equal(requests[0].method, 'GET')
-  assert.equal(requests[0].body, undefined)
-  assert.equal(requests[1].method, 'PUT')
-  assert.equal(requests[1].body, '{"mode":"lan","enabled":true}')
-  assert.equal(requests[2].method, 'DELETE')
-  assert.equal(requests[2].body, '{"id":"pairing-id"}')
+  expectFields(requests[4], { method: 'GET', body: undefined })
+  expectFields(requests[0], { method: 'GET', body: undefined })
+  expectFields(requests[1], { method: 'PUT', body: '{"mode":"lan","enabled":true}' })
+  expectFields(requests[2], { method: 'DELETE', body: '{"id":"pairing-id"}' })
   await deviceLink({ durationHours: 168 })
   await deviceLink({ ids: ['phone', 'tablet'] })
   assert.equal(requests[5].method, 'PUT')
@@ -193,11 +188,11 @@ for (const opening of [true, false]) {
     const { document } = window
     document.body.innerHTML = (opening ? '<div id="flowx-splash"></div>' : '') + '<div id="flowx-root"></div>'
     await Promise.resolve()
-    assert.equal(frames.length, 0)
+    expectLength(frames, 0)
     document.getElementById('flowx-root')!.textContent = 'ready'
     await Promise.resolve()
     if (opening) {
-      assert.equal(frames.length, 0)
+      expectLength(frames, 0)
       document.getElementById('flowx-splash')!.append(document.createElement('canvas'))
       await Promise.resolve()
     }
@@ -207,6 +202,6 @@ for (const opening of [true, false]) {
     assert.deepEqual(actions, ['firstFrame'])
     document.body.append('another view')
     await Promise.resolve()
-    assert.equal(frames.length, 0)
+    expectLength(frames, 0)
   })
 }

@@ -10,20 +10,10 @@ const fieldRules = z.record(z.string().min(1), z.strictObject({
   resetOn: z.array(z.string().min(1)).optional(),
 }))
 
-export interface NodesService {
-  readonly z: typeof z
-  /** Effect-owned by the calling plugin; unregisters when that plugin unloads. */
-  register(definition: AnyNodeDefinition): Disposer
-  get(name: string): AnyNodeDefinition | undefined
-  list(): AnyNodeDefinition[]
-  /** Registered definitions together with their source plugin and built-in flag. */
-  entry(name: string): RegisteredNode | undefined
-  entries(includeUnavailable?: boolean): RegisteredNode[]
-  checkBinding(id: string, config: Readonly<Record<string, unknown>>, dynamic: ReadonlySet<string>): string | undefined
-  pluginTypes(plugin: string): Set<string>
-  setPluginState(plugin: string, state: 'enabled' | 'disabled' | 'removed', names?: string[]): void
-  disabledNodes(): { name: string; plugin: string }[]
-}
+export type NodesService = Pick<NodesRegistry,
+  | 'z' | 'register' | 'get' | 'list' | 'entry' | 'entries' | 'checkBinding'
+  | 'pluginTypes' | 'setPluginState' | 'disabledNodes'
+>
 
 export interface RegisteredNode {
   definition: AnyNodeDefinition
@@ -32,7 +22,7 @@ export interface RegisteredNode {
   unavailable?: NodeUnavailable
 }
 
-export class NodesRegistry implements NodesService {
+export class NodesRegistry {
   readonly z = z
   private readonly ctx: Context
   private readonly registry = new Map<string, RegisteredNode>()
@@ -43,6 +33,7 @@ export class NodesRegistry implements NodesService {
     this.ctx = ctx
   }
 
+  /** Effect-owned by the calling plugin; unregisters when that plugin unloads. */
   register(definition: AnyNodeDefinition): Disposer {
     if (!definition || typeof definition !== 'object') {
       throw new TypeError('node definition must be an object')
@@ -92,6 +83,7 @@ export class NodesRegistry implements NodesService {
     })
   }
 
+  /** Registered definitions together with their source plugin and built-in flag. */
   entry(name: string): RegisteredNode | undefined {
     const entry = this.registry.get(name)
     if (!entry || this.unavailable.has(entry.plugin)) return

@@ -75,12 +75,8 @@ export function windows(ctx) {
     win.focus()
   }
   ctx.restore = () => focus(ctx.windows.get('main'))
-  ctx.open = (label, page, width = 1040, height = 760) => {
-    if (!validId(label) || (page != null && !validId(page, true)) || !validSize(width, height)) throw Error('Invalid window')
-    if (ctx.windows.has(label)) return focus(ctx.windows.get(label))
-    const url = new URL(ctx.origin)
-    if (page) url.searchParams.set('page', page)
-    const win = new BrowserWindow({
+  function createWindow(label, width, height) {
+    return new BrowserWindow({
       ...state.restore(label, width, height), minWidth: 360, minHeight: 300,
       title: 'Flowx', titleBarStyle: 'hidden', trafficLightPosition: { x: 13, y: 15 }, show: false,
       backgroundColor: '#04060d', webPreferences: {
@@ -89,6 +85,16 @@ export function windows(ctx) {
         webviewTag: !!ctx.attachResourcePages,
       },
     })
+  }
+  let prepared
+  ctx.prepareMain = (width, height) => { prepared = createWindow('main', width, height) }
+  ctx.open = (label, page, width = 1040, height = 760) => {
+    if (!validId(label) || (page != null && !validId(page, true)) || !validSize(width, height)) throw Error('Invalid window')
+    if (ctx.windows.has(label)) return focus(ctx.windows.get(label))
+    const url = new URL(ctx.origin)
+    if (page) url.searchParams.set('page', page)
+    const win = label === 'main' && prepared && !prepared.isDestroyed() ? prepared : createWindow(label, width, height)
+    if (label === 'main') prepared = undefined
     ctx.windows.set(label, win)
     ctx.bind(win, 'workbench', '/', label)
     ctx.attachResourcePages?.(win)

@@ -8,6 +8,7 @@ import { deliverNotices } from '../packages/agent/src/notices.ts'
 import { routineCheck } from '../packages/agent/src/pa-approval.ts'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { closeFlowxDatabase } from '../packages/sqlite/src/index.ts'
+import { expectLength } from './assertions.ts'
 import { makeTempDir, waitFor } from './helpers.ts'
 
 test('routine checks require a plain, bounded command in the real worker directory', async () => {
@@ -54,7 +55,7 @@ test('IM approval retries the live prompt, checks quote and time, and accepts on
   dialog.update(prompt('1'))
   await new Promise(resolve => setImmediate(resolve))
   dialog.retry(Date.now())
-  assert.equal(sent.length, 1)
+  expectLength(sent, 1)
   dialog.retry(Date.now() + 61_000)
   await new Promise(resolve => setImmediate(resolve))
   assert.match(sent[1], /Allow Codex to run this command.*Reply with Allow \/ Deny/s)
@@ -116,11 +117,11 @@ test('uncertain PA notices back off and turn into a reminder, never replaying te
   const retry = deliverNotices(restored, new AbortController().signal, options)
   retry()
   await waitFor(() => !restored.state('crash'))
-  assert.equal(messages.length, 2)
+  expectLength(messages, 2)
   now += 60_001
   retry()
   await waitFor(() => !restored.state('job'))
-  assert.equal(messages.length, 3)
+  expectLength(messages, 3)
   assert.ok(messages.slice(1).every(m => m.includes('Task center') && !/result|private/.test(m)))
   restored.enqueue('opt-out', { ...dest, local: true }, 'private', [])
   restored.disableCopies()
@@ -129,7 +130,7 @@ test('uncertain PA notices back off and turn into a reminder, never replaying te
   now += 86_400_001
   retry()
   assert.equal(restored.state('ttl'), undefined)
-  assert.equal(messages.length, 3)
+  expectLength(messages, 3)
 })
 
 test('disabling local copies revokes in-flight sends without cancelling phone-originated notices', async t => {

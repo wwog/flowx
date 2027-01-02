@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from '@flowx/sdk'
 import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
+import { expectFields, expectLength } from './assertions.ts'
 import { coreFor, makeTempDir, writeGraph, writeSteps } from './helpers.ts'
 
 test('a thousand iterations read one journal per drive, including replay after a wait', async t => {
@@ -45,8 +46,7 @@ test('a thousand iterations read one journal per drive, including replay after a
   assert.equal(calls, 1000)
   assert.ok(reads.mock.callCount() <= 5)
   const result = (await h.workflows.get(runId))!
-  assert.equal(result.output, true)
-  assert.equal(result.callCount, 1001)
+  expectFields(result, { output: true, callCount: 1001 })
   reads.mock.resetCalls()
   h.runtime.recover()
   assert.deepEqual(await h.workflows.listWaits({ onlyOpen: true }), [])
@@ -74,7 +74,7 @@ for (const indexed of [true, false]) test(`SQLite rejects stale step completions
   assert.equal((await h.workflows.get(runId))?.status, 'cancelled')
   assert.deepEqual(h.workflows.running(), [])
   assert.deepEqual(counts, [1, 0])
-  assert.equal(h.runtime.errors.length, 0)
+  expectLength(h.runtime.errors, 0)
 })
 
 test('the optional indexes can be omitted by a store without changing replay or conditional writes', async t => {

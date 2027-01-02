@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from '../packages/sdk/src/index.ts'
 import { canonicalJson, sha256 } from '../packages/runtime/src/index.ts'
+import { expectLength } from './assertions.ts'
 import { coreFor, makeTempDir, runToIdle, sleep, writeSteps } from './helpers.ts'
 
 const confirmNode = {
@@ -106,10 +107,7 @@ test('sequential waits in one run resolve independently and listWaits tracks eac
   const firstWait = (await harness.workflows.listWaits({ onlyOpen: true }))[0]!
   assert.equal(firstWait.callIndex, 1)
 
-  await assert.rejects(
-    harness.workflows.retry(runId, { callIndex: 1, attempt: 1 }),
-    (error: unknown) => (error as { code?: string }).code === 'INVALID_STATE',
-  )
+  await assert.rejects(harness.workflows.retry(runId, { callIndex: 1, attempt: 1 }), { code: 'INVALID_STATE' })
 
   await harness.workflows.resume(firstWait.waitId, true)
   await harness.workflows.waitForIdle()
@@ -130,11 +128,8 @@ test('sequential waits in one run resolve independently and listWaits tracks eac
   assert.deepEqual((await harness.workflows.getEvents(runId))
     .filter((event) => event.type === 'step/completed').map((event) => event.data.output), [true, false])
   assert.equal(await harness.workflows.getWait(firstWait.waitId).then((wait) => wait?.status), 'resolved')
-  assert.equal((await harness.workflows.listWaits({ onlyOpen: true })).length, 0)
-  await assert.rejects(
-    harness.workflows.retry(runId, { callIndex: 1, attempt: 1 }),
-    (error: unknown) => (error as { code?: string }).code === 'INVALID_STATE',
-  )
+  expectLength((await harness.workflows.listWaits({ onlyOpen: true })), 0)
+  await assert.rejects(harness.workflows.retry(runId, { callIndex: 1, attempt: 1 }), { code: 'INVALID_STATE' })
 
   // cancel is a no-op on a terminal run and must not append anything.
   const eventCount = (await harness.workflows.getEvents(runId)).length
@@ -181,10 +176,7 @@ test('retry requires interrupted state and an installed node; installing the nod
   assert.equal(calls, 0)
 
   // retry without the node is rejected and leaves the run interrupted.
-  await assert.rejects(
-    worker.workflows.retry(runId, { callIndex: 1, attempt: 1 }),
-    (error: unknown) => (error as { code?: string }).code === 'NODE_NOT_FOUND',
-  )
+  await assert.rejects(worker.workflows.retry(runId, { callIndex: 1, attempt: 1 }), { code: 'NODE_NOT_FOUND' })
   assert.equal((await worker.workflows.get(runId))?.status, 'interrupted')
 
   // Install the node plugin later: retry now succeeds, exactly once.
@@ -202,10 +194,7 @@ test('retry requires interrupted state and an installed node; installing the nod
   assert.deepEqual(completed?.output, { text: 'RETRY-ME' })
   assert.equal(calls, 1)
 
-  await assert.rejects(
-    worker.workflows.retry(runId, { callIndex: 1, attempt: 1 }),
-    (error: unknown) => (error as { code?: string }).code === 'INVALID_STATE',
-  )
+  await assert.rejects(worker.workflows.retry(runId, { callIndex: 1, attempt: 1 }), { code: 'INVALID_STATE' })
 })
 
 test('a run stays pinned to its definition revision while new runs use the newly registered revision', async (t) => {
@@ -377,5 +366,5 @@ test('many overlapping runs make progress concurrently without crossing their jo
     assert.deepEqual(events.map((event) => event.seq), events.map((_event, i) => i + 1))
     assert.ok(events.every((event) => event.runId === started[index]!.runId))
   }
-  assert.equal(harness.runtime.errors.length, 0)
+  expectLength(harness.runtime.errors, 0)
 })

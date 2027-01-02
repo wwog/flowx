@@ -11,13 +11,9 @@ export interface TriggerDescriptor {
   config?: unknown
 }
 
-export interface TriggersService {
-  register(descriptor: TriggerDescriptor): Disposer
-  get(name: string): TriggerDescriptor | undefined
-  list(): TriggerDescriptor[]
-}
+export type TriggersService = Pick<TriggersRegistry, 'register' | 'get' | 'list'>
 
-export class TriggersRegistry implements TriggersService {
+export class TriggersRegistry {
   private readonly ctx: Context
   private readonly registry = new Map<string, TriggerDescriptor>()
 

@@ -1,4 +1,3 @@
-/// <reference lib="dom" />
 import assert from 'node:assert/strict'
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
@@ -7,13 +6,14 @@ import test, { type TestContext } from 'node:test'
 import timers from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
-import { boot } from './dom.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { absent, boot, expectAttribute, expectText, fill, find, mockApi, mockDialogs } from './dom.ts'
 import type { Answer, Prompt } from '../packages/agent/src/provider.ts'
 import type { CloudflareTunnel } from '../packages/cloudflare-tunnel/src/index.ts'
 import { apply as linkDevices } from '../packages/device-link/src/index.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
-import { BASE_ENABLED, openSse, startExampleHost, type TestHost } from './host-helpers.ts'
+import { BASE_ENABLED, expectJson, expectStatus, openSse, startExampleHost, type TestHost } from './host-helpers.ts'
 
 const enabledPlugins = ['flowx-server', 'flowx-agent', 'flowx-apps', 'flowx-app-weixin']
 const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
@@ -54,7 +54,7 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
   let sendFailure: number | 'network' | undefined
   let failAfter = 0
   let probeFailure: boolean | 'network' = false
-  t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+  mockApi(t, (input, init) => {
     if (input.startsWith('http://127.0.0.1:')) return original(input, init)
     const url = new URL(input)
     const headers = new Headers(init.headers)
@@ -68,13 +68,13 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
       if (init.method === 'POST') return new Response(null, { headers: { 'x-encrypted-param': 'private-download' } })
       return downloads.shift()!(init.signal!)
     }
-    if (url.pathname.endsWith('/getuploadurl')) return Response.json(upload)
+    if (url.pathname.endsWith('/getuploadurl')) return upload
     if (url.pathname.endsWith('/getconfig') && probeFailure) {
       if (probeFailure === 'network') throw new TypeError('private-url', { cause: { code: 'ECONNRESET' } })
-      return Response.json({ ret: -14 })
+      return { ret: -14 }
     }
-    if (url.pathname.endsWith('/get_bot_qrcode')) return Response.json({ qrcode: 'hidden-qr', qrcode_img_content: 'weixin://scan' })
-    if (url.pathname.endsWith('/get_qrcode_status')) return Response.json(statuses.shift())
+    if (url.pathname.endsWith('/get_bot_qrcode')) return { qrcode: 'hidden-qr', qrcode_img_content: 'weixin://scan' }
+    if (url.pathname.endsWith('/get_qrcode_status')) return statuses.shift()
     if (url.pathname.endsWith('/getupdates')) {
       const signal = init.signal!
       return new Promise<Response>((resolve, reject) => {
@@ -91,15 +91,15 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
       sent.push(body.msg)
       if (sendFailure && sent.length > failAfter) {
         if (sendFailure === 'network') throw new Error('private-network-error')
-        return Response.json({ errcode: sendFailure, errmsg: 'private-error' })
+        return { errcode: sendFailure, errmsg: 'private-error' }
       }
     }
-    return Response.json({ ret: 0 })
+    return { ret: 0 }
   })
   async function start(dataDir?: string) {
     const plugins = workflowDir ? [...BASE_ENABLED, ...enabledPlugins.slice(1), ...extraPlugins] : enabledPlugins
     const h = await startExampleHost({ enabledPlugins: plugins, dataDir, workflowDir })
-    h.host.ctx.plugin({ name: 'test-channel-agent', inject: ['agents'], apply(ctx) {
+    h.ctx.plugin({ name: 'test-channel-agent', inject: ['agents'], apply(ctx) {
       ctx.agents.register({ id: 'codex', name: 'Test', history: 'messages', supportsTools: !!run,
         defaultChatMode: 'auto',
         modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }, { id: 'auto', policy: 'auto', name: '帮我批准' }],
@@ -126,10 +126,10 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
     return h
   }
   let host = await start()
-  t.after(() => host.host.stop())
+  t.after(() => host.stop())
   const scan = (body: unknown) => host.url('/api/apps/weixin/scan', { ...post, body })
-  const meta = async () => (await (await host.url('/api/apps')).json())[0]
-  const channels = async () => (await (await host.url('/api/agent')).json()).channels
+  const meta = async () => (await host.json('/api/apps'))[0]
+  const channels = async () => (await host.json('/api/agent')).channels
   const confirmed = { status: 'confirmed', bot_token: 'private-token', ilink_user_id: 'private-user',
     ilink_bot_id: 'private-bot', baseurl: 'https://regional.weixin.qq.com' }
   async function bind(workflowsToEnable?: { id: string; title: string }[]) {
@@ -139,10 +139,14 @@ async function fixture(t: TestContext, workflowDir?: string, extraPlugins: strin
     return (await meta()).agentChat
   }
   return { get host() { return host }, scan, meta, channels, statuses, confirmed, bind, polls, prompts, answers, sent, requests, downloads, upload,
+    async poll(count: number) {
+      await until(() => polls.length === count)
+      return polls[count - 1]
+    },
     failSend(error: number | 'network' | undefined, after = 0) { sendFailure = error; failAfter = after },
     failProbe(failed: boolean | 'network') { probeFailure = failed },
     async restart() {
-      await host.host.stop()
+      await host.stop()
       host = await start(host.dataDir)
     },
   }
@@ -162,7 +166,7 @@ test('a Weixin request can approve remote pairing and send to the bound Telegram
       ? { id: 'action:deviceLink.set', args: { mode: 'remote', enabled: true } }
       : { id: 'action:channel.send', args: { channel: 'tg', text: '跨渠道通知' } }))
   })
-  const ctx = f.host.host.ctx
+  const ctx = f.host.ctx
   ctx.plugin({ name: 'flowx-device-link', inject: ['server'], apply: linkDevices }, { key: 'private-desktop' })
   const directory = ctx.discovery!.session({ scope: 'read', signal: new AbortController().signal, approve: async () => false })
   const app = async () => JSON.parse((await directory.tools[1].execute({ id: 'app:weixin' })).text)
@@ -195,7 +199,7 @@ test('a Weixin request can approve remote pairing and send to the bound Telegram
   assert.equal(open, undefined)
   await receive(1, '允许')
   await until(() => !!open)
-  assert.equal(f.sent.length, 1)
+  expectLength(f.sent, 1)
   open!('https://fixture.trycloudflare.com')
   await until(() => f.sent.length === 3)
   assert.match(sent(1), /https:\/\/fixture\.trycloudflare\.com\/pair#[\w-]{32}$/)
@@ -212,7 +216,7 @@ test('a Weixin request can approve remote pairing and send to the bound Telegram
   await receive(3, '允许')
   await until(() => f.sent.length === 5)
   assert.deepEqual(delivered, ['跨渠道通知'])
-  assert.equal(f.prompts.length, 2)
+  expectLength(f.prompts, 2)
   assert.ok(results.every(result => result.success), JSON.stringify(results))
   assert.doesNotMatch(JSON.stringify([results, f.prompts[1].history, await history(f.host, chat)]), /trycloudflare|pair#|private-account|private-desktop|private-title/)
 })
@@ -222,14 +226,14 @@ test('Weixin exposes only send and receive while bound and never sends without a
   writeSteps(dir, 'send', ['weixin.send', { text: '{{input.text}}' }])
   writeSteps(dir, 'ask', ['weixin.receive', { filter: '签到' }], ['weixin.send', { text: '收到 {{step1.text}}' }])
   const f = await fixture(t, dir)
-  const ctx = f.host.host.ctx
+  const ctx = f.host.ctx
   const { workflows } = ctx
-  const catalog = async () => (await (await f.host.url('/api/nodes')).json()).nodes.filter((n: any) => n.name.startsWith('weixin.'))
+  const catalog = async () => (await f.host.json('/api/nodes')).nodes.filter((n: any) => n.name.startsWith('weixin.'))
   const changes: number[] = []
   ctx.on('flowx/nodes-changed', () => changes.push(ctx.nodes.list().filter(n => n.name.startsWith('weixin.')).length))
   assert.deepEqual(await catalog(), [])
   assert.equal(ctx.nodes.get('weixin.send'), undefined)
-  const check = async () => (await (await f.host.url('/api/workflows/ask')).json()).workflow.check.issues
+  const check = async () => (await f.host.json('/api/workflows/ask')).workflow.check.issues
   const unavailable = await check()
   assert.deepEqual(unavailable.map((i: any) => i.nodeId), ['step1', 'step2'])
   for (const issue of unavailable) assert.match(issue.message, /微信未绑定/)
@@ -248,7 +252,7 @@ test('Weixin exposes only send and receive while bound and never sends without a
     return (await workflows.get(runId))!
   }
   assert.match((await send('未就绪')).error!.message, /ClawBot/)
-  assert.equal(f.sent.length, 0)
+  expectLength(f.sent, 0)
   const { runId } = await workflows.start('ask')
   await workflows.waitForIdle()
   const wait = (await workflows.get(runId))!.wait!
@@ -256,16 +260,16 @@ test('Weixin exposes only send and receive while bound and never sends without a
   await assert.rejects(workflows.resume(wait.waitId, {}), /节点插件/)
   const msg = message('9007199254740993', '签到成功')
   f.polls[0].answer({ msgs: [{ ...msg, group_id: 'other' }, { ...msg, from_user_id: 'other' }, msg, msg], get_updates_buf: 'ack' })
-  await until(() => f.polls.length === 2)
+  await f.poll(2)
   await workflows.waitForIdle()
   const result = (await workflows.get(runId))!
   assert.equal(result.status, 'completed', JSON.stringify(result.error))
   assert.equal((result.output as any).chatId, (await f.channels())[0].targets[0].id)
   assert.equal((result.output as any).messageId, f.sent[0].client_id)
-  assert.equal(f.sent.length, 1)
+  expectLength(f.sent, 1)
   assert.equal(f.sent[0].item_list[0].text_item.text, '收到 签到成功')
   assert.equal(f.sent[0].context_token, msg.context_token)
-  assert.equal(f.prompts.length, 0)
+  expectLength(f.prompts, 0)
   const transcript = await history(f.host, chat)
   assert.deepEqual(transcript.turns, [])
   assert.deepEqual(transcript.workflowMessages.map((m: any) => [m.direction, m.text, m.afterTurn, m.runs]), [
@@ -279,7 +283,7 @@ test('Weixin exposes only send and receive while bound and never sends without a
   const failed = await send('通知')
   assert.match(failed.error!.message, /无法确认/)
   assert.doesNotMatch(JSON.stringify(failed), /private-/)
-  assert.equal(f.sent.length, 2)
+  expectLength(f.sent, 2)
   assert.deepEqual((await history(f.host, chat)).workflowMessages, transcript.workflowMessages)
   assert.ok((await f.host.url('/api/apps/weixin/disconnect', post)).ok)
   assert.deepEqual(await catalog(), [])
@@ -288,7 +292,7 @@ test('Weixin exposes only send and receive while bound and never sends without a
   const unbound = await send('断开后')
   assert.equal(unbound.status, 'failed')
   assert.match(unbound.error!.message, /微信未绑定/)
-  assert.equal(f.sent.length, 2)
+  expectLength(f.sent, 2)
 })
 
 test('unbinding Weixin persists schedule shutdown across rebind and restart, unlike a failed probe', async t => {
@@ -299,7 +303,7 @@ test('unbinding Weixin persists schedule shutdown across rebind and restart, unl
   writeSteps(dir, 'manual', ['weixin.send', { text: '手动' }])
   writeSteps(dir, 'other', timer, ['delay', { durationMs: 1 }])
   const f = await fixture(t, dir, ['flowx-schedule'])
-  const enabled = (id: string) => f.host.host.ctx.definitions.triggersEnabled(id)
+  const enabled = (id: string) => f.host.ctx.definitions.triggersEnabled(id)
   const enable = (id: string) => f.host.url('/api/workflows/' + id + '/triggers', { method: 'PUT', body: { enabled: true } })
   const scheduled = ['send', 'receive']
   const paused = [{ id: 'receive', title: 'receive' }, { id: 'send', title: 'send' }]
@@ -314,30 +318,29 @@ test('unbinding Weixin persists schedule shutdown across rebind and restart, unl
   await f.restart()
   for (const id of scheduled) assert.equal(enabled(id), true, 'normal shutdown preserves the switch')
   f.failProbe(true)
-  assert.equal((await f.host.url('/api/apps/weixin/probe', post)).status, 502)
+  await expectStatus(f.host.url('/api/apps/weixin/probe', post), 502)
   for (const id of scheduled) assert.equal(enabled(id), true, 'a transient failure only pauses scheduling')
   const disconnect = () => f.host.url('/api/apps/weixin/disconnect', post)
   assert.ok((await disconnect()).ok, 'disconnect even when the live session is already gone')
   assertOff()
-  assert.equal((await enable('send')).status, 400)
+  await expectStatus(enable('send'), 400)
   f.failProbe(false)
   await f.restart()
   await f.bind(paused)
   assertOff()
   await f.restart()
   assertOff()
-  const { workflows } = await (await f.host.url('/api/workflows?checks=1')).json()
+  const { workflows } = await f.host.json('/api/workflows?checks=1')
   for (const id of scheduled) {
     const item = workflows.find((w: { id: string }) => w.id === id)
     assert.deepEqual(item.check.issues, [])
-    assert.equal(item.triggersEnabled, false)
-    assert.equal(item.graph, undefined)
+    expectFields(item, { triggersEnabled: false, graph: undefined })
     assert.ok((await enable(id)).ok)
     assert.equal(enabled(id), true)
   }
   assert.ok((await disconnect()).ok)
   assertOff()
-  assert.deepEqual(await f.host.host.ctx.workflows.list(), [])
+  assert.deepEqual(await f.host.ctx.workflows.list(), [])
 })
 
 test('Weixin retries a long outage on the same cursor without losing a running approval, queue or workflow', async t => {
@@ -345,12 +348,12 @@ test('Weixin retries a long outage on the same cursor without losing a running a
   writeSteps(dir, 'wait', ['weixin.receive', { filter: '签到' }])
   const f = await fixture(t, dir)
   const { chat } = await f.bind()
-  const { workflows, apps, nodes } = f.host.host.ctx
+  const { workflows, apps, nodes } = f.host.ctx
   const { runId } = await workflows.start('wait')
   await workflows.waitForIdle()
   const epoch = apps.bindingEpoch('weixin')
   const diagnostics = async () => (await f.host.url('/api/apps/weixin/diagnostics')).json()
-  await until(() => f.polls.length === 1)
+  await f.poll(1)
   const original = message('1', 'approve')
   f.polls[0].answer({ msgs: [original, message('2', '排队')], get_updates_buf: 'private-cursor' })
   await until(() => f.polls.length === 2 && f.sent.length === 1)
@@ -385,10 +388,9 @@ test('Weixin retries a long outage on the same cursor without losing a running a
   const current = await history(f.host, chat)
   assert.equal(current.turns[0].status, 'running')
   assert.equal(current.requests[0].id, before.requests[0].id)
-  assert.equal(f.sent.length, 2, 'one alert for the entire outage')
+  expectLength(f.sent, 2, 'one alert for the entire outage')
   assert.match(f.sent[1].item_list[0].text_item.text, /请求超时.*自动重连/)
-  assert.equal(f.sent[1].context_token, original.context_token)
-  assert.equal(f.sent[1].to_user_id, original.from_user_id)
+  expectFields(f.sent[1], { context_token: original.context_token, to_user_id: original.from_user_id })
   f.polls.at(-1)!.answer({ msgs: [original, message('3', '签到'), message('4', '允许')], get_updates_buf: 'next' })
   await until(() => f.polls.at(-1)?.cursor === 'next' && f.sent.length === 4)
   await workflows.waitForIdle()
@@ -406,7 +408,7 @@ test('Weixin retries a long outage on the same cursor without losing a running a
   assert.equal(f.polls.at(-1)!.cursor, 'next')
   assert.equal((await f.meta()).agentChat.chat, chat)
   const saved = await diagnostics()
-  assert.equal(saved.failures.length, 8)
+  expectLength(saved.failures, 8)
   assert.doesNotMatch(JSON.stringify(saved), /private-/)
   assert.ok((await f.host.url('/api/apps/weixin/disconnect', post)).ok)
   assert.deepEqual((await diagnostics()).failures, [])
@@ -416,16 +418,13 @@ test('a transient manual Weixin check leaves the active turn and the only receiv
   const done = Promise.withResolvers<void>()
   const f = await fixture(t, makeTempDir(), [], () => done.promise)
   const { chat } = await f.bind()
-  const { apps } = f.host.host.ctx
+  const { apps } = f.host.ctx
   const grant = (await apps.connection('weixin'))!
   const probe = () => f.host.url('/api/apps/weixin/probe', post)
-  await until(() => f.polls.length === 1)
-  f.polls[0].answer({ msgs: [message('11', '工作')], get_updates_buf: 'more' })
+  ;(await f.poll(1)).answer({ msgs: [message('11', '工作')], get_updates_buf: 'more' })
   await until(() => f.prompts.length === 1 && f.polls.length === 2)
   f.failProbe('network')
-  const result = await probe()
-  assert.equal(result.status, 502)
-  assert.equal((await result.json()).error.code, 'VERIFY_RETRYING')
+  assert.equal((await expectJson(probe(), 502)).error.code, 'VERIFY_RETRYING')
   assert.ok(apps.isCurrent('weixin', grant))
   assert.equal((await f.meta()).status, 'connected')
   assert.match((await f.meta()).label, /ECONNRESET/)
@@ -434,7 +433,7 @@ test('a transient manual Weixin check leaves the active turn and the only receiv
   await until(async () => (await f.meta()).label.includes('iLink -1'))
   f.failProbe(false)
   assert.ok((await probe()).ok)
-  await until(() => f.polls.length === 3)
+  await f.poll(3)
   assert.equal(f.polls[2].cursor, 'more')
   assert.equal((await history(f.host, chat)).turns[0].status, 'running')
   done.resolve()
@@ -442,9 +441,9 @@ test('a transient manual Weixin check leaves the active turn and the only receiv
   assert.match(f.sent[0].item_list[0].text_item.text, /ECONNRESET.*自动重连/)
   assert.equal(f.sent[1].item_list[0].text_item.text, '答复 工作')
   assert.equal((await history(f.host, chat)).turns[0].status, 'completed')
-  assert.equal(f.requests.filter(r => r.url.pathname.endsWith('/notifystart')).length, 1)
-  assert.equal(f.requests.filter(r => r.url.pathname.endsWith('/notifystop')).length, 0)
-  const diagnostics = await (await f.host.url('/api/apps/weixin/diagnostics')).json()
+  expectLength(f.requests.filter(r => r.url.pathname.endsWith('/notifystart')), 1)
+  expectLength(f.requests.filter(r => r.url.pathname.endsWith('/notifystop')), 0)
+  const diagnostics = await f.host.json('/api/apps/weixin/diagnostics')
   assert.equal(diagnostics.failures[1].reason, 'ECONNRESET')
   assert.doesNotMatch(JSON.stringify(diagnostics), /private-/)
 })
@@ -452,8 +451,7 @@ test('a transient manual Weixin check leaves the active turn and the only receiv
 test('one Weixin expiry response cannot invalidate a working login or a pending approval', async t => {
   const f = await fixture(t)
   const { chat } = await f.bind()
-  await until(() => f.polls.length === 1)
-  f.polls[0].answer({ msgs: [message('1', 'approve')], get_updates_buf: 'first' })
+  ;(await f.poll(1)).answer({ msgs: [message('1', 'approve')], get_updates_buf: 'first' })
   await until(() => f.polls.length === 2 && f.sent.length === 1)
   f.polls[1].answer({ errcode: -14, errmsg: 'private-error' })
   await until(() => f.sent.length === 2)
@@ -461,14 +459,13 @@ test('one Weixin expiry response cannot invalidate a working login or a pending 
   assert.doesNotMatch(f.sent[1].item_list[0].text_item.text, /失效|private-/)
   assert.equal((await f.meta()).agentChat.chat, chat)
   assert.equal((await history(f.host, chat)).turns[0].status, 'running')
-  await until(() => f.polls.length === 3)
+  await f.poll(3)
   f.failProbe('network')
   f.polls[2].answer({ ret: -14 })
   await until(async () => (await f.meta()).label.includes('ECONNRESET'))
   assert.equal((await f.meta()).status, 'connected')
   f.failProbe(false)
-  await until(() => f.polls.length === 4)
-  f.polls[3].answer({ msgs: [message('2', '允许')], get_updates_buf: 'second' })
+  ;(await f.poll(4)).answer({ msgs: [message('2', '允许')], get_updates_buf: 'second' })
   await until(() => f.sent.length === 3)
   assert.equal(f.answers[0].scope, 'once')
   assert.equal((await history(f.host, chat)).turns[0].status, 'completed')
@@ -477,31 +474,28 @@ test('one Weixin expiry response cannot invalidate a working login or a pending 
 test('Weixin reports a missed error on recovery after restart, never replaying the answer or leaking it to a new binding', async t => {
   const f = await fixture(t)
   await f.bind()
-  await until(() => f.polls.length === 1)
-  f.polls[0].answer({ msgs: [message('1', '原始问题')], get_updates_buf: 'first' })
+  ;(await f.poll(1)).answer({ msgs: [message('1', '原始问题')], get_updates_buf: 'first' })
   await until(() => f.sent.length === 1 && f.polls.length === 2)
   f.failSend('network')
   f.polls[1].answer(new Response('private-error', { status: 503 }))
   const diagnostics = async () => (await f.host.url('/api/apps/weixin/diagnostics')).json()
   await until(async () => (await diagnostics()).failures.length === 2)
-  assert.equal(f.sent.length, 2)
+  expectLength(f.sent, 2)
   assert.match(f.sent[1].item_list[0].text_item.text, /HTTP 503/)
   await f.restart()
   f.failSend(undefined)
-  await until(() => f.polls.length === 3)
-  f.polls[2].answer({ ret: 0 })
+  ;(await f.poll(3)).answer({ ret: 0 })
   await until(() => f.sent.length === 3)
   const note = f.sent[2].item_list[0].text_item.text
   assert.match(note, /恢复收信.*未确认送达/)
   assert.doesNotMatch(note, /原始问题|private-|答复/)
-  await until(() => f.polls.length === 4)
+  await f.poll(4)
   f.failSend('network')
   f.polls[3].answer({ ret: -1 })
   await until(async () => (await diagnostics()).failures.length === 4)
   await f.bind()
   f.failSend(undefined)
-  await until(() => f.polls.length === 5)
-  f.polls[4].answer({ msgs: [message('2', '新会话')], get_updates_buf: 'new' })
+  ;(await f.poll(5)).answer({ msgs: [message('2', '新会话')], get_updates_buf: 'new' })
   await until(() => f.sent.length >= 5 && f.polls.length === 6)
   assert.deepEqual(f.sent.slice(4).map(m => m.item_list[0].text_item.text), ['答复 新会话'])
 })
@@ -509,12 +503,11 @@ test('Weixin reports a missed error on recovery after restart, never replaying t
 test('a provider failure reaches the originating Weixin peer immediately without exposing exception details', async t => {
   const f = await fixture(t, undefined, [], async () => { throw new Error('private-exception') })
   const { chat } = await f.bind()
-  await until(() => f.polls.length === 1)
+  await f.poll(1)
   const inbound = message('1', '处理任务')
   f.polls[0].answer({ msgs: [inbound], get_updates_buf: 'one' })
   await until(() => f.sent.length === 1)
-  assert.equal(f.sent[0].to_user_id, inbound.from_user_id)
-  assert.equal(f.sent[0].context_token, inbound.context_token)
+  expectFields(f.sent[0], { to_user_id: inbound.from_user_id, context_token: inbound.context_token })
   assert.match(f.sent[0].item_list[0].text_item.text, /未能完成回复/)
   assert.doesNotMatch(f.sent[0].item_list[0].text_item.text, /private-/)
   assert.equal((await history(f.host, chat)).turns[0].status, 'failed')
@@ -526,24 +519,24 @@ test('an expired Weixin probe stops polling before workflow messages can fall th
   writeSteps(dir, 'wait', ['weixin.receive', { filter: '确认' }])
   const f = await fixture(t, dir)
   const { chat } = await f.bind()
-  const { workflows, nodes } = f.host.host.ctx
+  const { workflows, nodes } = f.host.ctx
   const { runId } = await workflows.start('wait')
   await workflows.waitForIdle()
-  await until(() => f.polls.length === 1)
+  await f.poll(1)
   const probe = () => f.host.url('/api/apps/weixin/probe', post)
   f.failProbe(true)
-  assert.equal((await probe()).status, 502)
+  await expectStatus(probe(), 502)
   assert.ok(f.polls[0].signal.aborted)
   assert.equal(nodes.get('weixin.receive'), undefined)
-  assert.equal((await f.channels())[0].targets.length, 0)
+  expectLength((await f.channels())[0].targets, 0)
   const batch = { msgs: [message('82', '确认')], get_updates_buf: 'consumed' }
   f.polls[0].answer(batch)
   f.failProbe(false)
   assert.ok((await probe()).ok)
-  await until(() => f.polls.length === 2)
+  await f.poll(2)
   assert.equal(f.polls[1].cursor, '')
   f.polls[1].answer(batch)
-  await until(() => f.polls.length === 3)
+  await f.poll(3)
   await workflows.waitForIdle()
   assert.equal((await workflows.get(runId))!.status, 'completed')
   assert.deepEqual((await history(f.host, chat)).turns, [])
@@ -554,7 +547,7 @@ test('Weixin removes nodes on expiry and cancels a download when the receiving r
   writeSteps(dir, 'wait', ['weixin.receive'])
   const f = await fixture(t, dir)
   await f.bind()
-  const { nodes, workflows } = f.host.host.ctx
+  const { nodes, workflows } = f.host.ctx
   const { runId } = await workflows.start('wait')
   await workflows.waitForIdle()
   f.failProbe(true)
@@ -564,7 +557,7 @@ test('Weixin removes nodes on expiry and cancels a download when the receiving r
   f.failProbe(false)
   assert.ok((await f.host.url('/api/apps/weixin/probe', post)).ok)
   assert.ok(nodes.get('weixin.receive'))
-  await until(() => f.polls.length === 2)
+  await f.poll(2)
   let download: AbortSignal | undefined
   f.downloads.push(signal => new Promise((_, reject) => {
     download = signal
@@ -574,11 +567,11 @@ test('Weixin removes nodes on expiry and cancels a download when the receiving r
   f.polls[1].answer({ msgs: [msg, msg], get_updates_buf: 'stop' })
   await until(() => !!download)
   await workflows.cancel(runId)
-  await until(() => f.polls.length === 3)
+  await f.poll(3)
   assert.ok(download?.aborted)
   assert.equal((await workflows.get(runId))?.status, 'cancelled')
-  assert.equal(f.prompts.length, 0)
-  assert.equal(f.sent.length, 0)
+  expectLength(f.prompts, 0)
+  expectLength(f.sent, 0)
 })
 
 test('Weixin waits persist, consume each message once and isolate Agent messages and replacement bindings', async t => {
@@ -587,7 +580,7 @@ test('Weixin waits persist, consume each message once and isolate Agent messages
   const f = await fixture(t, dir)
   const { chat } = await f.bind()
   async function start() {
-    const { workflows } = f.host.host.ctx
+    const { workflows } = f.host.ctx
     const { runId } = await workflows.start('wait')
     await workflows.waitForIdle()
     assert.equal((await workflows.get(runId))?.status, 'waiting')
@@ -596,23 +589,23 @@ test('Weixin waits persist, consume each message once and isolate Agent messages
   const first = await start()
   const second = await start()
   await f.restart()
-  await until(() => f.polls.length === 2)
-  const { workflows } = f.host.host.ctx
+  await f.poll(2)
+  const { workflows } = f.host.ctx
   const yes = message('4', '同意')
   const old = { ...message('1', '过去的同意'), create_time_ms: 1 }
   f.polls[1].answer({ msgs: [old, message('3', '天气'), yes, yes], get_updates_buf: 'batch' })
-  await until(() => f.polls.length === 3)
+  await f.poll(3)
   assert.deepEqual((await workflows.get(first))?.output, { messageId: '4', chatId: (await f.channels())[0].targets[0].id, text: '同意', messageType: 'text', images: [], imageError: '' })
   assert.equal((await workflows.get(second))?.status, 'waiting')
   assert.deepEqual(f.prompts.map(p => p.text), ['过去的同意', '天气'])
   await f.restart()
-  await until(() => f.polls.length === 4)
+  await f.poll(4)
   assert.equal(f.polls[3].cursor, 'batch')
   f.polls[3].answer({ msgs: [yes, message('3', '同意'), message('5', '同意 2')], get_updates_buf: 'next' })
-  await until(() => f.polls.length === 5)
-  const current = f.host.host.ctx.workflows
+  await f.poll(5)
+  const current = f.host.ctx.workflows
   assert.equal(((await current.get(second))!.output as any).messageId, '5')
-  assert.equal(f.prompts.length, 2)
+  expectLength(f.prompts, 2)
   const received = (await history(f.host, chat)).workflowMessages
   assert.deepEqual(received.map((m: any) => m.runs[0].runId), [first, second])
   const stale = await start()
@@ -620,12 +613,11 @@ test('Weixin waits persist, consume each message once and isolate Agent messages
   assert.equal(replacement.chat, chat)
   const cancelled = await start()
   await current.cancel(cancelled)
-  await until(() => f.polls.length === 6)
-  f.polls[5].answer({ msgs: [yes], get_updates_buf: 'rebound' })
-  await until(() => f.polls.length === 7)
+  ;(await f.poll(6)).answer({ msgs: [yes], get_updates_buf: 'rebound' })
+  await f.poll(7)
   assert.equal((await current.get(cancelled))?.status, 'cancelled')
   assert.equal((await current.get(stale))?.status, 'waiting')
-  assert.equal(f.prompts.length, 3)
+  expectLength(f.prompts, 3)
   assert.deepEqual((await history(f.host, replacement.chat)).workflowMessages, received)
   assert.deepEqual((await history(f.host, chat)).workflowMessages, received)
   await current.cancel(stale)
@@ -637,18 +629,17 @@ test('Weixin workflow images round-trip as blobs and uploads never expose creden
   writeSteps(dir, 'image', ['weixin.send', { messageType: 'image', path: '{{input.path}}' }])
   const f = await fixture(t, dir)
   const { chat } = await f.bind()
-  const { workflows, blobs } = f.host.host.ctx
+  const { workflows, blobs } = f.host.ctx
   const { runId } = await workflows.start('receive')
   await workflows.waitForIdle()
   f.downloads.push(() => new Response(png))
   const msg = photo('8', [{ media: { encrypt_query_param: 'private-photo' } }], '收图')
   f.polls[0].answer({ msgs: [msg, msg], get_updates_buf: 'image' })
-  await until(() => f.polls.length === 2)
-  assert.equal(f.prompts.length, 0)
+  await f.poll(2)
+  expectLength(f.prompts, 0)
   const output = (await workflows.get(runId))!.output as any
   const [file] = output.images
-  assert.equal(file.mime, 'image/png')
-  assert.equal(file.size, png.length)
+  expectFields(file, { mime: 'image/png', size: png.length })
   assert.deepEqual(Buffer.from(blobs!.get(file.id)), png)
   assert.doesNotMatch(JSON.stringify(await workflows.getEvents(runId)), /private-|data:image/)
   async function send(path: string) {
@@ -686,13 +677,13 @@ test('Weixin workflow images round-trip as blobs and uploads never expose creden
   assert.equal(await send(path), 'failed')
   writeFileSync(path, 'not an image')
   assert.equal(await send(path), 'failed')
-  assert.equal(f.sent.length, 2)
+  expectLength(f.sent, 2)
 })
 
 test('Weixin accepts photo-only messages and captions, attaches decrypted images once and keeps CDN details private', async t => {
   const f = await fixture(t)
   const { chat } = await f.bind()
-  await until(() => f.polls.length === 1)
+  await f.poll(1)
   const key = randomBytes(16)
   const cipher = createCipheriv('aes-128-ecb', key, null)
   const encrypted = Buffer.concat([cipher.update(png), cipher.final()])
@@ -708,12 +699,12 @@ test('Weixin accepts photo-only messages and captions, attaches decrypted images
   f.polls[0].answer({ msgs: [
     { ...first, from_user_id: 'other' }, { ...first, group_id: 'other' }, first, first, next,
   ], get_updates_buf: 'after-images' })
-  await until(() => f.polls.length === 2)
+  await f.poll(2)
   const downloads = f.requests.filter(r => r.url.hostname.endsWith('.cdn.weixin.qq.com'))
-  assert.equal(downloads.length, 4)
+  expectLength(downloads, 4)
   assert.equal(downloads[0].url.searchParams.get('encrypted_query_param'), media.encrypt_query_param)
   assert.equal(downloads[1].url.href, full_url)
-  assert.equal(f.prompts.length, 2)
+  expectLength(f.prompts, 2)
   assert.match(f.prompts[0].text, /图片内容/)
   assert.deepEqual(f.prompts[0].images, [imageUrl])
   assert.equal(f.prompts[1].text, '这几张图有什么不同？')
@@ -725,7 +716,7 @@ test('Weixin accepts photo-only messages and captions, attaches decrypted images
   assert.equal(f.polls[1].cursor, 'after-images')
   await f.restart()
   const { turns } = await history(f.host, chat)
-  assert.equal(turns.length, 2)
+  expectLength(turns, 2)
   assert.equal(turns[0].input.source, '微信')
   assert.deepEqual(turns[0].input.images, [imageUrl])
   assert.deepEqual(turns[1].input.images, [imageUrl, imageUrl, imageUrl])
@@ -737,7 +728,7 @@ test('Weixin accepts photo-only messages and captions, attaches decrypted images
 test('Weixin records invalid or excessive photos as failed, notifies the sender and continues the batch', async t => {
   const f = await fixture(t)
   const { chat } = await f.bind()
-  await until(() => f.polls.length === 1)
+  await f.poll(1)
   const item = { media: { encrypt_query_param: 'private' } }
   f.downloads.push(() => new Response('invalid'), () => new Response('error', { status: 403 }),
     () => new Response(png, { headers: { 'content-length': String(9 * 1024 * 1024) } }),
@@ -747,13 +738,13 @@ test('Weixin records invalid or excessive photos as failed, notifies the sender 
     bad, bad, photo('2', [item]), photo('3', [item], '有字也不能忽略图片'),
     photo('4', Array(7).fill(item)), photo('5', [item]), photo('6', [item]), message('7', '继续'),
   ], get_updates_buf: 'after-failure' })
-  await until(() => f.polls.length === 2)
-  assert.equal(f.downloads.length, 0)
+  await f.poll(2)
+  expectLength(f.downloads, 0)
   assert.equal(f.requests.some(r => r.url.hostname === '127.0.0.1'), false)
   const { turns } = await history(f.host, chat)
   assert.deepEqual(turns.map((t: any) => t.status), [...Array(6).fill('failed'), 'completed'])
   assert.deepEqual(f.prompts.map(p => p.text), ['继续'])
-  assert.equal(f.sent.length, 7)
+  expectLength(f.sent, 7)
   for (let i = 0; i < 6; i++) {
     const hint = f.sent[i].item_list[0].text_item.text
     assert.equal(turns[i].error, hint)
@@ -765,7 +756,7 @@ test('Weixin records invalid or excessive photos as failed, notifies the sender 
 test('Disconnect cancels in-flight Weixin image downloads without calling the model or replying', async t => {
   const f = await fixture(t)
   const { chat } = await f.bind()
-  await until(() => f.polls.length === 1)
+  await f.poll(1)
   let pending: AbortSignal | undefined
   f.downloads.push(signal => new Promise((_resolve, reject) => {
     pending = signal
@@ -776,16 +767,16 @@ test('Disconnect cancels in-flight Weixin image downloads without calling the mo
   assert.ok((await f.host.url('/api/apps/weixin/disconnect', post)).ok)
   assert.equal(pending?.aborted, true)
   await until(async () => (await history(f.host, chat)).turns[0].status === 'interrupted')
-  assert.equal(f.prompts.length, 0)
-  assert.equal(f.sent.length, 0)
+  expectLength(f.prompts, 0)
+  expectLength(f.sent, 0)
 })
 
 test('Weixin QR binds Personal Agent, checks PIN and origins, and keeps local prompts private', async t => {
   const f = await fixture(t)
   const h = f.host
-  assert.equal((await h.url('/api/apps/weixin/scan', { method: 'POST', body: {} })).status, 403)
-  assert.equal((await f.scan({ project: 'missing' })).status, 400)
-  const [{ id: project, cwd }] = h.host.ctx.agents.channelProjects()
+  await expectStatus(h.url('/api/apps/weixin/scan', { method: 'POST', body: {} }), 403)
+  await expectStatus(f.scan({ project: 'missing' }), 400)
+  const [{ id: project, cwd }] = h.ctx.agents.channelProjects()
   const response = await f.scan({ project })
   assert.equal(response.headers.get('cache-control'), 'no-store')
   const { ticket, image } = await response.json()
@@ -797,36 +788,31 @@ test('Weixin QR binds Personal Agent, checks PIN and origins, and keeps local pr
     { status: 'confirmed_but_need_verifycode' }, f.confirmed)
   assert.deepEqual(await (await f.scan({ ticket })).json(), { status: 1 })
   assert.deepEqual(await (await f.scan({ ticket })).json(), { status: 3 })
-  assert.equal((await f.scan({ ticket, pin: 'bad' })).status, 400)
+  await expectStatus(f.scan({ ticket, pin: 'bad' }), 400)
   assert.deepEqual(await (await f.scan({ ticket, pin: '0123' })).json(), { status: 2 })
   assert.equal(f.requests[3].url.hostname, 'regional.weixin.qq.com')
   assert.equal(f.requests[3].url.searchParams.get('verify_code'), '0123')
-  assert.equal((await f.scan({ ticket })).status, 409)
-  await until(() => f.polls.length === 1)
+  await expectStatus(f.scan({ ticket }), 409)
+  await f.poll(1)
   const updates = f.requests.find(r => r.url.pathname.endsWith('/getupdates'))!
   assert.equal(updates.headers.get('authorization'), 'Bearer private-token')
   assert.equal(updates.body.base_info.bot_agent, 'Flowx/0.1.0')
   const app = await f.meta()
-  assert.equal(app.status, 'connected')
-  assert.equal(app.view, 'weixin')
+  expectFields(app, { status: 'connected', view: 'weixin' })
   const { chat } = app.agentChat
   assert.equal(app.agentChat.project, project)
   const [entry] = await f.channels()
-  assert.deepEqual((await (await h.url('/api/agent')).json()).chats, [])
-  assert.equal(entry.id, chat)
-  assert.equal(entry.connected, true)
-  assert.equal(entry.title, 'Personal Agent')
+  assert.deepEqual((await h.json('/api/agent')).chats, [])
+  expectFields(entry, { id: chat, connected: true, title: 'Personal Agent' })
   const [target] = entry.targets
   assert.equal(target.name, '微信')
   assert.equal(entry.mode, 'auto')
   assert.match(target.sendBlocked, /先在微信里给 ClawBot/)
   const input = { chat, project, provider: 'codex', text: 'local' }
   const turn = (body: object) => h.url('/api/agent/turns', { ...agent, body })
-  const firstSend = await turn({ ...input, direct: target.id })
-  assert.equal(firstSend.status, 409)
-  assert.equal((await firstSend.json()).error.code, 'CHANNEL_NOT_READY')
-  assert.equal(f.sent.length, 0)
-  assert.equal(f.prompts.length, 0)
+  assert.equal((await expectJson(turn({ ...input, direct: target.id }), 409)).error.code, 'CHANNEL_NOT_READY')
+  expectLength(f.sent, 0)
+  expectLength(f.prompts, 0)
   assert.deepEqual((await history(h, chat)).turns, [])
   const first = message('9007199254740992', '你好')
   const next = message('9007199254740993', '继续')
@@ -834,7 +820,7 @@ test('Weixin QR binds Personal Agent, checks PIN and origins, and keeps local pr
     { ...first, from_user_id: 'mallory' }, { ...first, group_id: 'group' }, { ...first, to_user_id: 'other-bot' },
     { ...first, message_type: 2 }, first, first, next,
   ] })
-  await until(() => f.polls.length === 2)
+  await f.poll(2)
   assert.deepEqual(f.prompts.map(p => [p.cwd, p.mode, p.text]), [[cwd, 'auto', '你好'], [cwd, 'auto', '继续']])
   assert.equal(f.prompts[1].history?.[0].text, '你好')
   assert.equal(f.prompts[0].channel?.name, 'Personal Agent')
@@ -856,21 +842,21 @@ test('Weixin QR binds Personal Agent, checks PIN and origins, and keeps local pr
   assert.equal(Buffer.from(payload).includes('private-'), false)
   assert.equal((await f.channels())[0].resumable, false)
   assert.equal((await f.channels())[0].targets[0].sendBlocked, undefined)
-  await assert.rejects(h.host.ctx.agents.call({ ...input, strategy: 'resume' }, { runId: 'r', callIndex: 0 },
+  await assert.rejects(h.ctx.agents.call({ ...input, strategy: 'resume' }, { runId: 'r', callIndex: 0 },
     new AbortController().signal), /不可|没有可复用/)
-  assert.equal((await h.url('/api/agent/projects/' + project + '/hide', { ...agent, body: {} })).status, 400)
-  assert.equal((await h.url('/api/agent/chats/' + chat + '/edit', { ...agent, body: { archive: true } })).status, 400)
-  assert.equal((await turn({ ...input, mode: 'ask' })).status, 400)
+  await expectStatus(h.url('/api/agent/projects/' + project + '/hide', { ...agent, body: {} }), 400)
+  await expectStatus(h.url('/api/agent/chats/' + chat + '/edit', { ...agent, body: { archive: true } }), 400)
+  await expectStatus(turn({ ...input, mode: 'ask' }), 400)
   assert.ok((await turn({ ...input, chat: undefined, text: 'ordinary' })).ok)
   assert.ok((await turn(input)).ok)
   await until(async () => (await history(h, chat)).turns.at(-1)?.status === 'completed')
-  assert.equal(f.sent.length, 2)
-  assert.equal((await turn({ ...input, chat: undefined, direct: target.id })).status, 400)
+  expectLength(f.sent, 2)
+  await expectStatus(turn({ ...input, chat: undefined, direct: target.id }), 400)
   assert.ok((await turn({ ...input, direct: target.id, text: '只发到手机' })).ok)
   await until(() => f.sent.length === 3)
   assert.equal(f.sent[2].item_list[0].text_item.text, '只发到手机')
   assert.equal(f.sent[2].context_token, next.context_token)
-  assert.equal(f.prompts.length, 4)
+  expectLength(f.prompts, 4)
   assert.equal(f.prompts.find(p => p.text === 'ordinary')?.channel, undefined)
   assert.equal(f.prompts.find(p => p.text === 'local')?.channel, f.prompts[0].channel)
   assert.ok((await h.url('/api/agent/chats/' + chat + '/mode', {
@@ -879,18 +865,18 @@ test('Weixin QR binds Personal Agent, checks PIN and origins, and keeps local pr
   await f.restart()
   assert.equal(f.prompts[0].channel?.signal.aborted, true)
   assert.ok(f.polls[1].signal.aborted)
-  await until(() => f.polls.length === 3)
+  await f.poll(3)
   assert.equal(f.polls[2].cursor, 'private-cursor')
   assert.equal((await f.meta()).agentChat.chat, chat)
   assert.equal((await f.channels()).find((c: any) => c.id === chat).targets[0].sendBlocked, undefined)
   f.polls[2].answer({ msgs: [next, message('3', '重启后')] })
-  await until(() => f.polls.length === 4)
-  assert.equal(f.sent.length, 4)
+  await f.poll(4)
+  expectLength(f.sent, 4)
   assert.equal(f.sent[3].item_list[0].text_item.text, '答复 重启后')
   assert.equal(f.prompts.at(-1)?.mode, 'ask')
   assert.notEqual(f.prompts.at(-1)?.channel, f.prompts[0].channel)
   assert.doesNotMatch(JSON.stringify(f.prompts.at(-1)?.history), /只发到手机|ordinary/)
-  assert.equal((await history(f.host, chat)).turns.length, 5)
+  expectLength((await history(f.host, chat)).turns, 5)
 })
 
 test('Weixin records each acknowledged text fragment, even if a later fragment fails', async t => {
@@ -899,7 +885,7 @@ test('Weixin records each acknowledged text fragment, even if a later fragment f
   writeSteps(dir, 'forecast', ['weixin.receive'], ['weixin.send', { text: first + '天气' }])
   const f = await fixture(t, dir)
   const { chat } = await f.bind()
-  const { workflows } = f.host.host.ctx
+  const { workflows } = f.host.ctx
   const { runId } = await workflows.start('forecast')
   await workflows.waitForIdle()
   f.failSend('network', 1)
@@ -916,9 +902,8 @@ test('Weixin workflow receipts during an approval leave the same request active 
   writeSteps(dir, 'weather', ['weixin.send', { text: '天气通知' }], ['weixin.receive', { filter: '已阅' }])
   const f = await fixture(t, dir)
   const { chat } = await f.bind()
-  const { workflows } = f.host.host.ctx
-  await until(() => f.polls.length === 1)
-  f.polls[0].answer({ msgs: [message('1', 'approve')], get_updates_buf: 'one' })
+  const { workflows } = f.host.ctx
+  ;(await f.poll(1)).answer({ msgs: [message('1', 'approve')], get_updates_buf: 'one' })
   await until(() => f.sent.length === 1 && f.polls.length === 2)
   const original = await history(f.host, chat)
   const events = await openSse(f.host.base + '/api/agent/events')
@@ -927,7 +912,7 @@ test('Weixin workflow receipts during an approval leave the same request active 
   assert.equal((await workflows.get(runId))?.status, 'waiting')
   const reply = message('2', '已阅')
   f.polls[1].answer({ msgs: [reply, reply], get_updates_buf: 'two' })
-  await until(() => f.polls.length === 3)
+  await f.poll(3)
   const current = await history(f.host, chat)
   for (const message of current.workflowMessages) {
     const event = await events.waitForEvent(e => e.event === 'workflow-message', message.text)
@@ -935,10 +920,10 @@ test('Weixin workflow receipts during an approval leave the same request active 
   }
   await events.close()
   assert.deepEqual(current.requests, original.requests)
-  assert.equal(current.requests.length, 1)
-  assert.equal(current.turns.length, 1)
-  assert.equal(f.prompts.length, 1)
-  assert.equal(f.answers.length, 0)
+  expectLength(current.requests, 1)
+  expectLength(current.turns, 1)
+  expectLength(f.prompts, 1)
+  expectLength(f.answers, 0)
   assert.deepEqual(current.workflowMessages.map((m: any) => [m.text, m.afterTurn, m.runs[0].runId]),
     [['天气通知', original.turns[0].id, runId], ['已阅', original.turns[0].id, runId]])
   f.polls[2].answer({ msgs: [message('3', '允许'), message('4', '继续')], get_updates_buf: 'three' })
@@ -946,18 +931,18 @@ test('Weixin workflow receipts during an approval leave the same request active 
   assert.equal(f.answers[0].scope, 'once')
   assert.equal(f.prompts[1].text, '继续')
   assert.doesNotMatch(JSON.stringify(f.prompts[1].history), /天气通知|已阅/)
-  assert.equal((await history(f.host, chat)).turns.length, 2)
+  expectLength((await history(f.host, chat)).turns, 2)
 })
 
 test('a pending workflow approval reaches the bound Weixin owner after the first message and stays out of chat history', async t => {
   const f = await fixture(t, makeTempDir())
   const { chat } = await f.bind()
-  const { definitions, workflows } = f.host.host.ctx
+  const { definitions, workflows } = f.host.ctx
   definitions.saveGraph({ id: 'daily', nodes: [{ id: 'step', type: 'agent.call',
     config: { mode: 'ask', text: 'approve', approvalChat: (await f.channels())[0].targets[0].id } }], edges: [] })
   const { runId } = await workflows.start('daily')
   await until(() => f.prompts.length === 1)
-  assert.equal(f.sent.length, 0)
+  expectLength(f.sent, 0)
   let index = 0
   const update = async (...msgs: object[]) => {
     await until(() => f.polls.length > index)
@@ -974,7 +959,7 @@ test('a pending workflow approval reaches the bound Weixin owner after the first
   await until(async () => (await workflows.get(inbox.runId))?.status === 'waiting')
   const once = message('2', '允许')
   await update({ ...once, from_user_id: 'stranger' }, { ...once, group_id: 'group' })
-  assert.equal(f.answers.length, 0)
+  expectLength(f.answers, 0)
   await update(once, once)
   await until(() => f.answers.length === 1)
   await workflows.waitForIdle()
@@ -985,7 +970,7 @@ test('a pending workflow approval reaches the bound Weixin owner after the first
   await workflows.waitForIdle()
   assert.equal((await workflows.get(inbox.runId))?.status, 'completed')
   assert.doesNotMatch(texts(), /private-tool|答复 approve/)
-  assert.equal((await history(f.host, chat)).turns.length, 1)
+  expectLength((await history(f.host, chat)).turns, 1)
 })
 
 test('Weixin reserves exact live approval commands and leaves other text to a matching workflow', async t => {
@@ -993,7 +978,7 @@ test('Weixin reserves exact live approval commands and leaves other text to a ma
   writeSteps(dir, 'inbox', ['weixin.receive', {}])
   const f = await fixture(t, dir)
   await f.bind()
-  const { workflows } = f.host.host.ctx
+  const { workflows } = f.host.ctx
   let index = 0
   const update = async (msg: object) => {
     await until(() => f.polls.length > index)
@@ -1013,7 +998,7 @@ test('Weixin reserves exact live approval commands and leaves other text to a ma
   assert.equal((await workflows.get(first))?.status, 'completed')
   const second = await wait()
   await update({ ...message('3', '允许'), create_time_ms: 1 })
-  assert.equal(f.answers.length, 0)
+  expectLength(f.answers, 0)
   assert.equal((await workflows.get(second))?.status, 'waiting')
   await update(message('4', '拒绝'))
   await until(() => f.answers.length === 1)
@@ -1022,7 +1007,7 @@ test('Weixin reserves exact live approval commands and leaves other text to a ma
   await update(message('5', '允许'))
   await workflows.waitForIdle()
   assert.equal((await workflows.get(second))?.status, 'completed')
-  assert.equal(f.prompts.length, 1)
+  expectLength(f.prompts, 1)
 })
 
 test('Weixin polls during approvals, consumes only owner replies once and queues ordinary messages separately', async t => {
@@ -1040,7 +1025,7 @@ test('Weixin polls during approvals, consumes only owner replies once and queues
   assert.match(sent(0), /允许此次对话/)
   const once = message('3', '允许')
   await update({ ...once, from_user_id: 'stranger' }, { ...once, group_id: 'group' })
-  assert.equal(f.answers.length, 0)
+  expectLength(f.answers, 0)
   await update(once, once)
   await until(() => !!sent(2))
   assert.equal(f.answers[0].scope, 'once')
@@ -1067,21 +1052,20 @@ test('Weixin polls during approvals, consumes only owner replies once and queues
   assert.equal(sent(8), '答复 ask')
   assert.equal(f.sent[8].context_token, 'private-context-9')
   assert.deepEqual(f.prompts.map(p => p.text), ['approve', '排队', 'approve', 'approve', 'ask'])
-  assert.equal((await history(f.host, chat)).turns.length, 5)
+  expectLength((await history(f.host, chat)).turns, 5)
 })
 
 test('Weixin keeps secret fields local and replays the ordinary backlog after an interrupted turn', async t => {
   const f = await fixture(t)
   const { chat } = await f.bind()
-  await until(() => f.polls.length === 1)
-  f.polls[0].answer({ msgs: [message('1', 'private')], get_updates_buf: 'one' })
+  ;(await f.poll(1)).answer({ msgs: [message('1', 'private')], get_updates_buf: 'one' })
   await until(() => f.sent.length === 1 && f.polls.length === 2)
   assert.match(f.sent[0].item_list[0].text_item.text, /私密/)
   assert.doesNotMatch(JSON.stringify(f.sent), /private question/)
   f.polls[1].answer({ msgs: [message('2', 'private answer')], get_updates_buf: 'two' })
-  await until(() => f.polls.length === 3)
+  await f.poll(3)
   const { requests } = await history(f.host, chat)
-  assert.equal(f.answers.length, 0)
+  expectLength(f.answers, 0)
   assert.ok((await f.host.url('/api/agent/chats/' + chat + '/reply', { ...agent, body: {
     request: requests[0].id, accept: false,
   } })).ok)
@@ -1098,28 +1082,28 @@ test('Weixin keeps secret fields local and replays the ordinary backlog after an
 test('Weixin rejects untrusted QR destinations and cancels old approvals on replacement or disconnect', async t => {
   const f = await fixture(t)
   const { chat } = await f.bind()
-  await until(() => f.polls.length === 1)
+  await f.poll(1)
   for (const status of [{ status: 'scaned_but_redirect', redirect_host: '127.0.0.1' },
     { ...f.confirmed, baseurl: 'https://ilinkai.weixin.qq.com.invalid' }]) {
     const { ticket } = await (await f.scan({})).json()
     f.statuses.push(status)
-    assert.equal((await f.scan({ ticket })).status, 502)
+    await expectStatus(f.scan({ ticket }), 502)
     assert.equal((await f.meta()).agentChat.chat, chat)
   }
-  assert.equal((await f.channels()).length, 1)
+  expectLength((await f.channels()), 1)
   f.polls[0].answer({ msgs: [message('1', 'approve'), message('2', 'must not run')] })
   await until(() => f.sent.length === 1)
   assert.match(f.sent[0].item_list[0].text_item.text, /确认/)
   assert.doesNotMatch(JSON.stringify(f.sent), /private-tool/)
   assert.equal((await history(f.host, chat)).requests[0].sessionHint, 'all')
-  await until(() => f.polls.length === 2)
+  await f.poll(2)
   const second = await f.bind()
   assert.equal(second.chat, chat)
-  await until(() => f.polls.length === 3)
+  await f.poll(3)
   assert.ok(f.polls[1].signal.aborted)
   assert.equal((await history(f.host, chat)).turns[0].status, 'interrupted')
-  assert.equal(f.sent.length, 1)
-  assert.equal(f.prompts.length, 1)
+  expectLength(f.sent, 1)
+  expectLength(f.prompts, 1)
   assert.match((await f.channels()).find((c: any) => c.id === second.chat).targets[0].sendBlocked, /ClawBot/)
   f.failSend('network')
   f.polls[2].answer({ msgs: [message('1', '新会话')] })
@@ -1133,23 +1117,23 @@ test('Weixin rejects untrusted QR destinations and cancels old approvals on repl
   assert.ok((await f.host.url('/api/apps/weixin/disconnect', post)).ok)
   assert.equal((await f.meta()).status, 'disconnected')
   assert.ok(f.polls[3].signal.aborted)
-  assert.equal(await f.host.host.ctx.apps.connection('weixin'), undefined)
-  assert.equal((await f.channels())[0].targets.length, 0)
-  assert.equal((await f.host.url('/api/agent/turns', { ...agent, body: { ...second, provider: 'codex', text: 'stale', direct: 'missing' } })).status, 400)
+  assert.equal(await f.host.ctx.apps.connection('weixin'), undefined)
+  expectLength((await f.channels())[0].targets, 0)
+  await expectStatus(f.host.url('/api/agent/turns', { ...agent, body: { ...second, provider: 'codex', text: 'stale', direct: 'missing' } }), 400)
   const path = '/api/agent/chats/' + second.chat
   for (const body of [{ title: 'ordinary' }, { archive: true }]) {
-    assert.equal((await f.host.url(path + '/edit', { ...agent, body })).status, 400)
+    await expectStatus(f.host.url(path + '/edit', { ...agent, body }), 400)
   }
   // Neither an archive flag nor removal of the working directory changes channel ownership.
   openFlowxDatabase(f.host.dataDir).prepare('UPDATE agent_chats SET archived=1 WHERE id=?').run(second.chat)
-  assert.deepEqual(await (await f.host.url('/api/agent/archive')).json(), [])
-  assert.equal((await f.host.url(path + '/restore', { ...agent, body: {} })).status, 404)
-  assert.equal((await f.host.url('/api/agent/projects/' + second.project + '/hide', { ...agent, body: {} })).status, 200)
+  assert.deepEqual(await f.host.json('/api/agent/archive'), [])
+  await expectStatus(f.host.url(path + '/restore', { ...agent, body: {} }), 404)
+  await expectStatus(f.host.url('/api/agent/projects/' + second.project + '/hide', { ...agent, body: {} }), 200)
   await f.restart()
-  const meta = await (await f.host.url('/api/agent')).json()
+  const meta = await f.host.json('/api/agent')
   assert.deepEqual(meta.chats, [])
   assert.deepEqual(meta.projects, [])
-  assert.equal(meta.channels.length, 1)
+  expectLength(meta.channels, 1)
   assert.ok(meta.channels.every((c: any) => !c.connected && !c.resumable && c.projectName))
   assert.equal((await history(f.host, second.chat)).turns[1].input.text, '新会话')
 })
@@ -1159,10 +1143,7 @@ test('Apps QR dialog accepts the phone PIN and opens the independent Personal Ag
   const { window } = new JSDOM('<div id="flowx-root"></div>', { url: f.host.base })
   const { document, Node } = window
   Object.assign(globalThis, { window, document, Node })
-  Object.assign(window.HTMLDialogElement.prototype, {
-    showModal(this: HTMLDialogElement) { this.open = true },
-    close(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new window.Event('close')) },
-  })
+  mockDialogs(true)
   const fetchFromHost = globalThis.fetch
   t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) =>
     fetchFromHost(url.startsWith('/') ? f.host.base + url : url, init))
@@ -1176,10 +1157,9 @@ test('Apps QR dialog accepts the phone PIN and opens the independent Personal Ag
     window.close()
     for (const key of ['window', 'document', 'Node']) Reflect.deleteProperty(globalThis, key)
   })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   find('[data-nav="apps"]').click()
   await until(() => !!find('[aria-label="＋ 连接 微信"]'))
-  assert.equal(find('.fx-apps-account'), null)
+  absent('.fx-apps-account')
   f.statuses.push({ status: 'need_verifycode' }, f.confirmed)
   find('[aria-label="＋ 连接 微信"]').click()
   await until(() => !!find('dialog img[src]'))
@@ -1194,28 +1174,26 @@ test('Apps QR dialog accepts the phone PIN and opens the independent Personal Ag
   const account = find('[data-filter="category:即时通讯"] + .fx-apps-account')
   const app = await f.meta()
   assert.equal(account.textContent, '微信 - ' + app.label)
-  assert.equal(account.getAttribute('aria-current'), 'page')
-  assert.equal(find('.fx-weixin h1').textContent, '微信 · OpenClaw')
+  expectAttribute(account, 'aria-current', 'page')
+  expectText('.fx-weixin h1', '微信 · OpenClaw')
   assert.match(find('.fx-weixin').textContent, /Personal Agent/)
   assert.match(find('.fx-weixin').textContent, /新会话默认「帮我批准」/)
   assert.ok(find('.fx-weixin').textContent.includes(app.projects[0].cwd))
   assert.doesNotMatch(find('.fx-weixin').textContent, /private-|hidden-qr/)
   find('.fx-weixin .fx-btn-primary').click()
   await until(() => !!find('.ag-channel'))
-  assert.equal(find('.fx-weixin'), null)
-  assert.equal(find('.ag-head').textContent, 'Personal Agent')
-  assert.equal(find('.ag-head [aria-label="新建聊天"]'), null)
+  absent('.fx-weixin')
+  expectText('.ag-head', 'Personal Agent')
+  absent('.ag-head [aria-label="新建聊天"]')
   await until(() => !!find('.ag-model')?.textContent.includes('Claw model'))
   assert.match(find('.ag-model').textContent, /中/)
   assert.ok(find('.ag-pa-side .ag-pa-root'))
-  assert.equal(find('.ag-side .ag-search'), null)
-  assert.equal(find('.ag-children li'), null)
+  absent('.ag-side .ag-search', '.ag-children li')
   assert.ok(find('[data-nav=personal][aria-current=page]'))
   assert.match(find('.ag-bottom').textContent, /帮我批准/)
   const input = find('.ag-compose textarea') as HTMLTextAreaElement
   function type(value: string) {
-    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, value)
-    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    fill(input, value)
   }
   type('来自工作台')
   await until(() => input.value === '来自工作台')
@@ -1224,11 +1202,11 @@ test('Apps QR dialog accepts the phone PIN and opens the independent Personal Ag
   f.downloads.push(() => new Response(png))
   f.polls[0].answer({ msgs: [photo('1', [{ media: { encrypt_query_param: 'preview' } }], '成都天气')], get_updates_buf: 'after-weather' })
   await until(() => !!find('[aria-label="直发微信"]:enabled'))
-  assert.equal(f.sent.length, 1)
+  expectLength(f.sent, 1)
   assert.equal(f.sent[0].item_list[0].text_item.text, '答复 成都天气')
   await until(() => !!find('.ag-sent-images img'))
-  assert.equal(find('.ag-sent-images img').getAttribute('src'), imageUrl)
-  assert.equal(find('.ag-sent-images + .ag-user').textContent, '成都天气')
+  expectAttribute(find('.ag-sent-images img'), 'src', imageUrl)
+  expectText('.ag-sent-images + .ag-user', '成都天气')
   assert.equal(input.value, '来自工作台')
   f.failSend(-2)
   find('[aria-label="直发微信"]').click()
@@ -1253,8 +1231,8 @@ test('Apps QR dialog accepts the phone PIN and opens the independent Personal Ag
   assert.equal(list.scrollTop, 800)
   restore.click()
   await until(() => input.value === '来自工作台')
-  assert.equal(f.sent.length, 2)
-  assert.equal(f.prompts.length, 1)
+  expectLength(f.sent, 2)
+  expectLength(f.prompts, 1)
   assert.ok((await f.host.url('/api/apps/weixin/disconnect', post)).ok)
   await until(() => !find('[aria-label="直发微信"]'))
   assert.ok(find('.ag-compose'))
@@ -1265,7 +1243,7 @@ test('Apps QR dialog accepts the phone PIN and opens the independent Personal Ag
 test('Weixin waits for local approval, keeps the latest context and recovers a paused monitor on probe', async t => {
   const f = await fixture(t)
   const { chat, project } = await f.bind()
-  await until(() => f.polls.length === 1)
+  await f.poll(1)
   const url = '/api/agent/chats/' + chat
   const local = (text: string) => f.host.url('/api/agent/turns', {
     ...agent, body: { chat, project, provider: 'codex', text },
@@ -1276,33 +1254,33 @@ test('Weixin waits for local approval, keeps the latest context and recovers a p
   const first = message('10', '稍后处理')
   const second = message('11', '最新')
   f.polls[0].answer({ msgs: [first, second, first], get_updates_buf: 'after-approval' })
-  assert.equal((await local('busy')).status, 409)
-  assert.equal(f.prompts.length, 1)
+  await expectStatus(local('busy'), 409)
+  expectLength(f.prompts, 1)
   assert.equal((await f.host.url(url + '/reply', { ...agent, body: {
     request: pending.id, accept: true, scope: 'invalid',
   } })).status, 400)
   assert.ok((await f.host.url(url + '/reply', { ...agent, body: { request: pending.id, accept: false } })).ok)
   await until(() => f.polls.length === 2 && f.sent.length === 2)
   assert.deepEqual(f.prompts.map(p => p.text), ['approve', '稍后处理', '最新'])
-  assert.equal(f.sent.length, 2)
+  expectLength(f.sent, 2)
   assert.equal((await history(f.host, chat)).turns[0].input.localOnly, true)
   assert.equal(f.sent[0].context_token, first.context_token)
   assert.ok((await local('finish')).ok)
   await until(async () => (await history(f.host, chat)).turns.at(-1)?.status === 'completed')
-  assert.equal(f.sent.length, 2)
+  expectLength(f.sent, 2)
   f.failProbe(true)
   f.polls[1].answer({ errcode: -14 })
   await until(async () => (await f.meta()).status === 'unverified')
   f.failProbe(false)
   assert.match((await f.meta()).label, /失效/)
   assert.equal((await f.meta()).agentChat, undefined)
-  assert.equal((await f.channels())[0].targets.length, 0)
+  expectLength((await f.channels())[0].targets, 0)
   assert.equal(f.prompts.at(-1)?.channel?.signal.aborted, false)
-  assert.equal((await local('expired')).status, 200)
+  await expectStatus(local('expired'), 200)
   assert.ok((await f.host.url('/api/apps/weixin/probe', post)).ok)
-  await until(() => f.polls.length === 3)
+  await f.poll(3)
   assert.equal(f.polls[2].cursor, 'after-approval')
   assert.equal((await f.meta()).status, 'connected')
   assert.equal((await f.meta()).agentChat.chat, chat)
-  assert.equal((await f.channels())[0].targets.length, 1)
+  expectLength((await f.channels())[0].targets, 1)
 })

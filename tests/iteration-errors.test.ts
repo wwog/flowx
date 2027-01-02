@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { FlowxError, parseWorkflowCanvas, z, type WorkflowGraph } from '@flowx/sdk'
 import { apply as flowNodes } from '../packages/node-flow/src/index.ts'
-import { coreFor, createCoreHarness, makeTempDir, sleep, writeGraph } from './helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { coreFor, createCoreHarness, makeTempDir, runToIdle, sleep, writeGraph } from './helpers.ts'
 
 function batch(onError?: string): WorkflowGraph {
   return {
@@ -33,15 +34,14 @@ test('item policy defaults to fail, skips the rest of a branch or collects its o
   for (const value of ['continue', '{{input}}', 'retry']) {
     assert.throws(() => parseWorkflowCanvas({ id: 'bad', graph: batch(value) }), { code: 'INVALID_GRAPH' })
   }
-  const h = createCoreHarness(dir, { workflowDir: dir, nodes: [record, {
+  const h = createCoreHarness(dir, { nodes: [record, {
     ...base, execute() { throw new FlowxError('BAD_ITEM', 'bad B', { kind: 'business' }) },
   }] })
   h.ctx.plugin({ inject: ['nodes'], apply: flowNodes })
   t.after(() => h.cleanup())
   for (const policy of ['fail', 'skip', 'collect']) {
-    const { runId } = await h.workflows.start(policy, ['A', 'B', 'C', 'B'])
-    await h.workflows.waitForIdle()
-    const run = (await h.workflows.get(runId))!
+    const run = await runToIdle(h.workflows, policy, ['A', 'B', 'C', 'B'])
+    const { runId } = run
     const log = h.store.read(runId)
     const failed = log.filter(e => e.type === 'step/failed')
     assert.equal(run.status, policy === 'fail' ? 'failed' : 'completed')
@@ -68,7 +68,7 @@ test('an exhausted item is collected once across retry, restart and resume with 
   graph.edges.push({ id: 'back', from: 'ask', to: 'each' })
   writeGraph(dir, { id: 'batch', graph })
   let calls = 0
-  const first = createCoreHarness(dir, { workflowDir: dir, nodes: [record, {
+  const first = createCoreHarness(dir, { nodes: [record, {
     ...base, execute() { calls++; throw new FlowxError('BUSY', 'busy', { kind: 'transient' }) },
   }, {
     name: 'ask', effect: 'external', input: z.unknown(), output: z.boolean(),
@@ -83,9 +83,8 @@ test('an exhausted item is collected once across retry, restart and resume with 
   const wait = (await first.workflows.get(runId))!.wait!
   const payload = wait.payload as { prior: boolean[]; failures: { index: number; attempt: number }[] }
   assert.deepEqual(payload.prior, [true])
-  assert.equal(payload.failures.length, 1)
-  assert.equal(payload.failures[0]!.index, 1)
-  assert.equal(payload.failures[0]!.attempt, 2)
+  expectLength(payload.failures, 1)
+  expectFields(payload.failures[0]!, { index: 1, attempt: 2 })
   assert.equal(calls, 2)
   first.cleanup()
   writeGraph(dir, { id: 'batch', graph: batch('fail') })

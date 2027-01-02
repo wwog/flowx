@@ -316,6 +316,17 @@ export function apply(ctx) {
       for (const button of categories.children) button.setAttribute('aria-pressed', String(button.value === type))
     }
 
+    const searchIndex = new WeakMap()
+    function searchText(item) {
+      const cached = searchIndex.get(item)
+      if (cached?.language === t.language) return cached.text
+      const localized = listingText(item)
+      const types = typesOf(item)
+      const text = [item.title, item.name, item.description, localized.title, localized.description,
+        ...types, ...types.map(typeLabel)].join(' ').toLowerCase()
+      searchIndex.set(item, { language: t.language, text })
+      return text
+    }
     function renderList() {
       const scrollTop = scrollContainer.scrollTop
       const entries = showingUpdates ? summary.plugins : catalog?.plugins
@@ -337,17 +348,18 @@ export function apply(ctx) {
       updateAll.textContent = t('一键更新全部（') + total + '）'
       if (entries) renderTypes(entries)
       const query = search.value.trim().toLowerCase()
-      const results = (entries || []).filter(item =>
+      const results = !type && !query && !exactName ? entries || [] : (entries || []).filter(item =>
         (!type || typesOf(item).includes(type)) &&
         (exactName ? item.name === exactName :
-          [item.title, item.name, item.description, listingText(item).title, listingText(item).description, ...typesOf(item), ...typesOf(item).map(typeLabel)].join(' ').toLowerCase().includes(query)))
+          !query || searchText(item).includes(query)))
       banner.reset(!showingUpdates && !query && !type ? featured : [])
       const rows = []
       if (entries && !results.length && (!showingUpdates || !locked)) {
         rows.push(h('p', { text: query ? t('没有匹配的插件') : showingUpdates ? t('暂无可更新的插件') : t('仓库中还没有插件') }))
       }
+      const installed = new Map(plugins.map(plugin => [plugin.name, plugin]))
       for (const item of results) {
-        const current = plugins.find(plugin => plugin.name === item.name)
+        const current = installed.get(item.name)
         const phase = pending.get(item.name)
         const message = messages.get(item.name)
         const market = showingUpdates ? item : catalog
@@ -361,7 +373,7 @@ export function apply(ctx) {
           activate: viewDetails ? () => selectPlugin(item.name) : item.platformError ? null : () => install([item]),
         }))
       }
-      grid.commit(rows)
+      grid.commit(rows, entries)
       scrollContainer.scrollTop = scrollTop
     }
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
+import { expectLength } from './assertions.ts'
 import { makeTempDir } from './helpers.ts'
 
 function fixture(t: TestContext) {
@@ -65,7 +66,7 @@ test('a previous oversized turn ends selection without skipping back to shorter 
   add('middle', 'abc')
   add('latest', 'y'.repeat(63998))
   assert.deepEqual(preview().turns, [{ id: 'latest', units: 63998, partial: false }])
-  assert.equal(messages().length, 1)
+  expectLength(messages(), 1)
   add('exact', 'zz')
   assert.equal(preview().used, 64000)
   assert.deepEqual(preview().turns.map(turn => turn.partial), [false, false])

@@ -1,29 +1,27 @@
-/// <reference lib="dom" />
+import { setImmediate as flush } from 'node:timers/promises'
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import type { AiQuota } from '../packages/apps/src/subscription.ts'
-import { setupClient } from './dom.ts'
+import { expectLength } from './assertions.ts'
+import { clientTest, expectAttribute, fire, keyDown, mockApi } from './dom.ts'
 
-const flush = () => new Promise(resolve => setImmediate(resolve))
 const get = (selector: string) => document.querySelector<HTMLElement>(selector)!
 const app = { id: 'codex', view: 'codex', name: 'ChatGPT-Codex', status: 'connected', method: 'local', category: 'AI' }
 const week = { minutes: 10080, used: 54, resetAt: 1_800_000_000_000 }
 const pro = { plan: 'pro', windows: [week], balance: '0' }
 const plus = { plan: 'plus', windows: [week, { minutes: 300, used: 87 }], balance: '0' }
 
-test('the Codex footer uses real periods, keeps the trigger, and opens the local account in Apps', async t => {
-  const start = setupClient(t)
+clientTest('the Codex footer uses real periods, keeps the trigger, and opens the local account in Apps', async (start, t) => {
   const compact = Object.assign(new window.EventTarget(), { matches: false })
   Object.assign(window, { matchMedia: () => compact })
   let quota: AiQuota = pro
   const reads: [string, string | null, unknown][] = []
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+  mockApi(t, (url, init) => {
     if (url === '/api/apps/quotas') {
       reads.push([init.method!, new Headers(init.headers).get('x-flowx-apps'), JSON.parse(String(init.body))])
-      return Response.json([{ id: 'codex', quota }])
+      return [{ id: 'codex', quota }]
     }
-    if (url === '/api/apps/codex/details') return Response.json({ ...quota, login: 'ChatGPT' })
-    return Response.json([app])
+    if (url === '/api/apps/codex/details') return { ...quota, login: 'ChatGPT' }
+    return [app]
   })
   const kernel = await start(['flowx-agent-codex', 'flowx-apps', 'ui-shell'])
   await flush()
@@ -33,12 +31,12 @@ test('the Codex footer uses real periods, keeps the trigger, and opens the local
   const labels = () => [...panel.querySelectorAll('.fx-usage-row')].map(el => el.textContent)
   assert.ok(button.closest('.fx-nav-footer'))
   assert.equal(button.closest('.fx-settings-actions')!.previousElementSibling, get('.fx-open-settings'))
-  assert.equal(button.getAttribute('aria-description'), '每周限额 · 剩余 46%')
-  assert.equal(button.querySelectorAll('path').length, 2)
-  assert.equal(get('.fx-usage-fill').getAttribute('stroke-dashoffset'), '54')
+  expectAttribute(button, 'aria-description', '每周限额 · 剩余 46%')
+  expectLength(button.querySelectorAll('path'), 2)
+  expectAttribute(get('.fx-usage-fill'), 'stroke-dashoffset', '54')
   sidebar.scrollTop = 220
   button.click()
-  assert.equal(button.getAttribute('aria-expanded'), 'true')
+  expectAttribute(button, 'aria-expanded', 'true')
   assert.equal(get('.fx-usage-heading').textContent, '额度来源：你的 Pro 套餐')
   assert.deepEqual(labels(), ['每周限额剩余 46%', '额度额度：0'])
   assert.match(get('.fx-usage-row').dataset.reset!, /重置/)
@@ -67,19 +65,19 @@ test('the Codex footer uses real periods, keeps the trigger, and opens the local
   await flush()
   assert.equal(button.querySelector('svg'), null, 'a lone short period cannot be displayed as a weekly ring')
   assert.ok(labels().includes('5 小时限额剩余 58%'))
-  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
+  keyDown(document, 'Escape', { bubbles: false })
   assert.equal(document.activeElement, button)
   assert.equal(sidebar.scrollTop, 220)
   button.click()
   document.body.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true }))
-  assert.equal(button.getAttribute('aria-expanded'), 'false')
+  expectAttribute(button, 'aria-expanded', 'false')
   compact.matches = true
-  compact.dispatchEvent(new window.Event('change'))
+  fire(compact, 'change')
   assert.ok(button.closest('.fx-brand-row'))
   button.click()
   get('.fx-usage-manage').click()
   await flush()
-  assert.equal(get('[data-filter="local:codex"]').getAttribute('aria-current'), 'page')
+  expectAttribute(get('[data-filter="local:codex"]'), 'aria-current', 'page')
   const details = get('.fx-codex')
   const main = get('.fx-apps')
   main.scrollTop = 160
@@ -95,12 +93,11 @@ test('the Codex footer uses real periods, keeps the trigger, and opens the local
   assert.ok(get('.fx-codex'))
 })
 
-test('Codex usage follows deadlines, preserves stale values, and rejects late results across bindings', async t => {
-  const start = setupClient(t)
+clientTest('Codex usage follows deadlines, preserves stale values, and rejects late results across bindings', async (start, t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_790_000_000_000 })
   const visibility = (value: DocumentVisibilityState) => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value })
-    document.dispatchEvent(new window.Event('visibilitychange'))
+    fire(document, 'visibilitychange')
   }
   visibility('visible')
   const pending = Promise.withResolvers<Response>()
@@ -139,8 +136,8 @@ test('Codex usage follows deadlines, preserves stale values, and rejects late re
   pending.resolve(response({ ...plus, allowed: true, windows: [{ minutes: 301, used: 100 }, { minutes: 10079, used: 85 }] }))
   await flush()
   assert.equal(get('.fx-usage-fill'), arc)
-  assert.equal(arc.getAttribute('stroke-dashoffset'), '99')
-  assert.equal(button.querySelectorAll('.low').length, 1)
+  expectAttribute(arc, 'stroke-dashoffset', '99')
+  expectLength(button.querySelectorAll('.low'), 1)
   visibility('hidden')
   t.mock.timers.tick(60_000)
   assert.equal(reads, 3)
@@ -157,7 +154,7 @@ test('Codex usage follows deadlines, preserves stale values, and rejects late re
   late.resolve(response(pro))
   await flush()
   assert.ok(get('.fx-usage').hidden)
-  assert.equal(button.getAttribute('aria-expanded'), 'false')
+  expectAttribute(button, 'aria-expanded', 'false')
   changed()
   await flush()
   assert.ok(get('.fx-usage').hidden)

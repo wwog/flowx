@@ -5,6 +5,7 @@ import { canonicalJson, sha256, type AnyNodeDefinition, type JournalEvent } from
 import { upperNode } from './fixtures/plugins/zz-test-nodes/src/index.ts'
 import { apply as applyWorkflowCall } from '../packages/workflow-call/src/index.ts'
 import { apply as applyFlowNodes } from '../packages/node-flow/src/index.ts'
+import { expectLength } from './assertions.ts'
 import { coreFor, createCoreHarness, echoNode, makeTempDir, runToIdle, waitFor, writeGraph, writeSteps } from './helpers.ts'
 
 const askNode = {
@@ -40,7 +41,7 @@ function childTrigger(parentRunId: string, definitionId: string, parentCallIndex
 
 // Crash after starting the call, either side of creating its deterministic child.
 function seedParent(dir: string, definitionId: string, child: string, input: object, existingChild?: string) {
-  const setup = createCoreHarness(dir, { workflowDir: dir })
+  const setup = createCoreHarness(dir)
   const parent = 'crashed-parent'
   const nodeInput = { definitionId: child, input }
   const revision = setup.definitions.get(definitionId)!.revision
@@ -128,7 +129,7 @@ for (const restart of [false, true]) {
     const parent = previous || (await w.start('parent', input)).runId
     await w.waitForIdle()
     const children = await w.list({ definitionId: 'child' })
-    assert.equal(children.length, 1)
+    expectLength(children, 1)
     const { runId, status, output, trigger } = children[0]!
     assert.match(runId, /^sub-[0-9a-f]{32}$/)
     if (restart) {
@@ -240,7 +241,7 @@ for (const missing of [false, true]) {
     const children = await w.list({ definitionId: 'child' })
     if (missing) {
       assert.deepEqual(children, [])
-      assert.equal((await w.list()).length, 1)
+      expectLength((await w.list()), 1)
     } else {
       assert.equal(children[0]?.status, 'failed')
       assert.equal(children[0]?.error?.code, 'BOOM_CHILD')
@@ -305,7 +306,7 @@ for (const waitFirst of [false, true]) {
     runtime.recover()
     await w.waitForIdle()
     assert.deepEqual(await w.getEvents(runId), events)
-    assert.equal((await w.list({ definitionId: 'echo' })).length, 2)
+    expectLength((await w.list({ definitionId: 'echo' })), 2)
     assert.equal(execute.mock.callCount(), waitFirst ? 1 : 0)
     assert.deepEqual(runtime.errors, [])
   })
@@ -318,7 +319,7 @@ test('a restarted parent remains attached through external interruption and a si
   let attempts = 0
   let after = 0
   function start() {
-    const h = createCoreHarness(dir, { workflowDir: dir, recover: false, nodes: [
+    const h = createCoreHarness(dir, { recover: false, nodes: [
       { name: 'external', effect: 'external', input: z.object({}), output: z.string(),
         execute() { return ++attempts === 1 ? new Promise<string>(() => {}) : 'ok' } },
       { name: 'after', effect: 'pure', input: z.object({}), output: z.number(), execute() { return ++after } },
@@ -343,7 +344,7 @@ test('a restarted parent remains attached through external interruption and a si
   assert.equal((await w.get(runId))!.status, 'completed')
   assert.equal(after, 1)
   assert.equal(attempts, 2)
-  assert.equal((await w.list({ definitionId: 'inner' })).length, 1)
+  expectLength((await w.list({ definitionId: 'inner' })), 1)
 })
 
 test('a foreach branch waits for the same child through backoff, then continues or stops before done', async t => {
@@ -393,12 +394,12 @@ test('a foreach branch waits for the same child through backoff, then continues 
     if (!recover) assert.equal(run.error?.code, 'SUBFLOW_FAILED')
     assert.deepEqual(trace, ['A', 'query-1', 'query-2', ...(recover ? ['B', 'C', 'done'] : [])])
     const calls = h.store.read(runId).filter(e => e.type === 'step/started' && e.data.node === 'workflow.call')
-    assert.equal(calls.length, 1)
+    expectLength(calls, 1)
     assert.deepEqual(calls[0]!.data.graph, {
       nodeId: 'child', loops: [{ nodeId: 'each', kind: 'foreach', index: 1, total: 3 }],
     })
   }
-  assert.equal((await h.workflows.list({ definitionId: 'child' })).length, 2)
+  expectLength((await h.workflows.list({ definitionId: 'child' })), 2)
 })
 
 test('collect continues past a failed child, but not a broken child definition or a recursive call', async t => {
@@ -430,7 +431,7 @@ test('collect continues past a failed child, but not a broken child definition o
   assert.equal(run.status, 'completed')
   const output = run.output as { errors: { item: string }[]; results: unknown[] }
   assert.deepEqual(output.errors.map(f => f.item), ['bad'])
-  assert.equal(output.results.length, 2)
+  expectLength(output.results, 2)
   assert.equal((await batch(['broken', 'ok'])).error?.code, 'SUBFLOW_FAILED')
   assert.equal((await batch(['batch', 'ok'])).error?.code, 'WORKFLOW_RECURSION')
   assert.equal(scans.mock.callCount(), 0)
@@ -442,7 +443,7 @@ test('recovery counts completed descendants before allowing new child calls', as
   writeSteps(dir, 'outer', child, ['ask', { question: 'continue?' }], child)
   writeSteps(dir, 'ok', ['test.upper', { text: 'ok' }])
   function setup() {
-    const h = createCoreHarness(dir, { workflowDir: dir, nodes: [upperNode, askNode], recover: false })
+    const h = createCoreHarness(dir, { nodes: [upperNode, askNode], recover: false })
     h.ctx.plugin({ inject: ['nodes', 'workflows'], apply: applyWorkflowCall }, { maxCalls: 1 })
     h.runtime.recover()
     return h
@@ -457,7 +458,7 @@ test('recovery counts completed descendants before allowing new child calls', as
   await h.workflows.resume(waitId, 'yes')
   await h.workflows.waitForIdle()
   assert.equal((await h.workflows.get(runId))?.error?.code, 'WORKFLOW_CALL_LIMIT')
-  assert.equal((await h.workflows.listSummaries({ definitionId: 'ok' })).length, 1)
+  expectLength((await h.workflows.listSummaries({ definitionId: 'ok' })), 1)
 })
 
 test('workflow.call rejects direct and indirect recursion, excessive depth and exhausted root budgets', async t => {
@@ -482,5 +483,5 @@ test('workflow.call rejects direct and indirect recursion, excessive depth and e
   assert.match((await failure('a'))!.message, /WORKFLOW_RECURSION/)
   assert.match((await failure('deep'))!.message, /WORKFLOW_DEPTH_LIMIT/)
   assert.equal((await failure('many'))?.code, 'WORKFLOW_CALL_LIMIT')
-  assert.equal((await w.list({ definitionId: 'leaf' })).length, 1)
+  expectLength((await w.list({ definitionId: 'leaf' })), 1)
 })

@@ -2,12 +2,13 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { expectFields, expectLength } from './assertions.ts'
 import { actionCatalog } from './agent-helpers.ts'
 import type { Context } from '@flowx/kernel'
 import { withRuntimeMcp } from '../packages/agent/src/mcp.ts'
 import type { TurnSink } from '../packages/agent/src/provider.ts'
 import { makeTempDir, waitFor } from './helpers.ts'
-import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+import { BASE_ENABLED, expectStatus, hostFor } from './host-helpers.ts'
 
 function management(ctx: Context, sink: TurnSink) {
   return ctx.discovery!.session({ scope: 'manage', signal: sink.signal,
@@ -26,7 +27,7 @@ const graph = {
 
 test('MCP edits and debugs real workflows, binds approval to a revision and preserves historical graphs', async t => {
   const h = await hostFor(t, settings())
-  const ctx = h.host.ctx
+  const ctx = h.ctx
   const controller = new AbortController()
   const approvals: string[] = []
   let accept = true
@@ -57,12 +58,11 @@ test('MCP edits and debugs real workflows, binds approval to a revision and pres
     const edit = (action: string, args = {}, error = false) => call('workflow', action, { id, ...args }, error)
     const run = (action: string, args: object, error = false) => call('run', action, args, error)
     const node = await call('read', 'node:human.confirm', {})
-    assert.equal(node.builtin, true)
-    assert.equal(node.plugin, 'flowx-node-human')
+    expectFields(node, { builtin: true, plugin: 'flowx-node-human' })
     assert.deepEqual(node.inputSchema.required, ['question'])
     const bad = { ...graph, edges: [...graph.edges, { ...graph.edges[0], id: 'duplicate' }] }
     await edit('create', { graph: bad }, true)
-    assert.equal(approvals.length, 0)
+    expectLength(approvals, 0)
     assert.ok((await edit('validate', { graph: { nodes: [], edges: [] } })).incompleteReason)
     accept = false
     await edit('create', { graph }, true)
@@ -70,6 +70,7 @@ test('MCP edits and debugs real workflows, binds approval to a revision and pres
     accept = true
     const created = await edit('create', { graph, title: 'demo' })
     const { revision } = created
+    assert.match(approvals.at(-1)!, /将关闭自动触发/)
     assert.equal(created.triggersEnabled, false)
     await edit('create', { graph }, true)
     assert.deepEqual((await edit('get')).graph, graph)
@@ -105,8 +106,7 @@ test('MCP edits and debugs real workflows, binds approval to a revision and pres
     accept = true
     const saved = await edit('update', { revision, graph: next })
     assert.ok(approvals.at(-1)!.includes(active))
-    assert.equal(saved.triggersEnabled, false)
-    assert.equal(saved.title, 'demo')
+    expectFields(saved, { triggersEnabled: false, title: 'demo' })
     assert.equal((await ctx.workflows.get(active))?.status, 'cancelled')
     await edit('delete', { revision }, true)
     const another = await start({})
@@ -131,7 +131,7 @@ test('MCP edits and debugs real workflows, binds approval to a revision and pres
 })
 
 test('an auto mode name alone cannot skip Flowx approval without provider review', async t => {
-  const { host: { ctx } } = await hostFor(t, settings())
+  const { ctx } = await hostFor(t, settings())
   const sink: TurnSink = {
     signal: new AbortController().signal, session() {}, item() {},
     async ask() { return { accept: false, answers: {} } },
@@ -145,7 +145,7 @@ test('an auto mode name alone cannot skip Flowx approval without provider review
 
 test('read-only MCP rejects writes and workflow-origin turns retain only the two bounded summaries', async t => {
   const h = await hostFor(t, settings())
-  const ctx = h.host.ctx
+  const ctx = h.ctx
   const signal = new AbortController().signal
   const { tools } = ctx.discovery!.session({ scope: 'read', signal, async approve() { assert.fail('unexpected approval') } })
   assert.deepEqual(tools.map(tool => tool.name), ['flowx_search', 'flowx_read', 'flowx_call'])
@@ -166,7 +166,7 @@ test('read-only MCP rejects writes and workflow-origin turns retain only the two
       })
     },
   })
-  const project = (await (await h.url('/api/agent')).json()).projects[0].id
+  const project = (await h.json('/api/agent')).projects[0].id
   await ctx.agents.call({ project, provider: 'fixture', text: '/创建插件', strategy: 'new' },
     { runId: 'parent', callIndex: 1 }, signal)
 })
@@ -174,7 +174,7 @@ test('read-only MCP rejects writes and workflow-origin turns retain only the two
 test('linked chats use the same permission-scoped development tools as the default project', async t => {
   const config = settings()
   config.enabledPlugins.push('flowx-schedule')
-  const { host: { ctx }, url, dataDir } = await hostFor(t, config)
+  const { ctx, url, dataDir } = await hostFor(t, config)
   const provider = 'linked-development'
   const name = 'my-upper'
   const node = 'my.upper'
@@ -247,8 +247,7 @@ test('linked chats use the same permission-scoped development tools as the defau
     })
   } })
   const post = async (path: string, body: object) => {
-    const res = await url('/api/agent' + path, { method: 'POST', headers: { 'x-flowx-agent': '1' }, body })
-    assert.equal(res.status, 200)
+    const res = await expectStatus(url('/api/agent' + path, { method: 'POST', headers: { 'x-flowx-agent': '1' }, body }), 200)
     return res.json()
   }
   const project = (await post('/projects', { cwd: makeTempDir() })).id
@@ -281,7 +280,7 @@ test('linked chats use the same permission-scoped development tools as the defau
 
 test('an interrupted approval cannot write, and invalid graph checks never read run journals', async t => {
   const h = await hostFor(t, settings())
-  const ctx = h.host.ctx
+  const ctx = h.ctx
   const controller = new AbortController()
   const signal = controller.signal
   const tool = management(ctx, {

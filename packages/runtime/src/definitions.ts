@@ -8,11 +8,10 @@ import {
   FlowxError,
   defineGraphWorkflow,
   parseWorkflowCanvas,
+  errorMessage,
   type GraphWorkflowSpec,
   type WorkflowDefinition,
   type WorkflowGraph,
-  type WorkflowGraphEdge,
-  type WorkflowGraphNode,
 } from '@flowx/sdk'
 import type { FlowxDatabase } from '@flowx/sqlite'
 import { nowIso, withTransaction } from '@flowx/sqlite'
@@ -63,40 +62,21 @@ export interface TriggerPause {
   name: string
 }
 
-export interface DefinitionsService {
-  list(): DefinitionSummary[]
-  /** Stable across saves and restarts, retired when the workflow is deleted. */
-  instanceId(id: string): string | undefined
-  /** Counts and a bounded, metadata-only sample. A zero limit requests counts alone. */
-  catalog?(query: string, limit: number): {
-    total: number
-    workflows: { id: string; title: string | null; triggersEnabled: boolean }[]
-  }
-  triggersEnabled(id: string): boolean
-  setTriggersEnabled(id: string, enabled: boolean): void
-  pauseTriggers(id: string, source: TriggerPause): void
-  triggerPauses(): Map<string, TriggerPause & { reminded: boolean }>
-  takeTriggerReminder(id: string): boolean
-  setDisplayTitle(id: string, title: string): void
-  get(definitionId: string, revision?: string): DefinitionRecord | undefined
-  load(record: DefinitionRecord): WorkflowDefinition
-  registerDirectory(directory: string): Array<{ file: string; error: string }>
-  saveGraph(spec: SaveGraphSpec, options?: { disableTriggers?: boolean }): DefinitionRecord
-  /** Pin a run-only revision without publishing a canvas or enabling triggers. */
-  archiveBuiltin(spec: GraphWorkflowSpec): DefinitionRecord
-  archiveTemporary(graph: WorkflowGraph): DefinitionRecord
-  cloneGraph(id: string): DefinitionRecord
-  importGraph(spec: GraphWorkflowSpec): DefinitionRecord
-  deleteGraph(id: string): void
+interface WorkflowOverview {
+  revision: string
+  title: string
+  instanceId: string
+  triggersEnabled: boolean
+  autoPaused: boolean
 }
 
-export interface SaveGraphSpec {
-  id: string
-  title?: string
-  description?: string
-  nodes: WorkflowGraphNode[]
-  edges: WorkflowGraphEdge[]
-}
+export type DefinitionsService = Pick<SqliteDefinitions,
+  | 'overview' | 'list' | 'editorList' | 'instanceId' | 'triggersEnabled' | 'setTriggersEnabled'
+  | 'pauseTriggers' | 'triggerPauses' | 'takeTriggerReminder' | 'setDisplayTitle' | 'get' | 'load'
+  | 'registerDirectory' | 'saveGraph' | 'archiveBuiltin' | 'archiveTemporary' | 'cloneGraph' | 'importGraph' | 'deleteGraph'
+> & Partial<Pick<SqliteDefinitions, 'catalog'>>
+
+export type SaveGraphSpec = Omit<GraphWorkflowSpec, 'graph'> & WorkflowGraph
 
 export interface SqliteDefinitionsOptions {
   /** Directory for canvas workflow files. */
@@ -106,22 +86,12 @@ export interface SqliteDefinitionsOptions {
   onGraphDeleted?: (id: string) => void
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-function graphRecord(sourcePath: string, source: string, spec: GraphWorkflowSpec): DefinitionRecord {
-  parseWorkflowCanvas(spec)
+function graphRecord(spec: GraphWorkflowSpec, sourcePath = '', source?: string): DefinitionRecord {
   const artifact = canonicalJson(spec)
+  const revision = sha256(artifact)
   return {
-    id: spec.id,
-    title: spec.title,
-    description: spec.description,
-    sourcePath,
-    sourceHash: sha256(source),
-    revision: sha256(artifact),
-    artifact,
-    createdAt: nowIso(),
+    id: spec.id, title: spec.title, description: spec.description, sourcePath, artifact, revision,
+    sourceHash: source === undefined ? revision : sha256(source), createdAt: nowIso(),
   }
 }
 
@@ -140,18 +110,17 @@ function summary(row: Record<string, unknown>): DefinitionSummary {
   }
 }
 
-export class SqliteDefinitions implements DefinitionsService {
+export class SqliteDefinitions {
   private readonly db: FlowxDatabase
+  private readonly revisionById: ReturnType<FlowxDatabase['prepare']>
   private readonly cache = new Map<string, { revision: string; definition: WorkflowDefinition }>()
   private readonly workflowDir?: string
-  private readonly onGraphSaved?: (record: DefinitionRecord) => void
-  private readonly onGraphDeleted?: (id: string) => void
+  private readonly options: SqliteDefinitionsOptions
 
   constructor(db: FlowxDatabase, options: SqliteDefinitionsOptions = {}) {
     this.db = db
     this.workflowDir = options.workflowDir === undefined ? undefined : resolve(options.workflowDir)
-    this.onGraphSaved = options.onGraphSaved
-    this.onGraphDeleted = options.onGraphDeleted
+    this.options = { ...options }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS definitions (
         id TEXT NOT NULL,
@@ -163,29 +132,28 @@ export class SqliteDefinitions implements DefinitionsService {
         description TEXT,
         created_at TEXT NOT NULL,
         PRIMARY KEY (id, revision)
-      )
-    `)
-    this.db.exec(`
+      );
       CREATE TABLE IF NOT EXISTS definition_current (
         id TEXT PRIMARY KEY,
         revision TEXT NOT NULL
-      )
+      );
+      CREATE TABLE IF NOT EXISTS workflow_instances (
+        id TEXT PRIMARY KEY REFERENCES definition_current(id) ON DELETE CASCADE,
+        instance_id TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS workflow_titles (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS disabled_workflow_triggers (id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS workflow_trigger_pauses (
+        id TEXT PRIMARY KEY REFERENCES disabled_workflow_triggers(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS workflow_trigger_reminders (
+        id TEXT PRIMARY KEY REFERENCES workflow_trigger_pauses(id) ON DELETE CASCADE
+      );
     `)
-    this.db.exec(`CREATE TABLE IF NOT EXISTS workflow_instances (
-      id TEXT PRIMARY KEY REFERENCES definition_current(id) ON DELETE CASCADE,
-      instance_id TEXT NOT NULL
-    )`)
-    // The switch belongs to the workflow, independent of its source revisions.
-    this.db.exec('CREATE TABLE IF NOT EXISTS workflow_titles (id TEXT PRIMARY KEY, title TEXT NOT NULL)')
-    this.db.exec('CREATE TABLE IF NOT EXISTS disabled_workflow_triggers (id TEXT PRIMARY KEY)')
-    this.db.exec(`CREATE TABLE IF NOT EXISTS workflow_trigger_pauses (
-      id TEXT PRIMARY KEY REFERENCES disabled_workflow_triggers(id) ON DELETE CASCADE,
-      kind TEXT NOT NULL,
-      name TEXT NOT NULL
-    )`)
-    this.db.exec(`CREATE TABLE IF NOT EXISTS workflow_trigger_reminders (
-      id TEXT PRIMARY KEY REFERENCES workflow_trigger_pauses(id) ON DELETE CASCADE
-    )`)
+    this.revisionById = db.prepare(`SELECT ${metadata}, d.artifact, d.title FROM definitions d
+      WHERE d.id = ? AND d.revision = ?`)
   }
 
   private requireCurrent(id: string): DefinitionRecord {
@@ -200,6 +168,7 @@ export class SqliteDefinitions implements DefinitionsService {
     this.db.prepare('INSERT OR REPLACE INTO workflow_titles (id, title) VALUES (?, ?)').run(id, title)
   }
 
+  /** Stable across saves and restarts, retired when the workflow is deleted. */
   instanceId(id: string): string | undefined {
     const row = this.db.prepare('SELECT instance_id FROM workflow_instances WHERE id = ?').get(id)
     return row && String(row.instance_id)
@@ -244,6 +213,7 @@ export class SqliteDefinitions implements DefinitionsService {
       SELECT id FROM workflow_trigger_pauses WHERE id = ?`).run(id).changes
   }
 
+  /** Counts and a bounded, metadata-only sample. A zero limit requests counts alone. */
   catalog(query: string, limit: number) {
     if (!Number.isInteger(limit) || limit < 0 || limit > 5) throw new RangeError('Invalid workflow sample size')
     const from = currentDefinitions
@@ -259,9 +229,29 @@ export class SqliteDefinitions implements DefinitionsService {
     })) }
   }
 
+  // One snapshot for all sidebar rows, without graph artifacts or source metadata.
+  overview(): Map<string, WorkflowOverview> {
+    const rows = this.db.prepare(`SELECT c.id, c.revision, coalesce(t.title, d.title) AS title,
+      i.instance_id, x.id IS NULL AS enabled, p.id IS NOT NULL AS paused
+      ${currentDefinitions}
+      JOIN workflow_instances i ON i.id=c.id
+      LEFT JOIN disabled_workflow_triggers x ON x.id=c.id
+      LEFT JOIN workflow_trigger_pauses p ON p.id=c.id ORDER BY c.id`).all()
+    return new Map(rows.map(row => [String(row.id), {
+      revision: String(row.revision), title: String(row.title || row.id), instanceId: String(row.instance_id),
+      triggersEnabled: Boolean(row.enabled), autoPaused: Boolean(row.paused),
+    }]))
+  }
+
   list(): DefinitionSummary[] {
     return this.db.prepare(`SELECT ${metadata}, COALESCE(t.title, d.title) AS title
       ${currentDefinitions} ORDER BY d.id`).all().map(summary)
+  }
+
+  editorList() {
+    return this.db.prepare(`SELECT ${metadata}, COALESCE(t.title, d.title) AS title, x.id IS NULL AS enabled
+      ${currentDefinitions} LEFT JOIN disabled_workflow_triggers x ON x.id=c.id ORDER BY c.id`).all()
+      .map(row => ({ ...summary(row), triggersEnabled: Boolean(row.enabled) }))
   }
 
   get(definitionId: string, revision?: string): DefinitionRecord | undefined {
@@ -269,15 +259,17 @@ export class SqliteDefinitions implements DefinitionsService {
     const row = revision === undefined
       ? this.db.prepare(`SELECT ${metadata}, d.artifact, COALESCE(t.title, d.title) AS title
           ${currentDefinitions} WHERE d.id = ?`).get(definitionId)
-      : this.db.prepare(`SELECT ${metadata}, d.artifact, d.title FROM definitions d
-          WHERE d.id = ? AND d.revision = ?`).get(definitionId, revision)
+      : this.revisionById.get(definitionId, revision)
     if (row) return { ...summary(row), artifact: String(row.artifact) }
   }
 
-  load(record: DefinitionRecord): WorkflowDefinition {
+  load(record: DefinitionSummary): WorkflowDefinition {
     const cached = this.cache.get(record.id)
     if (cached?.revision === record.revision) return cached.definition
-    const definition = parseWorkflowCanvas(JSON.parse(record.artifact))
+    const artifact = 'artifact' in record && typeof record.artifact === 'string'
+      ? record.artifact : this.get(record.id, record.revision)?.artifact
+    if (artifact === undefined) throw new FlowxError('DEFINITION_NOT_FOUND', 'Missing workflow revision')
+    const definition = parseWorkflowCanvas(JSON.parse(artifact))
     if (definition.id !== record.id) throw new Error('graph id does not match its definition')
     if (record.sourcePath) this.cache.set(record.id, { revision: record.revision, definition })
     return definition
@@ -290,7 +282,7 @@ export class SqliteDefinitions implements DefinitionsService {
     return this.archiveGraph(spec)
   }
 
-  // Bundled definitions never enter the user file catalog or its mutable current pointers.
+  /** Pin a run-only revision without publishing a canvas or enabling triggers. */
   archiveBuiltin(spec: GraphWorkflowSpec): DefinitionRecord {
     if (!/^builtin:[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$/.test(spec.id)) throw new FlowxError('INVALID_GRAPH', 'Invalid built-in workflow id')
     defineGraphWorkflow(spec)
@@ -298,11 +290,11 @@ export class SqliteDefinitions implements DefinitionsService {
   }
 
   private archiveGraph(spec: GraphWorkflowSpec) {
-    const artifact = canonicalJson(spec)
-    const revision = sha256(artifact)
-    const known = spec.id.startsWith('builtin:') && this.get(spec.id, revision)
-    if (known) return known
-    const record = { id: spec.id, title: spec.title, description: spec.description, artifact, revision, sourcePath: '', sourceHash: revision, createdAt: nowIso() }
+    const record = graphRecord(spec)
+    if (spec.id.startsWith('builtin:')) {
+      const known = this.get(spec.id, record.revision)
+      if (known) return known
+    }
     this.archive(record)
     return record
   }
@@ -321,40 +313,43 @@ export class SqliteDefinitions implements DefinitionsService {
     ).run(id, revision, sourceHash, sourcePath, artifact, title ?? null, description ?? null, createdAt)
   }
 
-  private persist(record: DefinitionRecord, options: { clearTitle?: boolean; disableTriggers?: boolean } = {}): DefinitionRecord {
+  // The caller holds the transaction, including publication for editor saves.
+  private persist(record: DefinitionRecord) {
     const { id, revision } = record
     if (id.startsWith('builtin:')) throw new FlowxError('INVALID_GRAPH', 'Reserved built-in workflow id')
-    withTransaction(this.db, () => {
-      this.archive(record)
-      this.db
-        .prepare(
-          `INSERT INTO definition_current (id, revision) VALUES (?, ?)
-           ON CONFLICT(id) DO UPDATE SET revision = excluded.revision`,
-        )
-        .run(id, revision)
-      // An identical graph can be recreated with the same ID and revision.
-      this.db.prepare('INSERT OR IGNORE INTO workflow_instances (id, instance_id) VALUES (?, ?)').run(id, randomUUID())
-      if (options.clearTitle) this.db.prepare('DELETE FROM workflow_titles WHERE id = ?').run(id)
-      if (options.disableTriggers) this.db.prepare('INSERT OR IGNORE INTO disabled_workflow_triggers (id) VALUES (?)').run(id)
-    })
-    return this.get(id, revision)!
+    this.archive(record)
+    this.db.prepare(`INSERT INTO definition_current (id, revision) VALUES (?, ?)
+      ON CONFLICT(id) DO UPDATE SET revision = excluded.revision`).run(id, revision)
+    this.db.prepare('INSERT OR IGNORE INTO workflow_instances (id, instance_id) VALUES (?, ?)').run(id, randomUUID())
   }
 
   registerDirectory(directory: string): Array<{ file: string; error: string }> {
     const dir = resolve(directory)
     const errors: Array<{ file: string; error: string }> = []
-    const byId = new Map<string, DefinitionRecord[]>()
+    const current = new Map(this.list().map(item => [item.id, item]))
+    const sources = new Map([...current.values()].map(item => [item.sourcePath, item]))
+    const byId = new Map<string, (DefinitionRecord | DefinitionSummary)[]>()
     for (const name of readdirSync(dir).sort()) {
       if (!name.endsWith(GRAPH_SUFFIX)) continue
       const file = join(dir, name)
       try {
         const source = readFileSync(file, 'utf8')
-        const record = graphRecord(file, source, JSON.parse(source))
+        const known = sources.get(file)
+        let record: DefinitionRecord | DefinitionSummary
+        if (known && sha256(source) === known.sourceHash) {
+          // Revalidate the saved canonical graph once and reuse it for scheduling.
+          this.load(known)
+          record = known
+        } else {
+          const spec = JSON.parse(source)
+          parseWorkflowCanvas(spec)
+          record = graphRecord(spec, file, source)
+        }
         const group = byId.get(record.id) ?? []
         group.push(record)
         byId.set(record.id, group)
       } catch (error) {
-        errors.push({ file, error: errorText(error) })
+        errors.push({ file, error: errorMessage(error) })
       }
     }
     for (const [id, group] of byId) {
@@ -365,16 +360,18 @@ export class SqliteDefinitions implements DefinitionsService {
         continue
       }
       const record = group[0]!
+      if (!('artifact' in record)) continue
       try {
-        this.persist(record)
+        withTransaction(this.db, () => this.persist(record))
+        current.set(id, record)
       } catch (error) {
-        errors.push({ file: record.sourcePath, error: errorText(error) })
+        errors.push({ file: record.sourcePath, error: errorMessage(error) })
       }
     }
     // An absolute source path from a different data root must never become a write target.
     // Keep the immutable revisions for running and historical workflows.
     if (this.workflowDir === dir) {
-      const outside = this.list().filter(item => dirname(item.sourcePath) !== dir)
+      const outside = [...current.values()].filter(item => dirname(item.sourcePath) !== dir)
       if (outside.length) {
         const remove = this.db.prepare('DELETE FROM definition_current WHERE id = ?')
         withTransaction(this.db, () => {
@@ -424,32 +421,42 @@ export class SqliteDefinitions implements DefinitionsService {
     }
   }
 
-  deleteGraph(id: string): void {
-    const current = this.requireCurrent(id)
-    const file = current.sourcePath
-    const previous = this.readCurrentSource(current)
-    // Runs still need their pinned revisions, including after a restart.
-    let removed = false
+  // Change the file last. Only a failed COMMIT can require compensating it.
+  private commitSource<T>(file: string, current: DefinitionRecord | undefined, source: string | undefined,
+    update: () => T, notify?: (value: T) => void): T {
+    const previous = current && this.readCurrentSource(current)
+    let undo: (() => void) | undefined
+    let result: T
     try {
-      withTransaction(this.db, () => {
-        this.db.prepare('DELETE FROM definition_current WHERE id = ?').run(id)
-        this.db.prepare('DELETE FROM workflow_titles WHERE id = ?').run(id)
-        this.db.prepare('DELETE FROM disabled_workflow_triggers WHERE id = ?').run(id)
-        if (previous !== undefined) {
+      result = withTransaction(this.db, () => {
+        const value = update()
+        if (source !== undefined) {
+          publishSource(file, source, previous?.mode)
+          undo = previous ? () => publishSource(file, previous.source, previous.mode) : () => unlinkSync(file)
+        } else if (previous) {
           unlinkSync(file)
-          removed = true
+          undo = () => writeFileSync(file, previous.source, { flag: 'wx', mode: previous.mode })
         }
+        return value
       })
     } catch (error) {
-      if (removed && previous) writeFileSync(file, previous.source, { flag: 'wx', mode: previous.mode })
+      undo?.()
       throw error
     }
-    this.cache.delete(id)
-    try {
-      this.onGraphDeleted?.(id)
-    } catch {
-      // The deletion has already committed.
-    }
+    try { notify?.(result) } catch { /* Already committed. */ }
+    return result
+  }
+
+  deleteGraph(id: string): void {
+    const current = this.requireCurrent(id)
+    this.commitSource(current.sourcePath, current, undefined, () => {
+      this.db.prepare('DELETE FROM definition_current WHERE id = ?').run(id)
+      this.db.prepare('DELETE FROM workflow_titles WHERE id = ?').run(id)
+      this.db.prepare('DELETE FROM disabled_workflow_triggers WHERE id = ?').run(id)
+    }, () => {
+      this.cache.delete(id)
+      this.options.onGraphDeleted?.(id)
+    })
   }
 
   saveGraph(spec: SaveGraphSpec, options: { disableTriggers?: boolean } = {}): DefinitionRecord {
@@ -477,31 +484,23 @@ export class SqliteDefinitions implements DefinitionsService {
       graph,
     }
     const source = JSON.stringify(data, null, 2) + '\n'
-    const next = graphRecord(file, source, data)
-    const previous = existing && this.readCurrentSource(existing)
-    let published = false
-    let record: DefinitionRecord
-    try {
-      record = withTransaction(this.db, () => {
-        const saved = this.persist(next, { clearTitle: true, disableTriggers: options.disableTriggers })
-        publishSource(file, source, previous?.mode)
-        published = true
-        return saved
-      })
-    } catch (error) {
-      // Only a failed COMMIT can require undoing a successful publication.
-      if (published) {
-        if (previous) publishSource(file, previous.source, previous.mode)
-        else unlinkSync(file)
-      }
+    let next: DefinitionRecord
+    try { next = graphRecord(data, file, source) }
+    catch (error) {
+      // Keep canvas diagnostics ahead of JSON errors for malformed input.
+      parseWorkflowCanvas(data)
       throw error
     }
-    try {
-      this.onGraphSaved?.(record)
-    } catch {
-      // A listener must not turn a successful save into a failed request.
-    }
-    return record
+    const definition = parseWorkflowCanvas(JSON.parse(next.artifact))
+    return this.commitSource(file, existing, source, () => {
+      this.persist(next)
+      this.db.prepare('DELETE FROM workflow_titles WHERE id = ?').run(spec.id)
+      if (options.disableTriggers) this.db.prepare('INSERT OR IGNORE INTO disabled_workflow_triggers (id) VALUES (?)').run(spec.id)
+      return this.get(spec.id, next.revision)!
+    }, record => {
+      this.cache.set(record.id, { revision: record.revision, definition })
+      this.options.onGraphSaved?.(record)
+    })
   }
 }
 

@@ -1,9 +1,9 @@
-/// <reference lib="dom" />
+import { setImmediate as tick } from 'node:timers/promises'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 // @ts-expect-error browser JS
 import { runSnapshot } from '../plugins/ui-workbench/client.modules/model/trace.js'
-import { installDom } from './dom.ts'
+import { absent, edit, expectCount, expectText, installDom, mockApi } from './dom.ts'
 import type { Context } from '@flowx/kernel'
 import type { WorkflowGraphNode } from '@flowx/sdk'
 import { registerNodes as jira } from '../packages/app-jira/src/nodes.ts'
@@ -24,7 +24,6 @@ for (const apply of [js, jira, tapd, agent]) {
     nodeMeta.push({ name: n.name, title: n.title, inputSchema: n.input.toJSONSchema({ io: 'input' }), outputSchema: n.output.toJSONSchema() })
   } } } as unknown as Context)
 }
-const tick = () => new Promise(resolve => setImmediate(resolve))
 
 test('inspector selects Jira options, preserves labels, inserts described variables and autosaves', async t => {
   t.after(installDom())
@@ -42,7 +41,7 @@ test('inspector selects Jira options, preserves labels, inserts described variab
   const options = { site: ['s1', 'Team'], project: ['APP', 'Application'], issue: ['APP-2', '事项二'], transition: ['22', '完成'] }
   const saves: WorkflowGraphNode[][] = []
   const requests: Record<string, string>[] = []
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+  mockApi(t, (url, init) => {
     if (url === '/api/agent') return Response.json({
       projects: [{ id: 'p1', name: 'Repo', cwd: '/tmp/test' }, { id: 'p2', name: 'Other', cwd: '/tmp/other' }],
       providers: [{ id: 'codex', name: 'Codex' }],
@@ -57,15 +56,15 @@ test('inspector selects Jira options, preserves labels, inserts described variab
     if (url === '/api/apps/tapd/options') {
       requests.push(body)
       const value = { project: '42', kind: 'story', issue: '11' }[body.field as string]
-      return Response.json({ items: [{ value, label: value }] })
+      return { items: [{ value, label: value }] }
     }
     if (url === '/api/apps/jira/options') {
       requests.push(body)
       const [value, label] = options[body.field as keyof typeof options]
-      return Response.json({ items: [{ value, label }] })
+      return { items: [{ value, label }] }
     }
     saves.push(body.nodes)
-    return Response.json({ workflow })
+    return { workflow }
   })
   document.body.addEventListener('input', event => onInput(app, event))
   document.body.addEventListener('change', event => onChange(app, event))
@@ -88,7 +87,7 @@ test('inspector selects Jira options, preserves labels, inserts described variab
   assert.deepEqual(requests.at(-1), { field: 'transition', site: 's1', project: 'APP', issue: 'APP-2', search: '' })
   assert.equal(saves.at(-1)![3]!.config!.transition, '22')
   open('move')
-  assert.equal(find('.fx-choice').textContent, 'Team')
+  expectText('.fx-choice', 'Team')
   assert.match(document.body.textContent, /事项二/)
   find('[aria-label="事项"]').closest('.fx-field')!.querySelector<HTMLButtonElement>('.fx-add-variable')!.click()
   await tick()
@@ -104,24 +103,22 @@ test('inspector selects Jira options, preserves labels, inserts described variab
   code.setSelectionRange(18, 18)
   find('.fx-add-variable').click()
   await tick()
-  assert.equal(find('[data-option="send"]'), null)
+  absent('[data-option="send"]')
   assert.match(find('[data-option="prev.title"]').textContent, /事项标题/)
   find('[data-option="task-2.title"]').click()
   assert.equal(nodes[1]!.config!.code, 'return { comment: ctx["task-2"].title }')
   Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('添加输出变量'))!.click()
   find('[aria-label="变量名"]').value = 'comment'
   const hint = find('[aria-label="变量说明"]')
-  hint.value = '处理结果'
-  hint.dispatchEvent(new window.Event('change', { bubbles: true }))
+  edit(hint, '处理结果', 'change')
   open('send')
   const body = find('[data-config-key="body"]')
   body.setSelectionRange(3, 3)
   body.closest('.fx-field')!.querySelector<HTMLButtonElement>('.fx-add-variable')!.click()
   await tick()
   const search = find('[type="search"]')
-  search.value = '处理结果'
-  search.dispatchEvent(new window.Event('input', { bubbles: true }))
-  assert.equal(document.querySelectorAll('.fx-option').length, 1)
+  edit(search, '处理结果')
+  expectCount('.fx-option', 1)
   find('[data-option="script.comment"]').click()
   await tick()
   assert.equal(saves.at(-1)![2]!.config!.body, '处理：{{script.comment}}。')
@@ -137,11 +134,11 @@ test('inspector selects Jira options, preserves labels, inserts described variab
   strategy.click()
   assert.match(find('[role=listbox]').textContent!, /按任务复用/)
   document.body.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true }))
-  assert.equal(find('[role=listbox]'), null)
+  absent('[role=listbox]')
   await choose('本地项目', 'p1')
   find('[aria-label="选择会话"]').click()
   await tick()
-  assert.equal(document.querySelectorAll('.fx-option').length, 1)
+  expectCount('.fx-option', 1)
   find('[data-option="ok"]').click()
   await tick()
   assert.equal(saves.at(-1)![5]!.config!.chat, 'ok')

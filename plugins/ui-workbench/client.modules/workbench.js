@@ -171,7 +171,7 @@ export function createWorkbench(ctx) {
     else void refreshRuns(app, { silent: true })
   }
 
-  function mount({ navigation, target, openSidebar }, root) {
+  function mount({ navigation, target, openSidebar }, root, initial) {
     app.openSidebar = openSidebar
     if (!app.tree) {
       app.tree = h('div', { class: 'fx-workflow-tree', role: 'group', 'aria-label': t('所有工作流') })
@@ -254,7 +254,7 @@ export function createWorkbench(ctx) {
       if (event.target === root) finishPointer(app, event)
     })
     listen(window, 'blur', app => { cancelGesture(app); refreshLanguage() })
-    app.ready = loadAll(app)
+    app.ready = loadAll(app, initial)
     if (target?.runId || target?.definitionId || target?.interrupted) void visitWorkflow(target)
     connectEvents(app, reloadNodes)
     function poll() {

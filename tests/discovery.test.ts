@@ -7,6 +7,7 @@ import type { DiscoverySession, SessionOptions } from '../packages/discovery/src
 import { development } from '../packages/discovery/src/providers/plugins.ts'
 import { withRuntimeMcp } from '../packages/agent/src/mcp.ts'
 import { probePlugin } from '../packages/host/src/index.ts'
+import { expectFields, expectLength } from './assertions.ts'
 import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
 import { makeTempDir, sleep } from './helpers.ts'
 
@@ -28,7 +29,7 @@ function open(ctx: Context, options: Partial<SessionOptions> = {}) {
 }
 
 test('discovery is independent of Agent and initialization never enumerates the runtime or reads skills', async t => {
-  const { host: { ctx } } = await hostFor(t)
+  const { ctx } = await hostFor(t)
   assert.equal(ctx.agents, undefined)
   const spies = [t.mock.method(ctx.kernel, 'pluginServices'), t.mock.method(ctx.nodes, 'entries'),
     t.mock.method(development(ctx)!, 'catalog'), t.mock.method(ctx.definitions, 'list')]
@@ -63,8 +64,7 @@ test('discovery is independent of Agent and initialization never enumerates the 
   assert.ok(spies.every(spy => !spy.mock.callCount()))
   const d = open(ctx, { scope: 'read' })
   const result = await d.search({ kind: 'capability', offset: 30 })
-  assert.equal(result.total, 100)
-  assert.equal(result.nextOffset, 60)
+  expectFields(result, { total: 100, nextOffset: 60 })
   assert.equal((await d.read('plugin:flowx-runtime')).host[0].provides[0], 'workflows')
   assert.equal((await d.read('node:human.confirm')).inputSchema.required[0], 'question')
   assert.equal((await d.read('trigger:trigger.schedule')).available, false)
@@ -75,7 +75,7 @@ test('discovery is independent of Agent and initialization never enumerates the 
 })
 
 test('real plugin install and removal refresh nodes, manifests and registered actions in an open session', async t => {
-  const { host: { ctx }, dataDir, url } = await hostFor(t, { enabledPlugins: null })
+  const { ctx, dataDir, url } = await hostFor(t, { enabledPlugins: null })
   const name = 'fixture-upper'
   const dir = join(dataDir, 'plugin-dev', name)
   mkdirSync(dir, { recursive: true })
@@ -111,7 +111,7 @@ test('real plugin install and removal refresh nodes, manifests and registered ac
   const result = await d.call(key, { text: 'hi' })
   assert.equal(result.text, 'HI')
   assert.doesNotMatch(JSON.stringify(result), /private-value/)
-  assert.equal(approvals.length, 2)
+  expectLength(approvals, 2)
   await open(ctx, { scope: 'read' }).call(key, {}, false)
   const full = open(ctx, { approval: 'full-access' })
   assert.equal((await full.call(key, { text: 'hello' })).text, 'HELLO')
@@ -120,11 +120,11 @@ test('real plugin install and removal refresh nodes, manifests and registered ac
   assert.equal(response.status, 200, await response.text())
   for (const id of ['node:fixture.upper', 'plugin:' + name, 'capability:' + key, 'action:' + key]) await d.read(id, false)
   await d.call(key, { text: 'hi' }, false)
-  assert.equal(approvals.length, 2)
+  expectLength(approvals, 2)
 })
 
 test('bound sends use only live private chats, pin the approved connection and never echo transport errors', async t => {
-  const { host: { ctx } } = await hostFor(t)
+  const { ctx } = await hostFor(t)
   const sent: string[] = []
   const original = new AbortController()
   let blocked: string | undefined = '请先给 ClawBot 发消息'
@@ -161,7 +161,7 @@ test('bound sends use only live private chats, pin the approved connection and n
 })
 
 test('release guides and templates load on demand and pass isolated plugin checks', async t => {
-  const { host: { ctx }, dataDir } = await hostFor(t)
+  const { ctx, dataDir } = await hostFor(t)
   const d = open(ctx)
   for (const entry of (await d.search({ kind: 'skill' })).items) {
     const guide = await d.read(entry.id)
@@ -209,7 +209,7 @@ test('discovery explains incompatible hosts for configured and marketplace plugi
   const platforms = [process.platform === 'darwin' ? 'linux-x64' : 'macos-arm64']
   writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, version: '1', entry: 'index.mjs', platforms }))
   writeFileSync(join(dir, 'index.mjs'), 'throw new Error("unexpected import")')
-  const { host: { ctx } } = await hostFor(t, { externalPluginDirs: [dir] })
+  const { ctx } = await hostFor(t, { externalPluginDirs: [dir] })
   const d = open(ctx)
   const item = (await d.search({ kind: 'plugin', query: name })).items[0]
   assert.deepEqual(item.platforms, platforms)
@@ -227,7 +227,7 @@ test('discovery explains incompatible hosts for configured and marketplace plugi
 })
 
 test('plugin development reads exactly the requested live plugin and template without scanning nodes', async t => {
-  const { host: { ctx } } = await hostFor(t)
+  const { ctx } = await hostFor(t)
   const dev = t.mock.method(development(ctx)!, 'catalog')
   const nodes = t.mock.method(ctx.nodes, 'entries')
   const d = open(ctx, { scope: 'read' })
@@ -254,8 +254,7 @@ test('plugin development reads exactly the requested live plugin and template wi
   for (const term of ['LRU', 'activate(', 'deactivate()', 'dispose()', 'page.pin()', 'page.setCache']) {
     assert.ok(client.content.includes(term), term)
   }
-  assert.equal(basic.files, undefined)
-  assert.equal(basic.existing, undefined)
+  expectFields(basic, { files: undefined, existing: undefined })
   assert.equal(dev.mock.callCount(), 0)
   for (const type of ['node', 'page', 'mixed']) {
     const guide = await d.read(key, true, { name: 'new-plugin', type })
@@ -266,8 +265,7 @@ test('plugin development reads exactly the requested live plugin and template wi
     assert.deepEqual(guide.operations, [])
   }
   const system = await d.read(key, true, { name: 'flowx-runtime' })
-  assert.equal(system.existing.source, 'system')
-  assert.equal(system.existing.sourceDir, undefined)
+  expectFields(system.existing, { source: 'system', sourceDir: undefined })
   assert.equal(system.files, undefined)
   assert.equal(dev.mock.callCount(), 4)
   assert.equal(nodes.mock.callCount(), 0)
@@ -277,7 +275,7 @@ test('plugin development reads exactly the requested live plugin and template wi
 })
 
 test('workflow skill resolves requested schemas once and distinguishes missing types from an existing graph', async t => {
-  const { host: { ctx } } = await hostFor(t)
+  const { ctx } = await hostFor(t)
   const d = open(ctx, { scope: 'read' })
   const key = 'skill:workflow-development'
   const name = 'sample'
@@ -286,7 +284,7 @@ test('workflow skill resolves requested schemas once and distinguishes missing t
   const guide = await d.read(key, true, args)
   assert.equal(guide.existing, null)
   assert.equal(spy.mock.callCount(), 1)
-  assert.equal(guide.schemas.length, 3)
+  expectLength(guide.schemas, 3)
   assert.deepEqual(guide.schemas[0].inputSchema.required, (await d.read('node:human.confirm')).inputSchema.required)
   const brief = await d.read(key, true, { nodes: ['manual', 'foreach', 'flow.foreach', 'if', 'delay'] })
   assert.deepEqual(brief.schemas.map((s: any) => s.type), ['trigger.manual', 'flow.foreach', 'flow.if', 'delay'])
@@ -314,14 +312,13 @@ test('workflow skill resolves requested schemas once and distinguishes missing t
 
 test('progressive discovery follows live TAPD bindings and executes the documented single node and graph', async t => {
   const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-app-tapd', 'flowx-node-js'] })
-  const { ctx } = h.host
+  const { ctx } = h
   const approvals: string[] = []
   const d = open(ctx, { async approve(title) { approvals.push(title); return true } })
   assert.match(d.session.instructions, /skill:app-usage/)
   const guide = await d.read('skill:app-usage')
   assert.ok(Buffer.byteLength(guide.content) < 2048)
-  assert.equal(guide.apps[0].id, 'app:tapd')
-  assert.equal(guide.apps[0].bound, false)
+  expectFields(guide.apps[0], { id: 'app:tapd', bound: false })
   assert.ok(guide.timeZone && Date.parse(guide.now))
   assert.ok(guide.operations.includes('action:run.node(type,config?)'))
   assert.match(guide.content, /actor and timestamp/)
@@ -357,8 +354,7 @@ test('progressive discovery follows live TAPD bindings and executes the document
   assert.match(connected.usage, /action:run.node/)
   assert.equal((await open(ctx, { scope: 'read' }).read('app:tapd')).usage, undefined)
   assert.ok(Buffer.byteLength(JSON.stringify(connected)) < 2300)
-  assert.equal(node.app, 'app:tapd')
-  assert.equal(node.bound, true)
+  expectFields(node, { app: 'app:tapd', bound: true })
   assert.equal(node.invoke.id, 'action:run.node')
   assert.equal(node.inputSchema.properties.limit.maximum, 100)
   const single = await d.call('run.node', args)
@@ -384,11 +380,11 @@ test('progressive discovery follows live TAPD bindings and executes the document
     return true
   } })
   assert.match(await changed.call('run.node', args, false), /binding changed/)
-  assert.equal((await ctx.workflows.list()).length, 3)
+  expectLength((await ctx.workflows.list()), 3)
 })
 
 test('a temporary graph counts distinct fixes for the requested person and day and retains only run history', async t => {
-  const { host: { ctx }, dataDir } = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-node-js'] })
+  const { ctx, dataDir } = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-apps', 'flowx-node-js'] })
   const files = () => readdirSync(join(dataDir, 'workflows')).filter(name => name.endsWith('.flowx.json'))
   const before = files()
   let calls = 0
@@ -434,7 +430,7 @@ test('a temporary graph counts distinct fixes for the requested person and day a
 })
 
 test('one-off runs enforce scope, graph checks, approval and live registrations before starting', async t => {
-  const { host: { ctx } } = await hostFor(t)
+  const { ctx } = await hostFor(t)
   const args = { type: 'delay', config: { durationMs: 1 } }
   const read = open(ctx, { scope: 'read' })
   assert.equal((await read.read('node:delay')).invoke, undefined)
@@ -457,7 +453,7 @@ test('one-off runs enforce scope, graph checks, approval and live registrations 
 })
 
 test('run approvals do not authorize replaced child workflows, including nested and dynamic calls', async t => {
-  const { host: { ctx } } = await hostFor(t)
+  const { ctx } = await hostFor(t)
   const leaf = { id: 'leaf', nodes: [{ id: 'step', type: 'delay', config: { durationMs: 1 } }], edges: [] }
   ctx.definitions.saveGraph(leaf)
   const call = (definitionId: string) => ({ type: 'workflow.call', config: { definitionId } })
@@ -485,26 +481,24 @@ test('run approvals do not authorize replaced child workflows, including nested 
 
 test('a waiting one-off node resumes from its archived revision after restart without publishing a workflow', async t => {
   const dataDir = makeTempDir('discovery-restart-')
-  const { host } = await startExampleHost({ dataDir })
+  const host = await startExampleHost({ dataDir })
   const started = await open(host.ctx, { approval: 'provider' }).call('run.node',
     { type: 'human.confirm', config: { question: 'Continue?' } }).finally(() => host.stop())
   assert.equal(started.status, 'waiting')
   assert.deepEqual(started.next, { id: 'action:run.inspect', args: { runId: started.runId } })
-  const { host: { ctx } } = await hostFor(t, { dataDir })
+  const { ctx } = await hostFor(t, { dataDir })
   const d = open(ctx, { approval: 'provider' })
   const { runId } = started
   const { wait } = await d.call('run.inspect', { runId })
   await d.call('run.resume', { runId, waitId: wait.waitId, input: true })
   await ctx.workflows.waitForIdle()
   const result = await d.call('run.inspect', { runId })
-  assert.equal(result.status, 'completed')
-  assert.equal(result.output, true)
-  assert.equal(result.callCount, 1)
+  expectFields(result, { status: 'completed', output: true, callCount: 1 })
   assert.deepEqual(ctx.definitions.list(), [])
 })
 
 test('large one-off outputs can be read in redacted pages without executing twice', async t => {
-  const { host: { ctx } } = await hostFor(t)
+  const { ctx } = await hostFor(t)
   const data = '查询结果'.repeat(5000)
   ctx.plugin({ name: 'fixture-large', inject: ['nodes'], apply(api) {
     const { z } = api.nodes
@@ -522,11 +516,11 @@ test('large one-off outputs can be read in redacted pages without executing twic
   assert.equal(last.nextOutputOffset, undefined)
   assert.doesNotMatch(first.json + last.json, /hidden-value/)
   assert.equal(JSON.parse(first.json + last.json).data, data)
-  assert.equal((await ctx.workflows.list()).length, 1)
+  expectLength((await ctx.workflows.list()), 1)
 })
 
 test('workflow save and run validates first, asks twice and returns the actual result without replaying the graph', async t => {
-  const { host: { ctx } } = await hostFor(t)
+  const { ctx } = await hostFor(t)
   const id = 'quick'
   const graph = { nodes: [{ id: 'wait', type: 'delay', config: { durationMs: -1 } }], edges: [] }
   const approvals: string[] = []
@@ -566,16 +560,15 @@ test('workflow save and run validates first, asks twice and returns the actual r
   assert.deepEqual(approvals.splice(0), ['更新工作流', '运行工作流'])
   await d.call('workflow.update', { id, graph, verify: true, revision: updated.revision })
   assert.deepEqual(approvals, ['更新工作流'])
-  assert.equal((await ctx.workflows.list()).length, 2)
+  expectLength((await ctx.workflows.list()), 2)
 })
 
 test('a failed trial returns the saved revision, run ID and error without reporting success', async t => {
-  const { host: { ctx } } = await hostFor(t)
+  const { ctx } = await hostFor(t)
   const graph = { nodes: [{ id: 'step', type: 'delay', config: { durationMs: '{{input.ms}}' } }], edges: [] }
   const d = open(ctx, { async approve() { return true } })
   const result = JSON.parse(await d.call('workflow.create', { id: 'trial', graph, run: { input: {} } }, false))
-  assert.equal(result.ok, false)
-  assert.equal(result.saved, true)
+  expectFields(result, { ok: false, saved: true })
   assert.equal(result.revision, ctx.definitions.get('trial')!.revision)
   assert.equal(result.run.status, 'failed')
   assert.match(result.run.error.message, /input.ms/)
@@ -583,7 +576,7 @@ test('a failed trial returns the saved revision, run ID and error without report
 })
 
 test('a saved graph survives refused execution, a revision race or a suspended run', async t => {
-  const { host: { ctx } } = await hostFor(t)
+  const { ctx } = await hostFor(t)
   const graph = { nodes: [{ id: 'step', type: 'human.confirm', config: { question: 'continue?' } }], edges: [] }
   for (const id of ['declined', 'changed', 'waiting']) {
     const d = open(ctx, { async approve(title) {
@@ -602,13 +595,13 @@ test('a saved graph survives refused execution, a revision race or a suspended r
       assert.equal((await ctx.workflows.get(saved.run.runId))?.status, 'waiting')
     } else {
       assert.equal(saved.run.status, 'not_started')
-      assert.equal((await ctx.workflows.list()).length, 0)
+      expectLength((await ctx.workflows.list()), 0)
     }
   }
 })
 
 test('node publication compares the probe output before approval and reports the live owner', async t => {
-  const { host: { ctx }, dataDir } = await hostFor(t, { enabledPlugins: null })
+  const { ctx, dataDir } = await hostFor(t, { enabledPlugins: null })
   const approvals: string[] = []
   const d = open(ctx, { approval: 'provider', async approve(title) { approvals.push(title); return true } })
   const name = 'my-upper'
@@ -644,7 +637,7 @@ test('node publication compares the probe output before approval and reports the
 })
 
 test('verified page publication reviews the same snapshot twice and returns live registration', async t => {
-  const { host: { ctx }, dataDir, url } = await hostFor(t, { enabledPlugins: null })
+  const { ctx, dataDir, url } = await hostFor(t, { enabledPlugins: null })
   const name = 'fixture-page'
   const dir = join(dataDir, 'plugin-dev', name)
   const client = join(dir, 'client.js')
@@ -687,7 +680,7 @@ test('verified page publication reviews the same snapshot twice and returns live
 })
 
 test('a failed isolated plugin test cannot reach the installation prompt', async t => {
-  const { host: { ctx }, dataDir } = await hostFor(t, { enabledPlugins: null })
+  const { ctx, dataDir } = await hostFor(t, { enabledPlugins: null })
   const name = 'fixture-failing'
   const dir = join(dataDir, 'plugin-dev', name)
   mkdirSync(dir, { recursive: true })
@@ -701,7 +694,7 @@ test('a failed isolated plugin test cannot reach the installation prompt', async
 })
 
 test('no host private state, raw trigger config or credentials in directory, graph or error results', async t => {
-  const { host: { ctx } } = await hostFor(t, { plugins: { 'trigger-webhook': { hooks: [
+  const { ctx } = await hostFor(t, { plugins: { 'trigger-webhook': { hooks: [
     { id: 'test-hook', definitionId: 'example', secret: 'private-secret', input: { value: 'private-input' } },
   ] } } })
   const d = open(ctx)
@@ -730,19 +723,18 @@ test('no host private state, raw trigger config or credentials in directory, gra
 
 test('an MCP-capable provider can still chat with discovery disabled', async t => {
   const h = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
-  assert.equal(h.host.ctx.discovery, undefined)
+  assert.equal(h.ctx.discovery, undefined)
   let received = false
-  h.host.ctx.plugin({ name: 'plain-provider', inject: ['agents'], apply(ctx) {
+  h.ctx.plugin({ name: 'plain-provider', inject: ['agents'], apply(ctx) {
     ctx.agents.register({ id: 'plain', name: 'plain', supportsMcp: true, modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }],
       async models() { return [] },
       async run(input) {
-        assert.equal(input.mcp, undefined)
-        assert.equal(input.tools, undefined)
+        expectFields(input, { mcp: undefined, tools: undefined })
         received = input.text === '你好'
       },
     })
   } })
-  const [project] = (await (await h.url('/api/agent')).json()).projects
+  const [project] = (await h.json('/api/agent')).projects
   const response = await h.url('/api/agent/turns', { method: 'POST', headers: { 'x-flowx-agent': '1' },
     body: { project: project.id, provider: 'plain', text: '你好' } })
   assert.equal(response.status, 200)
@@ -754,19 +746,18 @@ test('a non-MCP provider consumes the same tools in process, with no access afte
   const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
   let session: DiscoverySession | undefined
   let result: string | undefined
-  h.host.ctx.plugin({ name: 'native-provider', inject: ['agents'], apply(ctx) {
+  h.ctx.plugin({ name: 'native-provider', inject: ['agents'], apply(ctx) {
     ctx.agents.register({ id: 'native', name: 'native', supportsTools: true, modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }],
       async models() { return [] },
       async run(input) {
-        assert.equal(input.mcp, undefined)
-        assert.equal(input.text, '插件开发')
+        expectFields(input, { mcp: undefined, text: '插件开发' })
         session = input.tools!
         const guide = await session.tools[1].execute({ id: 'skill:plugin-development' })
         result = JSON.parse(guide.text).content
       },
     })
   } })
-  const [project] = (await (await h.url('/api/agent')).json()).projects
+  const [project] = (await h.json('/api/agent')).projects
   const response = await h.url('/api/agent/turns', { method: 'POST', headers: { 'x-flowx-agent': '1' },
     body: { project: project.id, provider: 'native', text: '插件开发' } })
   assert.equal(response.status, 200)

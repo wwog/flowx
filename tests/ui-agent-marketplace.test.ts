@@ -1,11 +1,10 @@
-/// <reference lib="dom" />
-import test from 'node:test'
 import assert from 'node:assert/strict'
-import { setupClient, windowStream } from './dom.ts'
+import {
+  absent, clientTest, expectAttribute, expectCount, expectText, find, fire, present, wait, windowStream,
+} from './dom.ts'
 import { waitFor } from './helpers.ts'
 
-test('market cards stay visible in collapsed Agent replies and install only the reviewed market revision', async t => {
-  const mount = setupClient(t, { unmountMs: 20 })
+clientTest('market cards stay visible in collapsed Agent replies and install only the reviewed market revision', async (mount, t) => {
   const stream = windowStream(t)
   const repo = { id: 'custom', url: 'https://example.org/market.git', ref: 'main', dir: 'extras' }
   const project = { id: 'p', name: 'flowx', cwd: '/work/flowx', self: true, bindings: {} }
@@ -72,38 +71,37 @@ test('market cards stay visible in collapsed Agent replies and install only the 
   })
   const kernel = await mount(['flowx-marketplace', 'flowx-agent', 'flowx-plugins', 'ui-shell'])
   kernel.get('shell').navigate('personal', { project: project.id, chat: chat.id })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
   const firstIcon = '.fx-market-card:first-of-type > img'
   const secondIcon = '.fx-market-card + .fx-market-card > img'
   const button = await waitFor(() => find('.fx-market-card button')?.textContent === '安装' && find('.fx-market-card button'))
   const thread = find('.ag-messages')
   thread.scrollTop = 134
   const remote = await waitFor(() => find(secondIcon))
-  assert.equal(remote.getAttribute('src'), remoteIcon)
-  assert.equal(remote.getAttribute('referrerpolicy'), 'no-referrer')
-  assert.equal(remote.getAttribute('loading'), 'lazy')
-  assert.ok(find('.fx-market-card > svg'))
+  expectAttribute(remote, 'src', remoteIcon)
+  expectAttribute(remote, 'referrerpolicy', 'no-referrer')
+  expectAttribute(remote, 'loading', 'lazy')
+  present('.fx-market-card > svg')
   firstRead.resolve()
   const icon = await waitFor(() => find(firstIcon))
-  assert.equal(icon.getAttribute('src'), localIcon)
-  assert.equal(icon.getAttribute('alt'), '')
-  remote.dispatchEvent(new window.Event('error'))
-  await waitFor(() => find('.fx-market-card + .fx-market-card > svg'))
+  expectAttribute(icon, 'src', localIcon)
+  expectAttribute(icon, 'alt', '')
+  fire(remote, 'error')
+  await wait('.fx-market-card + .fx-market-card > svg')
   assert.equal(find(secondIcon), null)
-  assert.equal(document.querySelectorAll('.fx-market-card').length, 2)
+  expectCount('.fx-market-card', 2)
   assert.match(find('.fx-market-card').textContent!, /城市天气.*<b>天气预报<\/b>.*example.org/)
-  assert.equal(find('.fx-market-card b'), null)
+  absent('.fx-market-card b')
   find('.ag-steps').click()
-  await waitFor(() => find('.ag-process'))
-  assert.equal(document.querySelectorAll('.fx-market-card').length, 2)
-  assert.equal(find('.ag-process .fx-market-card'), null)
+  await wait('.ag-process')
+  expectCount('.fx-market-card', 2)
+  absent('.ag-process .fx-market-card')
   assert.equal(find('.fx-market-card button'), button)
   find('.fx-market-card + .fx-market-card button').click()
   assert.deepEqual(paths, [])
   async function preview() {
     button.click()
     button.click()
-    const modal = await waitFor(() => find('dialog.fx-modal'))
+    const modal = await wait('dialog.fx-modal')
     assert.match(modal.textContent!, /example.org.*reviewed.*weather.get/)
   }
   await preview()
@@ -131,15 +129,15 @@ test('market cards stay visible in collapsed Agent replies and install only the 
   await waitFor(() => find(firstIcon)?.getAttribute('src') === remoteIcon)
   assert.deepEqual(catalogReads, ['custom', 'flowx', 'custom'])
   button.click()
-  await waitFor(() => find('dialog.fx-modal'))
+  await wait('dialog.fx-modal')
   chat.connected = false
   refresh()
   await waitFor(() => !find('dialog.fx-modal') && find('.fx-market-card button').textContent === '只读')
   find('.fx-market-card button').click()
   assert.equal(attempts, 2)
   assert.equal(previews, 4)
-  await waitFor(() => find('.ag-disconnected'))
-  assert.equal(find('.fx-market-card button').textContent, '只读')
+  await wait('.ag-disconnected')
+  expectText('.fx-market-card button', '只读')
   chat.connected = true
   refresh()
   await waitFor(() => find('.fx-market-card button').textContent === '安装')

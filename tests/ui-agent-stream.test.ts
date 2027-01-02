@@ -1,11 +1,15 @@
-/// <reference lib="dom" />
+import { setImmediate } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
-import { setupClient, windowStream } from './dom.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { openChat } from './ui-agent-helpers.ts'
+import {
+  absent, all, clientTest, expectAttribute, expectCount, expectStyle, expectText, find, fire, mockApi,
+  setupClient, wait, windowStream,
+} from './dom.ts'
 import { waitFor } from './helpers.ts'
 
-test('Agent smooths only live prose, keeps Markdown and scrolling stable, and cancels pending frames', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('Agent smooths only live prose, keeps Markdown and scrolling stable, and cancels pending frames', async (mount, t) => {
   const project = { id: 'p', name: 'flowx', self: true, bindings: {} }
   const chat = { id: 'c', project: project.id, title: '流式回复', mode: 'ask', provider: 'codex' }
   const turn = { id: 't', chat: chat.id, status: 'running', input: { text: '提问', images: [] }, steerable: true }
@@ -32,21 +36,17 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
     frames.clear()
     for (const frame of callbacks) frame(now)
   }
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
-      providers: [{ id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准', policy: 'ask' }] }] })
-    if (url === '/api/agent/models/codex') return Response.json([{ id: 'test', name: 'Test', efforts: [] }])
-    if (url === '/api/agent/chats/c') return Response.json({ turns: [{ ...turn, items: [answer(snapshot)] }], requests: [] })
-    throw Error(url)
+  await openChat(t, mount, {
+    project, chat,
+    provider: { id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准', policy: 'ask' }] },
+    models: [{ id: 'test', name: 'Test', efforts: [] }],
+    history: () => ({ turns: [{ ...turn, items: [answer(snapshot)] }], requests: [] }),
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
-  const code = await waitFor(() => find('.ag-md pre'))
+  const code = await wait('.ag-md pre')
   const feed = find('.ag-messages')
   const text = () => find('.ag-md > p:last-child')?.textContent
   assert.equal(code.textContent, 'const n = 1')
-  assert.equal(find('.ag-md p').textContent, '已有内容')
+  expectText('.ag-md p', '已有内容')
   assert.equal(frames.size, 0)
   code.scrollLeft = 43
   const composer = find('.ag-box textarea')
@@ -65,13 +65,13 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
   assert.ok(partial.length < (emoji + '流畅地展示文字').length)
   assert.equal(feed.scrollTop, feed.scrollHeight)
   feed.scrollTop = 230
-  feed.dispatchEvent(new window.Event('scroll'))
-  const latest = await waitFor(() => find('.ag-latest:not([inert])'))
+  fire(feed, 'scroll')
+  const latest = await wait('.ag-latest:not([inert])')
   assert.match(window.getComputedStyle(latest).transition, /opacity/)
-  assert.equal(latest.getAttribute('aria-label'), '回到最新消息')
-  assert.equal(window.getComputedStyle(latest).bottom, '10px')
+  expectAttribute(latest, 'aria-label', '回到最新消息')
+  expectStyle(latest, { bottom: '10px' })
   const dots = [...latest.querySelectorAll('circle')]
-  assert.equal(dots.length, 3)
+  expectLength(dots, 3)
   const styles = dots.map(dot => window.getComputedStyle(dot))
   assert.ok(styles.every(style => style.animationName === 'ag-latest-bounce' && style.animationIterationCount === 'infinite'))
   assert.deepEqual(styles.map(style => style.animationDelay), ['0s', '0.15s', '0.3s'])
@@ -105,28 +105,26 @@ test('Agent smooths only live prose, keeps Markdown and scrolling stable, and ca
   emit(final)
   await waitFor(() => frames.size)
   emit(final + '，回答结束。', 'completed')
-  await waitFor(() => find('.ag-reply-actions > button'))
+  await wait('.ag-reply-actions > button')
   assert.equal(text(), final + '，回答结束。')
   assert.equal(frames.size, 0)
   assert.equal(feed.scrollTop, 230)
   assert.equal(find('.ag-latest'), latest)
-  assert.equal(window.getComputedStyle(latest).bottom, '10px')
+  expectStyle(latest, { bottom: '10px' })
   assert.equal(latest.querySelector('circle'), null)
   assert.ok(latest.querySelector('path'))
   latest.click()
   await waitFor(() => latest.hasAttribute('inert'))
-  assert.equal(window.getComputedStyle(latest).opacity, '0')
-  assert.equal(window.getComputedStyle(latest).pointerEvents, 'none')
+  expectStyle(latest, { opacity: '0', pointerEvents: 'none' })
   assert.equal(feed.scrollTop, feed.scrollHeight)
   feed.scrollTop = 230
-  feed.dispatchEvent(new window.Event('scroll'))
+  fire(feed, 'scroll')
   await waitFor(() => !latest.hasAttribute('inert'))
   assert.equal(find('.ag-latest'), latest)
-  assert.equal(window.getComputedStyle(latest).visibility, 'visible')
+  expectStyle(latest, { visibility: 'visible' })
 })
 
-test('Agent overlaps startup reads, reconciles the first hello and waits for the list before displaying history', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('Agent overlaps startup reads, reconciles the first hello and waits for the list before displaying history', async (mount, t) => {
   const stream = windowStream(t)
   const view = Promise.withResolvers<Response>()
   const list = Promise.withResolvers<Response>()
@@ -148,54 +146,51 @@ test('Agent overlaps startup reads, reconciles the first hello and waits for the
   history.resolve(Response.json({ cursor: 'instance:1', requests: [], turns: [
     { id: 't', chat: 'c', status: 'completed', input: { text: '原来的提问', sentAt: 1 }, items: [] },
   ] }))
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(document.querySelector('.ag-user, .ag-empty'), null)
+  await setImmediate()
+  absent('.ag-user, .ag-empty')
   list.resolve(Response.json({ cursor: 'instance:1', chats: [chat], projects: [{ id: 'p', name: 'Demo', bindings: {} }],
     channels: [], providers: [] }))
-  await waitFor(() => document.querySelector('.ag-user')?.textContent === '原来的提问')
+  await waitFor(() => find('.ag-user')?.textContent === '原来的提问')
   assert.deepEqual(reads, ['/api/agent', '/api/agent/chats/c'])
 })
 
-test('Agent refreshes a stale history at handshake without repeating the current sidebar snapshot', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('Agent refreshes a stale history at handshake without repeating the current sidebar snapshot', async (mount, t) => {
   const stream = windowStream(t)
   const pending = Promise.withResolvers<Response>()
   let lists = 0, histories = 0
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
+  mockApi(t, url => {
     if (url === '/api/agent') {
       lists++
-      return Response.json({ cursor: 'instance:2', projects: [], chats: [{ id: 'c', project: '', title: '聊天' }],
-        channels: [], providers: [] })
+      return { cursor: 'instance:2', projects: [], chats: [{ id: 'c', project: '', title: '聊天' }],
+        channels: [], providers: [] }
     }
     if (url === '/api/agent/chats/c') {
       if (++histories === 1) return pending.promise
-      return Response.json({ cursor: 'instance:2', requests: [], turns: [
+      return { cursor: 'instance:2', requests: [], turns: [
         { id: 't', chat: 'c', status: 'completed', input: { text: '最新提问', sentAt: 1 }, items: [] },
-      ] })
+      ] }
     }
-    throw Error(url)
   })
   const kernel = await mount(['ui-shell', 'flowx-agent'])
   kernel.get('shell').navigate('agent', { chat: 'c' })
-  await waitFor(() => histories && document.querySelector('.ag-messages'))
+  await waitFor(() => histories && find('.ag-messages'))
   stream().emit('hello', { cursor: 'instance:2' })
   assert.equal(histories, 1)
   pending.resolve(Response.json({ cursor: 'instance:1', requests: [], turns: [] }))
-  await waitFor(() => document.querySelector('.ag-user')?.textContent === '最新提问')
+  await waitFor(() => find('.ag-user')?.textContent === '最新提问')
   assert.deepEqual([lists, histories], [1, 2])
   stream().emit('hello', { cursor: 'instance:2' })
   await waitFor(() => lists === 2 && histories === 3)
 })
 
-test('Agent cancels superseded sidebar requests and discards their results after leaving the page', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('Agent cancels superseded sidebar requests and discards their results after leaving the page', async (mount, t) => {
   const stream = windowStream(t)
   const reads: RequestInit[] = []
   const pending = Promise.withResolvers<Response>()
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+  mockApi(t, (url, init) => {
     if (url !== '/api/agent') throw Error(url)
     reads.push(init)
-    if (reads.length === 3) return Response.json({ projects: [], chats: [], channels: [], providers: [] })
+    if (reads.length === 3) return { projects: [], chats: [], channels: [], providers: [] }
     return pending.promise
   })
   const shell = (await mount(['ui-shell', 'flowx-agent'])).get('shell')
@@ -214,20 +209,18 @@ test('Agent cancels superseded sidebar requests and discards their results after
   assert.equal(document.body.textContent?.includes('stale sidebar'), false)
 })
 
-test('Agent releases superseded history reads on reconnect and page deactivation', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('Agent releases superseded history reads on reconnect and page deactivation', async (mount, t) => {
   const stream = windowStream(t)
   const reads: RequestInit[] = []
   const pending = Promise.withResolvers<Response>()
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/agent') return Response.json({ projects: [{ id: 'p', name: 'Demo', bindings: {} }],
-      chats: [{ id: 'c', project: 'p', title: '阅读历史', provider: 'demo' }], channels: [], providers: [] })
-    if (url === '/api/plugins') return Response.json({ plugins: [] })
+  mockApi(t, (url, init) => {
+    if (url === '/api/agent') return { projects: [{ id: 'p', name: 'Demo', bindings: {} }],
+      chats: [{ id: 'c', project: 'p', title: '阅读历史', provider: 'demo' }], channels: [], providers: [] }
+    if (url === '/api/plugins') return { plugins: [] }
     if (url === '/api/agent/chats/c') {
       reads.push(init)
       return pending.promise
     }
-    throw Error(url)
   })
   const kernel = await mount(['flowx-agent', 'ui-shell', 'flowx-plugins'])
   const shell = kernel.get('shell')
@@ -242,8 +235,7 @@ test('Agent releases superseded history reads on reconnect and page deactivation
   pending.resolve(Response.json({ turns: [], requests: [] }))
 })
 
-test('late history keeps the last streamed revision of each turn, including the previous turn finishing', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('late history keeps the last streamed revision of each turn, including the previous turn finishing', async (mount, t) => {
   const stream = windowStream(t)
   const snapshot = Promise.withResolvers<Response>()
   const turn = (id: string, text: string) => ({
@@ -251,9 +243,9 @@ test('late history keeps the last streamed revision of each turn, including the 
     items: [{ id: 'reply', type: 'message', phase: 'final_answer', text }],
   })
   let reading = false
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [{ id: 'p', name: '项目', bindings: {} }],
-      chats: [{ id: 'c', project: 'p', title: '消息', provider: 'fixture' }], channels: [], providers: [] })
+  mockApi(t, url => {
+    if (url === '/api/agent') return { projects: [{ id: 'p', name: '项目', bindings: {} }],
+      chats: [{ id: 'c', project: 'p', title: '消息', provider: 'fixture' }], channels: [], providers: [] }
     if (url !== '/api/agent/chats/c') throw Error(url)
     reading = true
     return snapshot.promise
@@ -266,11 +258,9 @@ test('late history keeps the last streamed revision of each turn, including the 
   }
   snapshot.resolve(Response.json({ turns: [turn('one', '过期回复'), turn('two', '草稿')], requests: [] }))
   await waitFor(() => document.body.textContent?.includes('次轮结束'))
-  assert.deepEqual(Array.from(document.querySelectorAll('.ag-md'), node => node.textContent), ['首轮结束', '次轮结束'])
+  assert.deepEqual(Array.from(all('.ag-md'), node => node.textContent), ['首轮结束', '次轮结束'])
 })
 
-const find = (selector: string) => document.querySelector<HTMLElement>(selector)
-const get = (selector: string) => waitFor(() => find(selector), selector)
 const input = (text: string) => ({ text, images: [], sentAt: Date.now() })
 const answer = { id: 'answer', type: 'message', phase: 'final_answer', text: '检查完成', sentAt: Date.now() }
 const command = (id: string) => ({ id, type: 'activity', action: { type: 'command' }, status: 'completed', text: 'echo ' + id })
@@ -278,21 +268,18 @@ const browser = (action: string) => ({ id: action, type: 'activity', status: 'co
   tool: { name: 'flowx_browser', browser: { session: 'one', action } } })
 
 async function mountChat(t: TestContext, history: () => Response | Promise<Response>) {
-  const mount = setupClient(t, { visual: true, unmountMs: 25 })
+  const mount = setupClient(t, { visual: true })
   const stream = windowStream(t)
   const project = { id: 'p', name: 'project', bindings: {} }
   const chat = { id: 'c', project: project.id, title: '检查', provider: 'test', mode: 'ask' }
   const provider = { id: 'test', name: 'Test', modes: [{ id: 'ask', name: '由我批准' }] }
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], providers: [provider], tasks: [], channels: [] })
-    if (url === '/api/agent/models/test') return Response.json([{ id: 'model', name: 'Model', efforts: [] }])
-    if (url === '/api/agent/chats/c') return history()
-    if (url === '/api/agent/chats/c/activity-order') return Response.json([])
-    throw Error(url)
+  await openChat(t, mount, {
+    project, chat, provider, models: [{ id: 'model', name: 'Model', efforts: [] }],
+    history: () => history(),
+  }, url => {
+    if (url === '/api/agent/chats/c/activity-order') return []
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  await get('.ag-messages .ag-prompt')
+  await wait('.ag-messages .ag-prompt')
   return stream()
 }
 
@@ -312,13 +299,13 @@ test('chat history recovers a failed start and a missed start without reconnecti
   })
   const prompt = find('.ag-prompt')
   events.emit('refresh', { started: 'c' })
-  await get('.ag-error [aria-label="重试"]')
+  await wait('.ag-error [aria-label="重试"]')
   events.emit('turn', { turn: second, requests: [] })
   events.emit('refresh', {})
-  await get('.ag-reply-actions')
-  assert.equal(find('.ag-error'), null)
+  await wait('.ag-reply-actions')
+  absent('.ag-error')
   assert.equal(find('.ag-prompt'), prompt)
-  assert.match(find('.ag-messages')!.textContent!, /第二轮.*检查完成/)
+  assert.match(find('.ag-messages').textContent!, /第二轮.*检查完成/)
   assert.equal(reads, 4)
 
   // No refresh(started). Only the snapshot has the input, only the stream has the answer.
@@ -328,9 +315,9 @@ test('chat history recovers a failed start and a missed start without reconnecti
   await waitFor(() => reads === 5)
   events.emit('turn', { turn: { ...third, status: 'completed', items: [{ ...answer, text: '本轮已完成' }] }, requests: [] })
   delayed.resolve(Response.json({ turns: [...turns, { ...third, input: input('第三轮') }], requests: [] }))
-  await waitFor(() => document.querySelectorAll('.ag-reply-actions').length === 2)
-  assert.match(find('.ag-messages')!.textContent!, /第三轮.*本轮已完成/)
-  assert.equal(document.querySelectorAll('.ag-prompt').length, 3)
+  await waitFor(() => all('.ag-reply-actions').length === 2)
+  assert.match(find('.ag-messages').textContent!, /第三轮.*本轮已完成/)
+  expectCount('.ag-prompt', 3)
   assert.equal(reads, 5)
 })
 
@@ -339,43 +326,43 @@ test('a browser check after the answer preserves the reply, progress, approval a
   const events = await mountChat(t, () => Response.json({ turns: [turn], requests: [] }))
   const update = (items: object[], status = 'running', requests: object[] = []) =>
     events.emit('turn', { turn: { ...turn, status, items }, requests })
-  const reply = await get('article > .ag-message')
+  const reply = await wait('article > .ag-message')
   const items = [...turn.items, browser('open'), browser('screenshot'), browser('finish')]
   update(items)
-  const card = await get('.ag-browser[data-mode=summary]')
-  assert.equal(find('.ag-working')!.textContent, '正在思考')
+  const card = await wait('.ag-browser[data-mode=summary]')
+  expectText('.ag-working', '正在思考')
   update(items, 'running', [{ id: 'approval', kind: 'permissions', title: '允许操作？' }])
-  await get('.ag-request')
-  assert.equal(find('.ag-working')!.textContent, '等待批准')
+  await wait('.ag-request')
+  expectText('.ag-working', '等待批准')
   update(items, 'completed')
-  const steps = await get('.ag-steps')
-  assert.equal(find('.ag-working'), null)
+  const steps = await wait('.ag-steps')
+  absent('.ag-working')
   assert.equal(find('article > .ag-message'), reply)
   assert.ok(reply.querySelector('.ag-reply-actions button'))
   assert.equal(reply.nextElementSibling, card)
   steps.click()
-  await get('.ag-process .ag-summary')
-  assert.equal(document.querySelectorAll('.ag-message').length, 1)
+  await wait('.ag-process .ag-summary')
+  expectCount('.ag-message', 1)
   assert.equal(find('.ag-browser'), card)
   update([...items, { id: 'more', type: 'user', text: '再检查' }, command('again')], 'completed')
-  await get('.ag-steer')
-  assert.equal(find('.ag-steps,.ag-reply-actions'), null)
+  await wait('.ag-steer')
+  absent('.ag-steps,.ag-reply-actions')
 })
 
 test('reconnecting owns the live status only until work resumes or stops', async t => {
   const retry = { id: 'retry', type: 'activity', text: '正在重新连接', detail: 'offline', action: { type: 'retry' } }
   const turn = { chat: 'c', id: 't', input: input('执行'), status: 'running', items: [command('one'), retry] }
   const events = await mountChat(t, () => Response.json({ turns: [turn], requests: [] }))
-  const status = await get('.ag-activity-group[role=status]')
+  const status = await wait('.ag-activity-group[role=status]')
   assert.equal(status.textContent, '正在重新连接…')
-  assert.equal(find('.ag-working,.ag-group-label[role=status]'), null)
+  absent('.ag-working,.ag-group-label[role=status]')
   events.emit('turn', { turn: { ...turn, items: [...turn.items, command('two')] }, requests: [] })
-  const header = await get('.ag-group-toggle[aria-label="处理中"]')
+  const header = await wait('.ag-group-toggle[aria-label="处理中"]')
   assert.equal(header.dataset.tooltip, '已运行2 条命令')
-  assert.equal(document.querySelectorAll('.ag-activity-group').length, 1)
+  expectCount('.ag-activity-group', 1)
   events.emit('turn', { turn: { ...turn, status: 'interrupted' }, requests: [] })
-  await get('.ag-stopped')
-  assert.doesNotMatch(find('.ag-messages')!.textContent!, /重新连接|处理中/)
+  await wait('.ag-stopped')
+  assert.doesNotMatch(find('.ag-messages').textContent!, /重新连接|处理中/)
 })
 
 test('blank work does not split commands and unavailable cards keep a gap on both sides', async t => {
@@ -389,23 +376,22 @@ test('blank work does not split commands and unavailable cards keep a gap on bot
   const historical = { ...turn, id: 'past', status: 'completed',
     items: [...items, { ...answer, phase: undefined }, browser('open'), browser('finish')] }
   await mountChat(t, () => Response.json({ turns: [historical, turn], requests: [] }))
-  const [history, live] = document.querySelectorAll('.ag-messages article')
+  const [history, live] = all('.ag-messages article')
   assert.equal(live.querySelector('.ag-plan,.ag-message'), null)
   assert.deepEqual([...live.querySelectorAll('.ag-group-label')].map(el => el.textContent), ['已运行3 条命令', '处理中'])
   assert.doesNotMatch(live.textContent!, /重新连接/)
-  assert.equal(history.querySelector('.ag-steps')!.getAttribute('data-tooltip'), '已执行 3 项操作')
+  expectAttribute(history.querySelector('.ag-steps')!, 'data-tooltip', '已执行 3 项操作')
   const cards = live.querySelectorAll('.ag-card')
-  assert.equal(cards.length, 2)
+  expectLength(cards, 2)
   for (const card of cards) {
     assert.match(card.textContent!, /服务不可用/)
     const style = window.getComputedStyle(card)
-    assert.equal(style.display, 'block')
-    assert.equal(style.marginBlockStart, '16px')
+    expectFields(style, { display: 'block', marginBlockStart: '16px' })
   }
-  assert.equal(window.getComputedStyle(live.querySelector('.ag-card + .ag-reveal .ag-live-work')!).paddingBlockStart, '16px')
+  expectStyle(live.querySelector('.ag-card + .ag-reveal .ag-live-work')!, { paddingBlockStart: '16px' })
   assert.ok(history.querySelector('.ag-reply-actions'))
   history.querySelector<HTMLElement>('.ag-steps')!.click()
-  await get('.ag-process .ag-group-label')
+  await wait('.ag-process .ag-group-label')
   assert.equal(history.querySelector('.ag-group-label')!.textContent, '已运行3 条命令')
-  assert.equal(history.querySelectorAll('.ag-group-toggle').length, 1)
+  expectLength(history.querySelectorAll('.ag-group-toggle'), 1)
 })

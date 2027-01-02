@@ -48,9 +48,9 @@ export function displayCatalog(state, catalog) {
 }
 
 // A catalog change must not replace the graph, selection or an in-progress form.
-export async function refreshNodes(app) {
+export async function refreshNodes(app, initial) {
   const request = app.nodeRequest = Symbol()
-  const catalog = await apiRequest('/nodes')
+  const catalog = await (initial ?? apiRequest('/nodes'))
   if (!app.rootEl || app.nodeRequest !== request) return
   app.catalog = catalog
   displayCatalog(app.state, catalog)
@@ -90,19 +90,19 @@ async function refreshCheck(app, selected) {
   void showPendingReminders(app, response.pendingEnable)
 }
 
-export async function loadAll(app) {
+export async function loadAll(app, initial) {
   const { state } = app
   state.loading = true
   state.error = null
   renderEditor(app)
   try {
     const [workflowsBody, entries] = await Promise.all([
-      apiRequest('/workflows'),
-      app.storage.entries().catch(error => {
+      initial?.workflows ?? apiRequest('/workflows'),
+      (initial?.drafts ?? app.storage.entries()).catch(error => {
         console.error(t('工作流草稿读取失败'), error)
         return []
       }),
-      refreshNodes(app),
+      refreshNodes(app, initial?.catalog),
     ])
     state.workflows = (workflowsBody.workflows || []).filter((item) => item.graph).map(viewWorkflow)
     const drafts = new Map(entries)

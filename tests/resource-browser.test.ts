@@ -6,8 +6,9 @@ import { open, type FileHandle } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
+import { expectFields, expectLength } from './assertions.ts'
 import { makeTempDir } from './helpers.ts'
-import { hostFor } from './host-helpers.ts'
+import { expectStatus, hostFor } from './host-helpers.ts'
 import { file } from '../packages/resource-browser/src/files.ts'
 
 async function setup(t: TestContext) {
@@ -20,12 +21,12 @@ async function setup(t: TestContext) {
 test('resource requests require the workbench header and same origin before reaching files or shells', async t => {
   const { send, host } = await setup(t)
   for (const action of ['file', 'save', 'search', 'changes', 'patch', 'blame', 'start', 'control', 'read', 'page', 'favicon']) {
-    assert.equal((await host.url('/api/resources/' + action, { method: 'POST', body: {} })).status, 403)
-    assert.equal((await send(action, {}, { origin: 'null' })).status, 403)
+    await expectStatus(host.url('/api/resources/' + action, { method: 'POST', body: {} }), 403)
+    await expectStatus(send(action, {}, { origin: 'null' }), 403)
   }
-  assert.equal((await send('file', { path: '../etc' })).status, 400)
-  assert.equal((await send('start', { cols: 0, rows: 10 })).status, 400)
-  assert.equal((await send('control', { id: 'missing', action: 'write', data: 'z' })).status, 410)
+  await expectStatus(send('file', { path: '../etc' }), 400)
+  await expectStatus(send('start', { cols: 0, rows: 10 }), 400)
+  await expectStatus(send('control', { id: 'missing', action: 'write', data: 'z' }), 410)
 })
 
 test('resource search skips links and hidden trees, file saves refuse stale revisions and preserve bytes', async t => {
@@ -44,22 +45,22 @@ test('resource search skips links and hidden trees, file saves refuse stale revi
   const saved = await (await send('save', { path, version: first.version, content })).json()
   assert.notEqual(first.version, saved.version)
   assert.equal(readFileSync(path, 'utf8'), content)
-  assert.equal((await send('save', { path, version: first.version, content: 'lost' })).status, 409)
+  await expectStatus(send('save', { path, version: first.version, content: 'lost' }), 409)
   assert.equal(readFileSync(path, 'utf8'), content)
   writeFileSync(path, 'a\0b')
-  assert.equal((await send('file', { path })).status, 415)
+  await expectStatus(send('file', { path }), 415)
   writeFileSync(path, Buffer.alloc(2 * 1024 * 1024 + 1))
-  assert.equal((await send('file', { path })).status, 413)
+  await expectStatus(send('file', { path }), 413)
   const image = join(cwd, '图.png')
   writeFileSync(image, Buffer.of(137, 80, 78, 71))
   assert.match((await (await send('file', { path: image })).json()).image, /^data:image\/png;base64,/)
-  assert.equal((await send('save', { path: image, version: 'x', content })).status, 400)
+  await expectStatus(send('save', { path: image, version: 'x', content }), 400)
   const preview = (path: string) => send('file', { path, imageOnly: true })
-  assert.equal((await preview(path)).status, 415)
-  assert.equal((await preview(image)).status, 200)
+  await expectStatus(preview(path), 415)
+  await expectStatus(preview(image), 200)
   const link = join(cwd, 'link.png')
   symlinkSync(image, link)
-  assert.equal((await preview(link)).status, 404)
+  await expectStatus(preview(link), 404)
   const vector = join(cwd, '图.svg')
   writeFileSync(vector, '<svg/>')
   assert.deepEqual(await (await preview(vector)).json(), { image: 'data:image/svg+xml;base64,PHN2Zy8+' })
@@ -119,7 +120,7 @@ test('terminal resizes a real PTY, keeps cwd and shell state, and acknowledges o
   const { id } = await (await send('start', { cwd, cols: 80, rows: 24 })).json()
   assert.ok(id)
   const control = (action: string, options = {}) => send('control', { id, action, ...options })
-  assert.equal((await control('resize', { cols: 91, rows: 31 })).status, 200)
+  await expectStatus(control('resize', { cols: 91, rows: 31 }), 200)
   const read = async (offset: number) => (await (await send('read', { cursors: [{ id, offset }] })).json())[0]
   await control('write', { data: 'X=42; pwd; stty size\r' })
   const first = await read(0)
@@ -135,7 +136,7 @@ test('terminal resizes a real PTY, keeps cwd and shell state, and acknowledges o
     if (result.exit !== undefined) { assert.equal(result.exit, 7); break }
   }
   assert.match(rest, /result=42/)
-  assert.equal((await control('close')).status, 200)
+  await expectStatus(control('close'), 200)
   assert.equal((await read(0)).missing, true)
 })
 
@@ -144,8 +145,7 @@ test('proxy returns inert JSON, follows relative redirects without credentials a
   const seen: string[] = []
   const fixture = createServer((req, res) => {
     seen.push(req.url!)
-    assert.equal(req.headers.cookie, undefined)
-    assert.equal(req.headers.authorization, undefined)
+    expectFields(req.headers, { cookie: undefined, authorization: undefined })
     if (req.url === '/redirect') return res.writeHead(302, { location: '/hello' }).end()
     if (req.url === '/private') return res.writeHead(302, { location: 'http://10.0.0.1/' }).end()
     if (req.url === '/icon') return res.writeHead(200, { 'content-type': 'image/png' }).end(Buffer.from([1, 2, 3]))
@@ -166,10 +166,10 @@ test('proxy returns inert JSON, follows relative redirects without credentials a
   assert.equal(response.headers.get('set-cookie'), null)
   assert.deepEqual(await response.json(), { url: base + '/hello', plain: false, content: '<h1>网页</h1>', status: 200 })
   for (const invalid of ['javascript:alert(1)', 'file:///etc', 'https://user:pass@example.com/']) {
-    assert.equal((await load(invalid)).status, 400)
+    await expectStatus(load(invalid), 400)
   }
   for (const invalid of [host.base, base + '/private', 'http://169.254.169.254/', 'http://[::ffff:127.0.0.1]/']) {
-    assert.equal((await load(invalid)).status, 403)
+    await expectStatus(load(invalid), 403)
   }
   assert.deepEqual(seen, ['/redirect', '/hello', '/private'])
   const picture = await (await load(base + '/icon.svg')).json()
@@ -180,8 +180,8 @@ test('proxy returns inert JSON, follows relative redirects without credentials a
   assert.deepEqual(await (await icon('/icon.svg')).json(), { icon: 'data:image/svg+xml;base64,PHN2Zy8+' })
   assert.deepEqual(await (await icon('/large')).json(), { icon: null })
   assert.deepEqual(await (await icon('/hello')).json(), { icon: null })
-  assert.equal((await icon('/private')).status, 403)
-  assert.equal((await send('favicon', { url: host.base })).status, 403)
+  await expectStatus(icon('/private'), 403)
+  await expectStatus(send('favicon', { url: host.base }), 403)
 })
 
 test('file tree filters names, searches literal text with masks and returns line offsets', async t => {
@@ -198,12 +198,12 @@ test('file tree filters names, searches literal text with masks and returns line
   assert.deepEqual(found.entries, [{ name: 'a.ts', path, line: 2, column: 2, length: 6, excerpt: 'Foo[0] = 2' }])
   const hidden = await (await send('search', { cwd, query: 'hidden', hidden: true })).json()
   assert.equal(hidden.entries[0].name, '.hidden.ts')
-  assert.equal((await send('search', { ...query, query: 'a\nb' })).status, 400)
-  assert.equal((await send('search', { ...query, mask: '../*' })).status, 400)
+  await expectStatus(send('search', { ...query, query: 'a\nb' }), 400)
+  await expectStatus(send('search', { ...query, mask: '../*' }), 400)
   writeFileSync(path, 'foo[0]\n'.repeat(101))
   const limited = await (await send('search', query)).json()
   assert.equal(limited.truncated, true)
-  assert.equal(limited.entries.length, 100)
+  expectLength(limited.entries, 100)
 })
 
 test('Git changes stay relative to the selected folder, with literal filenames and read-only history', async t => {
@@ -237,6 +237,6 @@ test('binary previews have explicit types and cannot use the text save path', as
     const bytes = Buffer.of(0, 253, 254, 255)
     writeFileSync(path, bytes)
     assert.deepEqual(await (await send('file', { path })).json(), { mime, base64: bytes.toString('base64') })
-    assert.equal((await send('save', { path, content: '', version: '' })).status, 400)
+    await expectStatus(send('save', { path, content: '', version: '' }), 400)
   }
 })

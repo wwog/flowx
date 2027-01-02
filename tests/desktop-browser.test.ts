@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { makeTempDir, sleep } from './helpers.ts'
 import { agentJson } from './agent-helpers.ts'
-import { hostFor } from './host-helpers.ts'
+import { expectStatus, hostFor } from './host-helpers.ts'
 import { browserContext, browserInstructions, frontendCheck } from '../packages/agent/src/browser.ts'
 import type { TurnSink } from '../packages/agent/src/provider.ts'
 import type { DiscoveryTool } from '../packages/discovery/src/types.ts'
@@ -65,13 +65,13 @@ async function setup(t: TestContext) {
     }
     assert.fail('Browser turn timed out')
   }
-  assert.equal((await send({ op: 'connect' })).status, 200)
+  await expectStatus(send({ op: 'connect' }), 200)
   return { host, client, send, poll, turn, completed }
 }
 
 test('desktop browser bridges MCP images and direct provider tools without persisting page content', { timeout: 8000 }, async t => {
   const { client, send, poll, turn, completed } = await setup(t)
-  assert.equal((await send({ op: 'poll' }, 'incorrect')).status, 403)
+  await expectStatus(send({ op: 'poll' }, 'incorrect'), 403)
   for (const provider of ['bridge', 'direct']) {
     const next = poll()
     const { chat } = await turn(provider, { action: 'screenshot' })

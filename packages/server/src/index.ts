@@ -269,20 +269,10 @@ export interface SharedListener {
   openEvents?: () => SseStream
 }
 
-export interface ServerService {
-  readonly host: string
-  readonly port: number
-  readonly ready: Promise<ServerAddress>
-  /** Dispatch an authenticated request on an additional, exact-origin listener. */
-  dispatch(request: IncomingMessage, response: ServerResponse, listener: SharedListener): Promise<void>
-  route(method: string, path: string, handler: RouteHandler, options?: RouteOptions): Disposer
-  /** Serve files from `directory` under a URL prefix (GET only). */
-  static(prefix: string, directory: string): Disposer
-  addAccessCheck(check: AccessCheck): Disposer
-  address(): ServerAddress | undefined
-  url(): string | undefined
-  close(): Promise<void>
-}
+export type ServerService = Pick<FlowxHttpServer,
+  | 'host' | 'port' | 'ready' | 'dispatch' | 'route' | 'static'
+  | 'addAccessCheck' | 'address' | 'url' | 'close'
+>
 
 interface RouteRecord {
   order: number
@@ -354,7 +344,7 @@ export interface ServerPluginConfig {
   publicOrigin?: string
 }
 
-export class FlowxHttpServer implements ServerService {
+export class FlowxHttpServer {
   readonly host: string
   readonly port: number
   private readonly binding = Promise.withResolvers<ServerAddress>()
@@ -369,7 +359,7 @@ export class FlowxHttpServer implements ServerService {
   private nextOrder = 0
   private readonly accessChecks: AccessCheck[] = []
   private started = false
-  private closed = false
+  private closed?: Promise<void>
   private listeningPort: number | undefined
 
   constructor(ctx: Context, config: ServerPluginConfig = {}) {
@@ -440,6 +430,7 @@ export class FlowxHttpServer implements ServerService {
     })
   }
 
+  /** Serve files from `directory` under a URL prefix (GET only). */
   static(prefix: string, directory: string): Disposer {
     const normalized = normalizePath(prefix.startsWith('/') ? prefix : `/${prefix}`)
     const root = resolve(directory)
@@ -470,7 +461,8 @@ export class FlowxHttpServer implements ServerService {
   start(): Promise<ServerAddress> {
     if (!this.started) {
       this.started = true
-      this.binding.resolve(this.listen())
+      if (this.closed) this.binding.reject(new Error('HTTP server is closed'))
+      else this.binding.resolve(this.listen())
     }
     return this.ready
   }
@@ -504,15 +496,16 @@ export class FlowxHttpServer implements ServerService {
     return this.address()?.url
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return
-    this.closed = true
+  close(): Promise<void> {
+    if (this.closed) return this.closed
+    // Wait through preferred-port fallback before closing the actual listener.
+    this.closed = this.started ? this.ready.then(() => {
+      const closed = this.server[Symbol.asyncDispose]()
+      this.server.closeAllConnections()
+      return closed
+    }, () => {}) : Promise.resolve()
     this.ctx.emit('flowx/server-closing')
-    if (!this.started) return
-    await new Promise<void>((resolve) => {
-      this.server.close(() => resolve())
-      this.server.closeAllConnections?.()
-    })
+    return this.closed
   }
 
   private async readBody(request: IncomingMessage, limit = DEFAULT_BODY_BYTES): Promise<unknown> {
@@ -570,6 +563,7 @@ export class FlowxHttpServer implements ServerService {
     return false
   }
 
+  /** Dispatch an authenticated request on an additional, exact-origin listener. */
   async dispatch(request: IncomingMessage, response: ServerResponse, listener: SharedListener): Promise<void> {
     if (this.closed || request.headers.host !== new URL(listener.origin).host) {
       response.writeHead(403).end()

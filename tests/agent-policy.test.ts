@@ -6,8 +6,9 @@ import test from 'node:test'
 import { blockedCommand } from '@flowx/sdk/commands'
 import type { AgentMode } from '../packages/agent/src/provider.ts'
 import { foldRun } from '../packages/runtime/src/fold.ts'
+import { expectFields } from './assertions.ts'
 import { makeTempDir, waitFor } from './helpers.ts'
-import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+import { BASE_ENABLED, expectStatus, hostFor } from './host-helpers.ts'
 
 test('shared command policy distinguishes literal operations from descriptions and safe arguments', () => {
   for (const command of [
@@ -46,7 +47,7 @@ test('Codex pre-tool hook denies explicitly without executing or echoing its inp
 })
 
 test('registration requires unique mode IDs, explicit policies and unprivileged defaults', async t => {
-  const { host: { ctx } } = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
+  const { ctx } = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
   const ask = { id: 'normal', name: 'Normal', policy: 'ask' } as const
   const full = { id: 'owner', name: 'Owner', policy: 'full-access' } as const
   const confirmed = { ...full, confirmation: 'Allow' }
@@ -62,7 +63,7 @@ test('registration requires unique mode IDs, explicit policies and unprivileged 
 })
 
 test('a different provider can use its own mode IDs for host policy and in-process tools', async t => {
-  const { host: { ctx }, url } = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
+  const { ctx, url } = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
   const provider = 'test-agent'
   let calls = 0
   ctx.plugin({ name: provider, inject: ['agents', 'discovery', 'nodes'], apply(api) {
@@ -83,8 +84,7 @@ test('a different provider can use its own mode IDs for host policy and in-proce
           assert.equal(input.policy, 'full-access')
           for (const [command, accept] of [['pwd', true], ['rm -rf folder', false]] as const) {
             const response = await sink.ask({ kind: 'command', command, title: 'unrelated title', detail: '' }, sink.signal)
-            assert.equal(response.accept, accept)
-            assert.equal(response.scope, undefined)
+            expectFields(response, { accept, scope: undefined })
             assert.equal((await call(command)).success, accept)
           }
           const aborted = AbortSignal.abort()
@@ -98,8 +98,7 @@ test('a different provider can use its own mode IDs for host policy and in-proce
   } })
   const project = (await (await url('/api/agent')).json()).projects[0].id
   const post = async (path: string, body: object) => {
-    const res = await url('/api/agent' + path, { method: 'POST', headers: { 'x-flowx-agent': '1' }, body })
-    assert.equal(res.status, 200)
+    const res = await expectStatus(url('/api/agent' + path, { method: 'POST', headers: { 'x-flowx-agent': '1' }, body }), 200)
     return res.json()
   }
   for (const mode of ['owner', 'full-access']) {
@@ -139,7 +138,7 @@ test('a different provider can use its own mode IDs for host policy and in-proce
 })
 
 test('full-access guards literal and interpolated Bash commands, including child workflows and resumed runs', async t => {
-  const { host: { ctx } } = await hostFor(t)
+  const { ctx } = await hostFor(t)
   const marker = join(makeTempDir(), 'should-not-exist')
   const command = 'if false; then rm -rf; fi; touch "' + marker + '"'
   const signal = new AbortController().signal

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { globSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import test, { type TestContext } from 'node:test'
+import { expectFields, expectLength } from './assertions.ts'
 import { agentJson as read, agentRequest, codexOptions } from './agent-helpers.ts'
-import { startExampleHost } from './host-helpers.ts'
+import { expectStatus, hostFor } from './host-helpers.ts'
 import { waitFor } from './helpers.ts'
 
 const suggestion = '为这个改动补上测试。'
@@ -23,8 +24,7 @@ async function fixture(t: TestContext, overrides = {}) {
     if (String(url).startsWith('http://127.0.0.1:')) return fetchLocal(url, init)
     configs++
     assert.equal(url, 'https://chatgpt.com/backend-api/wham/predictions/config')
-    assert.equal(init.body, undefined)
-    assert.equal(init.redirect, 'error')
+    expectFields(init, { body: undefined, redirect: 'error' })
     const headers = new Headers(init.headers)
     assert.equal(headers.get('authorization'), 'Bearer fixture')
     assert.equal(headers.get('chatgpt-account-id'), 'fixture-team')
@@ -32,8 +32,7 @@ async function fixture(t: TestContext, overrides = {}) {
       prompt: 'Predict', prompt_with_schema: 'Predict or return null', prediction_model: 'small',
       prediction_reasoning_effort: 'low', ...overrides })
   })
-  let host = await startExampleHost(options)
-  t.after(() => host.host.stop())
+  let host = await hostFor(t, options)
   const { projects, settings, providers } = await read(host)
   const project = projects[0].id
   assert.ok(settings.promptSuggestions)
@@ -54,8 +53,7 @@ async function fixture(t: TestContext, overrides = {}) {
     get host() { return host }, project, turn, predict, flag, samples, configs: () => configs,
     toggle: (promptSuggestions: boolean) => read(host, '/settings', { ...settings, promptSuggestions }),
     async restart() {
-      await host.host.stop()
-      host = await startExampleHost({ ...options, dataDir: host.dataDir })
+      host = await host.restart()
     },
   }
 }
@@ -68,10 +66,10 @@ test('Codex predictions share a live sample, never add history, and validate the
   assert.deepEqual(f.samples(), [{ trigger: 'live', prompt: 'Predict or return null', model: 'small', effort: 'low' }])
   assert.equal(f.configs(), 1)
   const path = '/chats/' + first.chat
-  assert.equal((await f.host.url('/api/agent' + path + '/prompt-suggestion', { method: 'POST', body: first })).status, 403)
-  assert.equal((await agentRequest(f.host, path + '/prompt-suggestion', {})).status, 400)
+  await expectStatus(f.host.url('/api/agent' + path + '/prompt-suggestion', { method: 'POST', body: first }), 403)
+  await expectStatus(agentRequest(f.host, path + '/prompt-suggestion', {}), 400)
   const history = await read(f.host, path)
-  assert.equal(history.turns.length, 1)
+  expectLength(history.turns, 1)
   assert.ok(!JSON.stringify(history).includes(suggestion))
   const branch = await read(f.host, path + '/branch', { turn: first.turn })
   const copy = (await read(f.host, '/chats/' + branch.chat)).turns[0]
@@ -90,7 +88,7 @@ test('Codex honors distinct live and catch-up sampling rates, including a negati
   const f = await fixture(t, { live_sample_rate: 0, prompt_with_schema: '' })
   const first = await f.turn()
   for (let i = 0; i < 2; i++) assert.equal((await f.predict(first)).suggestion, null)
-  assert.equal(f.samples().length, 0)
+  expectLength(f.samples(), 0)
   await f.restart()
   assert.equal((await f.predict(first)).suggestion, suggestion)
   assert.match(f.samples()[0].prompt, /Predict.*"suggestion".*"null"/s)
@@ -107,13 +105,13 @@ test('Skip temporary threads, questions, compaction, unsupported sources and non
     assert.equal((await f.predict(await f.turn())).suggestion, null, name)
     f.flag(name, false)
   }
-  assert.equal(f.samples().length, 0)
+  expectLength(f.samples(), 0)
   for (const name of ['empty-suggestion', 'wrong-source']) {
     f.flag(name)
     assert.equal((await f.predict(await f.turn())).suggestion, null, name)
     f.flag(name, false)
   }
-  assert.equal(f.samples().length, 2)
+  expectLength(f.samples(), 2)
 })
 
 test('Turning suggestions off cancels an in-flight sample without blocking the next turn', async t => {
@@ -126,11 +124,11 @@ test('Turning suggestions off cancels an in-flight sample without blocking the n
   assert.equal((await pending).suggestion, null)
   const second = await f.turn('next', first.chat)
   assert.equal((await f.predict(second)).suggestion, null)
-  assert.equal(f.samples().length, 1)
+  expectLength(f.samples(), 1)
   f.flag('waiting', false)
   await f.toggle(true)
   assert.equal((await f.predict(second)).suggestion, suggestion)
-  assert.equal(f.samples().length, 2)
+  expectLength(f.samples(), 2)
 })
 
 test('A disabled policy, unavailable model or invalid sampling rate never starts a prediction', async t => {
@@ -139,7 +137,7 @@ test('A disabled policy, unavailable model or invalid sampling rate never starts
       const f = await fixture(t, policy)
       assert.equal((await f.predict(await f.turn())).suggestion, null)
       assert.equal(f.configs(), 1)
-      assert.equal(f.samples().length, 0)
+      expectLength(f.samples(), 0)
     })
   }
 })
@@ -154,5 +152,5 @@ test('A new turn supersedes a pending prediction without awaiting it or reusing 
   const second = await f.turn('second', first.chat)
   assert.equal((await pending).suggestion, null)
   assert.deepEqual(await f.predict(second), { turn: second.turn, suggestion })
-  assert.equal(f.samples().length, 2)
+  expectLength(f.samples(), 2)
 })

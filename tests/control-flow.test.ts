@@ -8,6 +8,7 @@ import {
   z,
   type WorkflowGraph,
 } from '../packages/sdk/src/index.ts'
+import { expectFields } from './assertions.ts'
 import { coreFor, echoNode, installFlowNodes, makeTempDir, runToIdle, writeGraph } from './helpers.ts'
 import { hostFor } from './host-helpers.ts'
 
@@ -187,9 +188,7 @@ test('saving a flow.if/flow.loop graph via API round-trips fromPort edges and th
       { id: 'e5', from: 'check', to: 'fail', fromPort: 'false' },
     ],
   }
-  const response = await th.url('/api/workflows/saved-control/graph', { method: 'PUT', body: graph })
-  assert.equal(response.status, 200, await response.clone().text())
-  const saved = await response.json()
+  const saved = await th.json('/api/workflows/saved-control/graph', { method: 'PUT', body: graph })
   assert.equal(saved.ok, true)
   assert.equal(saved.workflow.id, 'saved-control')
   assert.deepEqual(saved.workflow.graph.edges, graph.edges)
@@ -202,15 +201,13 @@ test('saving a flow.if/flow.loop graph via API round-trips fromPort edges and th
   })
   assert.equal(start.status, 200, await start.clone().text())
   const runId = ((await start.json()) as { runId: string }).runId
-  await th.host.ctx.workflows.waitForIdle()
-  const run = await th.host.ctx.workflows.get(runId)
+  await th.ctx.workflows.waitForIdle()
+  const run = await th.ctx.workflows.get(runId)
   assert.equal(run?.status, 'completed')
   const output = run?.output as { exitCode: number; stdout: string; ok: boolean }
-  assert.equal(output.exitCode, 0)
-  assert.equal(output.ok, true)
-  assert.equal(output.stdout, 'ok\n')
+  expectFields(output, { exitCode: 0, ok: true, stdout: 'ok\n' })
   assert.equal((run.output as { stderr: string }).stderr, '')
-  const events = await th.host.ctx.workflows.getEvents(runId)
+  const events = await th.ctx.workflows.getEvents(runId)
   const started = events.filter(e => e.type === 'step/started')
   assert.deepEqual(started.map(e => e.data.node), ['bash', 'bash', 'flow.if', 'bash'])
   assert.deepEqual(started.map(e => e.data.input), [
@@ -227,7 +224,7 @@ test('saving a flow.if/flow.loop graph via API round-trips fromPort edges and th
     assert.deepEqual(steps.map(e => e.data.graph), traces)
     assert.deepEqual(steps.map(e => e.data.callIndex), [1, 2, 3, 4])
   }
-  assert.deepEqual(th.host.kernel.errors, [])
+  assert.deepEqual(th.kernel.errors, [])
 })
 
 test('a cycle without flow.loop is bounded by GRAPH_STEP_LIMIT and does not hang', async () => {

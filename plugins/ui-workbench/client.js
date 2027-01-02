@@ -1,4 +1,4 @@
-import { importChunk, t } from '@flowx/client-modules/ui'
+import { apiRequest, importChunk, t } from '@flowx/client-modules/ui'
 
 export const inject = ['slots']
 
@@ -12,7 +12,7 @@ function droppedFiles(transfer) {
 export function apply(ctx) {
   const listeners = new window.AbortController()
   const { signal } = listeners
-  let workbench, loading, root, current
+  let workbench, loading, root, current, reads
   function withEditor(run, failed) {
     if (signal.aborted) return
     if (workbench) return run(workbench)
@@ -44,6 +44,7 @@ export function apply(ctx) {
   if (window.__flowxOpenInterrupted) queueMicrotask(interrupted)
   ctx.effect(() => () => {
     listeners.abort()
+    reads?.abort()
     workbench?.dispose()
   })
 
@@ -58,9 +59,22 @@ export function apply(ctx) {
     function mount() {
       if (current !== view || signal.aborted) return
       root.querySelector(':scope > .flowx-error')?.remove()
+      // Start independent reads while the chunk links. A superseded visit
+      // must neither mount old data nor leak a rejected fetch.
+      let initial
+      if (!workbench) {
+        reads?.abort()
+        reads = new AbortController()
+        initial = {
+          workflows: apiRequest('/workflows', { signal: reads.signal }),
+          catalog: apiRequest('/nodes', { signal: reads.signal }),
+          drafts: ctx.storage.entries(),
+        }
+        for (const read of Object.values(initial)) read.catch(() => {})
+      }
       withEditor(editor => {
         if (current !== view) return
-        editor.mount(view, root)
+        editor.mount(view, root, initial)
         mounted = true
       }, error => {
         if (current !== view) return

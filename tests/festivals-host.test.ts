@@ -4,7 +4,7 @@ import { festivalArtwork } from '../packages/festivals/src/artwork.ts'
 import { festivalState } from '../packages/festivals/src/index.ts'
 // @ts-expect-error browser catalog is a JS module
 import { festivals, themeStyles } from '../plugins/flowx-festivals/client.modules/themes.js'
-import { hostFor, type TestHost } from './host-helpers.ts'
+import { expectStatus, hostFor, type TestHost } from './host-helpers.ts'
 
 const active = (date: string) => festivalState(new Date(date + 'T00:00:00')).active
 
@@ -114,8 +114,7 @@ test('The festival plugin serves its local artwork as WebP', async t => {
     national: '国庆节', labour: '劳动节', 'new-year': '元旦', christmas: '圣诞节',
   }
   for (const [view, detail] of Object.entries(views)) {
-    const response = await host.url('/api/festivals/decoration/' + view)
-    assert.equal(response.status, 200)
+    const response = await expectStatus(host.url('/api/festivals/decoration/' + view), 200)
     const html = await response.text()
     assert.ok(html.includes(detail))
     assert.match(html, /aria-label="仅收起本次[^"]+窗饰"/)
@@ -125,7 +124,7 @@ test('The festival plugin serves its local artwork as WebP', async t => {
     assert.match(html, /button::after/)
     for (const match of html.matchAll(/\/api\/festivals\/([\w-]+\.webp)/g)) references.push(match[1])
   }
-  assert.equal((await host.url('/api/festivals/decoration/qixi')).status, 404)
+  await expectStatus(host.url('/api/festivals/decoration/qixi'), 404)
   assert.deepEqual(new Set(references), new Set(festivalArtwork))
   for (const file of festivalArtwork) {
     const image = await host.url('/api/festivals/' + file)
@@ -155,7 +154,7 @@ test('Each host start grants one intro per festival across concurrent windows', 
   await claimOnce(first)
   t.mock.timers.tick(1000)
   assert.deepEqual(await claim(current), { play: false })
-  await first.host.stop()
+  await first.stop()
   const second = await hostFor(t, { ...options, dataDir: first.dataDir })
   await claimOnce(second)
   assert.deepEqual(await claim({ preview: true }, second), { play: false })
@@ -180,7 +179,7 @@ test('Restored previews play once on startup without claiming the automatic fest
   assert.deepEqual(await (await first.url('/api/festivals/intro', {
     method: 'POST', body: { id: 'christmas', date: '2026-12-25' },
   })).json(), { play: true })
-  await first.host.stop()
+  await first.stop()
   assert.deepEqual(await preview(await hostFor(t, { ...options, dataDir: first.dataDir })), { play: true })
 })
 
@@ -191,15 +190,15 @@ test('A preview lasts across midnight and expires only at the first host start a
   const restart = () => hostFor(t, { ...options, dataDir: first.dataDir })
   const preview = { id: 'spring', selectedAt }
   assert.equal((await calendar(first)).active, null)
-  assert.equal((await select(first, preview.id)).status, 200)
+  await expectStatus(select(first, preview.id), 200)
   assert.deepEqual((await calendar(first)).preview, preview)
   t.mock.timers.tick(86_400_000 - 1)
-  await first.host.stop()
+  await first.stop()
   const second = await restart()
   assert.deepEqual((await calendar(second)).preview, preview)
   t.mock.timers.tick(1)
   assert.deepEqual((await calendar(second)).preview, preview)
-  await second.host.stop()
+  await second.stop()
   const third = await restart()
   const state = await calendar(third)
   assert.equal(state.preview, null)
@@ -213,9 +212,9 @@ test('Only explicit choices renew the host timestamp and following the date clea
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 5, 1).getTime() })
   const host = await hostFor(t, options)
   const changes: string[] = []
-  host.host.ctx.on('flowx/client-invalidate', key => changes.push(key))
+  host.ctx.on('flowx/client-invalidate', key => changes.push(key))
   for (const id of Object.keys(festivals)) {
-    assert.equal((await select(host, id)).status, 200)
+    await expectStatus(select(host, id), 200)
     assert.deepEqual((await calendar(host)).preview, { id, selectedAt: Date.now() })
   }
   t.mock.timers.tick(86_400_000)
@@ -223,12 +222,12 @@ test('Only explicit choices renew the host timestamp and following the date clea
   await host.url('/api/festivals/preview', { method: 'POST', body })
   const latest = { id: body.id, selectedAt: Date.now() }
   t.mock.timers.tick(1000)
-  assert.equal((await select(host, 'unknown')).status, 400)
+  await expectStatus(select(host, 'unknown'), 400)
   assert.deepEqual((await calendar(host)).preview, latest)
-  assert.equal((await select(host, null)).status, 200)
+  await expectStatus(select(host, null), 200)
   assert.equal((await calendar(host)).preview, null)
   assert.deepEqual(changes, Array(Object.keys(festivals).length + 2).fill('festivals'))
-  await host.host.stop()
+  await host.stop()
   const restarted = await hostFor(t, { ...options, dataDir: host.dataDir })
   assert.equal((await calendar(restarted)).preview, null)
 })

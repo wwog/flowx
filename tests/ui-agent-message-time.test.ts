@@ -8,6 +8,7 @@ import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 // @ts-expect-error The client uses plain JS.
 import { Messages } from '../plugins/flowx-agent/client.modules/messages.js'
+import { expectLength } from './assertions.ts'
 
 const hour = 3600000
 const now = new Date(2026, 11, 29, 23, 54).getTime()
@@ -37,7 +38,7 @@ test('Inline times group whole exchanges by idle time and never split long work 
   assert.equal(labels[0].querySelector('span')?.textContent, '今天')
   assert.deepEqual(labels.map(el => el.nextElementSibling?.querySelector('.ag-user')?.textContent), ['long', 'after'])
   assert.equal(doc.querySelector('.ag-scroll-date'), null)
-  assert.equal(doc.querySelectorAll('.ag-user-actions time').length, 4)
+  expectLength(doc.querySelectorAll('.ag-user-actions time'), 4)
 })
 
 test('Time labels use local calendar days, including the seven-day and one-year boundaries', t => {
@@ -60,5 +61,5 @@ test('Workflow traffic is grouped in its visible position and retains its own ti
   ])
   assert.deepEqual([...doc.querySelectorAll('.ag-time-separator')].map(el => el.textContent),
     ['今天 20:54', '今天 22:54', '今天 23:45'])
-  assert.equal(doc.querySelectorAll('article.ag-workflow-message .ag-origin time').length, 3)
+  expectLength(doc.querySelectorAll('article.ag-workflow-message .ag-origin time'), 3)
 })

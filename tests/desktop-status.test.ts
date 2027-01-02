@@ -2,22 +2,21 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
-import { makeTempDir, writeConfirmation } from './helpers.ts'
-import { hostFor, openSse } from './host-helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { writeConfirmation } from './helpers.ts'
+import { expectStatus, hostFor, openSse } from './host-helpers.ts'
 
 const testIcon = new URL('../packages/client-modules/src/favicon.png', import.meta.url)
 
 test('status SSE snapshots count live runs, waits and definition changes without exposing run data', async t => {
-  const workflowDir = makeTempDir('status-')
-  writeConfirmation(workflowDir)
-  const h = await hostFor(t, { workflowDir })
-  const { workflows, definitions } = h.host.ctx
+  const h = await hostFor(t, { seed: writeConfirmation })
+  const { workflows, definitions } = h.ctx
   const stream = await openSse(h.base + '/api/status/events')
   try {
     const next = async (name = 'status') => (await stream.waitForEvent(e => e.event === name, name)).data
     const idle = { workflows: 1, running: 0, waiting: 0, interrupted: 0, retry_wait: 0 }
     assert.deepEqual(await next('hello'), idle)
-    h.host.ctx.emit('flowx/client-invalidate', 'device-link')
+    h.ctx.emit('flowx/client-invalidate', 'device-link')
     assert.deepEqual(await next('device-link'), {}, 'the status stream never contains pairing information')
     const { runId } = await workflows.start('confirmation', { question: 'private' })
     assert.deepEqual(await next(), { ...idle, running: 1 })
@@ -36,7 +35,7 @@ test('quota providers are isolated and a replaced binding cannot publish stale d
   const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
   const started = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
-  h.host.ctx.plugin({ name: 'test-ai', inject: ['apps'], apply(ctx) {
+  h.ctx.plugin({ name: 'test-ai', inject: ['apps'], apply(ctx) {
     const base = { category: 'AI', description: '', view: 'ai', icon: testIcon, async local() {} }
     ctx.apps.register({ ...base, id: 'slow', name: 'Slow', async aiSubscription() {
       started.resolve()
@@ -49,7 +48,7 @@ test('quota providers are isolated and a replaced binding cannot publish stale d
     } })
   } })
   for (const id of ['slow', 'down', 'other']) assert.ok((await h.url('/api/apps/' + id + '/connect', post)).ok)
-  assert.equal((await h.url('/api/apps/quotas', { method: 'POST' })).status, 403)
+  await expectStatus(h.url('/api/apps/quotas', { method: 'POST' }), 403)
   const request = h.url('/api/apps/quotas', post)
   await started.promise
   for (const action of ['disconnect', 'connect']) assert.ok((await h.url('/api/apps/slow/' + action, post)).ok)
@@ -113,8 +112,7 @@ test('the tray keeps workflow status and history while the online section collap
   status('status', 1, 2)
   hover()
   t.mock.timers.tick(240)
-  assert.equal(hint.hidden, false)
-  assert.equal(hint.textContent, '查看所有工作流的中断记录')
+  expectFields(hint, { hidden: false, textContent: '查看所有工作流的中断记录' })
   window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
   assert.equal(hint.hidden, true)
   assert.equal(actions.at(-1).type, 'status')
@@ -181,11 +179,11 @@ test('tray shows only online peers, follows pairing and heartbeat changes and ig
   const section = document.getElementById('members')!
   const list = section.querySelector('ul')!
   changed()
-  assert.equal(requests.length, 0)
+  expectLength(requests, 0)
   panel('open')
   await flush()
   t.mock.timers.tick(10_000)
-  assert.equal(requests.length, 1, 'no periodic reads before a pairing exists')
+  expectLength(requests, 1, 'no periodic reads before a pairing exists')
   assert.ok(section.hidden)
   devices = [phone, mac]
   changed()
@@ -200,7 +198,7 @@ test('tray shows only online peers, follows pairing and heartbeat changes and ig
   list.scrollTop = 20
   devices = [phone, { ...mac, online: true }]
   t.mock.timers.tick(1999)
-  assert.equal(requests.length, 2)
+  expectLength(requests, 2)
   t.mock.timers.tick(1)
   await flush()
   assert.equal(list.firstChild, first)
@@ -233,14 +231,14 @@ test('tray shows only online peers, follows pairing and heartbeat changes and ig
   await flush()
   assert.ok(section.hidden)
   t.mock.timers.tick(20_000)
-  assert.equal(requests.length, 7)
+  expectLength(requests, 7)
   devices = [phone]
   changed()
   await flush()
   events.dispatchEvent(new window.Event('error'))
   assert.ok(section.hidden)
   t.mock.timers.tick(4000)
-  assert.equal(requests.length, 8)
+  expectLength(requests, 8)
   for (const { path, options } of requests) {
     assert.equal(path, '/api/device-link/devices')
     assert.equal(options.redirect, 'error')
@@ -257,7 +255,7 @@ test('details and quota summaries coalesce, throttle retries and show the previo
   t.mock.method(Date, 'now', () => now)
   let reads = 0
   const second = Promise.withResolvers<void>()
-  h.host.ctx.plugin({ name: 'quota-test', inject: ['apps'], apply(ctx) {
+  h.ctx.plugin({ name: 'quota-test', inject: ['apps'], apply(ctx) {
     ctx.apps.register({ id: 'test', name: 'Test', category: 'AI', description: '', view: 'test',
       icon: testIcon, async local() {},
       async aiSubscription() {

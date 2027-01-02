@@ -11,9 +11,10 @@ import { apply as discovery } from '../packages/discovery/src/index.ts'
 import { LanAccess } from '../packages/device-link/src/lan.ts'
 import type { CloudflareTunnel } from '../packages/cloudflare-tunnel/src/index.ts'
 import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
+import { expectFields, expectLength } from './assertions.ts'
 import { codexOptions } from './agent-helpers.ts'
 import { makeTempDir, waitFor } from './helpers.ts'
-import { hostFor } from './host-helpers.ts'
+import { expectJson, expectStatus, hostFor } from './host-helpers.ts'
 
 const path = '/api/device-link'
 const headers = { 'x-flowx-desktop': 'fixture', 'content-type': 'application/json' }
@@ -53,22 +54,21 @@ test('desktop LAN candidates exclude loopback, VPNs, public, link-local and unus
 
 test('only the managed desktop can read or change LAN access, and failures keep the local host available', async t => {
   const cli = await start(t, false)
-  assert.equal((await fetch(cli.url + path, { headers })).status, 404)
+  await expectStatus(fetch(cli.url + path, { headers }), 404)
   const { url, set } = await start(t)
   const read = () => fetch(url + path, { headers }).then(response => response.json())
   assert.deepEqual(await read(), { lan: null, remote: { state: 'unavailable' }, devices: [], durationHours: 720 })
-  assert.equal((await fetch(url + path)).status, 403)
+  await expectStatus(fetch(url + path), 403)
   assert.equal((await fetch(url + path, { method: 'PUT', headers: { ...headers, 'x-flowx-desktop': 'wrong' },
     body: '{"enabled":true}' })).status, 403)
   assert.equal((await fetch(url + path, { method: 'PUT', headers: { ...headers, origin: 'https://other.invalid' },
     body: '{"enabled":true}' })).status, 403)
-  assert.equal((await set('yes')).status, 400)
+  await expectStatus(set('yes'), 400)
   t.mock.method(LanAccess, 'network', () => undefined)
-  const unavailable = await set(true)
-  assert.equal(unavailable.status, 503)
+  const unavailable = await expectStatus(set(true), 503)
   assert.equal((await unavailable.json()).error.code, 'LAN_UNAVAILABLE')
   assert.deepEqual(await read(), { lan: null, remote: { state: 'unavailable' }, devices: [], durationHours: 720 })
-  assert.equal((await fetch(url)).status, 200)
+  await expectStatus(fetch(url), 200)
 })
 
 test('a subnet change closes LAN access and does not silently re-open the listener', async t => {
@@ -91,9 +91,7 @@ test('a separate authenticated listener serves the workbench and can pause and r
   t.mock.method(LanAccess, 'network', () => loopback)
   const { ctx, url, set } = await start(t)
   const enable = async () => {
-    const response = await set(true)
-    assert.equal(response.status, 200)
-    return (await response.json()).lan
+    return (await expectJson(set(true))).lan
   }
   const [lan, again] = await Promise.all([enable(), enable()])
   assert.deepEqual(again, lan)
@@ -107,10 +105,9 @@ test('a separate authenticated listener serves the workbench and can pause and r
   const pair = (link: string, from = origin) => fetch(link, {
     method: 'POST', headers: { origin: from, 'x-flowx-pair': new URL(link).hash.slice(1) },
   })
-  const preview = await fetch(lan.url)
-  assert.equal(preview.status, 200)
+  const preview = await expectStatus(fetch(lan.url), 200)
   assert.equal((await preview.text()).includes(new URL(lan.url).hash.slice(1)), false)
-  assert.equal((await pair(lan.url, url)).status, 403)
+  await expectStatus(pair(lan.url, url), 403)
   assert.deepEqual(events, [])
   const attempts = await Promise.all([pair(lan.url), pair(lan.url)])
   assert.deepEqual(attempts.map(it => it.status).sort(), [204, 410])
@@ -122,18 +119,18 @@ test('a separate authenticated listener serves the workbench and can pause and r
   assert.notEqual(rotated.url, lan.url)
   assert.notEqual(rotated.image, lan.image)
   assert.deepEqual(events, ['device-link'])
-  assert.equal((await pair(lan.url)).status, 410)
-  assert.equal((await pair(rotated.url)).status, 204)
+  await expectStatus(pair(lan.url), 410)
+  await expectStatus(pair(rotated.url), 204)
   assert.equal((await fetch(origin + '/session')).headers.get('www-authenticate'), null)
-  assert.equal((await fetch(origin + '/session', { headers: auth })).status, 204)
+  await expectStatus(fetch(origin + '/session', { headers: auth }), 204)
   for (const endpoint of ['/', '/healthz', '/public', '/stream']) {
-    assert.equal((await fetch(origin + endpoint)).status, 401)
+    await expectStatus(fetch(origin + endpoint), 401)
   }
-  assert.equal((await fetch(origin, { headers: { authorization: 'Basic invalid' } })).status, 401)
+  await expectStatus(fetch(origin, { headers: { authorization: 'Basic invalid' } }), 401)
   const home = await fetch(origin, { headers: auth })
   assert.deepEqual(await home.json(), { host: new URL(origin).host })
   assert.match(home.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/)
-  assert.equal((await fetch(origin + path, { headers: { ...headers, ...auth } })).status, 403)
+  await expectStatus(fetch(origin + path, { headers: { ...headers, ...auth } }), 403)
   const spoof = await new Promise<number | undefined>((resolve, reject) => {
     request(origin, { headers: { ...auth, host: new URL(url).host } }, res => {
       res.resume()
@@ -142,9 +139,9 @@ test('a separate authenticated listener serves the workbench and can pause and r
   })
   assert.equal(spoof, 403)
   const write = (from: string) => fetch(origin + '/write', { method: 'POST', headers: { ...auth, origin: from } })
-  assert.equal((await fetch(origin + '/write', { method: 'POST', headers: auth })).status, 403)
-  assert.equal((await write(url)).status, 403)
-  assert.equal((await write(origin)).status, 200)
+  await expectStatus(fetch(origin + '/write', { method: 'POST', headers: auth }), 403)
+  await expectStatus(write(url), 403)
+  await expectStatus(write(origin), 200)
   const stream = await fetch(origin + '/stream', { headers: auth, signal: AbortSignal.timeout(5000) })
   const reader = stream.body!.getReader()
   assert.equal((await reader.read()).done, false)
@@ -153,12 +150,12 @@ test('a separate authenticated listener serves the workbench and can pause and r
   assert.deepEqual(offline.devices.map((device: { online: boolean }) => device.online), [false, false])
   await assert.rejects(reader.read(), /terminated|closed|socket/)
   await assert.rejects(fetch(origin, { headers: auth }))
-  assert.equal((await fetch(url)).status, 200)
+  await expectStatus(fetch(url), 200)
 
   const next = await enable()
   assert.notEqual(new URL(next.url).hash, new URL(lan.url).hash)
   assert.equal(new URL(next.url).origin, origin)
-  assert.equal((await fetch(origin, { headers: auth })).status, 200)
+  await expectStatus(fetch(origin, { headers: auth }), 200)
   await ctx.server.close()
   await assert.rejects(fetch(next.url))
 })
@@ -190,8 +187,7 @@ test('a revoked device cannot start queued writes after an asynchronous access c
     method: 'POST', headers: { origin: link.origin, cookie },
   }))
   await entered.promise
-  const removed = await fetch(url + path, { method: 'DELETE', headers, body: JSON.stringify({ id: devices[0].id }) })
-  assert.equal(removed.status, 200)
+  await expectStatus(fetch(url + path, { method: 'DELETE', headers, body: JSON.stringify({ id: devices[0].id }) }), 200)
   await write
   resume.resolve()
   await new Promise(resolve => setImmediate(resolve))
@@ -224,8 +220,7 @@ test('a wall-clock jump past expiry blocks deferred writes and closes streams be
   assert.equal(write.status, 401)
   assert.equal(write.headers.get('x-flowx-pair'), 'required')
   // An expired browser cookie is omitted even from the next heartbeat.
-  const beat = await fetch(link.origin + path + '/heartbeat', { method: 'POST', headers: { origin: link.origin } })
-  assert.equal(beat.status, 401)
+  await expectStatus(fetch(link.origin + path + '/heartbeat', { method: 'POST', headers: { origin: link.origin } }), 401)
   await assert.rejects(reader.read(), /terminated|closed|socket/)
   assert.deepEqual(await (await fetch(url + path + '/devices', { headers })).json(), [])
 })
@@ -247,7 +242,7 @@ test('aborted LAN changes cannot open a listener or close an existing one', asyn
   const pending = device.set('lan', false, closing.signal)
   closing.abort()
   await assert.rejects(pending, { name: 'AbortError' })
-  assert.equal((await fetch(lan.url)).status, 200)
+  await expectStatus(fetch(lan.url), 200)
 })
 
 test('cancelling at tunnel readiness releases only an unclaimed remote listener', async t => {
@@ -325,7 +320,7 @@ test('discovery controls only managed pairing, waits for readiness and keeps lin
   const started = await waitFor(() => attempts[1])
   const request = enable()
   assert.match((await query()).text, /starting/)
-  assert.equal(cards.length, 0)
+  expectLength(cards, 0)
   started('https://mock.trycloudflare.com')
   const result = await request
   assert.equal(result.success, true, result.text)
@@ -335,7 +330,7 @@ test('discovery controls only managed pairing, waits for readiness and keeps lin
   assert.deepEqual(cards, [{ kind: 'deviceLink', id: 'remote', title: '远程访问配对链接', data: { mode: 'remote' } }])
   assert.doesNotMatch(JSON.stringify([result, cards, await query()]), /trycloudflare|pair#|image\/gif|fixture/)
   assert.equal((await enable()).success, true)
-  assert.equal(attempts.length, 2)
+  expectLength(attempts, 2)
   assert.equal((await session.tools[2].execute({ id, args: { ...args, enabled: false } })).success, true)
   assert.equal(ctx.deviceLink!.status().remote, 'stopped')
   assert.equal(stopped, 2)
@@ -363,7 +358,7 @@ test('paired devices can read subscription usage only from their own origin, wit
   const h = await hostFor(t, { ...config, desktopKey: 'fixture' })
   const apps = { 'x-flowx-apps': '1' }
   assert.ok((await h.url('/api/apps/codex/connect', { method: 'POST', headers: apps })).ok)
-  const ctx = h.host.ctx
+  const ctx = h.ctx
   const link = ctx.deviceLink!
   const host = 'usage.example.test'
   const origin = 'https://' + host
@@ -376,21 +371,19 @@ test('paired devices can read subscription usage only from their own origin, wit
   assert.ok(address && typeof address === 'object')
   const visit = tunnelClient(address.port, host)
   const quotas = '/api/apps/quotas'
-  assert.equal((await visit(quotas, { ...apps, origin }, 'POST')).status, 401)
-  const grant = await visit('/pair', { origin, 'x-flowx-pair': new URL(endpoint.link.url).hash.slice(1) }, 'POST')
-  assert.equal(grant.status, 204)
+  await expectStatus(visit(quotas, { ...apps, origin }, 'POST'), 401)
+  const grant = await expectStatus(visit('/pair', { origin, 'x-flowx-pair': new URL(endpoint.link.url).hash.slice(1) }, 'POST'), 204)
   const cookie = grant.setCookie!.split(';')[0]!
   const paired = { ...apps, cookie, origin }
-  const summary = await visit(quotas, paired, 'POST')
-  assert.equal(summary.status, 200)
+  const summary = await expectStatus(visit(quotas, paired, 'POST'), 200)
   assert.equal(JSON.parse(summary.body)[0].quota.windows[0].used, 12)
   assert.doesNotMatch(summary.body, /private|exclude-me|email/)
-  assert.equal((await visit('/api/apps/codex/details', paired, 'POST')).status, 200)
-  assert.equal((await visit(quotas, { ...apps, cookie }, 'POST')).status, 403)
-  assert.equal((await visit(quotas, { cookie, origin }, 'POST')).status, 403)
-  assert.equal((await visit(quotas, { ...paired, origin: h.base }, 'POST')).status, 403)
-  assert.equal((await visit('/api/apps/codex/disconnect', paired, 'POST')).status, 403)
-  assert.equal((await h.url(quotas, { method: 'POST', headers: { ...apps, origin } })).status, 403)
+  await expectStatus(visit('/api/apps/codex/details', paired, 'POST'), 200)
+  await expectStatus(visit(quotas, { ...apps, cookie }, 'POST'), 403)
+  await expectStatus(visit(quotas, { cookie, origin }, 'POST'), 403)
+  await expectStatus(visit(quotas, { ...paired, origin: h.base }, 'POST'), 403)
+  await expectStatus(visit('/api/apps/codex/disconnect', paired, 'POST'), 403)
+  await expectStatus(h.url(quotas, { method: 'POST', headers: { ...apps, origin } }), 403)
 
   const lan = new URL((await link.set('lan', true, new AbortController().signal))!)
   const local = await fetch(lan, { method: 'POST', headers: { origin: lan.origin, 'x-flowx-pair': lan.hash.slice(1) } })
@@ -414,7 +407,7 @@ test('remote pairing is confined to the dedicated tunnel port and its own grants
     },
   })
   const status = () => fetch(url + path, { headers }).then(res => res.json())
-  assert.equal((await set(true, 'other')).status, 400)
+  await expectStatus(set(true, 'other'), 400)
   assert.equal((await fetch(url + path, { method: 'PUT', headers,
     body: JSON.stringify({ enabled: true, mode: 'remote', port: ctx.server.address()!.port }) })).status, 400)
   const { lan } = await (await set(true)).json()
@@ -436,42 +429,40 @@ test('remote pairing is confined to the dedicated tunnel port and its own grants
   assert.equal(new URL(remote.link.url).origin, origin)
   const visit = tunnelClient(current.port, host)
   const pair = (link: string) => visit('/pair', { origin, 'x-flowx-pair': new URL(link).hash.slice(1) }, 'POST')
-  assert.equal((await visit('/', { host: new URL(url).host })).status, 403)
-  assert.equal((await visit('/public')).status, 401)
-  assert.equal((await pair(lan.url)).status, 410)
-  const grant = await pair(remote.link.url)
-  assert.equal(grant.status, 204)
+  await expectStatus(visit('/', { host: new URL(url).host }), 403)
+  await expectStatus(visit('/public'), 401)
+  await expectStatus(pair(lan.url), 410)
+  const grant = await expectStatus(pair(remote.link.url), 204)
   assert.equal(grant.body, '')
   assert.match(grant.setCookie!, /^__Host-flowx-device=[\w-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000$/)
-  assert.equal((await pair(remote.link.url)).status, 410)
+  await expectStatus(pair(remote.link.url), 410)
   const next = await status()
   assert.deepEqual(next.lan, lan)
   assert.notEqual(remote.link.image, next.remote.link.image)
   const auth = { cookie: grant.setCookie!.split(';')[0] }
-  assert.equal((await visit('/session', auth)).status, 204)
-  assert.equal((await visit('/session')).status, 401)
-  assert.equal((await visit('/pair', { ...auth, origin: url }, 'POST')).status, 403)
-  assert.equal((await visit('/pair', { ...auth, origin }, 'POST')).status, 204)
+  await expectStatus(visit('/session', auth), 204)
+  await expectStatus(visit('/session'), 401)
+  await expectStatus(visit('/pair', { ...auth, origin: url }, 'POST'), 403)
+  await expectStatus(visit('/pair', { ...auth, origin }, 'POST'), 204)
   for (const link of [remote.link, next.remote.link]) {
-    const result = await visit('/pair', { ...auth, origin, 'x-flowx-pair': new URL(link.url).hash.slice(1) }, 'POST')
-    assert.equal(result.status, 204)
+    const result = await expectStatus(visit('/pair', { ...auth, origin, 'x-flowx-pair': new URL(link.url).hash.slice(1) }, 'POST'), 204)
     assert.equal(result.setCookie, undefined)
   }
   assert.deepEqual(await status(), next)
-  assert.equal((await visit('/pair', { origin }, 'POST')).status, 401)
+  await expectStatus(visit('/pair', { origin }, 'POST'), 401)
   assert.match((await visit('/', { accept: 'text/html' })).body, /正在连接工作台/)
-  assert.equal((await visit('/', { cookie: auth.cookie + '; ' + auth.cookie })).status, 401)
+  await expectStatus(visit('/', { cookie: auth.cookie + '; ' + auth.cookie }), 401)
   assert.deepEqual(JSON.parse((await visit('/', { cookie: 'other=kept; ' + auth.cookie })).body), { host, cookie: 'other=kept' })
-  assert.equal((await fetch(new URL(lan.url).origin, { headers: auth })).status, 401)
+  await expectStatus(fetch(new URL(lan.url).origin, { headers: auth }), 401)
   assert.deepEqual(JSON.parse((await visit('/', auth)).body), { host })
-  assert.equal((await visit(path, { ...auth, ...headers })).status, 403)
-  assert.equal((await visit('/write', auth, 'POST')).status, 403)
-  assert.equal((await visit('/write', { ...auth, origin: url }, 'POST')).status, 403)
-  assert.equal((await visit('/write', { ...auth, origin }, 'POST')).status, 200)
-  assert.equal((await visit(path + '/heartbeat', { ...auth, origin: url }, 'POST')).status, 403)
-  assert.equal((await visit(path + '/heartbeat', { ...auth, origin }, 'POST')).status, 204)
+  await expectStatus(visit(path, { ...auth, ...headers }), 403)
+  await expectStatus(visit('/write', auth, 'POST'), 403)
+  await expectStatus(visit('/write', { ...auth, origin: url }, 'POST'), 403)
+  await expectStatus(visit('/write', { ...auth, origin }, 'POST'), 200)
+  await expectStatus(visit(path + '/heartbeat', { ...auth, origin: url }, 'POST'), 403)
+  await expectStatus(visit(path + '/heartbeat', { ...auth, origin }, 'POST'), 204)
   assert.ok((await status()).devices[0].online)
-  assert.equal((await visit(path + '/devices', { ...auth, ...headers })).status, 403)
+  await expectStatus(visit(path + '/devices', { ...auth, ...headers }), 403)
   let send!: (name: string) => void
   let closed = false
   ctx.plugin({ apply(ctx) {
@@ -486,10 +477,10 @@ test('remote pairing is confined to the dedicated tunnel port and its own grants
   assert.deepEqual(batch.events, [['hello', '{}']])
   send('refresh')
   const follow = { ...auth, 'x-flowx-events': batch.id }
-  assert.equal((await visit('/other', follow)).status, 410)
+  await expectStatus(visit('/other', follow), 410)
   const another = await pair(next.remote.link.url)
   const cookie = another.setCookie!.split(';')[0]
-  assert.equal((await visit('/events', { ...follow, cookie })).status, 410)
+  await expectStatus(visit('/events', { ...follow, cookie }), 410)
   assert.deepEqual(JSON.parse((await visit('/events', follow)).body).events, [['refresh', '7']])
   const devices = (await status()).devices
   assert.equal(devices[0].mode, 'remote')
@@ -498,10 +489,10 @@ test('remote pairing is confined to the dedicated tunnel port and its own grants
   })).json()
   assert.deepEqual(removed.devices, [devices[1]])
   assert.equal(closed, true)
-  assert.equal((await visit('/events', follow)).status, 401)
-  assert.equal((await visit(path + '/heartbeat', { ...auth, origin }, 'POST')).status, 401)
-  assert.equal((await visit('/', auth)).status, 401)
-  assert.equal((await visit('/', { cookie })).status, 200)
+  await expectStatus(visit('/events', follow), 401)
+  await expectStatus(visit(path + '/heartbeat', { ...auth, origin }, 'POST'), 401)
+  await expectStatus(visit('/', auth), 401)
+  await expectStatus(visit('/', { cookie }), 200)
   assert.equal(removed.remote.state, 'running')
   assert.deepEqual(removed.lan, lan)
   closed = false
@@ -511,7 +502,7 @@ test('remote pairing is confined to the dedicated tunnel port and its own grants
   assert.equal(closed, true)
   assert.deepEqual((await status()).remote, { state: 'failed', error: '断开' })
   await assert.rejects(visit('/', auth))
-  assert.equal((await fetch(lan.url)).status, 200)
+  await expectStatus(fetch(lan.url), 200)
   await set(true, 'remote')
   await waitFor(() => attempts[2])
   await ctx.server.close()
@@ -534,7 +525,7 @@ test('deleting one LAN pairing revokes its streams and credentials without consu
   const laptop = await pair('Mozilla/5.0 (Macintosh) Chrome/131.0 Safari/537')
   const { devices, lan } = await status()
   const origin = new URL(lan.url).origin
-  assert.equal(devices.length, 2)
+  expectLength(devices, 2)
   assert.deepEqual(Object.keys(devices[0]).sort(), ['expiresAt', 'id', 'lastSeenAt', 'mode', 'name', 'online', 'pairedAt'])
   assert.equal(devices[0].name, 'iPhone · Safari')
   assert.equal(devices[1].name, 'Mac · Chrome')
@@ -545,23 +536,23 @@ test('deleting one LAN pairing revokes its streams and credentials without consu
   const reader = stream.body!.getReader()
   assert.equal((await reader.read()).done, false)
   const revoke = { method: 'DELETE', headers, body: JSON.stringify({ id: devices[0].id }) }
-  assert.equal((await fetch(origin + path, { ...revoke, headers: { ...headers, ...laptop } })).status, 403)
-  assert.equal((await fetch(url + path, { ...revoke, headers: {} })).status, 403)
-  assert.equal((await fetch(url + path, { ...revoke, body: '{}' })).status, 400)
-  assert.equal((await fetch(origin, { headers: phone })).status, 200)
+  await expectStatus(fetch(origin + path, { ...revoke, headers: { ...headers, ...laptop } }), 403)
+  await expectStatus(fetch(url + path, { ...revoke, headers: {} }), 403)
+  await expectStatus(fetch(url + path, { ...revoke, body: '{}' }), 400)
+  await expectStatus(fetch(origin, { headers: phone }), 200)
   const removed = await (await fetch(url + path, revoke)).json()
   assert.deepEqual(removed.devices, [devices[1]])
   assert.deepEqual(removed.lan, lan)
   await assert.rejects(reader.read(), /terminated|closed|socket/)
-  assert.equal((await fetch(origin, { headers: phone })).status, 401)
-  assert.equal((await fetch(origin + '/session', { headers: phone })).status, 401)
+  await expectStatus(fetch(origin, { headers: phone }), 401)
+  await expectStatus(fetch(origin + '/session', { headers: phone }), 401)
   assert.equal((await fetch(origin + '/healthz', { headers: phone })).headers.get('x-flowx-pair'), 'required')
-  assert.equal((await fetch(origin, { headers: laptop })).status, 200)
+  await expectStatus(fetch(origin, { headers: laptop }), 200)
   assert.deepEqual(await (await fetch(url + path, revoke)).json(), removed)
   const again = await pair('iPhone Safari')
-  assert.equal((await fetch(origin, { headers: again })).status, 200)
-  assert.equal((await fetch(origin, { headers: phone })).status, 401)
-  assert.equal((await (await set(false)).json()).devices.length, 2)
+  await expectStatus(fetch(origin, { headers: again }), 200)
+  await expectStatus(fetch(origin, { headers: phone }), 401)
+  expectLength((await (await set(false)).json()).devices, 2)
 })
 
 test('presence is isolated per grant, expires at 60s and recovers only on an authenticated same-origin heartbeat', async t => {
@@ -582,29 +573,27 @@ test('presence is isolated per grant, expires at 60s and recovers only on an aut
   const first = await pair(lan.url)
   await pair((await status()).lan.url)
   const before = await status()
-  assert.equal(before.devices[0].lastSeenAt, startTime)
-  assert.equal(before.devices[0].online, true)
+  expectFields(before.devices[0], { lastSeenAt: startTime, online: true })
   assert.deepEqual(await devices(), before.devices)
-  assert.equal((await fetch(url + path + '/devices')).status, 403)
+  await expectStatus(fetch(url + path + '/devices'), 403)
   const beat = (token: string, from = origin) => fetch(origin + path + '/heartbeat', {
     method: 'POST', headers: { cookie: token, origin: from },
   })
   t.mock.timers.tick(59_999)
   assert.equal((await devices())[0].online, true)
-  assert.equal((await beat(first, url)).status, 403)
-  assert.equal((await beat('flowx-lan-device=invalid')).status, 401)
-  assert.equal((await fetch(origin + '/healthz', { headers: { cookie: first } })).status, 200)
+  await expectStatus(beat(first, url), 403)
+  await expectStatus(beat('flowx-lan-device=invalid'), 401)
+  await expectStatus(fetch(origin + '/healthz', { headers: { cookie: first } }), 200)
   t.mock.timers.tick(1)
   const expired = await devices()
-  assert.equal(expired[0].online, false)
-  assert.equal(expired[0].lastSeenAt, startTime)
-  assert.equal((await beat(first)).status, 204)
+  expectFields(expired[0], { online: false, lastSeenAt: startTime })
+  await expectStatus(beat(first), 204)
   const current = await status()
   assert.deepEqual(current.devices[0], { ...before.devices[0], lastSeenAt: startTime + 60_000 })
   assert.deepEqual(current.devices[1], expired[1])
   assert.deepEqual(current.lan, before.lan)
   t.mock.timers.tick(20_000)
-  assert.equal((await beat(first)).status, 204)
+  await expectStatus(beat(first), 204)
   t.mock.timers.tick(40_000)
   assert.equal((await devices())[0].online, true)
   t.mock.timers.tick(20_000)
@@ -617,9 +606,9 @@ test('the configured lifetime is frozen at issue, survives a host restart, and c
   const first = await start(t, true, directory)
   const put = (body: object) => fetch(first.url + path, { method: 'PUT', headers, body: JSON.stringify(body) })
   for (const durationHours of [0, -1, 0.5, 123456, '24', false]) {
-    assert.equal((await put({ durationHours })).status, 400)
+    await expectStatus(put({ durationHours }), 400)
   }
-  assert.equal((await put({ durationHours: 24, enabled: true })).status, 400)
+  await expectStatus(put({ durationHours: 24, enabled: true }), 400)
   const { lan } = await (await first.set(true)).json()
   const link = new URL(lan.url)
   const pair = (link: URL) => fetch(link, { method: 'POST', headers: {
@@ -636,7 +625,7 @@ test('the configured lifetime is frozen at issue, survives a host restart, and c
   assert.match(long.headers.get('set-cookie')!, /Max-Age=604800$/)
   const grant = { cookie: long.headers.get('set-cookie')!.split(';')[0] }
   const records = () => openFlowxDatabase(directory).prepare("SELECT key,value FROM plugin_storage WHERE plugin='device-link' AND key LIKE 'device/%'").all()
-  assert.equal(records().length, 2)
+  expectLength(records(), 2)
   for (const data of [auth.cookie.split('=')[1], grant.cookie.split('=')[1], link.hash.slice(1)]) {
     assert.equal(JSON.stringify(records()).includes(data), false)
   }
@@ -644,21 +633,20 @@ test('the configured lifetime is frozen at issue, survives a host restart, and c
   const second = await start(t, true, directory)
   const status = () => fetch(second.url + path, { headers }).then(res => res.json())
   const before = await status()
-  assert.equal(before.durationHours, 168)
-  assert.equal(before.lan, null)
+  expectFields(before, { durationHours: 168, lan: null })
   assert.deepEqual(before.devices[0], { ...updated.devices[0], online: false })
   assert.equal(before.devices[1].online, false)
   const { lan: reopened } = await (await second.set(true)).json()
   assert.equal(new URL(reopened.url).origin, link.origin)
-  assert.equal((await fetch(link.origin, { headers: auth })).status, 200)
-  assert.equal((await fetch(link.origin + path + '/heartbeat', { method: 'POST', headers: { ...grant, origin: link.origin } })).status, 204)
+  await expectStatus(fetch(link.origin, { headers: auth }), 200)
+  await expectStatus(fetch(link.origin + path + '/heartbeat', { method: 'POST', headers: { ...grant, origin: link.origin } }), 204)
   const [old, current] = (await status()).devices
   assert.equal(old.online, false)
   assert.equal(current.online, true)
   assert.equal(current.expiresAt, before.devices[1].expiresAt)
   t.mock.timers.enable({ apis: ['Date'], now: old.expiresAt })
-  assert.equal((await fetch(link.origin, { headers: auth })).status, 401)
-  assert.equal((await fetch(link.origin, { headers: grant })).status, 200)
+  await expectStatus(fetch(link.origin, { headers: auth }), 401)
+  await expectStatus(fetch(link.origin, { headers: grant }), 200)
   await second.set(false)
   const removed = await fetch(second.url + path, {
     method: 'DELETE', headers, body: JSON.stringify({ id: current.id }),
@@ -667,8 +655,8 @@ test('the configured lifetime is frozen at issue, survives a host restart, and c
   await second.stop()
   const third = await start(t, true, directory)
   await third.set(true)
-  assert.equal((await fetch(link.origin, { headers: grant })).status, 401)
-  assert.equal((await fetch(link.origin + '/pair', { method: 'POST', headers: { ...grant, origin: link.origin } })).status, 410)
+  await expectStatus(fetch(link.origin, { headers: grant }), 401)
+  await expectStatus(fetch(link.origin + '/pair', { method: 'POST', headers: { ...grant, origin: link.origin } }), 410)
 })
 
 test('additional HTTPS tunnel plugins share expiry, origin isolation and desktop revocation with built-in links', async t => {
@@ -694,14 +682,14 @@ test('additional HTTPS tunnel plugins share expiry, origin isolation and desktop
   const issued = await visit('/pair', { origin, 'x-flowx-pair': invite.hash.slice(1) }, 'POST')
   assert.match(issued.setCookie!, /Secure; HttpOnly; SameSite=Strict; Max-Age=86400$/)
   const auth = { cookie: issued.setCookie!.split(';')[0] }
-  assert.equal((await visit('/', auth)).status, 200)
+  await expectStatus(visit('/', auth), 200)
   endpoint.close()
-  assert.equal((await visit('/', auth)).status, 403)
+  await expectStatus(visit('/', auth), 403)
   endpoint = link.openTunnel(owner.ctx, 'https://different.example.test')
-  assert.equal((await visit('/', { ...auth, host: 'different.example.test' })).status, 401)
+  await expectStatus(visit('/', { ...auth, host: 'different.example.test' }), 401)
   endpoint.close()
   endpoint = link.openTunnel(owner.ctx, origin)
-  assert.equal((await visit('/pair', { ...auth, origin }, 'POST')).status, 204)
+  await expectStatus(visit('/pair', { ...auth, origin }, 'POST'), 204)
   const { lan } = await (await set(true)).json()
   const local = new URL(lan.url)
   const result = await fetch(local, {
@@ -709,15 +697,15 @@ test('additional HTTPS tunnel plugins share expiry, origin isolation and desktop
   })
   const cookie = result.headers.get('set-cookie')!.split(';')[0]
   const { devices } = await (await fetch(url + path, { headers })).json()
-  assert.equal(devices.length, 2)
-  assert.equal((await update('DELETE', { ids: [devices[0].id, 5] })).status, 400)
-  assert.equal((await visit('/', auth)).status, 200)
+  expectLength(devices, 2)
+  await expectStatus(update('DELETE', { ids: [devices[0].id, 5] }), 400)
+  await expectStatus(visit('/', auth), 200)
   const removed = await update('DELETE', { ids: devices.map((d: { id: string }) => d.id) })
   assert.deepEqual((await removed.json()).devices, [])
-  assert.equal((await visit('/', auth)).status, 401)
-  assert.equal((await fetch(local.origin, { headers: { cookie } })).status, 401)
+  await expectStatus(visit('/', auth), 401)
+  await expectStatus(fetch(local.origin, { headers: { cookie } }), 401)
   owner.dispose()
-  assert.equal((await visit('/pair')).status, 403)
+  await expectStatus(visit('/pair'), 403)
 })
 
 test('expiry closes active streams and a busy LAN port does not transfer trust to a replacement origin', async t => {
@@ -734,7 +722,7 @@ test('expiry closes active streams and a busy LAN port does not transfer trust t
   const pending = assert.rejects(reader.read(), /terminated|closed|socket/)
   t.mock.timers.tick(3_600_000)
   await pending
-  assert.equal((await fetch(link.origin, { headers: auth })).status, 401)
+  await expectStatus(fetch(link.origin, { headers: auth }), 401)
   t.mock.timers.reset()
   const second = new URL((await (await set(true)).json()).lan.url)
   const other = await fetch(second, { method: 'POST', headers: { origin: second.origin, 'x-flowx-pair': second.hash.slice(1) } })
@@ -746,5 +734,5 @@ test('expiry closes active streams and a busy LAN port does not transfer trust t
   t.after(() => { occupied.close(); occupied.closeAllConnections() })
   const next = new URL((await (await set(true)).json()).lan.url)
   assert.notEqual(next.origin, link.origin)
-  assert.equal((await fetch(next.origin, { headers: { cookie } })).status, 401)
+  await expectStatus(fetch(next.origin, { headers: { cookie } }), 401)
 })

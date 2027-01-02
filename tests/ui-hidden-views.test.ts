@@ -1,7 +1,8 @@
-/// <reference lib="dom" />
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { clientPlugin, moduleUrl, setupClient } from './dom.ts'
+import {
+  absent, clientPlugin, clientTest, expectAttribute, expectText, find, mockApi, moduleUrl, present, setupClient,
+} from './dom.ts'
 import { waitFor } from './helpers.ts'
 
 const weather = { name: 'sample-view', url: moduleUrl(`
@@ -10,7 +11,6 @@ const weather = { name: 'sample-view', url: moduleUrl(`
     ctx.shell.registerPage({ id: 'weather', label: '天气', icon: '☀' }, () => '天气详情')
   }
 `) }
-const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
 const order = () => Array.from(document.querySelectorAll<HTMLElement>('nav [data-nav]'), tab => tab.dataset.nav)
 function hide(tab: string) {
   const target = find('[data-nav=' + tab + '] .fx-nav-item-label')
@@ -23,9 +23,9 @@ function hide(tab: string) {
 
 function recordPreferences(t: TestContext) {
   const writes: unknown[][] = []
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+  mockApi(t, (url, init) => {
     writes.push([url.split('?key=')[1], JSON.parse(String(init.body)).value])
-    return Response.json({ ok: true })
+    return { ok: true }
   })
   return writes
 }
@@ -49,10 +49,10 @@ test('hiding the active tab leaves its page available for temporary visits and r
   assert.deepEqual(order(), ['plugins', 'main'])
   find('[data-nav=settings]').click()
   find('[data-section=hidden-views]').click()
-  assert.equal(find('.fx-settings h1').textContent, '隐藏视图')
+  expectText('.fx-settings h1', '隐藏视图')
   find('[aria-label=访问天气]').click()
-  assert.equal(find('main').textContent, '天气详情')
-  assert.equal(find('.fx-nav-highlight'), null)
+  expectText('main', '天气详情')
+  absent('.fx-nav-highlight')
   assert.equal(tab.isConnected, false)
   assert.equal(kernel.manifest.preferences.lastPage, 'settings')
   find('[data-nav=settings]').click()
@@ -88,13 +88,13 @@ test('hidden views sync in place, retain badges and remain hidden across plugin 
     kernel.emit('storage', { plugin: 'ui-shell', key: 'hiddenViews' })
   }
   sync('main', 'weather')
-  assert.equal(find('.fx-nav-highlight'), null)
+  absent('.fx-nav-highlight')
   assert.equal(find('.fx-page-sidebar'), sidebar)
   assert.equal(sidebar.scrollTop, 80)
   assert.equal(kernel.get('shell').activeView(), 'main')
   kernel.emit('activity', { runningWorkflows: 3 })
   sync('weather')
-  assert.equal(find('[aria-current=page] .fx-nav-running').textContent, '3')
+  expectText('[aria-current=page] .fx-nav-running', '3')
   find('[data-nav=settings]').click()
   find('[data-section=hidden-views]').click()
   const pane = find('.fx-settings')
@@ -112,7 +112,7 @@ test('hidden views sync in place, retain badges and remain hidden across plugin 
   assert.equal(visit.isConnected, false)
   await kernel.updateModules([shell, weather])
   assert.deepEqual(order(), [])
-  assert.ok(find('[aria-label=访问天气]'))
+  present('[aria-label=访问天气]')
   assert.equal(find('.fx-settings'), pane)
   assert.deepEqual(writes, [])
 })
@@ -122,8 +122,8 @@ test('settings stays reachable when every tab is hidden and offers a touch-frien
   const kernel = await setupClient(t)(['ui-shell'], { hiddenViews: ['plugins'] })
   hide('main')
   assert.deepEqual(order(), [])
-  assert.equal(find('[data-nav=settings]').getAttribute('aria-current'), 'page')
-  assert.equal(find('.fx-settings h1').textContent, '隐藏视图')
+  expectAttribute(find('[data-nav=settings]'), 'aria-current', 'page')
+  expectText('.fx-settings h1', '隐藏视图')
   find('[aria-label=恢复工作流]').click()
   assert.deepEqual(order(), ['main'])
   find('.fx-hide-view').click()
@@ -135,8 +135,7 @@ test('settings stays reachable when every tab is hidden and offers a touch-frien
   assert.deepEqual(writes.at(-1), ['hiddenViews', ['plugins', 'main']])
 })
 
-test('a late registration cannot reopen a tab hidden while startup was pending', async t => {
-  const start = setupClient(t)
+clientTest('a late registration cannot reopen a tab hidden while startup was pending', async start => {
   const shell = clientPlugin('ui-shell')
   const kernel = await start([shell], { lastPage: 'weather' })
   kernel.manifest.preferences = { hiddenViews: ['weather'] }
@@ -146,14 +145,13 @@ test('a late registration cannot reopen a tab hidden while startup was pending',
   assert.deepEqual(order(), ['main', 'plugins'])
 })
 
-test('desktop targets can open a hidden page even when there are no visible tabs', async t => {
-  const start = setupClient(t)
+clientTest('desktop targets can open a hidden page even when there are no visible tabs', async start => {
   Object.assign(window, { __FLOWX_DESKTOP__: { page: 'weather' } })
   const shell = clientPlugin('ui-shell')
   const kernel = await start([shell, weather], { hiddenViews: ['main', 'plugins', 'weather'] })
   assert.equal(kernel.get('shell').activeView(), 'weather')
   assert.deepEqual(order(), [])
   await kernel.updateModules([shell])
-  assert.equal(find('.fx-settings h1').textContent, '隐藏视图')
-  assert.equal(find('[data-nav=settings]').getAttribute('aria-current'), 'page')
+  expectText('.fx-settings h1', '隐藏视图')
+  expectAttribute(find('[data-nav=settings]'), 'aria-current', 'page')
 })

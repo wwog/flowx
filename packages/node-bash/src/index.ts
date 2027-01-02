@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import type { Context } from '@flowx/kernel'
-import { FlowxError, defineNode, z } from '@flowx/sdk'
+import { FlowxError, defineNode, errorMessage, z } from '@flowx/sdk'
 import { blockedCommand } from '@flowx/sdk/commands'
 
 export const inject = ['nodes']
@@ -8,10 +8,6 @@ export const inject = ['nodes']
 const DEFAULT_TIMEOUT_MS = 60_000
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 const KILL_GRACE_MS = 500
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
 
 function killProcessTree(child: ChildProcess): void {
   if (child.pid === undefined) return
@@ -107,7 +103,7 @@ export function apply(ctx: Context): void {
               stdio: ['ignore', 'pipe', 'pipe'],
             })
           } catch (error) {
-            reject(new FlowxError('BASH_SPAWN_FAILED', `could not start bash: ${errorText(error)}`))
+            reject(new FlowxError('BASH_SPAWN_FAILED', `could not start bash: ${errorMessage(error)}`))
             return
           }
 
@@ -172,7 +168,7 @@ export function apply(ctx: Context): void {
           child.stdout?.on('data', (chunk: string) => capture('stdout', chunk))
           child.stderr?.on('data', (chunk: string) => capture('stderr', chunk))
           child.on('error', (error) => {
-            fail(new FlowxError('BASH_SPAWN_FAILED', `bash failed to start: ${errorText(error)}`))
+            fail(new FlowxError('BASH_SPAWN_FAILED', `bash failed to start: ${errorMessage(error)}`))
           })
           child.on('close', (code, signal) => {
             exitCode = code

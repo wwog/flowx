@@ -20,6 +20,7 @@
     "build:agent-markdown": "node scripts/build-agent-markdown.ts",
     "build:resources": "node scripts/build-resources.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "perf": "node scripts/performance.mjs",
     "test": "node --test --test-concurrency=1 tests/*.test.ts"
   },
   "devDependencies": {

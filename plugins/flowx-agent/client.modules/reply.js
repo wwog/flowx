@@ -11,7 +11,7 @@ export function useReveal(text, onFrame) {
   useLayoutEffect(() => {
     if (!live) {
       previous.current = { text }
-      show(text)
+      if (shown !== text) show(text)
       return
     }
     const last = previous.current

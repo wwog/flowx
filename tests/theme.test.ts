@@ -1,8 +1,7 @@
-/// <reference lib="dom" />
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
-import { installDom, setupClient } from './dom.ts'
+import { clientTest, find, installDom } from './dom.ts'
 import { hostFor } from './host-helpers.ts'
 // @ts-expect-error Browser styles are a plain JS module.
 import { themeStyles } from '../plugins/flowx-festivals/client.modules/themes.js'
@@ -35,11 +34,10 @@ test('the initial HTML paints the saved or system theme before client modules ru
   }
 })
 
-test('the shell, dialogs, edges and previews keep their colors without light-dark()', async t => {
-  const start = setupClient(t)
+clientTest('the shell, dialogs, edges and previews keep their colors without light-dark()', async (start, t) => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
   const kernel = await start(['ui-shell'])
-  const style = document.querySelector<HTMLStyleElement>('#flowx-shell-style')!
+  const style = find<HTMLStyleElement>('#flowx-shell-style')!
   const css = style.textContent
   const root = document.documentElement
   const modal = document.createElement('dialog')
@@ -53,7 +51,7 @@ test('the shell, dialogs, edges and previews keep their colors without light-dar
   function systemTheme(dark: boolean) {
     style.textContent = fallback(css, dark).replaceAll('::backdrop', ' > .backdrop')
   }
-  const click = (selector: string) => document.querySelector<HTMLElement>(selector)!.click()
+  const click = (selector: string) => find<HTMLElement>(selector)!.click()
   function check(isDark: boolean) {
     const body = window.getComputedStyle(document.body)
     const card = window.getComputedStyle(modal)

@@ -1,6 +1,20 @@
 /** Plugin lifetimes, injected services and events shared by the host. */
 export type Disposer = () => void
 
+/** A wall-clock deadline can outlive a single Node timer or a clock adjustment. */
+export function atDeadline(deadline: number, wake: () => void): Disposer {
+  if (!Number.isFinite(deadline)) throw new RangeError('invalid deadline')
+  let timer: NodeJS.Timeout
+  function arm() {
+    timer = setTimeout(() => {
+      if (Date.now() < deadline) arm()
+      else wake()
+    }, Math.min(2_147_483_647, Math.max(1, deadline - Date.now()))).unref()
+  }
+  arm()
+  return () => clearTimeout(timer)
+}
+
 export interface SafeParseResult {
   success: boolean
   data?: unknown
@@ -28,28 +42,26 @@ type FiberState = 'pending' | 'applying' | 'active' | 'stopping' | 'failed' | 'd
 type Listener = (...args: any[]) => void
 
 interface ServiceRecord {
-  name: string
   value: unknown
   fiber: Fiber
 }
 
 let nextFiberId = 1
 
-function normalizePlugin(plugin: PluginLike): PluginLike {
-  if (!plugin || typeof plugin.apply !== 'function') {
-    throw new TypeError('plugin must export an apply(ctx, config) function')
+/** Host imports and direct registrations must agree on what can be scheduled. */
+export function pluginEntry(name: string | undefined, entry: { apply?: unknown; inject?: unknown }): PluginLike {
+  if (typeof entry?.apply !== 'function') throw new TypeError(`plugin "${name}" must export apply(ctx, config)`)
+  const { inject = [] } = entry
+  const names = Array.isArray(inject) && [...inject]
+  if (!names || names.some(key => typeof key !== 'string' || !key)) {
+    throw new TypeError(`plugin "${name}" inject must be an array of service names`)
   }
-  const inject = Array.isArray(plugin.inject) ? [...plugin.inject] : []
-  for (const name of inject) {
-    if (typeof name !== 'string' || name.length === 0) {
-      throw new TypeError('plugin inject entries must be non-empty service names')
-    }
-  }
-  return { ...plugin, inject }
+  return { name, apply: entry.apply as PluginLike['apply'], inject: Object.freeze(names) }
 }
 
 export class Fiber {
-  readonly id: string
+  readonly order = nextFiberId++
+  readonly id = `fiber-${this.order}`
   readonly kernel: Kernel
   readonly parent: Fiber | undefined
   readonly plugin: PluginLike
@@ -69,7 +81,6 @@ export class Fiber {
   private readonly cleanups = new Set<Disposer>()
 
   constructor(kernel: Kernel, parent: Fiber | undefined, plugin: PluginLike, config: unknown) {
-    this.id = `fiber-${nextFiberId++}`
     this.kernel = kernel
     this.parent = parent
     this.plugin = plugin
@@ -114,7 +125,7 @@ export class Fiber {
     if (this.state !== 'stopping') return
     this.context = new Context(this.kernel, this)
     this.state = 'pending'
-    this.kernel.resolve()
+    this.kernel.resolve([this])
   }
 
   /** Permanently remove this fiber. */
@@ -124,7 +135,6 @@ export class Fiber {
     this.state = 'disposed'
     this.kernel.forgetFiber(this)
     this.runCleanups()
-    this.kernel.resolve()
   }
 
   private runCleanups(): void {
@@ -136,6 +146,14 @@ export class Fiber {
         this.kernel.reportError(this, error)
       }
     }
+  }
+
+  private fail(error: unknown) {
+    // apply() may already have disposed the fiber or stopped it for reactivation.
+    if (this.state !== 'disposed') this.state = 'failed'
+    this.error = error
+    this.runCleanups()
+    this.kernel.reportError(this, error)
   }
 
   start(): void {
@@ -151,14 +169,10 @@ export class Fiber {
       }
       if (this.state === 'applying') this.state = 'active'
     } catch (error) {
-      this.state = 'failed'
-      this.error = error
-      this.runCleanups()
-      this.kernel.reportError(this, error)
+      this.fail(error)
     } finally {
       this.kernel.currentFiber = previous
     }
-    this.kernel.resolve()
   }
 }
 
@@ -243,9 +257,11 @@ export class Kernel {
 
   private readonly services = new Map<string, ServiceRecord>()
   private readonly fibers = new Set<Fiber>()
-  private readonly listeners = new Map<string, Set<Listener>>()
+  private readonly listeners = new Map<string, Map<Disposer, Listener>>()
+  private readonly consumers = new Map<string, Set<Fiber>>()
+  private readonly queue = new Set<Fiber>()
+  private readonly withdrawals = new Set<Fiber>()
   private resolving = false
-  private needsResolve = false
   private shuttingDown = false
 
   readonly storageFor?: StorageFactory
@@ -276,7 +292,7 @@ export class Kernel {
       name: fiber.name, state: fiber.state, requires: [...fiber.inject],
       provides: [] as string[], dependents: [] as string[],
     }]))
-    for (const { fiber, name } of this.services.values()) byFiber.get(fiber)?.provides.push(name)
+    for (const [name, { fiber }] of this.services) byFiber.get(fiber)?.provides.push(name)
     for (const [fiber, plugin] of byFiber) {
       const providers = new Set(plugin.requires.map(name => this.services.get(name)?.fiber))
       for (const owner of providers) {
@@ -290,19 +306,19 @@ export class Kernel {
     if (this.services.has(name)) {
       throw new Error(`service "${name}" is already provided`)
     }
-    const record: ServiceRecord = { name, value, fiber }
+    const record = { value, fiber }
     fiber.effect(() => () => {
       if (this.services.get(name) === record) {
         this.services.delete(name)
-        this.resolve()
+        this.resolve(this.consumers.get(name) ?? [], true)
       }
     })
     this.services.set(name, record)
-    this.resolve()
+    this.resolve(this.consumers.get(name) ?? [])
   }
 
   createFiber(owner: Context, plugin: PluginLike, config: unknown): Fiber {
-    const normalized = normalizePlugin(plugin)
+    const normalized = { ...plugin, ...pluginEntry(plugin?.name, plugin) }
     let parsedConfig = config
     if (normalized.Config && typeof normalized.Config.safeParse === 'function') {
       const result = normalized.Config.safeParse(config)
@@ -317,31 +333,41 @@ export class Kernel {
     owner.fiber.assertActive(owner)
     const fiber = new Fiber(this, owner.fiber, normalized, parsedConfig)
     this.fibers.add(fiber)
-    this.resolve()
+    for (const name of fiber.inject) {
+      if (!this.consumers.has(name)) this.consumers.set(name, new Set())
+      this.consumers.get(name)!.add(fiber)
+    }
+    this.resolve([fiber])
     return fiber
   }
 
   forgetFiber(fiber: Fiber): void {
     this.fibers.delete(fiber)
+    this.queue.delete(fiber)
+    this.withdrawals.delete(fiber)
+    for (const name of fiber.inject) {
+      const consumers = this.consumers.get(name)
+      if (consumers?.delete(fiber) && !consumers.size) this.consumers.delete(name)
+    }
   }
 
   on(event: string, listener: Listener): Disposer {
-    let set = this.listeners.get(event)
-    if (!set) {
-      set = new Set()
-      this.listeners.set(event, set)
+    // Each owner releases only its own registration. Dispatch still deduplicates callbacks.
+    const subscriptions = this.listeners.get(event) ?? new Map<Disposer, Listener>()
+    const off = () => {
+      if (subscriptions.delete(off) && !subscriptions.size && this.listeners.get(event) === subscriptions) {
+        this.listeners.delete(event)
+      }
     }
-    set.add(listener)
-    return () => {
-      set.delete(listener)
-      if (!set.size && this.listeners.get(event) === set) this.listeners.delete(event)
-    }
+    subscriptions.set(off, listener)
+    this.listeners.set(event, subscriptions)
+    return off
   }
 
   emit(event: string, ...args: unknown[]): void {
-    const set = this.listeners.get(event)
-    if (!set) return
-    for (const listener of [...set]) {
+    const subscriptions = this.listeners.get(event)
+    if (!subscriptions) return
+    for (const listener of new Set(subscriptions.values())) {
       try {
         listener(...args)
       } catch (error) {
@@ -362,33 +388,47 @@ export class Kernel {
     return this.currentFiber
   }
 
-  /**
-   * Reconcile fibers until stable.  Providers that appear make consumers
-   * start; a missing dependency stops the consumer and cascades to its own
-   * services.  When the dependency comes back the same fiber re-applies.
-   */
-  resolve(): void {
+  // A withdrawal invalidates the current activation even if a replacement
+  // arrives before its turn. Each batch preserves plugin registration order.
+  resolve(changed: Iterable<Fiber> = this.fibers, withdrawn = false): void {
     if (this.shuttingDown) return
-    if (this.resolving) {
-      this.needsResolve = true
-      return
+    for (const fiber of changed) {
+      this.queue.add(fiber)
+      if (withdrawn && (fiber.state === 'active' || fiber.state === 'applying')) this.withdrawals.add(fiber)
     }
+    if (this.resolving || !this.queue.size) return
     this.resolving = true
+    // A finite chain of first activations always converges. Only batches
+    // that restart instances or create more plugins can extend it indefinitely.
+    const started = new Set<Fiber>()
+    let extensions = 0
     try {
-      let guard = 0
-      do {
-        this.needsResolve = false
-        for (const fiber of [...this.fibers]) {
-          const ready = fiber.inject.every(name => this.services.has(name))
-          if (ready && fiber.state === 'pending') fiber.start()
-          if (!ready && fiber.state === 'active') fiber.stop()
+      while (this.queue.size) {
+        const before = nextFiberId
+        let restarted = false
+        // Stopping a provider can withdraw another service. Drain that entire
+        // chain before an earlier-registered consumer can run against stale data.
+        while (this.withdrawals.size) {
+          const batch = [...this.withdrawals].sort((a, b) => a.order - b.order)
+          this.withdrawals.clear()
+          for (const fiber of batch) fiber.stop()
         }
-        guard += 1
-        if (guard > 1000) {
+        for (const fiber of [...this.queue].sort((a, b) => a.order - b.order)) {
+          if (this.withdrawals.size) break
+          this.queue.delete(fiber)
+          if (fiber.state === 'pending' && fiber.inject.every(name => this.services.has(name))) {
+            if (started.has(fiber)) restarted = true
+            started.add(fiber)
+            fiber.start()
+          }
+        }
+        if ((restarted || nextFiberId !== before) && ++extensions > 1000) {
           throw new Error('kernel resolve loop did not converge')
         }
-      } while (this.needsResolve)
+      }
     } finally {
+      this.queue.clear()
+      this.withdrawals.clear()
       this.resolving = false
     }
   }

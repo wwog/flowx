@@ -200,23 +200,19 @@ export async function workflow(ctx: Context, action: string, args: Args, approve
   }
   const verify = args.verify || run !== undefined
   if (Buffer.byteLength(JSON.stringify(spec)) > 126 * 1024) throw new Error('Reduce workflow size to 126 KiB or less')
-  const plan = await planGraphSave(ctx, spec)
+  const plan = planGraphSave(ctx, spec, 'agent')
   if (guardCommands) checkCommands(plan.next.graph)
   const info = diagnostics(plan.next)
   if (verify && (info.issues.length || info.incompleteReason)) return { ok: false, saved: false, ...info }
-  // A new timer must not start just because an agent saved its configuration.
-  const disableTriggers = plan.disableTriggers || (!previous && externalTriggerIds(ctx).has(key)) ||
-    (plan.next.triggers.some(t => t.type !== 'manual') &&
-      (!previous || !definitions.load(previous).triggers.some(t => t.type !== 'manual')))
   check()
   const summary = [
-    key, disableTriggers && '将关闭自动触发', plan.stop.length && '将停止运行 ' + plan.stop.join(', '),
+    key, plan.disableTriggers && '将关闭自动触发', plan.stop.length && '将停止运行 ' + plan.stop.join(', '),
   ].filter(Boolean).join('\n')
   await approve(action === 'create' ? '创建工作流' : '更新工作流',
     summary + '\n' + JSON.stringify(spec, null, 2),
     summary + '\n节点类型 ' + [...new Set(spec.nodes.map(n => n.type))].join('、') + '\n完整配置请在 Flowx 核对。')
   check()
-  const latest = await planGraphSave(ctx, spec)
+  const latest = planGraphSave(ctx, spec, 'agent')
   signal.throwIfAborted()
   check()
   if (latest.disableTriggers !== plan.disableTriggers || JSON.stringify(latest.stop) !== JSON.stringify(plan.stop)) {
@@ -226,7 +222,7 @@ export async function workflow(ctx: Context, action: string, args: Args, approve
     const checked = diagnostics(latest.next)
     if (checked.issues.length || checked.incompleteReason) return { ok: false, saved: false, ...checked }
   }
-  const record = await commitGraphSave(ctx, spec, { ...latest, disableTriggers })
+  const record = await commitGraphSave(ctx, latest)
   const saved = { ...snapshot(ctx, record), ...info, stopped: plan.stop.length }
   if (!run) return saved
   const result = await runResult(ctx, signal,

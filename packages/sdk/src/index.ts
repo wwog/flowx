@@ -36,6 +36,10 @@ export class FlowxError extends Error {
   }
 }
 
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 export function serializeError(error: unknown): SerializedError {
   if (error instanceof Error) {
     // Plugins can load their own SDK copy. Accept only known, JSON-safe fields.
@@ -50,7 +54,7 @@ export function serializeError(error: unknown): SerializedError {
     if (typeof delay === 'number' && Number.isSafeInteger(delay) && delay >= 0) serialized.retryAfterMs = delay
     return serialized
   }
-  return { name: 'Error', kind: 'permanent', message: typeof error === 'string' ? error : String(error) }
+  return { name: 'Error', kind: 'permanent', message: errorMessage(error) }
 }
 
 export function deserializeError(serialized: SerializedError): Error {
@@ -546,7 +550,12 @@ export function hasGraphTemplate(value: unknown): boolean {
 export function resolveGraphTemplate(value: unknown, scope: Record<string, unknown>): unknown {
   if (typeof value === 'string') {
     const whole = /^\{\{\s*([^{}]+?)\s*\}\}$/.exec(value)
-    if (whole) return templatePath(scope, whole[1]!)
+    if (whole) {
+      // A whole-value substitution can otherwise hand a parser the actual
+      // workflow input or a prior step's output and change later calls.
+      const resolved = templatePath(scope, whole[1]!)
+      return resolved && typeof resolved === 'object' ? structuredClone(resolved) : resolved
+    }
     return value.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_match, expression: string) => {
       const resolved = templatePath(scope, expression)
       if (typeof resolved === 'string') return resolved
@@ -660,7 +669,7 @@ export async function runWorkflowGraph(
     const { node, info, scope } = next.value
     const config = node.config ?? {}
     const result = ctx.usesGraphContext?.(node.type)
-      ? await ctx.call(node.type, config, info, structuredClone(scope))
+      ? await ctx.call(node.type, structuredClone(config), info, structuredClone(scope))
       : await ctx.call(node.type, resolveGraphTemplate(config, scope), info)
     next = steps.next(result)
   }

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
-import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+import { expectLength } from './assertions.ts'
+import { BASE_ENABLED, expectStatus, hostFor } from './host-helpers.ts'
 import { makeTempDir, writeSteps } from './helpers.ts'
 
 test('restart waits for late plugins, retries an aborted request and reattaches its parent exactly once', async t => {
@@ -30,22 +31,21 @@ test('restart waits for late plugins, retries an aborted request and reattaches 
   }
   const first = await hostFor(t, options)
   const request = once(server, 'request', { signal: AbortSignal.timeout(5000) })
-  const started = await first.url('/api/runs', { method: 'POST', body: { definitionId: 'parent' } })
-  assert.equal(started.status, 200)
+  const started = await expectStatus(first.url('/api/runs', { method: 'POST', body: { definitionId: 'parent' } }), 200)
   const { runId } = await started.json()
   await request
-  const [child] = await first.host.ctx.workflows.list({ definitionId: 'child' })
+  const [child] = await first.ctx.workflows.list({ definitionId: 'child' })
   assert.equal(child.status, 'running')
   const errors = t.mock.method(console, 'error')
-  await first.host.stop()
+  await first.stop()
   assert.doesNotMatch(errors.mock.calls.map(c => c.arguments.join(' ')).join('\n'), /database is not open|drive failed/)
   errors.mock.restore()
 
-  const second = await hostFor(t, { ...options, dataDir: first.dataDir })
-  const { workflows } = second.host.ctx
+  const second = await first.restart()
+  const { workflows } = second.ctx
   await workflows.waitForIdle()
   assert.equal(requests, 2)
-  assert.equal((await workflows.list({ definitionId: 'child' })).length, 1)
+  expectLength((await workflows.list({ definitionId: 'child' })), 1)
   const parent = await workflows.get(runId)
   assert.equal(parent?.status, 'completed')
   assert.deepEqual(parent.output, { runId: child.runId, status: 'completed', output: { text: 'after-restart' } })
@@ -56,5 +56,16 @@ test('restart waits for late plugins, retries an aborted request and reattaches 
       ['step/completed', 2], ['run/completed', undefined],
     ])
   }
-  assert.deepEqual(second.host.kernel.errors, [])
+  assert.deepEqual(second.kernel.errors, [])
+})
+
+test('concurrent and reentrant stops all wait for the HTTP listener and plugin disposal', async t => {
+  const host = await hostFor(t)
+  let reentered!: Promise<void>
+  host.ctx.on('flowx/server-closing', () => { reentered = host.stop() })
+  const first = host.stop()
+  assert.equal(reentered, first)
+  assert.equal(host.stop(), first)
+  await first
+  assert.equal(host.ctx.fiber.state, 'disposed')
 })

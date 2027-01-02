@@ -49,6 +49,16 @@ function checkSchedule({ cron, timezone }: Record<string, unknown>, locale: Loca
 
 const inputErrors = { zh: z.locales.zhCN().localeError, en: z.locales.en().localeError }
 
+// Canvas configs are JSON. A flat record needs only one copy to isolate a
+// plugin's parser. Nested data still requires a deep copy.
+function parserInput(config: Record<string, unknown>) {
+  for (const key in config) {
+    const value = config[key]
+    if (value !== null && typeof value === 'object') return structuredClone(config)
+  }
+  return { ...config }
+}
+
 function checkInput(node: AnyNodeDefinition, config: Record<string, unknown>, dynamic: Set<string>, locale: Locale) {
   const schema = inputSchema(node)
   const fields = schema?.properties
@@ -66,7 +76,7 @@ function checkInput(node: AnyNodeDefinition, config: Record<string, unknown>, dy
       errors.set(key, locale === 'en' ? `Provide ${key}` : `请填写「${fields?.[key]?.title || key}」`)
     }
   }
-  const result = node.input.safeParse(structuredClone(config), { error: inputErrors[locale] })
+  const result = node.input.safeParse(parserInput(config), { error: inputErrors[locale] })
   if (!result.success) {
     for (const issue of result.error.issues) {
       const field = issue.path.length ? String(issue.path[0]) : undefined

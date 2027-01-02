@@ -10,9 +10,10 @@ export function marketGrid(icon, scrollContainer, signal) {
   const tiles = new Map()
   let open
 
+  const placeholder = icon('box', 26)
   function logo(item) {
     const container = h('span', { class: 'fx-market-icon' })
-    const fallback = () => container.replaceChildren(icon('box', 26))
+    const fallback = () => container.replaceChildren(placeholder.cloneNode(true))
     if (item.image) container.append(h('img', {
       alt: '', referrerpolicy: 'no-referrer', loading: 'lazy', onError: fallback, src: item.image,
     }))
@@ -103,13 +104,13 @@ export function marketGrid(icon, scrollContainer, signal) {
     const { image, owner, phase, message, source, current, action, disabled, activate } = state
     // Always act on the latest revision, even when the displayed metadata hasn't changed.
     trigger.onclick = activate
-    trigger.disabled = disabled
+    if (trigger.disabled !== disabled) trigger.disabled = disabled
     // Keep unsupported entries focusable so keyboard users can read the reason.
     if (!activate) trigger.setAttribute('aria-disabled', 'true')
-    else trigger.removeAttribute('aria-disabled')
+    else if (trigger.hasAttribute('aria-disabled')) trigger.removeAttribute('aria-disabled')
     if (disabled && tile === open) close()
     const inputs = [t.language, image, phase, message, source, current, action, owner,
-      t.language, item.title, item.version, item.description, item.updateFrom, item.platformError, item.platforms?.join(), ...typesOf(item)]
+      item.title, item.version, item.description, item.updateFrom, item.platformError, item.platforms?.join(), ...typesOf(item)]
     if (tile.inputs?.length === inputs.length && inputs.every((value, i) => value === tile.inputs[i])) return article
     tile.inputs = inputs
     const title = item.title || item.name
@@ -160,17 +161,34 @@ export function marketGrid(icon, scrollContainer, signal) {
     return article
   }
 
-  function commit(rows) {
+  // Search only detaches tiles. Reuse them when the filter is cleared, but
+  // release entries that are no longer present in this repository or update list.
+  function commit(rows, entries) {
     const keep = new Set(rows)
+    const catalog = new Set(entries?.map(item => item.name))
     for (const [name, tile] of tiles) {
       if (keep.has(tile.article)) continue
       if (tile === open) close()
-      tiles.delete(name)
+      if (!catalog.has(name)) tiles.delete(name)
       tile.article.remove()
     }
-    for (const [i, row] of rows.entries()) {
-      if (list.children[i] !== row) list.insertBefore(row, list.children[i] || null)
+    let next = list.firstElementChild
+    let batch
+    // Keep existing focused rows attached and insert each new range once.
+    for (const row of rows) {
+      if (!row.parentNode) {
+        batch ??= document.createDocumentFragment()
+        batch.append(row)
+        continue
+      }
+      if (batch) {
+        list.insertBefore(batch, next)
+        batch = undefined
+      }
+      if (next === row) next = next.nextElementSibling
+      else list.insertBefore(row, next)
     }
+    if (batch) list.insertBefore(batch, next)
     while (list.children.length > rows.length) list.lastChild.remove()
     position()
   }

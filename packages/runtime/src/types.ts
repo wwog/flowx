@@ -1,5 +1,5 @@
-import type { GraphWorkflowSpec, GraphRunTarget, SerializedError, WorkflowGraph } from '@flowx/sdk'
-import type { TriggerPause } from './definitions.ts'
+import type { GraphRunTarget, SerializedError } from '@flowx/sdk'
+import type { RuntimeService } from './workflows.ts'
 
 export interface JournalEvent {
   runId: string
@@ -9,10 +9,7 @@ export interface JournalEvent {
   data: Record<string, unknown>
 }
 
-export interface NewJournalEvent {
-  type: string
-  data: Record<string, unknown>
-}
+export type NewJournalEvent = Pick<JournalEvent, 'type' | 'data'>
 
 export interface RunStore {
   /** Append events atomically and assign per-run monotonically increasing seq. */
@@ -26,7 +23,9 @@ export interface RunStore {
   /** Optional index into the immutable step/waiting events. */
   findWaitRun?(waitId: string): string | undefined
   /** Optional lightweight projection for recovery and polling. */
-  listSummaries?(definitionId?: string): RunSummary[]
+  listSummaries?(definitionId?: string, unfinishedOnly?: boolean): RunSummary[]
+  /** Select before decoding summaries. Stores without paging use the same in-memory filter. */
+  summaryPage?(query: RunPageQuery): RunPage
   /** Newest starts first. No journal bodies or hydrated payloads. */
   recentRuns?(limit: number, definitionId?: string): RecentRun[]
 }
@@ -95,6 +94,19 @@ export interface ListRunsFilter {
   status?: RunStatus
 }
 
+export interface RunPageQuery extends ListRunsFilter {
+  instanceId?: string
+  trigger?: string
+  search?: string
+  offset: number
+  limit: number
+}
+
+export interface RunPage {
+  runs: RunSummary[]
+  total: number
+}
+
 export interface ListWaitsFilter {
   runId?: string
   onlyOpen?: boolean
@@ -127,38 +139,11 @@ export interface UnfinishedRun {
   triggerId?: string
 }
 
-export interface WorkflowsService {
-  unfinished(): UnfinishedRun[]
-  activity(): Record<UnfinishedRun['status'], number>
-  running(): Pick<RunSummary, 'runId' | 'definitionId' | 'createdAt'>[]
-  start(definitionId: string, input?: unknown, options?: StartOptions): Promise<{ runId: string }>
-  /** Host-only start capability bound to this immutable, bundled graph. */
-  builtin(spec: GraphWorkflowSpec): {
-    revision: string
-    start(input?: unknown, options?: Pick<StartOptions, 'trigger' | 'runId'>): Promise<{ runId: string }>
-  }
-  startTemporary(graph: WorkflowGraph, input?: unknown, restrictions?: RunRestrictions): Promise<{ runId: string }>
-  resume(waitId: string, payload: unknown, key?: symbol, restrictions?: RunRestrictions): Promise<{ runId: string }>
-  cancel(runId: string, reason?: string): Promise<void>
-  /** Only valid for a run in state `interrupted`. */
-  retry(runId: string, expected: { callIndex: number; attempt: number }, restrictions?: RunRestrictions): Promise<void>
-  /** Supply a verified external result without re-executing the action. */
-  confirm(runId: string, callIndex: number, attempt: number, output: unknown): Promise<void>
-  get(runId: string): Promise<RunView | undefined>
-  list(filter?: ListRunsFilter): Promise<RunView[]>
-  listSummaries(filter?: ListRunsFilter): Promise<RunSummary[]>
-  listWaits(filter?: ListWaitsFilter): Promise<WaitView[]>
-  getWait(waitId: string): Promise<WaitView | undefined>
-  getEvents(runId: string): Promise<JournalEvent[]>
-  /** Enabled canvas automations that will be turned off when this app is disconnected. */
-  schedulesUsingApp(id: string): { id: string; title: string }[]
-  takeReadyWorkflows(restored: TriggerPause): { id: string; title: string }[]
-  /** Pinned revisions that can still call one of these types. Unknown revisions block unloading. */
-  runsUsingNodes(types: ReadonlySet<string>): RunSummary[] | undefined
-  canChangePlugins?(unloading?: ReadonlySet<string>): boolean
-  /** Wait for all drivers, or just the specified runs, to finish. */
-  waitForIdle(runIds?: ReadonlySet<string>, signal?: AbortSignal): Promise<void>
-}
+export type WorkflowsService = Pick<RuntimeService,
+  | 'unfinished' | 'activeRuns' | 'activity' | 'running' | 'start' | 'builtin' | 'startTemporary'
+  | 'resume' | 'cancel' | 'retry' | 'confirm' | 'get' | 'list' | 'listSummaries' | 'summaryPage' | 'listWaits' | 'getWait' | 'getEvents'
+  | 'schedulesUsingApp' | 'takeReadyWorkflows' | 'runsUsingNodes' | 'waitForIdle'
+> & Partial<Pick<RuntimeService, 'canChangePlugins'>>
 
 declare module '@flowx/kernel' {
   interface Context {

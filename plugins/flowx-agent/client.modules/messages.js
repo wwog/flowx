@@ -498,7 +498,7 @@ export const Messages = memo(function Messages({ language, turns: history, earli
     previous = tail ? tail.sentAt ?? lastMessageAt : sentAt
     rows.push(h(Message, { key: turn.id, language, turn, latest: turn === latest,
       pending: turn === latest && !pending?.async ? pending : null,
-      shell, connected, restoreText, cardView, actions,
+      shell, connected, restoreText: turn.error ? restoreText : undefined, cardView, actions,
       sentAt, lastMessageAt,
       edit: editable && editingIndex < 0 ? beginEdit : undefined, editor,
       followTail: turn.status === 'running' || turn.items.some(generation) ? followTail : undefined,

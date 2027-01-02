@@ -1,12 +1,11 @@
-/// <reference lib="dom" />
 import assert from 'node:assert/strict'
-import test from 'node:test'
 import { JSDOM } from 'jsdom'
-import { setupClient, windowStream } from './dom.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { openChat } from './ui-agent-helpers.ts'
+import { clientTest, expectCount, expectStyle, find, fire, mockDialogs, wait, windowStream } from './dom.ts'
 import { waitFor } from './helpers.ts'
 
-test('Agent table actions copy just the table and preview it without replacing the scroll area', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('Agent table actions copy just the table and preview it without replacing the scroll area', async (mount, t) => {
   const stream = windowStream(t)
   const provider = { id: 'demo', name: 'Demo', modes: [{ id: 'ask', name: '由我批准' }] }
   const project = { id: 'p', name: '测试项目', cwd: '/private/project', bindings: {} }
@@ -18,10 +17,7 @@ test('Agent table actions copy just the table and preview it without replacing t
     items: [{ id: 'answer', type: 'message', text }] }
   const copied: string[] = []
   const rich: Record<string, Blob>[] = []
-  Object.assign(window.HTMLDialogElement.prototype, {
-    showModal(this: HTMLDialogElement) { this.open = true },
-    close(this: HTMLDialogElement) { this.open = false },
-  })
+  mockDialogs()
   Object.assign(window, { ClipboardItem: class {
     data: Record<string, Blob>
     constructor(data: Record<string, Blob>) { this.data = data }
@@ -33,40 +29,33 @@ test('Agent table actions copy just the table and preview it without replacing t
       rich.push(item.data)
     },
   } })
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [], providers: [provider] })
-    if (url === '/api/agent/models/demo') return Response.json([{ id: 'test', name: 'Test', efforts: [] }])
-    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [] })
-    throw Error(url)
+  await openChat(t, mount, {
+    project, chat, provider, models: [{ id: 'test', name: 'Test', efforts: [] }],
+    history: () => ({ turns: [turn], requests: [] }),
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
-  const wait = (selector: string) => waitFor(() => find(selector), selector)
   const block = await wait('.ag-table-block')
   const scroller = find('.ag-table')
   const feed = find('.ag-messages')
   const inlineStyle = window.getComputedStyle(scroller)
-  assert.equal(inlineStyle.overflowX, 'auto')
-  assert.equal(inlineStyle.overscrollBehaviorX, 'contain')
+  expectFields(inlineStyle, { overflowX: 'auto', overscrollBehaviorX: 'contain' })
   assert.equal(inlineStyle.overscrollBehaviorY, 'auto', 'vertical scrolling reaches the message feed')
   scroller.scrollLeft = 93
   feed.scrollTop = 182
-  assert.equal(document.querySelectorAll('.ag-table-actions').length, 2)
+  expectCount('.ag-table-actions', 2)
   assert.equal(scroller.querySelector('.ag-table-actions'), null)
   find('[aria-label="复制表格"]').click()
   await wait('.ag-table-actions [aria-label="已复制"]')
   assert.equal(await rich[0]['text/plain'].text(), source)
   const html = JSDOM.fragment(await rich[0]['text/html'].text())
-  assert.equal(html.querySelectorAll('tr').length, 3)
+  expectLength(html.querySelectorAll('tr'), 3)
   assert.equal(html.querySelector('strong')?.textContent, '河粉')
   assert.ok(html.querySelector('br'))
   assert.equal(html.querySelector('button, script, [data-resource-hint]'), null)
   const trigger = find('[aria-label="放大表格"]')
   trigger.click()
   const preview = await wait('dialog.ag-table-preview[open]')
-  assert.equal(window.getComputedStyle(find('dialog .ag-table')).overscrollBehaviorY, 'contain')
-  assert.equal(preview.querySelectorAll('tr').length, 3)
+  expectStyle(find('dialog .ag-table'), { overscrollBehaviorY: 'contain' })
+  expectLength(preview.querySelectorAll('tr'), 3)
   assert.equal(preview.querySelector<HTMLElement>('th:last-child')?.style.textAlign, 'right')
   find('dialog [aria-label="复制表格"]').click()
   await waitFor(() => copied.length)
@@ -74,7 +63,7 @@ test('Agent table actions copy just the table and preview it without replacing t
   stream().emit('turn', { turn: { ...turn, items: [{ ...turn.items[0], text: text + '\n\n结束' }] }, requests: [] })
   await waitFor(() => find('.ag-md').textContent?.includes('结束'))
   assert.ok(find('dialog') === preview)
-  preview.dispatchEvent(new window.Event('cancel', { cancelable: true }))
+  fire(preview, 'cancel', { cancelable: true })
   await waitFor(() => !find('dialog'))
   assert.ok(document.activeElement === trigger)
   assert.ok(find('.ag-table-block') === block)

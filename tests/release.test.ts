@@ -3,6 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import manifest from '../package.json' with { type: 'json' }
+import { expectFields, expectLength } from './assertions.ts'
 import { makeTempDir } from './helpers.ts'
 import { assets, checksums, digest, electronZip, history, publish } from '../scripts/github-release.ts'
 import { bundleRelease } from '../scripts/release-local.ts'
@@ -75,12 +76,10 @@ test('RC labels the release but participates in the same numeric update sequence
   assert.equal(releaseTitle('v0.1.0', notes), 'Flowx v0.1.0 RC')
   assert.equal(releaseTitle('v0.1.1', '## Flowx 0.1.1\n修复 RC 问题'), 'Flowx v0.1.1')
   const first = releaseManifest('v0.1.0', notes, [], zip)
-  assert.equal(first.version, '0.1.0')
-  assert.equal(first.minimumVersion, undefined)
+  expectFields(first, { version: '0.1.0', minimumVersion: undefined })
   const history = [release('v0.1.0', notes)]
   const next = releaseManifest('v0.1.1', '修复', history, zip)
-  assert.equal(next.version, '0.1.1')
-  assert.equal(next.minimumVersion, undefined)
+  expectFields(next, { version: '0.1.1', minimumVersion: undefined })
   assert.throws(() => releaseManifest('v0.1.0', '重发', history, zip), /newer/)
 })
 
@@ -94,13 +93,9 @@ test('stable releases require a matching tag, notes and a standalone hidden mark
   }
   const notes = '新功能\r\n\r\n' + marker
   const update = releaseManifest('v1.2.3', notes, [], zip)
-  assert.equal(update.version, '1.2.3')
-  assert.equal(update.minimumVersion, '1.2.3')
-  assert.equal(update.releaseNotes, notes)
-  assert.equal(update.files.length, 1)
-  assert.equal(update.files[0]!.url, 'Flowx-1.2.3-arm64.zip')
-  assert.equal(update.files[0]!.size, zip.length)
-  assert.equal(update.files[0]!.sha512, update.sha512)
+  expectFields(update, { version: '1.2.3', minimumVersion: '1.2.3', releaseNotes: notes })
+  expectLength(update.files, 1)
+  expectFields(update.files[0]!, { url: 'Flowx-1.2.3-arm64.zip', size: zip.length, sha512: update.sha512 })
 })
 
 test('updates preserve the highest mandatory stable version; drafts and prereleases are ignored', () => {
@@ -135,8 +130,7 @@ test('macOS packaging writes one ZIP, its feed and checksums alongside the CLI',
   bundleRelease(stage, '更新', [])
   assert.deepEqual(readdirSync(out).sort(), [...assets].sort())
   const feed = JSON.parse(readFileSync(join(out, 'latest-mac.yml'), 'utf8'))
-  assert.equal(feed.version, manifest.version)
-  assert.equal(feed.releaseNotes, '更新')
+  expectFields(feed, { version: manifest.version, releaseNotes: '更新' })
   assert.deepEqual(feed.files, releaseManifest('v' + manifest.version, '更新', [], readFileSync(join(out, electronZip))).files)
   const sums = readFileSync(join(out, 'SHA256SUMS'), 'utf8').trim().split('\n')
   assert.deepEqual(sums.sort(), [cli, electronZip, 'latest-mac.yml'].map(name =>
@@ -146,7 +140,7 @@ test('macOS packaging writes one ZIP, its feed and checksums alongside the CLI',
 test('release history paginates through older mandatory releases', async () => {
   const all = await history(async path => Response.json(path.endsWith('page=1')
     ? Array(100).fill(release('v1.0.1')) : [release('v1.0.0', marker)]))
-  assert.equal(all.length, 101)
+  expectLength(all, 101)
   assert.equal(releaseManifest('v1.1.0', 'notes', all, zip).minimumVersion, '1.0.0')
 })
 
@@ -232,7 +226,7 @@ test('publication stops when local bytes change after verification', async () =>
   const { remote, dir, run } = fakeGitHub()
   writeFileSync(join(dir, assets[0]), 'changed')
   await assert.rejects(run(), /Changed during upload/)
-  assert.equal(remote.uploaded.length, 0)
+  expectLength(remote.uploaded, 0)
   assert.equal(remote.published, false)
 })
 
@@ -243,8 +237,7 @@ test('a failed upload stays private and resumes the exact draft before publishin
   assert.equal(remote.published, false)
   assert.deepEqual(remote.uploaded.map(file => file.name), assets.filter((_, index) => index !== 2))
   await run()
-  assert.equal(remote.published, true)
-  assert.equal(remote.creates, 1)
+  expectFields(remote, { published: true, creates: 1 })
   await assert.rejects(run(), /newer/)
 })
 

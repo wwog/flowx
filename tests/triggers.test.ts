@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { expectFields } from './assertions.ts'
 import { makeTempDir, writeConfirmation } from './helpers.ts'
-import { hostFor, startExampleHost } from './host-helpers.ts'
+import { expectJson, expectStatus, hostFor, startExampleHost } from './host-helpers.ts'
 
 test('trigger disposal uses the original registration key even if the plugin reuses its descriptor', async t => {
-  const { host } = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-triggers'] })
+  const host = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-triggers'] })
   const descriptor = { name: 'start' }
   const owner = host.ctx.plugin({ name: 'owner', apply(ctx) { ctx.triggers!.register(descriptor) } })
   descriptor.name = 'next'
@@ -59,40 +60,34 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
     })
 
   // Webhooks still require their own configured secret.
-  assert.equal((await post('/hooks/confirm-start', {})).status, 401)
-  assert.equal((await post('/hooks/confirm-start', {}, 'wrong-secret')).status, 401)
-  const denied = await post('/hooks/confirm-start', {})
-  assert.equal(denied.status, 401)
-  assert.equal(((await denied.json()) as { error: { code: string } }).error.code, 'UNAUTHORIZED')
+  await expectStatus(post('/hooks/confirm-start', {}), 401)
+  await expectStatus(post('/hooks/confirm-start', {}, 'wrong-secret'), 401)
+  assert.equal(((await expectJson(post('/hooks/confirm-start', {}), 401)) as { error: { code: string } }).error.code, 'UNAUTHORIZED')
 
   // Fixed input is merged with the JSON body (body wins), and the trigger
   // source is recorded in run/created.trigger.
-  const started = await post('/hooks/confirm-start', { question: 'from body' }, secret)
-  assert.equal(started.status, 202)
-  const startedBody = (await started.json()) as { ok: boolean; runId: string }
+  const startedBody = (await expectJson(post('/hooks/confirm-start', { question: 'from body' }, secret), 202)) as { ok: boolean; runId: string }
   assert.equal(startedBody.ok, true)
   assert.match(startedBody.runId, /^[0-9a-f-]{36}$/)
-  await th.host.ctx.workflows.waitForIdle()
-  const waiting = await th.host.ctx.workflows.get(startedBody.runId)
+  await th.ctx.workflows.waitForIdle()
+  const waiting = await th.ctx.workflows.get(startedBody.runId)
   assert.equal(waiting?.status, 'waiting')
   assert.equal((waiting?.wait?.payload as { question: string }).question, 'from body')
-  const events = await th.host.ctx.workflows.getEvents(startedBody.runId)
+  const events = await th.ctx.workflows.getEvents(startedBody.runId)
   assert.deepEqual(events[0]?.data.trigger, { plugin: 'trigger-webhook', hook: 'confirm-start' })
 
   // Without a body field, the hook's fixed input is used.
-  const startedDefault = await post('/hooks/confirm-start', {}, secret)
-  assert.equal(startedDefault.status, 202)
-  const runIdDefault = ((await startedDefault.json()) as { runId: string }).runId
-  await th.host.ctx.workflows.waitForIdle()
-  const waitingDefault = await th.host.ctx.workflows.get(runIdDefault)
+  const runIdDefault = ((await expectJson(post('/hooks/confirm-start', {}, secret), 202)) as { runId: string }).runId
+  await th.ctx.workflows.waitForIdle()
+  const waitingDefault = await th.ctx.workflows.get(runIdDefault)
   assert.equal((waitingDefault?.wait?.payload as { question: string }).question, 'from hook input')
 
-  const workflow = await (await th.url('/api/workflows/confirmation')).json() as {
+  const workflow = await th.json('/api/workflows/confirmation') as {
     workflow: { hasExternalTrigger: boolean }
   }
   assert.equal(workflow.workflow.hasExternalTrigger, true)
-  th.host.ctx.definitions.setTriggersEnabled('confirmation', false)
-  assert.equal((await post('/hooks/confirm-start', {}, secret)).status, 409)
+  th.ctx.definitions.setTriggersEnabled('confirmation', false)
+  await expectStatus(post('/hooks/confirm-start', {}, secret), 409)
 
   // A resume hook resolves a wait by waitId.
   const waitId = waitingDefault!.wait!.waitId
@@ -104,8 +99,8 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
   assert.equal(resumed.status, 202)
   const resumedBody = (await resumed.json()) as { runId: string }
   assert.equal(resumedBody.runId, runIdDefault)
-  await th.host.ctx.workflows.waitForIdle()
-  const completed = await th.host.ctx.workflows.get(runIdDefault)
+  await th.ctx.workflows.waitForIdle()
+  const completed = await th.ctx.workflows.get(runIdDefault)
   assert.equal(completed?.status, 'completed')
   assert.equal(completed?.output, true)
 
@@ -116,13 +111,10 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
     secret,
   )
   assert.equal(unknownWait.status, 404)
-  const missingWaitId = await post('/hooks/confirm-resume', {}, secret)
-  assert.equal(missingWaitId.status, 400)
+  await expectStatus(post('/hooks/confirm-resume', {}, secret), 400)
 
   // Descriptors are visible through the optional triggers service/API.
-  const triggersResponse = await th.url('/api/triggers')
-  assert.equal(triggersResponse.status, 200)
-  const payload = (await triggersResponse.json()) as { triggers: Array<Record<string, unknown>> }
+  const payload = (await th.json('/api/triggers')) as { triggers: Array<Record<string, unknown>> }
   assert.deepEqual(payload.triggers.map((item) => item.name).sort(), [
     'webhook.confirm-resume',
     'webhook.confirm-start',
@@ -137,18 +129,18 @@ test('trigger-webhook: public start/resume routes, secret check, triggers regist
   })
 
   // A plugin can restrict ordinary routes without changing webhook validation.
-  const guard = th.host.ctx.plugin({
+  const guard = th.ctx.plugin({
     name: 'test-access-check',
     inject: ['server'],
     apply(ctx) {
       ctx.server.addAccessCheck(request => request.headers['x-test'] === 'allow')
     },
   })
-  assert.equal((await th.url('/api/definitions')).status, 401)
-  assert.equal((await th.url('/api/definitions', { headers: { 'x-test': 'allow' } })).status, 200)
-  assert.equal((await post('/hooks/confirm-start', {}, secret)).status, 409)
+  await expectStatus(th.url('/api/definitions'), 401)
+  await expectStatus(th.url('/api/definitions', { headers: { 'x-test': 'allow' } }), 200)
+  await expectStatus(post('/hooks/confirm-start', {}, secret), 409)
   guard.dispose()
-  assert.equal((await th.url('/api/definitions')).status, 200)
+  await expectStatus(th.url('/api/definitions'), 200)
 })
 
 test('trigger-webhook: rejects invalid hook config before listening', async () => {
@@ -165,7 +157,8 @@ test('trigger-webhook: rejects invalid hook config before listening', async () =
 })
 
 test('canvas plugin triggers publish their schema, validate bindings and obey the automatic switch', async t => {
-  const { host, url } = await startExampleHost()
+  const host = await startExampleHost()
+  const { url } = host
   t.after(() => host.stop())
   const { ctx } = host
   let valid = true
@@ -181,8 +174,7 @@ test('canvas plugin triggers publish their schema, validate bindings and obey th
   const catalog = await (await url('/api/nodes')).json()
   const trigger = catalog.triggers.find((item: { type: string }) => item.type === 'trigger.inbox')
   assert.deepEqual(trigger.configSchema.required, ['folder'])
-  assert.equal(trigger.plugin, 'fixture-inbox')
-  assert.equal(trigger.builtin, false)
+  expectFields(trigger, { plugin: 'fixture-inbox', builtin: false })
   assert.equal(catalog.nodes.some((node: { name: string }) => node.name === trigger.type), false)
   const save = (folder: string, linked = true) => url('/api/workflows/inbox/graph', { method: 'PUT', body: {
     nodes: [{ id: 'mail', type: trigger.type, config: { folder } },
@@ -193,17 +185,17 @@ test('canvas plugin triggers publish their schema, validate bindings and obey th
   const invalid = (await (await save('')).json()).workflow
   assert.equal(invalid.triggersEnabled, false)
   assert.equal(invalid.check.issues[0].nodeId, 'mail')
-  assert.equal((await enable()).status, 400)
+  await expectStatus(enable(), 400)
   const detached = (await (await save('inbox', false)).json()).workflow
   assert.ok(detached.check.issues.some((issue: { nodeId: string; kind: string }) =>
     issue.nodeId === 'mail' && issue.kind === 'graph'))
-  assert.equal((await enable()).status, 400)
+  await expectStatus(enable(), 400)
   const manual = await ctx.workflows.start('inbox', {}, { trigger: { type: 'manual' } })
   await ctx.workflows.cancel(manual.runId)
-  assert.equal((await save('inbox')).status, 200)
+  await expectStatus(save('inbox'), 200)
   const start = () => ctx.workflows.start('inbox', {}, { trigger: { type: 'inbox', triggerId: 'mail' } })
   await assert.rejects(start(), /disabled/)
-  assert.equal((await enable()).status, 200)
+  await expectStatus(enable(), 200)
   await assert.rejects(ctx.workflows.start('inbox', {}, { trigger: { type: 'inbox', triggerId: 'old' } }), /入口/)
   valid = false
   await assert.rejects(start(), /文件夹已移除/)

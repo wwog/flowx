@@ -1,13 +1,11 @@
-/// <reference lib="dom" />
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { setupClient, windowStream } from './dom.ts'
+import { openChat } from './ui-agent-helpers.ts'
+import { absent, find, fire, visualTest, wait, windowStream } from './dom.ts'
 import { waitFor } from './helpers.ts'
 
 const hour = 3600000
 
-test('Scroll date follows the top message independently, yields to dividers and respects a live settings change', async t => {
-  const mount = setupClient(t, { visual: true, unmountMs: 25 })
+visualTest('Scroll date follows the top message independently, yields to dividers and respects a live settings change', async (mount, t) => {
   const stream = windowStream(t)
   const settings = { scrollDate: true }
   const first = new Date().setHours(0, 0, 0, 0) - 5 * 60000
@@ -20,16 +18,11 @@ test('Scroll date follows the top message independently, yields to dividers and 
   const project = { id: 'p', name: 'Project', bindings: {} }
   const provider = { id: 'test', name: 'Test', modes: [{ id: 'ask', name: '由我批准' }] }
   const chat = { id: 'c', project: project.id, provider: provider.id, mode: 'ask', title: '历史' }
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ settings, projects: [project], chats: [chat], providers: [provider], channels: [], tasks: [] })
-    if (url === '/api/agent/models/test') return Response.json([{ id: 'model', name: 'Model', efforts: [] }])
-    if (url === '/api/agent/chats/c') return Response.json({ turns, requests: [] })
-    throw Error(url)
+  await openChat(t, mount, {
+    project, chat, provider, settings, models: [{ id: 'model', name: 'Model', efforts: [] }],
+    history: () => ({ turns, requests: [] }),
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: 'p', chat: 'c' })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
-  await waitFor(() => find('.ag-message'))
+  await wait('.ag-message')
   const feed = find('.ag-messages')
   const badge = find('.ag-scroll-date span')
   assert.ok(!feed.contains(badge))
@@ -49,7 +42,7 @@ test('Scroll date follows the top message independently, yields to dividers and 
   at(b, 652, 648)
   const scroll = (top: number) => {
     feed.scrollTop = top
-    feed.dispatchEvent(new window.Event('scroll'))
+    fire(feed, 'scroll')
     return badge.hasAttribute('data-visible')
   }
   assert.equal(scroll(1000), false, 'automatic follow at the bottom')
@@ -81,11 +74,11 @@ test('Scroll date follows the top message independently, yields to dividers and 
   assert.equal(scroll(710), false)
   settings.scrollDate = true
   stream().emit('refresh', {})
-  await waitFor(() => find('.ag-scroll-date'))
+  await wait('.ag-scroll-date')
   assert.equal(find('.ag-messages'), feed)
   assert.equal(feed.scrollTop, 710)
-  feed.dispatchEvent(new window.Event('scroll'))
-  assert.equal(find('.ag-scroll-date [data-visible]'), null)
+  fire(feed, 'scroll')
+  absent('.ag-scroll-date [data-visible]')
 
   // Live history corrects a timestamp. Model the 52px divider replacing
   // the usual 36px gap and the browser reporting the restored scrollTop.
@@ -95,6 +88,6 @@ test('Scroll date follows the top message independently, yields to dividers and 
   stream().emit('refresh', { started: chat.id })
   await waitFor(() => !divider.isConnected)
   assert.equal(b.offsetTop - feed.scrollTop, before)
-  feed.dispatchEvent(new window.Event('scroll'))
-  assert.equal(find('.ag-scroll-date [data-visible]'), null)
+  fire(feed, 'scroll')
+  absent('.ag-scroll-date [data-visible]')
 })

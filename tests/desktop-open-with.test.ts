@@ -1,8 +1,7 @@
-/// <reference lib="dom" />
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test, { type TestContext } from 'node:test'
-import { moduleUrl, setupClient } from './dom.ts'
+import { expectAttribute, mockApi, moduleUrl, setupClient } from './dom.ts'
 import { sleep, waitFor } from './helpers.ts'
 
 const plugin = { name: 'ui-open-with', url: moduleUrl(readFileSync(
@@ -22,7 +21,7 @@ const viewers = [{ id: 'preview', label: '预览' }]
 type Call = { path: string, action: { type: string, target?: string, content?: string } }
 
 async function workbench(t: TestContext, desktop = true) {
-  const mount = setupClient(t, { visual: true, unmountMs: 20 })
+  const mount = setupClient(t, { visual: true })
   const calls: Call[] = []
   const preferences = new Map<string, string>()
   let finish!: (result: typeof editors) => void
@@ -42,19 +41,19 @@ async function workbench(t: TestContext, desktop = true) {
       },
     },
   })
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+  mockApi(t, (url, init) => {
     if (url.startsWith('/flowx/storage/flowx-resource-browser?')) {
       const key = new URL(url, 'http://localhost').searchParams.get('key')!
       if (init.method === 'PUT') preferences.set(key, JSON.parse(String(init.body)).value)
-      return Response.json({ value: preferences.get(key) })
+      return { value: preferences.get(key) }
     }
     const { path } = JSON.parse(String(init.body))
     if (url.endsWith('/list')) {
       const entries = ['start.ts', 'slow.ts', 'photo.png', 'error.ts', 'deleted.ts'].map(name => ({ name, path: path + '/' + name }))
-      return Response.json({ cwd: path, entries, total: entries.length })
+      return { cwd: path, entries, total: entries.length }
     }
     assert.equal(url, '/api/resources/file')
-    if (path.endsWith('.png')) return Response.json({ image: 'data:image/png;base64,AA==' })
+    if (path.endsWith('.png')) return { image: 'data:image/png;base64,AA==' }
     return Response.json({ error: { message: '无法预览' } }, { status: path.endsWith('deleted.ts') ? 404 : 415 })
   })
   const kernel = await mount(['ui-shell', 'flowx-resource-browser'])
@@ -92,7 +91,7 @@ test('desktop split button opens the primary target, handles the keyboard and ke
   const key = (target: HTMLElement, key: string) =>
     target.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
   key(options(), 'ArrowDown')
-  assert.equal(options().getAttribute('aria-expanded'), 'true')
+  expectAttribute(options(), 'aria-expanded', 'true')
   assert.deepEqual([...menu().querySelectorAll('[role=menuitem]')].map(b => b.textContent),
     ['VS Code', 'Zed', 'Default app', 'Terminal', '打开所在文件夹', '另存为…'])
   assert.equal(document.activeElement, button('VS Code'))

@@ -343,10 +343,10 @@ function parse(text, live) {
   try {
     const tokens = Lexer.lex(text, { gfm: true, breaks: true, tokenizer: new MessageTokenizer() })
     const stream = { text: '' }
-    const ends = []
+    const ends = live ? [] : null
     const content = tokens.map((token, key) => {
       const block = renderToken(token, key, stream)
-      ends.push(stream.text.length)
+      ends?.push(stream.text.length)
       return block
     })
     // Only a live reply needs the token tree between deliveries.

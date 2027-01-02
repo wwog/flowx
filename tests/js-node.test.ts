@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
-import { makeTempDir, writeSteps, writeGraph } from './helpers.ts'
+import { makeTempDir, writeGraph, writeSteps } from './helpers.ts'
 
 test('JS reads literal code and isolated graph context, outputs JSON, times out and replays', async t => {
   const workflowDir = makeTempDir('js-node-')
@@ -24,14 +24,14 @@ test('JS reads literal code and isolated graph context, outputs JSON, times out 
   writeSteps(workflowDir, 'replay', ['js', { code: 'return { id: Math.random() }' }],
     ['human.confirm', { question: 'OK?' }], ['js', { code: 'return { id: ctx.step1.id }' }])
   const h = await hostFor(t, { workflowDir, enabledPlugins })
-  const { workflows } = h.host.ctx
+  const { workflows } = h.ctx
   const run = async (definitionId: string) => {
     const { runId } = await (await h.url('/api/runs', { method: 'POST',
       body: { definitionId, input: { tasks: ['A', 'B'] } } })).json()
     await workflows.waitForIdle()
     return (await workflows.get(runId))!
   }
-  const meta = (await (await h.url('/api/nodes')).json()).nodes.find((n: { name: string }) => n.name === 'js')
+  const meta = (await h.json('/api/nodes')).nodes.find((n: { name: string }) => n.name === 'js')
   assert.equal(meta.plugin, 'flowx-node-js')
   assert.equal(meta.inputSchema.properties.code.editor, 'javascript')
   assert.equal(meta.effect, 'external')
@@ -65,16 +65,16 @@ test('completed script replays from its journal after restarting without the JS 
   try {
     const response = await first.url('/api/runs', { method: 'POST', body: { definitionId: 'saved', input: {} } })
     runId = (await response.json()).runId
-    const { workflows } = first.host.ctx
+    const { workflows } = first.ctx
     await workflows.waitForIdle()
     const waiting = await workflows.get(runId)
     assert.equal(waiting?.status, 'waiting')
     waitId = waiting!.wait!.waitId
   } finally {
-    await first.host.stop()
+    await first.stop()
   }
   const second = await hostFor(t, { workflowDir, dataDir: first.dataDir })
-  const { workflows } = second.host.ctx
+  const { workflows } = second.ctx
   await workflows.resume(waitId, true)
   await workflows.waitForIdle()
   assert.equal((await workflows.get(runId))?.status, 'completed')

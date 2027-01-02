@@ -9,6 +9,7 @@ import test, { type TestContext } from 'node:test'
 import manifest from '../package.json' with { type: 'json' }
 import { festivalArtwork } from '../packages/festivals/src/artwork.ts'
 import { assembleCli } from '../scripts/build-cli.ts'
+import { expectFields } from './assertions.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 
 const archive = process.env.FLOWX_CLI_ARCHIVE
@@ -186,8 +187,7 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     assert.equal(app.icon, '/api/apps/' + id + '/icon')
     const image = await fetch(first.url + app.icon)
     if (id === 'github') {
-      assert.equal(app.device, true)
-      assert.equal(app.oauth, true)
+      expectFields(app, { device: true, oauth: true })
       assert.ok(!app.token)
     }
     if (id === 'jira' || id === 'tapd' || id === 'github') {
@@ -204,9 +204,7 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   assert.ok(!tapd.qr && tapd.token, 'Managed CLI alone has no desktop plugin channel')
   assert.ok(!existsSync(join(bundle, 'plugins/flowx-app-tapd/native')))
   const jira = await getJira(first.url)
-  assert.equal(jira.status, 'disconnected')
-  assert.equal(jira.view, 'projects')
-  assert.equal(jira.oauth, false)
+  expectFields(jira, { status: 'disconnected', view: 'projects', oauth: false })
   assert.ok(jira.token, 'A clean distribution must offer Jira token binding without private OAuth credentials')
   assert.deepEqual(jira.token.fields.map((field: { name: string }) => field.name), ['url', 'account'])
   const binding = await fetch(first.url + '/api/apps/jira/bind', {

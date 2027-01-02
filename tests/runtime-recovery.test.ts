@@ -9,7 +9,7 @@ const runId = 'crashed'
 async function recoverOpenStep(t: TestContext, recorded: NodeEffect, installed = recorded, spentRetry = false) {
   const dir = makeTempDir()
   writeSteps(dir, 'job', ['echo', { text: '{{input.text}}' }])
-  const setup = createCoreHarness(dir, { workflowDir: dir })
+  const setup = createCoreHarness(dir)
   try {
     const revision = setup.definitions.get('job')!.revision
     const input = { text: 'go' }
@@ -104,7 +104,7 @@ test('recovery continues a resolved wait without re-entering the node', async t 
       exec.suspend({})
     },
   }
-  const setup = createCoreHarness(dir, { workflowDir: dir, nodes: [confirm] })
+  const setup = createCoreHarness(dir, { nodes: [confirm] })
   const { runId } = await setup.workflows.start('job', {})
   await setup.workflows.waitForIdle()
   assert.equal((await setup.workflows.get(runId))?.status, 'waiting')

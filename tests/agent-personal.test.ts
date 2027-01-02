@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import type { Prompt, TurnSink } from '../packages/agent/src/provider.ts'
+import { expectFields, expectLength } from './assertions.ts'
 import { agentJson, agentRequest, codexOptions } from './agent-helpers.ts'
 import { scheduleClock } from '../packages/agent/src/organizer.ts'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { closeFlowxDatabase } from '../packages/sqlite/src/index.ts'
 import { makeTempDir, waitFor } from './helpers.ts'
-import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+import { BASE_ENABLED, expectStatus, hostFor } from './host-helpers.ts'
 
 async function fixture(t: TestContext, run: (input: Prompt, sink: TurnSink) => Promise<void>, dataDir?: string, enabledPlugins = [...BASE_ENABLED, 'flowx-agent']) {
   const h = await hostFor(t, { dataDir, enabledPlugins })
-  const { ctx } = h.host
+  const { ctx } = h
   ctx.plugin({ name: 'personal-test', inject: ['agents'], apply(api) {
     api.agents.register({ id: 'codex', name: 'Fixture', history: 'messages', supportsTools: true,
       modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }], async models() { return [] }, run })
@@ -30,7 +31,10 @@ async function fixture(t: TestContext, run: (input: Prompt, sink: TurnSink) => P
     assert.equal(route.chat, home.id)
     return { sent, id, route, controller }
   }
-  return { attach, history, send, read, input, h }
+  async function syncReplies(enabled = true) {
+    await read('/settings', { ...await read('/settings'), syncReplies: enabled })
+  }
+  return { attach, history, send, read, input, h, syncReplies }
 }
 
 test('local sync is opt-in, direct sends use live route IDs and never become model context', async t => {
@@ -41,13 +45,13 @@ test('local sync is opt-in, direct sends use live route IDs and never become mod
   })
   await f.send('offline')
   const wx = f.attach('微信'), tg = f.attach('Telegram')
-  assert.equal((await f.read()).channels.length, 1)
+  expectLength((await f.read()).channels, 1)
   await f.send('local')
   await f.send('only TG', { direct: tg.id })
   assert.deepEqual(tg.sent, ['only TG'])
   assert.deepEqual(wx.sent, [])
-  assert.equal(prompts.length, 2)
-  await f.read('/settings', { ...(await f.read('/settings')), syncReplies: true })
+  expectLength(prompts, 2)
+  await f.syncReplies()
   await f.send('sync')
   assert.deepEqual(prompts.at(-1)?.history?.map(m => m.text), ['offline', 'answer offline', 'local', 'answer local'])
   await wx.route.receive({ id: 'same', text: 'mobile' })
@@ -55,10 +59,9 @@ test('local sync is opt-in, direct sends use live route IDs and never become mod
   assert.deepEqual(wx.sent, ['answer sync', 'answer mobile'])
   tg.controller.abort()
   const other = f.attach('Telegram')
-  const stale = await agentRequest(f.h, '/turns', { ...f.input, direct: tg.id, text: 'stale' })
-  assert.equal(stale.status, 400)
+  await expectStatus(agentRequest(f.h, '/turns', { ...f.input, direct: tg.id, text: 'stale' }), 400)
   assert.deepEqual(other.sent, [])
-  assert.equal((await f.history()).turns.length, 5)
+  expectLength((await f.history()).turns, 5)
 })
 
 test('Personal Agent sees visible sessions and dispatches an approved follow-up only to an unchanged idle target', async t => {
@@ -131,7 +134,7 @@ test('PA discovers empty projects and creates an ordinary worker only on a still
     const done = tg.route.receive({ id: round, text: 'delegate-' + round })
     await waitFor(() => tg.sent.some(text => text.includes('新建并调度')))
     assert.match(tg.sent.join(''), /核对报表.*计算合计/s)
-    assert.equal((await f.read()).chats.length, 0)
+    expectLength((await f.read()).chats, 0)
     if (round === 'hidden') await f.read('/projects/' + id + '/hide', {})
     await tg.route.receive({ id: round + '-response', text: round === 'deny' ? '拒绝' : '允许' })
     await done
@@ -142,28 +145,22 @@ test('PA discovers empty projects and creates an ordinary worker only on a still
   await waitFor(() => tg.sent.some(text => text.includes('允许核对')))
   const ref = JSON.parse(receipt!.text)
   assert.equal(ref.created, true)
-  assert.equal(workers.length, 1)
-  assert.equal(workers[0].mode, 'ask')
-  assert.equal(workers[0].text, '计算合计')
+  expectLength(workers, 1)
+  expectFields(workers[0], { mode: 'ask', text: '计算合计' })
   const { chats: [row], channels } = await f.read()
-  assert.equal(channels.length, 1)
-  assert.equal(row.id, ref.chat)
-  assert.equal(row.project, id)
-  assert.equal(row.title, '核对报表')
+  expectLength(channels, 1)
+  expectFields(row, { id: ref.chat, project: id, title: '核对报表' })
   const center = await f.read('/tasks/center')
-  assert.equal(center.dispatches.length, 1)
-  assert.equal(center.dispatches[0].status, 'approval')
-  assert.equal(center.dispatches[0].target, ref.chat)
-  assert.equal(center.chats[0].lastTurn, ref.turn)
-  assert.equal(center.chats[0].status, 'approval')
+  expectLength(center.dispatches, 1)
+  expectFields(center.dispatches[0], { status: 'approval', target: ref.chat })
+  expectFields(center.chats[0], { lastTurn: ref.turn, status: 'approval' })
   assert.doesNotMatch(JSON.stringify(center), /routes|cwd|bindings|sessionId|计算合计/)
   await tg.route.receive({ id: 'accept', text: '允许' })
   await waitFor(() => tg.sent.some(text => text.includes('合计 42')))
   assert.deepEqual(wx.sent, [])
   assert.equal((await f.history()).dispatches[0].current, ref.turn)
   const finished = await f.read('/tasks/center')
-  assert.equal(finished.dispatches[0].summary, '合计 42')
-  assert.equal(finished.dispatches[0].request, undefined)
+  expectFields(finished.dispatches[0], { summary: '合计 42', request: undefined })
   assert.equal(finished.chats[0].status, 'completed')
 })
 
@@ -192,7 +189,7 @@ test('delegations report waits and completion to the initiating route and expose
   })
   target = (await f.send('汇总表', { chat: undefined })).chat
   const wx = f.attach('微信'), tg = f.attach('Telegram')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.syncReplies()
   const incoming = wx.route.receive({ id: '1', text: 'delegate' })
   await waitFor(() => wx.sent[0])
   await wx.route.receive({ id: '2', text: '允许' })
@@ -202,8 +199,7 @@ test('delegations report waits and completion to the initiating route and expose
   assert.match(wx.sent.at(-1)!, /汇总表.*待审批.*访问受限目录.*允许/s)
   assert.doesNotMatch(wx.sent.join(''), /sensitive approval/)
   const waiting = (await f.history()).dispatches[0]
-  assert.equal(waiting.status, 'approval')
-  assert.equal(waiting.target, target)
+  expectFields(waiting, { status: 'approval', target })
   await f.send('check')
   assert.match(overview, /"approval":1/)
   assert.equal(reports.items[0].status, 'approval')
@@ -212,24 +208,21 @@ test('delegations report waits and completion to the initiating route and expose
   assert.equal(waiting.request.id, request.id)
   await wx.route.receive({ id: '3', text: '允许' })
   await wx.route.receive({ id: '3', text: '允许' })
-  assert.equal((await agentRequest(f.h, '/chats/' + target + '/reply', { request: request.id, accept: true })).status, 409)
+  await expectStatus(agentRequest(f.h, '/chats/' + target + '/reply', { request: request.id, accept: true }), 409)
   await waitFor(() => wx.sent.some(s => s.includes('已核对 47 条')))
   const history = await f.history()
-  assert.equal(history.dispatches.length, 1)
+  expectLength(history.dispatches, 1)
   const [report] = history.dispatches
-  assert.equal(report.delivery, 'sent')
-  assert.equal(report.turn, waiting.turn)
+  expectFields(report, { delivery: 'sent', turn: waiting.turn })
   assert.equal(report.source, history.turns[0].id)
   assert.equal(report.afterTurn, history.turns[1].id)
-  assert.equal(report.summary, '已核对 47 条。')
-  assert.equal(report.status, 'completed')
-  assert.equal(history.turns.length, 2)
+  expectFields(report, { summary: '已核对 47 条。', status: 'completed' })
+  expectLength(history.turns, 2)
   assert.deepEqual(tg.sent, ['check'])
-  assert.equal(wx.sent.filter(s => s.includes('待审批')).length, 1)
+  expectLength(wx.sent.filter(s => s.includes('待审批')), 1)
   await f.send('check')
   assert.equal(reports.items[0].summary, report.summary)
-  assert.equal(sessions.items[0].status, 'completed')
-  assert.equal(sessions.items[0].dispatchable, true)
+  expectFields(sessions.items[0], { status: 'completed', dispatchable: true })
   assert.doesNotMatch(JSON.stringify(reports), /hidden commentary|sensitive approval/)
   assert.deepEqual(calls, ['汇总表', 'delegate', 'work', 'check', 'check'])
 })
@@ -269,13 +262,13 @@ test('failed, interrupted and rebound dispatches never replay, leak errors, or n
     assert.equal(done.status, name === 'fail' ? 'failed' : name === 'interrupt' ? 'interrupted' : 'completed')
     assert.doesNotMatch(JSON.stringify(done), /unsafe|private failure/)
     if (replacement) {
-      assert.equal(done.summary.length, 600)
+      expectLength(done.summary, 600)
       assert.equal(done.delivery, 'pending')
       assert.deepEqual(replacement.sent, [])
     } else assert.equal(done.delivery, 'sent')
   }
-  assert.equal(tg.sent.filter(text => text.includes('执行失败')).length, 1)
-  assert.equal(tg.sent.filter(text => text.includes('已中断')).length, 1)
+  expectLength(tg.sent.filter(text => text.includes('执行失败')), 1)
+  expectLength(tg.sent.filter(text => text.includes('已中断')), 1)
   assert.doesNotMatch(tg.sent.join(''), /unsafe|private failure/)
 })
 
@@ -298,13 +291,13 @@ test('dispatch receipts survive a crash without resubmitting unfinished work or 
   store.dispatches.delivery('sent', 'sending')
   closeFlowxDatabase(dir)
   const restored = agentStore(dir)
-  assert.equal(restored.dispatches.list(home.id).length, 2)
+  expectLength(restored.dispatches.list(home.id), 2)
   assert.equal(restored.dispatches.get('unfinished').status, 'interrupted')
   assert.equal(restored.chats().find(row => row.id === 'unfinished')?.unreadTurn, 'unfinished')
   assert.equal(restored.dispatches.get('unfinished').delivery, 'skipped')
   assert.equal(restored.dispatches.get('sent').summary, '结果')
   assert.equal(restored.dispatches.get('sent').delivery, 'uncertain')
-  assert.equal(restored.history(home.id).length, 1)
+  expectLength(restored.history(home.id), 1)
   closeFlowxDatabase(dir)
 })
 
@@ -331,15 +324,14 @@ test('a final question waits for the launch reply and continues the same task fr
   await waitFor(() => wx.sent.length)
   await wx.route.receive({ id: '2', text: '允许' })
   await waitFor(async () => (await f.history()).dispatches[0]?.request)
-  assert.equal(wx.sent.length, 1)
+  expectLength(wx.sent, 1)
   acknowledged.resolve()
   await parent
   await waitFor(() => wx.sent.length === 3)
   assert.equal(wx.sent[1], '已启动')
   assert.match(wx.sent[2], /调度.*月度报告.*哪个城市.*2. 北京/s)
   const [report] = (await f.history()).dispatches
-  assert.equal(report.status, 'asyncInput')
-  assert.equal(report.summary, '')
+  expectFields(report, { status: 'asyncInput', summary: '' })
   const meta = await f.read()
   assert.equal(meta.chats[0].waiting, 'asyncInput')
   assert.equal(meta.channels[0].waiting, 'asyncInput')
@@ -348,13 +340,12 @@ test('a final question waits for the launch reply and continues the same task fr
   await waitFor(() => wx.sent.length === 4)
   assert.match(wx.sent[3], /已完成.*北京报表完成/s)
   const { dispatches, turns } = await f.history()
-  assert.equal(dispatches.length, 1)
-  assert.equal(turns.length, 1)
+  expectLength(dispatches, 1)
+  expectLength(turns, 1)
   const [done] = dispatches
   assert.equal(done.turn, report.turn)
   assert.notEqual(done.current, report.current)
-  assert.equal(done.finished, 1)
-  assert.equal(done.request, undefined)
+  expectFields(done, { finished: 1, request: undefined })
   assert.deepEqual((await f.history(target)).turns.at(-1).input.responses, [{ question: '哪个城市？', answer: '北京' }])
 })
 
@@ -389,7 +380,7 @@ test('Personal Agent and synced private routes resolve the same approvals, block
   })
   target = (await f.send('汇总', { chat: undefined })).chat
   const wx = f.attach('微信'), tg = f.attach('Telegram')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.syncReplies()
   const home = '/chats/' + f.input.chat
   const path = home + '/dispatch-reply'
   const launch = f.send('launch')
@@ -399,15 +390,15 @@ test('Personal Agent and synced private routes resolve the same approvals, block
   await waitFor(() => tg.sent.at(-1)?.includes('下载文件'))
   const first = dispatchReply((await f.history()).dispatches[0])
   for (const fields of [{ turn: 'wrong' }, { target: f.input.chat }, { current: 'wrong' }, { request: 'wrong' }]) {
-    assert.equal((await agentRequest(f.h, path, { ...first, ...fields })).status, 409)
+    await expectStatus(agentRequest(f.h, path, { ...first, ...fields }), 409)
   }
-  assert.equal((await agentRequest(f.h, '/chats/' + target + '/dispatch-reply', first)).status, 409)
-  assert.equal((await agentRequest(f.h, path, { ...first, scope: 'session' })).status, 400)
+  await expectStatus(agentRequest(f.h, '/chats/' + target + '/dispatch-reply', first), 409)
+  await expectStatus(agentRequest(f.h, path, { ...first, scope: 'session' }), 400)
   await f.read(path, { ...first, scope: 'once' })
   await waitFor(() => wx.sent.at(-1)?.includes('上传文件'))
-  assert.equal((await agentRequest(f.h, path, first)).status, 409)
+  await expectStatus(agentRequest(f.h, path, first), 409)
   await wx.route.receive({ id: 'stale', text: '允许', replyTo: 'old' })
-  assert.equal(replies.length, 1)
+  expectLength(replies, 1)
   await tg.route.receive({ id: 'deny', text: '拒绝' })
   await waitFor(() => tg.sent.at(-1)?.includes('哪个地区'))
   await tg.route.receive({ id: 'a', text: '2' })
@@ -415,21 +406,21 @@ test('Personal Agent and synced private routes resolve the same approvals, block
   await tg.route.receive({ id: 'b', text: '六月' })
   await waitFor(() => wx.sent.at(-1)?.includes('私密输入'))
   await wx.route.receive({ id: 'secret', text: '不要转发' })
-  assert.equal(replies.length, 3)
+  expectLength(replies, 3)
   assert.doesNotMatch([...tg.sent, ...wx.sent].join(''), /只给电脑|不要转发|local details/)
   const secret = dispatchReply((await f.history()).dispatches[0], { c: '仅本机' })
   await f.read(path, secret)
   await waitFor(() => wx.sent.at(-1)?.includes('需要几份'))
   const live = dispatchReply((await f.history()).dispatches[0], { n: '5' })
   await f.read(path, live)
-  assert.equal((await agentRequest(f.h, path, live)).status, 409)
+  await expectStatus(agentRequest(f.h, path, live), 409)
   assert.equal((await f.history()).dispatches[0].status, 'running')
   sent.resolve()
   await waitFor(() => tg.sent.at(-1)?.includes('汇总完成'))
   assert.deepEqual(replies, [true, false, { a: '亚洲', b: '六月' }, '仅本机', '需要几份？ 5'])
   for (const { sent } of [wx, tg]) assert.equal(sent.filter(m => m.includes('汇总完成')).length, 1)
-  assert.equal((await f.history(target)).turns.length, 2)
-  assert.equal((await f.history()).turns.length, 1)
+  expectLength((await f.history(target)).turns, 2)
+  expectLength((await f.history()).turns, 1)
 })
 
 test('a persisted final question resumes on the original Telegram binding and tracks a second answer in the target', async t => {
@@ -455,7 +446,7 @@ test('a persisted final question resumes on the original Telegram binding and tr
   await waitFor(() => tg.sent.at(-1)?.includes('地区'))
   const first = (await f.history()).dispatches[0]
   tg.controller.abort()
-  await f.h.host.stop()
+  await f.h.stop()
   const restored = await fixture(t, run, f.h.dataDir)
   const replacement = restored.attach('Telegram')
   const same = restored.attach('Telegram', tg.id)
@@ -472,9 +463,8 @@ test('a persisted final question resumes on the original Telegram binding and tr
   await waitFor(() => same.sent.at(-1)?.includes('最终结果'))
   assert.deepEqual(calls, ['分析', 'launch', 'start', '地区 华东', '时间 周一'])
   const { dispatches } = await restored.history()
-  assert.equal(dispatches.length, 1)
-  assert.equal(dispatches[0].turn, first.turn)
-  assert.equal(dispatches[0].status, 'completed')
+  expectLength(dispatches, 1)
+  expectFields(dispatches[0], { turn: first.turn, status: 'completed' })
   assert.deepEqual(replacement.sent, [])
 })
 
@@ -494,7 +484,7 @@ test('two delegated prompts share a mobile queue, invalidate superseded question
   })
   for (const name of ['甲', '乙']) targets.push((await f.send(name, { chat: undefined })).chat)
   const wx = f.attach('微信')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.syncReplies()
   const launch = f.send('launch')
   for (const name of ['甲', '乙']) {
     const request = await waitFor(async () => (await f.history()).requests.find((r: any) => r.detail.includes(name)))
@@ -508,7 +498,7 @@ test('two delegated prompts share a mobile queue, invalidate superseded question
   await waitFor(() => wx.sent.some(s => s.includes('乙') && s.includes('请回答')))
   await waitFor(() => wx.sent.some(s => s.includes('甲的回答')))
   const pending = (await f.history()).dispatches.find((r: any) => r.target === targets[1])
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: false })
+  await f.syncReplies(false)
   assert.equal(wx.route.respond({ id: 'late', text: '普通消息' }), false)
   await f.send('无关任务', { chat: targets[1] })
   assert.equal((await agentRequest(f.h, '/chats/' + f.input.chat + '/dispatch-reply',
@@ -530,14 +520,14 @@ test('a project watch follows new chats and pending questions once, even with no
   const path = '/chats/' + f.input.chat + '/watch'
   const project = { scope: 'project', target: f.input.project, enabled: true }
   const wx = f.attach('微信')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.syncReplies()
   await f.read(path, project)
   await f.read(path, project)
-  assert.equal((await f.read()).channels[0].watches.length, 1)
+  expectLength((await f.read()).channels[0].watches, 1)
   const first = await f.send('报表', { chat: undefined })
   const { turns, dispatches } = await f.history()
-  assert.equal(turns.length, 0)
-  assert.equal(dispatches.length, 1)
+  expectLength(turns, 0)
+  expectLength(dispatches, 1)
   assert.equal(dispatches[0].afterTurn, null)
   assert.equal(dispatches[0].request.questions[0].id, 'month')
   assert.match(wx.sent[0], /关注.*报表.*哪个月/s)
@@ -550,16 +540,16 @@ test('a project watch follows new chats and pending questions once, even with no
   assert.equal(completed.summary, '哪个月？ 一月')
   await f.read(path, { scope: 'chat', target: first.chat, enabled: true })
   await f.send('只通知一次', { chat: first.chat })
-  assert.equal(wx.sent.filter(s => s.includes('只通知一次')).length, 1)
+  expectLength(wx.sent.filter(s => s.includes('只通知一次')), 1)
   await f.read(path, { ...project, enabled: false })
   await f.send('项目已取消', { chat: undefined })
-  assert.equal((await f.history()).dispatches.length, 2)
+  expectLength((await f.history()).dispatches, 2)
   await f.send('仍在关注', { chat: first.chat })
   assert.match(wx.sent.at(-1)!, /仍在关注/)
   await f.read('/chats/' + first.chat + '/edit', { archive: true })
   assert.deepEqual((await f.read()).channels[0].watches, [])
-  assert.equal((await agentRequest(f.h, path, { scope: 'chat', target: first.chat, enabled: true })).status, 400)
-  assert.equal((await agentRequest(f.h, path, { scope: 'chat', target: f.input.chat, enabled: true })).status, 400)
+  await expectStatus(agentRequest(f.h, path, { scope: 'chat', target: first.chat, enabled: true }), 400)
+  await expectStatus(agentRequest(f.h, path, { scope: 'chat', target: f.input.chat, enabled: true }), 400)
 })
 
 test('attaching and removing a watch mid-approval leaves the target in control and does not deliver later results', async t => {
@@ -571,7 +561,7 @@ test('attaching and removing a watch mid-approval leaves the target in control a
     sink.item({ type: 'message', id: 'ok', text: '已处理' })
   })
   const tg = f.attach('Telegram')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.syncReplies()
   const ref = await f.read('/turns', { ...f.input, chat: undefined, text: 'work' })
   const req = await waitFor(async () => (await f.history(ref.chat)).requests[0])
   assert.equal((await f.read()).chats[0].waiting, 'approval')
@@ -585,7 +575,7 @@ test('attaching and removing a watch mid-approval leaves the target in control a
   await f.read(path + '/watch', { ...watch, enabled: false })
   assert.deepEqual((await f.history()).dispatches, [])
   await tg.route.receive({ id: 'late', text: '允许' })
-  assert.equal((await agentRequest(f.h, path + '/dispatch-reply', dispatchReply(report))).status, 409)
+  await expectStatus(agentRequest(f.h, path + '/dispatch-reply', dispatchReply(report)), 409)
   assert.equal((await f.history(ref.chat)).requests[0].id, req.id)
   await f.read('/chats/' + ref.chat + '/reply', { request: req.id, accept: true })
   await waitFor(async () => (await f.history(ref.chat)).turns[0].status === 'completed')
@@ -620,7 +610,7 @@ test('a phone watch persists across restart, resolves only its own prompts and e
   assert.equal(watches.items[0].target, target)
   assert.doesNotMatch(JSON.stringify(watches), /routes|local|source/)
   wx.controller.abort()
-  await f.h.host.stop()
+  await f.h.stop()
   const restored = await fixture(t, run, f.h.dataDir)
   const same = restored.attach('微信', wx.id)
   const replacement = restored.attach('微信')
@@ -638,8 +628,8 @@ test('a phone watch persists across restart, resolves only its own prompts and e
   await waitFor(() => tg.sent.some(s => s.includes('已完成')))
   assert.deepEqual(results, [true, true])
   assert.deepEqual(replacement.sent, [])
-  assert.equal(same.sent.length, 2)
-  assert.equal((await restored.history()).dispatches.length, 2)
+  expectLength(same.sent, 2)
+  expectLength((await restored.history()).dispatches, 2)
 })
 
 test('controls steer and stop only the expected turn, retry its original input once and continue in the same chat', async t => {
@@ -658,9 +648,9 @@ test('controls steer and stop only the expected turn, retry its original input o
   const target = first.chat
   await waitFor(async () => (await f.history(target)).turns[0].steerable)
   const stop = { target, turn: first.turn, action: 'stop' }
-  assert.equal((await agentRequest(f.h, path, { ...stop, turn: 'old' })).status, 409)
-  assert.equal((await agentRequest(f.h, path, { ...stop, action: 'retry' })).status, 400)
-  assert.equal((await agentRequest(f.h, path, { ...stop, action: 'steer' })).status, 400)
+  await expectStatus(agentRequest(f.h, path, { ...stop, turn: 'old' }), 409)
+  await expectStatus(agentRequest(f.h, path, { ...stop, action: 'retry' }), 400)
+  await expectStatus(agentRequest(f.h, path, { ...stop, action: 'steer' }), 400)
   await f.read(path, { ...stop, action: 'steer', text: '先看本月' })
   assert.deepEqual(messages, ['先看本月'])
   assert.equal((await f.history()).dispatches[0].turn, first.turn)
@@ -670,14 +660,14 @@ test('controls steer and stop only the expected turn, retry its original input o
   const failed = await f.read(path, { ...stop, action: 'retry' })
   await waitFor(async () => (await f.history()).dispatches.at(-1)?.status === 'failed')
   assert.doesNotMatch(JSON.stringify((await f.history()).dispatches), /private failure/)
-  assert.equal((await agentRequest(f.h, path, { ...stop, action: 'retry' })).status, 409)
+  await expectStatus(agentRequest(f.h, path, { ...stop, action: 'retry' }), 409)
   const good = await f.read(path, { target, turn: failed.turn, action: 'retry' })
   await waitFor(async () => (await f.history()).dispatches.at(-1)?.status === 'completed')
   await f.read(path, { target, turn: good.turn, action: 'continue', text: '再看上月' })
   await waitFor(async () => (await f.history()).dispatches.at(-1)?.summary === '完成 再看上月')
   assert.deepEqual(calls, ['核对', '核对', '核对', '再看上月'])
-  assert.equal((await f.history(target)).turns.length, 4)
-  assert.equal((await f.history()).turns.length, 0)
+  expectLength((await f.history(target)).turns, 4)
+  expectLength((await f.history()).turns, 0)
 })
 
 test('watch inactivity uses the host sweep once per quiet period, pauses for input and clears on progress', async t => {
@@ -691,7 +681,7 @@ test('watch inactivity uses the host sweep once per quiet period, pauses for inp
     sink.item({ type: 'message', id: 'final', text: '结果' })
   }, undefined, ['flowx-server', 'flowx-agent'])
   const wx = f.attach('微信')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.syncReplies()
   await f.read('/chats/' + f.input.chat + '/watch', { scope: 'project', target: f.input.project, enabled: true })
   const ref = await f.read('/turns', { ...f.input, chat: undefined, text: '耗时任务' })
   const sink = await waitFor(() => jobs[0])
@@ -703,24 +693,24 @@ test('watch inactivity uses the host sweep once per quiet period, pauses for inp
   assert.equal(await tick(9), 'running')
   assert.deepEqual(wx.sent, [])
   assert.equal(await tick(12), 'stalled')
-  assert.equal(wx.sent.length, 1)
+  expectLength(wx.sent, 1)
   assert.match(wx.sent[0], /10 分钟/)
   assert.equal((await f.read()).chats[0].stalled, true)
   sink.item({ type: 'message', id: 'note', phase: 'commentary', text: '继续处理' })
   assert.equal(await tick(1), 'running')
   const approved = sink.ask({ title: '确认', detail: '' }, sink.signal)
   assert.equal(await tick(11), 'approval')
-  assert.equal(wx.sent.length, 2)
+  expectLength(wx.sent, 2)
   const request = (await f.history(ref.chat)).requests[0]
   await f.read('/chats/' + ref.chat + '/reply', { request: request.id, accept: true })
   assert.ok((await approved).accept)
   assert.equal(await tick(11), 'stalled')
-  assert.equal(wx.sent.length, 3)
+  expectLength(wx.sent, 3)
   finish.resolve()
   await waitFor(() => wx.sent.at(-1)?.includes('已完成'))
   assert.equal(await tick(15), 'completed')
-  assert.equal(wx.sent.length, 4)
-  assert.equal(jobs.length, 1)
+  expectLength(wx.sent, 4)
+  expectLength(jobs, 1)
 })
 
 test('tool controls are permission gated and a stale approval cannot stop a newer turn', async t => {
@@ -781,7 +771,7 @@ test('one launching turn sends one bounded batch digest and exposes the same ter
   }
   await done
   await waitFor(() => tg.sent.some(text => text.includes('任务汇总')))
-  assert.equal(tg.sent.length, 4)
+  expectLength(tg.sent, 4)
   assert.match(tg.sent.at(-1)!, /失败 1.*已完成 1.*复查.*对账.*检查通过/s)
   assert.doesNotMatch(tg.sent.join(''), /unreleased/)
   assert.deepEqual(wx.sent, [])
@@ -820,22 +810,22 @@ test('explicit notes survive restart, are shared only inside Personal Agent and 
   const [note] = (await f.read(path)).memories
   assert.equal(note.value, '青黛')
   wx.controller.abort()
-  await f.h.host.stop()
+  await f.h.stop()
   const restored = await fixture(t, run, f.h.dataDir)
   await restored.attach('Telegram').route.receive({ id: 'read', text: 'list' })
   assert.match(prompts.at(-1)!.text, /长期记忆.*青黛.*当前消息\nlist/s)
-  assert.equal(JSON.parse(results[1].text).items.length, 1)
+  expectLength(JSON.parse(results[1].text).items, 1)
   assert.equal((await restored.history()).turns.at(-1).input.text, 'list')
   const ordinary = await restored.send('list', { chat: undefined })
   assert.equal(prompts.at(-1)!.text, 'list')
   assert.equal(ordinary.status, 'completed', ordinary.error)
   assert.equal(prompts.at(-1)!.tools ? results.at(-1)!.success : false, false)
-  assert.equal((await agentRequest(restored.h, '/chats/' + ordinary.chat + '/organizer')).status, 400)
+  await expectStatus(agentRequest(restored.h, '/chats/' + ordinary.chat + '/organizer'), 400)
   const update = { operation: 'remember', key: note.key, value: '蓝', revision: note.revision }
   await restored.read(path, update)
-  assert.equal((await agentRequest(restored.h, path, update)).status, 409)
+  await expectStatus(agentRequest(restored.h, path, update), 409)
   for (const value of ['password=example123', 'sk-abcdefghijklmn', '密码示例', 'x'.repeat(4001)]) {
-    assert.equal((await agentRequest(restored.h, path, { operation: 'remember', key: 'a', value })).status, 400)
+    await expectStatus(agentRequest(restored.h, path, { operation: 'remember', key: 'a', value }), 400)
   }
   await restored.read(path, { operation: 'forget', key: note.key })
   await restored.send('again')
@@ -864,7 +854,7 @@ test('a scheduled digest uses no model, survives restart, and never sends to ano
   await wx.route.receive({ id: 'yes', text: '允许' })
   await done
   wx.controller.abort()
-  await f.h.host.stop()
+  await f.h.stop()
   const again = await fixture(t, run, f.h.dataDir)
   const same = again.attach('微信', wx.id)
   const other = again.attach('微信')
@@ -903,10 +893,10 @@ test('scheduled work follows the existing question and completion path, skips a 
   }
   for (const extra of [{ cron: '* * * * * *' }, { cron, timezone: 'bad' }, { cron, chat: f.input.chat },
     { at: '2020-01-01T00:00:00Z' }, { cron, at: '2099-01-01T00:00:00Z' }]) {
-    assert.equal((await agentRequest(f.h, path, { ...create, ...extra })).status, 400)
+    await expectStatus(agentRequest(f.h, path, { ...create, ...extra }), 400)
   }
   const tg = f.attach('Telegram')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.syncReplies()
   const at = new Date(Date.now() + 350).toISOString()
   await f.read(path, { ...create, at })
   await f.read(path, { ...create, at, text: '不应运行' })
@@ -916,7 +906,7 @@ test('scheduled work follows the existing question and completion path, skips a 
   await tg.route.receive({ id: 'answer', text: '华东' })
   await waitFor(() => tg.sent.some(s => s.includes('已完成')))
   assert.deepEqual(calls, ['项目', '任务', '地区 华东'])
-  assert.equal((await f.history()).dispatches.length, 1)
+  expectLength((await f.history()).dispatches, 1)
 })
 
 test('runtime Wiki maintains Markdown topics, exact sources, backlinks, revisions and an index independently of provider memory', async t => {
@@ -941,14 +931,14 @@ test('runtime Wiki maintains Markdown topics, exact sources, backlinks, revision
   assert.match(log, /update.*报表/)
   assert.deepEqual(pages.find((p: any) => p.key === '风格').backlinks, ['报表'])
   assert.deepEqual(pages.find((p: any) => p.key === '报表').missing, ['缺失'])
-  assert.equal(sources.length, 3)
+  expectLength(sources, 3)
   assert.equal(sources.at(-1).excerpt, '周一提交')
   assert.ok(sources.every((s: any) => s.path.endsWith('.md')))
   await f.send('请查看')
   assert.deepEqual(calls.map(r => r.success), [false, false])
   await f.read(base + '/organizer', { operation: 'forget', key: '报表' })
   const after = await wiki()
-  assert.equal(after.sources.length, 1)
+  expectLength(after.sources, 1)
   assert.doesNotMatch(JSON.stringify(after), /周一|周二|报表/)
   assert.deepEqual(after.pages[0].backlinks, [])
 })
@@ -986,13 +976,13 @@ test('a missed schedule advances once, rejects a stale claim, then disarms when 
   arm()
   lifetime.abort()
   t.mock.timers.tick(60000)
-  assert.equal(calls.length, 1)
+  expectLength(calls, 1)
 })
 
 test('bundled PA workflows are private, revision-pinned, non-deletable and preserve switches across restart', async t => {
   const run = async (_: Prompt, sink: TurnSink) => sink.item({ type: 'message', id: 'a', text: 'ok' })
   const f = await fixture(t, run)
-  const { definitions, workflows, nodes } = f.h.host.ctx
+  const { definitions, workflows, nodes } = f.h.ctx
   const items = await f.read('/automations')
   assert.deepEqual(items.map((item: any) => item.id), ['builtin:pa:briefing', 'builtin:pa:delegate', 'builtin:pa:memory', 'builtin:pa:goal'])
   for (const { id, node, enabled, revision } of items) {
@@ -1009,10 +999,10 @@ test('bundled PA workflows are private, revision-pinned, non-deletable and prese
   const { runId } = await workflows.startTemporary({ nodes: [{ id: 'action', type: node }], edges: [] })
   await workflows.waitForIdle()
   assert.equal((await workflows.get(runId))?.status, 'failed')
-  assert.equal((await agentRequest(f.h, '/automations', { id: 'user', enabled: false })).status, 400)
-  assert.equal((await agentRequest(f.h, '/automations', { id, action: 'delete' })).status, 400)
+  await expectStatus(agentRequest(f.h, '/automations', { id: 'user', enabled: false }), 400)
+  await expectStatus(agentRequest(f.h, '/automations', { id, action: 'delete' }), 400)
   await f.read('/automations', { id, enabled: false })
-  await f.h.host.stop()
+  await f.h.stop()
   const again = await fixture(t, run, f.h.dataDir)
   assert.equal((await again.read('/automations'))[2].enabled, false)
   await again.send('我的配色偏好是青黛。')
@@ -1022,7 +1012,7 @@ test('bundled PA workflows are private, revision-pinned, non-deletable and prese
   await again.read('/automations', { id, enabled: true })
   await again.send('我的配色偏好是青黛。')
   const latest = await waitFor(async () => (await again.read('/automations'))[2].latest)
-  const ctx = again.h.host.ctx
+  const ctx = again.h.ctx
   const record = await ctx.workflows.get(latest.runId)
   assert.equal(record?.revision, revision)
   assert.equal(record?.status, 'completed')
@@ -1047,18 +1037,17 @@ test('automatic Wiki maintenance deduplicates evidence, flags conflicts and rest
   const wx = f.attach('微信')
   await wx.route.receive({ id: '1', text: '我的配色偏好是青黛。' })
   const before = await waitFor(async () => (await wiki()).pages[0])
-  assert.equal(before.key, key)
-  assert.equal(before.value, '青黛')
+  expectFields(before, { key, value: '青黛' })
   await f.send('我的配色偏好是青黛')
   await f.send('我的配色偏好是蓝色')
   const page = (await wiki()).pages[0]
   assert.equal(page.value, '青黛')
   assert.equal(page.review.value, '蓝色')
-  assert.equal((await wiki()).sources.length, 1)
+  expectLength((await wiki()).sources, 1)
   const resolve = { operation: 'resolveMemory', key, revision: page.revision, id: page.review.id, accept: true }
   const changed = await change(resolve)
   assert.equal((await wiki()).pages[0].value, '蓝色')
-  assert.equal((await agentRequest(f.h, path + '/organizer', resolve)).status, 409)
+  await expectStatus(agentRequest(f.h, path + '/organizer', resolve), 409)
   const restored = await change({ operation: 'restoreMemory', key, version: page.revision, revision: changed.revision })
   assert.notEqual(restored.revision, page.revision)
   assert.deepEqual((await wiki()).sources.map((s: any) => s.body), ['青黛', '蓝色', '青黛'])
@@ -1071,9 +1060,9 @@ test('automatic Wiki maintenance deduplicates evidence, flags conflicts and rest
   await f.send('我的偏好是深色，勿保存')
   await f.send('项目经验：来自普通会话', { chat: undefined })
   await f.send('项目经验：直发消息', { direct: wx.id })
-  assert.equal(prompts.length, 11)
+  expectLength(prompts, 11)
   const docs = await wiki()
-  assert.equal(docs.pages.length, 2)
+  expectLength(docs.pages, 2)
   assert.equal(docs.pages[0].value, '先检查配置\n- 再运行测试')
   assert.doesNotMatch(JSON.stringify(docs), /密码|临时决定|今天|直发|普通会话/)
   await change({ operation: 'remember', key: '时效', value: '过期代号，有效至 2020-01-01' })
@@ -1093,7 +1082,7 @@ test('briefings use one host wake-up, coalesce quiet hours, skip unchanged diges
   const path = '/chats/' + f.input.chat + '/organizer'
   const id = 'builtin:pa:briefing'
   const chat = (await f.send('编译', { chat: undefined })).chat
-  const clock = f.h.host.ctx.get<{ at(at: number, wake: () => void): () => void }>('schedule')!
+  const clock = f.h.ctx.get<{ at(at: number, wake: () => void): () => void }>('schedule')!
   const deadlines = new Map<number, () => void>()
   t.mock.method(clock, 'at', (at: number, wake: () => void) => {
     assert.equal(deadlines.size, 0)
@@ -1103,13 +1092,13 @@ test('briefings use one host wake-up, coalesce quiet hours, skip unchanged diges
   const now = Date.parse('2027-01-01T06:00:00Z')
   t.mock.timers.enable({ apis: ['Date'], now })
   const schedule = { operation: 'schedule', kind: 'briefing', timezone: 'UTC', morning: '07:00', evening: '23:00', quiet: '22:00-08:00' }
-  assert.equal((await agentRequest(f.h, path, { ...schedule, morning: '24:00' })).status, 400)
+  await expectStatus(agentRequest(f.h, path, { ...schedule, morning: '24:00' }), 400)
   const plan = await f.read(path, schedule)
   assert.equal(plan.next, now + 7200000)
   const fire = async (at: number) => {
     t.mock.timers.setTime(at)
     deadlines.get(at)!()
-    await f.h.host.ctx.workflows.waitForIdle()
+    await f.h.ctx.workflows.waitForIdle()
     return (await f.read(path)).schedules[0]
   }
   const first = await fire(plan.next)
@@ -1118,7 +1107,7 @@ test('briefings use one host wake-up, coalesce quiet hours, skip unchanged diges
   assert.equal(first.next, plan.next + 86400000)
   const second = await fire(first.next)
   assert.match(second.result, /没有新变化/)
-  assert.equal((await f.history()).workflowMessages.length, 1)
+  expectLength((await f.history()).workflowMessages, 1)
   await f.send('复核', { chat })
   await f.read('/automations', { id, enabled: false })
   assert.equal(deadlines.size, 0)
@@ -1127,8 +1116,8 @@ test('briefings use one host wake-up, coalesce quiet hours, skip unchanged diges
   const third = (await f.read(path)).schedules[0]
   assert.match(third.result, /不补跑/)
   await fire(third.next)
-  assert.equal((await f.history()).workflowMessages.length, 2)
-  assert.equal((await f.h.host.ctx.workflows.listSummaries({ definitionId: id })).length, 3)
+  expectLength((await f.history()).workflowMessages, 2)
+  expectLength((await f.h.ctx.workflows.listSummaries({ definitionId: id })), 3)
   assert.deepEqual(calls, ['编译', '复核'])
   t.mock.timers.reset()
 })
@@ -1169,7 +1158,7 @@ test('an ongoing goal waits for phone approval and an asynchronous answer, hands
   const first = (await f.send('收集', { chat: undefined })).chat
   const second = (await f.send('合并', { chat: undefined })).chat
   const tg = f.attach('Telegram')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.syncReplies()
   const path = '/chats/' + f.input.chat + '/organizer'
   await f.read(path, { operation: 'goal', title: '周报', steps: [{ chat: first, text: '收集' },
     { chat: second, text: '合并' }], verify: '核对结果', repairs: 1 })
@@ -1186,13 +1175,11 @@ test('an ongoing goal waits for phone approval and an asynchronous answer, hands
   const [goal] = (await f.read(path)).goals
   assert.equal(goal.state, 'completed')
   assert.deepEqual((await f.read('/tasks/center')).goals[0], goal)
-  assert.equal(goal.attempts, 1)
-  assert.equal(goal.position, 2)
-  assert.equal(goal.routes, undefined)
+  expectFields(goal, { attempts: 1, position: 2, routes: undefined })
   assert.deepEqual(prompts, ['prepare', 'answer', 'merge', 'check', 'merge', 'check'])
-  assert.equal(tg.sent.filter(s => s.includes('已通过验收')).length, 1)
-  assert.equal(tg.sent.filter(s => s.includes('FLOWX_OK')).length, 0)
-  assert.equal((await f.h.host.ctx.workflows.listSummaries({ definitionId: 'builtin:pa:goal' })).length, 5)
+  expectLength(tg.sent.filter(s => s.includes('已通过验收')), 1)
+  expectLength(tg.sent.filter(s => s.includes('FLOWX_OK')), 0)
+  expectLength((await f.h.ctx.workflows.listSummaries({ definitionId: 'builtin:pa:goal' })), 5)
 })
 
 test('PA plans one ordered delegation, reuses a new worker, corrects only the named step and gates final effects', async t => {
@@ -1243,24 +1230,22 @@ test('PA plans one ordered delegation, reuses a new worker, corrects only the na
   const plan = tg.route.receive({ id: 'plan', text: '按周整理成本和收入，核对后归档' })
   await waitFor(() => tg.sent.some(s => s.includes('创建持续目标')))
   assert.match(tg.sent.join(''), /成本.*收入.*只读验收.*原步骤内修正或重新规划.*归档/s)
-  assert.equal((await f.read()).chats.length, 0)
+  expectLength((await f.read()).chats, 0)
   await tg.route.receive({ id: 'approve-plan', text: '允许' })
   await plan
   await waitFor(() => tg.sent.some(s => s.includes('已通过验收')))
   const { goals, dispatches } = await f.read('/tasks/center')
-  assert.equal(goals.length, 1)
+  expectLength(goals, 1)
   const [g] = goals
-  assert.equal(g.state, 'completed')
-  assert.equal(g.note, '归档编号 321')
-  assert.equal(g.verification, '两项均含税，净额 38')
+  expectFields(g, { state: 'completed', note: '归档编号 321', verification: '两项均含税，净额 38' })
   assert.equal(g.steps[0].chat, g.steps[1].chat)
   assert.equal(g.steps[0].evidence, '成本 62')
   assert.equal(g.attempts, 1)
-  assert.equal(prompts.length, 6)
+  expectLength(prompts, 6)
   assert.deepEqual(dispatches.reverse().map((r: any) => r.stage), ['work', 'work', 'verify', 'repair', 'verify', 'finalize'])
   assert.ok(dispatches.every((r: any) => r.goal === g.id && (r.target === g.steps[0].chat) === (r.stage !== 'verify')))
   assert.equal(new Set(dispatches.map((r: any) => r.target)).size, 3)
-  assert.equal(tg.sent.filter(s => s.includes('已通过验收')).length, 1)
+  expectLength(tg.sent.filter(s => s.includes('已通过验收')), 1)
 })
 
 test('Codex goal verification uses an independent read-only thread on the same ordinary app server', async t => {
@@ -1276,8 +1261,7 @@ test('Codex goal verification uses an independent read-only thread on the same o
   assert.equal(goal.state, 'completed', goal.note)
   const worker = JSON.parse(goal.steps[0].evidence)
   const review = JSON.parse(goal.verification)
-  assert.equal(review.pid, worker.pid)
-  assert.equal(review.cwd, worker.cwd)
+  expectFields(review, { pid: worker.pid, cwd: worker.cwd })
   assert.notEqual(review.thread, worker.thread)
 })
 
@@ -1298,8 +1282,8 @@ test('long mobile goal approvals keep post-verification effects visible before t
   await wx.route.receive({ id: 'decline', text: '拒绝' })
   await received
   assert.match(approval, /通过后由末步会话执行 · 提交导出功能并发布.*8 项全部通过.*完整详情见 Flowx/s)
-  assert.equal((await f.read('/tasks/center')).goals.length, 0)
-  assert.equal((await f.read()).chats.length, 0)
+  expectLength((await f.read('/tasks/center')).goals, 0)
+  expectLength((await f.read()).chats, 0)
 })
 
 test('an unbound reviewer sees the worker files, including after a question and host restart', async t => {
@@ -1320,11 +1304,11 @@ test('an unbound reviewer sees the worker files, including after a question and 
   await f.read(path + '/organizer', { operation: 'goal', title: '汇总', steps: [{ chat: worker, text: '列出项目' }], verify: '检查清单' })
   const report = await waitFor(async () => (await f.history()).dispatches.find((r: any) => r.request))
   assert.notEqual(report.target, worker)
-  await f.h.host.stop()
+  await f.h.stop()
   const again = await fixture(t, run, dir)
   await again.read(path + '/dispatch-reply', dispatchReply(report, { scope: '所有行' }))
   await waitFor(async () => (await again.read(path + '/organizer')).goals[0].state === 'completed')
-  assert.equal(prompts.length, 4)
+  expectLength(prompts, 4)
   for (const input of prompts.slice(2)) {
     assert.equal(input.verification, true)
     assert.equal(input.cwd, prompts[1].cwd)
@@ -1364,8 +1348,7 @@ test('worker activity during review or before resuming finalization invalidates 
   })
   const first = await settled()
   assert.equal(writes, 0)
-  assert.equal(first.phase, 'verify')
-  assert.equal(first.state, 'blocked')
+  expectFields(first, { phase: 'verify', state: 'blocked' })
   gate = Promise.withResolvers<void>()
   await control('retry')
   await waitFor(() => checks === 2)
@@ -1376,8 +1359,7 @@ test('worker activity during review or before resuming finalization invalidates 
   await control('resume')
   const second = await settled()
   assert.equal(writes, 0)
-  assert.equal(second.phase, 'verify')
-  assert.equal(second.verification, undefined)
+  expectFields(second, { phase: 'verify', verification: undefined })
   await control('retry')
   assert.equal((await settled()).state, 'completed')
   assert.deepEqual({ work, checks, writes }, { work: 1, checks: 3, writes: 1 })
@@ -1400,7 +1382,7 @@ test('goal restart consumes saved receipts once and leaves uncertain effects for
       undefined, undefined, undefined, source)
     start(id)
     assert.throws(() => start(id + '-stale'), /目标状态已变化/)
-    assert.equal(store.history(id).length, 1)
+    expectLength(store.history(id), 1)
     if (id === 'saved') store.save({ ...turn, status: 'completed', items: [{ type: 'message', id: 'a', text: 'FLOWX_OK: 编号 55' }] },
       undefined, undefined, undefined, { delegation: { source } })
   }
@@ -1417,23 +1399,22 @@ test('goal restart consumes saved receipts once and leaves uncertain effects for
   const list = async () => (await f.read(path)).goals
   await waitFor(async () => (await list()).some((g: any) => g.state === 'completed'))
   const blocked = (await list()).find((g: any) => g.title === 'uncertain')
-  assert.equal(blocked.state, 'blocked')
-  assert.equal(blocked.uncertain, true)
-  assert.equal(checks.length, 1)
+  expectFields(blocked, { state: 'blocked', uncertain: true })
+  expectLength(checks, 1)
   assert.match(checks[0], /编号 55/)
   const control = { operation: 'goalControl', id: blocked.id, revision: blocked.revision, action: 'confirm' }
-  assert.equal((await agentRequest(f.h, path, control)).status, 400)
-  assert.equal((await agentRequest(f.h, path, { ...control, revision: undefined, action: 'retry' })).status, 409)
+  await expectStatus(agentRequest(f.h, path, control), 400)
+  await expectStatus(agentRequest(f.h, path, { ...control, revision: undefined, action: 'retry' }), 409)
   const confirmed = { ...control, evidence: '已核实编号 66' }
   await f.read(path, confirmed)
-  assert.equal((await agentRequest(f.h, path, confirmed)).status, 409)
+  await expectStatus(agentRequest(f.h, path, confirmed), 409)
   await waitFor(async () => (await list()).every((g: any) => g.state === 'completed'))
-  assert.equal(checks.length, 2)
+  expectLength(checks, 2)
   assert.match(checks[1], /已核实编号 66/)
-  await f.h.host.stop()
+  await f.h.stop()
   const again = await fixture(t, run, dir)
   assert.equal((await again.read('/tasks/center')).goals.filter((g: any) => g.state === 'completed').length, 2)
-  assert.equal(checks.length, 2)
+  expectLength(checks, 2)
 })
 
 test('reconciliation from a phone requires the quoted user evidence and a decision, then verifies without replay', async t => {
@@ -1457,7 +1438,7 @@ test('reconciliation from a phone requires the quoted user evidence and a decisi
     sink.item({ id: 'a', type: 'message', text: '核对请求已处理' })
   })
   const wx = f.attach('微信')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.syncReplies()
   await f.read('/chats/' + f.input.chat + '/organizer', { operation: 'goal', title: '报表',
     steps: [{ project: f.input.project, title: '整理报表', text: '整理明细' }], verify: '核对 47 行' })
   await waitFor(() => wx.sent.some(s => s.includes('重试可能重复执行')))
@@ -1491,8 +1472,8 @@ test('goal keys survive settlement, live duplicates coalesce, and ambiguous verd
   const first = await f.read(path, create)
   const duplicate = { ...create, requestId: 'submit-b' }
   assert.equal((await f.read(path, duplicate)).id, first.id)
-  assert.equal((await agentRequest(f.h, path, { ...create, finalize: '新指令' })).status, 400)
-  assert.equal((await f.read()).chats.length, 0)
+  await expectStatus(agentRequest(f.h, path, { ...create, finalize: '新指令' }), 400)
+  expectLength((await f.read()).chats, 0)
   const control = { operation: 'goalControl', id: first.id, action: 'retry' }
   let revision = first.revision
   for (verdict of ['FLOWX_REWORK: 缺编号', 'FLOWX_REWORK: 8 | 未知步骤', 'FLOWX_VERIFIED: ok',
@@ -1504,16 +1485,15 @@ test('goal keys survive settlement, live duplicates coalesce, and ambiguous verd
       const [goal] = (await f.read(path)).goals
       return goal.state === 'blocked' && goal.revision !== revision && goal
     })
-    assert.equal(row.phase, 'verify')
-    assert.equal(row.attempts, 0)
-    assert.equal((await agentRequest(f.h, path, { ...control, action: 'confirm', evidence: '假回执', revision: row.revision })).status, 400)
+    expectFields(row, { phase: 'verify', attempts: 0 })
+    await expectStatus(agentRequest(f.h, path, { ...control, action: 'confirm', evidence: '假回执', revision: row.revision }), 400)
     revision = row.revision
   }
   assert.equal(writes, 1)
   await f.read(path, { ...control, action: 'cancel', revision })
   assert.equal((await f.read(path, duplicate)).state, 'cancelled')
   assert.equal((await f.read(path, create)).state, 'cancelled')
-  assert.equal((await f.read(path)).goals.length, 1)
+  expectLength((await f.read(path)).goals, 1)
 })
 
 test('paused goals survive restart, block on missing proof and require current revision to retry or cancel', async t => {
@@ -1529,7 +1509,7 @@ test('paused goals survive restart, block on missing proof and require current r
   const path = '/chats/' + f.input.chat + '/organizer'
   const create = { operation: 'goal', title: '检查', repairs: 0, steps: [{ chat, text: '运行测试' }], verify: '全部通过' }
   for (const bad of [{ repairs: 3 }, { steps: [] }, { steps: [{ chat: f.input.chat, text: '检查' }] }]) {
-    assert.equal((await agentRequest(f.h, path, { ...create, ...bad })).status, 400)
+    await expectStatus(agentRequest(f.h, path, { ...create, ...bad }), 400)
   }
   const id = 'builtin:pa:goal'
   await f.read('/automations', { id, enabled: false })
@@ -1537,7 +1517,7 @@ test('paused goals survive restart, block on missing proof and require current r
   const control = { operation: 'goalControl', id: goal.id, revision: goal.revision, action: 'pause' }
   const paused = await f.read(path, control)
   assert.equal(paused.state, 'paused')
-  await f.h.host.stop()
+  await f.h.stop()
   const again = await fixture(t, run, f.h.dataDir)
   await again.read(path, { ...control, revision: paused.revision, action: 'resume' })
   assert.equal((await again.read(path)).goals[0].state, 'ready')
@@ -1549,14 +1529,14 @@ test('paused goals survive restart, block on missing proof and require current r
   })
   const first = await blocked()
   assert.match(first.note, /缺少明确/)
-  assert.equal((await agentRequest(again.h, path, { ...control, action: 'retry' })).status, 409)
+  await expectStatus(agentRequest(again.h, path, { ...control, action: 'retry' }), 409)
   await again.read(path, { ...control, action: 'retry', revision: first.revision })
   const second = await blocked()
   assert.match(second.note, /缺少证据/)
   assert.equal(calls, 2)
   const ended = await again.read(path, { ...control, action: 'cancel', revision: second.revision })
   assert.equal(ended.state, 'cancelled')
-  assert.equal((await agentRequest(again.h, path, { ...control, action: 'retry', revision: ended.revision })).status, 400)
+  await expectStatus(agentRequest(again.h, path, { ...control, action: 'retry', revision: ended.revision }), 400)
 })
 
 test('an in-flight desktop answer honors sync opt-out, blocked channels and attachment replacement before delivery', async t => {
@@ -1572,7 +1552,7 @@ test('an in-flight desktop answer honors sync opt-out, blocked channels and atta
   const tg = new AbortController()
   const sent: string[] = []
   let blocked = false
-  const { agents } = f.h.host.ctx
+  const { agents } = f.h.ctx
   const route = agents.prepareChannel({ ...f.input, name: 'Telegram', title: 'Telegram' })()
   agents.attachChannel(route, tg.signal, {
     sendBlocked: () => blocked ? '暂不可用' : undefined,
@@ -1611,7 +1591,7 @@ test('a faulty channel cannot break PA reads, local replies or the other route',
   const f = await fixture(t, async (input, sink) => {
     sink.item({ id: 'answer', type: 'message', text: input.text })
   })
-  const { agents } = f.h.host.ctx
+  const { agents } = f.h.ctx
   const route = agents.prepareChannel({ ...f.input, name: '微信', title: '微信' })()
   const peer = new AbortController()
   agents.attachChannel(route, peer.signal, {
@@ -1619,13 +1599,13 @@ test('a faulty channel cannot break PA reads, local replies or the other route',
     async send() { assert.fail('blocked sender') },
   })
   const tg = f.attach('Telegram')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.syncReplies()
   const data = await f.read()
   assert.ok(data.channels[0].targets.find((r: any) => r.id === route).sendBlocked)
   assert.doesNotMatch(JSON.stringify(data), /private connector failure/)
   assert.equal((await f.send('ok')).status, 'completed')
   assert.deepEqual(tg.sent, ['ok'])
-  assert.equal((await agentRequest(f.h, '/turns', { ...f.input, text: 'blocked', direct: route })).status, 409)
+  await expectStatus(agentRequest(f.h, '/turns', { ...f.input, text: 'blocked', direct: route }), 409)
 })
 
 test('manual deletion, edits and conflict decisions supersede in-flight automatic maintenance', async t => {
@@ -1655,7 +1635,7 @@ test('manual deletion, edits and conflict decisions supersede in-flight automati
     gate.resolve()
     assert.equal((await turn).status, 'completed')
     gate = undefined
-    await f.h.host.ctx.workflows.waitForIdle()
+    await f.h.ctx.workflows.waitForIdle()
     const docs = await wiki()
     const expected = action === 'delete' ? [] : [action === 'edit' ? '蓝色' : '青黛']
     assert.deepEqual(docs.pages.map((p: any) => p.value), expected)
@@ -1682,7 +1662,7 @@ test('PA approves only single project checks, queues excess delegates and routes
   const a = await f.send('A', { chat: undefined })
   const b = await f.send('B', { chat: undefined })
   const tg = f.attach('Telegram')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.syncReplies()
   const path = '/chats/' + f.input.chat + '/control'
   const delegate = (r: any, text: string) => f.read(path, { target: r.chat, turn: r.id, action: 'continue', text })
   await delegate(a, 'first')
@@ -1722,10 +1702,9 @@ test('PA replans only approved steps, in verifier order, then checks new evidenc
     verify: '核对合计', repairs: 1, finalize: '归档' })
   const goal = await waitFor(async () => (await f.read(path)).goals.find((g: any) => ['blocked', 'completed'].includes(g.state)))
   assert.equal(goal.state, 'completed', goal.note)
-  assert.equal(goal.attempts, 1)
-  assert.equal(goal.checks, 1)
+  expectFields(goal, { attempts: 1, checks: 1 })
   assert.deepEqual(calls, ['work', 'work', 'verify', 'fix2', 'fix1', 'verify', 'finalize'])
-  assert.equal((await f.history()).workflowMessages.length, 1)
+  expectLength((await f.history()).workflowMessages, 1)
 })
 
 test('PA will not finalize from verdict text alone or repeat a step in the same replan', async t => {
@@ -1754,7 +1733,7 @@ test('PA will not finalize from verdict text alone or repeat a step in the same 
   verdict = 'FLOWX_REPLAN: 1,1 | 重复汇总 2 次'
   await f.read(path, { operation: 'goalControl', id: first.id, revision: first.revision, action: 'retry' })
   assert.match((await blocked()).note, /验收未通过/)
-  assert.equal(work.length, 2)
+  expectLength(work, 2)
 })
 
 test('pending PA completion survives restart for the same binding only, without another model call', async t => {
@@ -1769,12 +1748,12 @@ test('pending PA completion survives restart for the same binding only, without 
   const f = await fixture(t, run, dir)
   const task = await f.send('initial', { chat: undefined })
   const tg = f.attach('Telegram')
-  await f.read('/settings', { ...await f.read('/settings'), syncReplies: true })
+  await f.syncReplies()
   await f.read('/chats/' + f.input.chat + '/control', { target: task.chat, turn: task.id, action: 'continue', text: 'job' })
   tg.controller.abort()
   done.resolve()
   await waitFor(async () => (await f.history()).dispatches[0]?.finished)
-  await f.h.host.stop()
+  await f.h.stop()
   const again = await fixture(t, run, dir)
   const wrong = again.attach('Telegram')
   const original = again.attach('Telegram', tg.id)
@@ -1793,11 +1772,11 @@ test('PA history opens a bounded window, retaining old child links and expanding
   for (let i = 0; i < 42; i++) await f.send('message ' + i)
   const current = await f.history()
   assert.equal(current.more, true)
-  assert.equal(current.turns.length, 40)
+  expectLength(current.turns, 40)
   assert.equal(current.turns[0].input.text, 'message 2')
   assert.equal(current.children[0].target, ref.chat)
   const earlier = await f.read('/chats/' + f.input.chat + '?page=2')
-  assert.equal(earlier.turns.length, 42)
+  expectLength(earlier.turns, 42)
   assert.equal(earlier.more, undefined)
 })
 
@@ -1807,7 +1786,7 @@ test('a crash before the launch reply recovers only unreported results, with no 
   const initial = await fixture(t, run, dir)
   const tg = initial.attach('Telegram')
   const { chat, project, provider } = initial.input
-  await initial.h.host.stop()
+  await initial.h.stop()
   const store = agentStore(dir)
   const input = { text: 'test', images: [] }
   for (const id of ['finished', 'interrupted']) {
@@ -1822,10 +1801,10 @@ test('a crash before the launch reply recovers only unreported results, with no 
   const restored = await fixture(t, run, dir)
   const same = restored.attach('Telegram', tg.id)
   await waitFor(async () => (await restored.history()).dispatches.every((d: any) => d.delivery === 'sent'))
-  assert.equal(same.sent.length, 2)
+  expectLength(same.sent, 2)
   assert.match(same.sent.join(''), /成果已保存/)
   assert.match(same.sent.join(''), /已中断/)
-  await restored.h.host.stop()
+  await restored.h.stop()
   const after = await fixture(t, run, dir)
   assert.deepEqual(after.attach('Telegram', tg.id).sent, [])
 })

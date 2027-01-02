@@ -44,6 +44,11 @@ export async function bundleClient(source: ClientSources) {
 
 // A published snapshot is immutable. A change, rollback or uninstall cannot
 // republish the result of an in-flight build for a different snapshot.
+const staticImports = new WeakMap<ClientSources, string[]>()
+export function bundledImports(source: ClientSources) {
+  return staticImports.get(source) ?? []
+}
+
 const bundles = new WeakMap<ClientSources, Promise<Record<string, string>>>()
 
 async function loadBundle(source: ClientSources): Promise<Record<string, string>> {
@@ -52,8 +57,11 @@ async function loadBundle(source: ClientSources): Promise<Record<string, string>
     return JSON.parse(readFileSync(path, 'utf8'))
   } catch {
     // Development, external installations and locally edited system plugins.
-    try { return (await bundleClient(source)).output }
-    catch { return {} } // Native ESM remains available when bundling is unsafe.
+    try {
+      const { output, startup } = await bundleClient(source)
+      staticImports.set(source, startup.filter(item => item.external).map(item => item.path))
+      return output
+    } catch { return {} } // Native ESM remains available when bundling is unsafe.
   }
 }
 

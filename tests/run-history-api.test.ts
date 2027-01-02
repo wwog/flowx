@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { makeTempDir, writeSteps } from './helpers.ts'
-import { hostFor } from './host-helpers.ts'
+import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
+import { expectLength } from './assertions.ts'
+import { writeSteps } from './helpers.ts'
+import { expectStatus, hostFor } from './host-helpers.ts'
 
 test('run history filters before paging and leaves the full snapshot API intact', async (t) => {
-  const workflowDir = makeTempDir('run-history-')
-  writeSteps(workflowDir, 'daily', ['human.confirm', { question: '继续？' }])
-  const th = await hostFor(t, { workflowDir })
-  const { definitions, runStore, workflows } = th.host.ctx
+  const th = await hostFor(t, { seed: dir => writeSteps(dir, 'daily', ['human.confirm', { question: '继续？' }]) })
+  const { definitions, runStore, workflows } = th.ctx
   const revision = definitions.get('daily')!.revision
   const { runId } = await workflows.start('daily')
   await workflows.waitForIdle()
 
   const read = t.mock.method(runStore, 'read')
-  const snapshot = await (await th.url('/api/runs/' + runId)).json()
+  const snapshot = await th.json('/api/runs/' + runId)
   assert.equal(read.mock.callCount(), 1)
   assert.equal(snapshot.run.wait.waitId, snapshot.events.at(-1).data.waitId)
   read.mock.restore()
@@ -33,9 +33,7 @@ test('run history filters before paging and leaves the full snapshot API intact'
 
   const path = '/api/runs?definitionId=daily'
   const list = async (query: string) => {
-    const response = await th.url(path + query)
-    assert.equal(response.status, 200)
-    return await response.json() as {
+    return await th.json(path + query) as {
       runs: { runId: string; input?: string; output?: string; status: string }[]
       page: number; pageSize: number; total: number
       activeRuns: { runId: string }[]
@@ -43,7 +41,7 @@ test('run history filters before paging and leaves the full snapshot API intact'
     }
   }
   const full = await list('')
-  assert.equal(full.runs.length, 6)
+  expectLength(full.runs, 6)
   assert.equal(full.runs.find((run) => run.runId === 'Old-A')?.output, 'Old-A')
   assert.equal('total' in full, false)
   const query = '&trigger=manual&status=completed&q=OLD-&pageSize=1'
@@ -57,17 +55,58 @@ test('run history filters before paging and leaves the full snapshot API intact'
   for (const [trigger, id] of [['schedule', 'timer'], ['workflow', 'child'], ['webhook', 'hook']]) {
     assert.deepEqual((await list(`&page=1&trigger=${trigger}`)).runs.map((run) => run.runId), [id])
   }
-  const summaries = t.mock.method(workflows, 'listSummaries')
+  definitions.setDisplayTitle('daily', 'Daily')
+  definitions.pauseTriggers('daily', { kind: 'plugin', name: 'demo' })
+  const instanceId = definitions.instanceId('daily')
+  const metadata = t.mock.method(definitions, 'overview')
+  const switches = t.mock.method(definitions, 'triggersEnabled')
+  const instances = t.mock.method(definitions, 'instanceId')
+  const summaries = t.mock.method(workflows, 'activeRuns')
   const overview = await list('&overview=1&pageSize=1')
-  assert.deepEqual(summaries.mock.calls.map(c => c.arguments[0]?.definitionId), ['daily'])
+  assert.deepEqual(summaries.mock.calls.map(c => c.arguments), [['daily', instanceId]])
   assert.equal(overview.total, 6)
-  assert.equal(overview.runs.length, 1)
+  expectLength(overview.runs, 1)
   assert.deepEqual(overview.activeRuns.map((run) => run.runId), [runId])
-  assert.equal(overview.overview[0]?.status, 'waiting')
+  assert.deepEqual(overview.overview, [{ id: 'daily', revision, title: 'Daily', triggersEnabled: false,
+    autoPaused: true, status: 'waiting', interrupted: 0, nextRunAt: null }])
+  assert.equal(metadata.mock.callCount(), 1)
+  assert.equal(switches.mock.callCount() + instances.mock.callCount(), 0)
   await workflows.cancel(runId)
   assert.deepEqual((await list('&overview=1&pageSize=1')).activeRuns, [])
   assert.equal((await list('&status=cancelled&page=1')).runs[0]?.runId, runId)
   for (const invalid of ['page=0', 'page=1.5', 'pageSize=-1', 'pageSize=101', 'pageSize=']) {
-    assert.equal((await th.url(`${path}&${invalid}`)).status, 400)
+    await expectStatus(th.url(`${path}&${invalid}`), 400)
   }
+})
+
+test('indexed history and fallback agree on ties, Unicode search and active runs outside a page', async t => {
+  const host = await hostFor(t, { seed: dir => writeSteps(dir, 'daily', ['delay', { durationMs: 1 }]) })
+  const { definitions, runStore, workflows } = host.ctx
+  const { revision } = definitions.get('daily')!
+  const workflowInstanceId = definitions.instanceId('daily')
+  const data = { definitionId: 'daily', workflowInstanceId, revision }
+  const db = openFlowxDatabase(host.dataDir)
+  const insert = db.prepare('INSERT INTO run_events (run_id,seq,ts,type,data) VALUES (?,?,?,?,?)')
+  const ts = '2026-01-01T00:00:00.000Z'
+  for (const id of ['z', 'A', 'Å', 'B', 'å2', 'a', 'old', 'active']) {
+    const trigger = id === 'Å' ? { plugin: 'trigger-webhook' } : { type: 'schedule' }
+    insert.run(id, 1, ts, 'run/created', JSON.stringify({ ...data, trigger,
+      workflowInstanceId: id === 'old' ? 'retired' : workflowInstanceId }))
+    if (id !== 'active') insert.run(id, 2, id === 'z' ? '2026-01-02T00:00:00.000Z' : ts, 'run/completed', '{}')
+  }
+  const queries = ['page=1', 'page=2', 'page=3', 'page=4', 'page=5', 'page=1&q=Å',
+    'page=1&trigger=webhook', 'page=2&trigger=schedule&status=completed', 'page=1&overview=1&q=z']
+  const pages = () => Promise.all(queries.map(query =>
+    host.json('/api/runs?definitionId=daily&pageSize=2&' + query)))
+  const indexed = await pages()
+  const expected = await workflows.listSummaries({ definitionId: 'daily' })
+  assert.deepEqual(indexed.slice(0, 4).flatMap(page => page.runs).map(run => run.runId), expected.map(run => run.runId))
+  assert.equal(indexed[4].total, 8)
+  assert.equal(indexed[5].total, 2)
+  assert.equal(indexed.at(-1).activeRuns[0].runId, 'active')
+  assert.deepEqual(runStore.listSummaries!('daily', true).map(run => run.runId), ['active'])
+  assert.ok(runStore.summaryPage)
+  // The SQLite method lives on the prototype. Shadow it to exercise other stores.
+  Object.defineProperty(runStore, 'summaryPage', { value: undefined, configurable: true })
+  try { assert.deepEqual(await pages(), indexed) } finally { delete runStore.summaryPage }
 })

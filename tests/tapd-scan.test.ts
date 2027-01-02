@@ -8,7 +8,8 @@ import { apply, registerTapd } from '../packages/app-tapd/src/index.ts'
 import type { Browser, Command } from '../packages/app-tapd/src/browser.ts'
 import type { ProjectService } from '../packages/projects/src/index.ts'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
-import { startExampleHost } from './host-helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { expectStatus, startExampleHost } from './host-helpers.ts'
 import { makeTempDir } from './helpers.ts'
 
 const enabledPlugins = ['flowx-server', 'flowx-apps']
@@ -62,9 +63,9 @@ test('TAPD desktop channel separates rebinding, cancellation and the current acc
   function reply(msg: any, result: unknown, cookies?: string) {
     peer.write(JSON.stringify({ session: msg.session, id: msg.id, result, cookies }) + '\n')
   }
-  t.after(async () => { await h.host.stop(); tapd.destroy(); peer.destroy() })
-  h.host.ctx.provide('desktop', { tapd })
-  h.host.ctx.plugin({ name: 'flowx-app-tapd', inject: ['apps', 'server'], apply }, { dataDir: h.dataDir })
+  t.after(async () => { await h.stop(); tapd.destroy(); peer.destroy() })
+  h.ctx.provide('desktop', { tapd })
+  h.ctx.plugin({ name: 'flowx-app-tapd', inject: ['apps', 'server'], apply }, { dataDir: h.dataDir })
   const scan = (body = {}) => h.url('/api/apps/tapd/scan', { ...post, body })
   const first = scan()
   const start = await next()
@@ -146,12 +147,12 @@ function fixture() {
   const dataDir = makeTempDir()
   async function start() {
     const h = await startExampleHost({ enabledPlugins, dataDir })
-    h.host.ctx.plugin({ name: 'flowx-app-tapd', inject: ['apps', 'server'], apply(ctx) {
+    h.ctx.plugin({ name: 'flowx-app-tapd', inject: ['apps', 'server'], apply(ctx) {
       registerTapd(ctx, { dataDir }, open)
     } })
     const send = (method: string, body: object = {}) => h.url('/api/apps/tapd/' + method, { ...post, body })
     const scan = (body = {}) => send('scan', body)
-    const meta = async () => (await (await h.url('/api/apps')).json())[0]
+    const meta = async () => (await h.json('/api/apps'))[0]
     const bind = async () => {
       const { ticket } = await (await scan()).json()
       assert.ok(ticket)
@@ -165,11 +166,11 @@ function fixture() {
 test('TAPD QR verifies the account, supports the bug catalog and validates each external action', async t => {
   const f = fixture()
   const h = await f.start()
-  t.after(() => h.host.stop())
+  t.after(() => h.stop())
   const info = await h.meta()
   assert.ok(info.token && info.qr && !info.oauth)
   assert.equal(info.scanner, '企业微信')
-  assert.equal(f.browsers.length, 0)
+  expectLength(f.browsers, 0)
   const first = await h.scan()
   assert.equal(first.headers.get('cache-control'), 'no-store')
   const { ticket } = await first.json()
@@ -179,13 +180,12 @@ test('TAPD QR verifies the account, supports the bug catalog and validates each 
   f.state.status = 2
   assert.deepEqual(await (await h.scan({ ticket })).json(), { status: 2 })
   const meta = await h.meta()
-  assert.equal(meta.method, 'qr')
-  assert.equal(meta.label, '小张')
+  expectFields(meta, { method: 'qr', label: '小张' })
   assert.doesNotMatch(JSON.stringify(meta), /secret-session|user-private|sessionId|cookies/)
   const { payload } = openFlowxDatabase(h.dataDir).prepare('SELECT payload FROM app_connections').get()!
   assert.ok(!Buffer.from(payload as Uint8Array).includes('secret-session'))
-  const api = h.host.ctx.get<ProjectService>('projects:tapd')!
-  const tapd = h.host.ctx.tapd
+  const api = h.ctx.get<ProjectService>('projects:tapd')!
+  const tapd = h.ctx.tapd
   const target = { project: '42', issue: id, kind: 'bug' }
   assert.equal((await api.sync({}, signal)).items[0].name, '项目一')
   const page = await api.sync({ project: '42' }, signal)
@@ -210,37 +210,37 @@ test('TAPD QR verifies the account, supports the bug catalog and validates each 
   f.state.required = true
   await assert.rejects(tapd.change(target, { action: 'transition', transition: 'open' }, signal), /必填/)
   f.state.required = false
-  assert.equal(f.writes.length, 0)
+  expectLength(f.writes, 0)
   await tapd.change(target, { action: 'transition', transition: '接受' }, signal)
   await tapd.change(target, { action: 'comment', body: '<hi>' }, signal)
   await tapd.change(target, { action: 'assign', assignee: '小王' }, signal)
   assert.equal(f.writes[0].body.data['STATUS_new-open'].current_owner, '小王;')
   assert.equal(f.writes[1].body.description, '<p>&lt;hi&gt;</p>')
   assert.equal(f.writes[2].body.data.value, '小王;')
-  assert.equal(f.browsers.length, 1)
+  expectLength(f.browsers, 1)
 })
 
 test('TAPD CLI preserves a desktop binding without launching a browser and only restores on desktop demand', async t => {
   const f = fixture()
   const first = await f.start()
   await first.bind()
-  await first.host.stop()
+  await first.stop()
   assert.ok(f.browsers[0].closed)
   const cli = await startExampleHost({ enabledPlugins: [...enabledPlugins, 'flowx-app-tapd'], dataDir: f.dataDir,
     plugins: { 'flowx-app-tapd': { managed: true } } })
   try {
-    const [app] = await (await cli.url('/api/apps')).json()
+    const [app] = await cli.json('/api/apps')
     assert.equal(app.status, 'unavailable')
     assert.ok(!app.qr && app.token)
-    assert.equal(await cli.host.ctx.apps.connection('tapd'), undefined)
-    assert.equal((await cli.url('/api/apps/tapd/scan', post)).status, 409)
-  } finally { await cli.host.stop() }
+    assert.equal(await cli.ctx.apps.connection('tapd'), undefined)
+    await expectStatus(cli.url('/api/apps/tapd/scan', post), 409)
+  } finally { await cli.stop() }
   const h = await f.start()
-  t.after(() => h.host.stop())
+  t.after(() => h.stop())
   assert.equal((await h.meta()).status, 'connected')
-  assert.equal(f.browsers.length, 1)
+  expectLength(f.browsers, 1)
   f.state.user = 'wrong'
-  assert.equal((await h.send('projects')).status, 409)
+  await expectStatus(h.send('projects'), 409)
   assert.equal(f.browsers[1].cookies, 'secret-session')
   assert.equal((await h.meta()).status, 'unverified')
   assert.ok(f.browsers[1].closed)
@@ -258,7 +258,7 @@ test('TAPD CLI preserves a desktop binding without launching a browser and only 
 test('TAPD rejects a late QR poll after token binding and leaves a good connection intact on failed rebind', async t => {
   const f = fixture()
   const h = await f.start()
-  t.after(() => h.host.stop())
+  t.after(() => h.stop())
   const fetch = globalThis.fetch
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url !== 'https://api.tapd.cn/users/info') return fetch(url, init)
@@ -266,7 +266,7 @@ test('TAPD rejects a late QR poll after token binding and leaves a good connecti
     return Response.json(good ? { status: 1, data: { nick: 'token-user' } } : { status: 0 })
   })
   await h.bind()
-  assert.equal((await h.send('bind', { token: 'bad-token' })).status, 400)
+  await expectStatus(h.send('bind', { token: 'bad-token' }), 400)
   assert.equal((await h.meta()).method, 'qr')
   assert.equal(f.browsers[0].closed, false)
   const { ticket } = await (await h.scan()).json()
@@ -277,7 +277,7 @@ test('TAPD rejects a late QR poll after token binding and leaves a good connecti
   assert.ok((await h.send('bind', { token: 'good-token' })).ok)
   assert.ok(f.browsers.every(b => b.closed))
   gate.resolve()
-  assert.equal((await delayed).status, 409)
+  await expectStatus(delayed, 409)
   assert.equal((await h.meta()).method, 'token')
   assert.ok((await h.send('probe')).ok)
   assert.equal((await h.meta()).label, 'token-user')
@@ -288,7 +288,7 @@ test('TAPD rejects a late QR poll after token binding and leaves a good connecti
 test('idle TAPD sessions release WebKit and abandoned tickets expire without browser polling', async t => {
   const f = fixture()
   const h = await f.start()
-  t.after(() => h.host.stop())
+  t.after(() => h.stop())
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
   try {
     await h.bind()
@@ -298,10 +298,10 @@ test('idle TAPD sessions release WebKit and abandoned tickets expire without bro
     assert.equal(f.browsers[1].closed, false)
     t.mock.timers.tick(60000)
     assert.equal(f.browsers[1].closed, true)
-    assert.equal((await h.scan({ ticket })).status, 409)
+    await expectStatus(h.scan({ ticket }), 409)
     assert.equal((await h.meta()).status, 'connected')
     assert.ok((await h.send('catalog', { mode: 'local' })).ok)
-    assert.equal(f.browsers.length, 2)
+    expectLength(f.browsers, 2)
     assert.ok((await h.send('projects')).ok)
     assert.equal(f.browsers[2].cookies, 'secret-session')
   } finally {

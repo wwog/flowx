@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from '@flowx/sdk'
-import { coreFor, makeTempDir, writeGraph, writeLoopWorkflow, writeSteps } from './helpers.ts'
-import { hostFor, startExampleHost } from './host-helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { coreFor, makeTempDir, runToIdle, writeGraph, writeLoopWorkflow, writeSteps } from './helpers.ts'
+import { expectJson, expectStatus, hostFor, startExampleHost } from './host-helpers.ts'
 
 test('only can reuse a previous path without invoking other nodes, even after edits and restart', async t => {
   const workflowDir = makeTempDir('reuse-')
@@ -10,7 +11,7 @@ test('only can reuse a previous path without invoking other nodes, even after ed
     ['human.confirm', { question: 'old' }], ['bash', { command: 'echo downstream' }])
   writeSteps(workflowDir, 'another', ['delay', { durationMs: 0 }])
   const host = await startExampleHost({ workflowDir })
-  const { workflows, definitions } = host.host.ctx
+  const { workflows, definitions } = host.ctx
   let runId: string, waitId: string, sourceId: string
   try {
     const started = await workflows.start('review', { tag: 'saved' }, { target: { mode: 'through', nodeId: 'step1' } })
@@ -24,14 +25,13 @@ test('only can reuse a previous path without invoking other nodes, even after ed
     const start = (definitionId: string, target: unknown) => host.url('/api/runs', {
       method: 'POST', body: { definitionId, target, revision: definitionId === 'review' ? revision : undefined },
     })
-    assert.equal((await start('review', { ...target, mode: 'through' })).status, 400)
-    assert.equal((await start('review', { ...target, reuseRunId: 'unknown' })).status, 400)
-    assert.equal((await start('another', { ...target, nodeId: 'step1' })).status, 400)
+    await expectStatus(start('review', { ...target, mode: 'through' }), 400)
+    await expectStatus(start('review', { ...target, reuseRunId: 'unknown' }), 400)
+    await expectStatus(start('another', { ...target, nodeId: 'step1' }), 400)
     const isolated = await workflows.start('review', { tag: 'new' }, { target: { mode: 'only', nodeId: 'step2' } })
     await workflows.waitForIdle()
     assert.equal((await workflows.get(isolated.runId))?.error?.code, 'GRAPH_TEMPLATE_ERROR')
-    const response = await start('review', target)
-    assert.equal(response.status, 200)
+    const response = await expectStatus(start('review', target), 200)
     runId = (await response.json()).runId
     await workflows.waitForIdle()
     const run = (await workflows.get(runId))!
@@ -42,10 +42,10 @@ test('only can reuse a previous path without invoking other nodes, even after ed
     assert.deepEqual(events.find(e => e.type === 'step/started')!.data.input, { question: 'saved first first' })
     definitions.saveGraph({ id: 'review', nodes: [], edges: [] })
   } finally {
-    await host.host.stop()
+    await host.stop()
   }
   const restarted = await hostFor(t, { workflowDir, dataDir: host.dataDir })
-  const resumed = restarted.host.ctx.workflows
+  const resumed = restarted.ctx.workflows
   await resumed.resume(waitId, true)
   await resumed.waitForIdle()
   const result = (await resumed.get(runId))!
@@ -65,9 +65,7 @@ test('consecutive single steps keep named outputs, advance prev and accept expli
   const { workflows } = harness
   const single = async (nodeId: string, input?: unknown, reuseRunId?: string) => {
     const target = { mode: 'only' as const, nodeId, ...(reuseRunId && { reuseRunId }) }
-    const { runId } = await workflows.start('chain', input, { target })
-    await workflows.waitForIdle()
-    const run = (await workflows.get(runId))!
+    const run = await runToIdle(workflows, 'chain', input, { target })
     assert.equal(run.callCount, 1)
     return run
   }
@@ -108,9 +106,8 @@ test('reused graph context uses the last actual iteration, skips other branches 
       execute: (_, exec) => exec.graphContext },
   ] })
   const { workflows } = harness
-  const { runId } = await workflows.start('items', { items: ['a', 'b'] })
-  await workflows.waitForIdle()
-  const original = (await workflows.get(runId))!
+  const original = await runToIdle(workflows, 'items', { items: ['a', 'b'] })
+  const { runId } = original
   assert.equal(original.status, 'completed')
   const graph = structuredClone(harness.definitions.load(harness.definitions.get('items')!).graph)
   graph.nodes.find(node => node.id === 'each')!.config = { items: ['new-a', 'new-b'] }
@@ -119,8 +116,7 @@ test('reused graph context uses the last actual iteration, skips other branches 
     const next = await workflows.start('items', undefined, { target: { mode: 'only', nodeId, reuseRunId } })
     await workflows.waitForIdle()
     const run = (await workflows.get(next.runId))!
-    assert.equal(run.callCount, 1)
-    assert.equal(run.status, 'completed')
+    expectFields(run, { callCount: 1, status: 'completed' })
     return run
   }
   const report = await reuse('report')
@@ -132,10 +128,8 @@ test('reused graph context uses the last actual iteration, skips other branches 
 })
 
 test('manual node runs validate the saved graph and stop at the requested step or loop', async t => {
-  const workflowDir = makeTempDir('targeted-')
-  writeLoopWorkflow(workflowDir)
-  const host = await hostFor(t, { workflowDir })
-  const { workflows, definitions } = host.host.ctx
+  const host = await hostFor(t, { seed: writeLoopWorkflow })
+  const { workflows, definitions } = host.ctx
   const definitionId = 'loop-test'
   const revision = definitions.get(definitionId)!.revision
   const start = (target: unknown, version = revision) => host.url('/api/runs', {
@@ -143,17 +137,14 @@ test('manual node runs validate the saved graph and stop at the requested step o
   })
   for (const target of [null, {}, { nodeId: 'hello', mode: 'other' }, { nodeId: 'missing', mode: 'only' },
     { nodeId: 'manual', mode: 'through' }, { nodeId: 'repeat', mode: 'only' }]) {
-    const res = await start(target)
-    assert.equal(res.status, 400)
+    const res = await expectStatus(start(target), 400)
     assert.equal((await res.json() as any).error.code, 'INVALID_TARGET')
   }
-  assert.equal((await start({ nodeId: 'hello', mode: 'through' }, 'stale')).status, 412)
+  await expectStatus(start({ nodeId: 'hello', mode: 'through' }, 'stale'), 412)
   assert.deepEqual(await workflows.list(), [])
   async function run(nodeId: string, mode = 'through') {
     const target = { nodeId, mode }
-    const res = await start(target)
-    assert.equal(res.status, 200)
-    const { runId } = await res.json() as { runId: string }
+    const { runId } = await expectJson(start(target)) as { runId: string }
     await workflows.waitForIdle()
     const view = (await workflows.get(runId))!
     assert.deepEqual(view.target, target)
@@ -166,12 +157,10 @@ test('manual node runs validate the saved graph and stop at the requested step o
   assert.equal((body.output as any).stdout, '第 0 轮\n')
   const loop = await run('repeat')
   assert.equal(loop.callCount, 3)
-  assert.equal((loop.output as any).results.length, 3)
+  expectLength((loop.output as any).results, 3)
   const check = await run('check')
   assert.deepEqual(check.output, { result: true })
-  const skipped = await start({ nodeId: 'fallback', mode: 'only', reuseRunId: check.runId })
-  assert.equal(skipped.status, 400)
-  assert.equal((await skipped.json() as any).error.code, 'UPSTREAM_UNAVAILABLE')
+  assert.equal((await expectJson(start({ nodeId: 'fallback', mode: 'only', reuseRunId: check.runId }), 400) as any).error.code, 'UPSTREAM_UNAVAILABLE')
   const missed = await run('fallback')
   assert.equal(missed.error?.code, 'TARGET_NOT_REACHED')
   assert.equal(missed.callCount, 4, 'did not execute the unrelated branch')
@@ -184,9 +173,7 @@ test('manual node runs validate the saved graph and stop at the requested step o
   assert.equal(definitions.get(definitionId)!.revision, revision)
   const graph = definitions.load(definitions.get(definitionId)!).graph
   const draft = definitions.saveGraph({ id: definitionId, nodes: graph.nodes, edges: [] })
-  const incomplete = await start({ nodeId: 'fallback', mode: 'only' }, draft.revision)
-  assert.equal(incomplete.status, 400)
-  assert.equal((await incomplete.json() as any).error.code, 'INVALID_GRAPH')
+  assert.equal((await expectJson(start({ nodeId: 'fallback', mode: 'only' }, draft.revision), 400) as any).error.code, 'INVALID_GRAPH')
 })
 
 test('through skips side effects once the last iteration cannot reach the target', async t => {
@@ -257,7 +244,7 @@ test('single-node reuse rejects a rewired last edge before starting an external 
   await assert.rejects(workflows.start('chain', undefined, {
     target: { mode: 'only', nodeId: 'step3', reuseRunId: runId },
   }), { code: 'UPSTREAM_UNAVAILABLE' })
-  assert.equal((await workflows.list()).length, 1)
+  expectLength((await workflows.list()), 1)
 })
 
 test('node run scope survives suspension, revision changes and host restart', async t => {
@@ -265,7 +252,7 @@ test('node run scope survives suspension, revision changes and host restart', as
   writeSteps(workflowDir, 'review', ['delay', { durationMs: 1 }], ['human.confirm', { question: '继续？' }],
     ['bash', { command: 'echo {{prev}}' }], ['human.confirm', { question: '不应执行' }])
   const first = await startExampleHost({ workflowDir })
-  const { workflows, definitions } = first.host.ctx
+  const { workflows, definitions } = first.ctx
   const revision = definitions.get('review')!.revision
   const cases = [
     { mode: 'only', nodeId: 'step2' },
@@ -280,16 +267,15 @@ test('node run scope survives suspension, revision changes and host restart', as
     }
     definitions.saveGraph({ id: 'review', nodes: [], edges: [] })
   } finally {
-    await first.host.stop()
+    await first.stop()
   }
   const second = await hostFor(t, { workflowDir, dataDir: first.dataDir })
-  const resumed = second.host.ctx.workflows
+  const resumed = second.ctx.workflows
   for (const [index, wait] of waits.entries()) {
     await resumed.resume(wait.waitId, true)
     await resumed.waitForIdle()
     const view = (await resumed.get(wait.runId))!
-    assert.equal(view.revision, revision)
-    assert.equal(view.status, 'completed')
+    expectFields(view, { revision, status: 'completed' })
     assert.equal(view.callCount, index ? 3 : 1)
     assert.deepEqual(view.target, cases[index])
     assert.equal(index ? (view.output as any).stdout : view.output, index ? 'true\n' : true)

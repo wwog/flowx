@@ -3,6 +3,7 @@ import test from 'node:test'
 import { writeFileSync } from 'node:fs'
 import { refreshDelay } from '../packages/agent-codex/src/subscription.ts'
 import { SubscriptionCache } from '../packages/apps/src/subscription.ts'
+import { expectFields, expectLength } from './assertions.ts'
 import { agentJson, codexOptions } from './agent-helpers.ts'
 import { hostFor } from './host-helpers.ts'
 
@@ -37,7 +38,7 @@ test('a rolling Codex notification coalesces across views and reloads the verifi
   const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
   const read = () => h.url('/api/apps/quotas', { ...post, body: { id: 'codex', wait: true } })
   const events: string[] = []
-  h.host.ctx.on('flowx/client-invalidate', key => events.push(key))
+  h.ctx.on('flowx/client-invalidate', key => events.push(key))
   assert.deepEqual(await (await read()).json(), [])
   assert.ok((await h.url('/api/apps/codex/connect', post)).ok)
   assert.ok(events.includes('app-bindings'))
@@ -59,7 +60,7 @@ test('a rolling Codex notification coalesces across views and reloads the verifi
   assert.equal(quota.allowed, false)
   assert.equal(quota.windows[0].used, 12, 'a sparse notification never overwrites the account snapshot')
   assert.doesNotMatch(JSON.stringify(quota), /private|exclude-me|refreshAfterMs/)
-  assert.deepEqual(await (await h.url('/api/apps/quotas', { ...post, body: { id: 'other' } })).json(), [])
+  assert.deepEqual(await h.json('/api/apps/quotas', { ...post, body: { id: 'other' } }), [])
 })
 
 test('Codex reads localized usage rows for the selected identity and drops untrusted actions and foreign snapshots', async t => {
@@ -70,7 +71,7 @@ test('Codex reads localized usage rows for the selected identity and drops untru
   const h = await hostFor(t, config)
   const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
   const call = (action: string) => h.url('/api/apps/codex/' + action, post)
-  const read = async () => (await (await h.url('/api/apps/quotas', post)).json())[0].quota
+  const read = async () => (await h.json('/api/apps/quotas', post))[0].quota
   const local = globalThis.fetch
   const requests: RequestInit[] = []
   let user = 'exclude-me', workspace = 'fixture-team'
@@ -91,9 +92,8 @@ test('Codex reads localized usage rows for the selected identity and drops untru
   })
   assert.ok((await call('connect')).ok)
   const quota = await read()
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0].redirect, 'error')
-  assert.equal(requests[0].body, undefined)
+  expectLength(requests, 1)
+  expectFields(requests[0], { redirect: 'error', body: undefined })
   const headers = new Headers(requests[0].headers)
   assert.equal(headers.get('authorization'), 'Bearer fixture')
   assert.equal(headers.get('chatgpt-account-id'), workspace)
@@ -101,9 +101,8 @@ test('Codex reads localized usage rows for the selected identity and drops untru
     windows: [{ minutes: 300, used: 59, resetAt: 1800000000000 }, { minutes: 10080, used: 16 }],
     menu: { source: 'included', heading: '来自套餐', rows: [{ label: '本周期', value: '剩余 41%', hover: '今天重置' }] } })
   const details = await (await call('details')).json()
-  assert.equal(details.resets, 2)
-  assert.equal(details.menu, undefined)
-  assert.equal(requests.length, 1)
+  expectFields(details, { resets: 2, menu: undefined })
+  expectLength(requests, 1)
   for (const foreign of ['workspace', 'user', 'key']) {
     workspace = foreign === 'workspace' ? 'other' : 'fixture-team'
     user = foreign === 'user' ? 'other' : 'exclude-me'
@@ -117,5 +116,5 @@ test('Codex reads localized usage rows for the selected identity and drops untru
       assert.equal(fallback.windows[0].used, 12)
     }
   }
-  assert.equal(requests.length, 3)
+  expectLength(requests, 3)
 })

@@ -4,6 +4,7 @@ import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, s
 import { join } from 'node:path'
 import { SqliteDefinitions } from '../packages/runtime/src/index.ts'
 import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
+import { expectLength } from './assertions.ts'
 import { makeTempDir } from './helpers.ts'
 
 function source(id: string, message = 'hi'): string {
@@ -76,8 +77,18 @@ test('a canvas save replaces only its own file and preserves the last complete s
   assert.deepEqual(defs.get('alpha'), initial)
   assert.equal(readFileSync(file, 'utf8'), source('alpha'))
   assert.deepEqual(readdirSync(dir).sort(), ['alpha.flowx.json', 'backup'])
-  db.exec('DROP TRIGGER fail_commit')
-  defs.saveGraph(spec)
+  db.exec(`DROP TRIGGER fail_commit;
+    CREATE TRIGGER fail_remove AFTER DELETE ON definition_current BEGIN INSERT INTO deferred VALUES (1); END`)
+  assert.throws(() => defs.deleteGraph('alpha'), /FOREIGN KEY/)
+  assert.deepEqual(defs.get('alpha'), initial)
+  assert.equal(readFileSync(file, 'utf8'), source('alpha'))
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  db.exec('DROP TRIGGER fail_remove')
+  const saved = defs.saveGraph(spec)
+  spec.nodes[0].config.message = 'caller mutated'
+  assert.deepEqual(defs.load(saved).graph, JSON.parse(saved.artifact).graph)
+  assert.deepEqual(defs.load(initial).graph, JSON.parse(initial.artifact).graph)
+  assert.deepEqual(defs.load(saved).graph, JSON.parse(saved.artifact).graph)
   assert.equal(statSync(file).mode & 0o777, 0o600)
   assert.equal(readFileSync(backup, 'utf8'), source('alpha'))
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).graph.nodes[0].config.message, 'changed')
@@ -118,6 +129,20 @@ test('definitions: identical content keeps revision, edits create a new current 
   assert.ok(first.revision.length === 64)
   assert.equal(first.title, undefined)
 
+  const changes = () => db.prepare('SELECT total_changes() AS n').get()!.n
+  const before = changes()
+  const restart = new SqliteDefinitions(db)
+  assert.deepEqual(restart.registerDirectory(workflows), [])
+  assert.equal(changes(), before)
+  const read = t.mock.method(restart, 'get')
+  for (const item of restart.editorList()) assert.equal(restart.load(item).id, item.id)
+  assert.equal(read.mock.callCount(), 0)
+  const duplicate = join(workflows, 'duplicate.flowx.json')
+  writeFileSync(duplicate, source('alpha', 'competing'))
+  assert.equal(restart.registerDirectory(workflows).length, 2)
+  assert.equal(changes(), before)
+  unlinkSync(duplicate)
+
   const spec = JSON.parse(source('alpha'))
   assert.deepEqual(JSON.parse(first.artifact), spec)
   writeFileSync(aPath, JSON.stringify({ graph: spec.graph, id: spec.id }, null, 2))
@@ -153,7 +178,7 @@ test('definitions: duplicate ids in two files are rejected without registering e
   t.after(() => closeFlowxDatabase(dir))
   const definitions = new SqliteDefinitions(db)
   const errors = definitions.registerDirectory(workflows)
-  assert.equal(errors.length, 2)
+  expectLength(errors, 2)
   assert.ok(errors.every((item) => item.error.includes('used by multiple workflow files')))
   assert.equal(definitions.get('same'), undefined)
   assert.deepEqual(definitions.list(), [])
@@ -171,7 +196,7 @@ test('definitions: syntax or graph validation failures are reported per file and
   t.after(() => closeFlowxDatabase(dir))
   const definitions = new SqliteDefinitions(db)
   const errors = definitions.registerDirectory(workflows)
-  assert.equal(errors.length, 2)
+  expectLength(errors, 2)
   assert.deepEqual(errors.map((item) => item.file).sort(), [join(workflows, 'no-graph.flowx.json'), join(workflows, 'syntax.flowx.json')])
   assert.deepEqual(definitions.list().map((item) => item.id), ['good'])
 })

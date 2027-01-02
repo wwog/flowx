@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { FlowxError, defineGraphWorkflow, z } from '../packages/sdk/src/index.ts'
 import { SqliteDefinitions } from '../packages/runtime/src/index.ts'
 import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
+import { expectFields, expectLength } from './assertions.ts'
 import { coreFor, echoNode, makeTempDir, runToIdle, writeGraph, writeSteps } from './helpers.ts'
 
 test('defineGraphWorkflow rejects invalid topology with INVALID_GRAPH', () => {
@@ -57,8 +58,8 @@ test('graph workflow skips trigger nodes, resolves {{input}}/{{nodeId}} template
   const record = harness.definitions.get('graph-basic')!
   const definition = harness.definitions.load(record)
   assert.deepEqual(definition.triggers, [{ id: 'manual', type: 'manual', config: {} }])
-  assert.equal(definition.graph.nodes.length, 3)
-  assert.equal(definition.graph.edges.length, 2)
+  expectLength(definition.graph.nodes, 3)
+  expectLength(definition.graph.edges, 2)
 
   const { runId } = await harness.workflows.start(
     'graph-basic',
@@ -125,9 +126,8 @@ test('graph workflow wait/resume replays completed steps and continues after the
     ],
   })
 
-  const { runId } = await harness.workflows.start('graph-wait', { name: 'Bob' })
-  await harness.workflows.waitForIdle()
-  const waiting = await harness.workflows.get(runId)
+  const waiting = await runToIdle(harness.workflows, 'graph-wait', { name: 'Bob' })
+  const { runId } = waiting
   assert.equal(waiting?.status, 'waiting')
   assert.deepEqual(waiting?.wait?.payload, { question: 'Q for Bob' })
   assert.equal(asks, 1)
@@ -201,9 +201,7 @@ test('SqliteDefinitions.saveGraph writes a data-only graph, bumps revision, and 
   const source = readFileSync(file, 'utf8')
   assert.deepEqual(JSON.parse(source).graph, { nodes, edges })
   assert.match(source, /saved-graph/)
-  assert.equal(first.id, 'saved-graph')
-  assert.equal(first.title, 'Saved graph')
-  assert.equal(first.description, 'written by test')
+  expectFields(first, { id: 'saved-graph', title: 'Saved graph', description: 'written by test' })
   assert.equal(definitions.list().filter((item) => item.id === 'saved-graph').length, 1)
 
   const loaded = definitions.load(first)
@@ -296,9 +294,8 @@ test('graph templates preserve whole-placeholder types, resolve nested arrays/ob
       inner: { keep: 'still-literal', pick: 'packed-Ada' },
     },
   }
-  const { runId } = await workflows.start('template-types', input)
-  await workflows.waitForIdle()
-  const run = await workflows.get(runId)
+  const run = await runToIdle(workflows, 'template-types', input)
+  const { runId } = run
   assert.equal(run?.status, 'completed')
   assert.deepEqual(run.output, expected)
   const events = await workflows.getEvents(runId)

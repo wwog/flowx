@@ -1,7 +1,8 @@
-/// <reference lib="dom" />
+import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { boot, installDom, mockEventSource, moduleUrl } from './dom.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { boot, installDom, mockApi, mockEventSource, moduleUrl, present } from './dom.ts'
 
 test('client kernel: loads plugins in inject order, renders slots, and propagates effect cleanup', async (t) => {
   const a = moduleUrl(
@@ -183,9 +184,8 @@ test('the cover is independent of shell mounting, survives root replacement and 
   await kernel.updateModules([{ ...plugin, rev: '2' }])
   assert.equal(cover.textContent, 'night')
   finished.resolve()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(cover.textContent, 'disposed')
-  assert.equal(cover.isConnected, false)
+  await setImmediate()
+  expectFields(cover, { textContent: 'disposed', isConnected: false })
   assert.equal(root.hasAttribute('inert'), false)
   assert.equal(document.documentElement.hasAttribute('data-flowx-opening'), false)
 })
@@ -213,7 +213,7 @@ test('a broken opening cannot block the shell or hide a fatal startup error', as
   t.mock.method(console, 'warn', () => warned.resolve())
   const kernel = await boot({ splash: { url: moduleUrl('throw new Error("broken opening")') }, plugins: [] })
   await warned.promise
-  await new Promise(resolve => setImmediate(resolve))
+  await setImmediate()
   assert.equal(document.getElementById('flowx-splash'), null)
   assert.ok(!kernel.root.hasAttribute('inert'))
   document.body.innerHTML = covered
@@ -222,7 +222,7 @@ test('a broken opening cannot block the shell or hide a fatal startup error', as
     plugins: [{ name: 'invalid', url: moduleUrl('export const inject = []') }],
   }), /does not export apply/)
   assert.equal(document.getElementById('flowx-splash'), null)
-  assert.ok(document.querySelector('#flowx-root:not([inert]) .flowx-error'))
+  present('#flowx-root:not([inert]) .flowx-error')
 })
 
 test('startup failure disposes earlier plugins in reverse order and removes their services', async t => {
@@ -263,7 +263,7 @@ test('rendering one slot into two containers gives each mount its own cleanup', 
   await kernel.updateModules([])
   assert.deepEqual(disposed, ['left', 'right', 'next'])
   kernel.slots.renderInto(right, 'page')
-  assert.equal(disposed.length, 3)
+  expectLength(disposed, 3)
 })
 
 test('an unloaded view cannot register new services, effects or event listeners', async t => {
@@ -275,7 +275,11 @@ test('an unloaded view cannot register new services, effects or event listeners'
   const off = context.on('tick', tick)
   off()
   const replacement = kernel.createContext('next')
+  context.on('tick', tick)
   replacement.on('tick', tick)
+  kernel.emit('tick')
+  assert.equal(calls, 1)
+  calls = 0
   await kernel.updateModules([])
   kernel.emit('tick')
   assert.equal(calls, 1)
@@ -314,24 +318,24 @@ test('a stalled remote event poll times out and reconnects from a fresh snapshot
   t.after(installDom())
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const calls: Array<string | null> = []
-  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+  mockApi(t, (_url, init) => {
     calls.push(new Headers(init.headers).get('x-flowx-events'))
-    if (calls.length === 1) return Response.json({ id: 'old', events: [] })
+    if (calls.length === 1) return { id: 'old', events: [] }
     if (calls.length === 2) return new Promise<Response>((_, reject) => {
       init.signal!.addEventListener('abort', () => reject(init.signal!.reason))
     })
-    return Response.json({ id: 'new', events: [['hello', '{"key":"fresh"}']] })
+    return { id: 'new', events: [['hello', '{"key":"fresh"}']] }
   })
   const kernel = await boot({ plugins: [], pollEvents: true, events: '/flowx/client-events' })
   t.after(() => kernel.eventSource.close())
   let refreshed
   kernel.on('invalidate', (key: string) => { refreshed = key; kernel.eventSource.close() })
-  await new Promise(resolve => setImmediate(resolve))
+  await setImmediate()
   assert.deepEqual(calls, [null, 'old'])
   t.mock.timers.tick(30_000)
-  await new Promise(resolve => setImmediate(resolve))
+  await setImmediate()
   t.mock.timers.tick(2_000)
-  await new Promise(resolve => setImmediate(resolve))
+  await setImmediate()
   assert.deepEqual(calls, [null, 'old', null])
   assert.equal(refreshed, 'fresh')
 })

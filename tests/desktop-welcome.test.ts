@@ -1,8 +1,8 @@
-/// <reference lib="dom" />
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test, { type TestContext } from 'node:test'
-import { moduleUrl, setupClient } from './dom.ts'
+import { expectFields } from './assertions.ts'
+import { expectAttribute, fire, moduleUrl, setupClient } from './dom.ts'
 import { sleep } from './helpers.ts'
 
 const source = readFileSync(new URL('../desktop/plugins/ui-welcome/client.js', import.meta.url), 'utf8')
@@ -18,7 +18,7 @@ async function desktop(t: TestContext, { label = 'main', seen = false, reduced =
     showModal(this: HTMLDialogElement) { this.open = true },
     close(this: HTMLDialogElement) {
       this.open = false
-      this.dispatchEvent(new window.Event('close'))
+      fire(this, 'close')
     },
   })
   Object.assign(window.HTMLMediaElement.prototype, {
@@ -48,7 +48,7 @@ async function desktop(t: TestContext, { label = 'main', seen = false, reduced =
     kernel, actions, revoked, attempts: () => attempts,
     async reveal() {
       hidden = false
-      document.dispatchEvent(new window.Event('visibilitychange'))
+      fire(document, 'visibilitychange')
       await sleep(0)
     },
   }
@@ -63,24 +63,21 @@ test('the desktop introduction plays the widescreen film with sound at 1.25× an
   assert.equal(dialog.querySelector('button')?.textContent.trim(), '跳过')
   assert.equal(video.src, 'blob:video/mp4')
   assert.equal(video.width / video.height, 16 / 9)
-  assert.equal(video.muted, false)
-  assert.equal(video.defaultMuted, false)
+  expectFields(video, { muted: false, defaultMuted: false })
   assert.equal(video.controls, false, 'WebKit puts its volume slider behind Skip')
   const sound = dialog.querySelector<HTMLButtonElement>('button[aria-label="静音"]')!
   sound.click()
   assert.equal(video.muted, true)
-  video.dispatchEvent(new window.Event('volumechange'))
-  assert.equal(sound.getAttribute('aria-label'), '打开声音')
+  fire(video, 'volumechange')
+  expectAttribute(sound, 'aria-label', '打开声音')
   sound.click()
-  assert.equal(video.muted, false)
-  assert.equal(video.defaultPlaybackRate, 1.25)
-  assert.equal(video.playbackRate, 1.25)
+  expectFields(video, { muted: false, defaultPlaybackRate: 1.25, playbackRate: 1.25 })
   assert.equal(attempts(), 1)
   assert.deepEqual(actions, ['video'])
-  video.dispatchEvent(new window.Event('playing'))
-  video.dispatchEvent(new window.Event('playing'))
+  fire(video, 'playing')
+  fire(video, 'playing')
   assert.deepEqual(actions, ['video', 'seen'])
-  video.dispatchEvent(new window.Event('ended'))
+  fire(video, 'ended')
   assert.equal(modal(), null)
   assert.deepEqual(actions, ['video', 'seen'])
   await sleep(0)
@@ -105,8 +102,7 @@ test('manual playback retains sound and speed when automatic motion is disabled'
   const video = dialog.querySelector('video')!
   dialog.querySelector<HTMLButtonElement>('button[aria-label="播放"]')!.click()
   assert.equal(attempts(), 1)
-  assert.equal(video.muted, false)
-  assert.equal(video.playbackRate, 1.25)
+  expectFields(video, { muted: false, playbackRate: 1.25 })
 })
 
 test('an already seen introduction and secondary windows cannot open the dialog', async t => {

@@ -15,7 +15,8 @@ const [mode, target] = process.argv.slice(2)
 if (!['dev', 'test', 'build', 'release'].includes(mode) || process.arch !== 'arm64' || process.platform !== 'darwin') {
   throw Error('Expected dev, test, build or release on macOS arm64')
 }
-const dir = join(root, '.tmp/desktop-' + mode)
+const coldStart = mode === 'test' && target === 'perf'
+const dir = join(root, '.tmp/desktop-' + (coldStart ? 'perf' : mode))
 const browserTest = mode === 'test' && target === 'browser'
 const dev = mode === 'dev' || mode === 'test'
 const require = createRequire(import.meta.url)
@@ -25,7 +26,7 @@ const write = (name, text) => writeFileSync(join(dir, name), text)
 const read = path => readFileSync('desktop/src/' + path, 'utf8')
 write('package.json', JSON.stringify({ name: 'flowx', productName: 'Flowx', version: manifest.version, main: 'main.cjs' }))
 const options = { bundle: true, format: 'cjs', platform: 'node', target: 'node24', external: ['electron'] }
-const entry = browserTest ? 'tests/electron/agent-browser.mjs' : mode === 'test' ? 'tests/electron/smoke.mjs' : 'desktop/main.mjs'
+const entry = coldStart ? 'tests/electron/performance.mjs' : browserTest ? 'tests/electron/agent-browser.mjs' : mode === 'test' ? 'tests/electron/smoke.mjs' : 'desktop/main.mjs'
 await build({ ...options, entryPoints: [entry], outfile: join(dir, 'main.cjs') })
 // Keep renderer code as functions so contextBridge can install it in the page
 // before the first client module runs. Never evaluate code supplied by a frame.
@@ -55,7 +56,10 @@ execFileSync('xcrun', ['clang++', '-std=c++17', '-arch', 'arm64', '-mmacosx-vers
   '-bundle', '-fobjc-arc', '-undefined', 'dynamic_lookup', '-framework', 'Cocoa',
   '-framework', 'UniformTypeIdentifiers', '-framework', 'AVFAudio',
   '-I', resolve(dirname(process.execPath), '../include/node'), 'desktop/mac.mm', '-o', addon], { stdio: 'inherit' })
-if (dev) {
+if (coldStart) {
+  const { measureColdStart } = await import('./performance-desktop.mjs')
+  console.log(JSON.stringify(await measureColdStart(require('electron'), dir, root)))
+} else if (dev) {
   const env = { ...process.env, FLOWX_WORKSPACE: root }
   if (mode === 'test') {
     const temp = mkdtempSync(join(tmpdir(), 'flowx-electron-test-'))

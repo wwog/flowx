@@ -37,7 +37,7 @@
 
 1. `flowx-definitions` 只扫描 `<dataDir>/workflows/` 下的 `*.flowx.json` 文件。逐个解析并校验画布，同一目录中 ID 重复的文件都不登记。一个文件出错不影响其他有效文件。
 2. 保存原始文件的 `sourceHash` 和规范化内容的 `revision`。同一内容对应同一版本，修改内容生成新版本。SQLite 的 `definition_current` 保存当前指针，旧快照用于重放和运行历史。启动扫描后，源路径位于该目录之外的版本只保留历史快照，不能继续调度或写回外部文件。
-3. `PUT /api/workflows/:id/graph` 调用 `SqliteDefinitions.saveGraph`。先校验节点、已有连线和 JSON，允许尚未连完的图。写回或删除前确认路径指向普通文件并核对 `sourceHash`，符号链接或内容不一致时返回 409。更新时先在同目录写完临时文件，再替换原文件。新建时独占创建 `<dataDir>/workflows/<id>.flowx.json`，不覆盖同名文件。SQLite 提交失败时恢复原内容或撤回新文件。成功后发出带工作流 ID 的 `flowx/definitions-changed`。
+3. `PUT /api/workflows/:id/graph` 调用 `SqliteDefinitions.saveGraph`。先校验节点、已有连线和 JSON，允许尚未连完的图。写回或删除前确认路径指向普通文件并核对 `sourceHash`，符号链接或内容不一致时返回 409。更新时先在同目录写完临时文件，再替换原文件。新建时独占创建 `<dataDir>/workflows/<id>.flowx.json`，不覆盖同名文件。保存和删除共用 `commitSource`。先在事务内更新 SQLite，再改动文件。提交失败时恢复原文件或撤回新文件，成功后才发出带工作流 ID 的 `flowx/definitions-changed`。
 4. `POST /api/workflows/:id/clone` 调用 `SqliteDefinitions.cloneGraph`，用当前显示名称加「（副本）」命名，重名时追加序号。副本使用新的 `workflow-<UUID>`，保留说明及整张图，复用保存流程的校验、文件写入和版本登记。含非手动触发节点时，在登记事务里同时关闭副本的自动触发。源工作流的运行记录和按 ID 配置的外部入口仍归原 ID。
 5. `GET /api/workflows/:id/export` 返回单个 `*.flowx.json` 附件。使用当前记录的 `id`、可选的 `title`（含显示名称覆盖）和 `description`、已登记版本的 `graph`。文件不包含路径、版本、派生触发器、开关、执行历史或外部依赖。节点配置原样保留，包括脚本和子工作流 ID。
 6. `POST /api/workflows/import` 将请求体直接交给 `SqliteDefinitions.importGraph`。用 SDK 的 `parseWorkflowCanvas` 校验完整文件，允许未完成的图。通过后复用克隆的写入流程，始终生成新的 `workflow-<UUID>`，不使用上传文件名或原 ID 作为路径。名称取文件标题或原 ID，重名时加「（导入）」「（导入 2）」等后缀。含非手动触发节点时在登记事务中关闭自动触发。返回 `{ ok, workflow }`，包含新工作流的编辑视图。
@@ -55,8 +55,8 @@
 普通节点沿唯一出边前进，`flow.if` 根据返回的 `result` 选择 `true` 或 `false` 出口。循环体外遇到没有后续连线的出口时，当前结果即为工作流输出。解释器对执行步数设置 100000 的上限，超限报 `GRAPH_STEP_LIMIT`。单个循环还会检查 `maxIterations`，超限报 `GRAPH_CONFIG_ERROR`。
 
 - 工作台从连线反查上游步骤，结合输出 JSON Schema 的 description、最近运行的字段和脚本声明的输出说明生成变量选择列表。以首元素展示数组路径，迭代体可选当前元素。选择器只提供编辑提示。分支是否执行和变量是否存在由实际路径决定。
-- 节点声明 `graphContext: true` 时，解释器保留字面配置，并通过第四个调用参数传入独立的作用域快照。runtime 将快照放在 `exec.graphContext`，按 `canonicalJson({ input: rawInput, context })` 计算 inputHash。`step/started` 记录 `graphContext: true` 和步骤配置，重放时从已记录的步骤结果重建上下文，避免重复保存整份快照。重放已完成和已挂起的调用时以历史标志选择模板模式，不依赖当前插件是否存在或是否更改声明。
-- 模板提供受限的 `{{path}}` 占位符插值（只读 `input`、`prev`、已完成节点 id 的输出，以及循环内的 `loop.index` / `loop.item` / `loop.results`），不支持函数调用、运算或任意表达式。整串占位符保留原类型，嵌在字符串里则转成字符串/JSON。模板只读取对象自有属性（`hasOwnProperty`），`{{constructor}}` / `{{__proto__.x}}` 等原型链路径按缺失路径报 `GRAPH_TEMPLATE_ERROR`。节点 id 不允许 `input` / `prev` / `loop` 或 `Object.prototype` 上的名字。
+- 节点声明 `graphContext: true` 时，解释器传入字面配置的副本，并通过第四个调用参数传入独立的作用域快照。runtime 将快照放在 `exec.graphContext`，按 `canonicalJson({ input: rawInput, context })` 计算 inputHash。`step/started` 记录 `graphContext: true` 和步骤配置，重放时从已记录的步骤结果重建上下文，避免重复保存整份快照。重放已完成和已挂起的调用时以历史标志选择模板模式，不依赖当前插件是否存在或是否更改声明。
+- 模板提供受限的 `{{path}}` 占位符插值（只读 `input`、`prev`、已完成节点 id 的输出，以及循环内的 `loop.index` / `loop.item` / `loop.results`），不支持函数调用、运算或任意表达式。整串占位符保留原类型，对象和数组按值复制，避免节点改写工作流输入、上游结果或循环数据。嵌在字符串里的值转成字符串/JSON。模板只读取对象自有属性（`hasOwnProperty`），`{{constructor}}` / `{{__proto__.x}}` 等原型链路径按缺失路径报 `GRAPH_TEMPLATE_ERROR`。节点 id 不允许 `input` / `prev` / `loop` 或 `Object.prototype` 上的名字。
 
 ### 循环体与变量作用域
 
@@ -151,9 +151,11 @@ SDK 从唯一入口跟踪循环体归属。`body` 进入新区域，返回所属
 
 ### 摘要与详情
 
-SQLite 的 `listSummaries` 读取创建事件、末条事件和最新步骤序号，得到工作流版本、时间、状态和调用总数。自动重试共用原调用序号。查询等待时，`findWaitRun` 通过等待 ID 索引定位运行。启动恢复和历史分页可直接使用摘要。详情请求只读取一次日志并还原大字段，状态和事件共用这份快照。参见[长流程与摘要测试](../tests/runtime-scale.test.ts)。
+SQLite 的 `listSummaries` 读取创建事件、末条事件和最新步骤序号，得到工作流版本、时间、状态和调用总数。自动重试共用原调用序号。查询等待时，`findWaitRun` 通过等待 ID 索引定位运行。启动恢复利用终态不可变的规则，通过仅包含终态事件的 `run_ends` 索引排除已完成、已失败或已取消的运行，保留中断、等待和待重试的运行。详情请求只读取一次日志并还原大字段，状态和事件共用这份快照。参见[长流程与摘要测试](../tests/runtime-scale.test.ts)。
 
-`RunStore` 的 `appendIfSeq`、`listSummaries`、`findWaitRun` 都是可选能力。未实现时，运行时在同一个同步调用中读回日志核对末尾序号再追加，或从事件推导摘要和等待位置。完整日志仍是恢复依据。
+请求 `GET /api/runs` 时，带上 `page` 或 `pageSize` 即可分页。SQLite 的 `summaryPage` 按末条事件时间倒序取本页及相邻的运行 ID，同时统计总数。若相邻记录与页内记录时间相同，再按时间排名并取出跨页的完整同毫秒分组。每页均按原有的 `localeCompare` 顺序处理同毫秒的 ID，再读取本页摘要。精确计数和排序仍需处理匹配的 ID。历史页不会还原输入和输出。带 `overview=1` 的工作流概览按当前实例隔离，另查活跃摘要，避免新完成的记录将仍在执行的任务挤出面板。参见[分页一致性测试](../tests/run-history-api.test.ts)。
+
+`RunStore` 的 `appendIfSeq`、`listSummaries`、`summaryPage`、`findWaitRun` 都是可选能力。未提供分页能力时，运行时对摘要执行相同的筛选、排序和切页。缺少其他能力时，运行时在同一个同步调用中读回日志核对末尾序号再追加，或从事件推导摘要和等待位置。完整日志仍是恢复依据。
 
 普通步骤仅访问当前元素或下标时，解释器不会复制此前的全部结果。显式读取 `loop.results`、`loop.errors` 或请求完整 `graphContext` 快照时，仍需处理相应数据。子流程插件通过运行事件跟踪在途父链和根运行累计调用数，恢复后缺少父链时才从摘要重建。参见[子流程测试](../tests/workflow-call.test.ts)。
 
@@ -194,7 +196,7 @@ SQLite 的 `listSummaries` 读取创建事件、末条事件和最新步骤序�
 
 工作流步骤可在 `config` 之外声明 `retry: { maxAttempts, initialDelayMs, backoff }`。三个字段各自可选，默认 3、1000、2。次数包含首次，范围 1–20。初始毫秒数为 1–60000 的整数，系数为 1–10。触发器与解释器循环节点不接受策略。策略随画布版本固定，不参与节点输入。纯计算和幂等节点第 n 次执行抛出临时错误时，等待毫秒数为 `max(retryAfterMs, min(60000, ceil(initialDelayMs × backoff^(n-1))))`。超过 2147483647 毫秒的提示转人工核实。
 
-`run/retry-scheduled` 在一个事件里保存该次错误与 UTC 截止时间。该调用保留 `step/started`，暂不写 `step/failed`。driver 退出，计时器不占用在途执行。`waitForIdle()` 只等待活动 driver，不等待未来的定时器。到期时按日志序号和状态条件追加 `run/retrying`，按原版本重放，沿用 `callIndex`、输入哈希与幂等键。取消和停机清除内存计时器。重启按 `retryAt` 恢复，重复恢复不会增加计时器。计时器唤醒不授予外部调用执行权限。
+`run/retry-scheduled` 在一个事件里保存该次错误与 UTC 截止时间。该调用保留 `step/started`，暂不写 `step/failed`。正常执行直接用这次写入的序号和截止时间设定计时器，重启时才从日志读取重试计划。driver 退出，计时器不占用在途执行。`waitForIdle()` 只等待活动 driver，不等待未来的定时器。到期时按日志序号和状态条件追加 `run/retrying`，按原版本重放，沿用 `callIndex`、输入哈希与幂等键。取消和停机清除内存计时器。重启按 `retryAt` 恢复，重复恢复不会增加计时器。计时器唤醒不授予外部调用执行权限。
 
 运行详情的 `interruption` 含 `callIndex`、`attempt`、`node` 和 `canConfirm`。`POST /api/runs/:runId/retry` 要求提供 `{ callIndex, attempt }`，工作台和 Agent 都绑定看到的尝试。若已核实外部动作成功，可提交 `POST /api/runs/:runId/confirm`，传入 `{ callIndex, attempt, output }`。只有原始和当前 effect 都为 `external`、当前节点未声明 `resumeKey` 的中断调用可补录。用当前输出 schema 和 JSON 规则校验后，一次条件追加 `step/completed` 并标记 `confirmed: true`，恢复时复用输出。过期决定或重复提交返回 409，输出不合法返回 400。协议不会自动核查第三方系统，也不撤销已发生的动作。
 
@@ -220,7 +222,7 @@ Jira、TAPD 通用读取遇到网络错误或 HTTP 408、429、500、502、503�
 - **定时触发编辑**默认使用「面板选择」，也可切换到「Cron 表达式」。两个标签共用 `trigger.schedule.config.cron`，时区和输入独立保存。面板生成 5 段规则，固定间隔只列出能整除一小时的分钟数或整除一天的小时数。每天、周一至周五、每周多选和每月指定日期（含 `L` 月末）按配置时区执行。面板可回显对应的 5 段规则和秒为 0 的等价 6 段规则，其他表达式保留原文，用户选择新频率后才替换。
 - **触发器声明**由 `trigger.schedule`、`trigger.manual` 等画布节点派生。`definition.triggers` 保留每个触发器的 id 和配置，类型去掉 `trigger.` 前缀。这些节点只声明入口，不参与步骤执行。
 - **触发器的启动者是 host 插件**。`flowx-schedule` 扫描 definitions 的 `trigger.schedule`，用 Croner 按 `config.cron`（5 段或 6 段，支持 `timezone`）建立任务。到点调用 `ctx.workflows.start(definitionId, config.input ?? null, { trigger: { type:'schedule', definitionId, triggerId } })`。启动和无参数的 `flowx/definitions-changed` 会重建全部定时器。保存、克隆、导入或删除时，事件携带工作流 ID，只替换该工作流的定时器。在途记录按工作流实例标识与触发节点 ID 保留，调整节点顺序不会改变触发身份。`trigger-webhook` 为 host 配置的每个 hook 注册一条 public POST 路由，把请求转成 `start` / `resume`。`trigger-webhook` 和 `flowx-schedule` 都是可选的独立插件。
-- **自动触发开关**由 `PUT /api/workflows/:id/triggers` 接收 `{ enabled: boolean, expectedEnabled?: boolean, expectedAutoPaused?: boolean }`。主机写入前核对请求中指定的预期开关值和自动停用状态。右键「开启」与「保持停用」均要求开关关闭且仍有自动停用记录。前者执行正常启用检查，后者全程保持开关关闭。SQLite 表 `disabled_workflow_triggers` 仅记录关闭的工作流 ID。含非手动触发节点的克隆副本和导入工作流默认关闭。首次加入某类插件触发器时也会关闭开关。开关独立于定义版本，修改时不改写画布文件，不重排定时器。定时器每次触发先检查开关，保留已有的在途记录。运行时在写入 journal 之前拒绝已关闭工作流的新自动启动请求（`INVALID_STATE`）。触发器插件调用 `start` 需提供 `trigger` 元数据。省略该参数的直接调用、`manual`、`workflow` 和已有运行的恢复不受影响。Webhook 的 start 入口关闭时返回 409，resume 仍可用。
+- **自动触发开关**由 `PUT /api/workflows/:id/triggers` 接收 `{ enabled: boolean, expectedEnabled?: boolean, expectedAutoPaused?: boolean }`。主机写入前核对请求中指定的预期开关值和自动停用状态。右键「开启」与「保持停用」均要求开关关闭且仍有自动停用记录。前者执行正常启用检查，后者全程保持开关关闭。SQLite 表 `disabled_workflow_triggers` 仅记录关闭的工作流 ID。含非手动触发节点的克隆副本和导入工作流默认关闭。首次加入某类插件触发器时也会关闭开关。开关独立于定义版本，修改时不改写画布文件。关闭时保留已有定时计划和在途记录，定时器到点会检查开关并跳过启动。调度服务仍可返回计划时间，工作台概览对已关闭的工作流返回 `nextRunAt: null`。重新开启时只重排该工作流的定时器。运行时在写入 journal 之前拒绝已关闭工作流的新自动启动请求（`INVALID_STATE`）。触发器插件调用 `start` 需提供 `trigger` 元数据。省略该参数的直接调用、`manual`、`workflow` 和已有运行的恢复不受影响。Webhook 的 start 入口关闭时返回 409，resume 仍可用。
 - **手动执行和子流程调用跳过触发器**：UI 的“手动运行”和 `POST /api/runs` 直接走 `ctx.workflows.start(..., { trigger: { type:'manual', source:'http' } })`，不会调用任何触发器插件，也不会执行画布里的 `trigger.*` 节点。`workflow.call` 节点同样直接 `start` 子工作流，记录 `trigger: { type:'workflow', parentRunId, parentCallIndex, node:'workflow.call', definitionId }`。子工作流自己声明的 schedule/webhook 触发器不会被激活。正常自动运行则是由触发器插件带着自己的 `trigger` 元数据调用 `start`。
 - `run/created.trigger` 记录来源。`RunView.trigger` 原样暴露（run 快照列表/详情/UI 都能看到本次是 manual、schedule、webhook 还是 workflow 调用）。
 - `run/created.target` 记录手动运行的 `mode` 和 `nodeId`。重放时沿用原来的起点和停止条件。`only` 从指定步骤开始并结束，`through` 从入口走到目标第一次执行结束。若目标是循环控制节点，先完成循环体各轮，再返回聚合结果。若目标是循环体中的步骤，即使该步骤失败也在该处停止，前置步骤仍遵循所属循环的失败处理策略。

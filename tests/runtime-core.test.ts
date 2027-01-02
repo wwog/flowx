@@ -1,7 +1,28 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { FlowxError, z } from '../packages/sdk/src/index.ts'
-import { createCoreHarness, coreFor, echoNode, makeTempDir, writeSteps } from './helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { coreFor, createCoreHarness, echoNode, makeTempDir, runToIdle, writeSteps } from './helpers.ts'
+
+test('a node cannot mutate its cached config or an upstream value through its input', async t => {
+  const dir = makeTempDir()
+  writeSteps(dir, 'literal', ['literal', { nested: { n: 1 } }])
+  writeSteps(dir, 'template', ['mutate', { nested: '{{input}}' }], ['mutate', { nested: '{{input}}' }])
+  const h = coreFor(t, dir, { nodes: ['literal', 'mutate'].map(name => ({
+    name, graphContext: name === 'literal', effect: 'pure' as const,
+    input: z.any(), output: z.number(), execute: (input: { nested: { n: number } }) => input.nested.n++,
+  })) })
+  for (const id of ['literal', 'template']) {
+    await t.test(id, async () => {
+      const record = h.definitions.get(id)!
+      for (let i = 0; i < 2; i++) {
+        const run = await runToIdle(h.workflows, id, { n: 1 })
+        assert.equal(run.output, 1)
+        assert.deepEqual(h.definitions.load(record).graph, JSON.parse(record.artifact).graph)
+      }
+    })
+  }
+})
 
 test('executes a workflow, validates its output, and replays completed calls from the journal', async (t) => {
   const dir = makeTempDir('core-echo-')
@@ -9,11 +30,10 @@ test('executes a workflow, validates its output, and replays completed calls fro
 
   const execute = t.mock.fn(({ text }: { text: string }) => ({ text: text + '!' }))
   const nodes = [{ ...echoNode, execute }]
-  const harness = createCoreHarness(dir, { workflowDir: dir, nodes })
+  const harness = createCoreHarness(dir, { nodes })
 
-  const { runId } = await harness.workflows.start('echo', { text: 'hi' })
-  await harness.workflows.waitForIdle()
-  const view = await harness.workflows.get(runId)
+  const view = await runToIdle(harness.workflows, 'echo', { text: 'hi' })
+  const { runId } = view
   assert.equal(view?.status, 'completed')
   assert.deepEqual(view?.output, { text: 'hi!!' })
   assert.equal(execute.mock.callCount(), 2)
@@ -46,7 +66,7 @@ test('executes a workflow, validates its output, and replays completed calls fro
   await next.workflows.waitForIdle()
   assert.equal((await next.workflows.get(runId))?.status, 'completed')
   assert.equal(execute.mock.callCount(), 4)
-  assert.equal(next.runtime.errors.length, 0)
+  expectLength(next.runtime.errors, 0)
 })
 
 test('canvas steps wait for the previous node to settle and stop on errors', async (t) => {
@@ -122,11 +142,9 @@ test('wait/resume: validation, one-time use, no execute re-entry, and JSON Schem
   assert.equal(harness.executions(), 1)
 
   const waits = await harness.workflows.listWaits({ onlyOpen: true })
-  assert.equal(waits.length, 1)
+  expectLength(waits, 1)
   const wait = waits[0]!
-  assert.equal(wait.status, 'open')
-  assert.equal(wait.callIndex, 1)
-  assert.equal(wait.node, 'confirm')
+  expectFields(wait, { status: 'open', callIndex: 1, node: 'confirm' })
   assert.deepEqual(wait.payload, { q: 'sure?' })
   assert.deepEqual(wait.responseSchema, {
     $schema: 'https://json-schema.org/draft/2020-12/schema',

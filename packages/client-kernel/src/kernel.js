@@ -283,7 +283,7 @@ class SlotRegistry {
   constructor(kernel) {
     this.kernel = kernel
     this.records = new Map()
-    this.listeners = new Set()
+    this.changed = Symbol('slots changed')
     this.rendered = new WeakMap()
   }
 
@@ -333,18 +333,11 @@ class SlotRegistry {
   }
 
   onChange(listener) {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
+    return this.kernel.on(this.changed, listener)
   }
 
   notify(name) {
-    for (const listener of [...this.listeners]) {
-      try {
-        listener(name)
-      } catch (error) {
-        console.error('[flowx client] slot listener failed:', error)
-      }
-    }
+    this.kernel.emit(this.changed, name)
   }
 
   // A plugin depends on both the services it injects and the slots it fills.
@@ -597,26 +590,24 @@ class ClientKernel {
   }
 
   on(event, listener) {
-    let set = this.listeners.get(event)
-    if (!set) {
-      set = new Set()
-      this.listeners.set(event, set)
+    // Each owner releases only its own registration. Dispatch still deduplicates callbacks.
+    const subscriptions = this.listeners.get(event) ?? new Map()
+    const off = () => {
+      if (subscriptions.delete(off) && !subscriptions.size) this.listeners.delete(event)
     }
-    set.add(listener)
-    return () => {
-      set.delete(listener)
-      if (!set.size && this.listeners.get(event) === set) this.listeners.delete(event)
-    }
+    subscriptions.set(off, listener)
+    this.listeners.set(event, subscriptions)
+    return off
   }
 
   emit(event, ...args) {
-    const set = this.listeners.get(event)
-    if (!set) return
-    for (const listener of [...set]) {
+    const subscriptions = this.listeners.get(event)
+    if (!subscriptions) return
+    for (const listener of new Set(subscriptions.values())) {
       try {
         listener(...args)
       } catch (error) {
-        console.error(`[flowx client] listener for "${event}" failed:`, error)
+        console.error(`[flowx client] listener for "${String(event)}" failed:`, error)
       }
     }
   }

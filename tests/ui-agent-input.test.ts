@@ -1,12 +1,13 @@
-/// <reference lib="dom" />
-import test from 'node:test'
 import assert from 'node:assert/strict'
-import { setupClient, windowStream } from './dom.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { openChat } from './ui-agent-helpers.ts'
+import {
+  absent, all, click, clientTest, expectText, fill, find, fire, keyDown, mockApi, present, wait, windowStream,
+} from './dom.ts'
 import { waitFor } from './helpers.ts'
 import { activity } from '../packages/agent-codex/src/events.ts'
 
-test('Agent questions keep edits across updates and accept panel or composer input without interrupting the turn', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('Agent questions keep edits across updates and accept panel or composer input without interrupting the turn', async (mount, t) => {
   const stream = windowStream(t)
   const update = (fields: object, requests: unknown[]) => stream().emit('turn', { turn: { ...turn, ...fields }, requests })
   const project = { id: 'p', name: 'flowx', cwd: '/work/flowx', self: true, bindings: {} }
@@ -18,51 +19,40 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   const ended = { ...pause, status: 'completed' }
   const turn = { id: 'one', chat: chat.id, status: 'running', steerable: true, input: { text: '天气', images: [] }, items: [item, pause] }
   const posts: { url: string; data: any }[] = []
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [],
+  mockApi(t, (url, init = {}) => {
+    if (url === '/api/agent') return { projects: [project], chats: [chat], tasks: [], channels: [],
       providers: [{ id: chat.provider, name: 'Fixture', modes: [{ id: 'ask', name: '由我批准', policy: 'ask' },
-        { id: 'assistant', name: '帮我批准', policy: 'auto' }] }] })
-    if (url === '/api/agent/models/fixture') return Response.json([{ id: 'test', name: 'Test', efforts: [] }])
-    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [request] })
+        { id: 'assistant', name: '帮我批准', policy: 'auto' }] }] }
+    if (url === '/api/agent/models/fixture') return [{ id: 'test', name: 'Test', efforts: [] }]
+    if (url === '/api/agent/chats/c') return { turns: [turn], requests: [request] }
     if (init.method === 'POST') {
       posts.push({ url, data: JSON.parse(String(init.body)) })
       if (posts.length === 1) return Response.json({ error: { message: '稍后重试' } }, { status: 409 })
-      return Response.json({ chat: chat.id })
+      return { chat: chat.id }
     }
-    throw Error(url)
   })
   const kernel = await mount(['flowx-agent', 'ui-shell'])
   kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
-  const wait = (selector: string) => waitFor(() => find(selector))
-  const click = async (selector: string) => (await wait(selector)).click()
-  const fill = (input: HTMLElement, value: string) => {
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')!.set!.call(input, value)
-    input.dispatchEvent(new window.Event('input', { bubbles: true }))
-  }
   const initial = await wait('.ag-questions textarea')
   const submit = '.ag-questions [type="submit"]'
   const thread = find('.ag-messages')
-  const composer = find('.ag-box textarea') as HTMLTextAreaElement
+  const composer = find<HTMLTextAreaElement>('.ag-box textarea')
   thread.scrollTop = 241
   assert.ok(find(submit + ':disabled'))
   assert.ok(initial.closest('footer'))
   assert.equal(initial.closest('.fx-scroll'), null)
-  assert.equal(find('.ag-question-nav span').textContent, '第 1 题，共 2 题')
-  assert.ok(find('.ag-box.ag-compact'))
-  assert.ok(find('[aria-label="停止"]'))
-  assert.equal(find('[aria-label="发送补充消息"]'), null)
-  assert.equal(find('.ag-message'), null)
-  assert.equal(find('.ag-activity-row'), null)
-  assert.equal(find('.ag-working .ag-shimmer').textContent, '正在思考')
+  expectText('.ag-question-nav span', '第 1 题，共 2 题')
+  present('.ag-box.ag-compact', '[aria-label="停止"]')
+  absent('[aria-label="发送补充消息"]', '.ag-message', '.ag-activity-row')
+  expectText('.ag-working .ag-shimmer', '正在思考')
   fill(composer, '草稿')
   await wait('[aria-label="发送补充消息"]')
-  assert.equal(find('[aria-label="停止"]'), null)
+  absent('[aria-label="停止"]')
   fill(initial, '杭州')
   await wait(submit + ':enabled')
   initial.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))
-  assert.equal(find('.ag-choice'), null)
-  initial.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  absent('.ag-choice')
+  keyDown(initial, 'Enter')
   await click('.ag-choice')
   await wait('.ag-choice[aria-pressed=true]')
   await click('[aria-label="上一题"]')
@@ -75,7 +65,7 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   fill(other, '自定义渠道')
   await waitFor(() => !find('.ag-choice[aria-pressed=true]'))
   const previousStream = stream()
-  const search = find('.ag-search') as HTMLInputElement
+  const search = find<HTMLInputElement>('.ag-search')
   fill(search, '天气')
   await click('[data-nav=main]')
   assert.equal(other.isConnected, false)
@@ -90,12 +80,12 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   const tool = { id: 'tool', type: 'activity', text: '查找', status: 'inProgress', action: { type: 'search' } }
   update({ items: [item, ended, tool] }, [request])
   assert.equal((await wait('.ag-group-label.ag-shimmer')).textContent, '正在搜索文件')
-  assert.equal(thread.querySelectorAll('[role=status]').length, 1)
-  assert.equal(find('.ag-activity-row'), null)
+  expectLength(thread.querySelectorAll('[role=status]'), 1)
+  absent('.ag-activity-row')
   update({}, [{ id: 'review', title: '请确认', detail: '读取文件' }, request])
   await wait('.ag-questions[hidden]')
-  assert.equal(find('.ag-working').textContent, '等待批准')
-  assert.equal(find('.ag-message'), null)
+  expectText('.ag-working', '等待批准')
+  absent('.ag-message')
   update({}, [request])
   await wait('.ag-questions:not([hidden])')
   assert.equal(find('.ag-questions textarea'), other)
@@ -110,15 +100,15 @@ test('Agent questions keep edits across updates and accept panel or composer inp
     responses: [{ question: '城市？', answer: '杭州' }, { question: '渠道？', answer: '自定义渠道' }] }
   update({ items: [item, ended, user] }, [])
   await wait('.ag-followup .ag-responses')
-  assert.equal(find('.ag-message, .ag-activity-row'), null)
-  assert.equal(find('.ag-working .ag-shimmer').textContent, '正在思考')
-  const pairs = Array.from(document.querySelectorAll('.ag-responses > div'), pair =>
+  absent('.ag-message, .ag-activity-row')
+  expectText('.ag-working .ag-shimmer', '正在思考')
+  const pairs = Array.from(all('.ag-responses > div'), pair =>
     [pair.querySelector('dt')?.textContent, pair.querySelector('dd')?.textContent])
   assert.deepEqual(pairs, [['城市？', '杭州'], ['渠道？', '自定义渠道']])
-  assert.ok(find('.ag-steer [aria-label="复制消息"]'))
+  present('.ag-steer [aria-label="复制消息"]')
   assert.equal(thread.scrollTop, 241)
   assert.equal(composer.value, '草稿')
-  assert.equal(find('.ag-questions'), null)
+  absent('.ag-questions')
   await click('[aria-label$="权限模式"]')
   assert.match((await wait('.ag-mode-info')).textContent!, /本轮保持「由我批准」.*下轮生效/)
   await click('[aria-label="帮我批准"]')
@@ -126,15 +116,15 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   assert.equal(composer.value, '草稿')
   assert.equal(thread.scrollTop, 241)
   composer.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }))
-  assert.equal(posts.length, 2)
-  composer.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  expectLength(posts, 2)
+  keyDown(composer, 'Enter')
   await waitFor(() => !composer.value)
-  assert.ok(find('[aria-label="停止"]'))
-  assert.equal(find('[aria-label="发送补充消息"]'), null)
+  present('[aria-label="停止"]')
+  absent('[aria-label="发送补充消息"]')
   assert.deepEqual(posts[2], { url: '/api/agent/chats/c/steer', data: { turn: 'one', text: '草稿' } })
   update({ items: [item, user] }, [{ id: 'secret', title: '验证', questions: [{ id: 's', secret: true, text: '输入' }] }])
   fill(await wait('.ag-questions input[type=password]'), 'response')
-  assert.equal(find('.ag-working').textContent, '等待你的回答')
+  expectText('.ag-working', '等待你的回答')
   await click(submit + ':enabled')
   assert.deepEqual(posts[3], { url: '/api/agent/chats/c/reply', data: { request: 'secret', accept: true, answers: { s: 'response' } } })
   update({}, [request])
@@ -146,14 +136,13 @@ test('Agent questions keep edits across updates and accept panel or composer inp
   await waitFor(() => find('[aria-label$="权限模式"]').textContent === '帮我批准')
   await waitFor(() => posts.length === 5)
   assert.equal(posts[4].url, '/api/agent/turns')
-  assert.equal(posts[4].data.after, 'one')
-  assert.equal(posts[4].data.mode, 'assistant')
+  expectFields(posts[4].data, { after: 'one', mode: 'assistant' })
   assert.deepEqual(posts[4].data.answers, { city: '苏州', where: '微信' })
   update({ status: 'completed', input: { text: user.text, responses: user.responses, images: [] },
     items: [{ type: 'user', id: 'plain', text: user.text }] }, [])
   await wait('.ag-user:not(.ag-followup) .ag-responses')
   assert.equal(find('.ag-followup').textContent, user.text)
-  assert.equal(find('.ag-followup dl'), null)
+  absent('.ag-followup dl')
   assert.ok(!posts.some(p => p.url.endsWith('/interrupt')))
 
   // WebKit briefly grows the viewport when the composer shrinks, clamping
@@ -168,19 +157,18 @@ test('Agent questions keep edits across updates and accept panel or composer inp
       set: (value: number) => { top = Math.min(900 - thread.clientHeight, value) },
     },
   })
-  thread.dispatchEvent(new window.Event('scroll'))
+  fire(thread, 'scroll')
   update({}, [request])
   await wait('.ag-questions')
   assert.equal(thread.scrollTop, 659)
   thread.scrollTop = 214
-  thread.dispatchEvent(new window.Event('scroll'))
+  fire(thread, 'scroll')
   update({ items: [item, ended, user] }, [])
   await waitFor(() => !find('.ag-questions'))
   assert.equal(thread.scrollTop, 214)
 })
 
-test('Agent replay keeps panel answers in place and excludes sleep from work groups, counts and final replies', async t => {
-  const mount = setupClient(t)
+clientTest('Agent replay keeps panel answers in place and excludes sleep from work groups, counts and final replies', async (mount, t) => {
   const project = { id: 'p', name: 'flowx', self: true, bindings: {} }
   const provider = { id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准' }] }
   const chat = { id: 'c', project: project.id, title: '午餐', mode: 'ask', provider: provider.id }
@@ -200,15 +188,10 @@ test('Agent replay keeps panel answers in place and excludes sleep from work gro
     { ...base, id: 'work', items: [question, user, search, pause, { ...search, id: 'two' }, answer,
       { ...pause, id: 'tail' }] },
   ]
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [], providers: [provider] })
-    if (url === '/api/agent/models/codex') return Response.json([])
-    if (url === '/api/agent/chats/c') return Response.json({ turns, requests: [] })
-    throw Error(url)
+  await openChat(t, mount, {
+    project, chat, provider, history: () => ({ turns, requests: [] }),
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  const feed = await waitFor(() => document.querySelector<HTMLElement>('.ag-messages:has(.ag-responses)'))
+  const feed = await wait('.ag-messages:has(.ag-responses)')
   const [end, next, live, plain, work] = feed.querySelectorAll('article')
   assert.equal(end.querySelector('.ag-message, .ag-reply-actions, .ag-steps'), null)
   assert.equal(next.querySelector('.ag-user dd')?.textContent, '清淡')
@@ -222,13 +205,12 @@ test('Agent replay keeps panel answers in place and excludes sleep from work gro
   assert.equal(steps.textContent, '已执行 2 项操作')
   steps.click()
   await waitFor(() => work.querySelector('.ag-process .ag-group-toggle'))
-  assert.equal(work.querySelectorAll('.ag-history-group').length, 1)
+  expectLength(work.querySelectorAll('.ag-history-group'), 1)
   assert.doesNotMatch(work.textContent!, /选口味|等待/)
   assert.doesNotMatch(feed.textContent!, /等待/)
 })
 
-test('Agent choices advance once, skip only the current question and cancel delayed sends when hidden', async t => {
-  const mount = setupClient(t, { unmountMs: 25 })
+clientTest('Agent choices advance once, skip only the current question and cancel delayed sends when hidden', async (mount, t) => {
   const stream = windowStream(t)
   const project = { id: 'p', name: 'flowx', self: true, bindings: {} }
   const provider = { id: 'demo', name: 'Demo', modes: [{ id: 'ask', name: '由我批准' }] }
@@ -242,27 +224,22 @@ test('Agent choices advance once, skip only the current question and cancel dela
   const turn = { id: 't', chat: chat.id, status: 'running', steerable: true, input: { text: '菜单', images: [] },
     items: [{ id: 'q', type: 'message', text: '选择', questions }] }
   const posts: unknown[] = []
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit = {}) => {
-    if (url === '/api/agent') return Response.json({ projects: [project], chats: [chat], tasks: [], channels: [], providers: [provider] })
-    if (url === '/api/agent/models/demo') return Response.json([{ id: 'm', name: 'Test', efforts: [] }])
-    if (url === '/api/agent/chats/c') return Response.json({ turns: [turn], requests: [request] })
+  await openChat(t, mount, {
+    project, chat, provider, models: [{ id: 'm', name: 'Test', efforts: [] }],
+    history: () => ({ turns: [turn], requests: [request] }),
+  }, (url, init = {}) => {
     if (init.method === 'POST') {
       posts.push({ url, data: JSON.parse(String(init.body)) })
-      return Response.json({ chat: chat.id })
+      return { chat: chat.id }
     }
-    throw Error(url)
   })
-  const kernel = await mount(['flowx-agent', 'ui-shell'])
-  kernel.get('shell').navigate('agent', { project: project.id, chat: chat.id })
-  const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
-  const wait = (selector: string) => waitFor(() => find(selector), selector)
   const panel = await wait('.ag-questions')
-  const press = (key: string, target = panel) => target.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }))
+  const press = (key: string, target = panel) => keyDown(target, key)
   const play = (...requests: unknown[]) => stream().emit('turn', { turn, requests })
   const skip = () => find('.ag-skip').click()
   const feed = find('.ag-messages')
   feed.scrollTop = 188
-  assert.equal(panel.querySelectorAll('.ag-question-body .ag-choice').length, 5)
+  expectLength(panel.querySelectorAll('.ag-question-body .ag-choice'), 5)
   assert.ok(panel.querySelector('footer textarea'))
   press('2')
   await wait('.ag-choice[aria-pressed=true]')
@@ -271,10 +248,10 @@ test('Agent choices advance once, skip only the current question and cancel dela
   assert.equal(document.activeElement, time)
   press('1', time)
   press('ArrowRight', time)
-  assert.equal(posts.length, 0)
+  expectLength(posts, 0)
   skip()
   await wait('[aria-label="喝什么？"]')
-  assert.equal(find('.ag-question-nav span').textContent, '第 2 题，共 2 题')
+  expectText('.ag-question-nav span', '第 2 题，共 2 题')
   press('ArrowLeft')
   assert.match((await wait('.ag-choice[aria-pressed=true]')).textContent!, /面条/)
   press('ArrowRight')
@@ -296,14 +273,14 @@ test('Agent choices advance once, skip only the current question and cancel dela
 
   play({ ...request, id: 'next', itemId: 'other', questions: [questions[0]] })
   await wait('[aria-label="吃什么？"]')
-  assert.equal(find('.ag-question-nav'), null)
+  absent('.ag-question-nav')
   skip()
   await wait('[aria-label="展开问题"]')
-  assert.equal(posts.length, 1)
+  expectLength(posts, 1)
   find('[aria-label="展开问题"]').click()
   ;(await wait('.ag-choice')).click()
   await wait('.ag-choice[aria-pressed=true]')
   find('[data-nav=main]').click()
   await new Promise(resolve => setTimeout(resolve, 220))
-  assert.equal(posts.length, 1)
+  expectLength(posts, 1)
 })

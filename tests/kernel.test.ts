@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createKernel } from '../packages/kernel/src/index.ts'
+import { createKernel, type Context } from '../packages/kernel/src/index.ts'
+import { expectFields, expectLength } from './assertions.ts'
 
 test('kernel: inject waits for a provider, unloads consumers when it disappears, and re-applies when it returns', () => {
   const kernel = createKernel()
@@ -52,7 +53,7 @@ test('kernel: inject waits for a provider, unloads consumers when it disappears,
 
   kernel.shutdown()
   assert.equal(stopped, 2)
-  assert.equal(kernel.serviceNames().length, 0)
+  expectLength(kernel.serviceNames(), 0)
 })
 
 test('kernel: effects and event listeners belong to the applying fiber and are cleaned up on dispose', () => {
@@ -101,10 +102,10 @@ test('kernel: config is parsed before apply, and invalid config never creates a 
     },
   }
   assert.throws(() => kernel.rootContext.plugin(plugin, { n: 2 }), /invalid config/)
-  assert.equal(seen.length, 0)
+  expectLength(seen, 0)
   kernel.rootContext.plugin(plugin, { n: 1 })
   assert.deepEqual(seen, [{ n: 1 }])
-  assert.equal(kernel.errors.length, 0)
+  expectLength(kernel.errors, 0)
   kernel.shutdown()
 })
 
@@ -122,7 +123,7 @@ test('kernel: a throwing apply is reported and does not leave partial services b
     })
     assert.equal(fiber.state, 'failed')
     assert.equal(kernel.hasService('broken-service'), false)
-    assert.equal(kernel.errors.length, 1)
+    expectLength(kernel.errors, 1)
     assert.equal(kernel.errors[0]!.pluginName, 'broken')
   } finally {
     console.error = originalError
@@ -162,6 +163,21 @@ test('a stopped, reactivated or disposed plugin cannot register resources from s
   kernel.shutdown()
 })
 
+test('an apply error respects permanent disposal and prevents a stopped fiber from retrying', t => {
+  t.mock.method(console, 'error', () => {})
+  const kernel = createKernel()
+  const error = new Error('during apply')
+  const disposed = kernel.rootContext.plugin({ apply(ctx) { ctx.dispose(); throw error } })
+  let attempts = 0
+  const stopped = kernel.rootContext.plugin({ apply(ctx) {
+    if (++attempts === 1) { ctx.fiber.stop(); throw error }
+  } })
+  expectFields(disposed, { state: 'disposed', error })
+  expectFields(stopped, { state: 'failed', error })
+  assert.equal(attempts, 1)
+  kernel.shutdown()
+})
+
 test('manual unsubscribe cannot remove a later registration of the same callback', () => {
   const kernel = createKernel()
   const old = kernel.rootContext.plugin({ apply() {} })
@@ -170,11 +186,21 @@ test('manual unsubscribe cannot remove a later registration of the same callback
   const tick = () => { calls++ }
   const off = old.ctx.on('tick', tick)
   off()
+  old.ctx.on('tick', tick)
   next.ctx.on('tick', tick)
+  kernel.emit('tick')
+  assert.equal(calls, 1)
+  calls = 0
   off()
   old.dispose()
   kernel.emit('tick')
   assert.equal(calls, 1)
+  const stale = kernel.on('tick', tick)
+  kernel.shutdown()
+  kernel.on('tick', tick)
+  stale()
+  kernel.emit('tick')
+  assert.equal(calls, 2)
   kernel.shutdown()
 })
 
@@ -191,5 +217,92 @@ test('manual stop finishes teardown before a service can reactivate its owner', 
   provider.stop()
   assert.deepEqual(trace, ['start', 'finish', 'start'])
   assert.equal(kernel.getService('context'), provider.ctx)
+  kernel.shutdown()
+})
+
+test('kernel: long chains converge at the root and inside a single plugin activation', () => {
+  for (const nested of [false, true]) {
+    const kernel = createKernel()
+    const root = kernel.rootContext
+    function apply(owner: Context) {
+      for (let i = 1005; i > 0; i--) {
+        owner.plugin({ inject: [`s${i - 1}`], apply(ctx) { ctx.provide(`s${i}`, i) } })
+      }
+      owner.provide('s0', 0)
+    }
+    if (nested) root.plugin({ apply })
+    else apply(root)
+    assert.equal(root.get('s1005'), 1005)
+    kernel.shutdown()
+  }
+})
+
+test('kernel: repeated self-restart and unbounded plugin creation still fail', () => {
+  const kernel = createKernel()
+  const root = kernel.rootContext
+  function repeat() { root.plugin({ apply: repeat }) }
+  assert.throws(() => root.plugin({ apply(ctx) { ctx.fiber.stop() } }), /did not converge/)
+  assert.throws(repeat, /did not converge/)
+  kernel.shutdown()
+})
+
+test('kernel: replacement during apply releases consumers before binding the new service', () => {
+  const kernel = createKernel()
+  const root = kernel.rootContext
+  const provider = root.plugin({ apply(ctx) { ctx.provide('clock', 1) } })
+  const trace: number[] = []
+  root.plugin({ inject: ['clock'], apply(ctx) {
+    const clock = ctx.get<number>('clock')!
+    trace.push(clock)
+    ctx.effect(() => () => { trace.push(-clock) })
+    ctx.provide('time', clock)
+  } })
+  root.plugin({ apply() { provider.dispose(); root.provide('clock', 2) } })
+  assert.deepEqual(trace, [1, -1, 2])
+  assert.equal(root.get('time'), 2)
+  kernel.shutdown()
+})
+
+test('kernel: wait for transitive withdrawals before activating a newly eligible consumer', t => {
+  const kernel = createKernel()
+  t.after(() => kernel.shutdown())
+  const root = kernel.rootContext
+  const provider = root.plugin({ apply(ctx) { ctx.provide('source', 1) } })
+  const seen: number[] = []
+  // This consumer is earlier in registration order than both intermediate services.
+  root.plugin({ inject: ['gate', 'derived'], apply(ctx) { seen.push(ctx.get<number>('derived')!) } })
+  root.plugin({ inject: ['middle'], apply(ctx) { ctx.provide('derived', ctx.get('middle')) } })
+  root.plugin({ inject: ['source'], apply(ctx) { ctx.provide('middle', ctx.get('source')) } })
+  root.plugin({ apply(ctx) {
+    provider.dispose()
+    ctx.provide('source', 2)
+    ctx.provide('gate', true)
+  } })
+  assert.deepEqual(seen, [2])
+})
+
+test('kernel: a withdrawal during a batch takes priority over later activations', t => {
+  const kernel = createKernel()
+  t.after(() => kernel.shutdown())
+  const root = kernel.rootContext
+  const provider = root.plugin({ apply(ctx) { ctx.provide('source', 1) } })
+  root.plugin({ inject: ['source'], apply(ctx) { ctx.provide('derived', ctx.get('source')) } })
+  root.plugin({ inject: ['go'], apply() { provider.dispose() } })
+  const seen: number[] = []
+  root.plugin({ inject: ['go', 'derived'], apply(ctx) { seen.push(ctx.get<number>('derived')!) } })
+  root.provide('go', true)
+  assert.deepEqual(seen, [])
+  root.provide('source', 2)
+  assert.deepEqual(seen, [2])
+})
+
+test('kernel: registration order breaks ties across services and invalid dependencies never start', () => {
+  const kernel = createKernel()
+  const root = kernel.rootContext
+  const trace: string[] = []
+  assert.throws(() => root.plugin({ inject: 'a' as unknown as string[], apply() { trace.push('invalid') } }), /inject/)
+  for (const name of ['a', 'b']) root.plugin({ inject: [name], apply() { trace.push(name) } })
+  root.plugin({ apply(ctx) { ctx.provide('b', 2); ctx.provide('a', 1) } })
+  assert.deepEqual(trace, ['a', 'b'])
   kernel.shutdown()
 })

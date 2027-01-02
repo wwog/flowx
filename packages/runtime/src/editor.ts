@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@flowx/kernel'
 import { parseWorkflowCanvas, retryPolicySchema, type WorkflowDefinition, type WorkflowGraphNode } from '@flowx/sdk'
 import type { SaveGraphSpec, TriggerPause } from './definitions.ts'
@@ -5,12 +6,17 @@ import { canonicalJson } from './json.ts'
 import type { NodesService } from './nodes.ts'
 import { checkWorkflow, inputSchema, requiredApp, canvasTriggerError } from './checks.ts'
 
+// Dragging preserves the config. Compare objects directly in that case,
+// retaining canonical JSON equality for inputs such as -0 and 0.
+function changed(previous: unknown, next: unknown) {
+  return !isDeepStrictEqual(previous, next) && canonicalJson(previous ?? {}) !== canonicalJson(next ?? {})
+}
+
 function hasNodeEdits(previous: WorkflowGraphNode[], nodes: WorkflowGraphNode[]): boolean {
   const byId = new Map(previous.map(node => [node.id, node]))
   return nodes.some(node => {
     const old = byId.get(node.id)
-    return !old || old.type !== node.type || canonicalJson(old.config ?? {}) !== canonicalJson(node.config ?? {}) ||
-      canonicalJson(old.retry ?? {}) !== canonicalJson(node.retry ?? {})
+    return !old || old.type !== node.type || changed(old.config, node.config) || changed(old.retry, node.retry)
   })
 }
 
@@ -45,10 +51,10 @@ function hasTriggers(definition: WorkflowDefinition, external?: Set<string>) {
 // Preview and shutdown use the current graph, never a pinned run.
 export function* triggeredWorkflows(ctx: Context, scope: 'canvas' | 'automatic') {
   const external = scope === 'automatic' ? externalTriggerIds(ctx) : undefined
-  for (const { id, revision, title } of ctx.definitions?.list() ?? []) {
-    if (!ctx.definitions.triggersEnabled(id)) continue
+  for (const [id, { revision, title, triggersEnabled }] of ctx.definitions?.overview() ?? []) {
+    if (!triggersEnabled) continue
     const definition = ctx.definitions.load(ctx.definitions.get(id, revision)!)
-    if (hasTriggers(definition, external)) yield { id, title: title || id, revision, nodes: definition.graph.nodes }
+    if (hasTriggers(definition, external)) yield { id, title, revision, nodes: definition.graph.nodes }
   }
 }
 
@@ -124,44 +130,50 @@ export function disableUnavailableSchedules(ctx: Context) {
   }
 }
 
-export async function planGraphSave(ctx: Context, spec: SaveGraphSpec) {
+export function planGraphSave(ctx: Context, spec: SaveGraphSpec, source: 'editor' | 'agent') {
   const { id, nodes } = spec
   const next = inspectCanvas(spec)
   const current = ctx.definitions.get(id)
   const previous = current && ctx.definitions.load(current)
-  const plan = { disableTriggers: false, stop: [] as string[] }
+  let stop: string[] = []
+  let confirmDisable = false
   if (previous && hasNodeEdits(previous.graph.nodes, nodes)) {
     const instance = ctx.definitions.instanceId(id)
-    const runs = await ctx.workflows.listSummaries({ definitionId: id })
-    plan.stop = runs.filter(run => run.workflowInstanceId === instance &&
-      ['running', 'waiting', 'retry_wait'].includes(run.status)).map(run => run.runId).sort()
-    const automatic = externalTriggerIds(ctx).has(id) || previous.triggers.some(t => t.type !== 'manual') ||
-      (plan.stop.length > 0 && next.triggers.some(t => t.type !== 'manual'))
-    plan.disableTriggers = automatic && ctx.definitions.triggersEnabled(id)
+    stop = ctx.workflows.activeRuns(id, instance).map(run => run.runId).sort()
+    confirmDisable = ctx.definitions.triggersEnabled(id) &&
+      (hasTriggers(previous, externalTriggerIds(ctx)) || (stop.length > 0 && hasTriggers(next)))
   }
-  const addingSchedule = next.triggers.some(t => t.type === 'schedule') && !previous?.triggers.some(t => t.type === 'schedule')
-  const addingPluginTrigger = next.triggers.some(t => t.type !== 'manual' && t.type !== 'schedule' &&
-    !previous?.triggers.some(old => old.type === t.type))
-  return { ...plan, next, addingSchedule, addingPluginTrigger }
+
+  // New automation may start disabled even when there is nothing to stop.
+  const added = next.triggers.filter(t => t.type !== 'manual' && !previous?.triggers.some(old => old.type === t.type))
+  const firstAutomation = source === 'agent' && (previous
+    ? !hasTriggers(previous) && hasTriggers(next)
+    : hasTriggers(next) || externalTriggerIds(ctx).has(id))
+  const disableTriggers = confirmDisable || firstAutomation || added.some(t => t.type !== 'schedule') ||
+    (added.length > 0 && Boolean(canvasTriggerError(ctx.nodes, next)))
+  return { spec, next, stop, confirmDisable, disableTriggers }
 }
 
 // Commit the trigger switch with the revision. A failed write must leave live runs alone.
-export async function commitGraphSave(ctx: Context, spec: SaveGraphSpec, plan: Awaited<ReturnType<typeof planGraphSave>>) {
-  const disableTriggers = plan.disableTriggers || plan.addingPluginTrigger ||
-    (plan.addingSchedule && Boolean(canvasTriggerError(ctx.nodes, plan.next)))
-  const record = ctx.definitions.saveGraph(spec, { disableTriggers })
+export async function commitGraphSave(ctx: Context, plan: ReturnType<typeof planGraphSave>) {
+  const record = ctx.definitions.saveGraph(plan.spec, { disableTriggers: plan.disableTriggers })
   await Promise.all(plan.stop.map(runId => ctx.workflows.cancel(runId, 'workflow edited')))
   return record
 }
 
-export function nodeCatalog(registry: NodesService) {
-  const outputSchema = (schema: { toJSONSchema(): unknown }) => {
-    try {
-      return schema.toJSONSchema()
-    } catch {
-      return null
-    }
+// Cache schema conversion, never plugin availability or check results. A
+// replacement node brings its own schema even if its type name is unchanged.
+const retrySchema = retryPolicySchema.toJSONSchema()
+const outputs = new WeakMap<object, unknown>()
+function outputSchema(schema: { toJSONSchema(): unknown }) {
+  if (!outputs.has(schema)) {
+    try { outputs.set(schema, schema.toJSONSchema()) }
+    catch { return null }
   }
+  return outputs.get(schema)
+}
+
+export function nodeCatalog(registry: NodesService) {
   const catalog = registry.entries(true).map(({ definition: node, plugin, builtin, unavailable }) => ({
     name: node.name,
     title: node.title ?? node.name,
@@ -178,7 +190,7 @@ export function nodeCatalog(registry: NodesService) {
     get outputSchema() { return outputSchema(node.output) },
   }))
   return {
-    retrySchema: retryPolicySchema.toJSONSchema(),
+    retrySchema,
     disabledNodes: registry.disabledNodes(),
     nodes: catalog.filter(node => !node.unavailable && !node.name.startsWith('trigger.')),
     unavailableNodes: catalog.filter(node => node.unavailable),

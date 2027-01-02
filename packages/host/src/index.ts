@@ -106,15 +106,22 @@ export async function startHost(
   const ctx = kernel.rootContext
   ctx.provide('hostLifecycle', Object.freeze({ get ready() { return revisions.writable } }))
   if (config.desktop) ctx.provide('desktop', config.desktop)
-  let server: ServerService | undefined
-  let stopped = false
+  let stopping: Promise<void> | undefined
+  const stop = () => {
+    if (!stopping) {
+      // Abort and server-closing listeners can call stop() synchronously.
+      const done = Promise.withResolvers<void>()
+      stopping = done.promise
+      done.resolve(shutdown())
+    }
+    return stopping
+  }
 
-  const stop = async (): Promise<void> => {
-    if (stopped) return
-    stopped = true
+  async function shutdown() {
     revisions.stop()
+    // Startup may fail after the server plugin applies but before host readiness.
     try {
-      if (server) await server.close().catch(() => undefined)
+      await ctx.get<ServerService>('server')?.close().catch(() => {})
     } finally {
       try {
         kernel.shutdown()
@@ -126,9 +133,19 @@ export async function startHost(
   }
 
   try {
-    for (const manifest of manifests) {
-      if (!manifest.entry || hot.includes(manifest)) continue
-      const plugin = await loadHostPlugin(manifest)
+    // Link independent system modules together. Registration, external imports
+    // and apply effects still follow the manifest order.
+    const entries = manifests.filter(item => item.entry && !hot.includes(item))
+    const imports = entries.map(manifest => ({
+      manifest,
+      pending: isSystem(manifest.dir)
+        ? loadHostPlugin(manifest).then(plugin => ({ plugin }), error => ({ error }))
+        : undefined,
+    }))
+    for (const { manifest, pending } of imports) {
+      const result = await pending
+      if (result && 'error' in result) throw result.error
+      const plugin = result ? result.plugin : await loadHostPlugin(manifest)
       ctx.plugin(
         plugin,
         resolvePluginConfig(manifest, config, clientEntries, revisions),
@@ -138,7 +155,7 @@ export async function startHost(
     if (kernel.errors.length > 0) {
       throw new Error(`flowx failed to start plugins:\n${describeKernelErrors(kernel)}`)
     }
-    server = ctx.get<ServerService>('server')
+    const server = ctx.get<ServerService>('server')
     const url = (await server?.ready)?.url
     // Recovery can synchronously start subflows. Admit them once all plugins
     // are ready, then arm schedules without yielding to the HTTP event loop.

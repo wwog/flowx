@@ -3,23 +3,16 @@ import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { z, type GraphWorkflowSpec } from '../packages/sdk/src/index.ts'
 import { apply as applyFlowNodes } from '../packages/node-flow/src/index.ts'
-import { createKernel, type Kernel } from '../packages/kernel/src/index.ts'
-import {
-  NodesRegistry,
-  RuntimeService,
-  SqliteDefinitions,
-  type AnyNodeDefinition,
-  type DefinitionsService,
-  type RunStore,
-  type WorkflowsService,
-} from '../packages/runtime/src/index.ts'
-import { SqliteRunStore } from '../packages/run-store-sqlite/src/index.ts'
-import {
-  closeFlowxDatabase,
-  openFlowxDatabase,
-  type FlowxDatabase,
-} from '../packages/sqlite/src/index.ts'
-import { LocalBlobStore } from '../packages/blobs/src/index.ts'
+import { createKernel } from '../packages/kernel/src/index.ts'
+import * as registry from '../plugins/flowx-nodes/src/index.ts'
+import * as runtimePlugin from '../plugins/flowx-runtime/src/index.ts'
+import * as runStore from '../plugins/flowx-run-store-sqlite/src/index.ts'
+import * as blobs from '../plugins/flowx-blobs/src/index.ts'
+import { SqliteDefinitions, type AnyNodeDefinition, type RuntimeService, type WorkflowsService, type StartOptions } from '../packages/runtime/src/index.ts'
+import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+export { sleep }
 
 const createdTempDirs = new Set<string>()
 
@@ -89,16 +82,7 @@ export function writeLoopWorkflow(directory: string): void {
   })
 }
 
-export interface CoreHarness {
-  kernel: Kernel
-  ctx: Kernel['rootContext']
-  db: FlowxDatabase
-  workflows: WorkflowsService
-  definitions: DefinitionsService
-  store: RunStore
-  runtime: RuntimeService
-  cleanup(): void
-}
+export type CoreHarness = ReturnType<typeof createCoreHarness>
 
 export interface CoreHarnessOptions {
   nodes?: AnyNodeDefinition[]
@@ -109,62 +93,29 @@ export interface CoreHarnessOptions {
   recover?: boolean
 }
 
-/**
- * Build a kernel with the four minimal services used by runtime tests.
- * Plugins are registered through the real kernel, so the service wiring
- * (inject + provide + effect disposal) is exercised too.
- */
-export function createCoreHarness(dir: string, options: CoreHarnessOptions = {}): CoreHarness {
+// Use the shipping service plugins. Only directory loading differs: a broken
+// fixture must fail the test instead of being logged and skipped at startup.
+export function createCoreHarness(dir: string, options: CoreHarnessOptions = {}) {
   const db = openFlowxDatabase(dir)
   const kernel = createKernel()
   const ctx = kernel.rootContext
+  const definitions = new SqliteDefinitions(db)
+  const errors = definitions.registerDirectory(options.workflowDir ?? dir)
+  if (errors.length) throw new Error(`workflow registration failed: ${JSON.stringify(errors)}`)
 
-  ctx.plugin({
-    name: 'test-flowx-nodes',
-    apply(ctx) { ctx.provide('nodes', new NodesRegistry(ctx)) },
-  })
-  ctx.plugin({
-    name: 'test-test-nodes', inject: ['nodes'],
-    apply(ctx) {
-      for (const node of options.nodes ?? []) ctx.nodes.register(node)
-    },
-  })
-  const { blobsDir, workflowDir } = options
-  if (blobsDir) ctx.plugin({
-    name: 'test-flowx-blobs',
-    apply(ctx) { ctx.provide('blobs', new LocalBlobStore(blobsDir)) },
-  })
-  ctx.plugin({
-    name: 'test-flowx-definitions',
-    apply(ctx) {
-      const definitions = new SqliteDefinitions(db)
-      ctx.provide('definitions', definitions)
-      const errors = workflowDir ? definitions.registerDirectory(workflowDir) : []
-      if (errors.length) throw new Error(`workflow registration failed: ${JSON.stringify(errors)}`)
-    },
-  })
-  ctx.plugin({
-    name: 'test-flowx-run-store-sqlite',
-    apply(ctx) { ctx.provide('runStore', new SqliteRunStore(db)) },
-  })
-  ctx.plugin({
-    name: 'test-flowx-runtime', inject: ['nodes', 'definitions', 'runStore'],
-    apply(ctx) {
-      const runtime = new RuntimeService(ctx)
-      ctx.provide('workflows', runtime)
-      ctx.effect(() => () => runtime.shutdown())
-    },
-  })
-  if (options.recover !== false) (ctx.workflows as RuntimeService).recover()
+  ctx.plugin({ name: 'flowx-nodes', ...registry })
+  ctx.plugin({ name: 'test-test-nodes', inject: ['nodes'], apply(ctx) {
+    for (const node of options.nodes ?? []) ctx.nodes.register(node)
+  } })
+  if (options.blobsDir) ctx.plugin({ name: 'flowx-blobs', ...blobs }, { dataDir: dir, directory: options.blobsDir })
+  ctx.plugin({ name: 'flowx-definitions', apply(ctx) { ctx.provide('definitions', definitions) } })
+  ctx.plugin({ name: 'flowx-run-store-sqlite', ...runStore }, { dataDir: dir })
+  ctx.plugin({ name: 'flowx-runtime', ...runtimePlugin })
+  const runtime = ctx.workflows as RuntimeService
+  if (options.recover !== false) runtime.recover()
 
   return {
-    kernel,
-    ctx,
-    db,
-    workflows: ctx.workflows,
-    definitions: ctx.definitions,
-    store: ctx.runStore,
-    runtime: ctx.workflows as RuntimeService,
+    kernel, ctx, db, workflows: ctx.workflows, definitions, store: ctx.runStore, runtime,
     cleanup() {
       kernel.shutdown()
       closeFlowxDatabase(dir)
@@ -172,18 +123,14 @@ export function createCoreHarness(dir: string, options: CoreHarnessOptions = {})
   }
 }
 
-export function sleep(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds))
-}
-
 export function coreFor(t: TestContext, dir: string, options: CoreHarnessOptions = {}) {
-  const harness = createCoreHarness(dir, { workflowDir: dir, ...options })
+  const harness = createCoreHarness(dir, options)
   t.after(() => harness.cleanup())
   return harness
 }
 
-export async function runToIdle(workflows: WorkflowsService, id: string, input?: unknown) {
-  const { runId } = await workflows.start(id, input)
+export async function runToIdle(workflows: WorkflowsService, id: string, input?: unknown, options?: StartOptions) {
+  const { runId } = await workflows.start(id, input, options)
   await workflows.waitForIdle()
   const view = await workflows.get(runId)
   if (!view) throw new Error('Missing run ' + runId)

@@ -4,8 +4,9 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync,
 import { join } from 'node:path'
 import test from 'node:test'
 import { probePlugin } from '../packages/host/src/index.ts'
-import { makeTempDir, sleep, writeGraph, writeSteps } from './helpers.ts'
-import { BASE_ENABLED, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { makeTempDir, runToIdle, sleep, writeGraph, writeSteps } from './helpers.ts'
+import { BASE_ENABLED, expectJson, expectStatus, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
 
 const name = 'demo-live'
 const code = `
@@ -40,12 +41,12 @@ async function post(h: TestHost, route: string, body: object, status = 200) {
 }
 
 async function verify(h: TestHost, value: string) {
-  assert.deepEqual(await (await h.url('/demo/live')).json(), { value })
-  assert.deepEqual(h.host.ctx.get('demoValue'), { value, option: 42 })
-  assert.equal(h.host.ctx.nodes.entries().filter(e => e.plugin === name).length, 1)
+  assert.deepEqual(await h.json('/demo/live'), { value })
+  assert.deepEqual(h.ctx.get('demoValue'), { value, option: 42 })
+  assert.equal(h.ctx.nodes.entries().filter(e => e.plugin === name).length, 1)
   const client = await h.url('/flowx/client/' + name + '.js')
   assert.ok((await client.text()).endsWith('// ' + value))
-  assert.equal(h.host.manifests.find(m => m.name === name)?.version, value)
+  assert.equal(h.manifests.find(m => m.name === name)?.version, value)
 }
 
 test('plugin CLI checks without executing, tests a node with real registration, and isolates failures', async () => {
@@ -84,8 +85,7 @@ test('ordinary tunnel plugins can register during preflight without opening a li
 const config = { enabledPlugins: null, plugins: { [name]: { option: 42 } } }
 
 test('hot plugins share host schemas and HTTP errors but keep separate durable JSON storage', async t => {
-  let h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, config)
   for (const id of ['alpha', 'beta']) {
     const dir = makeTempDir()
     writePlugin(dir, '1', `
@@ -106,24 +106,20 @@ test('hot plugins share host schemas and HTTP errors but keep separate durable J
     `, 'demo-' + id)
     assert.equal((await post(h, 'install/local', { path: dir })).hotReloaded, true)
     const path = '/demo/' + id
-    assert.deepEqual(await (await h.url(path)).json(), {})
-    const invalid = await h.url(path, { method: 'POST', body: { value: 'bad' } })
-    assert.equal(invalid.status, 400)
-    assert.equal((await invalid.json()).error.code, 'BAD_VALUE')
+    assert.deepEqual(await h.json(path), {})
+    assert.equal((await expectJson(h.url(path, { method: 'POST', body: { value: 'bad' } }), 400)).error.code, 'BAD_VALUE')
     const body = { value: id === 'alpha' ? 1 : 2 }
-    assert.deepEqual(await (await h.url(path, { method: 'POST', body })).json(), body)
+    assert.deepEqual(await h.json(path, { method: 'POST', body }), body)
   }
-  await h.host.stop()
-  h = await startExampleHost({ ...config, dataDir: h.dataDir })
-  const { nodes } = await (await h.url('/api/nodes')).json()
+  h = await h.restart()
+  const { nodes } = await h.json('/api/nodes')
   const registered = nodes.find((node: { name: string }) => node.name === 'demo.alpha')
-  assert.equal(registered.plugin, 'demo-alpha')
-  assert.equal(registered.builtin, false)
+  expectFields(registered, { plugin: 'demo-alpha', builtin: false })
   assert.equal(registered.inputSchema.properties.value.type, 'number')
-  assert.deepEqual(await (await h.url('/demo/alpha')).json(), { value: 1 })
-  assert.equal((await h.url('/demo/alpha', { method: 'DELETE' })).status, 200)
-  assert.deepEqual(await (await h.url('/demo/alpha')).json(), {})
-  assert.deepEqual(await (await h.url('/demo/beta')).json(), { value: 2 })
+  assert.deepEqual(await h.json('/demo/alpha'), { value: 1 })
+  await expectStatus(h.url('/demo/alpha', { method: 'DELETE' }), 200)
+  assert.deepEqual(await h.json('/demo/alpha'), {})
+  assert.deepEqual(await h.json('/demo/beta'), { value: 2 })
 })
 
 test('hot Apps connectors only start after commit and recover their own registration after rollback', async t => {
@@ -146,7 +142,7 @@ test('hot Apps connectors only start after commit and recover their own registra
   writePlugin(dir, 'one', source)
   writeFileSync(join(dir, 'icon.svg'), '<svg/>')
   const install = (status = 200) => post(h, 'install/local', { path: dir }, status)
-  const count = async () => (await (await h.url('/api/apps?local=1')).json()).filter((a: any) => a.id === 'demo').length
+  const count = async () => (await h.json('/api/apps?local=1')).filter((a: any) => a.id === 'demo').length
   assert.equal((await install()).hotReloaded, true)
   const ready = async () => (await h.url('/demo/ready')).json()
   assert.deepEqual(await ready(), { starts: 1, foreign: false, builtin: false, connected: false })
@@ -156,18 +152,16 @@ test('hot Apps connectors only start after commit and recover their own registra
   assert.equal((await ready()).starts, 2)
   await post(h, 'enabled', { name, enabled: false })
   assert.equal(await count(), 0)
-  assert.equal((await h.url('/demo/ready')).status, 404)
+  await expectStatus(h.url('/demo/ready'), 404)
 })
 
 test('mixed host updates keep one live fiber, preserve the old revision on failure and survive restart', async t => {
   const workflowDir = makeTempDir()
   writeSteps(workflowDir, 'demo', ['demo.live', { text: 'hello' }])
   let h = await startExampleHost({ ...config, workflowDir })
-  t.after(() => h.host.stop())
+  t.after(() => h.stop())
   const execute = async (value: string) => {
-    const { runId } = await h.host.ctx.workflows.start('demo')
-    await h.host.ctx.workflows.waitForIdle()
-    const run = await h.host.ctx.workflows.get(runId)
+    const run = await runToIdle(h.ctx.workflows, 'demo')
     assert.deepEqual(run?.output, { input: { text: 'hello' }, value })
   }
   const dir = makeTempDir()
@@ -175,8 +169,7 @@ test('mixed host updates keep one live fiber, preserve the old revision on failu
   const install = (status = 200) => post(h, 'install/local', { path: dir }, status)
   writePlugin(dir, 'one')
   const result = await install()
-  assert.equal(result.hotReloaded, true)
-  assert.equal(result.restartRequired, false)
+  expectFields(result, { hotReloaded: true, restartRequired: false })
   assert.equal(result.plugin.active, true)
   await verify(h, 'one')
   await execute('one')
@@ -192,9 +185,9 @@ test('mixed host updates keep one live fiber, preserve the old revision on failu
   assert.equal((await install(400)).error.code, 'PLUGIN_TEST_FAILED')
   await verify(h, 'two')
   assert.equal(JSON.parse(readFileSync(join(installed, 'plugin.json'), 'utf8')).version, 'two')
-  assert.equal(readdirSync(h.dataDir).filter(n => n.startsWith('.plugin-revision-')).length, 1)
-  await h.host.stop()
-  assert.equal(readdirSync(h.dataDir).filter(n => n.startsWith('.plugin-revision-')).length, 0)
+  expectLength(readdirSync(h.dataDir).filter(n => n.startsWith('.plugin-revision-')), 1)
+  await h.stop()
+  expectLength(readdirSync(h.dataDir).filter(n => n.startsWith('.plugin-revision-')), 0)
   h = await startExampleHost({ ...config, workflowDir, dataDir: h.dataDir })
   await verify(h, 'two')
   writePlugin(installed, 'three')
@@ -203,20 +196,18 @@ test('mixed host updates keep one live fiber, preserve the old revision on failu
   await verify(h, 'three')
   await execute('three')
   const disabled = await post(h, 'enabled', { name, enabled: false })
-  assert.equal(disabled.restartRequired, false)
-  assert.equal(disabled.hotReloaded, true)
-  assert.equal(h.host.ctx.get('demoValue'), undefined)
-  assert.equal(h.host.ctx.nodes.get('demo.live'), undefined)
-  assert.equal((await h.url('/demo/live')).status, 404)
-  assert.equal((await h.url('/flowx/client/' + name + '.js')).status, 404)
+  expectFields(disabled, { restartRequired: false, hotReloaded: true })
+  assert.equal(h.ctx.get('demoValue'), undefined)
+  assert.equal(h.ctx.nodes.get('demo.live'), undefined)
+  await expectStatus(h.url('/demo/live'), 404)
+  await expectStatus(h.url('/flowx/client/' + name + '.js'), 404)
   const enabled = await post(h, 'enabled', { name, enabled: true })
-  assert.equal(enabled.hotReloaded, true)
-  assert.equal(enabled.restartRequired, false)
+  expectFields(enabled, { hotReloaded: true, restartRequired: false })
   assert.equal((await post(h, 'enabled', { name, enabled: true })).hotReloaded, false)
   await verify(h, 'three')
   assert.equal((await post(h, 'remove', { name })).restartRequired, false)
   assert.equal(existsSync(installed), false)
-  assert.equal(h.host.ctx.get('demoValue'), undefined)
+  assert.equal(h.ctx.get('demoValue'), undefined)
 })
 
 test('confirmed plugin stops use current triggers and pinned runs, leaving unrelated drivers alone', async t => {
@@ -233,10 +224,9 @@ test('confirmed plugin stops use current triggers and pinned runs, leaving unrel
   writeSteps(workflowDir, 'manual', ['trigger.manual'], ['demo.live'])
   writeSteps(workflowDir, 'paused', ['trigger.schedule', timer.config], ['demo.live'])
   writeSteps(workflowDir, 'other', ['delay', delay.config])
-  let h = await startExampleHost({ ...config, workflowDir })
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, { ...config, workflowDir })
   await post(h, 'install/local', { path: dir })
-  const { definitions, workflows } = h.host.ctx
+  const { definitions, workflows } = h.ctx
   definitions.setTriggersEnabled('paused', false)
   const revision = definitions.get('daily')!.revision
   const old = await workflows.start('old')
@@ -259,7 +249,7 @@ test('confirmed plugin stops use current triggers and pinned runs, leaving unrel
   const affected = [{ id: 'daily', title: '每日播报', revision }]
   assert.deepEqual(plan.workflows, affected)
   assert.deepEqual((await preview(true)).workflows, affected)
-  const consumer = h.host.ctx.plugin({ name: 'consumer', inject: ['demoValue'], apply() {} })
+  const consumer = h.ctx.plugin({ name: 'consumer', inject: ['demoValue'], apply() {} })
   assert.equal((await disable(plan.fingerprint, 409)).error.code, 'PLUGIN_BUSY')
   assert.equal(definitions.triggersEnabled('daily'), true)
   assert.equal((await workflows.get(daily.runId))?.status, 'running')
@@ -280,28 +270,27 @@ test('confirmed plugin stops use current triggers and pinned runs, leaving unrel
   assert.deepEqual((await catalog()).disabledNodes, disabled)
   const triggers = () => h.url('/api/workflows/daily/triggers', { method: 'PUT', body: { enabled: true } })
   assert.equal((await (await triggers()).json()).error.code, 'NODE_NOT_FOUND')
-  await h.host.stop()
-  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  h = await h.restart()
   assert.deepEqual((await catalog()).disabledNodes, disabled, 'dynamic node provider survives restart')
-  assert.equal(h.host.ctx.definitions.triggersEnabled('daily'), false)
-  h.host.ctx.definitions.setDisplayTitle('daily', '新版每日播报')
+  assert.equal(h.ctx.definitions.triggersEnabled('daily'), false)
+  h.ctx.definitions.setDisplayTitle('daily', '新版每日播报')
   const restored = await post(h, 'enabled', { name, enabled: true })
   assert.deepEqual(restored.workflowsToEnable, [{ id: 'daily', title: '新版每日播报' }])
   assert.equal((await post(h, 'enabled', { name, enabled: true })).workflowsToEnable, undefined)
-  assert.equal(h.host.ctx.definitions.triggersEnabled('daily'), false)
+  assert.equal(h.ctx.definitions.triggersEnabled('daily'), false)
   assert.deepEqual((await catalog()).disabledNodes, [])
-  assert.ok(h.host.ctx.nodes.get('demo.live'))
+  assert.ok(h.ctx.nodes.get('demo.live'))
   assert.deepEqual((await preview()).workflows, [])
   assert.deepEqual((await preview(true)).workflows, [])
-  assert.equal((await triggers()).status, 200)
-  assert.equal(h.host.ctx.definitions.triggerPauses().size, 0)
+  await expectStatus(triggers(), 200)
+  assert.equal(h.ctx.definitions.triggerPauses().size, 0)
   await post(h, 'remove', { name, confirmation: (await preview()).fingerprint }, 409)
   await post(h, 'remove', { name, confirmation: (await preview(true)).fingerprint })
-  assert.equal(h.host.ctx.definitions.triggersEnabled('daily'), false)
+  assert.equal(h.ctx.definitions.triggersEnabled('daily'), false)
   assert.deepEqual((await catalog()).disabledNodes, [])
-  assert.equal(h.host.ctx.nodes.get('demo.live'), undefined)
+  assert.equal(h.ctx.nodes.get('demo.live'), undefined)
   await post(h, 'install/local', { path: dir })
-  assert.ok(h.host.ctx.nodes.get('demo.live'))
+  assert.ok(h.ctx.nodes.get('demo.live'))
 })
 
 test('two plugins and an App share a single reminder after the last dependency and compile error clear', async t => {
@@ -327,7 +316,7 @@ test('two plugins and an App share a single reminder after the last dependency a
     assert.equal(url, 'https://jira.example.org/rest/api/2/myself')
     return Response.json({ displayName: 'Example' })
   })
-  const { definitions } = h.host.ctx
+  const { definitions } = h.ctx
   const app = async (action: 'bind' | 'disconnect') => {
     const res = await h.url('/api/apps/jira/' + action, { method: 'POST', headers: { 'x-flowx-apps': '1' },
       body: action === 'bind' ? { token: 'test-token', url: 'https://jira.example.org' } : {} })
@@ -396,40 +385,35 @@ test('a restart-required plugin cannot yield an enable reminder until it actuall
   const timer: [string, Record<string, string>] = ['trigger.schedule', { cron: '0 9 * * *' }]
   for (const id of ['keep', 'edited', 'removed', 'manualOff']) writeSteps(workflowDir, id, timer, ['demo.live'])
   const options = { externalPluginDirs: [external], enabledPlugins: [...BASE_ENABLED, name] }
-  let h = await startExampleHost({ ...options, workflowDir })
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, { ...options, workflowDir })
   const { fingerprint } = await post(h, 'preview/stop', { name })
   assert.ok((await post(h, 'enabled', { name, enabled: false, confirmation: fingerprint })).restartRequired)
-  const { definitions } = h.host.ctx
+  const { definitions } = h.ctx
   definitions.deleteGraph('removed')
   definitions.setTriggersEnabled('manualOff', false)
   definitions.saveGraph({ id: 'edited', nodes: [{ id: 'step', type: 'demo.live' }], edges: [] })
-  await h.host.stop()
-  h = await startExampleHost({ ...options, dataDir: h.dataDir })
+  h = await h.restart()
   const restored = await post(h, 'enabled', { name, enabled: true })
-  assert.equal(restored.restartRequired, true)
-  assert.equal(restored.workflowsToEnable, undefined)
+  expectFields(restored, { restartRequired: true, workflowsToEnable: undefined })
   const claim = async () => (await (await h.url('/api/workflows/enable-reminders', {
     method: 'POST', body: { ids: ['keep', 'edited', 'removed', 'manualOff'] },
   })).json()).workflowsToEnable
   assert.deepEqual(await claim(), [])
-  await h.host.stop()
-  h = await startExampleHost({ ...options, dataDir: h.dataDir })
+  h = await h.restart()
   const list = async () => (await h.url('/api/workflows')).json()
   assert.deepEqual((await list()).pendingEnable, ['keep'])
   assert.deepEqual(await claim(), [{ id: 'keep', title: 'keep' }])
   assert.deepEqual(await claim(), [])
-  assert.equal(h.host.ctx.definitions.triggersEnabled('keep'), false)
-  await h.host.stop()
-  h = await startExampleHost({ ...options, dataDir: h.dataDir })
+  assert.equal(h.ctx.definitions.triggersEnabled('keep'), false)
+  h = await h.restart()
   const afterRestart = await list()
   assert.equal(afterRestart.pendingEnable, undefined)
   assert.deepEqual(afterRestart.workflows.filter((w: { needsManualEnable: boolean }) => w.needsManualEnable)
     .map((w: { id: string }) => w.id), ['keep'])
   assert.deepEqual(await claim(), [])
-  h.host.ctx.definitions.setTriggersEnabled('keep', true)
-  h.host.ctx.definitions.setTriggersEnabled('keep', false)
-  assert.equal((await (await h.url('/api/workflows/keep')).json()).workflow.needsManualEnable, false)
+  h.ctx.definitions.setTriggersEnabled('keep', true)
+  h.ctx.definitions.setTriggersEnabled('keep', false)
+  assert.equal((await h.json('/api/workflows/keep')).workflow.needsManualEnable, false)
 })
 
 test('plugin teardown waits for abort cleanup and never cancels work started after confirmation', async t => {
@@ -450,10 +434,8 @@ test('plugin teardown waits for abort cleanup and never cancels work started aft
       })
     }
   `)
-  const workflowDir = makeTempDir()
-  writeSteps(workflowDir, 'test', ['demo.live'])
-  const h = await hostFor(t, { ...config, externalPluginDirs: [dir], workflowDir })
-  const { ctx } = h.host
+  const h = await hostFor(t, { ...config, externalPluginDirs: [dir], seed: dir => writeSteps(dir, 'test', ['demo.live']) })
+  const { ctx } = h
   const first = await ctx.workflows.start('test')
   const stop = async (status: number) => {
     const { fingerprint } = await post(h, 'preview/stop', { name })
@@ -476,18 +458,18 @@ test('live changes respect dependents, unfinished runs, in-flight HTTP handlers 
   const dir = makeTempDir()
   writePlugin(dir, 'one')
   const h = await hostFor(t, { ...config, externalPluginDirs: [dir] })
-  const dependent = h.host.ctx.plugin({ name: 'consumer', inject: ['demoValue'], apply() {} })
+  const dependent = h.ctx.plugin({ name: 'consumer', inject: ['demoValue'], apply() {} })
   await post(h, 'remove', { name }, 409)
   dependent.dispose()
   const waitingStep = { callIndex: 1, node: 'demo.live', attempt: 1, inputHash: 'test', graph: { nodeId: 'demo' } }
-  h.host.ctx.runStore.append('waiting', [
+  h.ctx.runStore.append('waiting', [
     { type: 'run/created', data: { input: null, definitionId: 'wait', revision: 'test' } },
     { type: 'step/started', data: { ...waitingStep, effect: 'pure', input: {} } },
     { type: 'step/waiting', data: { ...waitingStep, waitId: 'wait-id', payload: null, responseSchema: {} } },
   ])
   assert.equal((await post(h, 'enabled', { name, enabled: false }, 409)).error.code, 'PLUGIN_BUSY')
   await verify(h, 'one')
-  await h.host.ctx.workflows.cancel('waiting')
+  await h.ctx.workflows.cancel('waiting')
   const gate = join(dir, 'release')
   const entered = join(dir, 'entered')
   writePlugin(dir, 'two', "import {existsSync, writeFileSync} from 'node:fs'\n" + code.replace('() => ({value})',
@@ -514,11 +496,10 @@ test('manual Agent turns check, test, install and reload external plugins with s
   const h = await hostFor(t, config)
   const dir = join(h.dataDir, 'plugin-dev', name)
   writePlugin(dir, 'one')
-  const ctx = h.host.ctx
-  const project = (await (await h.url('/api/agent')).json()).projects[0].id
+  const ctx = h.ctx
+  const project = (await h.json('/api/agent')).projects[0].id
   const send = async (path: string, body: object) => {
-    const res = await h.url('/api/agent' + path, { method: 'POST', body, headers: { 'x-flowx-agent': '1' } })
-    assert.equal(res.status, 200, await res.clone().text())
+    const res = await expectStatus(h.url('/api/agent' + path, { method: 'POST', body, headers: { 'x-flowx-agent': '1' } }), 200)
     return res.json()
   }
   let turns = 0
@@ -587,7 +568,7 @@ test('manual Agent turns check, test, install and reload external plugins with s
     const end = Date.now() + 8000
     while (true) {
       const path = '/chats/' + chat
-      const state = await (await h.url('/api/agent' + path)).json()
+      const state = await h.json('/api/agent' + path)
       if (state.turns[0].status !== 'running') {
         assert.equal(state.turns[0].status, 'completed', state.turns[0].error)
         break
@@ -616,14 +597,14 @@ test('startup recovers an interrupted replacement and reports a faulty opt-in pl
   const h = await hostFor(t, { ...config, dataDir })
   await verify(h, 'one')
   assert.ok(!existsSync(join(dataDir, '.plugin-replacing')))
-  const plugins = (await (await h.url('/api/plugins')).json()).plugins
+  const plugins = (await h.json('/api/plugins')).plugins
   const failed = plugins.find((p: any) => p.name === 'bad-start')
   assert.equal(failed.active, false)
   assert.match(failed.loadError, /Timeout/)
-  assert.equal((await h.url('/flowx/client/bad-start.js')).status, 404)
+  await expectStatus(h.url('/flowx/client/bad-start.js'), 404)
   writePlugin(bad, 'fixed', 'export function apply(ctx) {ctx.provide("fixed", true)}', 'bad-start')
   await post(h, 'reload', { name: 'bad-start' })
-  assert.equal(h.host.ctx.get('fixed'), true)
+  assert.equal(h.ctx.get('fixed'), true)
 })
 
 test('cancelling a probe stops it and a rejected hot contract cannot overwrite a working plugin', async t => {
@@ -664,9 +645,9 @@ test('startup waits for hot nodes before HTTP, direct starts and cron can create
     workflowDir, externalPluginDirs: [observer, dir],
     enabledPlugins: [...BASE_ENABLED, 'flowx-schedule', 'startup-observer', name],
   })
-  assert.deepEqual(await h.host.ctx.get('startupObserved'), ['INVALID_STATE', 503, 0])
-  assert.equal((await h.url('/healthz')).status, 200)
-  const workflows = h.host.ctx.workflows
+  assert.deepEqual(await h.ctx.get('startupObserved'), ['INVALID_STATE', 503, 0])
+  await expectStatus(h.url('/healthz'), 200)
+  const workflows = h.ctx.workflows
   for (let i = 0; i < 200 && !(await workflows.list()).length; i++) await sleep(15)
   await workflows.waitForIdle()
   const runs = await workflows.list()
@@ -689,15 +670,15 @@ test('a failed cleanup stops hot changes without applying the same effects twice
     }
   `)
   const h = await hostFor(t, { ...config, externalPluginDirs: [dir] })
-  assert.equal((await h.url('/dirty')).status, 200)
+  await expectStatus(h.url('/dirty'), 200)
   const failure = await post(h, 'enabled', { name, enabled: false }, 500)
   assert.equal(failure.error.code, 'PLUGIN_CLEANUP_FAILED')
   assert.equal(existsSync(applied), false)
-  assert.equal(h.host.ctx.get('cleanupService'), undefined)
-  assert.equal((await h.url('/dirty')).status, 404)
-  assert.equal((await h.url('/flowx/client/' + name + '.js')).status, 404)
-  assert.equal(h.host.manifests.some(m => m.name === name), false)
-  const catalog = await (await h.url('/api/plugins')).json()
+  assert.equal(h.ctx.get('cleanupService'), undefined)
+  await expectStatus(h.url('/dirty'), 404)
+  await expectStatus(h.url('/flowx/client/' + name + '.js'), 404)
+  assert.equal(h.manifests.some(m => m.name === name), false)
+  const catalog = await h.json('/api/plugins')
   const failed = catalog.plugins.find((p: any) => p.name === name)
   assert.equal(failed.active, false)
   assert.match(failed.loadError, /清理失败/)
@@ -720,8 +701,8 @@ test('an apply failure with a failed candidate cleanup also blocks automatic rol
   `)
   const result = await post(h, 'install/local', { path: dir }, 500)
   assert.equal(result.error.code, 'PLUGIN_CLEANUP_FAILED')
-  assert.equal(h.host.ctx.get('demoValue'), undefined)
-  assert.equal(h.host.ctx.nodes.get('demo.live'), undefined)
+  assert.equal(h.ctx.get('demoValue'), undefined)
+  assert.equal(h.ctx.nodes.get('demo.live'), undefined)
   assert.equal((await post(h, 'reload', { name }, 409)).error.code, 'PLUGIN_BUSY')
   assert.equal(JSON.parse(readFileSync(join(h.dataDir, 'plugins', name, 'plugin.json'), 'utf8')).version, '1')
 })
@@ -734,7 +715,7 @@ test('overlapping routes keep first-match precedence on both successful update a
     export const inject = ['server']
     export function apply(ctx) { ctx.server.route('GET', ${JSON.stringify(path)}, () => ({ value })) }
   `
-  const response = async () => (await (await h.url('/match/exact')).json()).value
+  const response = async () => (await h.json('/match/exact')).value
   writePlugin(a, 'first', route('/match/exact'))
   writePlugin(b, 'fallback', route('/match/:key'), 'second-plugin')
   await post(h, 'install/local', { path: a })
@@ -746,7 +727,7 @@ test('overlapping routes keep first-match precedence on both successful update a
   writePlugin(a, 'bad', route('/api/plugins'))
   await post(h, 'install/local', { path: a }, 500)
   assert.equal(await response(), 'updated')
-  assert.deepEqual(await (await h.url('/match/other')).json(), { value: 'fallback' })
+  assert.deepEqual(await h.json('/match/other'), { value: 'fallback' })
 })
 
 test('node probes reject the same non-JSON inputs and unsupported suspend schemas as the runtime', async t => {
@@ -770,18 +751,14 @@ test('node probes reject the same non-JSON inputs and unsupported suspend schema
   const h = await hostFor(t, { ...config, workflowDir, externalPluginDirs: [dir] })
   for (const kind of ['input', 'suspend']) {
     const probe = await probePlugin(dir, 'test', { node: 'bad.' + kind, input: {} })
-    assert.equal(probe.ok, false)
-    assert.equal(probe.phase, 'execute')
-    const { runId } = await h.host.ctx.workflows.start('bad-' + kind)
-    await h.host.ctx.workflows.waitForIdle()
-    const run = await h.host.ctx.workflows.get(runId)
+    expectFields(probe, { ok: false, phase: 'execute' })
+    const run = await runToIdle(h.ctx.workflows, 'bad-' + kind)
     assert.equal(run?.status, 'failed')
     assert.equal(run?.error?.message, probe.error)
     assert.match(probe.error!, kind === 'input' ? /not JSON/ : /JSON Schema/)
   }
   const good = await probePlugin(dir, 'test', { node: 'good.suspend' })
-  assert.equal(good.ok, true)
-  assert.equal(good.suspended, 'prompt')
+  expectFields(good, { ok: true, suspended: 'prompt' })
 })
 
 test('client-only Agent updates always recheck the approved snapshot before replacing files', async t => {
@@ -791,13 +768,13 @@ test('client-only Agent updates always recheck the approved snapshot before repl
   writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, version: '1', client: 'client.js' }))
   const valid = 'export function apply() {}'
   writeFileSync(join(dir, 'client.js'), valid)
-  const dev = h.host.ctx.get<{
+  const dev = h.ctx.get<{
     run(op: string, name: string, node: undefined, input: undefined, signal: AbortSignal,
       approve: () => Promise<boolean>): Promise<{ ok: boolean }>
   }>('pluginDev')!
   const run = (op: string) => dev.run(op, name, undefined, undefined, new AbortController().signal, async () => true)
   assert.equal((await run('install')).ok, true)
-  const original = h.host.ctx.clientModules.list().find(m => m.name === name)
+  const original = h.ctx.clientModules.list().find(m => m.name === name)
   writeFileSync(join(dir, 'client.js'), 'export function apply( {')
   assert.equal((await run('check')).ok, false)
   await assert.rejects(run('reload'), /client.js/)
@@ -805,7 +782,7 @@ test('client-only Agent updates always recheck the approved snapshot before repl
   assert.equal(rejected.error.code, 'PLUGIN_CHECK_FAILED')
   assert.equal(readFileSync(join(h.dataDir, 'plugins', name, 'client.js'), 'utf8'), valid)
   assert.equal(await (await h.url('/flowx/client/' + name + '.js')).text(), valid)
-  assert.deepEqual(h.host.ctx.clientModules.list().find(m => m.name === name), original)
+  assert.deepEqual(h.ctx.clientModules.list().find(m => m.name === name), original)
 })
 
 test('mixed plugin validates the entire published client tree before touching the live host', async t => {
@@ -832,7 +809,7 @@ test('mixed plugin validates the entire published client tree before touching th
   writeFileSync(join(tree, 'lazy.js'), "throw Error('check must not evaluate me')")
   assert.equal((await probePlugin(dir, 'check')).ok, true)
   assert.equal((await post(h, 'install/local', { path: dir })).hotReloaded, true)
-  assert.deepEqual(await (await h.url('/demo/live')).json(), { value: 'two' })
+  assert.deepEqual(await h.json('/demo/live'), { value: 'two' })
 })
 
 test('Agent publishes the approved external directory snapshot and never probes a shadow system plugin', async t => {
@@ -841,7 +818,7 @@ test('Agent publishes the approved external directory snapshot and never probes 
   writePlugin(dir, 'one')
   writePlugin(join(dataDir, 'plugin-dev', 'flowx-agent'), 'shadow', code, 'flowx-agent')
   const h = await hostFor(t, { ...config, dataDir, externalPluginDirs: [dir], workflowDir: makeTempDir() })
-  const dev = h.host.ctx.get<{
+  const dev = h.ctx.get<{
     list(): { name: string; source: string; sourceDir: string }[]
     run(action: string, plugin: string, node: undefined, input: undefined, signal: AbortSignal,
       approve: () => Promise<boolean>): Promise<{ ok: boolean }>

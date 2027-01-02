@@ -40,9 +40,7 @@ function updateTriggerSwitch(row, item, automatic, problem) {
 
 function updateStatus(row, item, state) {
   const info = state.overview.get(item.id)
-  const interrupted = row.parentElement.querySelector('.fx-interrupted')
-  interrupted.disabled = row.disabled
-  updateInterruption(interrupted, item, info)
+  updateInterruption(row.parentElement.querySelector('.fx-interrupted'), item, state)
   const current = item === state.workflow
   const automatic = hasAutomaticTrigger(item) || hasCanvasAutomation(current ? state.draft : item.edit?.draft)
   const enabled = item.triggersEnabled !== false
@@ -82,7 +80,7 @@ export function updateSelectedWorkflowStatus({ state, tree }) {
 export function updateWorkflowStatuses(app) {
   const { state, tree } = app
   const badge = app.rootEl?.querySelector('.fx-interrupted')
-  if (badge && state.workflow) updateInterruption(badge, state.workflow, state.overview.get(state.workflow.id))
+  if (badge && state.workflow) updateInterruption(badge, state.workflow, state)
   if (!tree) return
   const items = new Map(state.workflows.map((item) => [item.id, item]))
   for (const row of tree.querySelectorAll('[data-workflow-id]')) {
@@ -152,14 +150,15 @@ export function onWorkflowMenuKey(app, event) {
   }
 }
 
-function workflowRow(state, item) {
+// Only the static markup is cloned. Events are delegated to the tree.
+function rowTemplate() {
   const row = h('button', {
-    class: 'fx-workflow-row', 'data-action': 'select-workflow', 'data-workflow-id': item.id,
+    class: 'fx-workflow-row', 'data-action': 'select-workflow',
     'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-keyshortcuts': 'Shift+F10',
   }, icon('graph', 16),
   h('span', { class: 'fx-workflow-name', 'data-scroll-title': '' }, h('bdi')),
   h('span', { class: 'fx-workflow-status' }))
-  return h('div', { class: 'fx-workflow-item' }, row, interruptionButton(state, item))
+  return h('div', { class: 'fx-workflow-item' }, row, interruptionButton())
 }
 
 export function renderWorkflowTree(app) {
@@ -196,13 +195,20 @@ export function renderWorkflowTree(app) {
 
   // Insert discoveries around existing rows without detaching a focused rename field.
   const existing = new Map([...tree.querySelectorAll('[data-workflow-id]')].map(row => [row.dataset.workflowId, row.parentElement]))
+  let template
   const rows = state.workflows.map(item => {
-    const container = existing.get(item.id) || workflowRow(state, item)
+    let container = existing.get(item.id)
+    if (!container) {
+      template ??= rowTemplate()
+      container = template.cloneNode(true)
+      container.firstElementChild.dataset.workflowId = item.id
+    }
     existing.delete(item.id)
     const row = container.firstElementChild
-    if (item.id === state.workflow?.id) row.setAttribute('aria-current', 'page')
-    else row.removeAttribute('aria-current')
-    row.disabled = state.busy !== null
+    if (item.id === state.workflow?.id) {
+      if (!row.hasAttribute('aria-current')) row.setAttribute('aria-current', 'page')
+    } else if (row.hasAttribute('aria-current')) row.removeAttribute('aria-current')
+    if (row.disabled !== (state.busy !== null)) row.disabled = state.busy !== null
     const name = row.querySelector('bdi')
     const title = item.title || item.id
     if (name.textContent !== title) name.textContent = title
@@ -215,5 +221,5 @@ export function renderWorkflowTree(app) {
     if (container !== next) tree.insertBefore(container, next)
     else next = next.nextElementSibling
   }
-  tree.scrollTop = scroll
+  if (scroll) tree.scrollTop = scroll
 }

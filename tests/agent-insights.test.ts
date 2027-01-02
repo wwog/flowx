@@ -5,6 +5,7 @@ import { toolCounts } from '../packages/agent/src/insights.ts'
 import type { TaskOrigin } from '../packages/agent/src/tasks.ts'
 import type { Item } from '../packages/agent/src/provider.ts'
 import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
+import { expectFields, expectLength } from './assertions.ts'
 import { makeTempDir } from './helpers.ts'
 
 const range = { days: 2, offset: 0, limit: 20, archived: false }
@@ -39,7 +40,7 @@ test('insights count structured tools once per turn and exclude private content'
   add('failed', 'two', midnight + 1, { failed: true })
   const result = store.insights({ ...range, limit: 1 })
   assert.equal(result.count, 2)
-  assert.equal(result.chats.length, 1)
+  expectLength(result.chats, 1)
   assert.equal(result.chats[0].id, 'two')
   assert.equal(store.insights({ ...range, offset: 1 }).chats[0].id, 'one')
   assert.deepEqual(result.totals, { sessions: 2, turns: 3, failed: 1, tools: 3, measured: 2, partial: 1,
@@ -65,10 +66,9 @@ test('workflow attribution follows the originating node even without the run sto
   add('undo', 'two', midnight + 4, { origin: { ...origin, undoOf: 'retry' } })
   add('other', 'one', midnight + 5, { origin: { runId: 'other', callIndex: 0 } })
   const result = store.insights({ ...range, workflow: 'daily' })
-  assert.equal(result.totals.turns, 2)
-  assert.equal(result.totals.sessions, 2)
+  expectFields(result.totals, { turns: 2, sessions: 2 })
   assert.deepEqual(result.chats.map(row => row.turn), ['retry', 'first'])
-  assert.equal(result.runs.length, 1)
+  expectLength(result.runs, 1)
   assert.deepEqual(result.runs[0], { ...result.totals, runId: 'run', workflow: 'daily', chat: 'two', turn: 'retry' })
   assert.deepEqual(result.workflows.map(w => [w.workflow, w.runs, w.turns]), [['daily', 1, 2], ['run:other', 1, 1]])
   assert.deepEqual(result.days.map(d => d.turns), [0, 2])
@@ -91,8 +91,7 @@ test('edits replace visible usage while copied branch history does not duplicate
   store.save({ id: 'edit', chat: 'one', status: 'completed', items: [] })
   assert.deepEqual(store.preview('one').turns.map(row => row.id), ['edit'])
   const result = store.insights(range)
-  assert.equal(result.totals.turns, 1)
-  assert.equal(result.totals.measured, 0)
+  expectFields(result.totals, { turns: 1, measured: 0 })
   assert.equal(result.chats[0].turn, 'edit')
 })
 
@@ -108,8 +107,7 @@ test('exclude hidden projects, channels and undated turns; keep archived data se
   db.prepare('UPDATE agent_projects SET hidden=1 WHERE id=?').run(hidden)
   store.edit('archive', 'archive', true)
   const result = store.insights(range)
-  assert.equal(result.undated, 1)
-  assert.equal(result.count, 0)
+  expectFields(result, { undated: 1, count: 0 })
   assert.equal(store.insights({ ...range, project: hidden }).undated, 0)
   const archived = store.insights({ ...range, project, archived: true })
   assert.equal(archived.count, 1)

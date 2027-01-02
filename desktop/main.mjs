@@ -138,7 +138,12 @@ async function launch() {
   if (dev) app.dock.setIcon(join(root, 'icons/icon.png'))
   // Native plugins register first. Only the managed host receives their private pipes.
   for (const plugin of [windows, tapd, pages, decorations, updates, openWith, speech, welcome, agentBrowser, tray]) plugin(ctx)
-  const { origin, key } = await startHost(ctx)
+  // Start the sandboxed renderer while the host loads. Keep it hidden and
+  // blank until the trusted origin and all permission handlers are installed.
+  const host = startHost(ctx)
+  ctx.prepareMain(1320, 860)
+  const { origin, key } = await host
+  if (ctx.quitting) return
   ctx.origin = origin
   const local = session.defaultSession
   local.setPermissionRequestHandler((web, permission, allow, details) => {

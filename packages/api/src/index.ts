@@ -1,7 +1,7 @@
 import type { Context } from '@flowx/kernel'
 import {
   checkEditorWorkflow, checkWorkflow, commitGraphSave, externalTriggerIds, foldRun, nodeCatalog, planGraphSave, setWorkflowTriggers, takeReadyWorkflows, toRunView,
-  type DefinitionRecord, type DefinitionSummary, type JournalEvent, type RunStatus, type RunSummary,
+  type DefinitionRecord, type DefinitionSummary, type JournalEvent, type RunStatus, triggerKind,
 } from '@flowx/runtime'
 import { FlowxError, parseWorkflowCanvas, type GraphRunTarget, type WorkflowGraphEdge, type WorkflowGraphNode } from '@flowx/sdk'
 import { objectBody, HttpError, HttpResult, eventStream, type FlowxRequest } from '@flowx/server'
@@ -27,13 +27,6 @@ function pageNumber(query: URLSearchParams, name: string, fallback: number, max 
     throw new HttpError(400, 'BAD_REQUEST', `${name} must be an integer between 1 and ${max}`)
   }
   return Number(raw)
-}
-
-function triggerKind({ trigger }: RunSummary): string {
-  if (!trigger || typeof trigger !== 'object') return 'manual'
-  if ('plugin' in trigger && trigger.plugin === 'trigger-webhook') return 'webhook'
-  if ('type' in trigger && typeof trigger.type === 'string') return trigger.type
-  return 'other'
 }
 
 export function apply(ctx: Context, config: unknown): void {
@@ -95,10 +88,7 @@ export function apply(ctx: Context, config: unknown): void {
 
   add('GET', '/api/definitions', () => ({ definitions: definitions.list() }))
 
-  const loadWorkflow = (record: DefinitionSummary | DefinitionRecord) =>
-    definitions.load('artifact' in record ? record : definitions.get(record.id, record.revision)!)
-
-  const workflowView = (record: DefinitionSummary | DefinitionRecord, definition = loadWorkflow(record)) => {
+  const workflowView = (record: DefinitionSummary | DefinitionRecord, definition = definitions.load(record)) => {
     return {
       id: record.id,
       title: record.title ?? definition.title ?? record.id,
@@ -112,13 +102,13 @@ export function apply(ctx: Context, config: unknown): void {
 
   // Current trigger settings are independent of the revision pinned to a run.
   const editorState = () => ({ external: externalTriggerIds(ctx), pauses: definitions.triggerPauses() })
-  const editorView = (record: DefinitionSummary | DefinitionRecord, { external, pauses } = editorState()) => {
-    const definition = loadWorkflow(record)
+  const editorView = (record: DefinitionSummary, { external, pauses } = editorState(), enabled?: boolean) => {
+    const definition = definitions.load(record)
     return {
       ...workflowView(record, definition),
       ...checkEditorWorkflow(ctx, definition, { external, pause: pauses.get(record.id) }),
       hasExternalTrigger: external.has(record.id),
-      triggersEnabled: definitions.triggersEnabled(record.id),
+      triggersEnabled: enabled ?? definitions.triggersEnabled(record.id),
     }
   }
 
@@ -132,8 +122,8 @@ export function apply(ctx: Context, config: unknown): void {
   add('GET', '/api/workflows', request => {
     const checksOnly = request.query.get('checks') === '1'
     const state = editorState()
-    const items = definitions.list().map(record => {
-      const workflow = editorView(record, state)
+    const items = definitions.editorList().map(record => {
+      const workflow = editorView(record, state, record.triggersEnabled)
       if (!checksOnly) return workflow
       const { id, revision, check, triggersEnabled, needsManualEnable } = workflow
       return { id, revision, check, triggersEnabled, needsManualEnable }
@@ -261,14 +251,14 @@ export function apply(ctx: Context, config: unknown): void {
       nodes: body.nodes as WorkflowGraphNode[],
       edges: body.edges as WorkflowGraphEdge[],
     }
-    const plan = await planGraphSave(ctx, spec)
-    // Planning can yield while another editor saves or deletes this workflow.
+    const plan = planGraphSave(ctx, spec, 'editor')
+    // Recheck after synchronous service calls, immediately before committing.
     if (match !== undefined) requireWorkflow(id, match)
-    if ((plan.disableTriggers || plan.stop.length) && body.confirmStop !== true) {
-      throw new HttpError(409, plan.disableTriggers ? 'TRIGGERS_ENABLED' : 'RUN_ACTIVE',
+    if ((plan.confirmDisable || plan.stop.length) && body.confirmStop !== true) {
+      throw new HttpError(409, plan.confirmDisable ? 'TRIGGERS_ENABLED' : 'RUN_ACTIVE',
         'Saving these node edits requires confirmation to stop the workflow')
     }
-    const record = await commitGraphSave(ctx, spec, plan)
+    const record = await commitGraphSave(ctx, plan)
     const state = editorState()
     const workflow = editorView(record, state)
     return { ok: true, workflow, ...pendingReminders([workflow], state) }
@@ -305,31 +295,29 @@ export function apply(ctx: Context, config: unknown): void {
     const paged = query.has('page') || query.has('pageSize')
     const page = pageNumber(query, 'page', 1)
     const pageSize = pageNumber(query, 'pageSize', 10, 100)
-    const withOverview = query.get('overview') === '1' && definitionId && !status
+    const current = query.get('overview') === '1' && definitionId && !status ? definitions.overview() : undefined
     const filter = { definitionId, status: status ?? undefined }
-    const unfinished = withOverview && workflows.unfinished()
-    // The editor polls the current instance. History without overview keeps all pinned revisions.
-    const history = paged ? await workflows.listSummaries(filter) : await workflows.list(filter)
-    const instance = withOverview ? definitions.instanceId(definitionId!) : undefined
-    const all = withOverview ? history.filter(run => run.workflowInstanceId === instance) : history
-    const matches = all.filter((run) =>
-      (!trigger || triggerKind(run) === trigger) &&
-      (!search || run.runId.toLowerCase().includes(search)))
-    const offset = (page - 1) * pageSize
-    const result = paged
-      ? { runs: matches.slice(offset, offset + pageSize), total: matches.length, page, pageSize }
-      : { runs: matches }
-    if (!unfinished) return result
+    const unfinished = current && workflows.unfinished()
+    // Editor history belongs to the current instance, including after deleting and recreating an ID.
+    const instanceId = current?.get(definitionId!)?.instanceId
+    const result = paged ? {
+      page, pageSize,
+      ...(current && !instanceId ? { runs: [], total: 0 } : await workflows.summaryPage({
+        ...filter, instanceId, trigger: trigger || undefined, search, offset: (page - 1) * pageSize, limit: pageSize,
+      })),
+    } : {
+      runs: (await workflows.list(filter)).filter(run =>
+        (!current || run.workflowInstanceId === instanceId) && (!trigger || triggerKind(run.trigger) === trigger) &&
+        (!search || run.runId.toLowerCase().includes(search))),
+    }
+    if (!current || !unfinished) return result
 
-    // Keep live runs visible even when newer, completed runs fill the first page.
     const active = new Map<string, string>()
     const interrupted = new Map<string, number>()
-    const activeRuns = all.filter(run => run.status === 'running' || run.status === 'waiting' || run.status === 'retry_wait')
+    const activeRuns = paged ? workflows.activeRuns(definitionId!, instanceId) : []
     unfinished.sort((a, b) => (b.changedAt ?? '').localeCompare(a.changedAt ?? '') || a.runId.localeCompare(b.runId))
-    const instances = new Map<string, string | undefined>()
     for (const run of unfinished) {
-      if (!instances.has(run.definitionId)) instances.set(run.definitionId, definitions.instanceId(run.definitionId))
-      if (run.workflowInstanceId !== instances.get(run.definitionId)) continue
+      if (run.workflowInstanceId !== current.get(run.definitionId)?.instanceId) continue
       if (run.status === 'interrupted') {
         interrupted.set(run.definitionId, (interrupted.get(run.definitionId) ?? 0) + 1)
       } else if (run.status === 'running' || !active.has(run.definitionId)) {
@@ -337,16 +325,11 @@ export function apply(ctx: Context, config: unknown): void {
       }
     }
     const times = ctx.get<{ nextRuns(): Map<string, string> }>('schedule')?.nextRuns()
-    const pauses = definitions.triggerPauses()
-    const overview = definitions.list().map(({ id, revision, title }) => {
-      const autoPaused = pauses.has(id)
-      const triggersEnabled = !autoPaused && definitions.triggersEnabled(id)
-      return {
-        id, revision, title: title || id, triggersEnabled, ...(autoPaused && { autoPaused }), status: active.get(id) ?? null,
-        interrupted: interrupted.get(id) ?? 0,
-        nextRunAt: triggersEnabled ? times?.get(id) ?? null : null,
-      }
-    })
+    const overview = Array.from(current, ([id, { revision, title, triggersEnabled, autoPaused }]) => ({
+      id, revision, title, triggersEnabled, ...(autoPaused && { autoPaused }), status: active.get(id) ?? null,
+      interrupted: interrupted.get(id) ?? 0,
+      nextRunAt: triggersEnabled ? times?.get(id) ?? null : null,
+    }))
     return paged ? { ...result, overview, activeRuns } : { ...result, overview }
   })
 

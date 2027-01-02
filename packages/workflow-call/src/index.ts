@@ -1,17 +1,8 @@
-import { createHash } from 'node:crypto'
 import type { Context } from '@flowx/kernel'
-import { setWorkflowTriggers } from '@flowx/runtime'
-import { FlowxError, defineNode, z } from '@flowx/sdk'
+import { isTerminalStatus, setWorkflowTriggers, sha256, statusFromTail } from '@flowx/runtime'
+import { FlowxError, defineNode, errorMessage, z } from '@flowx/sdk'
 
 export const inject = ['nodes', 'workflows', 'definitions']
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-function subflowRunId(idempotencyKey: string): string {
-  return `sub-${createHash('sha256').update(`flowx-subflow:${idempotencyKey}`).digest('hex').slice(0, 32)}`
-}
 
 const limits = z.object({
   maxDepth: z.number().int().min(1).max(128).default(32),
@@ -23,19 +14,22 @@ interface Lineage {
   budget: { calls: number }
 }
 
+function parentOf(trigger: unknown) {
+  const source = trigger as { type?: string; parentRunId?: string } | undefined
+  return source?.type === 'workflow' ? source.parentRunId : undefined
+}
+
 // On recovery only, reconstruct the current ancestry and the total number
 // of descendants, including completed children. New calls use run events.
 async function restoreLineage(ctx: Context, parent: string): Promise<Lineage> {
   const runs = await ctx.workflows.listSummaries()
   const byId = new Map(runs.map(run => [run.runId, run]))
-  const parents = new Map<string, string>()
   const children = new Map<string, string[]>()
   for (const run of runs) {
-    const trigger = run.trigger as { type?: string; parentRunId?: string } | undefined
-    if (trigger?.type !== 'workflow' || !trigger.parentRunId) continue
-    parents.set(run.runId, trigger.parentRunId)
-    if (!children.has(trigger.parentRunId)) children.set(trigger.parentRunId, [])
-    children.get(trigger.parentRunId)!.push(run.runId)
+    const id = parentOf(run.trigger)
+    if (!id) continue
+    if (!children.has(id)) children.set(id, [])
+    children.get(id)!.push(run.runId)
   }
   let root = parent
   const path: string[] = []
@@ -43,24 +37,17 @@ async function restoreLineage(ctx: Context, parent: string): Promise<Lineage> {
     const run = byId.get(root)
     if (!run || path.length > 128) throw new FlowxError('INVALID_STATE', 'invalid workflow ancestry')
     path.push(run.definitionId)
-    if (!parents.has(root)) break
-    root = parents.get(root)!
+    const id = parentOf(run.trigger)
+    if (!id) break
+    root = id
   }
   const tree = new Set([root])
   for (const id of tree) for (const child of children.get(id) ?? []) tree.add(child)
   return { path: path.reverse(), budget: { calls: tree.size - 1 } }
 }
 
-/**
- * `workflow.call` runs another workflow synchronously (from the caller's point
- * of view) and returns its output.  It is the "workflow calls workflow" entry:
- * the child is started directly with trigger.type="workflow", so none of the
- * child's triggers are activated.
- *
- * The child run id is derived from the parent's stable idempotencyKey, so a
- * crashed/recovered parent re-attaches to the same child instead of starting a
- * duplicate.  The node is therefore idempotent.
- */
+// Idempotent calls reattach by the parent's stable call key. A child runs
+// directly, independently of its own automatic triggers.
 export function apply(ctx: Context, rawConfig?: unknown): void {
   const config = limits.parse(rawConfig ?? {})
   const wake = new Map<string, () => void>()
@@ -68,15 +55,16 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   ctx.on('flowx/run-event', ({ runId, event }) => {
     if (event.type === 'run/created') {
       const { definitionId, trigger } = event.data
-      if (trigger?.type !== 'workflow' || !trigger.parentRunId) {
+      const parentId = parentOf(trigger)
+      if (!parentId) {
         active.set(runId, { path: [definitionId], budget: { calls: 0 } })
       } else {
-        const parent = active.get(trigger.parentRunId)
+        const parent = active.get(parentId)
         if (!parent) return // A recovered run reconstructs its ancestry on demand.
         parent.budget.calls++
         active.set(runId, { path: [...parent.path, definitionId], budget: parent.budget })
       }
-    } else if (['run/completed', 'run/failed', 'run/cancelled'].includes(event.type)) {
+    } else if (isTerminalStatus(statusFromTail(event.type))) {
       active.delete(runId)
       wake.get(runId)?.()
     }
@@ -104,7 +92,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
         output: z.unknown(),
       }),
       async execute(input, exec) {
-        const childRunId = subflowRunId(exec.idempotencyKey)
+        const childRunId = 'sub-' + sha256('flowx-subflow:' + exec.idempotencyKey).slice(0, 32)
 
         const { promise, resolve } = Promise.withResolvers<void>()
         wake.set(childRunId, resolve)
@@ -150,7 +138,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
 
           // Install the listener before reading the snapshot, so even an
           // immediate completion cannot race the transition into waiting.
-          if (view && !['completed', 'cancelled', 'failed'].includes(view.status)) {
+          if (view && !isTerminalStatus(view.status)) {
             await promise
             exec.signal.throwIfAborted()
             view = await ctx.workflows.get(childRunId)
@@ -171,7 +159,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
           // Child cancellation, invalid definitions and recursion limits must
           // never be interpreted as a bad item by the enclosing loop.
           if (error instanceof FlowxError && error.code === 'SUBFLOW_FAILED') throw error
-          throw new FlowxError(error instanceof FlowxError ? error.code : 'SUBFLOW_ERROR', errorText(error), { kind: 'internal' })
+          throw new FlowxError(error instanceof FlowxError ? error.code : 'SUBFLOW_ERROR', errorMessage(error), { kind: 'internal' })
         } finally {
           exec.signal.removeEventListener('abort', abort)
           wake.delete(childRunId)

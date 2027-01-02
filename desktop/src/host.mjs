@@ -25,10 +25,13 @@ export function startHost(ctx) {
   const done = Promise.withResolvers()
   const timeout = setTimeout(() => ready.reject(Error('Flowx host startup timed out')), 30000)
   child.on('error', ready.reject)
-  child.once('exit', code => {
+  child.once('exit', (code, signal) => {
     ready.reject(Error('Flowx host exited during startup (' + code + ')'))
     done.resolve()
-    if (!ctx.quitting) ctx.exit(1)
+    if (!ctx.quitting) {
+      console.error('Managed host exited unexpectedly', code ?? signal)
+      ctx.exit(1)
+    }
   })
   createInterface({ input: child.stdout }).on('line', line => {
     const origin = readyOrigin(line)

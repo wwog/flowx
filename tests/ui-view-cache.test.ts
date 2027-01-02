@@ -1,7 +1,8 @@
-/// <reference lib="dom" />
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { boot, clientPlugin, installDom, moduleUrl, setupClient } from './dom.ts'
+import {
+  all, boot, clientPlugin, clientTest, expectCount, find, fire, installDom, keyDown, mockApi, moduleUrl, wait,
+} from './dom.ts'
 import { sleep, waitFor } from './helpers.ts'
 
 function fixture(id: string, cache?: string) {
@@ -38,14 +39,13 @@ interface Mounted {
 
 test('a window keeps four first-party pages plus the four most recently visited default pages', async t => {
   const restore = installDom(undefined, true)
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url === '/api/agent') return Response.json({ projects: [], chats: [], channels: [], providers: [] })
-    if (url.startsWith('/api/apps')) return Response.json([])
-    if (url === '/api/plugins') return Response.json({ plugins: [] })
-    if (url === '/api/workflows') return Response.json({ workflows: [] })
-    if (url === '/api/nodes') return Response.json({ nodes: [] })
-    if (url === '/flowx/storage/ui-workbench') return Response.json({ entries: [] })
-    throw new Error(url)
+  mockApi(t, url => {
+    if (url === '/api/agent') return { projects: [], chats: [], channels: [], providers: [] }
+    if (url.startsWith('/api/apps')) return []
+    if (url === '/api/plugins') return { plugins: [] }
+    if (url === '/api/workflows') return { workflows: [] }
+    if (url === '/api/nodes') return { nodes: [] }
+    if (url === '/flowx/storage/ui-workbench') return { entries: [] }
   })
   const kernel = await boot({ plugins: [
     ...['ui-shell', 'ui-workbench', 'flowx-apps', 'flowx-agent', 'flowx-plugins'].map(clientPlugin),
@@ -58,10 +58,10 @@ test('a window keeps four first-party pages plus the four most recently visited 
   const roots = new Map<string, Element>()
   for (const id of ['main', 'apps', 'plugins', 'agent']) {
     shell.navigate(id)
-    roots.set(id, document.querySelector('main > :first-child')!)
+    roots.set(id, find('main > :first-child'))
     assert.ok(roots.get(id))
   }
-  await waitFor(() => document.querySelector('.ag-error'))
+  await wait('.ag-error')
   for (const id of ['one', 'two', 'three', 'four']) shell.navigate(id)
   const one = mounted.get('one')!
   assert.equal(one.page.cache, 'default')
@@ -74,14 +74,13 @@ test('a window keeps four first-party pages plus the four most recently visited 
   assert.equal(mounted.get('four')!.events.at(-1), 'inactive:true')
   for (const [id, node] of roots) {
     shell.navigate(id)
-    assert.equal(document.querySelector('main > :first-child'), node, id)
+    assert.equal(find('main > :first-child'), node, id)
   }
   shell.navigate('one')
   assert.equal(mounted.get('one'), one)
 })
 
-test('a cached view restores both roots, consumes targets once and disposes once on hot removal', async t => {
-  const start = setupClient(t)
+clientTest('a cached view restores both roots, consumes targets once and disposes once on hot removal', async start => {
   const kernel = await start(['ui-shell', fixture('note', 'unknown'), fixture('temp', 'disposable')])
   const shell = kernel.get('shell')
   const mounts: Mounted[] = []
@@ -107,9 +106,9 @@ test('a cached view restores both roots, consumes targets once and disposes once
   shell.navigate('note')
   assert.deepEqual(mounts[1].events, ['active:true', 'inactive:true', 'disposed'])
   assert.equal(main.scrollTop, 55)
-  assert.equal(document.querySelector('main input'), input)
+  assert.equal(find('main input'), input)
   assert.equal(input.value, 'unfinished')
-  assert.equal(document.querySelector('.fx-page-sidebar'), sidebar)
+  assert.equal(find('.fx-page-sidebar'), sidebar)
   assert.deepEqual([sidebar.scrollTop, nested.scrollTop, nested.scrollLeft], [82, 149, 23])
   shell.navigate('note')
   shell.navigate('note', { id: 2 })
@@ -125,12 +124,11 @@ test('a cached view restores both roots, consumes targets once and disposes once
   assert.equal(shell.pages().includes('note'), false)
   await kernel.updateModules([clientPlugin('ui-shell'), fixture('note', 'unknown')])
   shell.navigate('note')
-  assert.equal(document.querySelector<HTMLInputElement>('main input')!.value, '')
-  assert.notEqual(document.querySelector('#note'), node)
+  assert.equal(find<HTMLInputElement>('main input')!.value, '')
+  assert.notEqual(find('#note'), node)
 })
 
-test('kernel caches isolate mounts and respect concurrent pins, policy changes and temporary overflow', async t => {
-  const start = setupClient(t)
+clientTest('kernel caches isolate mounts and respect concurrent pins, policy changes and temporary overflow', async start => {
   const plugin = { name: 'views', url: moduleUrl(`
     export const inject = ['slots']
     export function apply(ctx) {
@@ -186,8 +184,7 @@ test('kernel caches isolate mounts and respect concurrent pins, policy changes a
   ordered.dispose()
 })
 
-test('nine pinned requests reserve four first-party slots, grant three others and downgrade the rest to LRU', async t => {
-  const start = setupClient(t)
+clientTest('nine pinned requests reserve four first-party slots, grant three others and downgrade the rest to LRU', async (start, t) => {
   const warnings = t.mock.method(console, 'warn', () => {})
   const extra = ['a', 'b', 'c', 'd', 'e'].map(id => fixture(id, 'pinned'))
   const plugins = [
@@ -233,8 +230,7 @@ test('nine pinned requests reserve four first-party slots, grant three others an
   assert.equal(mounted.get('d')!.page.cache, 'pinned')
 })
 
-test('a lock released during deactivation cannot evict the destination and nested navigation keeps both roots together', async t => {
-  const start = setupClient(t)
+clientTest('a lock released during deactivation cannot evict the destination and nested navigation keeps both roots together', async start => {
   const plugin = { name: 'navigation', url: moduleUrl(`
     export const inject = ['slots', 'shell']
     export function apply(ctx) {
@@ -261,24 +257,23 @@ test('a lock released during deactivation cannot evict the destination and neste
   kernel.on('mounted', (view: Mounted) => view.page.pin())
   for (const id of locked) shell.navigate(id)
   shell.navigate('note')
-  const input = document.querySelector<HTMLInputElement>('#note')!
+  const input = find<HTMLInputElement>('#note')!
   input.value = 'draft'
   shell.navigate('second')
   shell.navigate('note')
-  assert.equal(document.querySelector('#note'), input)
+  assert.equal(find('#note'), input)
   assert.equal(input.value, 'draft')
   shell.navigate('third')
   shell.navigate('note')
   assert.equal(shell.activeView(), 'second')
-  assert.equal(document.querySelector('main > :only-child')?.id, 'second')
-  assert.equal(document.querySelector('.fx-page-sidebar')?.textContent, 'second')
+  assert.equal(find('main > :only-child')?.id, 'second')
+  assert.equal(find('.fx-page-sidebar')?.textContent, 'second')
   shell.navigate('third')
-  assert.equal(document.querySelector('main > :only-child')?.id, 'third')
-  assert.equal(document.querySelectorAll('.fx-page-sidebar').length, 1)
+  assert.equal(find('main > :only-child')?.id, 'third')
+  expectCount('.fx-page-sidebar', 1)
 })
 
-test('plugin details and search filter live view policies, including downgrades and hot promotion', async t => {
-  const start = setupClient(t)
+clientTest('plugin details and search filter live view policies, including downgrades and hot promotion', async (start, t) => {
   t.mock.method(console, 'warn', () => {})
   const shared = { name: 'mixed-views', url: moduleUrl(`
     export const inject = ['slots', 'shell']
@@ -291,59 +286,59 @@ test('plugin details and search filter live view policies, including downgrades 
   const plugins = [clientPlugin('ui-shell'), clientPlugin('flowx-plugins'), shared,
     ...['alpha','beta','gamma','delta'].map(id => fixture(id, 'pinned'))]
   const names = ['host-only', 'flowx-plugins', 'mixed-views', ...plugins.slice(3).map(p => p.name)]
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
+  mockApi(t, url => {
     assert.equal(url, '/api/plugins')
-    return Response.json({ plugins: names.map(name => ({ name, version: '1', source: 'system', enabled: true, active: true })) })
+    return { plugins: names.map(name => ({ name, version: '1', source: 'system', enabled: true, active: true })) }
   })
   const kernel = await start(plugins, { lastPage: 'plugins' })
   const shell = kernel.get('shell')
-  const rows = () => Array.from(document.querySelectorAll<HTMLElement>('.fx-plugin-row'), el => el.dataset.pluginName)
+  const rows = () => Array.from(all<HTMLElement>('.fx-plugin-row'), el => el.dataset.pluginName)
   await waitFor(() => rows().length === names.length)
-  const filter = document.querySelector<HTMLButtonElement>('[aria-label="视图缓存策略"]')!
+  const filter = find<HTMLButtonElement>('[aria-label="视图缓存策略"]')!
   assert.ok(filter.closest('.fx-plugin-search')?.querySelector('input[type="search"]'))
   assert.equal(filter.textContent, '')
   for (const key of ['Enter', 'End', 'Enter']) {
-    filter.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }))
+    keyDown(filter, key)
   }
   assert.equal(document.activeElement, filter)
   assert.equal(filter.textContent, '已降级')
   assert.deepEqual(rows(), ['fixture-delta'])
   function choose(label: string) {
     filter.click()
-    const menu = document.querySelector<HTMLElement>('body > .fx-dropdown-list')!
+    const menu = find('body > .fx-dropdown-list')
     assert.equal(menu.style.width, '192px')
-    const options = document.querySelectorAll<HTMLElement>('.fx-dropdown-list [role="option"]')
+    const options = all<HTMLElement>('.fx-dropdown-list [role="option"]')
     Array.from(options).find(node => node.textContent === label)!.click()
   }
-  const select = (id: string) => document.querySelector<HTMLButtonElement>('.fx-plugin-row[data-plugin-name="' + id + '"]')!.click()
+  const select = (id: string) => find<HTMLButtonElement>('.fx-plugin-row[data-plugin-name="' + id + '"]')!.click()
   choose('已注册视图')
   assert.deepEqual(rows(), names.slice(1))
   choose('离开即释放')
   assert.deepEqual(rows(), ['mixed-views'])
   select('mixed-views')
-  assert.equal(document.querySelectorAll('.fx-plugin-views li').length, 3)
-  assert.match(document.querySelector('[data-view-slot="other"]')!.textContent!, /不参与页面缓存/)
+  expectCount('.fx-plugin-views li', 3)
+  assert.match(find('[data-view-slot="other"]').textContent!, /不参与页面缓存/)
   choose('常驻')
   assert.deepEqual(rows(), ['flowx-plugins', 'fixture-alpha', 'fixture-beta', 'fixture-gamma'])
   choose('普通缓存（LRU）')
   assert.equal(filter.textContent, 'LRU')
   assert.deepEqual(rows(), ['mixed-views', 'fixture-delta'])
-  const search = document.querySelector<HTMLInputElement>('.fx-plugin-search input')!
+  const search = find<HTMLInputElement>('.fx-plugin-search input')!
   search.value = 'delta'
-  search.dispatchEvent(new window.Event('input'))
+  fire(search, 'input')
   assert.deepEqual(rows(), ['fixture-delta'])
   choose('常驻已降级')
   select('fixture-delta')
-  const details = document.querySelector<HTMLElement>('.fx-plugin-details')!
+  const details = find('.fx-plugin-details')
   assert.match(details.textContent!, /名额已满/)
   shell.navigate('main')
   shell.navigate('plugins')
   assert.equal(search.value, 'delta')
   assert.equal(filter.value, 'downgraded')
-  assert.equal(document.querySelector('.fx-plugin-details'), details)
+  assert.equal(find('.fx-plugin-details'), details)
   await kernel.updateModules(plugins.filter(p => p.name !== 'fixture-alpha'))
   assert.deepEqual(rows(), [])
-  assert.equal(document.querySelector('.fx-plugin-details'), details)
+  assert.equal(find('.fx-plugin-details'), details)
   assert.equal(details.querySelector('[data-view-cache]')?.getAttribute('data-view-cache'), 'pinned')
   assert.doesNotMatch(details.textContent!, /名额已满/)
   choose('常驻')

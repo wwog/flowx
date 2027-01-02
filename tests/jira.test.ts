@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { connectionStore } from '../packages/apps/src/store.ts'
-import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { BASE_ENABLED, expectStatus, hostFor } from './host-helpers.ts'
 import { makeTempDir, sleep, writeGraph, writeSteps } from './helpers.ts'
 
 const enabledPlugins = [...BASE_ENABLED, 'flowx-apps', 'flowx-app-jira', 'flowx-node-js']
@@ -40,7 +41,7 @@ test('Jira retries a rate-limited read but interrupts an unacknowledged comment'
     if (url.endsWith('/transitions')) return Response.json({ transitions: [] })
     return Response.json(issue)
   })
-  const { workflows } = h.host.ctx
+  const { workflows } = h.ctx
   const { runId } = await workflows.start('jira-retry')
   await workflows.waitForIdle()
   for (let i = 0; i < 100 && (await workflows.get(runId))?.status === 'retry_wait'; i++) {
@@ -60,7 +61,7 @@ test('Apps restricts paginated Jira browsing to the bound site and selected proj
   const h = await hostFor(t, { enabledPlugins })
   const call = (action: string, body: object) => h.url('/api/apps/jira/' + action, { ...post, body })
   const selected = { site: 'cloud-1', project: 'APP' }
-  assert.equal((await call('projects', selected)).status, 409)
+  await expectStatus(call('projects', selected), 409)
   connectionStore(h.dataDir).save(owner, grant)
   const network = globalThis.fetch
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
@@ -86,26 +87,25 @@ test('Apps restricts paginated Jira browsing to the bound site and selected proj
     }
     return Response.json({ issues: [issue], nextPageToken: 'page+two' })
   })
-  assert.equal((await h.url('/api/apps/jira/projects', { method: 'POST' })).status, 403)
-  assert.equal((await call('projects', { site: 'https://other.example.org' })).status, 400)
-  assert.equal((await call('issues', { ...selected, project: 'APP" OR 1=1' })).status, 400)
+  await expectStatus(h.url('/api/apps/jira/projects', { method: 'POST' }), 403)
+  await expectStatus(call('projects', { site: 'https://other.example.org' }), 400)
+  await expectStatus(call('issues', { ...selected, project: 'APP" OR 1=1' }), 400)
   assert.deepEqual(await (await call('projects', selected)).json(), [{ ...project, site: selected.site }])
   const options = async (field: string, args = {}) =>
     (await call('options', { ...selected, issue: 'APP-1', field, ...args })).json()
   assert.deepEqual((await options('site')).items, [{ value: 'cloud-1', label: 'Team', description: 'Alex' }])
   assert.equal((await options('project', { site: '' })).items[0].label, 'APP · Application')
   assert.equal((await options('issue')).items[0].label, 'APP-1 · Task')
-  assert.equal((await options('issue', { cursor: 'page+two' })).items.length, 0)
+  expectLength((await options('issue', { cursor: 'page+two' })).items, 0)
   assert.equal((await options('transition')).items[0].label, 'Done · Close')
   assert.deepEqual((await options('assignee', { search: 'Sam' })).items, [{ value: 'abc', label: 'Sam', description: 'abc' }])
-  assert.equal((await call('options', { field: 'project', site: 'other' })).status, 400)
-  assert.equal((await call('options', { field: 'assignee', project: 'OTHER', issue: 'APP-1' })).status, 400)
+  await expectStatus(call('options', { field: 'project', site: 'other' }), 400)
+  await expectStatus(call('options', { field: 'assignee', project: 'OTHER', issue: 'APP-1' }), 400)
   const page = await (await call('issues', selected)).json()
-  assert.equal(page.items[0].assignee, 'Sam')
-  assert.equal(page.items[0].status, 'Open')
+  expectFields(page.items[0], { assignee: 'Sam', status: 'Open' })
   assert.equal(page.next, 'page+two')
   assert.deepEqual(await (await call('issues', { ...selected, cursor: page.next })).json(), { items: [] })
-  assert.equal((await call('issue', { ...selected, id: 'OTHER-1' })).status, 400)
+  await expectStatus(call('issue', { ...selected, id: 'OTHER-1' }), 400)
   assert.equal((await (await call('issue', { ...selected, id: 'APP-1' })).json()).description, 'Work')
 })
 
@@ -117,7 +117,7 @@ test('Jira workflow reads, transitions, comments, assigns and blocks ambiguous o
     ['jira.comment', { site: '{{step2.site}}', project: '{{step1.project}}', issue: '{{step2.id}}', body: '{{step4.comment}}' }],
     ['jira.assign', { issue: '{{step2.id}}', assignee: '{{step2.assigneeId}}' }])
   const h = await hostFor(t, { enabledPlugins, workflowDir })
-  const ctx = h.host.ctx
+  const ctx = h.ctx
   const store = connectionStore(h.dataDir)
   store.save(owner, grant)
   const writes: unknown[] = []
@@ -144,7 +144,7 @@ test('Jira workflow reads, transitions, comments, assigns and blocks ambiguous o
     assert.equal(node.effect, ['list', 'get'].includes(name) ? 'idempotent' : 'external')
     assert.equal(node.builtin, true)
   }
-  const { runId } = await (await h.url('/api/runs', { method: 'POST', body: { definitionId: 'jira-steps', input: { note: 'Reviewed' } } })).json()
+  const { runId } = await h.json('/api/runs', { method: 'POST', body: { definitionId: 'jira-steps', input: { note: 'Reviewed' } } })
   await ctx.workflows.waitForIdle()
   const run = await ctx.workflows.get(runId)
   assert.equal(run?.status, 'completed', run?.error?.message)
@@ -166,5 +166,5 @@ test('Jira workflow reads, transitions, comments, assigns and blocks ambiguous o
   store.save(owner, grant)
   stale = true
   await assert.rejects(change(), /连接 Jira/)
-  assert.equal(writes.length, 3)
+  expectLength(writes, 3)
 })

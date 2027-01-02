@@ -1,10 +1,10 @@
-/// <reference lib="dom" />
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test, { type TestContext } from 'node:test'
 import { JSDOM } from 'jsdom'
+import { expectFields, expectLength } from './assertions.ts'
 import { sleep } from './helpers.ts'
-import { boot } from './dom.ts'
+import { absent, boot, expectAttribute, expectCount, expectText } from './dom.ts'
 
 const shell = { name: 'ui-shell', url: new URL('../plugins/ui-shell/client.js', import.meta.url).href }
 const asset = (path: string) => readFileSync(new URL('../desktop/' + path, import.meta.url), 'utf8')
@@ -52,7 +52,7 @@ async function desktop(t: TestContext, manual = false) {
     .replace('__FLOWX_LABEL__', 'main')
     .replace('__FLOWX_PLUGINS__', () => JSON.stringify([plugin])))
   kernel = await boot({ plugins: [shell] })
-  assert.equal(actions.length, 0, 'boot completes before the updater contacts the desktop')
+  expectLength(actions, 0, 'boot completes before the updater contacts the desktop')
   await kernel.reloadQueue
   await tick()
   return {
@@ -75,7 +75,7 @@ for (const manual of [false, true]) {
     const { actions } = await desktop(t, manual)
     window.dispatchEvent(new window.Event('flowx-check-update'))
     await tick()
-    assert.equal(find('[data-section=updates]').getAttribute('aria-current'), 'page')
+    expectAttribute(find('[data-section=updates]'), 'aria-current', 'page')
     assert.deepEqual(actions.map(a => a.action), ['start', 'check'])
   })
 }
@@ -84,7 +84,7 @@ test('local desktop builds check on opening software updates and link to the off
   const { actions, kernel, change } = await desktop(t, true)
   assert.deepEqual(actions.map(a => a.action), ['start'])
   kernel.get('shell').navigate('settings', { section: 'updates' })
-  assert.equal(find('[data-section=updates]').textContent, '软件更新')
+  expectText('[data-section=updates]', '软件更新')
   assert.equal(actions.at(-1)?.action, 'check')
   await change({ phase: 'manual', latest: { version: '0.2.0', notes: '### 修复\n- **测试** <img src=x onerror=alert(1)>' } })
   const text = find('.fx-settings').textContent
@@ -92,9 +92,9 @@ test('local desktop builds check on opening software updates and link to the off
   assert.match(text, /最新版本 0\.2\.0/)
   assert.match(text, /需手动安装/)
   assert.match(text, /更新日志/)
-  assert.equal(find('.fx-update-log h3').textContent, '修复')
-  assert.equal(find('.fx-update-log li strong').textContent, '测试')
-  assert.equal(find('.fx-update-log img'), null)
+  expectText('.fx-update-log h3', '修复')
+  expectText('.fx-update-log li strong', '测试')
+  absent('.fx-update-log img')
   assert.deepEqual([...document.querySelectorAll<HTMLAnchorElement>('.fx-update a')].filter(a => !a.hidden).map(a => a.href),
     ['https://github.com/wwog/flowx/releases/latest', 'https://github.com/wwog/flowx/releases', 'https://github.com/wwog/flowx'])
   assert.equal(find('.fx-update .fx-btn-primary').hidden, true)
@@ -127,7 +127,7 @@ test('a newer release replaces a pending restart and only offers the newest down
   await change({ phase: 'available', version: '0.1.7', notes: '新版', latest: { version: '0.1.7', notes: '新版' } })
   assert.match(find('.fx-settings').textContent, /最新版本 0\.1\.7/)
   assert.doesNotMatch(find('.fx-settings').textContent, /0\.1\.5/)
-  assert.equal(find('.fx-update-log').textContent, '新版')
+  expectText('.fx-update-log', '新版')
   find('.fx-settings .fx-btn-primary').click()
   assert.deepEqual(actions.at(-1), { action: 'download', version: '0.1.7' })
 })
@@ -194,8 +194,7 @@ test('checks run after boot, fail silently, and can be retried from settings', a
   assert.equal(check.disabled, true)
   await change({ phase: 'current', checking: false, checkFailed: false })
   assert.match(find('.fx-settings').textContent, /已是最新版本/)
-  assert.equal(check.textContent, '检查更新')
-  assert.equal(check.disabled, false)
+  expectFields(check, { textContent: '检查更新', disabled: false })
   check.click()
   assert.equal(actions.at(-1)?.action, 'check')
   assert.equal(modal(), null)
@@ -226,7 +225,7 @@ test('an optional update stays in place across resizing, minimizes progress and 
   await change({ downloaded: 10, total: 20 })
   assert.equal(button(), entry)
   assert.match(entry.textContent, /50%/)
-  assert.equal(find('dialog progress').getAttribute('value'), '50')
+  expectAttribute(find('dialog progress'), 'value', '50')
   find('dialog footer .fx-btn').click()
   assert.equal(modal(), null)
   resize(false)
@@ -242,7 +241,7 @@ test('an optional update stays in place across resizing, minimizes progress and 
   find('dialog .fx-btn-primary').click()
   assert.deepEqual(actions.at(-1), { action: 'restart', version: '0.2.0' })
   await change({ phase: 'installFailed' })
-  assert.equal(find('dialog .fx-btn-primary').textContent, '重试')
+  expectText('dialog .fx-btn-primary', '重试')
   find('dialog .fx-btn-primary').click()
   assert.equal(actions.at(-1)?.action, 'restart')
   kernel.plugins.get('ui-update').context.dispose()
@@ -257,7 +256,7 @@ test('a required release blocks dismissal, survives shell reload, and keeps retr
   const { actions, change, kernel } = await desktop(t)
   await change({ phase: 'checkFailed', forced: true, checkFailed: true })
   const dialog = modal()
-  assert.equal(dialog.getAttribute('closedby'), 'none')
+  expectAttribute(dialog, 'closedby', 'none')
   assert.equal(find('dialog footer .fx-btn').hidden, true)
   assert.equal(dialog.dispatchEvent(new window.Event('cancel', { cancelable: true })), false)
   dialog.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
@@ -274,10 +273,10 @@ test('a required release blocks dismissal, survives shell reload, and keeps retr
   await kernel.updateModules([{ ...shell, rev: 'new' }])
   await tick()
   assert.ok(modal())
-  assert.equal(document.querySelectorAll('dialog.fx-update').length, 1)
-  assert.equal(find('dialog progress').getAttribute('value'), '15')
+  expectCount('dialog.fx-update', 1)
+  expectAttribute(find('dialog progress'), 'value', '15')
   await change({ phase: 'downloadFailed' })
-  assert.equal(find('dialog .fx-btn-primary').textContent, '重试')
+  expectText('dialog .fx-btn-primary', '重试')
   find('dialog .fx-btn-primary').click()
   assert.deepEqual(actions.at(-1), { action: 'download', version: '1.0.0' })
   await change({ phase: 'installing' })

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { loadHostConfig, startHost, type HostInstance } from '../packages/host/src/index.ts'
+import { loadHostConfig, startHost } from '../packages/host/src/index.ts'
 import { makeTempDir } from './helpers.ts'
 
 export const BASE_ENABLED = [
@@ -35,28 +35,33 @@ export interface ExampleHostOptions {
   dataDir?: string
   title?: string
   workflowDir?: string
+  seed?: (directory: string) => void
 }
 
-export interface TestHost {
-  host: HostInstance
-  dir: string
-  dataDir: string
-  base: string
-  url(
-    path: string,
-    init?: {
-      method?: string
-      body?: unknown
-      headers?: Record<string, string>
-    },
-  ): Promise<Response>
+export async function expectStatus<T extends { status: number }>(request: Promise<T>, status: number) {
+  const response = await request
+  assert.equal(response.status, status, response instanceof Response ? response.url : undefined)
+  return response
 }
+
+export async function expectJson(request: Promise<Response>, status = 200) {
+  const response = await expectStatus(request, status)
+  return response.json()
+}
+
+interface RequestOptions {
+  method?: string
+  body?: unknown
+  headers?: Record<string, string>
+}
+
+export type TestHost = Awaited<ReturnType<typeof startExampleHost>>
 
 /**
  * Start a real host on an ephemeral loopback port. Tests that need workflows
  * supply their own directory, otherwise the host starts with an empty one.
  */
-export async function startExampleHost(options: ExampleHostOptions = {}): Promise<TestHost> {
+export async function startExampleHost(options: ExampleHostOptions = {}) {
   const repo = process.cwd()
   const dir = makeTempDir('example-host-')
   const dataDir = options.dataDir ?? join(dir, 'data')
@@ -64,6 +69,10 @@ export async function startExampleHost(options: ExampleHostOptions = {}): Promis
   symlinkSync(join(repo, 'plugins'), join(dir, 'plugins'), 'dir')
   const workflows = join(dataDir, 'workflows')
   if (options.workflowDir && !existsSync(workflows)) symlinkSync(options.workflowDir, workflows, 'dir')
+  if (options.seed) {
+    mkdirSync(workflows, { recursive: true })
+    options.seed(workflows)
+  }
   const configPath = join(dir, 'flowx.config.json')
   const configObject: Record<string, unknown> = {
     title: options.title ?? 'flowx test',
@@ -83,30 +92,36 @@ export async function startExampleHost(options: ExampleHostOptions = {}): Promis
   const config = loadHostConfig(configPath)
   if (options.desktopKey) config.deviceLinkKey = options.desktopKey
   const host = await startHost(config)
-  const server = host.server
-  if (!server) throw new Error('test host was started without a server')
-  const base = server.address()!.url
+  const base = host.url
+  if (!base || !host.server) {
+    await host.stop()
+    throw new Error('test host was started without a server')
+  }
+  function url(path: string, init: RequestOptions = {}) {
+    const headers: Record<string, string> = { ...init.headers }
+    if (init.body !== undefined) headers['content-type'] = 'application/json'
+    return fetch(base + path, { method: init.method ?? 'GET', headers, body: JSON.stringify(init.body) })
+  }
   return {
-    host,
-    dir,
-    dataDir,
-    base,
-    url(path, init = {}) {
-      const headers: Record<string, string> = { ...(init.headers ?? {}) }
-      if (init.body !== undefined) headers['content-type'] = 'application/json'
-      return fetch(`${base}${path}`, {
-        method: init.method ?? 'GET',
-        headers,
-        body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      })
-    },
+    dir, dataDir, base, url, server: host.server, ctx: host.ctx, kernel: host.kernel, stop: host.stop,
+    get manifests() { return host.manifests },
+    json: (path: string, init?: RequestOptions) => expectJson(url(path, init)),
   }
 }
 
-export async function hostFor(t: TestContext, options?: ExampleHostOptions) {
+interface ManagedHost extends TestHost {
+  restart(changes?: ExampleHostOptions): Promise<ManagedHost>
+}
+
+export async function hostFor(t: TestContext, options: ExampleHostOptions = {}): Promise<ManagedHost> {
   const instance = await startExampleHost(options)
-  t.after(() => instance.host.stop())
-  return instance
+  t.after(instance.stop)
+  return Object.assign(instance, {
+    async restart(changes?: ExampleHostOptions) {
+      await instance.stop()
+      return hostFor(t, { ...options, seed: undefined, dataDir: instance.dataDir, ...changes })
+    },
+  })
 }
 
 // Read complete JSON events in wire order. HTTP chunks can split a message

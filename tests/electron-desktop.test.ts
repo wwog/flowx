@@ -7,6 +7,7 @@ import { compare, newer, releasePage, stable } from '../desktop/plugins/ui-updat
 import { electronFeed } from '../scripts/release.ts'
 import { assets } from '../scripts/github-release.ts'
 import manifest from '../package.json' with { type: 'json' }
+import { expectFields, expectLength } from './assertions.ts'
 
 test('only the exact managed loopback readiness line starts a desktop session', () => {
   const host = 'http://127.0.0.1:1234'
@@ -43,7 +44,7 @@ test('transparent artwork stays inside the active display or hides when there is
   const frame = { x: 140, y: 150, width: 1100, height: 700 }
   assert.equal(placement('new-year', area, area), undefined)
   assert.throws(() => pieces('../other'))
-  assert.equal(pieces('spring').length, 3)
+  expectLength(pieces('spring'), 3)
   for (const name of ['spring', 'new-year', 'christmas', 'national', 'labour']) {
     for (const piece of pieces(name)) {
       const box = placement(piece, frame, area)
@@ -71,9 +72,7 @@ test('Electron feed names exactly one Apple Silicon ZIP with matching length and
   const feed = electronFeed(manifest.version, data)
   const zip = 'Flowx-' + manifest.version + '-arm64.zip'
   const sha512 = createHash('sha512').update(data).digest('base64')
-  assert.equal(feed.version, manifest.version)
-  assert.equal(feed.path, zip)
-  assert.equal(feed.sha512, sha512)
+  expectFields(feed, { version: manifest.version, path: zip, sha512 })
   assert.deepEqual(feed.files, [{ url: zip, sha512, size: data.length }])
   assert.ok(assets.includes(zip) && assets.includes('latest-mac.yml'))
   assert.ok(!assets.some(name => name.includes('x64')))

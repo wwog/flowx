@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { expectLength } from './assertions.ts'
 import { makeTempDir } from './helpers.ts'
-import { hostFor } from './host-helpers.ts'
+import { expectStatus, hostFor } from './host-helpers.ts'
 import { directoryRead } from '../packages/server/src/index.ts'
 
 test('blocked directory reads leave worker capacity for DNS and skip cancelled callers', async t => {
@@ -42,22 +43,22 @@ test('File picker lists one host directory with folders first and never sends fi
   symlinkSync(join(cwd, 'missing'), join(cwd, 'broken'))
   const endpoint = '/api/file-picker/list'
   const list = (body: object) => host.url(endpoint, { method: 'POST', headers: { 'x-flowx-file-picker': '1' }, body })
-  assert.equal((await host.url(endpoint, { method: 'POST', body: { mode: 'file', path: cwd } })).status, 403)
+  await expectStatus(host.url(endpoint, { method: 'POST', body: { mode: 'file', path: cwd } }), 403)
   for (const invalid of [{ path: '../' }, { path: null }, { mode: 'any' }, { hidden: 1 }, { offset: -1 }]) {
-    assert.equal((await list({ path: cwd, mode: 'directory', ...invalid })).status, 400)
+    await expectStatus(list({ path: cwd, mode: 'directory', ...invalid }), 400)
   }
   const directory = { name: '项目 A', path: folder, directory: true }
   assert.deepEqual(await (await list({ path: cwd, mode: 'directory' })).json(),
     { cwd, parent: dirname(cwd), total: 1, entries: [directory] })
   const files = await (await list({ path: cwd, mode: 'file' })).json()
   assert.deepEqual(files.entries, [directory, { name: '1.txt', path: join(cwd, '1.txt'), directory: false }])
-  assert.equal((await list({ path: files.entries[1].path, mode: 'file' })).status, 404)
+  await expectStatus(list({ path: files.entries[1].path, mode: 'file' }), 404)
   assert.equal((await (await list({ path: cwd, hidden: true, mode: 'directory' })).json()).total, 2)
   const page = { path: folder, mode: 'file' }
   assert.deepEqual(await (await list(page)).json(), { cwd: folder, parent: cwd, total: 0, entries: [] })
   for (let i = 0; i <= 200; i++) writeFileSync(join(folder, 'file-' + i), '')
   const first = await (await list(page)).json()
   assert.equal(first.total, 201)
-  assert.equal(first.entries.length, 200)
+  expectLength(first.entries, 200)
   assert.equal((await (await list({ ...page, offset: first.entries.length })).json()).entries[0].name, 'file-200')
 })

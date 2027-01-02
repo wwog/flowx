@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openFlowxDatabase } from '../packages/sqlite/src/index.ts'
-import { BASE_ENABLED, hostFor, startExampleHost, type TestHost } from './host-helpers.ts'
+import { expectLength } from './assertions.ts'
+import { BASE_ENABLED, hostFor, type TestHost } from './host-helpers.ts'
 import { makeTempDir, sleep, writeSteps } from './helpers.ts'
 
 const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
@@ -23,8 +24,7 @@ async function catalog(h: TestHost, app: string, body: object, mode = 'sync') {
 }
 
 test('TAPD discovers projects without a project ID and syncs independently scoped issue types and details', async t => {
-  let h = await startExampleHost({ enabledPlugins })
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, { enabledPlugins })
   const network = globalThis.fetch
   let denied = false
   let offline = false
@@ -69,9 +69,8 @@ test('TAPD discovers projects without a project ID and syncs independently scope
   const page = await catalog(h, 'tapd', { ...project, limit: 1, offset: 1 }, 'local')
   assert.equal(page.total, 3)
   assert.deepEqual(page.items.map((row: { kind: string }) => row.kind), ['story'])
-  await h.host.stop()
-  h = await startExampleHost({ dataDir: h.dataDir, enabledPlugins })
-  assert.equal((await catalog(h, 'tapd', { ...project, type: '需求', search: 'story' }, 'local')).items.length, 1)
+  h = await h.restart()
+  expectLength((await catalog(h, 'tapd', { ...project, type: '需求', search: 'story' }, 'local')).items, 1)
   assert.equal(calls, previous)
   state = 'closed'
   const detail = await h.url('/api/apps/tapd/issue', { ...post, body: { ...project, id: '22', kind: 'story' } })
@@ -134,11 +133,11 @@ test('Jira incremental refresh stops after crossing the watermark and full sync 
   const first = await catalog(h, 'jira', selection)
   assert.equal(first.total, 3)
   assert.equal(calls, 2)
-  await h.host.ctx.jira.change({ site, issue: 'APP-1' }, { action: 'transition', transition: 'Done' },
+  await h.ctx.jira.change({ site, issue: 'APP-1' }, { action: 'transition', transition: 'Done' },
     new AbortController().signal)
   const db = openFlowxDatabase(h.dataDir)
   db.exec('UPDATE app_catalog_sync SET checked=1, reconciled=1')
-  const local = await (await h.url('/api/apps/jira/catalog', { ...post, body: selection })).json()
+  const local = await h.json('/api/apps/jira/catalog', { ...post, body: selection })
   assert.equal(local.syncing, false)
   assert.equal(local.items[0].status, 'Open')
   assert.equal(calls, 2)
@@ -190,9 +189,9 @@ test('TAPD workflow nodes wait for sync, query locally, keep kind identity and s
     }
   })
   assert.ok((await h.url('/api/apps/tapd/bind', { ...post, body: { token: 'test-grant' } })).ok)
-  const { workflows } = h.host.ctx
+  const { workflows } = h.ctx
   const run = async (definitionId: string) => {
-    const { runId } = await (await h.url('/api/runs', { method: 'POST', body: { definitionId, input: { full: true } } })).json()
+    const { runId } = await h.json('/api/runs', { method: 'POST', body: { definitionId, input: { full: true } } })
     await workflows.waitForIdle()
     return (await workflows.get(runId))!
   }
@@ -211,7 +210,7 @@ test('TAPD workflow nodes wait for sync, query locally, keep kind identity and s
   assert.equal((await options('project')).items[0].value, '42')
   assert.equal((await options('kind', { project: '42' })).items[0].value, 'story')
   const issue = await options('issue', { project: '42', kind: 'story' })
-  assert.equal(issue.items.length, 1)
+  expectLength(issue.items, 1)
   assert.match(issue.items[0].label, /Feature/)
   const local = await run('local')
   assert.equal(local.status, 'completed')

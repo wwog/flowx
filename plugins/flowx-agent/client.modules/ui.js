@@ -124,8 +124,13 @@ export function useAgentRead(path, { body, version, visit, query = '' } = {}) {
     snapshot.current = undefined
     const controller = new AbortController()
     const request = pending.current = { key, controller, updates: new Map() }
-    set(old => background && old.key === key ? { ...old, loading: true }
-      : { key, version, loading: true, data: old.key === key ? old.data : undefined })
+    // An unread resource already reports loading. Avoid a redundant render
+    // while the sidebar, chat history and model catalog are starting together.
+    set(old => {
+      if (old.key === undefined) return old
+      if (background && old.key === key) return { ...old, loading: true }
+      return { key, version, loading: true, data: old.key === key ? old.data : undefined }
+    })
     try {
       let data = await (path === '' && body === undefined ? readList(controller.signal) : api(path + query, body, controller.signal))
       if (controller.signal.aborted) return
@@ -134,7 +139,7 @@ export function useAgentRead(path, { body, version, visit, query = '' } = {}) {
       for (const apply of request.updates.values()) data = apply(data, false)
       set({ key, version, data })
     } catch (error) {
-      if (!controller.signal.aborted) set(old => ({ ...old, loading: false, error: error.message, failures: (old.failures ?? 0) + 1 }))
+      if (!controller.signal.aborted) set(old => ({ ...old, key, version, loading: false, error: error.message, failures: (old.failures ?? 0) + 1 }))
     } finally {
       if (request === pending.current) pending.current = null
     }

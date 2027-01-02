@@ -15,9 +15,10 @@ import type { Item, Prompt, TurnSink } from '../packages/agent/src/provider.ts'
 import { codexEnvironment } from '../packages/agent-codex/src/rpc.ts'
 import { toolDetails } from '../packages/agent-codex/src/tool-details.ts'
 import { channelHome } from '../packages/agent-codex/src/channel.ts'
-import { makeTempDir, waitFor, writeSteps } from './helpers.ts'
+import { expectFields, expectLength } from './assertions.ts'
+import { makeTempDir, runToIdle, waitFor, writeSteps } from './helpers.ts'
 import { agentJson as json, agentRequest as api, codexOptions as options } from './agent-helpers.ts'
-import { BASE_ENABLED, hostFor, openSse, startExampleHost, type TestHost } from './host-helpers.ts'
+import { BASE_ENABLED, expectJson, expectStatus, hostFor, openSse, startExampleHost, type TestHost } from './host-helpers.ts'
 
 async function codexProject(t: TestContext, config = options()) {
   const host = await hostFor(t, config)
@@ -34,6 +35,14 @@ async function until(host: TestHost, id: string, predicate: (snapshot: any) => b
   } while (true)
 }
 
+function waitCompleted(host: TestHost, id: string, index = 0) {
+  return until(host, id, snapshot => snapshot.turns[index]?.status === 'completed')
+}
+
+function waitRequests(host: TestHost, id: string) {
+  return until(host, id, snapshot => snapshot.requests.length)
+}
+
 async function waitForExit(binary: string, pid: number) {
   const path = binary + '.closed-' + pid
   for (let i = 0; i < 200 && !existsSync(path); i++) await sleep(15)
@@ -43,25 +52,23 @@ async function waitForExit(binary: string, pid: number) {
 const prompt = { provider: 'codex', model: 'test', effort: 'high', text: 'approve' }
 
 test('Agent accepts an original video above the upload limit without creating a copy', async t => {
-  const h = await hostFor(t, options())
-  const project = (await json(h)).projects[0].id
+  const { host: h, project } = await codexProject(t)
   const path = join(makeTempDir(), '演示.mov')
   writeFileSync(path, '')
   truncateSync(path, 2 * 1024 ** 3)
   const body = { ...prompt, project, files: [{ path }], text: '' }
   const { chat } = await json(h, '/turns', body)
-  const { turns: [first] } = await until(h, chat, s => s.turns[0].status === 'completed')
+  const { turns: [first] } = await waitCompleted(h, chat)
   assert.deepEqual(first.input.files, [{ name: '演示.mov', size: 2 * 1024 ** 3, path }])
   assert.ok(first.items.at(-1).text.includes('## 演示.mov: ' + path))
   unlinkSync(path)
-  assert.equal((await api(h, '/turns', body)).status, 400)
+  await expectStatus(api(h, '/turns', body), 400)
   assert.ok(!existsSync(join(h.dataDir, 'agent-attachments')))
 })
 
 test('Agent streams files to the host and sends Codex only their paths on start and steer', async t => {
   const config = options()
-  let h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, config)
   const project = (await json(h)).projects[0].id
   const upload = (name: string, body: string | Buffer<ArrayBuffer>, headers: Record<string, string> = { 'x-flowx-agent': '1' }) =>
     fetch(h.base + '/api/agent/attachments?name=' + encodeURIComponent(name), {
@@ -70,18 +77,18 @@ test('Agent streams files to the host and sends Codex only their paths on start 
   const source = 'const secret = "keep this out of the prompt"\n'.repeat(5000)
   const original = join(h.dir, 'original code.ts')
   writeFileSync(original, source)
-  assert.equal((await upload('x', 'test', {})).status, 403)
-  assert.equal((await upload('x', 'test', { 'x-flowx-agent': '1', origin: 'https://example.org' })).status, 403)
+  await expectStatus(upload('x', 'test', {}), 403)
+  await expectStatus(upload('x', 'test', { 'x-flowx-agent': '1', origin: 'https://example.org' }), 403)
   for (const name of ['../x', 'a\\b', '.', '..', 'a\n## My request:', 'x\u2028b']) {
-    assert.equal((await upload(name, 'bad')).status, 400)
+    await expectStatus(upload(name, 'bad'), 400)
   }
   const start = (files: unknown) => api(h, '/turns', { ...prompt, project, files, text: '' })
   for (const files of [[], {}, [null], [{ upload: 'made-up' }], [{ path: 'relative' }], [{ path: h.dir }],
     [{ path: original + '\n' }], Array(17).fill({ path: original })]) {
-    assert.equal((await start(files)).status, 400)
+    await expectStatus(start(files), 400)
   }
   const rejected = await (await upload('rejected.mov', 'unused')).json()
-  assert.equal((await api(h, '/turns', { ...prompt, project, files: [rejected], mode: 'missing' })).status, 400)
+  await expectStatus(api(h, '/turns', { ...prompt, project, files: [rejected], mode: 'missing' }), 400)
   assert.ok(!existsSync(join(h.dataDir, 'agent-attachments', rejected.upload)))
   assert.ok(!existsSync(join(h.dataDir, 'agent-attachments', '.pending-' + rejected.upload)))
   const code = await (await upload('commands.ts', source)).json()
@@ -90,9 +97,9 @@ test('Agent streams files to the host and sends Codex only their paths on start 
   bytes.write('ftypmp42', 4)
   const video = await (await upload('屏幕 1.mp4', bytes)).json()
   assert.ok(code.upload && video.upload)
-  assert.equal((await start([video, video])).status, 400)
+  await expectStatus(start([video, video]), 400)
   const { chat } = await json(h, '/turns', { ...prompt, project, files: [code, video, { path: original }], text: '请检查' })
-  const { turns: [first] } = await until(h, chat, s => s.turns[0].status === 'completed')
+  const { turns: [first] } = await waitCompleted(h, chat)
   const [ts, mp4, hostFile] = first.input.files
   assert.equal(first.input.text, '请检查')
   assert.deepEqual(first.input.images, [])
@@ -106,9 +113,9 @@ test('Agent streams files to the host and sends Codex only their paths on start 
   assert.equal(first.items.at(-1).text, 'new ' + context(['## commands.ts: ' + ts.path,
     '## 屏幕 1.mp4: ' + mp4.path, '## original code.ts: ' + original], '请检查'))
   assert.doesNotMatch(JSON.stringify(first), /keep this out/)
-  assert.equal((await start([code])).status, 400)
+  await expectStatus(start([code]), 400)
   const only = await json(h, '/turns', { ...prompt, project, files: [{ path: original }], text: '' })
-  const initial = await until(h, only.chat, s => s.turns[0].status === 'completed')
+  const initial = await waitCompleted(h, only.chat)
   assert.match((await json(h)).chats.find((c: any) => c.id === only.chat).title, /^新聊天 · /)
   assert.equal(initial.turns[0].items.at(-1).text, 'new ' + context(['## original code.ts: ' + original], ''))
   const next = await json(h, '/turns', { ...prompt, project, chat, text: 'wait' })
@@ -127,10 +134,9 @@ test('Agent streams files to the host and sends Codex only their paths on start 
     { type: 'image', url },
   ])
   await json(h, steer, { turn: next.turn, text: '继续' })
-  await until(h, chat, s => s.turns[1].status === 'completed')
+  await waitCompleted(h, chat, 1)
   const abandoned = await (await upload('old.mov', 'abandoned')).json()
-  await h.host.stop()
-  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  h = await h.restart()
   const saved = await json(h, '/chats/' + chat)
   assert.deepEqual(saved.turns[0].input, first.input)
   assert.deepEqual(saved.turns[1].items[2], user)
@@ -148,11 +154,11 @@ test('Codex uses native names or isolated structured titles without changing the
     ['请优化消息流，无效结果', /^请优化消息流，无效结果$/],
   ] as const) {
     const { chat } = await json(host, '/turns', { ...prompt, project, text })
-    const { turns } = await until(host, chat, s => s.turns[0].status === 'completed')
+    const { turns } = await waitCompleted(host, chat)
     if (text.includes('sk-')) await waitFor(() => db.prepare("SELECT 1 FROM agent_chats WHERE id=? AND title<>''").get(chat))
     const { title } = (await json(host)).chats.find((c: any) => c.id === chat)
     assert.match(title, expected)
-    assert.equal(turns.length, 1)
+    expectLength(turns, 1)
     assert.equal(turns[0].input.text, text)
     assert.deepEqual(turns[0].items.map((i: Item) => i.text), ['new ' + text])
     assert.equal(db.prepare('SELECT title FROM agent_chats WHERE id=?').get(chat)!.title, text.includes('无效') ? '' : title)
@@ -161,8 +167,7 @@ test('Codex uses native names or isolated structured titles without changing the
 
 test('Editing a project message replaces only its suffix and resumes from the retained context after restart', async t => {
   const config = options()
-  let h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, config)
   const project = (await json(h)).projects[0].id
   const { chat, turn: first } = await json(h, '/turns', { ...prompt, project, text: 'first' })
   const path = '/chats/' + chat
@@ -181,41 +186,37 @@ test('Editing a project message replaces only its suffix and resumes from the re
   await completed(second)
   const latest = await send('wait')
   const edit = (turn: string, after: string, text = 'show-history') => api(h, path + '/edit-message', { turn, after, text })
-  assert.equal((await edit(second, latest)).status, 409)
+  await expectStatus(edit(second, latest), 409)
   await until(h, chat, s => s.turns.at(-1).steerable)
   await json(h, path + '/steer', { turn: latest, text: '继续' })
   await completed(latest)
-  assert.equal((await edit(second, second)).status, 409)
-  assert.equal((await edit('missing', latest)).status, 409)
-  assert.equal((await edit(second, latest, '  ')).status, 400)
-  assert.equal((await json(h, path)).turns.length, 3)
-  const result = await edit(second, latest)
-  assert.equal(result.status, 200)
-  const { turn } = await result.json()
+  await expectStatus(edit(second, second), 409)
+  await expectStatus(edit('missing', latest), 409)
+  await expectStatus(edit(second, latest, '  '), 400)
+  expectLength((await json(h, path)).turns, 3)
+  const { turn } = await expectJson(edit(second, latest))
   const { turns } = await completed(turn)
   assert.equal(native(), thread)
   assert.deepEqual(turns.map((t: any) => t.id), [first, turn])
   assert.deepEqual(JSON.parse(turns[1].items.at(-1).text), [['user', 'first'], ['assistant', 'new first']])
-  assert.equal((await edit(second, turn)).status, 409)
+  await expectStatus(edit(second, turn), 409)
   assert.equal((await json(h, path + '/summary')).messageCount, 4)
-  await h.host.stop()
-  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  h = await h.restart()
   const saved = await completed(await send('show-history'))
   assert.equal(saved.turns[0].input.sentAt, sentAt)
   assert.equal(saved.turns[0].items.at(-1).sentAt, repliedAt)
-  assert.equal(saved.turns.length, 3)
+  expectLength(saved.turns, 3)
   assert.deepEqual(JSON.parse(saved.turns[2].items.at(-1).text).map(([role, text]: string[]) => role === 'user' && text)
     .filter(Boolean), ['first', 'show-history'])
   const reset = await edit(first, saved.turns[2].id)
   const replaced = await completed((await reset.json()).turn)
-  assert.equal(replaced.turns.length, 1)
+  expectLength(replaced.turns, 1)
   assert.equal(replaced.turns[0].items.at(-1).text, '[]')
   assert.equal(native(), thread)
 })
 
 test('a refused replacement after Codex revert keeps the local history and retries from the correct prefix', async t => {
-  const h = await hostFor(t, options())
-  const project = (await json(h)).projects[0].id
+  const { host: h, project } = await codexProject(t)
   const { chat, turn: first } = await json(h, '/turns', { ...prompt, project, text: 'keep' })
   const path = '/chats/' + chat
   const completed = (turn: string) => until(h, chat, s => s.turns.at(-1).id === turn && s.turns.at(-1).status === 'completed')
@@ -238,14 +239,13 @@ test('a refused replacement after Codex revert keeps the local history and retri
 
 test('Agent message edits keep original attachments and preserve history when the native revert fails', async t => {
   const config = options()
-  const h = await hostFor(t, config)
-  const project = (await json(h)).projects[0].id
+  const { host: h, project } = await codexProject(t, config)
   const file = join(h.dir, 'test.md')
   writeFileSync(file, 'unchanged')
   const images = ['data:image/png;base64,' + png]
   const { chat, turn } = await json(h, '/turns', { ...prompt, project, text: 'before', files: [{ path: file }], images })
   const path = '/chats/' + chat
-  const original = (await until(h, chat, s => s.turns[0].status === 'completed')).turns[0]
+  const original = (await waitCompleted(h, chat)).turns[0]
   const flag = config.plugins['flowx-agent-codex'].binary + '.revert-failed'
   writeFileSync(flag, '')
   const edit = (after: string) => json(h, path + '/edit-message', { turn, after, text: 'after', images: [], files: [] })
@@ -256,7 +256,7 @@ test('Agent message edits keep original attachments and preserve history when th
   unlinkSync(flag)
   const replacement = await edit(failed.turn)
   const saved = await until(h, chat, s => s.turns[0].id === replacement.turn && s.turns[0].status === 'completed')
-  assert.equal(saved.turns.length, 1)
+  expectLength(saved.turns, 1)
   assert.equal(saved.turns[0].input.text, 'after')
   assert.deepEqual(saved.turns[0].input.images, images)
   assert.deepEqual(saved.turns[0].input.files, original.input.files)
@@ -266,17 +266,16 @@ test('Agent message edits keep original attachments and preserve history when th
 test('Codex usage counts only new tokens on resume and history preview follows the active session', async t => {
   const { host, project } = await codexProject(t)
   const { chat, turn } = await json(host, '/turns', { ...prompt, project, text: 'usage snapshot' })
-  const result = await until(host, chat, s => s.turns[0]?.status === 'completed')
+  const result = await waitCompleted(host, chat)
   assert.deepEqual(result.turns[0].usage, { inputTokens: 42, outputTokens: 8, totalTokens: 50,
     cachedInputTokens: 20, reasoningOutputTokens: 1, lastInputTokens: 30, modelContextWindow: 8192 })
   const path = `/chats/${chat}/history-preview`
   assert.deepEqual(await json(host, path), { mode: 'provider' })
   const next = await json(host, '/turns', { ...prompt, project, chat, text: 'usage resume' })
-  const resumed = await until(host, chat, s => s.turns[1]?.status === 'completed')
+  const resumed = await waitCompleted(host, chat, 1)
   assert.equal(resumed.turns[1].usage.totalTokens, 25)
   const report = await json(host, `/insights?project=${project}`)
-  assert.equal(report.totals.totalTokens, 75)
-  assert.equal(report.totals.measured, 2)
+  expectFields(report.totals, { totalTokens: 75, measured: 2 })
   assert.equal(report.chats[0].id, chat)
   // A reverted thread without an accepted replacement falls back to local messages.
   agentStore(host.dataDir).reverted(chat)
@@ -286,18 +285,18 @@ test('Codex usage counts only new tokens on resume and history preview follows t
     { id: turn, units: 'usage snapshothello world'.length, partial: false },
     { id: next.turn, units: 'usage resumehello world'.length, partial: false },
   ])
-  assert.equal((await api(host, '/insights?days=0')).status, 400)
-  assert.equal((await api(host, '/insights?day=2026-02-31')).status, 400)
-  assert.equal((await api(host, '/insights?limit=101')).status, 400)
+  await expectStatus(api(host, '/insights?days=0'), 400)
+  await expectStatus(api(host, '/insights?day=2026-02-31'), 400)
+  await expectStatus(api(host, '/insights?limit=101'), 400)
 })
 
 test('Codex async questions accept text in the same turn and preserve user roles without echoing or replaying requests', async t => {
   const { host, project } = await codexProject(t)
   const { chat, turn } = await json(host, '/turns', { ...prompt, text: 'questions', project })
   const path = '/chats/' + chat
-  const ready = await until(host, chat, s => s.requests.length)
+  const ready = await waitRequests(host, chat)
   assert.equal(ready.turns[0].steerable, true)
-  assert.equal(ready.requests.length, 1)
+  expectLength(ready.requests, 1)
   const request = ready.requests[0].id
   assert.ok(ready.requests[0].async)
   assert.deepEqual(ready.requests[0].questions, [
@@ -306,76 +305,74 @@ test('Codex async questions accept text in the same turn and preserve user roles
   assert.equal((await json(host)).chats[0].waiting, 'asyncInput')
   const response = { turn, request, text: '杭州，微信' }
   const send = (extra: object) => api(host, path + '/steer', { ...response, ...extra })
-  assert.equal((await api(host, path + '/reply', { request, accept: true })).status, 409)
-  assert.equal((await send({ turn: 'old' })).status, 409)
-  assert.equal((await send({ request: 'unknown' })).status, 409)
-  assert.equal((await send({ text: ' ' })).status, 400)
-  assert.equal((await send({ images: ['a'] })).status, 400)
-  assert.equal((await send({ text: 'fail' })).status, 409)
+  await expectStatus(api(host, path + '/reply', { request, accept: true }), 409)
+  await expectStatus(send({ turn: 'old' }), 409)
+  await expectStatus(send({ request: 'unknown' }), 409)
+  await expectStatus(send({ text: ' ' }), 400)
+  await expectStatus(send({ images: ['a'] }), 400)
+  await expectStatus(send({ text: 'fail' }), 409)
   assert.equal((await json(host, path)).requests[0].id, request)
-  assert.equal((await send({})).status, 200)
+  await expectStatus(send({}), 200)
   const mid = await until(host, chat, s => s.turns[0].items.at(-1)?.text === '收到')
-  assert.equal(mid.requests.length, 0)
+  expectLength(mid.requests, 0)
   assert.equal(mid.turns[0].status, 'running')
-  assert.equal((await send({})).status, 409)
+  await expectStatus(send({}), 409)
   assert.equal((await json(host)).chats[0].waiting, null)
   await json(host, path + '/steer', { turn, text: '继续' })
-  const end = await until(host, chat, s => s.turns[0].status === 'completed')
-  assert.equal(end.turns.length, 1)
+  const end = await waitCompleted(host, chat)
+  expectLength(end.turns, 1)
   assert.deepEqual(end.turns[0].items.filter((i: any) => i.type === 'user').map((i: any) => i.text), ['杭州，微信', '继续'])
   assert.equal((await json(host, path + '/summary')).messageCount, 7)
-  assert.equal((await send({})).status, 409)
+  await expectStatus(send({}), 409)
   await json(host, '/turns', { ...prompt, project, chat, after: turn, text: 'show-history' })
-  const resumed = await until(host, chat, s => s.turns[1]?.status === 'completed')
+  const resumed = await waitCompleted(host, chat, 1)
   assert.deepEqual(JSON.parse(resumed.turns[1].items.at(-1).text), [
     ['user', 'questions'], ['assistant', 'hello world\n城市？\n渠道？\n- 微信\n- 邮件'],
     ['user', '杭州，微信'], ['assistant', '收到'], ['user', '继续'], ['assistant', '完成'],
   ])
-  assert.equal((await api(host, '/turns', { ...prompt, project, chat, after: turn })).status, 409)
+  await expectStatus(api(host, '/turns', { ...prompt, project, chat, after: turn }), 409)
 })
 
 test('Agent keeps panel answers paired in live and completed turns while sending plain text', async t => {
   const { host, project } = await codexProject(t)
   const { chat, turn } = await json(host, '/turns', { ...prompt, text: 'questions', project })
   const path = '/chats/' + chat + '/steer'
-  const { requests } = await until(host, chat, s => s.requests.length)
+  const { requests } = await waitRequests(host, chat)
   const request = requests[0].id
   const answers = { 0: '杭州 西湖', 1: '微信' }
   const responses = [{ question: '城市？', answer: '杭州 西湖' }, { question: '渠道？', answer: '微信' }]
   const text = '城市？ 杭州 西湖\n渠道？ 微信'
-  assert.equal((await api(host, path, { turn, request, answers: 'ab' })).status, 400)
-  assert.equal((await api(host, path, { turn, request, answers: { 0: '杭州' } })).status, 400)
-  assert.equal((await api(host, path, { turn, request, answers: { 0: null, 1: null } })).status, 400)
-  assert.equal((await api(host, path, { turn, request, answers: { 0: '  ', 1: '微信' } })).status, 400)
-  assert.equal((await api(host, path, { turn, answers })).status, 400)
+  await expectStatus(api(host, path, { turn, request, answers: 'ab' }), 400)
+  await expectStatus(api(host, path, { turn, request, answers: { 0: '杭州' } }), 400)
+  await expectStatus(api(host, path, { turn, request, answers: { 0: null, 1: null } }), 400)
+  await expectStatus(api(host, path, { turn, request, answers: { 0: '  ', 1: '微信' } }), 400)
+  await expectStatus(api(host, path, { turn, answers }), 400)
   await json(host, path, { turn, request, answers })
   await json(host, path, { turn, text: '继续' })
-  const end = await until(host, chat, s => s.turns[0].status === 'completed')
+  const end = await waitCompleted(host, chat)
   const users = end.turns[0].items.filter((i: Item) => i.type === 'user')
   assert.deepEqual(users[0].responses, responses)
   assert.equal(users[0].text, text)
   assert.equal(users[1].responses, undefined)
   const next = { provider: prompt.provider, project, chat }
-  assert.equal((await api(host, '/turns', { ...next, after: turn, answers })).status, 409)
+  await expectStatus(api(host, '/turns', { ...next, after: turn, answers }), 409)
   const { turn: after } = await json(host, '/turns', { ...next, text: 'finished questions' })
-  await until(host, chat, s => s.turns[1]?.status === 'completed')
+  await waitCompleted(host, chat, 1)
   assert.equal((await json(host)).chats[0].waiting, 'asyncInput')
   await json(host, '/chats/' + chat + '/read', { turn: after })
   const pending = (await json(host)).chats[0]
-  assert.equal(pending.running, false)
-  assert.equal(pending.unreadTurn, null)
-  assert.equal(pending.waiting, 'asyncInput')
+  expectFields(pending, { running: false, unreadTurn: null, waiting: 'asyncInput' })
   assert.doesNotMatch(JSON.stringify(pending), /城市|渠道/)
   await json(host, '/turns', { ...next, after, answers })
-  const resumed = await until(host, chat, s => s.turns[2]?.status === 'completed')
+  const resumed = await waitCompleted(host, chat, 2)
   assert.equal((await json(host)).chats[0].waiting, null)
   assert.deepEqual(resumed.turns[2].input.responses, responses)
   assert.equal(resumed.turns[2].input.text, text)
 
   const followUp = await json(host, '/turns', { ...next, text: 'finished questions' })
-  await until(host, chat, s => s.turns[3]?.status === 'completed')
+  await waitCompleted(host, chat, 3)
   await json(host, '/turns', { ...next, after: followUp.turn, answers: { 0: null, 1: '邮件' } })
-  const partial = await until(host, chat, s => s.turns[4]?.status === 'completed')
+  const partial = await waitCompleted(host, chat, 4)
   assert.deepEqual(partial.turns[4].input.responses, [{ question: '渠道？', answer: '邮件' }])
   assert.equal(partial.turns[4].input.text, '渠道？ 邮件')
 })
@@ -385,7 +382,7 @@ async function processInfo(host: TestHost, project: string, chat?: string) {
   const state = await until(host, result.chat, s => s.turns.at(-1).status !== 'running')
   const turn = state.turns.at(-1)
   assert.equal(turn.status, 'completed', turn.error)
-  assert.equal(turn.items.length, 1)
+  expectLength(turn.items, 1)
   return { chat: result.chat, info: JSON.parse(turn.items[0].text) }
 }
 
@@ -424,7 +421,7 @@ test('Codex passes image data to the current turn and reports a text-only model 
   const url = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
   const input = { ...prompt, project, text: 'inspect-image', images: [url] }
   const first = await json(host, '/turns', input)
-  const finished = await until(host, first.chat, s => s.turns[0].status === 'completed')
+  const finished = await waitCompleted(host, first.chat)
   assert.deepEqual(JSON.parse(finished.turns[0].items.at(-1).text), [{ type: 'image', url }])
   writeFileSync(config.plugins['flowx-agent-codex'].binary + '.text-only', '')
   const second = await json(host, '/turns', input)
@@ -435,8 +432,7 @@ test('Codex passes image data to the current turn and reports a text-only model 
 
 test('Codex accepts text, images or both in the active turn and records only acknowledged input', async t => {
   const config = options()
-  let h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, config)
   const project = (await json(h)).projects[0].id
   const { chat, turn } = await json(h, '/turns', { ...prompt, project, text: 'wait' })
   const path = '/chats/' + chat
@@ -444,14 +440,14 @@ test('Codex accepts text, images or both in the active turn and records only ack
   const images = [url, url]
   const send = (extra: object) => api(h, path + '/steer', { turn, images, ...extra })
   await until(h, chat, s => s.turns[0].steerImages && s.turns[0].items.length === 2)
-  assert.equal((await send({ turn: 'wrong' })).status, 409)
-  assert.equal((await send({ images: Array(7).fill(url) })).status, 400)
-  assert.equal((await send({ images: ['https://example.org'] })).status, 400)
-  assert.equal((await send({ images: [], text: '  ' })).status, 400)
+  await expectStatus(send({ turn: 'wrong' }), 409)
+  await expectStatus(send({ images: Array(7).fill(url) }), 400)
+  await expectStatus(send({ images: ['https://example.org'] }), 400)
+  await expectStatus(send({ images: [], text: '  ' }), 400)
   for (const text of ['wrong-turn', 'fail']) assert.equal((await send({ text })).status, 409)
   assert.equal((await json(h, path)).turns[0].input.followupImages, undefined)
-  assert.equal((await send({ text: '看这个' })).status, 200)
-  assert.equal((await send({ images: [url] })).status, 200)
+  await expectStatus(send({ text: '看这个' }), 200)
+  await expectStatus(send({ images: [url] }), 200)
   const live = await until(h, chat, s => s.turns[0].items.length === 6)
   const [, , a, answer, b, second] = live.turns[0].items
   assert.ok(live.turns[0].input.sentAt <= a.sentAt && a.sentAt <= b.sentAt)
@@ -462,57 +458,53 @@ test('Codex accepts text, images or both in the active turn and records only ack
   assert.deepEqual(live.turns[0].input.followupImages, { [a.id]: images, [b.id]: [url] })
   assert.deepEqual(live.turns[0].input.images, [])
   await json(h, path + '/steer', { turn, text: '继续' })
-  await until(h, chat, s => s.turns[0].status === 'completed')
+  await waitCompleted(h, chat)
   assert.equal((await json(h, path + '/summary')).messageCount, 8)
-  assert.equal((await send({})).status, 409)
-  await h.host.stop()
-  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  await expectStatus(send({}), 409)
+  h = await h.restart()
   const saved = await json(h, path)
-  assert.equal(saved.turns.length, 1)
+  expectLength(saved.turns, 1)
   assert.deepEqual(saved.turns[0].input.followupImages, live.turns[0].input.followupImages)
   assert.equal(saved.turns[0].items[2].sentAt, a.sentAt)
   writeFileSync(config.plugins['flowx-agent-codex'].binary + '.text-only', '')
   const next = await json(h, '/turns', { ...prompt, project, chat, text: 'wait' })
   await until(h, chat, s => s.turns[1]?.steerable)
-  assert.equal((await send({ turn: next.turn, text: '图' })).status, 400)
+  await expectStatus(send({ turn: next.turn, text: '图' }), 400)
   await json(h, path + '/interrupt', { turn: next.turn })
   await until(h, chat, s => s.turns[1]?.status === 'interrupted')
 })
 
 test('Manual chats without a project keep separate workspaces and recover their own history after restart', async t => {
   const config = options()
-  let h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, config)
   const { projects } = await json(h)
   const input = { ...prompt, project: '', text: 'first' }
   const { chat } = await json(h, '/turns', input)
-  const first = await until(h, chat, s => s.turns[0].status === 'completed')
+  const first = await waitCompleted(h, chat)
   assert.equal(first.workspace, join(realpathSync(h.dataDir), 'agent-workspaces', chat))
   assert.ok(existsSync(join(h.dataDir, 'agent-workspaces', chat)))
-  assert.equal((await api(h, '/turns', { ...input, chat, project: projects[0].id })).status, 400)
-  assert.equal((await api(h, '/turns', { ...input, project: ' ' })).status, 400)
+  await expectStatus(api(h, '/turns', { ...input, chat, project: projects[0].id }), 400)
+  await expectStatus(api(h, '/turns', { ...input, project: ' ' }), 400)
   const other = await json(h, '/turns', { ...prompt, text: 'show-history' })
-  const empty = await until(h, other.chat, s => s.turns[0].status === 'completed')
+  const empty = await waitCompleted(h, other.chat)
   assert.equal(empty.turns[0].items.at(-1).text, '[]')
   assert.ok(existsSync(join(h.dataDir, 'agent-workspaces', other.chat)))
   assert.deepEqual((await json(h)).projects, projects)
 
-  await h.host.stop()
-  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  h = await h.restart()
   const meta = await json(h)
   assert.deepEqual(meta.chats.map((c: any) => c.project), ['', ''])
   await json(h, '/turns', { ...input, chat, text: 'show-history' })
-  const resumed = await until(h, chat, s => s.turns[1]?.status === 'completed')
+  const resumed = await waitCompleted(h, chat, 1)
   assert.equal(resumed.workspace, first.workspace)
   assert.deepEqual(JSON.parse(resumed.turns[1].items.at(-1).text), [['user', 'first'], ['assistant', 'new first']])
 })
 
 test('Agent routes check the write header, isolate approvals and resume the native project thread after restart', async t => {
   const config = options()
-  let host = await startExampleHost(config)
-  t.after(() => host.host.stop())
-  assert.equal((await host.url('/api/agent/turns', { method: 'POST', body: {} })).status, 403)
-  assert.equal((await api(host, '/projects', { cwd: '../' })).status, 400)
+  let host = await hostFor(t, config)
+  await expectStatus(host.url('/api/agent/turns', { method: 'POST', body: {} }), 403)
+  await expectStatus(api(host, '/projects', { cwd: '../' }), 400)
   const project = (await json(host)).projects[0].id
   assert.equal((await json(host)).commands, undefined)
   assert.deepEqual((await json(host, '/models/codex'))[0].efforts, ['high'])
@@ -529,7 +521,7 @@ test('Agent routes check the write header, isolate approvals and resume the nati
   const next = await stream.waitForEvent(e => e.event === 'turn' && e.data.requests.length, 'approval')
   assert.equal(next.data.turn.items[0].text, 'hello world')
   await stream.close()
-  const one = await until(host, chat, s => s.requests.length)
+  const one = await waitRequests(host, chat)
   assert.notEqual(one.cursor, hello.data.cursor)
   assert.equal((await json(host)).cursor, one.cursor)
   assert.equal((await json(host)).chats[0].waiting, 'approval')
@@ -538,12 +530,12 @@ test('Agent routes check the write header, isolate approvals and resume the nati
   assert.equal(summary.messageCount, 2)
   assert.ok(summary.startedAt > 0 && summary.lastMessageAt >= summary.startedAt)
   assert.match(one.requests[0].detail, /echo ok/)
-  assert.equal((await api(host, '/turns', { ...prompt, project, chat })).status, 409)
-  assert.equal((await api(host, path + '/edit', { archive: true })).status, 409)
+  await expectStatus(api(host, '/turns', { ...prompt, project, chat }), 409)
+  await expectStatus(api(host, path + '/edit', { archive: true }), 409)
   const reply = { request: one.requests[0].id, accept: true }
-  assert.equal((await api(host, '/chats/other/reply', reply)).status, 409)
+  await expectStatus(api(host, '/chats/other/reply', reply), 409)
   await json(host, path + '/reply', reply)
-  assert.equal((await api(host, path + '/reply', reply)).status, 409)
+  await expectStatus(api(host, path + '/reply', reply), 409)
   const two = await until(host, chat, s => s.requests[0]?.detail.includes('network'))
   await json(host, path + '/reply', { request: two.requests[0].id, accept: false })
   const three = await until(host, chat, s => s.requests[0]?.questions)
@@ -551,28 +543,27 @@ test('Agent routes check the write header, isolate approvals and resume the nati
   assert.equal((await api(host, path + '/reply', { request: three.requests[0].id, accept: true,
     scope: 'session', answers: { q: 'yes' } })).status, 400)
   await json(host, path + '/reply', { request: three.requests[0].id, accept: true, answers: { q: 'yes' } })
-  await until(host, chat, s => s.turns[0].status === 'completed')
+  await waitCompleted(host, chat)
   assert.equal((await json(host)).chats[0].waiting, null)
-  await host.host.stop()
-  host = await startExampleHost({ ...config, dataDir: host.dataDir })
+  host = await host.restart()
   assert.equal((await json(host)).chats[0].id, chat)
   const other = await json(host, '/projects', { cwd: host.dir })
-  assert.equal((await api(host, '/turns', { ...prompt, chat, project: other.id })).status, 400)
+  await expectStatus(api(host, '/turns', { ...prompt, chat, project: other.id }), 400)
   await json(host, '/turns', { ...prompt, chat, project, text: 'next' })
-  const result = await until(host, chat, s => s.turns[1]?.status === 'completed')
+  const result = await waitCompleted(host, chat, 1)
   const resumed = await json(host, path + '/summary')
   assert.equal(resumed.startedAt, summary.startedAt)
   assert.ok(resumed.lastMessageAt > summary.lastMessageAt)
   assert.equal(result.turns[1].items[0].text, 'continued next')
-  assert.equal(result.turns[1].items.length, 1)
+  expectLength(result.turns[1].items, 1)
   assert.doesNotMatch(JSON.stringify(result), /remote-thread|other|echo ok/)
   await json(host, path + '/edit', { title: 'Changed' })
   assert.equal((await json(host)).chats[0].title, 'Changed')
   await json(host, path + '/edit', { archive: true })
-  assert.equal((await json(host)).chats.length, 0)
+  expectLength((await json(host)).chats, 0)
   assert.equal((await json(host, '/archive'))[0].id, chat)
   await json(host, path + '/restore', {})
-  assert.equal((await json(host, path)).turns.length, 2)
+  expectLength((await json(host, path)).turns, 2)
 })
 
 test('Agent grants only matching approvals in one live chat across Codex turns', async t => {
@@ -581,7 +572,7 @@ test('Agent grants only matching approvals in one live chat across Codex turns',
     (await json(host, '/turns', { ...prompt, text, project, chat, mode })).chat
   const chat = await start('session')
   const path = '/chats/' + chat
-  const pending = async (id = chat) => (await until(host, id, s => s.requests.length)).requests[0]
+  const pending = async (id = chat) => (await waitRequests(host, id)).requests[0]
   const finished = () => until(host, chat, s => s.turns.at(-1).status === 'completed')
   for (const kind of ['command', 'network', 'edit']) {
     const request = await pending()
@@ -592,12 +583,12 @@ test('Agent grants only matching approvals in one live chat across Codex turns',
     if (kind === 'network') assert.equal(request.summary, '访问互联网')
     if (kind === 'edit') assert.match(request.detail, /notes.md\n\+hello/)
     const answer = { request: request.id, accept: true, scope: 'session' }
-    assert.equal((await api(host, path + '/reply', { ...answer, scope: 'always' })).status, 400)
+    await expectStatus(api(host, path + '/reply', { ...answer, scope: 'always' }), 400)
     await json(host, path + '/reply', answer)
   }
   await finished()
   await start('session', chat)
-  assert.equal((await finished()).turns.length, 2)
+  expectLength((await finished()).turns, 2)
   for (let i = 0; i < 2; i++) {
     await start('different', chat)
     const request = await pending()
@@ -608,9 +599,8 @@ test('Agent grants only matching approvals in one live chat across Codex turns',
   // The same command now has a restricted decision list. The existing grant must not apply.
   await start('restricted-command', chat)
   const restricted = await pending()
-  assert.equal(restricted.sessionHint, undefined)
-  assert.equal(restricted.once, false)
-  assert.equal((await api(host, path + '/reply', { request: restricted.id, accept: true, scope: 'session' })).status, 400)
+  expectFields(restricted, { sessionHint: undefined, once: false })
+  await expectStatus(api(host, path + '/reply', { request: restricted.id, accept: true, scope: 'session' }), 400)
   await json(host, path + '/reply', { request: restricted.id, accept: false })
   await finished()
   const other = await start('session')
@@ -635,7 +625,7 @@ test('Flowx can remember a command in this chat when Codex only offers accept, w
   const input = { ...prompt, text: 'weather-approval', project }
   const { chat } = await json(host, '/turns', input)
   const path = '/chats/' + chat
-  const pending = async (id = chat) => (await until(host, id, s => s.requests.length)).requests[0]
+  const pending = async (id = chat) => (await waitRequests(host, id)).requests[0]
   const finished = () => until(host, chat, s => s.turns.at(-1).status === 'completed')
   const once = await pending()
   assert.match(once.detail, /curl -fsS/)
@@ -648,7 +638,7 @@ test('Flowx can remember a command in this chat when Codex only offers accept, w
   await json(host, path + '/reply', { request: session.id, accept: true, scope: 'session' })
   await finished()
   await json(host, '/turns', { ...input, chat })
-  assert.equal((await finished()).turns.length, 3)
+  expectLength((await finished()).turns, 3)
 
   await json(host, '/turns', { ...input, chat, text: 'weather-approval-other' })
   assert.match((await pending()).detail, /\/other$/)
@@ -664,14 +654,13 @@ test('Codex activity headings update one tool group without adding messages or r
   assert.equal(active.turns[0].activityTitle, '检查项目配置')
   assert.deepEqual(active.turns[0].items.map((i: Item) => i.id), ['a', 'cmd', 'read'])
   assert.deepEqual(active.turns[0].items[1].activityLabel, label)
-  assert.equal(active.turns[0].items[1].detail, 'private-output')
-  assert.equal(active.turns[0].items[1].status, 'completed')
+  expectFields(active.turns[0].items[1], { detail: 'private-output', status: 'completed' })
   assert.equal(active.turns[0].items[2].activityLabel, undefined)
   assert.doesNotMatch(JSON.stringify(active), /private-content|正文/)
   const path = '/chats/' + chat
   assert.equal((await json(host, path + '/summary')).messageCount, 2)
   await json(host, path + '/steer', { turn, text: '继续' })
-  const end = await until(host, chat, s => s.turns[0].status === 'completed')
+  const end = await waitCompleted(host, chat)
   assert.equal(end.turns[0].activityTitle, undefined)
   assert.deepEqual(end.turns[0].items[1].activityLabel, label)
   assert.equal(end.turns[0].items.at(-1).text, '完成')
@@ -693,7 +682,7 @@ test('a fast Imagegen skill read gets an image heading without exposing private 
   const image = { type: 'imageGeneration', id: 'gen', revisedPrompt: 'private-prompt', result: 'private-result' }
   record({ method: 'item/started', params: { item: { ...image, status: 'in_progress' }, startedAtMs: 12345 } })
   await sleep(0)
-  assert.equal(requests.length, 1)
+  expectLength(requests, 1)
   assert.deepEqual(JSON.parse(requests[0]), { context: '我会画一张水彩风格插画。', tools: ['imageGeneration'], locale: 'zh-CN' })
   assert.deepEqual(items.get('read')?.activityLabel, heading)
   assert.equal(items.get('gen')?.status, 'inProgress')
@@ -746,13 +735,11 @@ test('Agent merges command output, preserves parsed actions and separates final 
   config.enabledPlugins.push('flowx-apps')
   const { host, project } = await codexProject(t, config)
   const { chat } = await json(host, '/turns', { ...prompt, text: 'stream', project })
-  const { turns } = await until(host, chat, s => s.turns[0].status === 'completed')
+  const { turns } = await waitCompleted(host, chat)
   const items = turns[0].items
   assert.deepEqual(items.map((item: { id: string }) => item.id), ['a', 'cmd', 'search', 'final'])
   assert.deepEqual(items[1].action, { type: 'read', target: 'package.json', path: '/repo/package.json' })
-  assert.equal(items[1].detail, 'first line')
-  assert.equal(items[1].status, 'completed')
-  assert.equal(items[1].exitCode, 0)
+  expectFields(items[1], { detail: 'first line', status: 'completed', exitCode: 0 })
   assert.deepEqual(items[2].action, { type: 'search', target: 'hello' })
   assert.equal(items[3].phase, 'final_answer')
   const path = '/chats/' + chat + '/activity-order'
@@ -765,7 +752,7 @@ test('Agent merges command output, preserves parsed actions and separates final 
   ])
   assert.deepEqual(await json(host, path, { turn: 'not-in-this-chat' }), [])
   assert.deepEqual((await json(host, '/chats/' + chat)).turns[0].items, items, 'replay leaves the live transcript intact')
-  assert.equal((await host.url('/api/apps/codex/disconnect', { method: 'POST', headers: { 'x-flowx-apps': '1' } })).status, 200)
+  await expectStatus(host.url('/api/apps/codex/disconnect', { method: 'POST', headers: { 'x-flowx-apps': '1' } }), 200)
   assert.deepEqual(await json(host, path, { turn: turns[0].id }), [])
 })
 
@@ -786,7 +773,7 @@ test('Agent interrupts only the matching turn and handles disconnects, unsafe re
   const data = await json(bare)
   assert.deepEqual(data.providers, [])
   assert.deepEqual(data.sources, [])
-  assert.equal((await api(bare, '/turns', { ...prompt, project: data.projects[0].id })).status, 409)
+  await expectStatus(api(bare, '/turns', { ...prompt, project: data.projects[0].id }), 409)
 })
 
 test('TAPD and Jira projects are verified, tied to their grant and issue, and shared with chat without credentials', async t => {
@@ -821,35 +808,35 @@ test('TAPD and Jira projects are verified, tied to their grant and issue, and sh
     throw new Error('Unexpected upstream ' + url)
   })
   const post = { method: 'POST', headers: { 'x-flowx-apps': '1' } }
-  assert.equal((await api(host, '/sources/jira')).status, 409)
+  await expectStatus(api(host, '/sources/jira'), 409)
   assert.ok((await host.url('/api/apps/jira/bind', { ...post, body: { url: site, token } })).ok)
   assert.ok((await host.url('/api/apps/tapd/bind', { ...post, body: { token } })).ok)
   const binding = path + '/binding'
-  assert.equal((await api(host, binding, { app: 'jira', site: 'https://wrong.example', key: 'APP' })).status, 400)
-  assert.equal((await api(host, binding, { app: 'tapd', key: 'invalid' })).status, 400)
+  await expectStatus(api(host, binding, { app: 'jira', site: 'https://wrong.example', key: 'APP' }), 400)
+  await expectStatus(api(host, binding, { app: 'tapd', key: 'invalid' }), 400)
   for (const app of ['jira', 'tapd']) {
     const [choice] = await json(host, '/sources/' + app)
     const saved = await json(host, binding, { app, ...choice })
     assert.deepEqual(saved.bindings[app], choice)
   }
   assert.equal((await json(host, path + '/issue', { app: 'jira', id: 'APP-1' })).title, 'Task')
-  assert.equal((await api(host, path + '/issue', { app: 'jira', id: 'OTHER-1' })).status, 400)
+  await expectStatus(api(host, path + '/issue', { app: 'jira', id: 'OTHER-1' }), 400)
   assert.equal((await json(host, path + '/issue', { app: 'tapd', id: '9' })).title, 'Bug')
   const { chat } = await json(host, '/turns', { ...prompt, project, text: 'test' })
-  const snapshot = await until(host, chat, s => s.turns[0].status === 'completed')
+  const snapshot = await waitCompleted(host, chat)
   assert.match(snapshot.turns[0].items[0].text, /APP.*42/)
   assert.doesNotMatch(JSON.stringify([snapshot, await json(host)]), /never-visible/)
   await host.url('/api/apps/jira/disconnect', post)
-  assert.equal((await api(host, path + '/issue', { app: 'jira', id: 'APP-1' })).status, 409)
+  await expectStatus(api(host, path + '/issue', { app: 'jira', id: 'APP-1' }), 409)
   await json(host, binding, { app: 'tapd', key: null })
-  assert.equal((await api(host, path + '/issue', { app: 'tapd', id: '9' })).status, 400)
+  await expectStatus(api(host, path + '/issue', { app: 'tapd', id: '9' }), 400)
 })
 
 test('A provider belongs to its registering plugin, including cancellation and session ownership', async t => {
   const host = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
   const project = (await json(host)).projects[0].id
   let stopped = false
-  const register = (name: string) => host.host.ctx.plugin({
+  const register = (name: string) => host.ctx.plugin({
     name, inject: ['agents'],
     apply(ctx) {
       ctx.agents.register({
@@ -866,11 +853,11 @@ test('A provider belongs to its registering plugin, including cancellation and s
     },
   })
   const original = register('original-provider')
-  const { agents } = host.host.ctx
+  const { agents } = host.ctx
   const channel = agents.prepareChannel({ provider: 'another', name: '手机', title: '私聊', project })()
   const link = agents.attachChannel(channel, new AbortController().signal, { async send() {} })
   const models = '/models/another?channel=' + link.chat
-  assert.equal((await api(host, models)).status, 200)
+  await expectStatus(api(host, models), 200)
   const input = { provider: 'another', project, text: 'one' }
   const { chat } = await json(host, '/turns', input)
   original.dispose()
@@ -878,8 +865,8 @@ test('A provider belongs to its registering plugin, including cancellation and s
   assert.deepEqual((await json(host)).providers, [])
   assert.equal((await json(host, '/chats/' + chat)).turns[0].status, 'interrupted')
   register('different-provider')
-  assert.equal((await api(host, models)).status, 400)
-  assert.equal((await api(host, '/turns', { ...input, chat })).status, 400)
+  await expectStatus(api(host, models), 400)
+  await expectStatus(api(host, '/turns', { ...input, chat }), 400)
 })
 
 async function runtimeHost(t: TestContext) {
@@ -888,7 +875,7 @@ async function runtimeHost(t: TestContext) {
   const workflowDir = makeTempDir('agent-workflows-')
   for (let i = 1; i <= 8; i++) writeSteps(workflowDir, 'f' + i, ['bash', { command: 'private-command' }])
   const host = await hostFor(t, { ...config, workflowDir })
-  const { definitions, runStore } = host.host.ctx
+  const { definitions, runStore } = host.ctx
   definitions.setDisplayTitle('f1', '日报')
   definitions.setTriggersEnabled('f1', false)
   for (let i = 0; i < 64; i++) runStore.append('private-run-' + i, [
@@ -906,17 +893,16 @@ async function runtimeHost(t: TestContext) {
 
 test('project chats require confirmation on elevation and keep the selected mode on follow-up', async t => {
   const config = options()
-  let h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, config)
   const project = (await json(h)).projects[0].id
   const full = { ...prompt, project, mode: 'full-access', text: 'full' }
   const { modes } = (await json(h)).providers.find((p: any) => p.id === 'codex')
   assert.deepEqual(modes.map((m: any) => [m.name, m.policy]), [
     ['由我批准', 'ask'], ['帮我批准', 'auto'], ['完全访问', 'full-access'],
   ])
-  assert.equal((await api(h, '/turns', { ...full, mode: 'read-only', confirmed: true })).status, 400)
+  await expectStatus(api(h, '/turns', { ...full, mode: 'read-only', confirmed: true }), 400)
   for (const confirmed of [undefined, false, 'true']) {
-    assert.equal((await api(h, '/turns', { ...full, confirmed })).status, 400)
+    await expectStatus(api(h, '/turns', { ...full, confirmed }), 400)
   }
   assert.deepEqual((await json(h)).chats, [])
   const { chat } = await json(h, '/turns', { ...full, confirmed: true })
@@ -929,15 +915,14 @@ test('project chats require confirmation on elevation and keep the selected mode
   await check(0, 'full-access')
   await json(h, '/turns', { ...full, chat })
   await check(1, 'full-access')
-  await h.host.stop()
-  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  h = await h.restart()
   await json(h, '/turns', { ...full, chat, mode: undefined })
   await check(2, 'full-access')
   await json(h, '/turns', { ...full, chat, text: 'plain', mode: 'ask' })
   await check(3, 'ask')
   await json(h, '/turns', { ...prompt, project, chat, text: 'plain' })
   await check(4, 'ask')
-  assert.equal((await api(h, '/turns', { ...full, chat })).status, 400)
+  await expectStatus(api(h, '/turns', { ...full, chat }), 400)
   await json(h, '/turns', { ...full, chat, confirmed: true })
   await check(5, 'full-access')
 })
@@ -951,9 +936,9 @@ test('Codex checks full access and an explicit return to auto review', async t =
   assert.ok(meta.providers[0].modes.find((m: { id: string }) => m.id === 'full-access').confirmation)
   const full = { ...prompt, project, mode: 'full-access', confirmed: true, text: 'full' }
   const { chat } = await json(host, '/turns', full)
-  await until(host, chat, s => s.turns[0].status === 'completed')
+  await waitCompleted(host, chat)
   await json(host, '/turns', { ...prompt, project, chat, mode: 'auto', text: 'restricted again' })
-  await until(host, chat, s => s.turns[1]?.status === 'completed')
+  await waitCompleted(host, chat, 1)
   assert.equal((await json(host)).chats[0].mode, 'auto')
   for (const model of ['restricted', 'no-profile', 'no-reviewer']) {
     const mismatch = await json(host, '/turns', { ...full, model })
@@ -973,9 +958,9 @@ test('full access answers individual command, edit, permission and MCP requests 
   const [question] = pending.requests
   assert.equal(question.questions?.[0].text, 'Choose')
   await json(host, '/chats/' + chat + '/reply', { request: question.id, accept: true, answers: { q: 'yes' } })
-  await until(host, chat, s => s.turns[0].status === 'completed')
+  await waitCompleted(host, chat)
   await json(host, '/turns', { ...prompt, project, chat, mode: 'ask', text: 'approve' })
-  const next = await until(host, chat, s => s.requests.length)
+  const next = await waitRequests(host, chat)
   assert.equal(next.requests[0].kind, 'command')
 })
 
@@ -997,7 +982,7 @@ test('a failed unsubscribe retires the shared server without blocking new turns 
   const { host, project } = await codexProject(t, config)
   const pending = await json(host, '/turns', { ...prompt, project })
   const path = '/chats/' + pending.chat
-  const [request] = (await until(host, pending.chat, s => s.requests.length)).requests
+  const [request] = (await waitRequests(host, pending.chat)).requests
   writeFileSync(config.plugins['flowx-agent-codex'].binary + '.unsubscribe-failed', '')
   for (const text of ['first', 'second']) {
     const { chat } = await json(host, '/turns', { ...prompt, project, text })
@@ -1021,11 +1006,11 @@ test('ordinary Codex keeps project writers until released, then exits after 15 i
   const idle = 15 * 60_000
   t.mock.timers.tick(idle - 1)
   const pending = await json(host, '/turns', { ...prompt, project, text: 'weather-approval' })
-  const [request] = (await until(host, pending.chat, s => s.requests.length)).requests
+  const [request] = (await waitRequests(host, pending.chat)).requests
   assert.equal((await processInfo(host, project)).info.pid, first.pid)
   t.mock.timers.tick(idle * 2)
   await json(host, '/chats/' + pending.chat + '/reply', { request: request.id, accept: true })
-  await until(host, pending.chat, s => s.turns[0].status === 'completed')
+  await waitCompleted(host, pending.chat)
   t.mock.timers.tick(idle - 1)
   assert.equal((await processInfo(host, project)).info.pid, first.pid)
   t.mock.timers.tick(idle)
@@ -1088,7 +1073,7 @@ test('a delayed approval from the same second cannot authorize a newer prompt', 
   dialog.respond({ ...response, id: 'ambiguous', createdAt: second })
   dialog.respond({ ...response, id: 'different', createdAt: second, replyTo: 'old' })
   assert.deepEqual(seen, ['earlier', 'ambiguous', 'different'])
-  assert.equal(accepted.length, 0)
+  expectLength(accepted, 0)
   dialog.respond({ ...response, id: 'current', createdAt: second + 790 })
   assert.deepEqual(accepted, ['a'])
   dialog.update({ turn: 'turn', request: { id: 'b', title: '确认', detail: '' },
@@ -1104,14 +1089,14 @@ test('private replies switch the live Codex reviewer only on acknowledgement and
     if (failed) writeFileSync(config.plugins['flowx-agent-codex'].binary + '.review-failed', '')
     const host = await hostFor(t, config)
     const project = (await json(host)).projects[0].id
-    const { agents } = host.host.ctx
+    const { agents } = host.ctx
     const route = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
     const sent: string[] = []
     const channel = agents.attachChannel(route, new AbortController().signal, { async send(text) { sent.push(text) } })
     const chat = channel.chat
     await json(host, '/chats/' + chat + '/mode', { previous: 'auto', mode: 'ask' })
     const done = channel.receive({ id: 'start', text: 'weather-approval' })
-    const [request] = (await until(host, chat, s => s.requests.length)).requests
+    const [request] = (await waitRequests(host, chat)).requests
     assert.match(sent[0], /curl.*允许.*帮我审批.*当前请求仍需单独允许/s)
     assert.equal(channel.respond({ id: 'old', text: '允许', createdAt: 1000 }), true)
     assert.match(sent.pop()!, /没有可匹配/)
@@ -1124,21 +1109,21 @@ test('private replies switch the live Codex reviewer only on acknowledgement and
     assert.equal(current.runningMode, 'ask')
     assert.equal((await json(host, '/chats/' + chat)).requests[0].id, request.id)
     await channel.receive({ id: 'once', text: '允许' })
-    await until(host, chat, s => s.turns[0].status === 'completed')
-    assert.equal((await api(host, '/chats/' + chat + '/reply', { request: request.id, accept: true })).status, 409)
+    await waitCompleted(host, chat)
+    await expectStatus(api(host, '/chats/' + chat + '/reply', { request: request.id, accept: true }), 409)
     await channel.receive({ id: 'once', text: '允许' })
     await channel.receive({ id: 'next', text: 'reviewer' })
     assert.equal(sent.at(-1), failed ? 'user' : 'auto_review')
     const { turns } = await json(host, '/chats/' + chat)
     await done
     assert.equal(turns[0].input.source, '手机')
-    assert.equal(turns.length, 2)
+    expectLength(turns, 2)
   }
 })
 
 test('private questions collect numbered and free-form answers during a turn and after completion', async t => {
   const { host, project } = await codexProject(t)
-  const { agents } = host.host.ctx
+  const { agents } = host.ctx
   const route = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
   const sent: string[] = []
   const channel = agents.attachChannel(route, new AbortController().signal, { async send(text) { sent.push(text) } })
@@ -1148,7 +1133,7 @@ test('private questions collect numbered and free-form answers during a turn and
   await waitFor(() => sent[0])
   assert.match(sent[0], /城市/)
   const { turns: [asking] } = await json(host, '/chats/' + chat)
-  assert.equal((await api(host, '/chats/' + chat + '/steer', { turn: asking.id, text: '继续' })).status, 400)
+  await expectStatus(api(host, '/chats/' + chat + '/steer', { turn: asking.id, text: '继续' }), 400)
   await channel.receive({ id: '1', text: '成都' })
   assert.match(sent[1], /1\. 微信/)
   await channel.receive({ id: '2', text: '2' })
@@ -1157,17 +1142,17 @@ test('private questions collect numbered and free-form answers during a turn and
   assert.equal(updated.turns[0].items.find((i: Item) => i.type === 'user').responses[1].answer, '邮件')
   assert.deepEqual(updated.requests, [])
   await pending
-  await until(host, chat, s => s.turns[0].status === 'completed')
+  await waitCompleted(host, chat)
   await start('finished questions')
-  await until(host, chat, s => s.turns[1]?.status === 'completed')
+  await waitCompleted(host, chat, 1)
   assert.equal((await json(host)).channels[0].waiting, 'asyncInput')
-  assert.equal(sent.filter(text => text.includes('城市')).length, 2)
+  expectLength(sent.filter(text => text.includes('城市')), 2)
   await channel.receive({ id: 'reserved', text: '允许' })
   assert.match(sent.at(-1)!, /当前正在提问/)
   assert.equal((await json(host, '/chats/' + chat)).turns.length, 2)
   await channel.receive({ id: '3', text: '广州' })
   await channel.receive({ id: '4', text: '1' })
-  const done = await until(host, chat, s => s.turns[2]?.status === 'completed')
+  const done = await waitCompleted(host, chat, 2)
   assert.equal((await json(host)).channels[0].waiting, null)
   assert.equal(done.turns[2].input.text, '城市？ 广州\n渠道？ 微信')
   assert.deepEqual(done.turns[2].input.responses[0], { question: '城市？', answer: '广州' })
@@ -1178,7 +1163,7 @@ test('a workflow receipt does not answer a private question or reorder a synchro
   const host = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
   const project = (await json(host)).projects[0].id
   const done = Promise.withResolvers<void>()
-  host.host.ctx.plugin({ name: 'instant', inject: ['agents'], apply(ctx) {
+  host.ctx.plugin({ name: 'instant', inject: ['agents'], apply(ctx) {
     ctx.agents.register({ id: 'instant', name: 'Test', modes: [{ id: 'ask', policy: 'ask', name: 'Ask' }],
       async models() { return [] },
       async run(_input, sink) {
@@ -1192,7 +1177,7 @@ test('a workflow receipt does not answer a private question or reorder a synchro
     })
   } })
   t.after(() => done.resolve())
-  const { agents } = host.host.ctx
+  const { agents } = host.ctx
   const route = agents.prepareChannel({ name: '私聊', title: '私聊', project, provider: 'instant' })()
   const sent: string[] = []
   const channel = agents.attachChannel(route, new AbortController().signal, { async send(text) { sent.push(text) } })
@@ -1212,7 +1197,7 @@ test('a workflow receipt does not answer a private question or reorder a synchro
 
 test('returning to the same channel mode cannot revive an earlier prompt’s persistent permissions', async t => {
   const { host, project } = await codexProject(t)
-  const { agents } = host.host.ctx
+  const { agents } = host.ctx
   const route = agents.prepareChannel({ name: '手机', title: '独立会话', project, provider: 'codex' })()
   const sent: string[] = []
   const channel = agents.attachChannel(route, new AbortController().signal, { async send(text) { sent.push(text) } })
@@ -1220,7 +1205,7 @@ test('returning to the same channel mode cannot revive an earlier prompt’s per
   const path = '/chats/' + chat
   await json(host, '/chats/' + chat + '/mode', { previous: 'auto', mode: 'ask' })
   void channel.receive({ id: 'start', text: 'weather-approval' })
-  const [request] = (await until(host, chat, s => s.requests.length)).requests
+  const [request] = (await waitRequests(host, chat)).requests
   assert.ok(request.sessionHint)
   await json(host, path + '/mode', { previous: 'ask', mode: 'auto' })
   await json(host, path + '/mode', { previous: 'auto', mode: 'ask' })
@@ -1228,16 +1213,16 @@ test('returning to the same channel mode cannot revive an earlier prompt’s per
   await waitFor(() => sent.length > 1)
   assert.equal((await json(host)).channels[0].mode, 'ask')
   assert.equal((await json(host, path)).requests[0].sessionHint, undefined)
-  assert.equal((await api(host, path + '/reply', { request: request.id, accept: true, scope: 'session' })).status, 400)
+  await expectStatus(api(host, path + '/reply', { request: request.id, accept: true, scope: 'session' }), 400)
   await channel.receive({ id: 'session', text: '允许此次对话' })
   assert.equal((await json(host, path)).requests[0].id, request.id)
   await channel.receive({ id: 'once', text: '允许' })
-  await until(host, chat, s => s.turns[0].status === 'completed')
+  await waitCompleted(host, chat)
 })
 
 test('linked chat mode is shared across channels and takes effect on the next incoming message', async t => {
   const host = await hostFor(t, { ...options(), enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
-  const { agents } = host.host.ctx
+  const { agents } = host.ctx
   const project = (await json(host)).projects[0].id
   const prepare = (name: string, mode: string) => {
     // External connectors may send extra fields. They cannot choose or elevate permissions.
@@ -1253,19 +1238,18 @@ test('linked chat mode is shared across channels and takes effect on the next in
   const path = '/chats/' + chat
   const update = (previous: string, mode: string, confirmed?: boolean) => api(host, path + '/mode', { previous, mode, confirmed })
   assert.deepEqual((await json(host)).channels.map((row: any) => row.mode), ['auto'])
-  assert.equal((await update('auto', 'read-only')).status, 400)
-  assert.equal((await update('auto', 'ask')).status, 200)
-  assert.equal((await update('ask', 'unknown')).status, 400)
-  assert.equal((await update('ask', 'full-access')).status, 400)
-  assert.equal((await api(host, '/turns', { ...prompt, project, chat, mode: 'full-access', confirmed: true })).status, 400)
+  await expectStatus(update('auto', 'read-only'), 400)
+  await expectStatus(update('auto', 'ask'), 200)
+  await expectStatus(update('ask', 'unknown'), 400)
+  await expectStatus(update('ask', 'full-access'), 400)
+  await expectStatus(api(host, '/turns', { ...prompt, project, chat, mode: 'full-access', confirmed: true }), 400)
   void channel.receive({ id: 'start', text: 'weather-approval' })
-  const [request] = (await until(host, chat, s => s.requests.length)).requests
-  assert.equal((await update('ask', 'auto')).status, 200)
-  assert.equal((await update('ask', 'full-access', true)).status, 409)
+  const [request] = (await waitRequests(host, chat)).requests
+  await expectStatus(update('ask', 'auto'), 200)
+  await expectStatus(update('ask', 'full-access', true), 409)
   const rows = (await json(host)).channels
   const current = rows.find((row: any) => row.id === chat)
-  assert.equal(current.runningMode, 'ask')
-  assert.equal(current.mode, 'auto')
+  expectFields(current, { runningMode: 'ask', mode: 'auto' })
   assert.equal(agents.attachChannel(other, new AbortController().signal, { async send() {} }).chat, chat)
   assert.equal((await json(host, path)).requests[0].id, request.id)
   await channel.receive({ id: 'approval', text: '允许' })
@@ -1274,26 +1258,26 @@ test('linked chat mode is shared across channels and takes effect on the next in
   for (const [previous, mode, permissions] of [
     ['auto', 'ask', ':workspace'], ['ask', 'full-access', ':danger-full-access'], ['full-access', 'auto', ':workspace'],
   ]) {
-    assert.equal((await update(previous, mode, mode === 'full-access')).status, 200)
+    await expectStatus(update(previous, mode, mode === 'full-access'), 200)
     await channel.receive({ id: mode, text: 'process info' })
     const info = JSON.parse(sent.at(-1)!)
     assert.equal(info.permissions, permissions)
     assert.deepEqual(info.tools, ['flowx_search', 'flowx_read', 'flowx_call'])
   }
   connection.abort()
-  assert.equal((await update('auto', 'auto')).status, 200)
+  await expectStatus(update('auto', 'auto'), 200)
   const resumed = agents.attachChannel(route, new AbortController().signal, { async send(text) { sent.push(text) } })
   await resumed.receive({ id: 'resumed', text: 'process info' })
   assert.equal(JSON.parse(sent.at(-1)!).permissions, ':workspace')
   const ordinary = await processInfo(host, project)
-  assert.equal((await api(host, '/chats/' + ordinary.chat + '/mode', { previous: 'auto', mode: 'ask' })).status, 400)
+  await expectStatus(api(host, '/chats/' + ordinary.chat + '/mode', { previous: 'auto', mode: 'ask' }), 400)
 })
 
 test('Personal Agent isolates ordinary project turns and survives a route disconnect and process crash', async t => {
   const config = options()
   const host = await hostFor(t, { ...config, workflowDir: makeTempDir(),
     enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex', 'flowx-apps'] })
-  const { agents } = host.host.ctx
+  const { agents } = host.ctx
   const [home] = (await json(host)).channels
   const { id: chat, project } = home
   assert.deepEqual(home.targets, [])
@@ -1310,9 +1294,9 @@ test('Personal Agent isolates ordinary project turns and survives a route discon
   }
   const wx = attach('微信'), tg = attach('Telegram')
   const pending = await json(host, '/turns', { ...prompt, project, text: 'approve' })
-  const [request] = (await until(host, pending.chat, s => s.requests.length)).requests
+  const [request] = (await waitRequests(host, pending.chat)).requests
   const waiting = wx.channel.receive({ id: '1', text: 'weather-approval' })
-  await until(host, chat, s => s.requests.length)
+  await waitRequests(host, chat)
   tg.connection.abort()
   assert.equal((await json(host, '/chats/' + chat)).requests.length, 1)
   wx.connection.abort()
@@ -1327,7 +1311,7 @@ test('Personal Agent isolates ordinary project turns and survives a route discon
   const recovered = await info(chat)
   assert.notEqual(recovered.pid, first.pid)
   assert.deepEqual(recovered.previous, ['process info', 'process info'])
-  assert.equal((await host.url('/api/apps/codex/disconnect', { method: 'POST', headers: { 'x-flowx-apps': '1' } })).status, 200)
+  await expectStatus(host.url('/api/apps/codex/disconnect', { method: 'POST', headers: { 'x-flowx-apps': '1' } }), 200)
   for (const pid of [recovered.pid, ordinary.pid]) await waitForExit(config.plugins['flowx-agent-codex'].binary, pid)
 })
 
@@ -1353,19 +1337,19 @@ async function clawProject(t: test.TestContext, apps = false) {
   } })
   let host = await start()
   const project = (await json(host)).projects[0].id
-  const create = () => host.host.ctx.agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw',
+  const create = () => host.ctx.agents.prepareChannel({ name: '微信', title: '微信 · OpenClaw',
     project, provider: 'codex' })()
   let controller: AbortController
   const sent: string[] = []
   function attach(chat: string) {
     controller = new AbortController()
-    return host.host.ctx.agents.attachChannel(chat, controller.signal, {
+    return host.ctx.agents.attachChannel(chat, controller.signal, {
       space: 'wechat_claw', spaceOwner: 'owner', async send(text) { sent.push(text) },
     })
   }
   let chat = create()
   let channel = attach(chat)
-  t.after(() => { controller.abort(); return host.host.stop() })
+  t.after(() => { controller.abort(); return host.stop() })
   return {
     state, states, update, project, binary: plugin.binary, get host() { return host }, get chat() { return channel.chat },
     sent, get channel() { return channel },
@@ -1377,7 +1361,7 @@ async function clawProject(t: test.TestContext, apps = false) {
     },
     async restart() {
       controller.abort()
-      await host.host.stop()
+      await host.stop()
       host = await start(host.dataDir)
       channel = attach(chat)
     },
@@ -1387,7 +1371,7 @@ async function clawProject(t: test.TestContext, apps = false) {
 
 test('Personal Agent serializes both routes and scopes identical approval and receipt IDs to their sender', async t => {
   const f = await clawProject(t)
-  const { agents } = f.host.host.ctx
+  const { agents } = f.host.ctx
   const controller = new AbortController()
   t.after(() => controller.abort())
   const route = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project, provider: 'codex' })()
@@ -1403,7 +1387,7 @@ test('Personal Agent serializes both routes and scopes identical approval and re
   assert.deepEqual(sent, [])
   const snapshot = () => json(f.host, '/chats/' + f.chat)
   const wx = await snapshot()
-  assert.equal(wx.turns.length, 1)
+  expectLength(wx.turns, 1)
   for (const endpoint of [f.channel, tg]) {
     const origin = { runId: 'report-1', definitionId: 'report', workflowTitle: '天气预报' }
     endpoint.recordWorkflowMessage({ ...origin, id: 'decision', action: 'sent', text: '帮我审批' })
@@ -1434,12 +1418,12 @@ test('Personal Agent serializes both routes and scopes identical approval and re
   }), /账号不匹配/)
   await f.restart()
   await f.channel.receive(once)
-  assert.equal((await snapshot()).turns.length, 2)
+  expectLength((await snapshot()).turns, 2)
 })
 
 test('one personal home and process, one fresh thread per message across routes, idle recycling and restart', async t => {
   const f = await clawProject(t)
-  const { agents } = f.host.host.ctx
+  const { agents } = f.host.ctx
   const controller = new AbortController()
   const route = agents.prepareChannel({ name: 'Telegram', title: 'Telegram', project: f.project, provider: 'codex' })()
   const sent: string[] = []
@@ -1462,7 +1446,7 @@ test('one personal home and process, one fresh thread per message across routes,
   assert.deepEqual(f.sent, ['answer first'])
   assert.equal(f.state().threads[1].turns[0].pid, first.project.pid)
   assert.deepEqual(f.state().threads[1].history, ['first', 'answer first'])
-  assert.equal(f.states('telegram').length, 0)
+  expectLength(f.states('telegram'), 0)
   assert.doesNotMatch(JSON.stringify(f.state()), /bot:person/)
   t.mock.timers.tick(idle - 1)
   await waitForExit(f.binary, first.project.pid)
@@ -1477,7 +1461,7 @@ test('one personal home and process, one fresh thread per message across routes,
   assert.deepEqual(f.state().threads[3].history, ['first','answer first','two','answer two','third','answer third'])
   for (const thread of f.state().threads) {
     assert.equal(thread.memory, 'enabled')
-    assert.equal(thread.turns.length, 1)
+    expectLength(thread.turns, 1)
   }
 })
 
@@ -1490,7 +1474,7 @@ test('native channels verify the guard again on each thread and answer approvals
   assert.deepEqual(f.sent, ['answer first', 'done'])
   f.update({ modified: true })
   assert.match((await f.receive('do not send', 'failed')).error, /高风险命令拦截/)
-  assert.equal(f.state().threads[0].turns.length, 1)
+  expectLength(f.state().threads[0].turns, 1)
 })
 
 test('channel refuses to send when Codex cannot enable thread memory on a fresh thread', async t => {
@@ -1499,19 +1483,18 @@ test('channel refuses to send when Codex cannot enable thread memory on a fresh 
   f.update({ rejectMode: true })
   const failed = await f.receive('do not send', 'failed')
   assert.match(failed.error, /memory mode rejected/)
-  assert.equal(f.state().threads[0].turns.length, 1)
+  expectLength(f.state().threads[0].turns, 1)
 })
 
 test('ClawBot resumes its native project after restart, rotates with context and archives only old owned threads', async t => {
   const f = await clawProject(t)
   const list = await json(f.host, '/models/codex?channel=' + f.chat)
-  assert.equal(list.length, 3)
+  expectLength(list, 3)
   assert.equal(list.find((m: any) => m.default).id, 'gpt-6.10-astra')
   assert.equal(list.find((m: any) => m.default).defaultEffort, 'medium')
   const normal = (await json(f.host, '/models/codex')).find((m: any) => m.default)
-  assert.equal(normal.id, 'gpt-6.9')
-  assert.equal(normal.defaultEffort, 'low')
-  assert.equal((await api(f.host, '/models/codex?channel=foreign')).status, 400)
+  expectFields(normal, { id: 'gpt-6.9', defaultEffort: 'low' })
+  await expectStatus(api(f.host, '/models/codex?channel=foreign'), 400)
   await f.receive('first')
   assert.equal(f.state().project.name, 'personal')
   assert.equal(f.state().threads[0].memory, 'enabled')
@@ -1522,7 +1505,7 @@ test('ClawBot resumes its native project after restart, rotates with context and
     model: 'gpt-6.9', effort: 'high', threadId: 'foreign', channel: { space: 'forged' } })
   const local = await until(f.host, f.chat, s => s.turns.at(-1).status !== 'running')
   assert.equal(local.turns.at(-1).status, 'completed', local.turns.at(-1).error)
-  assert.equal(f.state().threads.length, 2)
+  expectLength(f.state().threads, 2)
   assert.deepEqual(f.state().threads[1].history, ['first', 'answer first'])
   f.update({ failArchive: true })
   await f.receive('third')
@@ -1572,8 +1555,8 @@ test('ClawBot fails closed before login if isolation or memory cannot be verifie
     f.update({ [field]: false })
   }
   await f.receive('ready')
-  assert.equal(f.state().threads.length, 1)
-  assert.equal(f.state().threads[0].turns.length, 1)
+  expectLength(f.state().threads, 1)
+  expectLength(f.state().threads[0].turns, 1)
 })
 
 test('native channel homes reject invalid scopes and redirected storage', () => {
@@ -1608,7 +1591,7 @@ test('ClawBot skips moved or busy threads, rejects a wrong project and never res
   await f.receive('fail', 'failed')
   await f.receive('recover')
   const stored = f.state()
-  assert.equal(stored.threads.length, 6)
+  expectLength(stored.threads, 6)
   assert.deepEqual(stored.threads[5].history, ['one', 'answer one', 'two', 'answer two', 'three', 'answer three'])
   assert.deepEqual(stored.archives, ['thread-2', 'thread-4'])
   assert.doesNotMatch(JSON.stringify(stored.threads), /wrong/)
@@ -1629,12 +1612,11 @@ test('Codex discovers and calls read-only runtime MCP tools on new and resumed t
 
 test('Codex keeps the final turn diff out of message text and scopes previews to the stored turn', async t => {
   const config = options()
-  let host = await startExampleHost(config)
-  t.after(() => host.host.stop())
+  let host = await hostFor(t, config)
   const project = (await json(host)).projects[0].id
   const { chat, turn } = await json(host, '/turns', { ...prompt, project, text: 'file changes' })
   const path = '/chats/' + chat + '/file-preview'
-  const { turns } = await until(host, chat, s => s.turns[0].status === 'completed')
+  const { turns } = await waitCompleted(host, chat)
   assert.ok(Number.isSafeInteger(turns[0].durationMs) && turns[0].durationMs >= 0)
   assert.deepEqual(turns[0].changes, [
     { path: 'src/main.ts', added: 2, removed: 2 }, { path: 'old file.txt', added: 0, removed: 1 },
@@ -1646,29 +1628,27 @@ test('Codex keeps the final turn diff out of message text and scopes previews to
     ['gap', 10], [' ', 149, 'start'], ['-', 149, 'first'], ['-', 150, 'second'], ['+', 150, 'last'],
   ])
   assert.deepEqual((await json(host, path, { turn, index: 1 })).lines, [['-', 1, 'removed']])
-  assert.equal((await api(host, path, { turn, index: 2 })).status, 404)
-  assert.equal((await api(host, path, { turn, index: '../file' })).status, 400)
+  await expectStatus(api(host, path, { turn, index: 2 }), 404)
+  await expectStatus(api(host, path, { turn, index: '../file' }), 400)
   const other = await json(host, '/turns', { ...prompt, project, text: 'reverted' })
-  const reverted = await until(host, other.chat, s => s.turns[0].status === 'completed')
+  const reverted = await waitCompleted(host, other.chat)
   assert.equal(reverted.turns[0].changes, undefined)
-  assert.equal((await api(host, '/chats/' + other.chat + '/file-preview', { turn, index: 0 })).status, 404)
-  await host.host.stop()
-  host = await startExampleHost({ ...config, dataDir: host.dataDir })
+  await expectStatus(api(host, '/chats/' + other.chat + '/file-preview', { turn, index: 0 }), 404)
+  host = await host.restart()
   assert.deepEqual(await json(host, path, { turn, index: 0 }), preview)
   assert.equal((await json(host, '/chats/' + chat)).turns[0].durationMs, turns[0].durationMs)
   await json(host, '/turns', { ...prompt, project, chat, text: 'show-history' })
-  const next = await until(host, chat, s => s.turns[1]?.status === 'completed')
+  const next = await waitCompleted(host, chat, 1)
   assert.doesNotMatch(JSON.stringify(next.turns[1]), /src\/main|const x/)
 })
 
 test('Undo and reapply use only the saved whole turn, protect concurrent edits and persist across restart', async t => {
   const cwd = makeTempDir()
   const config = options()
-  let host = await startExampleHost(config)
-  t.after(() => host.host.stop())
+  let host = await hostFor(t, config)
   const { id: project } = await json(host, '/projects', { cwd })
   const { chat, turn } = await json(host, '/turns', { ...prompt, project, text: 'file changes' })
-  const { turns } = await until(host, chat, s => s.turns[0].status === 'completed')
+  const { turns } = await waitCompleted(host, chat)
   assert.equal(turns[0].patchAction, 'undo')
   assert.doesNotMatch(JSON.stringify(turns), /@@ -134|const x|diff --git/)
   const path = '/chats/' + chat + '/file-patch'
@@ -1681,9 +1661,9 @@ test('Undo and reapply use only the saved whole turn, protect concurrent edits a
   const current = prefix + 'const x = 42\n' + rest + 'last\n'
   writeFileSync(first, current)
   writeFileSync(second, 'local edit')
-  assert.equal((await patch('unknown')).status, 400)
-  assert.equal((await patch('reapply')).status, 409)
-  assert.equal((await patch('undo')).status, 409)
+  await expectStatus(patch('unknown'), 400)
+  await expectStatus(patch('reapply'), 409)
+  await expectStatus(patch('undo'), 409)
   assert.equal(readFileSync(first, 'utf8'), current)
   assert.equal(readFileSync(second, 'utf8'), 'local edit')
   unlinkSync(second)
@@ -1695,16 +1675,15 @@ test('Undo and reapply use only the saved whole turn, protect concurrent edits a
   await events.close()
   assert.equal(readFileSync(first, 'utf8'), prefix + rest + 'first\nsecond\n')
   assert.equal(readFileSync(second, 'utf8'), 'removed')
-  await host.host.stop()
-  host = await startExampleHost({ ...config, dataDir: host.dataDir })
+  host = await host.restart()
   assert.equal((await json(host, '/chats/' + chat)).turns[0].patchAction, 'reapply')
   assert.deepEqual(await json(host, path, { turn, action: 'reapply' }), { chat, turn, patchAction: 'undo' })
   assert.equal(readFileSync(first, 'utf8'), current)
   assert.equal(existsSync(second), false)
   assert.deepEqual((await json(host, '/chats/' + chat)).turns[0].changes, turns[0].changes)
   const other = await json(host, '/turns', { ...prompt, project, text: 'reverted' })
-  await until(host, other.chat, s => s.turns[0].status === 'completed')
-  assert.equal((await api(host, '/chats/' + other.chat + '/file-patch', { turn, action: 'undo' })).status, 409)
+  await waitCompleted(host, other.chat)
+  await expectStatus(api(host, '/chats/' + other.chat + '/file-patch', { turn, action: 'undo' }), 409)
 })
 
 test('Turn patches exclude partial, sensitive and external edits and never follow symlinks', async () => {
@@ -1788,17 +1767,16 @@ test('Codex file events without an aggregate diff count completed edits once and
   const files = changes('/work')
   assert.deepEqual(files.map(f => [f.path, f.added, f.removed]), [['new.ts', 3, 0], ['moved.ts', 1, 1], ['file.txt', 0, 500]])
   assert.equal(files[2].preview.truncated, true)
-  assert.equal(files[2].preview.lines.length, 400)
+  expectLength(files[2].preview.lines, 400)
 })
 
 test('Codex tool details stay out of chat snapshots and can be read by chat, turn and call after restart', async t => {
   const config = options()
   config.enabledPlugins.push('flowx-discovery', 'flowx-blobs')
-  let host = await startExampleHost(config)
-  t.after(() => host.host.stop())
+  let host = await hostFor(t, config)
   const project = (await json(host)).projects[0].id
   const { chat } = await json(host, '/turns', { ...prompt, project, text: 'tool details' })
-  const { turns } = await until(host, chat, s => s.turns[0].status === 'completed')
+  const { turns } = await waitCompleted(host, chat)
   const turn = turns[0].id
   const path = '/chats/' + chat + '/tool-details'
   const details = (item: string) => json(host, path, { turn, item })
@@ -1811,11 +1789,10 @@ test('Codex tool details stay out of chat snapshots and can be read by chat, tur
   assert.equal(next.text, '检查安装状态')
   assert.match(next.detail, /拒绝访问/)
   assert.equal(other.text, '查询目录')
-  assert.equal(other.tool.integration, 'Other')
-  assert.equal(other.tool.input, undefined)
+  expectFields(other.tool, { integration: 'Other', input: undefined })
   assert.doesNotMatch(JSON.stringify(turns), /private-|Bearer |iVBORw0|image\/png/)
-  assert.equal((await host.url('/api/agent' + path, { method: 'POST', body: { turn, item: 'cua' } })).status, 403)
-  assert.equal((await api(host, path, { turn, item: 'absent' })).status, 404)
+  await expectStatus(host.url('/api/agent' + path, { method: 'POST', body: { turn, item: 'cua' } }), 403)
+  await expectStatus(api(host, path, { turn, item: 'absent' }), 404)
   const lookup = await details('search')
   assert.equal(JSON.parse(lookup.arguments).kind, 'plugin')
   assert.equal(JSON.parse(lookup.result).items[0].description, 'private-result')
@@ -1829,29 +1806,26 @@ test('Codex tool details stay out of chat snapshots and can be read by chat, tur
   assert.match(failure.result, /拒绝访问/)
   assert.doesNotMatch(failure.result, /Bearer|private-token/)
   const different = await json(host, '/turns', { ...prompt, project, text: 'show-history' })
-  assert.equal((await api(host, '/chats/' + different.chat + '/tool-details', { turn, item: 'cua' })).status, 404)
+  await expectStatus(api(host, '/chats/' + different.chat + '/tool-details', { turn, item: 'cua' }), 404)
   const imagePath = '/chats/' + chat + '/tool-image'
   const imageQuery = { turn, item: 'cua', index: 0 }
-  assert.equal((await host.url('/api/agent' + imagePath, { method: 'POST', body: imageQuery })).status, 403)
-  assert.equal((await api(host, '/chats/' + different.chat + '/tool-image', imageQuery)).status, 404)
-  assert.equal((await api(host, imagePath, { ...imageQuery, item: 'search' })).status, 404)
-  assert.equal((await api(host, imagePath, { ...imageQuery, index: 1 })).status, 404)
-  assert.equal((await api(host, imagePath, { ...imageQuery, index: -1 })).status, 400)
-  await host.host.stop()
-  host = await startExampleHost({ ...config, dataDir: host.dataDir })
+  await expectStatus(host.url('/api/agent' + imagePath, { method: 'POST', body: imageQuery }), 403)
+  await expectStatus(api(host, '/chats/' + different.chat + '/tool-image', imageQuery), 404)
+  await expectStatus(api(host, imagePath, { ...imageQuery, item: 'search' }), 404)
+  await expectStatus(api(host, imagePath, { ...imageQuery, index: 1 }), 404)
+  await expectStatus(api(host, imagePath, { ...imageQuery, index: -1 }), 400)
+  host = await host.restart()
   const cua = await details('cua')
   assert.deepEqual(JSON.parse(cua.arguments), { title: '查看插件市场', code: 'private-code', timeout_ms: 5000 })
-  assert.equal(cua.result, 'private-page')
-  assert.equal(cua.imageCount, 1)
+  expectFields(cua, { result: 'private-page', imageCount: 1 })
   assert.doesNotMatch(JSON.stringify(cua), /private-image|private-meta|iVBORw0|[a-f0-9]{64}/)
-  const screenshot = await api(host, imagePath, imageQuery)
-  assert.equal(screenshot.status, 200)
+  const screenshot = await expectStatus(api(host, imagePath, imageQuery), 200)
   assert.equal(screenshot.headers.get('content-type'), 'image/png')
   assert.equal(screenshot.headers.get('cache-control'), 'no-store')
   assert.equal(screenshot.headers.get('x-content-type-options'), 'nosniff')
   assert.equal(Buffer.from(await screenshot.arrayBuffer()).toString('base64'), png)
   await json(host, '/turns', { ...prompt, project, chat, text: 'show-history' })
-  const resumed = await until(host, chat, s => s.turns[1]?.status === 'completed')
+  const resumed = await waitCompleted(host, chat, 1)
   assert.doesNotMatch(JSON.stringify(resumed.turns[1]), /private-|iVBORw0/)
 })
 
@@ -1860,8 +1834,7 @@ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQU
 test('branching keeps only the selected prefix and starts a separate native conversation after restart', async t => {
   const config = options()
   config.enabledPlugins.push('flowx-blobs')
-  let host = await startExampleHost(config)
-  t.after(() => host.host.stop())
+  let host = await hostFor(t, config)
   const project = (await json(host)).projects[0].id
   const send = async (text: string, chat?: string) => {
     const result = await json(host, '/turns', { ...prompt, project, chat, text })
@@ -1876,29 +1849,26 @@ test('branching keeps only the selected prefix and starts a separate native conv
   assert.equal((await json(host, path)).canBranch, true)
   const branch = await json(host, path + '/branch', { turn: photo.id })
   assert.notEqual(branch.chat, chat)
-  assert.equal(branch.provider, prompt.provider)
-  assert.equal(branch.project, project)
+  expectFields(branch, { provider: prompt.provider, project })
   const fork = '/chats/' + branch.chat
   const copy = (await json(host, fork)).turns
-  assert.equal(copy.length, 2)
+  expectLength(copy, 2)
   assert.notEqual(copy[0].id, first.id)
   assert.notEqual(copy[1].id, photo.id)
   assert.deepEqual(copy[1].items, photo.items)
   assert.deepEqual(copy[1].input, photo.input)
   assert.equal(copy[1].durationMs, photo.durationMs)
-  assert.equal((await api(host, fork + '/branch', { turn: photo.id })).status, 409)
+  await expectStatus(api(host, fork + '/branch', { turn: photo.id }), 409)
   const db = openFlowxDatabase(host.dataDir)
   assert.equal(db.prepare('SELECT session FROM agent_chats WHERE id=?').get(branch.chat)!.session, null)
   assert.ok(!db.prepare('SELECT 1 FROM agent_turn_sessions WHERE turn=?').get(copy[1].id))
   for (const item of ['paint', 'ref']) {
-    const result = await api(host, fork + '/tool-image', { turn: copy[1].id, item, index: 0 })
-    assert.equal(result.status, 200)
+    const result = await expectStatus(api(host, fork + '/tool-image', { turn: copy[1].id, item, index: 0 }), 200)
     assert.equal(Buffer.from(await result.arrayBuffer()).toString('base64'), png)
   }
-  assert.equal((await api(host, fork + '/tool-image', { turn: photo.id, item: 'ref', index: 0 })).status, 404)
+  await expectStatus(api(host, fork + '/tool-image', { turn: photo.id, item: 'ref', index: 0 }), 404)
   const nested = await json(host, fork + '/branch', { turn: copy[1].id })
-  await host.host.stop()
-  host = await startExampleHost({ ...config, dataDir: host.dataDir })
+  host = await host.restart()
   const reply = await send('show-history', branch.chat)
   const context = JSON.parse(reply.items.at(-1).text)
   assert.deepEqual(context, [['user', 'first'], ['assistant', 'new first'], ['user', 'generate image'], ['assistant', 'hello world\n画好了。']])
@@ -1908,20 +1878,19 @@ test('branching keeps only the selected prefix and starts a separate native conv
   assert.deepEqual((await json(host, path)).turns.map((turn: any) => turn.id), [first.id, photo.id, later.id])
   const edit = await json(host, fork + '/edit-message', { turn: copy[1].id, after: reply.id, text: 'show-history' })
   const changed = await until(host, branch.chat, s => s.turns.at(-1)?.id === edit.turn && s.turns.at(-1)?.status === 'completed')
-  assert.equal(changed.turns.length, 2)
+  expectLength(changed.turns, 2)
   assert.deepEqual(JSON.parse(changed.turns.at(-1).items.at(-1).text), context.slice(0, 2))
-  assert.equal((await api(host, fork + '/branch', { turn: copy[1].id })).status, 409)
+  await expectStatus(api(host, fork + '/branch', { turn: copy[1].id }), 409)
   const nestedPath = '/chats/' + nested.chat
   const inherited = (await json(host, nestedPath)).turns[1]
-  assert.equal((await api(host, nestedPath + '/tool-image', { turn: inherited.id, item: 'paint', index: 0 })).status, 200)
-  assert.equal((await json(host, path)).turns.length, 3)
+  await expectStatus(api(host, nestedPath + '/tool-image', { turn: inherited.id, item: 'paint', index: 0 }), 200)
+  expectLength((await json(host, path)).turns, 3)
   // Reverting the original native thread would remove the only copy of "ref".
   const originalEdit = await json(host, path + '/edit-message', { turn: photo.id, after: later.id, text: 'show-history' })
   const original = await until(host, chat, s => s.turns.at(-1)?.id === originalEdit.turn && s.turns.at(-1)?.status === 'completed')
   assert.deepEqual(JSON.parse(original.turns.at(-1).items.at(-1).text), context.slice(0, 2))
-  assert.equal((await api(host, path + '/tool-image', { turn: photo.id, item: 'ref', index: 0 })).status, 404)
-  const retained = await api(host, nestedPath + '/tool-image', { turn: inherited.id, item: 'ref', index: 0 })
-  assert.equal(retained.status, 200)
+  await expectStatus(api(host, path + '/tool-image', { turn: photo.id, item: 'ref', index: 0 }), 404)
+  const retained = await expectStatus(api(host, nestedPath + '/tool-image', { turn: inherited.id, item: 'ref', index: 0 }), 200)
   assert.equal(Buffer.from(await retained.arrayBuffer()).toString('base64'), png)
 })
 
@@ -1929,7 +1898,7 @@ test('branches follow the registered Agent and its history capability without co
   const host = await hostFor(t, { enabledPlugins: ['flowx-server', 'flowx-agent'] })
   const project = (await json(host)).projects[0].id
   const prompts: Prompt[] = []
-  const register = (name: string) => host.host.ctx.plugin({ name, inject: ['agents'], apply(ctx) {
+  const register = (name: string) => host.ctx.plugin({ name, inject: ['agents'], apply(ctx) {
     for (const id of ['reader', 'session-only']) {
       ctx.agents.register({
         id, name: id, history: id === 'reader' ? 'messages' : undefined,
@@ -1952,38 +1921,34 @@ test('branches follow the registered Agent and its history capability without co
   }
   const unsupported = await start('session-only')
   assert.equal((await json(host, '/chats/' + unsupported.chat)).canBranch, false)
-  assert.equal((await api(host, '/chats/' + unsupported.chat + '/branch', { turn: unsupported.turn })).status, 400)
+  await expectStatus(api(host, '/chats/' + unsupported.chat + '/branch', { turn: unsupported.turn }), 400)
   const { chat, turn } = await start('reader')
   const path = '/chats/' + chat + '/branch'
   const branch = await json(host, path, { turn, provider: 'session-only', project: 'other' })
   assert.equal(branch.provider, 'reader')
   const summary = (await json(host)).chats.find((c: any) => c.id === branch.chat)
-  assert.equal(summary.mode, 'ask')
-  assert.equal(summary.model, 'm')
-  assert.equal(summary.effort, 'high')
+  expectFields(summary, { mode: 'ask', model: 'm', effort: 'high' })
   await start('reader', branch.chat)
   assert.deepEqual(prompts.at(-1)!.history, [{ role: 'user', text: 'hello' }, { role: 'assistant', text: 'answer' }])
   original.dispose()
   register('agent-b')
-  assert.equal((await api(host, path, { turn })).status, 400)
+  await expectStatus(api(host, path, { turn }), 400)
 })
 
 test('generated images stay out of the transcript and resolve only in their original project turn', async t => {
   const config = options()
   config.enabledPlugins.push('flowx-blobs')
-  let host = await startExampleHost(config)
-  t.after(() => host.host.stop())
+  let host = await hostFor(t, config)
   const project = (await json(host)).projects[0].id
   const { chat, turn } = await json(host, '/turns', { ...prompt, project, text: 'generate image' })
-  const snapshot = await until(host, chat, s => s.turns[0].status === 'completed')
+  const snapshot = await waitCompleted(host, chat)
   assert.doesNotMatch(JSON.stringify(snapshot), /private-|iVBORw0|image\/png|remote-thread/)
   const paint = snapshot.turns[0].items.find((item: Item) => item.id === 'paint')
   assert.deepEqual(paint.action, { type: 'generate', startedAt: 12345 })
   const path = '/chats/' + chat + '/tool-image'
   const query = { turn, item: 'paint', index: 0 }
   const read = async (item: string) => {
-    const res = await api(host, path, { ...query, item })
-    assert.equal(res.status, 200)
+    const res = await expectStatus(api(host, path, { ...query, item }), 200)
     assert.equal(res.headers.get('content-type'), 'image/png')
     assert.equal(res.headers.get('cache-control'), 'no-store')
     assert.equal(Buffer.from(await res.arrayBuffer()).toString('base64'), png)
@@ -1991,24 +1956,23 @@ test('generated images stay out of the transcript and resolve only in their orig
   await read('paint')
   await read('ref')
   for (const item of ['failed', 'message', 'absent']) {
-    assert.equal((await api(host, path, { ...query, item })).status, 404)
+    await expectStatus(api(host, path, { ...query, item }), 404)
   }
-  assert.equal((await api(host, path, { ...query, item: 'ref', index: 1 })).status, 404)
-  assert.equal((await api(host, path, { ...query, path: '/private-path' })).status, 400)
+  await expectStatus(api(host, path, { ...query, item: 'ref', index: 1 }), 404)
+  await expectStatus(api(host, path, { ...query, path: '/private-path' }), 400)
   const other = await json(host, '/turns', { ...prompt, project, text: 'show-history' })
-  assert.equal((await api(host, '/chats/' + other.chat + '/tool-image', { ...query, item: 'ref' })).status, 404)
+  await expectStatus(api(host, '/chats/' + other.chat + '/tool-image', { ...query, item: 'ref' }), 404)
   await json(host, '/turns', { ...prompt, project, chat, text: 'show-history' })
-  const next = await until(host, chat, s => s.turns[1]?.status === 'completed')
+  const next = await waitCompleted(host, chat, 1)
   assert.doesNotMatch(JSON.stringify(next.turns[1]), /private-|iVBORw0/)
-  await host.host.stop()
-  host = await startExampleHost({ ...config, dataDir: host.dataDir })
+  host = await host.restart()
   await read('ref')
   const binary = config.plugins['flowx-agent-codex'].binary
   writeFileSync(binary + '.remote-image', '')
-  assert.equal((await api(host, path, { ...query, item: 'ref' })).status, 404)
+  await expectStatus(api(host, path, { ...query, item: 'ref' }), 404)
   unlinkSync(binary + '.remote-image')
   writeFileSync(binary + '.moved', '')
-  assert.equal((await api(host, path, { ...query, item: 'ref' })).status, 404)
+  await expectStatus(api(host, path, { ...query, item: 'ref' }), 404)
   await read('paint')
 })
 
@@ -2019,36 +1983,35 @@ test('viewed images load only from the completed image action in the requested c
   const file = join(cwd, '截图.png')
   writeFileSync(file, Buffer.from(png, 'base64'))
   const { chat, turn } = await json(host, '/turns', { ...prompt, project, text: 'view screenshot' })
-  const snapshot = await until(host, chat, s => s.turns[0].status === 'completed')
+  const snapshot = await waitCompleted(host, chat)
   assert.doesNotMatch(JSON.stringify(snapshot), /iVBORw0|image\/png/)
   const path = '/chats/' + chat + '/viewed-image'
   const query = { turn, item: 'view', index: 0 }
   const read = () => api(host, path, query)
-  assert.equal((await host.url('/api/agent' + path, { method: 'POST', body: query })).status, 403)
-  const res = await read()
-  assert.equal(res.status, 200)
+  await expectStatus(host.url('/api/agent' + path, { method: 'POST', body: query }), 403)
+  const res = await expectStatus(read(), 200)
   assert.equal(res.headers.get('content-type'), 'image/png')
   assert.equal(res.headers.get('cache-control'), 'no-store')
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
   assert.equal(Buffer.from(await res.arrayBuffer()).toString('base64'), png)
   for (const item of ['command', 'message', 'failed', 'unknown']) {
-    assert.equal((await api(host, path, { ...query, item })).status, 404)
+    await expectStatus(api(host, path, { ...query, item }), 404)
   }
   const other = await json(host, '/turns', { ...prompt, project, text: 'show-history' })
-  assert.equal((await api(host, '/chats/' + other.chat + '/viewed-image', query)).status, 404)
-  assert.equal((await api(host, path, { ...query, turn: other.turn })).status, 404)
-  assert.equal((await api(host, path, { ...query, index: 1 })).status, 400)
-  assert.equal((await api(host, path, { ...query, path: file })).status, 400)
+  await expectStatus(api(host, '/chats/' + other.chat + '/viewed-image', query), 404)
+  await expectStatus(api(host, path, { ...query, turn: other.turn }), 404)
+  await expectStatus(api(host, path, { ...query, index: 1 }), 400)
+  await expectStatus(api(host, path, { ...query, path: file }), 400)
   writeFileSync(file, '<svg onload="alert(1)"/>')
-  assert.equal((await read()).status, 404)
+  await expectStatus(read(), 404)
   writeFileSync(file, Buffer.concat([Buffer.from(png, 'base64'), Buffer.alloc(8 * 1024 * 1024)]))
-  assert.equal((await read()).status, 404)
+  await expectStatus(read(), 404)
   unlinkSync(file)
-  assert.equal((await read()).status, 404)
+  await expectStatus(read(), 404)
   const target = join(cwd, 'other.png')
   writeFileSync(target, Buffer.from(png, 'base64'))
   symlinkSync(target, file)
-  assert.equal((await read()).status, 404)
+  await expectStatus(read(), 404)
 })
 
 test('tool images use local blobs, reject remote or mismatched sources and bound the number of previews', () => {
@@ -2106,10 +2069,10 @@ for (const mode of [undefined, 'full-access']) test('Codex saves, edits, enables
   assert.deepEqual(result.requests, [])
   assert.equal(result.turns[0].status, 'completed')
   assert.equal((await json(host)).chats[0].mode, mode ?? 'auto')
-  assert.equal(host.host.ctx.definitions.get('approval-demo')?.title, '早报')
-  assert.equal(host.host.ctx.definitions.triggersEnabled('approval-demo'), true)
-  await host.host.ctx.workflows.waitForIdle()
-  assert.equal((await host.host.ctx.workflows.list())[0].status, 'completed')
+  assert.equal(host.ctx.definitions.get('approval-demo')?.title, '早报')
+  assert.equal(host.ctx.definitions.triggersEnabled('approval-demo'), true)
+  await host.ctx.workflows.waitForIdle()
+  assert.equal((await host.ctx.workflows.list())[0].status, 'completed')
 })
 
 test('automatic review still delivers Codex escalations and respects a refusal before MCP dispatch', async t => {
@@ -2122,13 +2085,13 @@ test('automatic review still delivers Codex escalations and respects a refusal b
   assert.match(failed.turns[0].error, /权限不匹配/)
   for (const accept of [false, true]) {
     const { chat } = await json(host, '/turns', input)
-    const [question] = (await until(host, chat, s => s.requests.length)).requests
+    const [question] = (await waitRequests(host, chat)).requests
     assert.match(question.detail, /approval-demo/)
-    assert.equal(host.host.ctx.definitions.get('approval-demo'), undefined)
+    assert.equal(host.ctx.definitions.get('approval-demo'), undefined)
     await json(host, '/chats/' + chat + '/reply', { request: question.id, accept })
     const result = await until(host, chat, s => s.requests.length || s.turns[0].status === 'completed')
     assert.deepEqual(result.requests, [])
-    assert.equal(!!host.host.ctx.definitions.get('approval-demo'), accept)
+    assert.equal(!!host.ctx.definitions.get('approval-demo'), accept)
   }
 })
 
@@ -2136,7 +2099,7 @@ test('Codex reads node parameters and waits for a single Flowx approval before s
   const host = await hostFor(t, { ...options(), workflowDir: makeTempDir(),
     enabledPlugins: [...BASE_ENABLED, 'flowx-agent', 'flowx-agent-codex'] })
   const project = (await json(host)).projects[0].id
-  const { definitions } = host.host.ctx
+  const { definitions } = host.ctx
   let chat
   for (const accept of [false, true]) {
     const response = await json(host, '/turns', { ...prompt, project, chat, mode: 'ask', text: 'manage workflow' })
@@ -2181,12 +2144,12 @@ test('Codex MCP confirmations require an explicit single decision, including req
   const project = (await json(host)).projects[0].id
   const { chat } = await json(host, '/turns', { ...prompt, project, text: 'mcp approval' })
   const path = '/chats/' + chat + '/reply'
-  const [first] = (await until(host, chat, s => s.requests.length)).requests
+  const [first] = (await waitRequests(host, chat)).requests
   assert.equal(first.kind, 'permissions')
   assert.match(first.detail, /flowx_runtime · flowx_read/)
   assert.match(first.detail, /agent\.call/)
   assert.equal(first.sessionHint, undefined)
-  assert.equal((await api(host, path, { request: first.id, accept: true, scope: 'session' })).status, 400)
+  await expectStatus(api(host, path, { request: first.id, accept: true, scope: 'session' }), 400)
   await json(host, path, { request: first.id, accept: true, scope: 'once' })
   const [next] = (await until(host, chat, s => s.requests[0]?.detail.includes('other ·'))).requests
   await json(host, path, { request: next.id, accept: false })
@@ -2197,7 +2160,7 @@ test('Codex MCP confirmations require an explicit single decision, including req
 
 test('Unmodified messages and scoped MCP access expose only bounded metadata on demand', async t => {
   const host = await runtimeHost(t)
-  const { definitions, runStore } = host.host.ctx
+  const { definitions, runStore } = host.ctx
   const fullReads = [
     t.mock.method(runStore, 'read'), t.mock.method(runStore, 'listRunIds'),
     t.mock.method(definitions, 'list'), t.mock.method(definitions, 'load'),
@@ -2205,7 +2168,7 @@ test('Unmodified messages and scoped MCP access expose only bounded metadata on 
   const history = t.mock.method(runStore as Required<typeof runStore>, 'recentRuns')
   const catalog = t.mock.method(definitions as Required<typeof definitions>, 'catalog')
   const prompts: Prompt[] = []
-  host.host.ctx.plugin({
+  host.ctx.plugin({
     name: 'fixture-adapter', inject: ['agents'],
     apply(ctx) {
       ctx.agents.register({
@@ -2215,9 +2178,9 @@ test('Unmodified messages and scoped MCP access expose only bounded metadata on 
           prompts.push(input)
           if (input.text !== 'try tools') return
           const { url, headers } = input.mcp!
-          assert.equal((await fetch(url)).status, 401)
-          assert.equal((await fetch(url, { headers })).status, 405)
-          assert.equal((await fetch(url, { headers: { ...headers, Origin: 'https://example.com' } })).status, 403)
+          await expectStatus(fetch(url), 401)
+          await expectStatus(fetch(url, { headers }), 405)
+          await expectStatus(fetch(url, { headers: { ...headers, Origin: 'https://example.com' } }), 403)
           const call = async (id: string, args: object) => {
             const res = await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
               body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'flowx_read', arguments: { id, args } } }) })
@@ -2228,7 +2191,7 @@ test('Unmodified messages and scoped MCP access expose only bounded metadata on 
           const stats = JSON.parse((await call('runs', {})).content[0].text)
           assert.equal(stats.sampled, 20)
           assert.equal(stats.counts.waiting, 1)
-          assert.equal(stats.recent.length, 3)
+          expectLength(stats.recent, 3)
           const filtered = JSON.parse((await call('runs', { definitionId: 'f1', limit: 50 })).content[0].text)
           assert.equal(filtered.sampled, 50)
           assert.equal(filtered.counts.completed, 25)
@@ -2270,7 +2233,7 @@ test('Unmodified messages and scoped MCP access expose only bounded metadata on 
 test('Only the Flowx project gets discovery in manual chats', async t => {
   const h = await hostFor(t, { enabledPlugins: [...BASE_ENABLED, 'flowx-agent'] })
   const prompts: Prompt[] = []
-  h.host.ctx.plugin({
+  h.ctx.plugin({
     name: 'fixture-project', inject: ['agents'],
     apply(ctx) {
       ctx.agents.register({
@@ -2290,7 +2253,7 @@ test('Only the Flowx project gets discovery in manual chats', async t => {
   const text = '/创建插件 example'
   async function send(project: string) {
     const { chat } = await json(h, '/turns', { project, text, provider: 'fixture', self: true })
-    await until(h, chat, s => s.turns[0].status === 'completed')
+    await waitCompleted(h, chat)
     return prompts.at(-1)!
   }
   const plain = await send(other.id)
@@ -2298,9 +2261,7 @@ test('Only the Flowx project gets discovery in manual chats', async t => {
   assert.equal(plain.cwd, realpathSync(cwd))
   assert.equal(plain.mcp, undefined)
   const unbound = await send('')
-  assert.equal(unbound.text, text)
-  assert.equal(unbound.mcp, undefined)
-  assert.equal(unbound.projectChat, undefined)
+  expectFields(unbound, { text, mcp: undefined, projectChat: undefined })
   assert.equal((await json(h, '/projects', { cwd: self.cwd })).id, self.id)
   const managed = await send(self.id)
   assert.equal(managed.text, text)
@@ -2309,7 +2270,7 @@ test('Only the Flowx project gets discovery in manual chats', async t => {
 
 test('MCP queries share a per-turn byte budget and stop immediately on cancellation', async t => {
   const host = await runtimeHost(t)
-  const ctx = host.host.ctx
+  const ctx = host.ctx
   const catalog = t.mock.method(ctx.definitions as Required<typeof ctx.definitions>, 'catalog', () => ({
     total: 50, workflows: Array.from({ length: 5 }, () => ({
       id: '甲'.repeat(128), title: '乙'.repeat(64), triggersEnabled: true,
@@ -2333,7 +2294,7 @@ test('MCP queries share a per-turn byte budget and stop immediately on cancellat
 
 test('SQLite recent history follows waiting, resumed, interrupted and retried runs without reading payloads', async t => {
   const host = await runtimeHost(t)
-  const store = host.host.ctx.runStore
+  const store = host.ctx.runStore
   const status = () => store.recentRuns!(1, 'f2')[0]!.status
   assert.equal(status(), 'waiting')
   for (const [event, expected] of [['wait/resolved', 'running'], ['run/interrupted', 'interrupted'],
@@ -2342,7 +2303,7 @@ test('SQLite recent history follows waiting, resumed, interrupted and retried ru
     assert.equal(status(), expected)
   }
   assert.throws(() => store.recentRuns!(-1))
-  assert.throws(() => host.host.ctx.definitions.catalog!('', -1))
+  assert.throws(() => host.ctx.definitions.catalog!('', -1))
 })
 
 test('Agent workflow nodes associate tasks across runs, resume local chats and respect project boundaries', async t => {
@@ -2359,8 +2320,8 @@ test('Agent workflow nodes associate tasks across runs, resume local chats and r
     ['human.confirm', { question: '{{step1.text}}' }])
   const start = (dataDir?: string) => startExampleHost({ ...config, enabledPlugins, workflowDir, dataDir })
   let h = await start()
-  t.after(() => h.host.stop())
-  const meta = (await (await h.url('/api/nodes')).json()).nodes.filter((n: { name: string }) => n.name.startsWith('agent.'))
+  t.after(() => h.stop())
+  const meta = (await h.json('/api/nodes')).nodes.filter((n: { name: string }) => n.name.startsWith('agent.'))
   assert.deepEqual(meta.filter((n: any) => !n.builtinWorkflow).map((n: any) => n.name).sort(), ['agent.call', 'agent.queue', 'agent.sessions'])
   assert.deepEqual(meta.filter((n: any) => n.builtinWorkflow).map((n: any) => [n.name, n.builtinWorkflow]).sort(),
     ['briefing', 'delegate', 'goal', 'memory'].map(key => ['agent.personal.' + key, 'builtin:pa:' + key]))
@@ -2370,10 +2331,8 @@ test('Agent workflow nodes associate tasks across runs, resume local chats and r
   const other = (await json(h, '/projects', { cwd: workflowDir })).id
   const input = { project, id: '9', text: 'fix' }
   async function run(name: string, fields = {}, status = 'completed') {
-    const { workflows } = h.host.ctx
-    const { runId } = await workflows.start(name, { ...input, ...fields })
-    await workflows.waitForIdle()
-    const result = (await workflows.get(runId))!
+    const { workflows } = h.ctx
+    const result = await runToIdle(workflows, name, { ...input, ...fields })
     assert.equal(result.status, status, JSON.stringify(result.error))
     return result.output as any
   }
@@ -2384,19 +2343,16 @@ test('Agent workflow nodes associate tasks across runs, resume local chats and r
   assert.equal(first.reused, false)
   assert.equal(existsSync(join(h.dataDir, 'codex')), false)
   const snapshot = await json(h, '/chats/' + first.chat)
-  assert.equal(snapshot.turns[0].taskKey, 'tapd:42:bug:9:fix')
-  assert.equal(snapshot.turns[0].id, first.turn)
+  expectFields(snapshot.turns[0], { taskKey: 'tapd:42:bug:9:fix', id: first.turn })
   assert.ok(snapshot.turns[0].runId)
   assert.equal((await run('find', { project: other })).found, false)
   assert.equal((await run('find', { id: '10' })).found, false)
   await run('resume', { project: other, chat: first.chat }, 'failed')
   await run('resume', { chat: 'remote-thread' }, 'failed')
-  await h.host.stop()
+  await h.stop()
   h = await start(h.dataDir)
   const reopened = await run('fix', { text: 'reopened' })
-  assert.equal(reopened.chat, first.chat)
-  assert.equal(reopened.reused, true)
-  assert.equal(reopened.text, 'continued reopened')
+  expectFields(reopened, { chat: first.chat, reused: true, text: 'continued reopened' })
   const fresh = await run('fresh')
   assert.notEqual(fresh.chat, first.chat)
   assert.equal(fresh.text, 'new fix')
@@ -2408,13 +2364,12 @@ test('Agent workflow nodes associate tasks across runs, resume local chats and r
   assert.equal((await run('find')).chat, first.chat)
   await run('resume', { chat: fresh.chat }, 'failed')
   const manual = await json(h, '/turns', { ...prompt, project, text: 'manual', session: 'untrusted' })
-  await until(h, manual.chat, s => s.turns[0].status === 'completed')
+  await waitCompleted(h, manual.chat)
   assert.equal((await run('resume', { chat: manual.chat })).text, 'continued fix')
   assert.equal((await run('find')).chat, manual.chat)
-  const { workflows } = h.host.ctx
-  const { runId } = await workflows.start('confirm', input)
-  await workflows.waitForIdle()
-  const waiting = (await workflows.get(runId))!
+  const { workflows } = h.ctx
+  const waiting = await runToIdle(workflows, 'confirm', input)
+  const { runId } = waiting
   assert.equal(waiting.status, 'waiting')
   await workflows.resume(waiting.wait!.waitId, true)
   await workflows.waitForIdle()
@@ -2430,7 +2385,7 @@ test('Agent task reuse fails when busy, cancellation interrupts the matching wor
     taskKey: 'case', text: 'wait' }])
   const h = await hostFor(t, { ...config, enabledPlugins, workflowDir })
   const project = (await json(h)).projects[0].id
-  const { agents, workflows } = h.host.ctx
+  const { agents, workflows } = h.ctx
   const { runId } = await workflows.start('wait', { project })
   const query = { project, provider: 'codex', taskKey: 'case' }
   const end = Date.now() + 3000
@@ -2440,13 +2395,13 @@ test('Agent task reuse fails when busy, cancellation interrupts the matching wor
   await until(h, entry.chat, s => s.turns[0].items.length === 2)
   await assert.rejects(agents.call({ ...query, strategy: 'reuse', text: 'same' },
     { runId: 'busy', callIndex: 1 }, new AbortController().signal), /正在运行/)
-  assert.equal((await api(h, '/turns', { ...prompt, project, chat: entry.chat })).status, 409)
+  await expectStatus(api(h, '/turns', { ...prompt, project, chat: entry.chat }), 409)
   await workflows.cancel(runId)
   await workflows.waitForIdle()
   assert.equal((await workflows.get(runId))!.status, 'cancelled')
   assert.deepEqual(agents.sessions(query), []) // A cancelled first turn has no restorable context.
   const { turns } = await json(h, '/chats/' + entry.chat)
-  assert.equal(turns.length, 1)
+  expectLength(turns, 1)
   assert.equal(turns[0].status, 'interrupted')
 })
 
@@ -2471,7 +2426,7 @@ test('chat summaries track messages independently of activity, retries, archive 
   const input = { text: 'private', images: [] }
   const turn = { id: 'turn', chat: 'one', status: 'running' as const, items: [] }
   const summary = () => json(host, '/chats/one/summary')
-  assert.equal((await api(host, '/chats/one/summary')).status, 404)
+  await expectStatus(api(host, '/chats/one/summary'), 404)
   store.start(entry, turn, input)
   assert.deepEqual(await summary(), { startedAt: 100, lastMessageAt: 100, messageCount: 1 })
   const message = { id: 'answer', type: 'message' as const, text: 'a' }
@@ -2483,7 +2438,7 @@ test('chat summaries track messages independently of activity, retries, archive 
   ] })
   store.save(turn, 400)
   store.edit('one', 'renamed', true)
-  assert.equal((await api(host, '/chats/one/summary')).status, 404)
+  await expectStatus(api(host, '/chats/one/summary'), 404)
   store.restore('one')
   assert.deepEqual(await summary(), { startedAt: 100, lastMessageAt: 300, messageCount: 2 })
   store.start({ ...entry, updated: 500 }, { ...turn, id: 'next' }, input)
@@ -2507,12 +2462,12 @@ test('Agent bounds restored history to recent completed turns in the selected ch
   for (let n = 1; n <= 33; n++) add('a', n, 'q' + n, 'answer' + n)
   add('b', 34, 'separate chat', 'other')
   const messages = store.messages('a')
-  assert.equal(messages.length, 64)
+  expectLength(messages, 64)
   assert.deepEqual(messages[0], { role: 'user', text: 'q2' })
   assert.deepEqual(messages.at(-1), { role: 'assistant', text: 'answer33' })
   add('a', 35, 'x' + '🎉'.repeat(40000), 'latest')
   const clipped = store.messages('a')
-  assert.equal(clipped.length, 2)
+  expectLength(clipped, 2)
   assert.equal(clipped[0].text.length + clipped[1].text.length, 64000)
   assert.doesNotMatch(clipped[0].text, /[\uD800-\uDFFF]/u)
   assert.equal(clipped[1].text, 'latest')
@@ -2520,8 +2475,7 @@ test('Agent bounds restored history to recent completed turns in the selected ch
 
 test('Codex isolates independent data directories and never resumes legacy shared thread IDs', async t => {
   const config = options()
-  const h = await hostFor(t, config)
-  const project = (await json(h)).projects[0].id
+  const { host: h, project } = await codexProject(t, config)
   const store = agentStore(h.dataDir, h.dir)
   store.start({ id: 'legacy', project, provider: 'codex', owner: 'flowx-agent-codex', title: 'old', mode: 'ask', updated: 1 },
     { id: 'old-turn', chat: 'legacy', items: [], status: 'running' }, { text: 'old', images: [] })
@@ -2531,7 +2485,7 @@ test('Codex isolates independent data directories and never resumes legacy share
   ], status: 'completed' })
   store.session('legacy', 'remote-thread')
   assert.equal((await json(h)).chats[0].resumable, true)
-  const first = await h.host.ctx.agents.call({ ...prompt, text: 'continue', project, chat: 'legacy', strategy: 'resume' },
+  const first = await h.ctx.agents.call({ ...prompt, text: 'continue', project, chat: 'legacy', strategy: 'resume' },
     { runId: 'legacy', callIndex: 1 }, new AbortController().signal)
   assert.equal(first.text, 'continued continue')
   await json(h, '/turns', { ...prompt, text: 'show-history', project, chat: 'legacy',
@@ -2547,7 +2501,7 @@ test('Codex isolates independent data directories and never resumes legacy share
   await json(other, '/models/codex')
   assert.equal(existsSync(join(other.dataDir, 'codex')), false)
   assert.deepEqual((await json(other)).chats, [])
-  assert.equal((await api(other, '/chats/legacy')).status, 404)
+  await expectStatus(api(other, '/chats/legacy'), 404)
 })
 
 test('local Codex app checks access, never stores credentials and keeps Agent nodes available after disconnect', async t => {
@@ -2562,14 +2516,14 @@ test('local Codex app checks access, never stores credentials and keeps Agent no
   writeSteps(workflowDir, 'lookup', timer, ['agent.sessions', { provider: 'codex', taskKey: 'lookup' }])
   const start = (dataDir?: string) => startExampleHost({ ...config, enabledPlugins, workflowDir, dataDir })
   let h = await start()
-  t.after(() => h.host.stop())
+  t.after(() => h.stop())
   const project = (await json(h)).projects[0].id
   const post = (action: string) => h.url('/api/apps/codex/' + action, { method: 'POST', headers: { 'x-flowx-apps': '1' } })
-  const state = async () => (await (await h.url('/api/apps')).json())[0]
+  const state = async () => (await h.json('/api/apps'))[0]
   const enable = () => h.url('/api/workflows/scheduled/triggers', { method: 'PUT', body: { enabled: true } })
-  const enabled = (id: string) => h.host.ctx.definitions.triggersEnabled(id)
+  const enabled = (id: string) => h.ctx.definitions.triggersEnabled(id)
   async function run() {
-    const { workflows } = h.host.ctx
+    const { workflows } = h.ctx
     const { runId } = await workflows.start('chat', { project })
     await workflows.waitForIdle()
     return (await workflows.get(runId))!
@@ -2577,46 +2531,46 @@ test('local Codex app checks access, never stores credentials and keeps Agent no
   assert.equal((await state()).name, 'ChatGPT-Codex')
   assert.equal((await state()).method, 'local')
   assert.equal((await state()).status, 'disconnected')
-  assert.equal((await h.url('/api/apps/codex/connect', { method: 'POST' })).status, 403)
+  await expectStatus(h.url('/api/apps/codex/connect', { method: 'POST' }), 403)
   assert.deepEqual(await (await post('connect')).json(), { ok: true })
   assert.equal((await state()).status, 'connected')
   assert.doesNotMatch(JSON.stringify(await state()), /private@example|accessToken|CODEX_HOME/)
-  assert.equal(await h.host.ctx.apps.connection('codex'), undefined)
+  assert.equal(await h.ctx.apps.connection('codex'), undefined)
   assert.equal(existsSync(join(h.dataDir, 'apps.key')), false)
-  assert.equal((await json(h)).chats.length, 0)
+  expectLength((await json(h)).chats, 0)
   assert.equal((await run()).status, 'completed')
   assert.ok((await enable()).ok)
   assert.equal(enabled('explicit'), true)
   assert.deepEqual((await (await post('disconnect-preview')).json()).workflows, [
     { id: 'explicit', title: 'explicit' }, { id: 'scheduled', title: 'scheduled' },
   ])
-  assert.equal((await post('disconnect')).status, 200)
+  await expectStatus(post('disconnect'), 200)
   assert.equal(enabled('scheduled'), false)
   assert.equal(enabled('explicit'), false)
   for (const id of ['chat', 'lookup', 'dynamic']) assert.equal(enabled(id), true, id)
   assert.match((await (await enable()).json()).error.message, /ChatGPT-Codex 已断开/)
-  await h.host.stop()
+  await h.stop()
   h = await start(h.dataDir)
   assert.equal((await state()).status, 'disconnected')
-  assert.equal((await api(h, '/models/codex')).status, 503)
-  assert.ok(h.host.ctx.nodes.get('agent.call'))
+  await expectStatus(api(h, '/models/codex'), 503)
+  assert.ok(h.ctx.nodes.get('agent.call'))
   assert.match((await run()).error!.message, /已断开/)
-  assert.equal((await post('connect')).status, 200)
+  await expectStatus(post('connect'), 200)
   assert.equal(enabled('scheduled'), false)
   assert.ok((await enable()).ok)
   assert.equal(enabled('scheduled'), true)
   assert.equal(enabled('explicit'), false)
-  assert.equal((await post('probe')).status, 200)
+  await expectStatus(post('probe'), 200)
   const binary = config.plugins['flowx-agent-codex'].binary
   writeFileSync(binary + '.empty', '')
-  assert.equal((await post('probe')).status, 503)
+  await expectStatus(post('probe'), 503)
   assert.equal((await state()).status, 'unverified')
   assert.equal(enabled('scheduled'), true)
   assert.match((await run()).error!.message, /没有可用模型/)
   writeFileSync(binary + '.offline', '')
   assert.match(await (await post('connect')).text(), /尚未登录/)
   assert.match((await run()).error!.message, /尚未登录/)
-  assert.ok(h.host.ctx.nodes.get('agent.call'))
+  assert.ok(h.ctx.nodes.get('agent.call'))
 })
 
 test('Codex details are opt-in, handle missing quota data and never return raw account or credit identifiers', async t => {
@@ -2627,10 +2581,10 @@ test('Codex details are opt-in, handle missing quota data and never return raw a
   const call = (action = 'details') => h.url('/api/apps/codex/' + action, { method: 'POST', headers: { 'x-flowx-apps': '1' } })
   const quotas = async () => (await h.url('/api/apps/quotas', { method: 'POST', headers: { 'x-flowx-apps': '1' } })).json()
   assert.deepEqual(await quotas(), [])
-  assert.equal((await call()).status, 409)
-  assert.equal((await call('connect')).status, 200)
-  assert.equal((await h.url('/api/apps/codex/details', { method: 'POST' })).status, 403)
-  const list = await (await h.url('/api/apps')).json()
+  await expectStatus(call(), 409)
+  await expectStatus(call('connect'), 200)
+  await expectStatus(h.url('/api/apps/codex/details', { method: 'POST' }), 403)
+  const list = await h.json('/api/apps')
   assert.equal(list[0].view, 'codex')
   assert.doesNotMatch(JSON.stringify(list), /private@example|codex\.mjs|prolite/)
   assert.deepEqual(await quotas(), [{ id: 'codex', name: 'ChatGPT-Codex', quota: {
@@ -2644,34 +2598,33 @@ test('Codex details are opt-in, handle missing quota data and never return raw a
     balance: '0', resets: 0, daily: { date: '2026-12-22', tokens: 12345 },
   })
   writeFileSync(binary + '.no-limits', '')
-  assert.equal((await (await call()).json()).windows.length, 2, 'the panel and details share the same snapshot')
-  assert.equal((await call('disconnect')).status, 200)
-  assert.equal((await call('connect')).status, 200)
+  expectLength((await (await call()).json()).windows, 2, 'the panel and details share the same snapshot')
+  await expectStatus(call('disconnect'), 200)
+  await expectStatus(call('connect'), 200)
   const partial = await (await call()).json()
   assert.equal(partial.plan, 'prolite')
   assert.deepEqual(partial.windows, [])
   assert.equal(partial.daily.tokens, 12345)
   assert.doesNotMatch(JSON.stringify(partial), /exclude-me/)
   writeFileSync(binary + '.key', '')
-  assert.equal((await call('disconnect')).status, 200)
-  assert.equal((await call('connect')).status, 200)
+  await expectStatus(call('disconnect'), 200)
+  await expectStatus(call('connect'), 200)
   assert.equal((await quotas())[0].quota, null)
   assert.deepEqual(await (await call()).json(), {
     version: '0.179.0', location: binary, login: 'API Key', windows: [],
   })
   assert.deepEqual((await json(h)).chats, [])
-  assert.equal((await call('disconnect')).status, 200)
-  assert.equal((await call()).status, 409)
+  await expectStatus(call('disconnect'), 200)
+  await expectStatus(call(), 409)
 })
 
 test('Codex verifies native project threads and keeps workflow calls ephemeral even in the same chat', async t => {
   const config = options()
   config.enabledPlugins.push('flowx-apps')
-  const h = await hostFor(t, config)
-  const project = (await json(h)).projects[0].id
+  const { host: h, project } = await codexProject(t, config)
   const { chat } = await json(h, '/turns', { ...prompt, project, text: 'first' })
-  await until(h, chat, s => s.turns[0].status === 'completed')
-  assert.equal((await (await h.url('/api/apps')).json())[0].status, 'connected')
+  await waitCompleted(h, chat)
+  assert.equal((await h.json('/api/apps'))[0].status, 'connected')
   const store = agentStore(h.dataDir, h.dir)
   const handle = store.chat(chat)!.session!
   assert.ok(JSON.parse(handle).threadId)
@@ -2689,7 +2642,7 @@ test('Codex verifies native project threads and keeps workflow calls ephemeral e
     assert.equal(store.chat(chat)?.session, handle)
     unlinkSync(flag)
   }
-  const workflow = (model: string) => h.host.ctx.agents.call({ ...prompt, chat, project, model, text: 'task', strategy: 'resume' },
+  const workflow = (model: string) => h.ctx.agents.call({ ...prompt, chat, project, model, text: 'task', strategy: 'resume' },
     { runId: 'task', callIndex: 1 }, AbortSignal.timeout(5000))
   for (const [model, pattern] of [['persistent', /临时会话/], ['no-history', /恢复/]] as const) {
     await assert.rejects(workflow(model), pattern)
@@ -2710,8 +2663,7 @@ test('Codex resolves Fast per model and chat, clears it on resume and rechecks w
   const binary = config.plugins['flowx-agent-codex'].binary
   const flag = (name: string) => writeFileSync(binary + '.' + name, '')
   flag('catalog-fast')
-  let h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, config)
   const project = (await json(h)).projects[0].id
   const models = () => json(h, '/models/codex?project=' + project)
   const [model] = await models()
@@ -2733,8 +2685,7 @@ test('Codex resolves Fast per model and chat, clears it on resume and rechecks w
   await send(null, first)
   await send('priority', first, { serviceTier: 'priority' })
   const second = await send(null, undefined, { model: 'test', effort: 'high' })
-  await h.host.stop()
-  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  h = await h.restart()
   const saved = async () => (await json(h)).chats.find((c: any) => c.id === first)
   assert.equal((await saved()).serviceTier, 'priority')
   assert.equal((await saved()).model, null)
@@ -2750,7 +2701,7 @@ test('Codex resolves Fast per model and chat, clears it on resume and rechecks w
   assert.equal((await models())[1].serviceTiers, undefined)
   await send(null, first, { model: 'custom', effort: 'low', serviceTier: 'priority' })
   await send(null, second, { serviceTier: 'forged' })
-  assert.equal((await api(h, '/turns', { ...prompt, project, serviceTier: true })).status, 400)
+  await expectStatus(api(h, '/turns', { ...prompt, project, serviceTier: true }), 400)
   flag('deny-fast')
   assert.equal((await models())[0].serviceTiers, undefined)
   await send(null, second, { serviceTier: 'priority' })
@@ -2776,11 +2727,10 @@ test('Codex checks Fast for unbound chats and keeps workflow requests independen
     return { chat, turn, info: JSON.parse(state.turns.at(-1).items[0].text) }
   }
   const unbound = await send({})
-  assert.equal(unbound.info.ephemeral, true)
-  assert.equal(unbound.info.serviceTier, 'priority')
+  expectFields(unbound.info, { ephemeral: true, serviceTier: 'priority' })
   const { chat, turn } = await send({ project, serviceTier: 'priority' })
   const branch = await json(host, '/chats/' + chat + '/branch', { turn })
-  const task = await host.host.ctx.agents.call({ ...input, project, chat, strategy: 'resume' },
+  const task = await host.ctx.agents.call({ ...input, project, chat, strategy: 'resume' },
     { runId: 'task', callIndex: 1 }, AbortSignal.timeout(5000))
   assert.equal('serviceTier' in JSON.parse(task.text), false)
   const { chats } = await json(host)
@@ -2794,14 +2744,13 @@ test('project chat follows Codex config, pins overrides per chat, and resumes af
   const config = options()
   const binary = config.plugins['flowx-agent-codex'].binary
   writeFileSync(binary + '.configured', '')
-  let h = await startExampleHost(config)
-  t.after(() => h.host.stop())
+  let h = await hostFor(t, config)
   const { id: project } = await json(h, '/projects', { cwd: makeTempDir('codex-project-') })
   const list = await json(h, '/models/codex?project=' + project)
   assert.equal(list.find((m: any) => m.default).id, 'custom')
   assert.equal(list.find((m: any) => m.default).defaultEffort, 'xhigh')
   assert.doesNotMatch(JSON.stringify(list), /private-config/)
-  assert.equal((await api(h, '/models/codex?project=missing')).status, 404)
+  await expectStatus(api(h, '/models/codex?project=missing'), 404)
   const send = async (chat?: string, fields = {}) => {
     const result = await json(h, '/turns', { provider: 'codex', project, text: 'model info', chat, ...fields,
       session: 'forged', threadId: 'forged', projectChat: false })
@@ -2822,8 +2771,7 @@ test('project chat follows Codex config, pins overrides per chat, and resumes af
   writeFileSync(binary + '.changed', '')
   assert.deepEqual((await send(first.chat)).selection, ['custom', 'medium'])
   assert.deepEqual((await send(first.chat, { model: 'custom', effort: 'low' })).selection, ['custom', 'low'])
-  await h.host.stop()
-  h = await startExampleHost({ ...config, dataDir: h.dataDir })
+  h = await h.restart()
   assert.deepEqual((await send(first.chat)).selection, ['custom', 'low'])
   assert.deepEqual((await send(first.chat, { model: null, effort: null })).selection, ['custom', 'medium'])
   assert.equal(original(), thread)
@@ -2836,8 +2784,8 @@ test('Codex native preferences are separate and persistent, and the runtime Wiki
     { method: 'POST', headers: { 'x-flowx-apps': '1' }, body })
   const defaults = { personal: true, ordinary: null }
   assert.deepEqual(await (await memory()).json(), defaults)
-  assert.equal((await memory({ scope: 'wiki', enabled: false })).status, 400)
-  assert.equal((await memory({ scope: 'personal', enabled: null })).status, 400)
+  await expectStatus(memory({ scope: 'wiki', enabled: false }), 400)
+  await expectStatus(memory({ scope: 'personal', enabled: null }), 400)
   await json(f.host, '/chats/' + f.chat + '/organizer', { operation: 'remember', key: '常用色', value: '孔雀蓝' })
   assert.deepEqual(await (await memory({ scope: 'personal', enabled: false })).json(), { personal: false, ordinary: null })
   await f.receive('常用色')

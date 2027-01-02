@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { expectFields, expectLength } from './assertions.ts'
 import { makeTempDir, waitFor, writeSteps } from './helpers.ts'
 import { agentJson as read, agentRequest as request, codexOptions } from './agent-helpers.ts'
-import { BASE_ENABLED, hostFor, startExampleHost } from './host-helpers.ts'
+import { BASE_ENABLED, expectStatus, hostFor } from './host-helpers.ts'
 
 const enabledPlugins = [...BASE_ENABLED, 'flowx-agent']
 const signal = () => AbortSignal.timeout(6000)
@@ -12,30 +13,28 @@ test('one workflow grant survives repeated runs and restart, with Codex guards a
   const options = { enabledPlugins: [...enabledPlugins, 'flowx-agent-codex'], workflowDir, plugins: codexOptions().plugins }
   const call = { mode: 'full-access', text: '{{input.text}}', model: 'test', effort: 'high', strategy: 'reuse', taskKey: 'daily' }
   writeSteps(workflowDir, 'daily', ['agent.call', call])
-  let h = await startExampleHost(options)
-  t.after(() => h.host.stop())
-  const workflow = async () => (await (await h.url('/api/workflows/daily')).json()).workflow
+  let h = await hostFor(t, options)
+  const workflow = async () => (await h.json('/api/workflows/daily')).workflow
   assert.match((await workflow()).check.issues[0].message, /手动确认/)
   const permission = { definitionId: 'daily', nodeId: 'step1', provider: 'codex', mode: call.mode }
-  assert.equal((await request(h, '/workflow-access', permission)).status, 400)
-  assert.equal((await request(h, '/workflow-access', { ...permission, confirmed: 'true' })).status, 400)
+  await expectStatus(request(h, '/workflow-access', permission), 400)
+  await expectStatus(request(h, '/workflow-access', { ...permission, confirmed: 'true' }), 400)
   const { accessGrant } = await read(h, '/workflow-access', { ...permission, confirmed: true })
   const config = { ...call, accessGrant }
   const graph = { nodes: [{ id: 'step1', type: 'agent.call', config }], edges: [] }
-  const saved = await h.url('/api/workflows/daily/graph', { method: 'PUT', body: graph })
-  assert.equal(saved.status, 200)
+  await expectStatus(h.url('/api/workflows/daily/graph', { method: 'PUT', body: graph }), 200)
   assert.deepEqual((await workflow()).check.issues, [])
   const clone = await h.url('/api/workflows/daily/clone', { method: 'POST', body: {} })
   assert.match((await clone.json()).workflow.check.issues[0].message, /手动确认/)
   const project = (await read(h)).projects[0].id
   const origin = { ...permission, runId: 'bad', callIndex: 1 }
   for (const changed of [{ accessGrant: 'fake' }, { project }, { accessGrant: undefined }]) {
-    await assert.rejects(h.host.ctx.agents.call({ ...config, provider: 'codex', strategy: 'new', ...changed }, origin, signal()), /手动确认/)
+    await assert.rejects(h.ctx.agents.call({ ...config, provider: 'codex', strategy: 'new', ...changed }, origin, signal()), /手动确认/)
   }
-  await assert.rejects(h.host.ctx.agents.call({ ...config, provider: 'codex', strategy: 'new' },
+  await assert.rejects(h.ctx.agents.call({ ...config, provider: 'codex', strategy: 'new' },
     { ...origin, nodeId: 'step2' }, signal()), /手动确认/)
   const execute = async (text: string) => {
-    const { workflows } = h.host.ctx
+    const { workflows } = h.ctx
     const { runId } = await workflows.start('daily', { text })
     const run = await waitFor(async () => {
       const run = await workflows.get(runId)
@@ -47,10 +46,9 @@ test('one workflow grant survives repeated runs and restart, with Codex guards a
   const { chat } = await execute('full')
   assert.equal((await execute('full')).chat, chat)
   assert.equal((await read(h)).chats[0].mode, 'ask')
-  await h.host.stop()
-  h = await startExampleHost({ ...options, dataDir: h.dataDir })
+  h = await h.restart()
   assert.equal((await execute('full')).chat, chat)
-  const { runId } = await h.host.ctx.workflows.start('daily', { text: 'full approvals' })
+  const { runId } = await h.ctx.workflows.start('daily', { text: 'full approvals' })
   // The fixture asserts acceptance of ordinary calls, denial of rm -fr and no reusable grants.
   const prompt = await waitFor(async () => (await read(h, '/chats/' + chat)).requests[0])
   assert.equal(prompt.questions[0].id, 'q')
@@ -60,10 +58,10 @@ test('one workflow grant survives repeated runs and restart, with Codex guards a
   const { turns } = await read(h, '/chats/' + chat)
   assert.deepEqual(turns.map((turn: any) => turn.task.waiting), [null, null, null, 'input'])
   await read(h, '/chats/' + chat + '/reply', { request: prompt.id, accept: true, answers: { q: 'yes' } })
-  await h.host.ctx.workflows.waitForIdle()
+  await h.ctx.workflows.waitForIdle()
   assert.equal((await read(h, '/tasks/workflows')).tasks[0].waiting, null)
-  assert.equal((await h.host.ctx.workflows.get(runId))!.status, 'completed')
-  const { definitions, workflows } = h.host.ctx
+  assert.equal((await h.ctx.workflows.get(runId))!.status, 'completed')
+  const { definitions, workflows } = h.ctx
   const revision = definitions.get('daily')!.revision
   definitions.deleteGraph('daily')
   assert.equal(definitions.saveGraph({ id: 'daily', ...graph }).revision, revision)
@@ -76,9 +74,9 @@ test('one workflow grant survives repeated runs and restart, with Codex guards a
 
 test('a linked private chat serializes workflow and native prompts, rejects stale decisions and recovers after reconnect', async t => {
   const h = await hostFor(t, { enabledPlugins })
-  const { agents } = h.host.ctx
+  const { agents } = h.ctx
   const reviewed: string[] = []
-  h.host.ctx.plugin({ name: 'worker', inject: ['agents'], apply(ctx) {
+  h.ctx.plugin({ name: 'worker', inject: ['agents'], apply(ctx) {
     ctx.agents.register({ id: 'worker', name: 'Worker', history: 'messages',
       modes: [{ id: 'human', name: 'Human', policy: 'ask' }, { id: 'reviewer', name: 'Review', policy: 'auto' }],
       async models() { return [] },
@@ -108,7 +106,7 @@ test('a linked private chat serializes workflow and native prompts, rejects stal
   const pending = await waitFor(async () => (await read(h, '/tasks/workflows')).tasks.find((task: any) => task.waiting))
   assert.equal(pending.waiting, 'approval')
   assert.doesNotMatch(JSON.stringify(pending), /private-secret|hidden payload/)
-  assert.equal(sent.length, 1)
+  expectLength(sent, 1)
   await channel.receive({ id: 'no', text: '拒绝', replyTo: '1' })
   await ordinary
   assert.ok(sent.includes('rejected'))
@@ -137,7 +135,7 @@ test('a linked private chat serializes workflow and native prompts, rejects stal
   await new Promise(resolve => setImmediate(resolve))
   await next.receive({ id: 'session', text: '允许此次对话' })
   assert.equal((await second).text, 'approved')
-  assert.equal((await request(h, local + '/reply', { request: request2.id, accept: true })).status, 409)
+  await expectStatus(request(h, local + '/reply', { request: request2.id, accept: true }), 409)
   const third = run('run3')
   await waitFor(() => sent.at(-1)?.includes('run3'))
   await next.receive({ id: 'session', text: '允许此次对话' })
@@ -156,7 +154,7 @@ test('a linked private chat serializes workflow and native prompts, rejects stal
 
 test('the Codex reviewer can be switched for one workflow invocation without changing private chat permissions', async t => {
   const h = await hostFor(t, { enabledPlugins: [...enabledPlugins, 'flowx-agent-codex'], plugins: codexOptions().plugins })
-  const { agents, definitions, workflows } = h.host.ctx
+  const { agents, definitions, workflows } = h.ctx
   const project = agents.channelProjects()[0].id
   const id = agents.prepareChannel({ provider: 'codex', name: 'Telegram', title: '手机', project })()
   const sent: string[] = []
@@ -167,8 +165,7 @@ test('the Codex reviewer can be switched for one workflow invocation without cha
   const manual = await agents.call({ ...input, mode: 'ask' }, origin, signal())
   assert.equal(manual.text, 'user')
   const resumed = await agents.call(input, { ...origin, runId: 'resume' }, signal())
-  assert.equal(resumed.chat, manual.chat)
-  assert.equal(resumed.text, 'auto_review')
+  expectFields(resumed, { chat: manual.chat, text: 'auto_review' })
   assert.equal((await read(h)).chats.find((c: { id: string }) => c.id === manual.chat).mode, 'ask')
   const followup = await read(h, '/turns', { chat: manual.chat, provider: 'codex', text: 'reviewer', model: 'test', effort: 'high' })
   const answer = await waitFor(async () => {

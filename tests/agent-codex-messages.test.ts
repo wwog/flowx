@@ -4,6 +4,7 @@ import type { Item } from '../packages/agent/src/provider.ts'
 import { agentStore } from '../packages/agent/src/store.ts'
 import { transcript } from '../packages/agent-codex/src/events.ts'
 import { messageText } from '../packages/agent-codex/src/message-text.ts'
+import { expectLength } from './assertions.ts'
 import { hostFor } from './host-helpers.ts'
 
 const marker = '::browser-complete{title="Checked Computer Use availability"}'
@@ -72,7 +73,7 @@ test('Codex keeps ordinary text, examples, unknown directives, questions and pla
   const { start, append, complete, items, updates } = stream()
   start('explain', 'commentary')
   append('explain', '::bro')
-  assert.equal(updates.length, 0)
+  expectLength(updates, 0)
   append('explain', 'wn{color="red"}')
   assert.equal(updates.at(-1)?.text, '::brown{color="red"}')
   complete('explain')

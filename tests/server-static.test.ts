@@ -6,11 +6,16 @@ import { createKernel } from '../packages/kernel/src/index.ts'
 import { apply as applyServer, HttpResult } from '../packages/server/src/index.ts'
 import { makeTempDir } from './helpers.ts'
 
-async function startServer(t: TestContext, preferredPort?: number) {
+function bind(t: TestContext, preferredPort?: number) {
   const kernel = createKernel()
   t.after(() => kernel.shutdown())
   const ctx = kernel.rootContext
   ctx.plugin({ name: 'test-server', apply: applyServer }, { port: 0, preferredPort })
+  return ctx
+}
+
+async function startServer(t: TestContext, preferredPort?: number) {
+  const ctx = bind(t, preferredPort)
   const { url, port } = await ctx.server.ready
   return { ctx, port, get: (path: string) => fetch(url + path) }
 }
@@ -20,6 +25,17 @@ test('an occupied preferred port falls back to a fresh local listener', async t 
   const second = await startServer(t, first.port)
   assert.notEqual(first.port, second.port)
   assert.equal((await second.get('/healthz')).status, 200)
+})
+
+test('closing during preferred port fallback releases the eventual listener', async t => {
+  const first = await startServer(t)
+  const { server } = bind(t, first.port)
+  const closed = server.close()
+  assert.equal(server.close(), closed)
+  const { port } = await server.ready
+  await closed
+  const rebound = await startServer(t, port)
+  assert.equal(rebound.port, port)
 })
 
 test('explicit JSON responses preserve primitive values and status', async t => {

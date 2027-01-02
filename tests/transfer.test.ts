@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { BASE_ENABLED, hostFor } from './host-helpers.ts'
+import { expectLength } from './assertions.ts'
+import { BASE_ENABLED, expectJson, expectStatus, hostFor } from './host-helpers.ts'
 import { makeTempDir, writeGraph } from './helpers.ts'
 
 test('export includes the active external node revision and assets once, and saves without overwriting', async t => {
@@ -35,70 +36,63 @@ test('export includes the active external node revision and assets once, and sav
   const source = await hostFor(t, { workflowDir, enabledPlugins: [...BASE_ENABLED, plugin.name], externalPluginDirs: [external] })
   writeFileSync(join(dir, 'index.mjs'), 'unsaved changes')
   const endpoint = '/api/workflows/share/export'
-  const exported = await source.url(endpoint)
-  assert.equal(exported.status, 200, await exported.clone().text())
-  const spec = await exported.json()
-  assert.equal(spec.plugins.length, 1)
+  const spec = await source.json(endpoint)
+  expectLength(spec.plugins, 1)
   const [pkg] = spec.plugins
   assert.equal(pkg.name, plugin.name)
   assert.deepEqual(pkg.files.map((f: {path: string}) => f.path), ['assets/binary', 'index.mjs', 'plugin.json'])
   assert.equal(pkg.files[0].contentBase64, 'AP7/')
   assert.match(Buffer.from(pkg.files[1].contentBase64, 'base64').toString(), /fixture.read/)
-  assert.deepEqual(await (await source.url('/api/plugins/fixture-provider/export')).json(), pkg)
-  assert.equal((await source.url('/api/plugins/flowx-node-delay/export')).status, 403)
+  assert.deepEqual(await source.json('/api/plugins/fixture-provider/export'), pkg)
+  await expectStatus(source.url('/api/plugins/flowx-node-delay/export'), 403)
 
   const directory = makeTempDir('transfer-dest-')
   const pluginEndpoint = '/api/plugins/fixture-provider/export'
   const savePlugin = (directory: string, path = pluginEndpoint) => source.url(path, {
     method: 'POST', headers: { 'x-flowx-export': '1' }, body: { directory },
   })
-  assert.equal((await source.url(pluginEndpoint, { method: 'POST', body: { directory } })).status, 403)
-  assert.equal((await savePlugin(directory, '/api/plugins/flowx-node-delay/export')).status, 403)
-  assert.equal((await savePlugin('../')).status, 400)
-  assert.equal((await savePlugin(dir)).status, 400)
+  await expectStatus(source.url(pluginEndpoint, { method: 'POST', body: { directory } }), 403)
+  await expectStatus(savePlugin(directory, '/api/plugins/flowx-node-delay/export'), 403)
+  await expectStatus(savePlugin('../'), 400)
+  await expectStatus(savePlugin(dir), 400)
   const link = join(directory, 'link')
   symlinkSync(join(dir, 'assets'), link, 'dir')
-  assert.equal((await savePlugin(link)).status, 400)
+  await expectStatus(savePlugin(link), 400)
   const pluginOutput = join(realpathSync(directory), 'fixture-provider.flowx-plugin.json')
-  const saved = await savePlugin(directory)
-  assert.equal(saved.status, 200, await saved.clone().text())
-  assert.equal((await saved.json()).path, pluginOutput)
+  assert.equal((await expectJson(savePlugin(directory))).path, pluginOutput)
   assert.deepEqual(JSON.parse(readFileSync(pluginOutput, 'utf8')), pkg)
   writeFileSync(pluginOutput, 'existing')
   assert.match((await (await savePlugin(directory)).json()).path, /fixture-provider \(2\)\.flowx-plugin\.json$/)
   assert.equal(readFileSync(pluginOutput, 'utf8'), 'existing')
 
-  const revision = source.host.ctx.definitions.get('share')!.revision
+  const revision = source.ctx.definitions.get('share')!.revision
   const save = (path: string, match = revision) => source.url(endpoint, {
     method: 'POST', body: { directory: path }, headers: { 'x-flowx-export': '1', 'if-match': JSON.stringify(match) },
   })
-  assert.equal((await source.url(endpoint, { method: 'POST', body: { directory } })).status, 403)
-  assert.equal((await save(directory, 'stale')).status, 412)
-  assert.equal((await save(workflowDir)).status, 400)
-  assert.equal((await save('../')).status, 400)
+  await expectStatus(source.url(endpoint, { method: 'POST', body: { directory } }), 403)
+  await expectStatus(save(directory, 'stale'), 412)
+  await expectStatus(save(workflowDir), 400)
+  await expectStatus(save('../'), 400)
   const original = join(directory, '报告_日报.flowx.json')
   writeFileSync(original, 'original')
-  const result = await save(directory)
-  assert.equal(result.status, 200, await result.clone().text())
-  const { path } = await result.json()
+  const { path } = await expectJson(save(directory))
   assert.match(path, /报告_日报 \(2\)\.flowx\.json$/)
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), spec)
   assert.equal(readFileSync(original, 'utf8'), 'original')
 
   const target = await hostFor(t, { enabledPlugins: null })
   const submit = (path: string, body: unknown) => target.url('/api/' + path, { method: 'POST', body })
-  assert.equal((await submit('workflows/preview', { ...spec, extra: 1 })).status, 400)
+  await expectStatus(submit('workflows/preview', { ...spec, extra: 1 }), 400)
   const preview = await (await submit('workflows/preview', spec)).json()
-  assert.equal(preview.check.issues.length, 2)
-  assert.equal(target.host.ctx.definitions.list().length, 0)
+  expectLength(preview.check.issues, 2)
+  expectLength(target.ctx.definitions.list(), 0)
   const { workflow } = await (await submit('workflows/import', spec)).json()
-  assert.equal(workflow.check.issues.length, 2)
+  expectLength(workflow.check.issues, 2)
   assert.equal(existsSync(join(target.dataDir, 'plugins', plugin.name)), false)
-  assert.equal(JSON.parse(readFileSync(target.host.ctx.definitions.get(workflow.id)!.sourcePath, 'utf8')).plugins, undefined)
+  assert.equal(JSON.parse(readFileSync(target.ctx.definitions.get(workflow.id)!.sourcePath, 'utf8')).plugins, undefined)
   const { fingerprint } = await (await submit('plugins/preview/local', { files: pkg.files })).json()
   assert.ok(fingerprint)
-  const install = await submit('plugins/install/local', { files: pkg.files, fingerprint })
-  assert.equal(install.status, 200, await install.clone().text())
+  await expectStatus(submit('plugins/install/local', { files: pkg.files, fingerprint }), 200)
   assert.deepEqual((await (await submit('workflows/preview', spec)).json()).check.issues, [])
 })
 
@@ -110,7 +104,7 @@ test('export refuses linked files and upload rejects malformed base64', async t 
   writeFileSync(join(dir, 'entry.js'), 'export function apply() {}')
   symlinkSync(join(dir, 'entry.js'), join(dir, 'alias'))
   const host = await hostFor(t, { dataDir })
-  assert.equal((await host.url('/api/plugins/linked/export')).status, 400)
+  await expectStatus(host.url('/api/plugins/linked/export'), 400)
   const res = await host.url('/api/plugins/preview/local', { method: 'POST', body: {
     files: [{ path: 'plugin.json', contentBase64: 'invalid!' }],
   } })
@@ -122,8 +116,6 @@ test('upload rejects conflicting file and directory names before staging', async
   const host = await hostFor(t)
   for (const paths of [['assets/icon', 'assets'], ['assets', 'assets/icon']]) {
     const files = ['plugin.json', ...paths].map(path => ({ path, contentBase64: 'e30=' }))
-    const result = await host.url('/api/plugins/preview/local', { method: 'POST', body: { files } })
-    assert.equal(result.status, 400)
-    assert.equal((await result.json()).error.code, 'BAD_REQUEST')
+    assert.equal((await expectJson(host.url('/api/plugins/preview/local', { method: 'POST', body: { files } }), 400)).error.code, 'BAD_REQUEST')
   }
 })

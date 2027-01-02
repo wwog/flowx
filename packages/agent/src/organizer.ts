@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { atDeadline } from '@flowx/kernel'
 import { Cron } from 'croner'
 import { hidden, safeText } from '@flowx/discovery/privacy'
 import { HttpError } from '@flowx/server'
@@ -187,11 +188,11 @@ export function organizerStore(db: FlowxDatabase) {
   }
 }
 
-// All homes share one wakeup. No timer when empty, no catch-up loop after sleep.
 export interface DeadlineClock {
-  at(deadline: number, wake: () => void): () => void
+  at: typeof atDeadline
 }
 
+// All homes share one wakeup. No timer when empty, no catch-up loop after sleep.
 export function scheduleClock(store: ReturnType<typeof organizerStore>, signal: AbortSignal,
   execute: (row: Schedule) => string | Promise<string>, changed: () => void,
   enabled: (key: 'briefing' | 'delegate') => boolean = () => true, clock?: () => DeadlineClock | undefined) {
@@ -201,14 +202,7 @@ export function scheduleClock(store: ReturnType<typeof organizerStore>, signal: 
     cancel?.()
     if (signal.aborted) return
     const row = earliest()
-    if (!row) return
-    const scheduler = clock?.()
-    if (scheduler) cancel = scheduler.at(row.next!, tick)
-    else {
-      const timer = setTimeout(tick, Math.min(2_147_483_647, Math.max(1, row.next! - Date.now())))
-      timer.unref()
-      cancel = () => clearTimeout(timer)
-    }
+    if (row) cancel = clock?.()?.at(row.next!, tick) ?? atDeadline(row.next!, tick)
   }
   function tick() {
     if (signal.aborted) return

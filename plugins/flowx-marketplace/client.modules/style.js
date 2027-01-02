@@ -133,6 +133,13 @@ export const styles = `
   border: 0; background: transparent; display: flex; flex-direction: column; align-items: center;
   padding: 10px 3px 7px; width: 100%; border-radius: 14px;
 }
+/* Reserve the artwork, margins, one title line and the version off screen.
+   Only the button is contained so the details panel can extend beyond it. */
+@supports (contain-intrinsic-block-size: auto 1lh) and (content-visibility: auto) {
+  .fx-market-tile {
+    font-size: 13px; content-visibility: auto; contain-intrinsic-block-size: auto calc(87px + 1lh);
+  }
+}
 .fx-market-tile:has(+ .fx-market-panel:not([hidden])) { background: var(--fx-hover); }
 .fx-market-tile:disabled, .fx-market-tile[aria-disabled=true] { cursor: default; }
 .fx-market-artwork { position: relative; display: grid; }
