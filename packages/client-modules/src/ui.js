@@ -2,6 +2,7 @@ import { defineMessages } from '@flowx/client-modules/i18n'
 
 export const t = defineMessages({ en: {
   '取消': 'Cancel',
+  '重试': 'Retry',
   '关闭': 'Close',
   '需手动开启的工作流': 'Workflows to enable manually',
   '请手动开启工作流': 'Enable workflows manually',
@@ -28,6 +29,18 @@ export const t = defineMessages({ en: {
   '所有者 · GitHub': 'Owner · GitHub',
   '请求失败（HTTP {status}）': 'Request failed (HTTP {status})',
 } })
+
+// Keep the import expression in the calling plugin so its revision and split
+// point are preserved. Never retry the operation that consumes the module.
+export async function importChunk(load) {
+  try { return await load() }
+  catch (error) {
+    if (!(error instanceof TypeError) ||
+        !/failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module|load failed/i.test(error.message)) throw error
+    await new Promise(resolve => setTimeout(resolve, 250))
+    return load()
+  }
+}
 
 export function openEvents(url, fallback = globalThis.EventSource) {
   const Source = window.__FLOWX_CLIENT__?.EventSource ?? fallback

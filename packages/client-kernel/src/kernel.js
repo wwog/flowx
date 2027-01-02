@@ -577,7 +577,8 @@ function installLocale(kernel) {
 }
 
 class ClientKernel {
-  constructor(manifest, root) {
+  constructor(manifest, root, load) {
+    this.load = load
     this.manifest = manifest
     if (manifest.pollEvents) this.EventSource = PollEvents
     this.root = root
@@ -762,7 +763,7 @@ class ClientKernel {
     for (const [name, entry] of next) {
       if (!toReload.has(name)) continue
       try {
-        imported.push(await importModule(entry, generation))
+        imported.push(await importModule(this.load, entry, generation))
       } catch (error) {
         failures.push(error.message)
       }
@@ -793,7 +794,7 @@ class ClientKernel {
       const waiting = []
       for (const item of pending) {
         // Boot imports in manifest order. Updates and rollback already have a snapshot.
-        const plugin = item.module ? item : await importModule(item.entry)
+        const plugin = item.module ? item : await importModule(this.load, item.entry)
         const { entry, module, inject } = plugin
         if (!inject.every(name => this.services.has(name))) {
           waiting.push(plugin)
@@ -907,9 +908,9 @@ function moduleIndex(entries) {
   return result
 }
 
-async function importModule(entry, generation) {
+async function importModule(load, entry, generation) {
   try {
-    const module = await import(generation ? withReloadParam(entry.url, generation) : entry.url)
+    const module = await load(generation ? withReloadParam(entry.url, generation) : entry.url)
     if (typeof module.apply !== 'function') throw new Error(`client plugin "${entry.name}" does not export apply(ctx)`)
     return { entry, module, inject: Array.isArray(module.inject) ? module.inject : [] }
   } catch (error) {
@@ -981,12 +982,12 @@ function startSplash(root, splash) {
   return { reveal, dispose }
 }
 
-export async function boot(manifest) {
+export async function boot(manifest, load = url => import(url)) {
   const root = document.getElementById('flowx-root')
   if (!root) throw new Error('missing #flowx-root mount element')
   const splash = startSplash(root, manifest.splash)
   try {
-    const kernel = await loadPlugins(manifest, root)
+    const kernel = await loadPlugins(manifest, root, load)
     void splash?.reveal().catch(error => console.warn('[flowx client] splash transition failed:', error))
     return kernel
   } catch (error) {
@@ -995,8 +996,8 @@ export async function boot(manifest) {
   }
 }
 
-async function loadPlugins(manifest, root) {
-  const kernel = new ClientKernel(manifest, root)
+async function loadPlugins(manifest, root, load) {
+  const kernel = new ClientKernel(manifest, root, load)
   window.__FLOWX_CLIENT__ = kernel
   installLocale(kernel)
   const slots = new SlotRegistry(kernel)

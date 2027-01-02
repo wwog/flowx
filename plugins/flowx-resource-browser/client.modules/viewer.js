@@ -1,3 +1,4 @@
+import { importChunk } from '@flowx/client-modules/ui'
 import { t } from './locale.js'
 import { basename, h, icon, tool } from './ui.js'
 import { formatOf, render, translatePreview } from './preview.js'
@@ -85,7 +86,7 @@ export function placeholder(title, message, type = 'file') {
 export async function viewer(path, data, changed, backToFile) {
   const format = formatOf(path, data)
   const text = typeof data.content === 'string'
-  const cm = text && await import('./editor-vendor.js')
+  const cm = text && await importChunk(() => import('./editor-vendor.js'))
   const wrap = text && new cm.Compartment()
   const source = data.action === 'patch' ? 'change.diff' : data.action === 'blame' ? 'blame.txt' : path
   const instance = text ? editor(cm, source, data.content, changed, wrap, !!data.action) : null
@@ -133,7 +134,7 @@ export async function viewer(path, data, changed, backToFile) {
       for (const el of preview.querySelectorAll('audio, video')) el.pause()
     },
   }
-  const vendor = ['markdown', 'csv', 'tsv', 'zip', 'office'].includes(format) && await import('./preview-vendor.js')
+  const vendor = ['markdown', 'csv', 'tsv', 'zip', 'office'].includes(format) && await importChunk(() => import('./preview-vendor.js'))
   if (data.base64) {
     data.bytes = Uint8Array.from(atob(data.base64), c => c.charCodeAt(0))
     if (format !== 'zip' && format !== 'office') {

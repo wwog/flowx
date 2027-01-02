@@ -15,7 +15,8 @@ frameworks="$app/Contents/Frameworks"
 pty="$app/Contents/Resources/cli/node_modules/node-pty/prebuilds/darwin-arm64"
 team=""
 for file in "$app" "$frameworks/Electron Framework.framework" "$frameworks/Squirrel.framework" \
-  "$app/Contents/Resources/flowx-mac.node" "$pty/pty.node" "$pty/spawn-helper"; do
+  "$app/Contents/Resources/flowx-mac.node" "$pty/pty.node" "$pty/spawn-helper" \
+  "$app/Contents/Resources/cli/node_modules/@esbuild/darwin-arm64/bin/esbuild"; do
   codesign --verify --strict "$file"
   details="$(codesign -dvvv "$file" 2>&1)"
   id="$(sed -nE 's/^TeamIdentifier=([A-Z0-9]{10})$/\1/p' <<< "$details")"

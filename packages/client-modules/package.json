@@ -15,6 +15,7 @@
   "dependencies": {
     "@flowx/client-kernel": "workspace:*",
     "@flowx/kernel": "workspace:*",
-    "@flowx/server": "workspace:*"
+    "@flowx/server": "workspace:*",
+    "esbuild": "0.28.2"
   }
 }

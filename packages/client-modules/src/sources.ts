@@ -34,12 +34,11 @@ export interface ClientSources {
 
 // Only the entry and its dedicated sibling directory are browser assets.
 // Requests look up the snapshot by key and never select a filesystem path.
-export function readClientSources(path: string): ClientSources | undefined {
+export function readClientSources(path: string, previous?: ClientSources): ClientSources | undefined {
   try {
     const entry = readFileSync(path)
     const { dir, name, base } = parse(path)
     const folder = name + '.modules'
-    const hash = createHash('sha256')
     const files = new Map([[base, entry.toString('utf8')]])
     const multi = !!lstatSync(join(dir, folder), { throwIfNoEntry: false })?.isDirectory()
     function collect(relative: string): void {
@@ -53,8 +52,13 @@ export function readClientSources(path: string): ClientSources | undefined {
         }
       }
     }
+    if (multi) collect(folder)
+    // Keep checking the actual bytes, including same-size edits. Avoid
+    // serializing and hashing every module again on the idle refresh path.
+    if (previous?.entry === base && previous.multi === multi && previous.files.size === files.size &&
+        [...files].every(([key, value]) => previous.files.get(key) === value)) return previous
+    const hash = createHash('sha256')
     if (multi) {
-      collect(folder)
       for (const key of [...files.keys()].sort()) hash.update(JSON.stringify([key, files.get(key)]))
     } else {
       hash.update(entry)

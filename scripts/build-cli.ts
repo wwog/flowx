@@ -3,8 +3,11 @@ import {
   readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { dirname, join, parse, resolve } from 'node:path'
+import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
 import { build } from 'esbuild'
+import { bundleClient } from '../packages/client-modules/src/bundle.ts'
+import { readClientSources, sharedImports } from '../packages/client-modules/src/sources.ts'
 import { skillFiles } from '../packages/discovery/src/skills.ts'
 import { festivalArtwork } from '../packages/festivals/src/artwork.ts'
 
@@ -44,7 +47,7 @@ export async function assembleCli(dest: string, desktop = false) {
     entries['node_modules/@flowx/' + file] = 'packages/' + file + '.ts'
   }
   for (const file of [
-    'client-kernel/src/kernel.js', 'client-modules/src/favicon.png', 'client-modules/vendor/react.js',
+    'client-modules/src/favicon.png', 'client-modules/vendor/react.js',
     'app-github/src/icon.svg', 'app-jira/src/icon.svg', 'app-tapd/src/icon.svg',
     'app-weixin/src/icon.png', 'agent-codex/src/icon.png', 'agent/src/mascot.webp',
     ...festivalArtwork.map(file => 'festivals/src/' + file),
@@ -55,6 +58,19 @@ export async function assembleCli(dest: string, desktop = false) {
   for (const file of skillFiles) copy('packages/discovery/skills/' + file, 'node_modules/@flowx/discovery/skills/' + file)
   copy('packages/festivals/node_modules/lunar-typescript/LICENSE', 'node_modules/@flowx/festivals/LICENSE.lunar-typescript')
 
+  const browser = { format: 'esm', minify: true, charset: 'utf8', target: 'safari17' } as const
+  await build({
+    ...browser, entryPoints: ['packages/client-kernel/src/kernel.js'],
+    outfile: join(dest, 'node_modules/@flowx/client-kernel/src/kernel.js'),
+  })
+  const shared = Object.keys(sharedImports).filter(name => name.startsWith('@flowx/'))
+  await build({
+    ...browser, bundle: true,
+    stdin: { contents: shared.map(name => `export * from '${name}'`).join('\n'), resolveDir: root },
+    outfile: join(dest, 'node_modules/@flowx/client-modules/vendor/common.js'),
+  })
+
+  const preload: Record<string, string[]> = {}
   // Only publish declared entries, browser modules and explicit release assets.
   for (const dir of readdirSync('plugins')) {
     const folder = join('plugins', dir)
@@ -79,15 +95,29 @@ export async function assembleCli(dest: string, desktop = false) {
           return stat.isDirectory() || (stat.isFile() && path.endsWith('.js'))
         },
       })
+      const snapshot = readClientSources(join(dest, client))
+      if (!snapshot) throw Error('Missing browser assets for ' + plugin.name)
+      if (snapshot.multi) {
+        const { output, startup } = await bundleClient(snapshot)
+        if (startup.some(item => !item.external)) throw Error('Unexpected initial client chunk for ' + plugin.name)
+        preload[snapshot.rev] = startup.map(item => item.path)
+        json('node_modules/@flowx/client-modules/bundles/' + snapshot.rev + '.json', output)
+      }
     }
     json(manifest, plugin)
   }
+  json('node_modules/@flowx/client-modules/bundles/preload.json', preload)
   json('package.json', { private: true, type: 'module' })
   await build({
     entryPoints: entries, outdir: dest, bundle: true, format: 'esm',
-    platform: 'node', target: desktop ? 'node24' : 'node26', external: ['@flowx/*', 'node-pty'],
+    platform: 'node', target: desktop ? 'node24' : 'node26', external: ['@flowx/*', 'node-pty', 'esbuild'],
   })
-  // esbuild runs natively. Only the embedded runtime belongs to the target.
+  // Only hot edits and newly installed multi-file plugins need the compiler.
+  for (const file of ['package.json', 'LICENSE.md', 'lib/main.js']) copy('node_modules/esbuild/' + file)
+  const binary = process.platform === 'win32' ? 'esbuild.exe' : 'bin/esbuild'
+  const compiler = `@esbuild/${process.platform}-${process.arch}/${binary}`
+  copy(createRequire(import.meta.resolve('esbuild')).resolve(compiler), 'node_modules/' + compiler)
+  chmodSync(join(dest, 'node_modules', compiler), 0o755)
   const node = process.env.FLOWX_NODE_BINARY || process.execPath
   // node-pty resolves its native module and spawn helper relative to its CommonJS entry.
   const pty = 'packages/resource-browser/node_modules/node-pty/'

@@ -1,3 +1,4 @@
+import { importChunk } from '@flowx/client-modules/ui'
 import { t } from './locale.js'
 import { command, finder, mac, notice, popup, shortcut } from './controls.js'
 import { basename, h, focus, request, tool, urlFor } from './ui.js'
@@ -203,7 +204,7 @@ export function terminal({ tab, cwd, reader, create }) {
     footer.hidden = false
     status.textContent = t('正在打开终端…')
     try {
-      const { Terminal, FitAddon, SearchAddon, WebLinksAddon, css } = await import('./terminal-vendor.js')
+      const { Terminal, FitAddon, SearchAddon, WebLinksAddon, css } = await importChunk(() => import('./terminal-vendor.js'))
       if (disposed) return
       term?.dispose()
       container.replaceChildren(h('style', {}, css))

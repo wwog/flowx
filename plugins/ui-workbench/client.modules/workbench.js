@@ -9,7 +9,6 @@ import { revealCanvasControl } from './canvas/viewport.js'
 import { nodeMoves } from './canvas/layout.js'
 import { openHistory } from './actions/history.js'
 import { displayCatalog, acceptImports, browseRuns, loadAll, refreshNodes, selectWorkflow } from './actions/workflows.js'
-import { droppedFiles } from './transfer/files.js'
 import { reviewImports } from './transfer/dialog.js'
 import { onClick } from './events/click.js'
 import { onChange, onInput } from './events/forms.js'
@@ -131,17 +130,6 @@ export function createWorkbench(ctx) {
     if (!app.rootEl?.isConnected && shell) shell.navigate('main', { imports })
     else await acceptImports(app, imports)
   }
-  listen(window, 'dragover', (_, event) => {
-    if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
-  })
-  listen(window, 'drop', (_, event) => {
-    if (!event.dataTransfer || event.defaultPrevented) return
-    const entries = droppedFiles(event.dataTransfer)
-    if (!entries.length) return
-    event.preventDefault()
-    void app.importFiles(entries)
-  })
-
   function openInterrupted() {
     delete window.__flowxOpenInterrupted
     const shell = app.get('shell')
@@ -151,8 +139,6 @@ export function createWorkbench(ctx) {
     app.target = target
     void visitWorkflow(target)
   }
-  listen(window, 'flowx-open-interrupted', openInterrupted)
-  if (window.__flowxOpenInterrupted) queueMicrotask(openInterrupted)
 
   async function visitWorkflow(target) {
     await app.ready
@@ -185,7 +171,7 @@ export function createWorkbench(ctx) {
     else void refreshRuns(app, { silent: true })
   }
 
-  function mount({ navigation, target, openSidebar } = {}) {
+  function mount({ navigation, target, openSidebar }, root) {
     app.openSidebar = openSidebar
     if (!app.tree) {
       app.tree = h('div', { class: 'fx-workflow-tree', role: 'group', 'aria-label': t('所有工作流') })
@@ -203,7 +189,6 @@ export function createWorkbench(ctx) {
     }
     app.target = target
     if (target?.imports) queueMicrotask(() => acceptImports(app, target.imports))
-    const root = h('div', { class: 'fx-editor' })
     app.rootEl = root
     const dismissMenu = (app, event) => {
       closeToolbarMenu(app, event.target.closest?.('.fx-toolbar-group'))
@@ -308,5 +293,5 @@ export function createWorkbench(ctx) {
     app.connectState = null
   }
 
-  return { mount, resume, dispose }
+  return { mount, resume, dispose, openInterrupted, importFiles: app.importFiles }
 }

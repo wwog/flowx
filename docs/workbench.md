@@ -146,7 +146,7 @@ return { issue: task.id, comment: task.title + '（' + task.status + '）' + not
 
 ### 工作台视图分层
 
-[`ui-workbench/client.js`](../plugins/ui-workbench/client.js) 注册 `main` 视图，[工作台实例](../plugins/ui-workbench/client.modules/workbench.js) 负责挂载、事件委托、轮询、SSE 和卸载。每次 `apply` 都创建独立实例。同一实例切换页面时复用根元素，插件卸载时释放监听、定时器和事件流。
+[`ui-workbench/client.js`](../plugins/ui-workbench/client.js) 注册 `main` 视图，[工作台实例](../plugins/ui-workbench/client.modules/workbench.js) 负责挂载、事件委托、轮询、SSE 和卸载。插件先注册页面、文件拖入和中断任务入口，首次使用时才加载编辑器，每次 `apply` 独立持有一个实例。切换页面时复用根元素，插件卸载时释放监听、定时器和事件流。若卸载时仍在加载，返回的模块不会挂载。
 
 | `client.modules/` 下的目录或文件 | 职责 |
 | --- | --- |

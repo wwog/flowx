@@ -1,13 +1,6 @@
 import { t } from '../locale.js'
 import { apiRequest, pluginUpload } from '@flowx/client-modules/ui'
 
-// The DataTransfer store is readable only during the drop event.
-export function droppedFiles(transfer) {
-  const entries = [...(transfer.items || [])].filter(item => item.kind === 'file').map(item =>
-    item.webkitGetAsEntry?.() || item.getAsFile?.()).filter(Boolean)
-  return entries.length ? entries : [...transfer.files]
-}
-
 async function readDirectory(directory, signal) {
   const { files, add } = pluginUpload()
   async function visit(folder, prefix) {

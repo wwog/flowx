@@ -106,6 +106,11 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
   assert.ok(existsSync(join(home, 'Library/Application Support/Flowx-App/data/flowx.db')))
   const data = join(options.env.FLOWX_APP_DATA_DIR, 'data')
   mkdirSync(join(data, 'workflows'), { recursive: true })
+  const extension = join(data, 'plugins', 'local-page')
+  mkdirSync(join(extension, 'client.modules'), { recursive: true })
+  writeFileSync(join(extension, 'plugin.json'), JSON.stringify({ name: 'local-page', version: '1', client: './client.js' }))
+  writeFileSync(join(extension, 'client.js'), "export { apply } from './client.modules/page.js'")
+  writeFileSync(join(extension, 'client.modules/page.js'), "export function apply() { return 'external-client' }")
   writeSteps(join(data, 'workflows'), 'run', ['js', { code: 'return { value: 42 }' }])
   async function start(withDesktop = false) {
     const child = spawn(cli, ['start', '--managed'], {
@@ -129,6 +134,26 @@ test('macOS distribution offers Jira binding and runs the workbench, probes and 
     throw new Error('Missing readiness message: ' + log)
   }
   const first = await start()
+  const html = await (await fetch(first.url)).text()
+  assert.match(html, /"@flowx\/client-modules\/ui":"\/flowx\/vendor\/common\.js"/)
+  const vendors = [...html.matchAll(/rel="modulepreload" href="\/flowx\/vendor\/([^"]+)"/g)]
+  assert.deepEqual(vendors.map(match => match[1]).sort(), ['common.js', 'react.js'])
+  const entries = [...html.matchAll(/rel="modulepreload" href="(\/flowx\/client\/[^"]+)"/g)]
+  for (const name of ['ui-workbench', 'flowx-agent', 'local-page']) {
+    const entry = entries.find(match => match[1]!.startsWith('/flowx/client/' + name + '/'))?.[1]
+    assert.ok(entry, name)
+    const response = await fetch(first.url + entry, { redirect: 'error' })
+    assert.equal(response.status, 200)
+    const body = await response.text()
+    assert.doesNotMatch(body, /from\s*['"]\.\//)
+    if (name === 'local-page') assert.match(body, /external-client/)
+    if (name === 'ui-workbench') assert.match(body, /import\("\.\/_chunks\/workbench-/)
+    if (name !== 'local-page') {
+      const rev = entry.split('/')[4]
+      const bundleFile = join(bundle, 'node_modules/@flowx/client-modules/bundles', rev + '.json')
+      assert.equal(JSON.parse(readFileSync(bundleFile, 'utf8'))['client.js'], body)
+    }
+  }
   const terminal = async (action: string, body: object) => fetch(first.url + '/api/resources/' + action, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-flowx-resource': '1' }, body: JSON.stringify(body),
   })

@@ -1,9 +1,10 @@
-import { hash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import type { Context } from '@flowx/kernel'
-import type { HttpResult } from '@flowx/server'
 import { HttpError, HttpResult as Result, eventStream } from '@flowx/server'
 import { clientKernelPath } from '@flowx/client-kernel'
+import { asset } from './assets.ts'
+import { clientFile } from './bundle.ts'
 import { readClientSources, type ClientSources, sharedImports, vendorFiles } from './sources.ts'
 
 export interface ClientPluginEntry {
@@ -60,7 +61,11 @@ interface PublishedClient {
 
 function moduleRecord({ entry: { name }, source }: PublishedClient): ClientModuleRecord {
   const rev = source?.rev ?? ''
-  return { name, rev, url: `/flowx/client/${encodeURIComponent(name)}.js${rev ? '?rev=' + rev : ''}` }
+  const base = '/flowx/client/' + encodeURIComponent(name)
+  const url = source?.multi
+    ? `${base}/${rev}/${encodeURIComponent(source.entry)}`
+    : base + '.js' + (rev ? '?rev=' + rev : '')
+  return { name, rev, url }
 }
 
 export class ClientModules implements ClientModulesService {
@@ -140,7 +145,7 @@ export class ClientModules implements ClientModulesService {
   refresh(): boolean {
     let changed = false
     for (const client of this.entries.values()) {
-      const source = readClientSources(client.entry.clientPath)
+      const source = readClientSources(client.entry.clientPath, client.source)
       if (source?.rev !== client.source?.rev) {
         client.source = source
         changed = true
@@ -171,6 +176,17 @@ export class ClientModules implements ClientModulesService {
 }
 
 const favicon = readFileSync(new URL('./favicon.png', import.meta.url), 'base64')
+// Preload only static dependencies of the enabled, exact release revisions.
+const preloadPath = new URL('../bundles/preload.json', import.meta.url)
+const preload: Record<string, string[]> = existsSync(preloadPath) ? JSON.parse(readFileSync(preloadPath, 'utf8')) : {}
+const common = fileURLToPath(new URL('../vendor/common.js', import.meta.url))
+const imports: Record<string, string> = { ...sharedImports }
+if (existsSync(common)) {
+  vendorFiles.set('common.js', common)
+  for (const [name, path] of Object.entries(sharedImports)) {
+    if (name.startsWith('@flowx/')) imports[name] = imports[path] = '/flowx/vendor/common.js'
+  }
+}
 
 const openingStyle = `
   :root[data-flowx-opening], :root[data-flowx-opening] body { background: #04060d !important; overflow: hidden }
@@ -185,6 +201,12 @@ const openingStyle = `
 `
 
 function shellHtml(manifest: BootManifest, preferences: Record<string, unknown>, value: unknown): string {
+  const libraries = new Set<string>()
+  for (const plugin of manifest.plugins) {
+    for (const name of preload[plugin.rev] ?? []) {
+      if (imports[name]) libraries.add(imports[name])
+    }
+  }
   const english = preferences.locale === 'en'
   const theme = preferences.theme
   const scheme = theme === 'light' || theme === 'dark' ? ` data-fx-theme="${theme}" style="color-scheme: ${theme}"` : ''
@@ -211,9 +233,10 @@ function shellHtml(manifest: BootManifest, preferences: Record<string, unknown>,
       ${splash ? openingStyle : ''}
     </style>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <script type="importmap">${importMap()}</script>
+    <script type="importmap">${JSON.stringify({ imports })}</script>
     ${splash ? `<link rel="modulepreload" href="${escapeHtml(splash.url)}" />` : ''}
     <link rel="modulepreload" href="${escapeHtml(manifest.kernel)}" />
+    ${[...libraries].map(url => `<link rel="modulepreload" href="${escapeHtml(url)}" />`).join('\n    ')}
     ${manifest.plugins.map(entry => `<link rel="modulepreload" href="${escapeHtml(entry.url)}" />`).join('\n    ')}
     <link rel="icon" href="data:image/png;base64,${favicon}" />
     <title>${escapeHtml(manifest.title)}</title>
@@ -223,7 +246,19 @@ function shellHtml(manifest: BootManifest, preferences: Record<string, unknown>,
     <div id="flowx-root"${splash ? ' inert' : ''}></div>
     <script>window.__FLOWX_BOOT__ = ${json};</script>
     <script type="module">
-      import('/flowx/client-kernel.js').then(({ boot }) => boot(window.__FLOWX_BOOT__)).catch(error => {
+      // A failed modulepreload can poison the document's module map. Retry a
+      // failed transfer once under a fresh URL, never the plugin's apply().
+      async function load(url) {
+        try { return await import(url) }
+        catch (error) {
+          if (!url.startsWith('/flowx/') || !(error instanceof TypeError) ||
+              !/failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module|load failed/i.test(error.message)) throw error
+          await new Promise(resolve => setTimeout(resolve, 250))
+          return import(url + (url.includes('?') ? '&' : '?') + 'flowxRetry=1')
+        }
+      }
+      const manifest = window.__FLOWX_BOOT__
+      load(manifest.kernel).then(({ boot }) => boot(manifest, load)).catch(error => {
         document.documentElement.removeAttribute('data-flowx-opening')
         document.getElementById('flowx-splash')?.remove()
         const root = document.getElementById('flowx-root')
@@ -236,12 +271,6 @@ function shellHtml(manifest: BootManifest, preferences: Record<string, unknown>,
 </html>`
 }
 
-function importMap(): string {
-  // All React specifiers resolve to one ESM module so plugins share one React
-  // instance.  A plugin that bundles its own framework remains supported.
-  return JSON.stringify({ imports: sharedImports })
-}
-
 function escapeHtml(value: string): string {
   return value
     .replaceAll('&', '&amp;')
@@ -249,21 +278,6 @@ function escapeHtml(value: string): string {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;')
-}
-
-// Always check the published snapshot before reusing code. An installation can
-// disappear or roll back even while its old revision is in the browser cache.
-function asset(source: string, ifNoneMatch?: string): HttpResult {
-  const etag = '"' + hash('sha256', source) + '"'
-  const headers = {
-    'content-type': 'text/javascript; charset=utf-8',
-    'cache-control': 'private, no-cache',
-    'x-content-type-options': 'nosniff',
-    etag,
-  }
-  const unchanged = ifNoneMatch?.trim() === '*' ||
-    ifNoneMatch?.split(',').some(tag => tag.trim().replace(/^W\//, '') === etag)
-  return unchanged ? new Result(undefined, { status: 304, headers }) : Result.text(source, { headers })
 }
 
 export function apply(ctx: Context, rawConfig: unknown): void {
@@ -361,7 +375,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   })
 
   ctx.server.route('GET', '/flowx/client-kernel.js', request => {
-    return asset(readFileSync(clientKernelPath, 'utf8'), request.headers['if-none-match'])
+    return asset(readFileSync(clientKernelPath, 'utf8'), request)
   })
 
   ctx.server.route('GET', '/flowx/vendor/:file', (request) => {
@@ -369,18 +383,20 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     const path = vendorFiles.get(file)
     if (!path) throw new HttpError(404, 'NOT_FOUND', `unknown vendor module "${file}"`)
     try {
-      return asset(readFileSync(path, 'utf8'), request.headers['if-none-match'])
+      return asset(readFileSync(path, 'utf8'), request)
     } catch (error) {
       throw new HttpError(500, 'VENDOR_BUNDLE_UNAVAILABLE', error instanceof Error ? error.message : String(error))
     }
   })
 
-  ctx.server.route('GET', '/flowx/client/:name/:rev/*', (request) => {
+  ctx.server.route('GET', '/flowx/client/:name/:rev/*', async (request) => {
     const { name, rev, '*': file } = request.params
     const snapshot = modules.source(name ?? '')
-    const source = snapshot?.multi && snapshot.rev === rev ? snapshot.files.get(file ?? '') : undefined
+    const source = snapshot?.multi && snapshot.rev === rev ? await clientFile(snapshot, file ?? '') : undefined
     if (source === undefined) throw new HttpError(404, 'NOT_FOUND', 'unknown client module')
-    return asset(source, request.headers['if-none-match'])
+    const result = await asset(source, request)
+    if (modules.source(name ?? '')?.rev !== rev) throw new HttpError(404, 'NOT_FOUND', 'unknown client revision')
+    return result
   })
 
   ctx.server.route('GET', '/flowx/client/:file', (request) => {
@@ -391,7 +407,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     if (!snapshot) throw new HttpError(500, 'CLIENT_BUNDLE_UNAVAILABLE', 'Cannot read client module: ' + name)
     const rev = request.query.get('rev')
     if (rev !== null && rev !== snapshot.rev) throw new HttpError(404, 'NOT_FOUND', 'unknown client revision')
-    if (!snapshot.multi) return asset(snapshot.files.get(snapshot.entry)!, request.headers['if-none-match'])
+    if (!snapshot.multi) return asset(snapshot.files.get(snapshot.entry)!, request)
     // Relative imports must resolve within the same revision.
     const location = `/flowx/client/${encodeURIComponent(name)}/${snapshot.rev}/${encodeURIComponent(snapshot.entry)}`
     return Result.text('', { status: 307, headers: { location, 'cache-control': 'no-store' } })

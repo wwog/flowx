@@ -8,6 +8,7 @@ pty="$cli/node_modules/node-pty/prebuilds/darwin-arm64"
 chmod -R a+rX "$app"
 sign "$pty/pty.node"
 sign "$pty/spawn-helper"
+sign "$cli/node_modules/@esbuild/darwin-arm64/bin/esbuild"
 sign "$addon"
 frameworks="$app/Contents/Frameworks"
 electron="$frameworks/Electron Framework.framework/Versions/A"
@@ -18,7 +19,7 @@ for bundle in "$frameworks"/*.framework; do sign "$bundle"; done
 for helper in "$frameworks"/*.app; do sign --entitlements scripts/node.entitlements.plist "$helper"; done
 sign --entitlements scripts/node.entitlements.plist "$app"
 codesign --verify --strict --deep "$app"
-for path in "$app" "$addon" "$frameworks/Squirrel.framework/Versions/A/Resources/ShipIt"; do
+for path in "$app" "$addon" "$cli/node_modules/@esbuild/darwin-arm64/bin/esbuild" "$frameworks/Squirrel.framework/Versions/A/Resources/ShipIt"; do
   codesign -dvvv "$path" 2>&1 | grep -Fx "TeamIdentifier=$team" >/dev/null
 done
 test "$(lipo -archs "$app/Contents/MacOS/flowx")" = arm64

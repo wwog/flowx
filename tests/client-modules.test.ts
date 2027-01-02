@@ -77,7 +77,7 @@ test('a client-only plugin installs hot, appears in the boot manifest, and edits
   assert.ok(preloads[0].index! > html.indexOf('</script>'))
   assert.deepEqual(preloads.map(m => m[1]), [boot.kernel, ...boot.plugins.map(plugin => plugin.url)])
   assert.match(html, /"events":"\/flowx\/client-events"/)
-  assert.match(html, /\/flowx\/client\/ui-shell\.js\?rev=/)
+  assert.match(html, /\/flowx\/client\/ui-shell\/[a-f0-9]+\/client\.js/)
   for (const [module, fn] of [['dropdown', 'dropdown'], ['modal', 'confirmModal'], ['ui', 'apiRequest']]) {
     const path = `/flowx/vendor/${module}.js`
     assert.ok(html.includes(`"@flowx/client-modules/${module}":"${path}"`))
@@ -252,7 +252,11 @@ test('browser imports share a revision and only resolve published plugin sources
   const response = await host.url(first.url)
   const prefix = `/flowx/client/demo/${first.rev}/`
   assert.equal(new URL(response.url).pathname, prefix + 'entry.js')
-  assert.match(await response.text(), /entry.modules\/views\/card.js/)
+  assert.equal(response.redirected, false)
+  const packed = await response.text()
+  assert.doesNotMatch(packed, /entry.modules|private|hidden/)
+  const load = (code: string) => import('data:text/javascript,' + encodeURIComponent(code))
+  assert.equal((await load(packed)).card, 1)
   const relative = 'entry.modules/views/card.js'
   const original = prefix + relative
   const card = await host.url(original)
@@ -275,6 +279,8 @@ test('browser imports share a revision and only resolve published plugin sources
   const second = modules.list().find((item) => item.name === 'demo')!
   assert.notEqual(first.rev, second.rev)
   assert.equal((await host.url(original, { headers })).status, 404)
+  assert.equal((await host.url(first.url)).status, 404)
+  assert.equal((await load(await (await host.url(second.url)).text())).card, 2)
   const updated = original.replace(first.rev, second.rev)
   assert.equal(await (await host.url(updated, { headers })).text(), 'export const card = 2')
   assert.equal(modules.refresh(), false)
@@ -373,5 +379,93 @@ test('only enabled splash modules get a preloaded cover and their own opening pr
     const toggle = await h.url('/api/plugins/enabled', { method: 'POST', body: { name, enabled } })
     assert.equal(toggle.status, 200)
     assert.equal((await html()).includes('id="flowx-splash"'), enabled)
+  }
+})
+
+test('only the published graph is bundled and lazy imports retain the revision of their caller', async t => {
+  const host = await hostFor(t, { plugins: { 'flowx-client-modules': { pollIntervalMs: 60_000 } } })
+  const modules = host.host.ctx.clientModules
+  const dir = makeTempDir('client-split-')
+  const folder = join(dir, 'client.modules')
+  mkdirSync(folder)
+  const clientPath = join(dir, 'client.js')
+  const lazy = join(folder, 'details.js')
+  const version = "export function apply() { return import('./client.modules/details.js') }"
+  writeFileSync(clientPath, version)
+  writeFileSync(lazy, "export const detail = 'only-on-demand'")
+  const entry = modules.upsert({ name: 'split', clientPath })
+  const response = await host.url(entry.url)
+  assert.equal(response.redirected, false)
+  const body = await response.text()
+  assert.doesNotMatch(body, /only-on-demand/)
+  const chunk = /import\("([^"]+)"\)/.exec(body)![1]
+  const path = new URL(chunk, response.url).pathname
+  assert.ok(path.startsWith('/flowx/client/split/' + entry.rev + '/_chunks/'))
+  const asset = await host.url(path)
+  assert.match(await asset.text(), /only-on-demand/)
+  const headers = { 'If-None-Match': asset.headers.get('etag')! }
+  assert.equal((await host.url(path, { headers })).status, 304)
+  writeFileSync(lazy, "export const detail = 'edited'")
+  assert.ok(modules.refresh())
+  assert.equal((await host.url(path, { headers })).status, 404)
+  writeFileSync(lazy, "export const detail = 'only-on-demand'")
+  assert.ok(modules.refresh())
+  assert.equal((await host.url(path, { headers })).status, 304)
+  for (const source of [
+    "export { secret } from './server.js'",
+    "export const url = import.meta.url",
+    "export const load = key => import(key)",
+  ]) {
+    writeFileSync(join(dir, 'server.js'), "export const secret = 'private-host-code'")
+    writeFileSync(clientPath, source)
+    const next = modules.upsert({ name: 'split', clientPath })
+    assert.equal(await (await host.url(next.url)).text(), source)
+    assert.equal((await host.url(path)).status, 404)
+  }
+})
+
+test('paired scripts negotiate encoding with distinct private validators and prefer identity locally', async () => {
+  const { asset } = await import('../packages/client-modules/src/assets.ts')
+  const { brotliDecompressSync, gunzipSync } = await import('node:zlib')
+  const source = 'export const greeting = "你好"'.repeat(300)
+  const request = (accept: string, tag?: string, paired = true) => asset(source, {
+    listener: paired ? {} : undefined,
+    headers: { 'accept-encoding': accept, 'if-none-match': tag },
+  } as Parameters<typeof asset>[1])
+  const br = await request('br, gzip')
+  assert.equal(br.headers['content-encoding'], 'br')
+  assert.equal(br.headers.vary, 'Accept-Encoding')
+  assert.equal(br.headers['cache-control'], 'private, no-cache')
+  assert.equal(brotliDecompressSync(br.body as Buffer).toString(), source)
+  assert.equal((await request('br', br.headers.etag)).status, 304)
+  const gzip = await request('br;q=0, gzip, *;q=0.5', br.headers.etag)
+  assert.equal(gzip.status, 200)
+  assert.equal(gzip.headers['content-encoding'], 'gzip')
+  assert.equal(gunzipSync(gzip.body as Buffer).toString(), source)
+  assert.equal((await request('br, gzip', gzip.headers.etag, false)).body, source)
+  assert.equal((await request('identity, gzip;q=0.2')).body, source)
+  assert.equal((await request('*;q=0')).status, 406)
+})
+
+test('lazy modules retry a transient transfer once without replaying consumer or evaluation errors', async () => {
+  // @ts-expect-error -- browser ES module
+  const { importChunk } = await import('../packages/client-modules/src/ui.js')
+  let attempts = 0
+  let mounts = 0
+  const module = await importChunk(async () => {
+    if (++attempts === 1) throw new TypeError('Importing a module script failed.')
+    return { mount() { mounts++ } }
+  })
+  module.mount()
+  assert.equal(attempts, 2)
+  assert.equal(mounts, 1)
+  for (const [failure, expected] of [
+    [new TypeError('Failed to fetch dynamically imported module: /editor.js'), 2],
+    [new TypeError('missing renderer'), 1],
+    [new SyntaxError('unexpected token'), 1],
+  ] as const) {
+    attempts = 0
+    await assert.rejects(importChunk(async () => { attempts++; throw failure }), failure)
+    assert.equal(attempts, expected)
   }
 })

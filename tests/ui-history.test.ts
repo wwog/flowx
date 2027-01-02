@@ -79,6 +79,18 @@ function registerWorkbench(drafts = new Map<string, unknown>()) {
   }
 }
 
+test('unloading a workbench during its lazy import prevents late mounts', async t => {
+  const restore = installDom(undefined, true)
+  t.after(restore)
+  const workbench = registerWorkbench()
+  const editor = workbench.mount()
+  document.body.appendChild(editor)
+  workbench.dispose()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(editor.childElementCount, 0)
+  assert.equal(workbench.navigation.childElementCount, 0)
+})
+
 function mountWorkbench(t: TestContext, host: TestHost, drafts?: Map<string, unknown>) {
   const restoreDom = installDom(undefined, true)
   const domWindow = globalThis.window as unknown as Window & typeof globalThis
