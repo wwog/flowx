@@ -296,6 +296,8 @@ DELETE 的 JSON 请求体接受 `{ "id": "…" }` 或 `{ "ids": ["…", "…"] }
 | POST | `/api/apps/:id/disconnect-preview` | 只读预览将关闭画布自动触发的工作流。返回 `{ workflows: [{ id, title }], fingerprint }`，没有受影响的工作流时返回空列表。需 `X-Flowx-Apps: 1` |
 | POST | `/api/apps/:id/disconnect` | 禁用本机应用连接或删除远端绑定，使未完成的连接尝试失效。可传 `{ confirmation: fingerprint }` 核对预览。若列表已变化，返回 409 `APP_WORKFLOWS_CHANGED` 并保留连接。需 `X-Flowx-Apps: 1` |
 
+通过互联协议配对后，浏览器可读取 `quotas` 和 AI 订阅的 `details`。请求需携带 `X-Flowx-Apps: 1`，且 `Origin` 必须与当前配对入口完全一致。
+
 AI 订阅的 `details` 和 `quotas` 按绑定共享缓存，默认 30 秒，Codex 为 5–30 秒。默认不传请求体。响应头 `X-Flowx-Next-Read` 指出下次可查询时间（毫秒时间戳）。收到 `X-Flowx-Refreshing: 1` 时可先展示缓存，再向原接口提交 `{ "wait": true }` 等待当前任务。详情的 `X-Flowx-Updated-At` 是上次成功时间。刷新失败且已有缓存时，详情返回 `X-Flowx-Stale: 1`，额度列表的对应项标记 `stale: true`。
 
 令牌绑定、本机连接、扫码成功（`status: 2`）和 OAuth 授权完成（`status: "connected"`）的响应可另带 `workflowsToEnable: [{ id, title }]`。仅返回此前自动停用、当前仍依赖该应用且所有依赖均已恢复、编译检查通过的工作流。最先引起停用的依赖可以是其他 Apps 或插件。空名单省略。重新检测连接不会触发此提醒。

@@ -340,8 +340,13 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     return uri
   }
 
-  function checkRequest(req: FlowxRequest) {
-    if (req.headers['x-flowx-apps'] !== '1' || (req.headers.origin && req.headers.origin !== origin())) {
+  function checkRequest({ headers, listener }: FlowxRequest, subscriptionRead = false) {
+    // Only subscription reads may use the paired listener's origin. Keep
+    // connection management and OAuth tied to the configured Apps origin.
+    const wrongOrigin = subscriptionRead && listener?.device
+      ? headers.origin !== listener.origin
+      : headers.origin && headers.origin !== origin()
+    if (headers['x-flowx-apps'] !== '1' || wrongOrigin) {
       throw new HttpError(403, 'INVALID_ORIGIN', '请从 flowx 的应用页面发起操作，并检查 publicOrigin')
     }
   }
@@ -350,7 +355,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
     ctx.server.route('POST', '/api/apps/:id/' + action, req => {
       const app = apps.get(req.params.id)
       if (!app) throw new HttpError(404, 'UNKNOWN_APP', '未找到该应用')
-      checkRequest(req)
+      checkRequest(req, action === 'details' && !!app.connector.aiSubscription)
       return handler(app, req)
     })
   }
@@ -619,7 +624,7 @@ export function apply(ctx: Context, raw: unknown, bundle?: URL) {
   })
 
   ctx.server.route('POST', '/api/apps/quotas', async req => {
-    checkRequest(req)
+    checkRequest(req, true)
     const wait = waitForRefresh(req)
     const id = (req.body as { id?: string } | undefined)?.id
     const connected = (app: Registration) => {

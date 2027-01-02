@@ -11,7 +11,9 @@ import { apply as discovery } from '../packages/discovery/src/index.ts'
 import { LanAccess } from '../packages/device-link/src/lan.ts'
 import type { CloudflareTunnel } from '../packages/cloudflare-tunnel/src/index.ts'
 import { closeFlowxDatabase, openFlowxDatabase } from '../packages/sqlite/src/index.ts'
+import { codexOptions } from './agent-helpers.ts'
 import { makeTempDir, waitFor } from './helpers.ts'
+import { hostFor } from './host-helpers.ts'
 
 const path = '/api/device-link'
 const headers = { 'x-flowx-desktop': 'fixture', 'content-type': 'application/json' }
@@ -353,6 +355,51 @@ function tunnelClient(port: number, host: string) {
       }).on('error', reject).end()
     })
 }
+
+test('paired devices can read subscription usage only from their own origin, without gaining Apps management', async t => {
+  t.mock.method(LanAccess, 'network', () => loopback)
+  const config = codexOptions()
+  config.enabledPlugins.push('flowx-apps', 'flowx-device-link')
+  const h = await hostFor(t, { ...config, desktopKey: 'fixture' })
+  const apps = { 'x-flowx-apps': '1' }
+  assert.ok((await h.url('/api/apps/codex/connect', { method: 'POST', headers: apps })).ok)
+  const ctx = h.host.ctx
+  const link = ctx.deviceLink!
+  const host = 'usage.example.test'
+  const origin = 'https://' + host
+  const endpoint = link.openTunnel(ctx, origin)
+  const server = createServer(endpoint.handle)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.close(); server.closeAllConnections() })
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const visit = tunnelClient(address.port, host)
+  const quotas = '/api/apps/quotas'
+  assert.equal((await visit(quotas, { ...apps, origin }, 'POST')).status, 401)
+  const grant = await visit('/pair', { origin, 'x-flowx-pair': new URL(endpoint.link.url).hash.slice(1) }, 'POST')
+  assert.equal(grant.status, 204)
+  const cookie = grant.setCookie!.split(';')[0]!
+  const paired = { ...apps, cookie, origin }
+  const summary = await visit(quotas, paired, 'POST')
+  assert.equal(summary.status, 200)
+  assert.equal(JSON.parse(summary.body)[0].quota.windows[0].used, 12)
+  assert.doesNotMatch(summary.body, /private|exclude-me|email/)
+  assert.equal((await visit('/api/apps/codex/details', paired, 'POST')).status, 200)
+  assert.equal((await visit(quotas, { ...apps, cookie }, 'POST')).status, 403)
+  assert.equal((await visit(quotas, { cookie, origin }, 'POST')).status, 403)
+  assert.equal((await visit(quotas, { ...paired, origin: h.base }, 'POST')).status, 403)
+  assert.equal((await visit('/api/apps/codex/disconnect', paired, 'POST')).status, 403)
+  assert.equal((await h.url(quotas, { method: 'POST', headers: { ...apps, origin } })).status, 403)
+
+  const lan = new URL((await link.set('lan', true, new AbortController().signal))!)
+  const local = await fetch(lan, { method: 'POST', headers: { origin: lan.origin, 'x-flowx-pair': lan.hash.slice(1) } })
+  const headers = { ...apps, origin: lan.origin, cookie: local.headers.get('set-cookie')!.split(';')[0]! }
+  const read = await fetch(lan.origin + quotas, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'codex', wait: false }) })
+  assert.equal(read.status, 200)
+  assert.deepEqual(await read.json(), JSON.parse(summary.body))
+})
 
 test('remote pairing is confined to the dedicated tunnel port and its own grants and event subscriptions', async t => {
   t.mock.method(LanAccess, 'network', () => loopback)

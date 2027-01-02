@@ -814,6 +814,8 @@ Electron 仅为尚未播放或跳过引导的主窗口加载 [ui-welcome](../des
 
 工作台用量圆环和 Apps 详情按连接共享[订阅缓存](../packages/apps/src/subscription.ts)。主机按需调用 `Connector.aiSubscription(signal)`，默认缓存 30 秒。并发请求共用任务，关闭某个视图不取消其他视图的查询。首次读取等待结果，过期后先返回上次快照，后台更新完成后替换。查询上限为 8 秒，失败保留上次成功结果并标记过期。断开、换绑、验证失败或卸载清除内存缓存并取消在途查询。各视图只在可见时按 `X-Flowx-Next-Read` 安排静默刷新。
 
+已配对的局域网和远程浏览器读取额度摘要或打开提供 `aiSubscription` 的本机应用详情时，Apps 按当前互联入口核对 `Origin`，仍要求 `X-Flowx-Apps: 1`。入口地址来自主机验证过的配对会话。其他应用详情、连接管理和 OAuth 保留原有的来源限制。
+
 [Codex 用量入口](../plugins/flowx-agent-codex/client.modules/usage.js)由 `flowx-agent-codex` 挂入工作台的 `settings-actions` 插槽。主机取两个周期中较高的已用比例，用 30 秒乘以剩余比例，最短 5 秒。明确不能使用套餐时按 5 秒轮询。临近重置时提前到重置后 1 秒复查，仍遵守 5 秒下限。收到通用进程的 `account/rateLimits/updated` 或轮次结束时，主机合并通知并缩短缓存期限。客户端收到失效通知后重读，不把零散通知合入其他账号，也不按本地时间推定额度已恢复。
 
 主机复用本机 Codex 的 ChatGPT 登录，向 `https://chatgpt.com/backend-api/wham/usage` 读取额度和 `ambient_usage.default` 菜单，禁止重定向。仅接受用户及工作区标识匹配的响应。无法确认身份、读取失败或无有效数据时改从 app-server 查询限额。每日用量由 app-server 提供。`POST /api/apps/:id/details` 返回本机应用的详情。`POST /api/apps/quotas` 并发汇总已连接的提供方，可按应用 ID 单独查询。用量入口只读取方案、余额、套餐可用状态、额度周期及菜单展示文本，不接收邮箱、账号标识、凭据、服务端操作或原始错误。
