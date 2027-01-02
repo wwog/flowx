@@ -28,20 +28,23 @@ export function hiddenViewSettings({ node, inner }, navigate, setHidden) {
   return (pages, hidden) => {
     const scroll = node.scrollTop
     const focused = document.activeElement
-    if (label !== t('选择要隐藏的视图')) {
+    const localeChanged = label !== t('选择要隐藏的视图')
+    if (localeChanged) {
       label = t('选择要隐藏的视图')
       picker.setAttribute('aria-label', label)
       list.setAttribute('aria-label', t('已隐藏的视图'))
       empty.textContent = t('暂无隐藏视图')
       inner.querySelector('h1').textContent = t('隐藏视图')
       inner.querySelector('p').textContent = t('隐藏不影响插件和工作流节点。点击「访问」可临时打开视图，点击「恢复」可将它放回导航栏。')
-      for (const [page, row] of rows) {
-        row.querySelector('strong').lastChild.data = page.label
-        row.querySelectorAll('button').forEach((control, i) => {
-          control.textContent = i ? t('恢复') : t('访问')
-          control.setAttribute('aria-label', control.textContent + page.label)
-        })
-      }
+    }
+    for (const [page, row] of rows) {
+      const text = row.querySelector('strong').lastChild
+      if (!localeChanged && text.data === page.label) continue
+      text.data = page.label
+      row.querySelectorAll('button').forEach((control, i) => {
+        control.textContent = i ? t('恢复') : t('访问')
+        control.setAttribute('aria-label', control.textContent + page.label)
+      })
     }
     const index = Array.from(list.children).findIndex(row => row.contains(focused))
     const options = [['', label, true]]

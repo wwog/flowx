@@ -324,6 +324,14 @@ test('client KV persists JSON by plugin, streams invalidations and keeps host ke
   assert.deepEqual(await h.json(path + '?key=secret'), {})
   await expectStatus(h.url(path + key, { method: 'PUT', body: { value } }), 200)
   assert.deepEqual(await h.json(path), { entries: [['a:&/城市', value]] })
+  const { readPreference } = h.ctx.clientModules
+  assert.ok(readPreference)
+  assert.deepEqual(readPreference(fiber.ctx, 'a:&/城市'), value)
+  assert.equal(readPreference(fiber.ctx, 'secret'), undefined)
+  const shell = h.ctx.plugin({ name: 'ui-shell', apply() {} }).ctx
+  assert.equal(readPreference(shell, 'a:&/城市'), undefined)
+  shell.dispose()
+  assert.throws(() => readPreference(shell, 'a:&/城市'), /inactive/)
   assert.deepEqual(await h.json('/flowx/storage/ui-shell' + key), {})
   await expectStatus(h.url('/flowx/storage/unknown'), 404)
   await expectStatus(h.url(path + '?key=', { method: 'DELETE' }), 400)

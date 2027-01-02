@@ -81,6 +81,7 @@ export function windows(ctx) {
       title: 'Flowx', titleBarStyle: 'hidden', trafficLightPosition: { x: 13, y: 15 }, show: false,
       backgroundColor: '#04060d', webPreferences: {
         sandbox: true, nodeIntegration: false, contextIsolation: true,
+        ...label !== 'main' && { session: ctx.extraWindowSession() },
         preload: join(ctx.root, 'desktop-preload.cjs'), backgroundThrottling: false,
         webviewTag: !!ctx.attachResourcePages,
       },

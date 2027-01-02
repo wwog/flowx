@@ -42,7 +42,7 @@ function useFileDrop(main, attach) {
 }
 
 export function Composer({ visit, browserAgent, project, projects, select, settings, open, draft, change, models, provider, providers, suggestionTurn, compact, floating, reveal,
-  mode, syncReplies, chooseProvider, changeChannelMode, busy, upload, running, steerable, submit, stop, fail, chat, input, main, desktop, FilePicker, greeting }) {
+  mode, syncReplies, chooseProvider, changeChannelMode, busy, upload, running, steerable, submit, stop, fail, chat, input, main, desktop, FilePicker, greeting, placeholder }) {
   const picker = useRef(null)
   const { recording, dictate } = useDictation(visit, words => change({ text: input.current.value + words }), fail)
   const [browsing, browse] = useState(false)
@@ -239,8 +239,8 @@ export function Composer({ visit, browserAgent, project, projects, select, setti
         { key: i, role: 'option', 'aria-selected': i === index, onPointerDown: e => e.preventDefault(),
           onPointerMove: e => { if (e.pointerType !== 'touch') highlight(i) } }))),
       h(MentionInput, { input, titles: browserAgent?.titles, rows: singleLine ? 1 : 2, value: text, 'aria-label': t('发送消息'), autoFocus: !floating,
-        className: suggestion ? 'ag-prediction' : undefined,
-        placeholder: suggestion || (floating ? t('输入消息') : steerable ? (compact ? t('补充消息') : t('补充信息或调整当前任务')) : (greeting || '') + (provider?.name ? t('向 {provider} 提问', { provider: provider.name }) : t('向智能体提问'))),
+        className: suggestion ? 'ag-prediction' : placeholder ? 'ag-personal-input' : undefined,
+        placeholder: suggestion || placeholder || (floating ? t('输入消息') : steerable ? (compact ? t('补充消息') : t('补充信息或调整当前任务')) : (greeting || '') + (provider?.name ? t('向 {provider} 提问', { provider: provider.name }) : t('向智能体提问'))),
         'aria-description': suggestion ? t('建议输入“') + suggestion + t('”。按 Tab 采纳，按 Esc 忽略。') : undefined,
         onCompositionStart: () => compose(true), onCompositionEnd: () => compose(false),
         onFocus: floating ? reveal : undefined,

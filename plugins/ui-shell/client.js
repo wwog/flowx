@@ -2026,18 +2026,21 @@ export function apply(ctx) {
         if (pages.has(id)) navigate(id, target)
       }
     }
+    function updateTitle(page) {
+      document.title = page.label + ' · ' + (ctx.manifest.title || originalTitle || 'Flowx')
+      main.setAttribute('aria-label', page.label)
+      if (page.sidebar || page.id === 'main') toggle.setAttribute('aria-label', page.label + t('侧栏'))
+    }
     function showPage() {
       const page = pages.get(activeView)
       if (destroyed || !page) return
-      document.title = page.label + ' · ' + (ctx.manifest.title || originalTitle || 'Flowx')
-      main.setAttribute('aria-label', page.label)
+      updateTitle(page)
       closeSidebar()
       const target = destination
       destination = undefined
       const settingsPage = activeView === 'settings'
       if (settingsPage && sections.has(target?.section)) section = target.section
       const slot = settingsPage ? sections.get(section).slot : page.slot
-      if (page.sidebar || activeView === 'main') toggle.setAttribute('aria-label', page.label + t('侧栏'))
       const props = views.show(slot, {
         target,
         setup(attach) {
@@ -2143,7 +2146,7 @@ export function apply(ctx) {
       if (pages.has(id)) throw new Error(`shell page "${id}" is already registered`)
       const slot = `page:${id}`
       if (ctx.slots.names().includes(slot)) throw new Error(`slot "${slot}" is already defined`)
-      const label = meta.label
+      let label = meta.label
       const textIcon = typeof meta.icon === 'string' ? meta.icon : '◆'
       const order =
         typeof meta.order === 'number' && Number.isFinite(meta.order) ? meta.order : 100
@@ -2153,7 +2156,8 @@ export function apply(ctx) {
       const iconPath = typeof meta.iconPath === 'string' ? meta.iconPath : undefined
       const icon = pageIcon(caller.pluginName, id, iconPath, textIcon)
       const unregister = views.declare(slot, meta.cache)
-      pages.set(id, { id, get label() { return resolveText(label) || id }, icon, slot, order, sidebar: meta.sidebar === true })
+      const page = { id, get label() { return resolveText(label) || id }, icon, slot, order, sidebar: meta.sidebar === true }
+      pages.set(id, page)
       caller.effect(() => () => {
         unregister()
         if (pages.get(id)?.slot === slot) pages.delete(id)
@@ -2169,7 +2173,13 @@ export function apply(ctx) {
         tabs.watchRunning(caller, id, id === 'personal' ? 'runningPersonal' : 'runningChats', t(' 个会话'))
       }
       if (activeView === id) renderMain()
-      return { id, slot }
+      return { id, slot, setLabel(value) {
+        if (destroyed || pages.get(id) !== page) return
+        label = value
+        page.button.querySelector('.fx-nav-item-label').textContent = page.label
+        if (activeView === id) updateTitle(page)
+        updateHiddenViews?.(orderedPages(), hiddenViews)
+      } }
     }
     ctx.provide('shell', {
       activeView: () => activeView,
@@ -2233,9 +2243,7 @@ export function apply(ctx) {
         item.button.querySelector('.fx-nav-item-label').textContent = item.label
       }
       if (!page) return
-      document.title = page.label + ' · ' + (ctx.manifest.title || originalTitle || 'Flowx')
-      main.setAttribute('aria-label', page.label)
-      toggle.setAttribute('aria-label', page.label + t('侧栏'))
+      updateTitle(page)
       if (activeView === 'settings') {
         sidebar.querySelector('.fx-side-heading').textContent = t('设置')
         for (const button of sidebar.querySelectorAll('[data-section]')) {

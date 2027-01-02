@@ -8,11 +8,13 @@ import { AgentSettings } from './client.modules/settings.js'
 import { mountIssueTasks, scheduleSummary } from './client.modules/tasks.js'
 import { TaskCenter } from './client.modules/center.js'
 import { Agent } from './client.modules/agent.js'
+import { personalProfile, randomPrompt } from './client.modules/personal.js'
 import { css } from './client.modules/style.js'
 
 export const inject = ['slots', 'shell']
 
 export function apply(ctx) {
+  const profile = personalProfile(ctx)
   const state = { drafts: new Map(), storage: ctx.storage }
   const personal = { drafts: new Map(), storage: ctx.storage, selection: {}, personal: true }
   let restoring
@@ -158,7 +160,7 @@ export function apply(ctx) {
     const node = document.createElement('div')
     node.style.width = '100%'
     const root = createRoot(node)
-    root.render(h(WikiSettings, { ctx }))
+    root.render(h(WikiSettings, { ctx, profile, agentCss: css }))
     return { node, dispose: () => root.unmount() }
   })
   ctx.shell.registerSettings('agent', t.label('智能体设置'), 'M4 5h16v14H4zM8 9l3 3-3 3m5 0h3', () => {
@@ -168,10 +170,12 @@ export function apply(ctx) {
     root.render(h(AgentSettings, { shell: ctx.shell, css, FilePicker: ctx.get('filePicker') }))
     return { node, dispose: () => root.unmount() }
   })
-  ctx.shell.registerPage({
-    id: 'personal', label: t.label('个人助理'), order: -2, sidebar: true,
+  const personalLabel = () => profile.snapshot() || t.label('个人助理')
+  const personalPage = ctx.shell.registerPage({
+    id: 'personal', label: personalLabel(), order: -2, sidebar: true,
     iconPath: 'M12 3l2.3 6.7L21 12l-6.7 2.3L12 21l-2.3-6.7L3 12l6.7-2.3L12 3ZM19 2v5m-2.5-2.5h5',
   }, ({ sidebar }) => chatPage(personal, sidebar))
+  ctx.effect(() => profile.subscribe(() => personalPage.setLabel(personalLabel())))
   ctx.shell.registerPage({
     id: 'agent', label: t.label('智能体'), order: -1, sidebar: true, cache: 'pinned',
   }, ({ sidebar }) => chatPage(state, sidebar))
@@ -183,7 +187,7 @@ export function apply(ctx) {
     const node = document.createElement('div')
     node.className = 'fx-agent'
     const root = createRoot(node)
-    return { node, activate: ({ signal }) => root.render(h(TaskCenter, { shell: ctx.shell, conversations, css, visit: signal })),
+    return { node, activate: ({ signal }) => root.render(h(TaskCenter, { shell: ctx.shell, conversations, profile, css, visit: signal })),
       dispose: () => root.unmount() }
   })
 
@@ -192,12 +196,13 @@ export function apply(ctx) {
     node.className = 'fx-agent'
     const root = createRoot(node)
     function render(signal, loadingView) {
-      root.render(h(MediaProvider, { visit: signal }, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, resources, conversations, visit: signal,
+      root.render(h(MediaProvider, { visit: signal }, h(Agent, { sidebar, shell: ctx.shell, state, css, festivals, resources, conversations, profile, visit: signal,
         loadingView, desktop: ctx.get('desktop'), FilePicker: ctx.get('filePicker'), cardView: kind => ctx.get('agent.card.' + kind) })))
     }
     async function activate({ target, signal }) {
       if (state.detail) return render(signal, false)
       if (state.personal) {
+        state.prompt = randomPrompt(state.prompt)
         if (target?.chat) state.selection = { chat: target.chat, turn: target.turn }
         return render(signal, false)
       }

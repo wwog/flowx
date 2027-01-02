@@ -344,6 +344,25 @@ async function exercise(ctx, url) {
     const elapsed = Math.round(performance.now() - shown)
     console.log('Window show to restored message:', elapsed, 'ms')
     assert.ok(elapsed <= 500, 'restored message took ' + elapsed + ' ms')
+    // Keep both existing chats subscribed while opening a third window.
+    ctx.open('third', 'agent')
+    const third = ctx.windows.get('third')
+    try {
+      const windows = [win, restored, third]
+      assert.equal(new Set(windows.map(w => w.webContents.session)).size, 3)
+      await until(() => third.isVisible() && !third.webContents.isLoadingMainFrame(), 'third workbench window')
+      await until(() => third.webContents.executeJavaScript(
+        'document.querySelector(".ag-user")?.textContent === "attach"'), 'third chat restored')
+      await third.webContents.executeJavaScript('__FLOWX_DESKTOP__.pairedDevices().then(() => true)')
+      const nameKey = ctx.origin + '/flowx/storage/flowx-agent?key=personalName'
+      const saved = await fetch(nameKey, { method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ value: '小满' }) })
+      assert.ok(saved.ok)
+      await until(async () => (await Promise.all(windows.map(w => w.webContents.executeJavaScript(
+        'document.querySelector("[data-nav=personal] .fx-nav-item-label")?.textContent')))).every(name => name === '小满'),
+        'shared personal name across three workbench windows')
+      console.log('Three active Agent windows restore chat and sync the assistant name OK')
+    } finally { third.destroy() }
   } finally { restored.destroy() }
 }
 

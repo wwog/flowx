@@ -133,6 +133,7 @@ clientTest('Agent overlaps startup reads, reconciles the first hello and waits f
   const reads: string[] = []
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url === '/flowx/storage/flowx-agent?key=view') return view.promise
+    if (url === '/flowx/storage/flowx-agent?key=personalName') return Response.json({})
     reads.push(url)
     if (url === '/api/agent') return list.promise
     if (url === '/api/agent/chats/c') return history.promise

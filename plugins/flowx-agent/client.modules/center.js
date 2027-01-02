@@ -43,8 +43,9 @@ function rows({ chats, goals, dispatches }) {
   return result.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group) || b.updated - a.updated)
 }
 
-export function TaskCenter({ visit, shell, conversations, css }) {
+export function TaskCenter({ visit, shell, conversations, profile, css }) {
   const language = useSyncExternalStore(t.subscribe, t.snapshot)
+  const personalName = useSyncExternalStore(profile.subscribe, profile.snapshot)
   const [workflow, switchPage] = useState(false)
   const [workflowQuery, searchWorkflow] = useState('')
   const { data, retry, error } = useAgentRead(workflow ? '/tasks/workflows' : '/tasks/center', { visit })
@@ -69,7 +70,9 @@ export function TaskCenter({ visit, shell, conversations, css }) {
   const offline = useAgentEvents(refresh, event => {
     if (!workflow && event.type === 'dispatch') refresh()
   }, visit)
-  const tasks = useMemo(() => !workflow && data ? rows(data) : [], [data, workflow])
+  const tasks = useMemo(() => !workflow && data ? rows(personalName ? {
+    ...data, chats: data.chats.map(chat => chat.personal ? { ...chat, title: personalName } : chat),
+  } : data) : [], [data, workflow, personalName])
   const matched = tasks.filter(row => row.title.toLowerCase().includes(query.trim().toLowerCase()))
   const visible = filter === 'all' ? matched : matched.filter(row => row.group === filter)
   const tabs = { all: t('全部'), pending: t('待处理'), running: t('进行中'), problem: t('异常'), paused: t('已暂停'), done: t('已结束') }
@@ -118,7 +121,7 @@ export function TaskCenter({ visit, shell, conversations, css }) {
               report && h(Dispatch, { report, visible: chat, conversations, language, visit, fail }),
               !goal && !report && h('section', { className: 'ag-dispatch', 'data-status': status },
                 h('div', null, icon('chat', 15),
-                  h('strong', null, (chat.personal ? t('个人助理') : t('智能体')) + ' · ' + label(status)),
+                  h('strong', null, (chat.personal ? personalName || t('个人助理') : t('智能体')) + ' · ' + label(status)),
                   open(chat, chat.lastTurn), sentTime(updated))))),
         data && !!visible.length && h('small', null, t('各类最近 30 项及全部未结束任务'))))))
 }

@@ -143,6 +143,8 @@ export function apply(ctx) {
 
 ### 一级页面的缓存与生命周期
 
+`ctx.shell.registerPage(meta, view)` 返回 `{ id, slot, setLabel }`。调用 `setLabel(value)` 可用与 `meta.label` 相同的字符串或多语言标签更新导航、隐藏视图列表和当前页面标题。更新不重新激活页面，注销后旧句柄失效。
+
 在 `ctx.shell.registerPage(meta, view)` 的第一个参数中声明 `cache`。只需注册一次。未声明策略或策略值无法识别时，页面按普通缓存规则处理。已有插件无需实现生命周期方法即可使用默认缓存。页面内部标签由插件自己管理。
 
 | `cache` | 离开页面时的处理 |
@@ -436,4 +438,5 @@ export function apply(ctx) {
 
 - **主机插件**通过 `ctx.storage.get(key)`、`set(key, value)`、`delete(key)`、`entries(prefix?)` 同步读写。普通插件和热加载插件都可用，无需声明注入。注册期间只读，激活后可写，卸载后旧实例失效。独立预检使用临时内存库。
 - **页面插件**用 `await ctx.storage.get(key)`、`await ctx.storage.set(key, value)`、`await ctx.storage.delete(key)` 和 `await ctx.storage.entries()`。列表由 `[key, value]` 对组成。`ctx.storage.onChange(listener)` 返回取消订阅函数。写入或删除后，所有窗口收到变更的键，重连后收到 `undefined`，此时应重新查询。视图销毁时取消订阅。
+- **读取页面偏好**。使用完整 Context 的主机插件可以通过 `ctx.clientModules?.readPreference?.(ctx, key)` 同步读取同名页面插件的偏好。页面未注册或键不存在时返回 `undefined`。该接口只读，使用前应校验页面提供的值。
 - **数据范围**取决于主机数据目录和插件名。停用、重载或删除安装副本后，同名插件仍可读取。主机和页面各有独立分区。页面数据对能访问工作台的客户端可见，分区只防止命名冲突。凭据和私有数据只留在主机，页面和节点共用的业务逻辑通过插件的主机接口提供。

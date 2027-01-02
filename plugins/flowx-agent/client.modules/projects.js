@@ -1,5 +1,6 @@
 import { t } from './locale.js'
-import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { limitPersonalName, personalNameLimit } from './personal.js'
 import { apiRequest, titleDetails } from '@flowx/client-modules/ui'
 import { promptBadge, promptKind, promptLabels } from './prompts.js'
 import { ActionMenu, api, button, Dropdown, icon, Reveal, useAction, useAgentRead } from './ui.js'
@@ -114,7 +115,7 @@ function ChatMenu({ target, chat, dismiss, updateChat, open }) {
     !chat.channel && item(t('归档'), 'archive', () => updateChat(chat, 'edit', { archive: true }), busy))
 }
 
-export function PersonalTree({ data, home, children: index, dispatches, conversations, visit }) {
+export function PersonalTree({ data, home, title, children: index, dispatches, conversations, visit }) {
   const selected = useSyncExternalStore(conversations.subscribe, conversations.snapshot)
   const [expanded, expand] = useState(true)
   const spin = useMemo(() => progressMotion(visit), [visit])
@@ -132,7 +133,7 @@ export function PersonalTree({ data, home, children: index, dispatches, conversa
   }, [data, index, dispatches, home.id, home.provider])
   return h('aside', { className: 'ag-side ag-pa-side', 'aria-label': t('子会话') },
     button(t('子会话'), () => expand(!expanded), [
-      icon(expanded ? 'down' : 'right', 13), h('span', null, home.title), h('small', { className: 'fx-side-count' }, rows.length),
+      icon(expanded ? 'down' : 'right', 13), h('span', null, title), h('small', { className: 'fx-side-count' }, rows.length),
     ], { className: 'ag-pa-root', 'aria-expanded': expanded }),
     expanded && h('div', { className: 'ag-tree fx-scroll' },
       !rows.length && dispatches && h('p', null, t('委托给智能体的会话会显示在这里。')),
@@ -291,9 +292,11 @@ function Binding({ source, project, update, connect }) {
 
 export function Dialog({ dialog, close, data, update, select, shell, insert, FilePicker }) {
   const ref = useRef(null)
+  const hintId = useId()
   const { type, chat } = dialog
   const [project, setProject] = useState(dialog.project)
-  const [value, set] = useState(chat?.title ?? '')
+  const naming = type === 'personal-name'
+  const [value, set] = useState(dialog.name ?? chat?.title ?? '')
   const [browsing, browse] = useState(false)
   const { error, busy, run, fail } = useAction()
   const bindings = Object.keys(project?.bindings ?? {})
@@ -302,7 +305,7 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
   useEffect(() => {
     const el = ref.current
     el.showModal()
-    if (type === 'rename') {
+    if (type === 'rename' || naming) {
       const input = el.querySelector('#ag-dialog-value')
       input.focus({ preventScroll: true })
       input.select()
@@ -310,12 +313,15 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
     return () => el.close()
   }, [])
   const labels = {
+    'personal-name': [dialog.name ? t('修改名字') : t('给助理起名'), t('助理名字'), t('保存')],
     add: [t('添加项目'), t('项目目录绝对路径'), t('添加')],
     project: [t('项目设置')], rename: [t('重命名会话'), t('会话标题'), t('保存')], archive: [t('已归档对话')],
     issue: [t('引用工作项'), source === 'tapd' ? t('缺陷 ID') : t('工作项键，如 FLOW-123'), t('插入输入框')],
   }[type]
   const submit = entry => run(async () => {
-    if (type === 'issue') {
+    if (naming) {
+      await dialog.save(value)
+    } else if (type === 'issue') {
       const issue = await api('/projects/' + project.id + '/issue', { app: source, id: value })
       insert('[' + source + ' ' + issue.id + '] ' + issue.title + '\n' + issue.description + '\n')
     } else {
@@ -350,14 +356,22 @@ export function Dialog({ dialog, close, data, update, select, shell, insert, Fil
         options: bindings.map(id => [id, id + ' · ' + project.bindings[id].key]),
       }),
       h('label', { htmlFor: 'ag-dialog-value' }, labels[1]),
+      naming && h('small', { id: hintId }, t('（最多 {limit} 个字）', { limit: personalNameLimit })),
       h('div', { className: 'ag-line' },
-        h('input', { id: 'ag-dialog-value', autoFocus: true, required: true, value, onChange: e => set(e.target.value),
-          maxLength: type === 'rename' ? 100 : undefined, placeholder: type === 'add' ? '/Users/me/projects/my-app' : labels[1] }),
+        h('input', { id: 'ag-dialog-value', autoFocus: true, required: true, value,
+          onChange: e => set(naming && !e.nativeEvent.isComposing ? limitPersonalName(e.target.value) : e.target.value),
+          onCompositionEnd: naming ? e => set(limitPersonalName(e.target.value)) : undefined,
+          'aria-describedby': naming ? hintId : undefined, maxLength: type === 'rename' ? 100 : undefined,
+          placeholder: naming ? t('比如，小满') : type === 'add' ? '/Users/me/projects/my-app' : labels[1] }),
         type === 'add' && FilePicker && button(t('选择文件夹'), () => browse(true), [icon('open'), t('浏览')], { disabled: busy })),
       type === 'add' && h('small', null, t('使用运行 flowx 的计算机上的目录。智能体将在这里工作。')),
-      h('footer', null, type === 'rename' && button(t('取消'), close),
+      naming && !dialog.name && h('small', null, t('以后可以在「设置 → Personal Agent」中修改名字。')),
+      h('footer', null,
+        naming && dialog.name && button(t('恢复默认名字'), () => run(async () => { await dialog.save(''); close() }), undefined,
+          { disabled: busy, style: { marginRight: 'auto' } }),
+        (type === 'rename' || naming) && button(t('取消'), close),
         h('button', { type: 'submit', className: 'ag-primary', disabled: busy || !value.trim() }, busy ? t('处理中…') : labels[2]))),
     browsing && h(FilePicker, { mode: 'directory', initial: value.trim() || undefined,
       onClose: path => { browse(false); if (path) { set(path); fail('') } } }),
-    (error || archiveError) && h('div', { className: 'ag-error' }, error || archiveError))
+    (error || archiveError) && h('div', { className: 'ag-error', role: 'alert' }, error || archiveError))
 }

@@ -33,6 +33,7 @@ clientTest('market cards stay visible in collapsed Agent replies and install onl
   const paths: string[] = []
   t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit = {}) => {
     if (path === '/flowx/storage/flowx-agent?key=view') return Response.json({})
+    if (path === '/flowx/storage/flowx-agent?key=personalName') return Response.json({})
     if (path === '/api/agent') return Response.json({ projects: [project], chats: [], tasks: [], channels: [chat],
       providers: [{ id: chat.provider, name: 'Fixture', modes: [{ id: 'ask', name: 'Ask', policy: 'ask' }] }] })
     if (path.startsWith('/api/agent/models/fixture')) return Response.json([])

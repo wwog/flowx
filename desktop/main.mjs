@@ -145,7 +145,24 @@ async function launch() {
   const { origin, key } = await host
   if (ctx.quitting) return
   ctx.origin = origin
-  const local = session.defaultSession
+  configureLocalSession(session.defaultSession, origin, key)
+  // Long-lived event streams in multiple windows can exhaust Chromium's
+  // per-origin HTTP/1.1 pool. Reuse a memory-only session once its window closes.
+  const extraSessions = []
+  ctx.extraWindowSession = () => {
+    const busy = new Set(Array.from(ctx.windows.values(), win => win.webContents.session))
+    const available = extraSessions.find(local => !busy.has(local))
+    if (available) return available
+    const local = session.fromPartition('flowx-workbench-' + extraSessions.length)
+    configureLocalSession(local, origin, key)
+    extraSessions.push(local)
+    return local
+  }
+  ctx.open('main', null, 1320, 860)
+  events.emit('ready')
+}
+
+function configureLocalSession(local, origin, key) {
   local.setPermissionRequestHandler((web, permission, allow, details) => {
     const view = views.get(web?.id)
     if (!details.isMainFrame || !trusted(view, details.requestingUrl)) return allow(false)
@@ -166,8 +183,6 @@ async function launch() {
     }
     done({ requestHeaders: headers })
   })
-  ctx.open('main', null, 1320, 860)
-  events.emit('ready')
 }
 export const ready = launch().then(() => ctx).catch(error => {
   console.error(error)

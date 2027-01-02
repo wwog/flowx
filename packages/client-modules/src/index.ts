@@ -42,7 +42,9 @@ interface BootManifest {
 
 export type ClientModulesService = Pick<ClientModules,
   | 'list' | 'bootManifest' | 'entry' | 'prepare' | 'upsert' | 'remove' | 'refresh' | 'subscribe'
-> & Partial<Pick<ClientModules, 'locale'>>
+> & Partial<Pick<ClientModules, 'locale' | 'readPreference'>>
+
+const storagePrefix = (plugin: string) => encodeURIComponent(plugin) + ':'
 
 interface PublishedClient {
   entry: ClientPluginEntry
@@ -65,8 +67,12 @@ export class ClientModules {
   private readonly title: string
 
   readonly locale: () => 'zh' | 'en'
-  constructor(config: ClientModulesConfig = {}, locale: () => 'zh' | 'en' = () => 'zh') {
+  /** Read a page preference belonging to the calling host plugin. */
+  readonly readPreference?: (owner: Context, key: string) => unknown
+  constructor(config: ClientModulesConfig = {}, locale: () => 'zh' | 'en' = () => 'zh',
+    readPreference?: ClientModules['readPreference']) {
     this.locale = locale
+    this.readPreference = readPreference
     for (const entry of config.plugins ?? []) {
       this.entries.set(entry.name, { entry: { ...entry }, source: readClientSources(entry.clientPath) })
     }
@@ -279,6 +285,10 @@ export function apply(ctx: Context, rawConfig: unknown): void {
   const modules = new ClientModules(config, () => {
     const locale = ctx.storage.get('ui-shell:locale')
     return locale === 'en' || locale === 'system' && Intl.DateTimeFormat().resolvedOptions().locale.startsWith('en') ? 'en' : 'zh'
+  }, (owner, key) => {
+    owner.fiber.assertActive(owner)
+    if (!modules.entry(owner.fiber.name) || !key || key.includes('\0')) return
+    return ctx.storage.get(storagePrefix(owner.fiber.name) + key)
   })
   ctx.provide('clientModules', modules as ClientModulesService)
   // Overlap development builds with the desktop renderer starting up. Published
@@ -335,7 +345,7 @@ export function apply(ctx: Context, rawConfig: unknown): void {
     ctx.server.route(method, '/flowx/storage/:plugin', request => {
       const plugin = request.params.plugin
       if (!plugin || !modules.entry(plugin)) throw new HttpError(404, 'NOT_FOUND', 'Unknown client plugin')
-      const prefix = encodeURIComponent(plugin) + ':'
+      const prefix = storagePrefix(plugin)
       const key = request.query.get('key')
       if (method === 'GET' && key === null) {
         const entries = ctx.storage.entries(prefix).map(([k, value]) => [k.slice(prefix.length), value])

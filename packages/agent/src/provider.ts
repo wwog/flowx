@@ -55,6 +55,8 @@ export interface Prompt {
   verification?: boolean
   /** Set by the host for both local and incoming turns on a communication channel. */
   channel?: ChannelBinding
+  /** User-chosen assistant name for this turn. The shared channel keeps its stable identity. */
+  personalName?: string
   session?: string
   /** Host-owned position before which to revert the current project thread. */
   editSession?: string

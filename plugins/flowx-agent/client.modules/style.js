@@ -217,11 +217,64 @@ ${themePalette({
 .ag-controls button { padding:5px 9px; font-size:12px; color:var(--fx-label) }
 .ag-activity-menu .ag-controls { padding:4px 6px 8px }
 .ag-head small { color:var(--ag-muted); flex:none }
+.ag-messages:has(> div > .ag-welcome) { display:block }
 .ag-messages > div:has(> .ag-welcome) { min-height:100%; display:flex; box-sizing:border-box }
-.ag-welcome { margin:auto; display:grid; justify-items:center; gap:16px; text-align:center }
-.ag-welcome h1 { font-size:clamp(20px,3vw,26px); font-weight:500; margin:0 }
-.ag-welcome > div { display:flex; flex-wrap:wrap; justify-content:center; gap:8px }
-.ag-welcome > div button { padding:7px 14px; border-radius:18px; background:var(--fx-panel-2); font-size:13px }
+.ag-welcome {
+  margin:auto; width:100%; min-width:0; display:grid; grid-template-columns:minmax(0,1fr);
+  justify-items:center; gap:14px; text-align:center; container-type:inline-size; overflow-anchor:none;
+}
+.ag-welcome h1 {
+  width:100%; min-width:0; font-size:clamp(20px,4.4cqw,26px); font-weight:500; line-height:1.36;
+  margin:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+}
+.ag-welcome .ag-avatar { margin:0 0 -7px; isolation:isolate }
+.ag-welcome .ag-avatar::before {
+  content:''; position:absolute; inset:-22% -45% -12%; z-index:-1; pointer-events:none;
+  background:radial-gradient(ellipse,color-mix(in srgb,var(--fx-amber) 13%,transparent),transparent 68%);
+}
+.ag-welcome .ag-mascot { position:relative; transform-origin:center 72% }
+.ag-welcome .ag-mascot::before,.ag-welcome .ag-mascot::after {
+  content:''; position:absolute; width:14%; aspect-ratio:1; right:2%; top:18%;
+  background:var(--fx-amber); opacity:.76; clip-path:polygon(50% 0,63% 37%,100% 50%,63% 63%,50% 100%,37% 63%,0 50%,37% 37%);
+}
+.ag-welcome .ag-mascot::after { width:9%; top:36%; right:-6%; opacity:.6 }
+/* Stack examples in one grid cell so even a wrapped preview leaves every button in place. */
+.ag-welcome-hint { display:grid; align-items:center; margin:-6px 0 3px; color:var(--fx-muted); font-weight:400 }
+.ag-welcome-hint span { grid-area:1/1; text-wrap:balance; pointer-events:none }
+.ag-welcome-hint button { display:inline; padding:0; font:inherit; pointer-events:auto; color:var(--fx-label); text-decoration:underline dotted var(--fx-faint); text-underline-offset:4px }
+.ag-welcome-hint span[aria-hidden=true] button { visibility:hidden }
+.ag-welcome-hint span[aria-hidden=true]:not(.visible) { opacity:0; user-select:none }
+.ag-welcome-hint .visible { color:var(--fx-label) }
+.ag-welcome-actions { display:flex; flex-wrap:wrap; justify-content:center; gap:8px }
+.ag-welcome-actions button { padding:7px 13px; border-radius:18px; background:var(--fx-panel-2); font-size:13px; white-space:nowrap }
+.ag-welcome-actions button[aria-pressed=true] { background:var(--ag-tint) }
+.ag-welcome-actions svg { color:var(--fx-muted) }
+.ag-welcome-actions [data-example=plugin] svg { color:var(--fx-amber) }
+.ag-welcome-actions [data-example=extend] svg { color:var(--fx-purple) }
+.ag-welcome-actions [data-example=app] svg { color:var(--fx-blue) }
+@container (max-width:560px) {
+  .ag-welcome-actions { gap:6px }
+  .ag-welcome-actions:lang(zh) { max-width:320px }
+  .ag-welcome-actions button { padding:7px 9px; gap:4px; font-size:12px }
+  .ag-welcome-hint { font-size:13px }
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  .ag-welcome .ag-mascot { animation:ag-greet .74s cubic-bezier(.26,.74,.32,1) }
+  .ag-welcome .ag-mascot::before,.ag-welcome .ag-mascot::after { animation:ag-glint .55s .08s ease-out backwards }
+  .ag-welcome .ag-mascot::after { animation-delay:.17s }
+  .ag-welcome-actions { animation:ag-options-in .42s .12s ease-out backwards }
+  .ag-welcome-hint span { transition:opacity .13s ease }
+  @keyframes ag-greet {
+    from { transform:translateY(4px) rotate(-4deg); opacity:.5 }
+    44% { transform:translateY(-5px) rotate(6deg); opacity:1 }
+    78% { transform:translateY(1px) rotate(-2deg) }
+  }
+  @keyframes ag-glint {
+    from { opacity:0; transform:rotate(-28deg) scale(.5) }
+    55% { opacity:1; transform:rotate(9deg) scale(1.24) }
+  }
+  @keyframes ag-options-in { from { opacity:.28 } }
+}
 .ag-empty { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:26px; padding:0 18px 27px }
 .ag-avatar { position:relative; flex:none; margin:-12px 0 }
 .ag-mascot {
@@ -271,6 +324,7 @@ ${themePalette({
 .ag-box textarea { display:block; width:100%; resize:none; border:0; outline:0; field-sizing:content; min-height:46px;
   max-height:28vh; background:none; padding:0 5px; font-size:14px; line-height:22px; color:var(--ag-ink) }
 .ag-box textarea::placeholder { color:var(--fx-faint) }
+.ag-box textarea.ag-personal-input:placeholder-shown { field-sizing:fixed }
 .ag-box textarea.ag-prediction { field-sizing:fixed; overflow:hidden }
 .ag-box textarea.ag-prediction::placeholder { color:color-mix(in srgb,var(--fx-faint) 72%,transparent) }
 .ag-bottom button.ag-accept { color:var(--fx-muted); font-size:12px; max-width:100%; white-space:nowrap; overflow:hidden }

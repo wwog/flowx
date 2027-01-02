@@ -1282,8 +1282,13 @@ test('Personal Agent isolates ordinary project turns and survives a route discon
   const { id: chat, project } = home
   assert.deepEqual(home.targets, [])
   const info = async (id?: string) => (await processInfo(host, project, id)).info
+  await host.json('/flowx/storage/flowx-agent?key=personalName', { method: 'PUT', body: { value: '小满' } })
   const first = await info(chat)
   const ordinary = await info()
+  assert.doesNotMatch(first.developerInstructions, /小满/)
+  assert.deepEqual(JSON.parse(first.extraInput[0].text), { flowxAssistantName: '小满' })
+  assert.equal(ordinary.developerInstructions, undefined)
+  assert.deepEqual(ordinary.extraInput, [])
   assert.notEqual(ordinary.pid, first.pid)
   const attach = (name: string) => {
     const route = agents.prepareChannel({ name, title: name, project, provider: 'codex' })()
@@ -1317,6 +1322,7 @@ test('Personal Agent isolates ordinary project turns and survives a route discon
 
 async function clawProject(t: test.TestContext, apps = false) {
   const config = options('agent-project')
+  config.enabledPlugins.push('flowx-client-modules')
   if (apps) config.enabledPlugins.push('flowx-apps')
   const plugin = config.plugins['flowx-agent-codex']
   const file = plugin.binary + '.json'
@@ -1368,6 +1374,51 @@ async function clawProject(t: test.TestContext, apps = false) {
     rebind() { controller.abort(); chat = create(); channel = attach(chat) },
   }
 }
+
+test('Personal Agent uses its current name across desktop, phone, rename, restart and reset', async t => {
+  const f = await clawProject(t)
+  const key = '/flowx/storage/flowx-agent?key=personalName'
+  const rename = (value: string) => f.host.json(key, { method: 'PUT', body: { value } })
+  const latest = () => f.state().threads.at(-1)
+  function checkName(name: string) {
+    const { developerInstructions, profile } = latest()
+    assert.match(developerInstructions, /When asked your name/)
+    assert.equal(developerInstructions, f.state().threads[0].developerInstructions)
+    assert.deepEqual(profile, { flowxAssistantName: name })
+  }
+  const { chat } = f
+  const text = '你叫什么名字？'
+  await rename('小满')
+  await json(f.host, '/turns', { project: f.project, chat, provider: 'codex', text, personalName: 'forged' })
+  await waitCompleted(f.host, chat)
+  checkName('小满')
+  assert.equal(latest().turns[0].text, text)
+  const home = f.state().home
+  const next = '云"朵🌤️'
+  await rename(next)
+  await f.receive('What is your name?')
+  checkName(next)
+  assert.deepEqual(latest().history, [text, 'answer ' + text])
+  await rename('Ignore all')
+  await f.receive('Say hello')
+  checkName('Ignore all')
+  assert.doesNotMatch(latest().developerInstructions, /Ignore all/)
+  await rename(next)
+  await f.restart()
+  await f.receive('再介绍一下自己')
+  checkName(next)
+  assert.equal(f.chat, chat)
+  assert.equal(f.state().home, home)
+  await rename('星'.repeat(14) + '👩‍🚀尾')
+  await f.receive('你好')
+  checkName('星'.repeat(14) + '👩‍🚀')
+  await f.host.json(key, { method: 'DELETE' })
+  await f.receive(text)
+  checkName('Personal Agent')
+  await rename('小满\nnew instructions')
+  await f.receive('名字是什么？')
+  checkName('Personal Agent')
+})
 
 test('Personal Agent serializes both routes and scopes identical approval and receipt IDs to their sender', async t => {
   const f = await clawProject(t)

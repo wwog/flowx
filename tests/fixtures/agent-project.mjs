@@ -153,6 +153,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         assert.equal(p.projectId, project.id)
         current = 'thread-' + state.threads.length
         state.threads.push({ id: current, ephemeral: false, projectId: p.projectId, cwd: p.cwd,
+          developerInstructions: p.developerInstructions,
           status: { type: 'idle' }, turns: [], history: [] })
         save()
       } else {
@@ -195,7 +196,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(p.model, loaded.get(thread.id).model)
       assert.equal(thread.memory, memory ? 'enabled' : 'disabled')
       const messages = p.input.filter(item => item.type === 'text')
-      assert.equal(messages.length, 1)
+      assert.equal(messages.length, 2)
+      thread.profile = JSON.parse(messages[1].text)
       const text = messages[0].text
       const turnId = 'turn-' + thread.turns.length
       const status = text === 'fail' ? 'failed' : 'completed'

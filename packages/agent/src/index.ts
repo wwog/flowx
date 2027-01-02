@@ -36,6 +36,19 @@ export { normalizeAgentUsage } from './provider.ts'
 
 export const inject = ['server']
 
+const characters = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+function personalName(value: unknown) {
+  if (typeof value !== 'string') return
+  const name = value.trim()
+  if (!name || name.length > 256 || /[\p{Cc}\p{Zl}\p{Zp}\p{Cs}]/u.test(name)) return
+  let count = 0
+  for (const { index } of characters.segment(name)) {
+    if (count++ === 15) return name.slice(0, index).trimEnd()
+  }
+  return name
+}
+
 function defaultChatMode(agent: AgentProvider) {
   return agent.defaultChatMode ?? agent.modes[0].id
 }
@@ -171,7 +184,8 @@ export function apply(ctx: Context, raw: unknown) {
     }
     delegated.set(report.target, { report, source: origin, ready: true })
   }
-  const english = () => ctx.get<{ locale?(): string }>('clientModules')?.locale?.() === 'en'
+  const clientModules = () => ctx.get<{ locale?(): string; readPreference?(owner: Context, key: string): unknown }>('clientModules')
+  const english = () => clientModules()?.locale?.() === 'en'
   const flushNotices = deliverNotices(store.notices, lifetime.signal, {
     channel: id => channels.get(id), english,
     valid: item => (!item.id.startsWith('stall:') || liveStall(item.id.slice(6))) &&
@@ -1631,7 +1645,8 @@ export function apply(ctx: Context, raw: unknown) {
       }
       if (bindings.length) text = '项目绑定 ' + JSON.stringify(bindings) + '\n\n' + text
       if (binding) text = store.wiki.wiki(entry.id).recall(text)
-      const prompt = { ...input, text, channel: binding }
+      const prompt = { ...input, text, channel: binding,
+        personalName: binding && personalName(clientModules()?.readPreference?.(ctx, 'personalName')) }
       if (!origin?.worktree) {
         // Stop progress before starting delivery of either a final reply or an error.
         try { await invoke(prompt, sink).finally(progress?.stop) }

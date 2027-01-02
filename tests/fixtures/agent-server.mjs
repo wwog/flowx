@@ -554,6 +554,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       const mcp = config.config['mcp_servers.flowx_runtime']
       const { tools } = await runtimeClient(mcp)
       const info = { pid: process.pid, threads, released, permissions: config.permissions,
+        developerInstructions: config.developerInstructions, extraInput: p.input.slice(1),
         native: config.config['features.memories'], generate: config.config['memories.generate_memories'],
         use: config.config['memories.use_memories'],
         tools: tools.map(t => t.name), previous: history.filter(([role]) => role === 'user').map(([,text]) => text) }

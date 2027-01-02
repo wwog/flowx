@@ -8,6 +8,7 @@ import { SessionActivity, label } from './dispatches.js'
 import { Messages } from './messages.js'
 import { Request } from './request.js'
 import { Composer } from './composer.js'
+import { PersonalWelcome, personalPrompt } from './personal.js'
 import { Occupied, useProjectSession } from './session.js'
 import { uploadFiles } from './files.js'
 
@@ -100,7 +101,7 @@ export function Agent(props) {
   return props.loadingView ? null : h(AgentView, { ...props, list })
 }
 
-function AgentView({ sidebar, shell, state, css, festivals, resources, conversations, desktop, FilePicker, cardView, visit, list }) {
+function AgentView({ sidebar, shell, state, css, festivals, resources, conversations, profile, desktop, FilePicker, cardView, visit, list }) {
   const { detail } = state
   const language = useSyncExternalStore(t.subscribe, t.snapshot)
   const festival = useSyncExternalStore(festivals.subscribe, festivals.snapshot)
@@ -109,11 +110,17 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
   const { data = empty, error: listError, retry: refresh } = list
   const home = state.personal && (data.channels.find(c => c.id === state.selection.chat || c.targets?.some(t => t.id === state.selection.chat))
     ?? defaultPersonalHome(data.channels))
+  const personalName = useSyncExternalStore(profile.subscribe, profile.snapshot)
+  const homeTitle = home && (personalName || home.title)
   const selection = useMemo(() => home
     ? { chat: home.id, project: home.project, provider: home.provider, section: 'channel', turn: state.selection.turn }
     : state.selection, [home?.id, home?.project, state.selection])
   const { compose } = selection
   const [dialog, open] = useState(null)
+  useEffect(() => {
+    // A different window may finish naming while this prompt is open.
+    if (personalName && dialog?.type === 'personal-name') open(null)
+  }, [personalName, dialog])
   const [readTurn, setReadTurn] = useState(null)
   const { busy, error, fail, run, execute } = useAction()
   const [branching, setBranching] = useState(null)
@@ -194,6 +201,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
     const current = currentDraft()
     const patch = typeof fields === 'function' ? fields(current) : fields
     const next = { ...current, ...patch }
+    if (current.example && 'text' in patch && !patch.example) delete next.example
     if (compose) compose.draft = next
     else state.drafts.set(key, next)
     edit(n => n + 1)
@@ -322,7 +330,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
     } : undefined,
   },
     h('style', null, css),
-    home && createPortal(h(PersonalTree, { key: home.id, data, home, children: history?.children, dispatches: history?.dispatches, conversations, visit }), sidebar),
+    home && createPortal(h(PersonalTree, { key: home.id, data, home, title: homeTitle, children: history?.children, dispatches: history?.dispatches, conversations, visit }), sidebar),
     !state.personal && !detail && createPortal(h(Sidebar, { data, project, chatId: chat?.id, readTurn, state, select, shell, updateChat, visit,
       open: dialog => { shell.closeSidebar(); open(dialog) } }), sidebar),
     detail ? chat && h('header', { className: 'ag-head ag-detail-head' },
@@ -335,7 +343,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
       showHistory ? h(Menu, { title: t('切换聊天'), trigger: [h('span', null, chat.title || t('聊天')), icon('down', 12)] },
         button(t('新聊天'), () => select(project?.id)),
         data.chats.slice(0, 20).map(c => button(c.title || t('聊天'), () => select(c.project, c), undefined,
-          { key: c.id, 'aria-current': c.id === chat.id }))) : chat && scrollTitle(chat.title),
+          { key: c.id, 'aria-current': c.id === chat.id }))) : chat && scrollTitle(homeTitle || chat.title),
       h('div', { className: 'ag-spacer' }),
       offline && h('small', null, t('正在重新连接…')),
       state.personal && button(t('任务中心'), () => shell.navigate('tasks'), icon('tasks', 18)),
@@ -345,18 +353,21 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
       showHistory && !pending && !locked && !disconnected && button(t('收起消息'), () => expand(false), icon('minus', 15))),
     data === empty && (selection.chat || state.personal) ? null : detail && !chat ?
       h('p', { className: 'ag-hint' }, t('此会话已归档或不可见。')) : state.personal && !home ?
-      h('div', { className: 'ag-empty' }, h('h1', null, t('个人助理')),
+      h('div', { className: 'ag-empty' }, h('h1', null, personalName || t('个人助理')),
         h('p', null, t('请在应用中启用 Codex。')),
         shell.pages().includes('apps') && button(t('前往应用'), () => shell.navigate('apps'))) : chat ? h(Messages, { key: 'history-' + chat.id, language, turns, earlier: stream.earlier, pending, questionId: question?.itemId,
       floating, minimized: floating && !showHistory, hasText: !!draft.text,
       shell, conversations, cardView, actions, target: selection.turn && selection,
-      welcome: chat.connected && history && !turns.length && h('div', { className: 'ag-welcome' },
-        h('span', { className: 'ag-mascot', 'aria-hidden': true }),
-        h('h1', null, t('今天要我帮你做什么？')),
-        h('div', null, button(t('汇总任务'), () => suggest(t('帮我汇总各项目的任务进展和待处理事项。')), undefined,
-          { disabled: !!draft.text || busy }),
-          button(t('委托智能体'), () => suggest(t('请挑选合适的项目会话，必要时新建会话，帮我')), undefined,
-            { disabled: !!draft.text || busy }))),
+      welcome: home?.connected && history && !turns.length && h(PersonalWelcome, {
+        name: homeTitle, draft, busy: busy || chat.running,
+        startNaming: personalName === '' ? () => open({ type: 'personal-name', save: profile.rename }) : undefined,
+        choose(example, text) {
+          const current = currentDraft()
+          if ((current.text && !current.example) || input.current?.value !== (current.text || '')) return
+          change({ example, text })
+          input.current.focus({ preventScroll: true })
+        },
+      }),
       unreadTurn: chat.unreadTurn, setReadTurn, locked,
       editMessage: !detail && provider?.canEditMessages && !locked && !chat.channel && !chat.running && !busy ? editMessage : undefined,
       dispatches: history?.dispatches, chats: chat?.channel ? data.chats : undefined,
@@ -377,7 +388,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
             button(t('添加项目'), () => open({ type: 'add' }))), project.self ? t('？') : t(' 中做什么？')),
         project?.id && (project.self ? h('p', null, t('你可以'),
           button(t('创建工作流'), () => suggest(t('帮我创建一个工作流，'))), t('、'),
-          button(t('创建插件'), () => suggest(t('帮我创建一个插件，'))), t('，或排查并修复 flowx 自身的问题。'))
+          button(t('创建插件').toLowerCase(), () => suggest(t('帮我创建一个插件，'))), t('，或排查并修复 flowx 自身的问题。'))
           : h('p', null, t('可以了解项目代码、实现新功能、修复问题或运行测试。')))),
     (error || readError || modelError) && h('div', { className: 'ag-error', role: 'alert' }, error || readError || modelError,
       !error && !readError && shell.pages().includes('apps') && button(t('前往应用'), () => shell.navigate('apps')),
@@ -404,7 +415,7 @@ function AgentView({ sidebar, shell, state, css, festivals, resources, conversat
         change({ model: null, mode: null, effort: null, serviceTier: undefined, confirmed: undefined })
         switchProject(project.id, id)
       },
-      greeting: !chat && festival?.greeting,
+      greeting: !chat && festival?.greeting, placeholder: homeTitle && personalPrompt(state.prompt, homeTitle),
       suggestionTurn: (!syncId || session.ready) && data.settings?.promptSuggestions && provider?.canSuggestPrompt && chat?.project && !chat.channel &&
         !chat.running && !pending && !latest?.task && latest?.status === 'completed' ? latest.id : undefined,
       busy: busy || (chat?.running && !steerable) || (chat && !history),

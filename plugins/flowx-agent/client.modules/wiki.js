@@ -1,8 +1,13 @@
 import { createElement as h, useEffect, useState, useSyncExternalStore } from 'react'
 import { api, defaultPersonalHome, useAgentRead } from './ui.js'
+import { Dialog } from './projects.js'
 import { t } from './locale.js'
 
 const css = `
+.ag-name-setting { margin-bottom:22px }
+.ag-name-setting .fx-pref-row { flex-wrap:nowrap }
+.ag-name-setting .fx-pref-row > div { min-width:0 }
+.ag-name-setting p { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .ag-automations .fx-pref-row > div { min-width:0; overflow-wrap:anywhere }
 .ag-automations details { font-size:12px; margin-top:6px; color:var(--fx-muted) }
 .ag-automations summary { cursor:pointer }
@@ -151,12 +156,25 @@ function Automations({ ctx }) {
         h('span', { className: 'fx-switch-track' }))))))
 }
 
-export function WikiSettings({ ctx }) {
+function NameSetting({ profile, agentCss }) {
+  const name = useSyncExternalStore(profile.subscribe, profile.snapshot)
+  const [dialog, open] = useState(null)
+  return h('section', { className: 'fx-pref-group ag-name-setting' },
+    h('div', { className: 'fx-pref-row' },
+      h('div', null, h('strong', null, t('助理名字')), h('p', { 'data-scroll-title': '' }, name || 'Personal Agent')),
+      action(name ? t('修改名字') : t('给助理起名'),
+        () => open({ type: 'personal-name', name, save: profile.rename }), { disabled: name === undefined })),
+    dialog && h('div', { className: 'fx-agent', style: { height: 0 } }, h('style', null, agentCss),
+      h(Dialog, { dialog, close: () => open(null) })))
+}
+
+export function WikiSettings({ ctx, profile, agentCss }) {
   useSyncExternalStore(t.subscribe, t.snapshot)
   const { data, error } = useAgentRead('')
   const home = data && defaultPersonalHome(data.channels)
   return h('div', { className: 'fx-settings' }, h('div', { className: 'fx-settings-inner' },
     h('style', null, css), h('h1', null, 'Personal Agent'),
+    h(NameSetting, { profile, agentCss }),
     h(Automations, { ctx }),
     h('p', null, t('运行时 Wiki 始终启用。电脑、微信和 Telegram 共用这些主题页。请勿保存凭据。')),
     home ? h(Library, { key: home.id, ctx, home })

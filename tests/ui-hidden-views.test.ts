@@ -8,7 +8,8 @@ import { waitFor } from './helpers.ts'
 const weather = { name: 'sample-view', url: moduleUrl(`
   export const inject = ['shell']
   export function apply(ctx) {
-    ctx.shell.registerPage({ id: 'weather', label: '天气', icon: '☀' }, () => '天气详情')
+    const page = ctx.shell.registerPage({ id: 'weather', label: '天气', icon: '☀' }, () => '天气详情')
+    ctx.provide('weatherPage', page)
   }
 `) }
 const order = () => Array.from(document.querySelectorAll<HTMLElement>('nav [data-nav]'), tab => tab.dataset.nav)
@@ -108,9 +109,16 @@ test('hidden views sync in place, retain badges and remain hidden across plugin 
   assert.equal(pane.scrollTop, 120)
   assert.equal(find('.fx-settings'), pane)
   assert.equal(find('.fx-hide-view').hasAttribute('disabled'), true)
+  const weatherPage = kernel.get('weatherPage')
+  weatherPage.setLabel('本地天气')
+  assert.equal(find('[aria-label=访问本地天气]'), visit)
+  present('[aria-label=恢复本地天气]')
+  assert.equal(document.activeElement, visit)
+  assert.equal(pane.scrollTop, 120)
   await kernel.updateModules([shell])
   assert.equal(visit.isConnected, false)
   await kernel.updateModules([shell, weather])
+  weatherPage.setLabel('过期名称')
   assert.deepEqual(order(), [])
   present('[aria-label=访问天气]')
   assert.equal(find('.fx-settings'), pane)

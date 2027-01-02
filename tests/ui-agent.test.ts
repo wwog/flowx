@@ -37,6 +37,7 @@ clientTest('Agent mounts its project tree, sends with the selected model, handle
   const calls: string[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push(url)
+    if (url === '/flowx/storage/flowx-agent?key=personalName') return Response.json({})
     if (url === '/api/file-picker/list') {
       assert.equal(new Headers(init.headers).get('x-flowx-file-picker'), '1')
       const { mode, path = '/home' } = JSON.parse(String(init.body))
@@ -112,7 +113,7 @@ clientTest('Agent mounts its project tree, sends with the selected model, handle
     }
     assert.fail(selector + ' not found: ' + document.body.textContent?.slice(-400))
   }
-  expectLength(calls, 0)
+  assert.deepEqual(calls, ['/flowx/storage/flowx-agent?key=personalName'])
   assert.equal(kernel.get('shell').activeView(), 'main')
   assert.equal(find('[data-nav]')?.dataset.nav, 'personal')
   find('[data-nav="agent"]').click()

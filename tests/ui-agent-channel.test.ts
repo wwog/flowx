@@ -184,6 +184,195 @@ clientTest('workflow receipts merge with a loading channel, preserve approval an
   assert.deepEqual(navigate.mock.calls[0].arguments, ['main', { definitionId: 'log', runId: 'second' }])
 })
 
+clientTest('Personal Agent previews localized examples, protects edited drafts and leaves the feed to real messages', async (mount, t) => {
+  const stream = windowStream(t)
+  const home = { id: 'home', title: 'Personal Agent', project: 'p', channel: 'Personal Agent', connected: true, provider: 'codex', mode: 'ask' }
+  const writes: string[] = []
+  mockApi(t, (url, init) => {
+    if (init.method === 'POST' || init.method === 'PUT') writes.push(url)
+    if (url === '/flowx/storage/flowx-agent?key=personalName') return { value: '小星' }
+    if (url === '/api/agent') return { projects: [{ id: 'p', name: 'flowx', bindings: {} }], chats: [], channels: [home],
+      providers: [{ id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准' }] }] }
+    if (url.startsWith('/api/agent/models/')) return [{ id: 'test', name: 'Test', efforts: [] }]
+    if (url === '/api/agent/chats/home') return { turns: [], requests: [] }
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'], { lastPage: 'personal' })
+  const heading = await wait('.ag-welcome h1')
+  const input = find<HTMLTextAreaElement>('.ag-box textarea')
+  const placeholder = input.placeholder
+  assert.match(placeholder, /小星/)
+  assert.equal(heading.textContent, '你好，我是 小星')
+  absent('.ag-welcome h1 button', '.ag-welcome-hint button', '.ag-head [aria-label="给助理起名"]')
+  expectCount('.ag-welcome-actions button', 5)
+  const plugin = find('[data-example=plugin]')
+  plugin.focus()
+  await waitFor(() => find('.ag-welcome-hint .visible')?.textContent?.includes('图片压缩插件'))
+  assert.equal(input.value, '')
+  plugin.click()
+  await waitFor(() => input.value.includes('1 MB'))
+  assert.equal(document.activeElement, input)
+  await click('[data-example=extend]')
+  await waitFor(() => input.value.includes('Excel'))
+  await click('[data-example=app]')
+  await waitFor(() => input.value.includes('记账应用'))
+  const edited = input.value + '只保存本地。'
+  fill(input, edited)
+  await wait('[data-example=app]:disabled')
+  plugin.click()
+  assert.equal(input.value, edited)
+  assert.equal(input.placeholder, placeholder)
+  const mascot = find('.ag-welcome .ag-mascot')
+  await click('.ag-welcome .ag-avatar button')
+  await waitFor(() => find('.ag-welcome .ag-mascot') !== mascot)
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'en' } })
+  await waitFor(() => heading.textContent === 'Hi, I’m 小星')
+  assert.equal(find('[data-example=app]').textContent, 'Build an app')
+  assert.match(input.placeholder, /小星/)
+  assert.doesNotMatch(input.placeholder.replace('小星', ''), /\p{Script=Han}/u)
+  assert.equal(input.value, edited)
+  stream().emit('workflow-message', { chat: 'home', id: 1, created: Date.now(), afterTurn: null, direction: 'sent',
+    text: '提醒', imageCount: 0, runs: [{ definitionId: 'report', workflowTitle: '天气', runId: 'run' }] })
+  await wait('.ag-workflow-message')
+  absent('.ag-welcome')
+  absent('.ag-head [aria-label="Name your assistant"]', '.ag-head [aria-label="Change name"]')
+  assert.equal(input.value, edited)
+  assert.deepEqual(writes, [])
+})
+
+clientTest('first naming leaves the chat, focus and draft intact and later changes are only in Personal Agent settings', async (mount, t) => {
+  mockDialogs()
+  windowStream(t)
+  const home = { id: 'home', title: 'Personal Agent', project: 'p', channel: 'Personal Agent', connected: true, provider: 'codex', mode: 'ask' }
+  let saved = '', reject = true
+  mockApi(t, (url, init) => {
+    if (url === '/flowx/storage/flowx-agent?key=personalName') {
+      if (init.method === 'GET') return { value: saved }
+      if (reject) return Response.json({ error: { message: '未能保存' } }, { status: 500 })
+      saved = init.method === 'DELETE' ? '' : JSON.parse(String(init.body)).value
+      return { ok: true }
+    }
+    if (url === '/api/agent') return { projects: [{ id: 'p', name: 'flowx', bindings: {} }], chats: [], channels: [home],
+      providers: [{ id: 'codex', name: 'Codex', modes: [{ id: 'ask', name: '由我批准' }] }] }
+    if (url.startsWith('/api/agent/models/')) return [{ id: 'test', name: 'Test', efforts: [] }]
+    if (url === '/api/agent/chats/home') return { turns: [], requests: [] }
+    if (url === '/api/agent/automations') return []
+    if (url === '/api/agent/chats/home/wiki') return { index: '# Wiki', pages: [], sources: [] }
+  })
+  const kernel = await mount(['flowx-agent', 'ui-shell'], { lastPage: 'personal' })
+  const shell = kernel.get('shell')
+  const heading = await wait('.ag-welcome h1')
+  const label = find('[data-nav=personal] .fx-nav-item-label')
+  const input = find<HTMLTextAreaElement>('.ag-box textarea')
+  const feed = find('.ag-messages')
+  feed.scrollTop = 89
+  fill(input, '草稿')
+  absent('.ag-head [aria-label="给助理起名"]', '.ag-welcome h1 button')
+  await click('.ag-welcome-hint [aria-label="给我起个名字"]')
+  const field = await wait<HTMLInputElement>('.ag-dialog input')
+  const submit = '.ag-dialog button[type=submit]'
+  const hint = (field: HTMLInputElement) => document.getElementById(field.getAttribute('aria-describedby')!)?.textContent
+  assert.match(hint(field)!, /最多 15 个字/)
+  absent('.ag-dialog [aria-label="恢复默认名字"]')
+  fill(field, '星'.repeat(16))
+  await waitFor(() => field.value === '星'.repeat(15))
+  fill(field, '   ')
+  await wait(submit + ':disabled')
+  fill(field, '  小满  ')
+  await click(submit + ':enabled')
+  await wait('.ag-dialog [role=alert]')
+  assert.equal(label.textContent, '个人助理')
+  assert.equal(field.value, '  小满  ')
+  reject = false
+  await click(submit + ':enabled')
+  await waitFor(() => !find('.ag-dialog'))
+  assert.equal(saved, '小满')
+  absent('.ag-welcome-hint button', '.ag-welcome h1 button', '.ag-head [aria-label="修改名字"]', '.ag-head [aria-label="给助理起名"]')
+  assert.equal(label.textContent, saved)
+  assert.equal(find('.ag-head').textContent, saved)
+  assert.equal(find('.ag-pa-root span').textContent, saved)
+  assert.equal(heading.textContent, '你好，我是 小满')
+  assert.match(document.title, /^小满 · /)
+  assert.match(input.placeholder, /小满/)
+  assert.equal(feed.scrollTop, 89)
+  const prompt = input.placeholder
+  const sync = () => kernel.emit('storage', { plugin: 'flowx-agent', key: 'personalName' })
+  input.focus()
+  input.setSelectionRange(1, 2)
+  saved = '小雨'
+  sync()
+  await waitFor(() => label.textContent === '小雨')
+  assert.equal(input.placeholder, prompt.replace('小满', saved))
+  assert.equal(find('.ag-welcome h1'), heading)
+  assert.equal(document.activeElement, input)
+  assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 2])
+  const before = input.placeholder
+  shell.navigate('main')
+  shell.navigate('personal')
+  await waitFor(() => {
+    const current = find<HTMLTextAreaElement>('.ag-box textarea')
+    return current?.placeholder.includes(saved) && current.placeholder !== before
+  })
+  shell.navigate('settings', { section: 'personal-agent' })
+  const change = await wait('.ag-name-setting .fx-btn')
+  assert.equal(change.textContent, '修改名字')
+  assert.equal(find('.ag-name-setting p').textContent, saved)
+  const pane = find('.fx-settings')
+  pane.scrollTop = 85
+  change.click()
+  const editing = await wait<HTMLInputElement>('.ag-dialog input')
+  assert.equal(editing.value, '小雨')
+  fill(editing, '还没写完')
+  saved = '小云'
+  sync()
+  await waitFor(() => find('.ag-name-setting p').textContent === '小云')
+  assert.equal(editing.value, '还没写完')
+  assert.equal(pane.scrollTop, 85)
+  await click('[aria-label="取消"]')
+  await waitFor(() => !find('.ag-dialog'))
+  change.click()
+  const renamed = await wait<HTMLInputElement>('.ag-dialog input')
+  assert.equal(renamed.value, '小云')
+  fill(renamed, '小\u2028云')
+  await click(submit)
+  await wait('.ag-dialog [role=alert]')
+  assert.equal(saved, '小云')
+  const longest = '小'.repeat(14) + '👩‍💻'
+  fill(renamed, longest + '多')
+  await waitFor(() => renamed.value === longest)
+  await click(submit)
+  await waitFor(() => !find('.ag-dialog'))
+  assert.equal(saved, longest)
+  assert.equal(label.textContent, saved)
+  assert.equal(find('.ag-name-setting p').textContent, saved)
+  assert.equal(pane.scrollTop, 85)
+  shell.navigate('personal')
+  await waitFor(() => find('.ag-welcome h1')?.textContent === '你好，我是 ' + saved)
+  assert.match(find<HTMLTextAreaElement>('.ag-box textarea').placeholder, /👩‍💻/)
+  assert.equal(find<HTMLTextAreaElement>('.ag-box textarea').value, '草稿')
+  absent('.ag-welcome-hint button', '.ag-welcome h1 button', '.ag-head [aria-label="给助理起名"]')
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'en' } })
+  shell.navigate('settings', { section: 'personal-agent' })
+  await waitFor(() => find('.ag-name-setting .fx-btn')?.textContent === 'Change name')
+  await click('.ag-name-setting .fx-btn')
+  assert.match(hint(await wait<HTMLInputElement>('.ag-dialog input'))!, /15 characters/)
+  await click('[aria-label="Reset name"]')
+  await waitFor(() => label.textContent === 'Personal Agent')
+  assert.equal(saved, '')
+  await waitFor(() => find('.ag-name-setting .fx-btn')?.textContent === 'Name your assistant')
+  shell.navigate('personal')
+  await wait('.ag-welcome-hint [aria-label="Give me a name"]')
+  assert.equal(find('.ag-head').textContent, 'Personal Agent')
+  assert.match(find<HTMLTextAreaElement>('.ag-box textarea').placeholder, /Personal Agent/)
+  kernel.emit('storage', { plugin: 'ui-shell', key: 'locale', preferences: { locale: 'zh' } })
+  await waitFor(() => label.textContent === '个人助理')
+  await click('.ag-welcome-hint [aria-label="给我起个名字"]')
+  await wait('.ag-dialog input')
+  saved = '云'.repeat(20)
+  sync()
+  await waitFor(() => label.textContent === '云'.repeat(15) && !find('.ag-dialog'))
+  absent('.ag-welcome-hint button')
+})
+
 clientTest('Personal Agent opens by default, preserves the draft across route changes and honors explicit navigation', async (mount, t) => {
   const stream = windowStream(t)
   const project = { id: 'p', name: 'flowx', self: true, bindings: {} }

@@ -244,6 +244,9 @@ export function previewImages(chat, resource, fields, label, count) {
 }
 
 const paths = {
+  plugin: 'M12 5H9a3 3 0 1 0-6 0v5h3a2.5 2.5 0 0 1 0 5H3v5h6v-2a2.5 2.5 0 0 1 5 0v2h5v-6h1a2.5 2.5 0 0 0 0-5h-1V5h-7',
+  extend: 'm4 21-1-1a1.4 1.4 0 0 1 0-2L16 5l3 3L6 21a1.4 1.4 0 0 1-2 0Zm8-12 3 3M6 2v6M3 5h6m9 9v6m-3-3h6M21 1v4m-2-2h4',
+  app: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM3 9h18M9 9v11',
   lock: 'M6.5 10h11a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM8 10V7a4 4 0 0 1 8 0v3m-4 5v1',
   unlock: 'M6.5 10h11a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM8 10V7a4 4 0 0 1 8 0m-4 8v1',
   image: 'M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm-3 12 4-4a2 2 0 0 1 3 0l3 3 2-2a2 2 0 0 1 3 0l3 3M17 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z',
